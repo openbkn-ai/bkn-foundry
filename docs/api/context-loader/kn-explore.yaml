@@ -589,6 +589,7 @@ components:
         action_types:
           type: array
           nullable: true
+          description: 行动类列表。不含事件类的识别行动：它们只由平台按定时执行，智能体不能使用。
           items:
             $ref: '#/components/schemas/ActionType'
         mounted_capabilities:

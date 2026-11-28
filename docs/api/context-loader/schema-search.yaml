@@ -431,7 +431,7 @@ components:
             additionalProperties: true
         action_types:
           type: array
-          description: 行动类列表。
+          description: 行动类列表。不含事件类的识别行动：它们只由平台按定时执行，智能体不能使用。
           items:
             type: object
             additionalProperties: true

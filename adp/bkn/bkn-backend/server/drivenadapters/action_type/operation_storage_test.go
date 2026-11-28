@@ -32,6 +32,22 @@ func TestOperationFiltersAreSharedByCountAndPageQueries(t *testing.T) {
 	}
 }
 
+// Excluding an operation kind keeps the action types without an operation type, which are older
+// object actions.
+func TestExcludedOperationKindKeepsActionTypesWithoutOne(t *testing.T) {
+	query := interfaces.ActionTypesQueryParams{KNID: "kn", Branch: "main", ExcludeOperationKind: "event"}
+	statement, values, err := processQueryCondition(query, sq.Select("f_id").From(AT_TABLE_NAME)).ToSql()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statement, "(JSON_VALUE(f_operation_config, '$.type') IS NULL OR JSON_VALUE(f_operation_config, '$.type') <> ?)") {
+		t.Fatalf("missing the excluded operation kind: %s", statement)
+	}
+	if len(values) != 3 || values[2] != "event" {
+		t.Fatalf("unexpected predicate values: %#v", values)
+	}
+}
+
 func TestOperationMetadataIsStoredForSingleAndBatchWrites(t *testing.T) {
 	action := &interfaces.ActionType{ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{OperationConfig: &interfaces.ActionOperationConfig{Type: "relation", RelationTypeID: "supplier", RelationOperation: "create", AnchorRole: "source"}}}
 	fields, err := serializeActionTypeFields(action)
