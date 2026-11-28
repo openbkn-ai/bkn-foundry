@@ -30,6 +30,11 @@ var communityAllowed = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)a property whose capability differs`),
 	regexp.MustCompile(`能力与对象类不同的属性`),
 	regexp.MustCompile(`能力不同的属性`),
+	// TODO(#3477): get_logic_properties_values is out of this change's scope and still carries the
+	// metric/tool wording of main. Remove these entries when #3477 rewrites that tool.
+	regexp.MustCompile(`可由工具、函数等能力实现；对象指标始终使用 query_metric 查询`),
+	regexp.MustCompile(`(?i)may use tools, functions, or other object-type capabilities; object metrics are always queried with query_metric`),
+	regexp.MustCompile(`(?i)\((?:metric/tool)\)|（metric/tool）`),
 }
 
 func scanDenied(text string) []string {

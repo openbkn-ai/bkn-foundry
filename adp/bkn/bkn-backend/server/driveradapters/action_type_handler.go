@@ -750,23 +750,27 @@ func (r *restHandler) ListActionTypes(c *gin.Context, visitor hydra.Visitor) {
 
 	// Build the tag-list query parameters.
 	parameter := interfaces.ActionTypesQueryParams{
-		NamePattern:       namePattern,
-		Tag:               tag,
-		Branch:            branch,
-		KNID:              knID,
-		ActionType:        actionType,
-		OperationKind:     c.Query("operation_kind"),
-		RelationOperation: c.Query("relation_operation"),
-		EventClass:        c.Query("event_class"),
+		NamePattern:          namePattern,
+		Tag:                  tag,
+		Branch:               branch,
+		KNID:                 knID,
+		ActionType:           actionType,
+		OperationKind:        c.Query("operation_kind"),
+		ExcludeOperationKind: c.Query("exclude_operation_kind"),
+		RelationOperation:    c.Query("relation_operation"),
+		EventClass:           c.Query("event_class"),
 	}
 	if objectTypeID != "" {
 		parameter.ObjectTypeIDs = []string{objectTypeID}
 	}
-	switch parameter.OperationKind {
-	case "", interfaces.ActionOperationObject, interfaces.ActionOperationRelation, interfaces.ActionOperationTool, interfaces.ActionOperationEvent:
-	default:
-		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails("operation_kind must be object, relation, tool or event"))
-		return
+	for _, filter := range [][2]string{{"operation_kind", parameter.OperationKind}, {"exclude_operation_kind", parameter.ExcludeOperationKind}} {
+		name, kind := filter[0], filter[1]
+		switch kind {
+		case "", interfaces.ActionOperationObject, interfaces.ActionOperationRelation, interfaces.ActionOperationTool, interfaces.ActionOperationEvent:
+		default:
+			rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails(name+" must be object, relation, tool or event"))
+			return
+		}
 	}
 	if parameter.RelationOperation != "" && parameter.RelationOperation != "create" && parameter.RelationOperation != "delete" {
 		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ActionType_InvalidParameter).WithErrorDetails("relation_operation must be create or delete"))
