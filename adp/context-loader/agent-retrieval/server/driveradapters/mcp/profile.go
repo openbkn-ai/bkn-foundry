@@ -91,8 +91,6 @@ var compactProfileTools = []string{
 	toolKeySearchSchema,
 	toolKeySearchInstance,
 	toolKeyQueryObjectInstance,
-	toolKeyQueryMetric,
-	toolKeyDrillThroughMetric,
 	// Aggregation, ranking and multi-hop questions are the common case; behind
 	// the gateway they cost three calls each, and hosts that only pass
 	// network-scoped tools cannot reach them at all.
@@ -126,17 +124,16 @@ func toolNameSet(names []string) map[string]struct{} {
 // locale like the full profile. There is no switch: a new URL is opt-in by
 // itself, and /mcp is unaffected by it.
 func NewCompactMCPHandler() http.Handler {
-	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), defaultPTCServicePort, compactProfile)
+	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), defaultSandboxPort, compactProfile)
 }
 
 // BuildCompactMCPInfoForLocale describes /mcp-compact: the full catalogue
 // narrowed to the profile's tools, plus the gateway tools the full catalogue
 // leaves out, so it agrees with the profile's tools/list. It carries no
-// toolkit_version: run_code and run_shell are reachable here but not
-// published, and the hash describes the published surface of /mcp, which is
-// what the sandbox image is built against. Compare it at GET /mcp/info.
+// toolkit_version: the hash describes the published surface of /mcp.
+// Compare it at GET /mcp/info.
 func BuildCompactMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
-	info, err := buildMCPInfoForLocale(endpoint, localeName, false)
+	info, err := buildMCPInfoForLocale(endpoint, localeName)
 	if err != nil {
 		return nil, err
 	}

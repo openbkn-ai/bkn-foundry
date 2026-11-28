@@ -14,10 +14,9 @@
 
 ## 2. Managed lifecycle
 
-While evidence capture is enabled, MCP business tool calls and the REST execution
-endpoints `execute_action`, `execute_tool`, and `execute_skill` require an active
+While evidence capture is enabled, MCP business tool calls require an active
 Conversation and Interaction in `bkn_context`. REST reads, including `run_cypher`,
-and `/mcp/proxy/.../call` may run ad hoc without it; when supplied, the context
+may run ad hoc without it; when supplied, the context
 is validated and Trace capture is attempted:
 
 ```json
@@ -40,12 +39,11 @@ is validated and Trace capture is attempted:
 
 ### 2.1 Managed and ad-hoc calls
 
-A REST read or proxy call may state a managed interaction. The three REST
-execution endpoints must state one while capture is enabled and Trace Core is available.
+A REST read may state a managed interaction.
 
 | | Managed | Ad hoc |
 |---|---|---|
-| How it is chosen | `bkn_context` carries `conversation_id` and `interaction_id` | On eligible reads and proxy calls, when capture is disabled, or while Trace Core is unavailable, `bkn_context` is absent or empty |
+| How it is chosen | `bkn_context` carries `conversation_id` and `interaction_id` | On eligible reads, when capture is disabled, or while Trace Core is unavailable, `bkn_context` is absent or empty |
 | What is recorded | an Operation under that Interaction, a Receipt on the response, evidence for what was read | nothing |
 | What it depends on | BKN Trace Core when available, besides the downstream the call queries | only that downstream |
 
@@ -54,8 +52,7 @@ other, only `parent_operation_id`, or a misspelt field is a caller wiring the
 context up and getting it wrong, and is refused rather than quietly downgraded.
 
 Use a managed call when the answer has to enter the evidence chain: an agent turn
-someone may audit, or any reading a later decision will be justified by. REST
-action, tool, and Skill execution requires the context while capture is enabled and Trace Core is available. Use an ad-hoc
+someone may audit, or any reading a later decision will be justified by. Use an ad-hoc
 call for ordinary reads, such as Studio answering a click, an
 operator at the CLI, one service asking another for a schema. An Interaction
 records one agent turn, so minting a Conversation and an Interaction to satisfy
@@ -63,9 +60,7 @@ the guard produces single-operation records that dilute the concept rather than
 document anything.
 
 The MCP tool surface keeps the requirement because that is where agents call, and an
-agent turn is exactly what an Interaction records. A Skill has no choice to make
-here: its sandbox calls Context Loader over MCP with the session's own context
-injected, so everything a Skill reads is on the evidence chain.
+agent turn is exactly what an Interaction records.
 
 It follows that a managed call retried through a Trace Core outage, for an answer
 that never needed provenance, is paying for provenance twice over. Route that
@@ -105,7 +100,7 @@ Different transports preserve the native shape of the business response, so Rece
 
 `retrieval.completed.payload` is exactly `query_hash/candidate_count/truncated/version_status/source_refs`.
 
-- Schema retrieval retains controlled objects, attributes, relationships, metrics, and action references.
+- Schema retrieval retains controlled objects, attributes, and relationships.
 - Object queries only retain the object type and business attribute references in the request, and do not use the returned rows to generate row refs.
 - Subgraph queries only form references based on the requested object type and relationship type path, and are not inferred from the returned node/edge content.
 - References must contain only `ref_id/ref_type/source_system/validity/version_status/visibility/summary_hash (optional)` and must not contain query, condition value, attribute value, name, physical name or row content.

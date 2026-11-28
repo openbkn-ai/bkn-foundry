@@ -22,7 +22,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // longListingBackend lists object and relation types long enough that a page is cut by
@@ -159,7 +158,7 @@ func TestManagedListingStaysWithinTheLimitWithItsReceipt(t *testing.T) {
 	backend := newLongListingBackend(210)
 	srv, _ := newMCPServer(bkntrace.NewLifecycleClient(core.URL, core.Client()))
 	for name, handler := range map[string]func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error){
-		toolKeyGetObjectTypes:   handleGetObjectTypes(backend, knmetrics.NewKnMetricsServiceWith(nil, backend, nil), nil),
+		toolKeyGetObjectTypes:   handleGetObjectTypes(backend, nil),
 		toolKeyGetRelationTypes: handleGetRelationTypes(backend),
 	} {
 		registered := srv.GetTool(name)

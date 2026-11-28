@@ -28,13 +28,10 @@ func TestPhysicalQueryRoutesAreNotServed(t *testing.T) {
 	(&restPublicHandler{
 		Hydra:                          stubPublicHydra{},
 		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
 		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 		KnSearchHandler:                stubKnSearchHandler{},
 		KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
 		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
 		Logger:                         logger.DefaultLogger(),
 	}).RegisterRouter(publicEngine.Group("/api/agent-retrieval/v1"))
@@ -42,14 +39,10 @@ func TestPhysicalQueryRoutesAreNotServed(t *testing.T) {
 	privateEngine := gin.New()
 	(&restPrivateHandler{
 		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
 		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 		KnSearchHandler:                stubKnSearchHandler{},
 		KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
-		MCPProxyHandler:                &countingMCPProxyHandler{},
 		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
 		Logger:                         logger.DefaultLogger(),
 	}).RegisterRouter(privateEngine.Group("/api/agent-retrieval/internal-v1"))

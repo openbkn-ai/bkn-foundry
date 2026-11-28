@@ -23,7 +23,7 @@ var testContextArgument = map[string]any{"conversation_id": "conv-1", "interacti
 func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultSandboxPort, compactProfile)
 	for _, arguments := range []map[string]any{
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "limt": 5, "bkn_context": testContextArgument},
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "response_format": "json", "bkn_context": testContextArgument},
@@ -44,7 +44,7 @@ func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 func TestCompactProfileLetsDeclaredArgumentsThrough(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultSandboxPort, compactProfile)
 	result := callTrustedTool(t, srv, toolKeySearchNativeTools, map[string]any{"query": "子图", "limit": 2, "bkn_context": testContextArgument})
 	if result.IsError {
 		t.Fatalf("declared arguments were refused: %s", resultText(result))
@@ -97,7 +97,7 @@ func TestFullProfileStillIgnoresUnknownArguments(t *testing.T) {
 
 func TestExecutorRefusesUnknownTargetArguments(t *testing.T) {
 	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"list_action_executions","arguments":{"kn_id":"kn_demo","offest":20},"bkn_context":`+testBKNContext+`}`))
+	refusal := refusalOf(t, h.call(t, `{"name":"get_object_types","arguments":{"kn_id":"kn_demo","offest":20},"bkn_context":`+testBKNContext+`}`))
 	unknown, _ := refusal["unknown"].([]any)
 	if refusal["error"] != refusalUnknownArguments || !slices.Equal(unknown, []any{"offest"}) {
 		t.Fatalf("refusal = %v", refusal)

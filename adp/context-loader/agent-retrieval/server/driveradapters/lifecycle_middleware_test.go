@@ -23,7 +23,6 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/logger"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/bkntrace/evidencepublisher"
 )
@@ -73,48 +72,6 @@ func TestRESTExecutionAllowsOptionalManagedContext(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-func TestQueryMetricLifecycleContextIsRemovedBeforeStrictBinding(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.Use(trustedLifecycleHTTPContext(), middlewareLifecycle(inProcessLifecycleClient(t)))
-	router.POST("/api/agent-retrieval/v1/kn/query_metric", func(c *gin.Context) {
-		decoder := json.NewDecoder(c.Request.Body)
-		decoder.DisallowUnknownFields()
-		var input interfaces.QueryMetricReq
-		if err := decoder.Decode(&input); err != nil {
-			c.String(http.StatusBadRequest, err.Error())
-			return
-		}
-		if input.KnID != "kn-1" || input.Branch != "release" ||
-			input.MetricID != "metric-1" || input.Version != 2 {
-			c.JSON(http.StatusBadRequest, gin.H{"input": input})
-			return
-		}
-		c.Status(http.StatusNoContent)
-	})
-
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/api/agent-retrieval/v1/kn/query_metric",
-		bytes.NewBufferString(`{
-			"kn_id":"kn-1",
-			"branch":"release",
-			"metric_id":"metric-1",
-			"version":2,
-			"query":{},
-			"bkn_context":{"conversation_id":"conv-route","interaction_id":"int-route"}
-		}`),
-	)
-	setRouteLifecycleHeaders(request)
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("strict query_metric binding failed after lifecycle stripping: status=%d body=%s",
-			response.Code, response.Body.String())
 	}
 }
 
@@ -242,13 +199,6 @@ func TestLifecycleMiddlewareExemptsCapabilityDiscovery(t *testing.T) {
 	}
 }
 
-type countingMCPProxyHandler struct{ calls int }
-
-func (h *countingMCPProxyHandler) CallMCPTool(c *gin.Context) {
-	h.calls++
-	c.Status(http.StatusNoContent)
-}
-
 type countingQueryToolsHandler struct {
 	stubKnQueryToolsHandler
 	calls int
@@ -257,72 +207,6 @@ type countingQueryToolsHandler struct {
 func (h *countingQueryToolsHandler) RunCypher(c *gin.Context) {
 	h.calls++
 	c.Status(http.StatusNoContent)
-}
-
-func TestRegisteredProxyRouteDoesNotRequireTrace(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	queryTools := &countingQueryToolsHandler{}
-	publicEngine := gin.New()
-	public := &restPublicHandler{
-		Hydra:                          stubPublicHydra{},
-		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
-		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
-		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
-		KnSearchHandler:                stubKnSearchHandler{},
-		KnQueryToolsHandler:            queryTools,
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
-		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
-		Logger:                         logger.DefaultLogger(),
-	}
-	public.RegisterRouter(publicEngine.Group("/api/agent-retrieval/v1"))
-	publicRequest := httptest.NewRequest(
-		http.MethodPost,
-		"/api/agent-retrieval/v1/kn/run_cypher",
-		bytes.NewBufferString(`{"query":"MATCH (n:x) RETURN count(*) AS n"}`),
-	)
-	publicRequest.Header.Set("Authorization", "Bearer token")
-	publicRequest.Header.Set("Content-Type", "application/json")
-	publicResponse := httptest.NewRecorder()
-	publicEngine.ServeHTTP(publicResponse, publicRequest)
-	// The capability route reaches its handler now; only the proxied tool call
-	// below still has to be refused.
-	if queryTools.calls != 1 {
-		t.Fatalf("registered capability route did not reach its handler: calls=%d status=%d body=%s",
-			queryTools.calls, publicResponse.Code, publicResponse.Body)
-	}
-
-	proxy := &countingMCPProxyHandler{}
-	privateEngine := gin.New()
-	private := &restPrivateHandler{
-		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
-		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
-		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
-		KnSearchHandler:                stubKnSearchHandler{},
-		KnQueryToolsHandler:            &countingQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
-		MCPProxyHandler:                proxy,
-		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
-		Logger:                         logger.DefaultLogger(),
-	}
-	private.RegisterRouter(privateEngine.Group("/api/agent-retrieval/internal-v1"))
-	privateRequest := httptest.NewRequest(
-		http.MethodPost,
-		"/api/agent-retrieval/internal-v1/mcp/proxy/mcp-1/tools/tool-1/call",
-		bytes.NewBufferString(`{"arg":"unsafe"}`),
-	)
-	privateRequest.Header.Set("Content-Type", "application/json")
-	privateRequest.Header.Set(string(interfaces.HeaderXAccountID), "user-1")
-	privateRequest.Header.Set(string(interfaces.HeaderXAccountType), string(interfaces.AccessorTypeUser))
-	privateResponse := httptest.NewRecorder()
-	privateEngine.ServeHTTP(privateResponse, privateRequest)
-	if proxy.calls != 1 || privateResponse.Code != http.StatusNoContent {
-		t.Fatalf("mcpproxy Trace optionality drifted: calls=%d status=%d body=%s",
-			proxy.calls, privateResponse.Code, privateResponse.Body)
-	}
 }
 
 func TestLifecycleMiddlewareFinalizesRESTAndReturnsDurableReceipt(t *testing.T) {

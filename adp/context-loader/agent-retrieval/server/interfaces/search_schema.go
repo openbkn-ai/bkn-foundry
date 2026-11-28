@@ -41,16 +41,12 @@ type SearchSchemaScope struct {
 	ConceptGroups        []string `json:"concept_groups,omitempty"`
 	IncludeObjectTypes   *bool    `json:"include_object_types,omitempty" default:"true"`
 	IncludeRelationTypes *bool    `json:"include_relation_types,omitempty" default:"true"`
-	IncludeActionTypes   *bool    `json:"include_action_types,omitempty" default:"true"`
-	IncludeMetricTypes   *bool    `json:"include_metric_types,omitempty" default:"true"`
 }
 
 // SearchSchemaResp search_schema standard response
 type SearchSchemaResp struct {
 	ObjectTypes   []any `json:"object_types"`
 	RelationTypes []any `json:"relation_types"`
-	ActionTypes   []any `json:"action_types"`
-	MetricTypes   []any `json:"metric_types"`
 	// Message is what retrieval says about this result: object_types ids that
 	// matched nothing, or object types returned without properties because
 	// their schema could not be read in time. Omitted when there is nothing to say.

@@ -8,8 +8,8 @@ package bkntrace
 
 import (
 	"context"
-	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 )
@@ -40,6 +40,31 @@ var businessRefMinSegments = map[string]int{
 	"action_type":       3,
 	"action_instance":   4,
 	"data_resource":     2,
+}
+
+// BusinessRefDeriver derives the business references of one extension tool. It
+// receives the knowledge-network reference already derived for the call.
+type BusinessRefDeriver func(refs []BusinessRef, input map[string]any, currentKNID string) []BusinessRef
+
+var (
+	extensionRefsMu sync.RWMutex
+	extensionRefs   = map[string]BusinessRefDeriver{}
+)
+
+// RegisterBusinessRefs lets an extension tool name the targets its structured
+// request fields address. Register before serving; a later call replaces an
+// earlier one for the same tool.
+func RegisterBusinessRefs(toolName string, derive BusinessRefDeriver) {
+	extensionRefsMu.Lock()
+	defer extensionRefsMu.Unlock()
+	extensionRefs[toolName] = derive
+}
+
+func extensionBusinessRefs(toolName string) (BusinessRefDeriver, bool) {
+	extensionRefsMu.RLock()
+	defer extensionRefsMu.RUnlock()
+	derive, ok := extensionRefs[toolName]
+	return derive, ok
 }
 
 // DeriveToolBusinessRefs records targets named by structured request fields.
@@ -116,16 +141,10 @@ func DeriveToolBusinessRefs(toolName string, input map[string]any, currentKNID s
 		// Schema lookups may name display names; Cypher resolves model IDs in
 		// the compiler. Only the known network is authoritative at this tier.
 		return refs
-	case "query_metric":
-		metricID := businessRefString(input["metric_id"])
-		version := intValue(input["version"], 0)
-		if metricID == "" || version < 1 {
-			return nil
-		}
-		return append(refs, BusinessRef{
-			RefType: "metric", RefID: fmt.Sprintf("metric:%s:%s:v%d", currentKNID, metricID, version), Version: fmt.Sprintf("v%d", version),
-		})
 	default:
+		if derive, ok := extensionBusinessRefs(toolName); ok {
+			return derive(refs, input, currentKNID)
+		}
 		return nil
 	}
 }

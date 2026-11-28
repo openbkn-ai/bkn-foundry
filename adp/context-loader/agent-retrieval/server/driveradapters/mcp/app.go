@@ -10,7 +10,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
 	"time"
 
@@ -23,19 +22,16 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
-	logicsKar "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knactionrecall"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kncypher"
 	logicsKlp "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knlogicpropertyresolver"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 	logicsKqs "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knquerysubgraph"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knsearch"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knskills"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kntools"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/permission"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/permissionguide"
 )
 
 const (
+	// defaultSandboxPort is the restricted listener extension tools call back into.
+	defaultSandboxPort              = 30780
 	serverName                      = "context-loader"
 	serverVersion                   = "1.0.0"
 	endpointPath                    = "/api/agent-retrieval/v1/mcp"
@@ -45,23 +41,11 @@ const (
 	toolKeyQueryInstanceSubgraph    = "query_instance_subgraph"
 	toolKeyExploreSubgraph          = "explore_subgraph"
 	toolKeyGetLogicPropertiesValues = "get_logic_properties_values"
-	toolKeyQueryMetric              = "query_metric"
-	toolKeyDrillThroughMetric       = "drill_through_metric"
-	toolKeyGetActionInfo            = "get_action_info"
-	toolKeyExecuteAction            = "execute_action"
-	toolKeyGetActionExecution       = "get_action_execution"
-	toolKeyListActionExecutions     = "list_action_executions"
 	toolKeyListKnowledgeNetworks    = "list_knowledge_networks"
 	toolKeyGetKnDetail              = "get_kn_detail"
 	toolKeyGetObjectTypes           = "get_object_types"
 	toolKeyGetRelationTypes         = "get_relation_types"
 	toolKeyRunCypher                = "run_cypher"
-	toolKeyListSkills               = "list_skills"
-	toolKeyGetSkillContent          = "get_skill_content"
-	toolKeyReadSkillFile            = "read_skill_file"
-	toolKeyExecuteSkill             = "execute_skill"
-	toolKeySearchCapabilities       = "search_capabilities"
-	toolKeyExecuteTool              = "execute_tool"
 	// Bounds the lifetime of mcp-go's in-memory session state.
 	mcpSessionIdleTTL = 30 * time.Minute
 )
@@ -73,7 +57,7 @@ const (
 // frozen — app.Run freezes first, then builds handlers. What each caller is
 // shown is decided per request against the licence, not here.
 func NewMCPHandler() http.Handler {
-	return NewMCPHandlerForSandboxPort(defaultPTCServicePort)
+	return NewMCPHandlerForSandboxPort(defaultSandboxPort)
 }
 
 // NewMCPHandlerForSandboxPort creates an MCP handler whose inline PTC tools
@@ -83,7 +67,7 @@ func NewMCPHandlerForSandboxPort(sandboxPort int) http.Handler {
 }
 
 func NewMCPHandlerWithLifecycle(lifecycleClient *bkntrace.LifecycleClient) http.Handler {
-	return newMCPHandlerWithLifecycle(lifecycleClient, defaultPTCServicePort)
+	return newMCPHandlerWithLifecycle(lifecycleClient, defaultSandboxPort)
 }
 
 func newMCPHandlerWithLifecycle(lifecycleClient *bkntrace.LifecycleClient, sandboxPort int) http.Handler {
@@ -156,7 +140,7 @@ func newMCPServer(lifecycleClient *bkntrace.LifecycleClient) (*server.MCPServer,
 }
 
 func newMCPServerForLocale(lifecycleClient *bkntrace.LifecycleClient, locale string) (*server.MCPServer, *toolBuilder) {
-	return newMCPServerForLocaleAtSandboxPort(lifecycleClient, locale, defaultPTCServicePort)
+	return newMCPServerForLocaleAtSandboxPort(lifecycleClient, locale, defaultSandboxPort)
 }
 
 func newMCPServerForLocaleAtSandboxPort(
@@ -172,6 +156,7 @@ func newMCPServerForProfile(
 ) (*server.MCPServer, *toolBuilder) {
 	localeBundle := loadMCPLocaleBundle(locale)
 	b := newToolBuilder(localeBundle)
+	b.sandboxPort = sandboxPort
 
 	bknBackend := drivenadapters.NewBknBackendAccess()
 	schemaAccess := drivenadapters.NewObjectSchemaAccess()
@@ -191,44 +176,13 @@ func newMCPServerForProfile(
 	getLogicPropertiesValuesService := logicsKlp.NewKnLogicPropertyResolverService()
 	b.add(toolKeyGetLogicPropertiesValues, handleGetLogicPropertiesValues(getLogicPropertiesValuesService, guide))
 
-	getActionInfoService := logicsKar.NewKnActionRecallService()
-	b.add(toolKeyGetActionInfo, handleGetActionInfo(getActionInfoService))
-	b.add(toolKeyExecuteAction, handleExecuteAction(getActionInfoService))
-	b.add(toolKeyGetActionExecution, handleGetActionExecution(getActionInfoService))
-	b.add(toolKeyListActionExecutions, handleListActionExecutions(getActionInfoService))
-
-	metricsService := knmetrics.NewKnMetricsService()
-	b.add(toolKeyQueryMetric, handleQueryMetric(metricsService))
-	b.add(toolKeyDrillThroughMetric, handleDrillThroughMetric(metricsService))
-
 	b.add(toolKeyListKnowledgeNetworks, handleListKnowledgeNetworks(bknBackend))
-	b.add(toolKeyGetKnDetail, handleGetKnDetail(bknBackend, metricsService, schemaAccess,
-		permission.NewKnowledgeNetworkAuthorizer(config.NewConfigLoader())))
-	b.add(toolKeyGetObjectTypes, handleGetObjectTypes(bknBackend, metricsService, schemaAccess))
+	b.add(toolKeyGetKnDetail, handleGetKnDetail(bknBackend, schemaAccess))
+	b.add(toolKeyGetObjectTypes, handleGetObjectTypes(bknBackend, schemaAccess))
 	b.add(toolKeyGetRelationTypes, handleGetRelationTypes(bknBackend))
 
 	cypherService := kncypher.NewKnCypherService()
 	b.add(toolKeyRunCypher, handleRunCypher(cypherService, guide))
-
-	// The skill surface: search_capabilities returns only ID, name, and description; the
-	// following tools are used after a client has selected a skill.
-	skillsService := knskills.NewKnSkillsService()
-	b.add(toolKeyListSkills, handleListSkills(skillsService))
-	b.add(toolKeyGetSkillContent, handleGetSkillContent(skillsService))
-	b.add(toolKeyReadSkillFile, handleReadSkillFile(skillsService))
-	// execute_skill is the only command execution channel on the tool surface and is not configured by default (see executeSkillEnabled).
-	if knskills.ExecuteEnabled() {
-		b.add(toolKeyExecuteSkill, handleExecuteSkill(skillsService))
-	}
-
-	// The published Function tool surface. A Skill is a reusable procedure a
-	// model reads and runs; a published Function is a business operation someone
-	// registered and published, so discovery and execution are separate tools.
-	toolsService := kntools.NewManagedKnToolsService(lifecycleClient)
-	// One entry over every kind the network mounted. find_skills and search_tools were this call
-	// with types pinned and were removed once callers moved (#1401).
-	b.add(toolKeySearchCapabilities, handleSearchCapabilities(toolsService))
-	b.add(toolKeyExecuteTool, handleExecuteTool(toolsService))
 
 	// The lifecycle tools are registered straight onto the server by the tracing
 	// adapter rather than through the builder. Claim their advertised names all
@@ -238,17 +192,13 @@ func newMCPServerForProfile(
 	b.claimGatewayNames()
 
 	b.addExtras()
-	// Through the builder, like every business tool: the compact profile does
-	// not publish these two, and only what the builder assembled is reachable
-	// through its gateway. Registering them straight onto the server kept them
-	// out of that catalogue, so the compact entry could not run code at all.
-	addInlinePTCTools(b, localeBundle, locale, sandboxPort)
 	b.verifyDecoratorsLanded()
 
 	var mcpServer *server.MCPServer
 	options := []server.ServerOption{
 		server.WithToolCapabilities(true),
 		server.WithInstructions(profile.instructions(localeBundle)),
+		server.WithHooks(instructionHooks(locale, profile.gateway)),
 	}
 	if profile.textResults {
 		// Outermost of all, so it projects the result the guard completed.
@@ -309,44 +259,6 @@ func newMCPServerForProfile(
 	return mcpServer, b
 }
 
-// registerInlinePTCTools incorporates run_code / run_shell into the business tool surface.
-//
-// Why merge them together instead of just leaving the independent endpoint of /mcp/ptc: In the actual test of the same retrieval type question, only.
-// The business tool is called 258k tokens 9 times, only run_code is given 8 times 108k, and both are given 3 times.
-// 96k. The model can be selected according to the nature of the task - retrieval tool, cross-table arrangement code. Annotated assertions for previously independent endpoints.
-// "Juxtaposition will degenerate the model into calling tools one by one." That judgment is wrong: business tools are inherently inherently complex for retrieval-type problems.
-// More appropriate, choose it rather than degenerate.
-//
-// Parallel also makes up for the shortcomings of "determine it first and see it later" in the code model: the model can be used first to see the real model using search_schema.
-// Return the structure and write the code accordingly without having to guess the field names based on digest.
-//
-// Not subject to EXECUTE_SKILL_ENABLED, consistent with /mcp/ptc endpoint, see the reason.
-// Instructions at rest_public_handler.go.
-//
-// Only log when installation fails: When the embedded tool metadata cannot be read, the other twenty or so business tools should not be affected.
-func addInlinePTCTools(
-	b *toolBuilder, localeBundle *mcpLocaleBundle, locale string, sandboxPort int,
-) {
-	toolkit, err := buildInlinePTCToolkit(sandboxPort, locale)
-	if err != nil {
-		log.Printf("WARN: inline PTC tools unavailable: %v; /mcp exposes business tools only", err)
-		return
-	}
-	executor := drivenadapters.NewOperatorIntegrationClient()
-	for _, tool := range toolkit.Tools {
-		// Both schema and display metadata follow the path of business tools: /mcp/info reads from the same two sources.
-		// If you put two copies in each place, they will be inconsistent sooner or later, and the purpose of /mcp/info is to make people not shake hands.
-		// Just look at the tool surface clearly. The only exception is the description - the tool surface shows the model according to the current tool table.
-		// For dynamically rendered digest, the static description in tools_meta.json is only enough for /mcp/info.
-		meta := localeBundle.ToolMeta(tool.Name)
-		meta.Description = tool.Description
-		input, output := tryLoadToolSchemas(localeBundle, tool.Name)
-		b.addWith(tool.Name, meta, input, output, handlePTCExecuteForLocale(executor, toolkit, tool, localeBundle))
-	}
-}
-
-var buildInlinePTCToolkit = InlinePTCToolkit
-
 // Prefix for this service's own `_meta` keys on a tool.
 //
 // MCP reserves modelcontextprotocol.io/ and mcp.dev/ for itself and asks
@@ -392,4 +304,28 @@ func toolDisplayMetaFields(meta ToolMeta) map[string]any {
 		fields[toolMetaKeyOrder] = meta.Order
 	}
 	return fields
+}
+
+// instructionHooks swaps in the enterprise server instructions per
+// initialize, so a licence installed after start-up takes effect without a
+// restart and an unlicensed binary keeps the community text.
+func instructionHooks(locale string, compact bool) *server.Hooks {
+	hooks := &server.Hooks{}
+	hooks.AddAfterInitialize(func(_ context.Context, _ any, _ *mcp.InitializeRequest, result *mcp.InitializeResult) {
+		override, ok := mcptool.InstructionsOverride()
+		if !ok || !override.Allowed() || result == nil {
+			return
+		}
+		render := override.Full
+		if compact {
+			render = override.Compact
+		}
+		if render == nil {
+			return
+		}
+		if text := render(locale); text != "" {
+			result.Instructions = text
+		}
+	})
+	return hooks
 }

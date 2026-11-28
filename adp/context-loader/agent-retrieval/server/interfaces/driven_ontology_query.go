@@ -373,23 +373,9 @@ type DrivenOntologyQuery interface {
 	QueryObjectInstances(ctx context.Context, req *QueryObjectInstancesReq) (resp *QueryObjectInstancesResp, err error)
 	// QueryLogicProperties queries logic property values
 	QueryLogicProperties(ctx context.Context, req *QueryLogicPropertiesReq) (resp *QueryLogicPropertiesResp, err error)
-	// QueryActions queries actions
-	QueryActions(ctx context.Context, req *QueryActionsRequest) (resp *QueryActionsResponse, err error)
-	// ExecuteActions executes an action type (async), returning an execution id
-	ExecuteActions(ctx context.Context, req *ExecuteActionsRequest) (resp *ExecuteActionsResponse, err error)
-	// GetActionExecution retrieves a single execution's status and results by execution id
-	GetActionExecution(ctx context.Context, req *GetActionExecutionRequest) (resp map[string]any, err error)
-	// ListActionExecutions lists action execution history with optional filters and pagination
-	ListActionExecutions(ctx context.Context, req *ListActionExecutionsRequest) (resp map[string]any, err error)
 	// QueryInstanceSubgraph queries object subgraph along caller-supplied type paths
 	QueryInstanceSubgraph(ctx context.Context, req *QueryInstanceSubgraphReq) (resp *QueryInstanceSubgraphResp, err error)
 	// ExploreSubgraph explores an object subgraph from a source object type, by
 	// direction and hop count, without the caller having to know the topology
 	ExploreSubgraph(ctx context.Context, req *ExploreSubgraphReq) (resp *ExploreSubgraphResp, err error)
-	// QueryMetricData computes one object metric V1 by its own definition
-	// (POST .../object-metrics/{metric_id}/data).
-	QueryMetricData(ctx context.Context, knID, branch, metricID string, version int,
-		req *ObjectMetricQuery) (resp *MetricQueryDownstreamResp, err error)
-	DrillThroughMetricData(ctx context.Context, knID, branch, metricID string, version int,
-		req *MetricDrillThroughReq) (resp *MetricDrillThroughResp, err error)
 }

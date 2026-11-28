@@ -81,10 +81,6 @@ spec:
               - name: TZ
                 value: {{ .Values.env.timezone }}
             {{- end}}
-            {{- if .Values.skill }}
-              - name: EXECUTE_SKILL_ENABLED
-                value: {{ .Values.skill.executeEnabled | default false | quote }}
-            {{- end}}
             {{- if .Values.depServices.rds.type}}
               - name: DB_TYPE
                 value: {{ .Values.depServices.rds.type | quote }}
@@ -93,8 +89,9 @@ spec:
               - name: CONTEXT_LOADER_RESOURCE_FILTER_CHUNK_SIZE
                 value: {{ .Values.auth.resourceFilterChunkSize | default 200 | quote }}
             {{- end}}
-              - name: PTC_SANDBOX_MCP_URL
-                value: {{ printf "http://%s.%s.svc.cluster.local:%v/api/agent-retrieval/v1/mcp/" .Release.Name .Values.namespace .Values.service.sandboxPort | quote }}
+            {{- range .Values.extraEnv }}
+              - {{ toYaml . | nindent 16 | trim }}
+            {{- end }}
               - name: BKN_TRACE_CORE_URL
                 value: {{ required "observability.lifecycle.core_url is required" .Values.observability.lifecycle.core_url | quote }}
               - name: BKN_TRACE_INTERACTION_FINISH_TIMEOUT_MS

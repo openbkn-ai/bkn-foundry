@@ -290,24 +290,6 @@ func (stubLogicPropertyResolverHandler) ResolveLogicProperties(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-type stubActionRecallHandler struct{}
-
-func (stubActionRecallHandler) GetActionInfo(c *gin.Context) {
-	c.Status(http.StatusOK)
-}
-
-func (stubActionRecallHandler) ExecuteAction(c *gin.Context) {
-	c.Status(http.StatusOK)
-}
-
-func (stubActionRecallHandler) GetActionExecution(c *gin.Context) {
-	c.Status(http.StatusOK)
-}
-
-func (stubActionRecallHandler) ListActionExecutions(c *gin.Context) {
-	c.Status(http.StatusOK)
-}
-
 type stubQueryObjectInstanceHandler struct{}
 
 func (stubQueryObjectInstanceHandler) QueryObjectInstance(c *gin.Context) {
@@ -341,18 +323,6 @@ func (stubKnSearchHandler) KnSearch(c *gin.Context) {
 	c.String(http.StatusOK, "ok")
 }
 
-type stubKnSkillsHandler struct{}
-
-func (stubKnSkillsHandler) ListSkills(c *gin.Context)      { c.Status(http.StatusOK) }
-func (stubKnSkillsHandler) GetSkillContent(c *gin.Context) { c.Status(http.StatusOK) }
-func (stubKnSkillsHandler) ReadSkillFile(c *gin.Context)   { c.Status(http.StatusOK) }
-func (stubKnSkillsHandler) ExecuteSkill(c *gin.Context)    { c.Status(http.StatusOK) }
-
-type stubKnToolsHandler struct{}
-
-func (stubKnToolsHandler) SearchCapabilities(c *gin.Context) { c.Status(http.StatusOK) }
-func (stubKnToolsHandler) ExecuteTool(c *gin.Context)        { c.Status(http.StatusOK) }
-
 type stubKnQueryToolsHandler struct{}
 
 func (stubKnQueryToolsHandler) RunCypher(c *gin.Context)             { c.Status(http.StatusOK) }
@@ -372,13 +342,10 @@ func TestRestPublicHandler_AppliesResponseFormatMiddleware(t *testing.T) {
 		handler := &restPublicHandler{
 			Hydra:                          stubPublicHydra{},
 			KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-			KnActionRecallHandler:          stubActionRecallHandler{},
 			KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 			KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 			KnSearchHandler:                stubKnSearchHandler{},
 			KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-			KnSkillsHandler:                stubKnSkillsHandler{},
-			KnToolsHandler:                 stubKnToolsHandler{},
 			LifecycleClient:                inProcessLifecycleClient(t),
 			Logger:                         logger.DefaultLogger(),
 		}

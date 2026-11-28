@@ -9,7 +9,6 @@ package interfaces
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
@@ -155,36 +154,10 @@ type ObjectType struct {
 	// Aliases are other names of the object type (BKN spec 3.0 §6.8). search_schema surfaces them.
 	Aliases []string `json:"aliases,omitempty"`
 
-	// RelatedMetrics are published Object Metrics V1 owned by this object type.
-	// get_object_types fills this list for caller-visible definitions.
-	RelatedMetrics []*RelatedMetric `json:"related_metrics,omitempty"`
-	// RelatedMetricCount is the same information one number wide, for the get_kn_detail
-	// summary: enough to decide whether drilling into this object type is worth it.
-	RelatedMetricCount int `json:"related_metric_count,omitzero"`
-
 	// DataPropertyCount and LogicPropertyCount stand in for the property lists when a
 	// get_kn_detail answer was too large to carry them (see ReduceToOutline).
 	DataPropertyCount  int `json:"data_property_count,omitzero"`
 	LogicPropertyCount int `json:"logic_property_count,omitzero"`
-}
-
-// RelatedMetric is one published object-metric version advertised by get_object_types.
-//
-// It carries what an agent needs to *choose* a metric — what it measures, in which
-// unit, sliceable by which dimensions — and stops there. The calculation formula is
-// deliberately absent: the whole point of query_metric is that the agent does not
-// reimplement the formula, it names the metric and lets ontology-query apply it.
-type RelatedMetric struct {
-	ID                 string                    `json:"id"`
-	Version            int                       `json:"version"`
-	Name               string                    `json:"name"`
-	Comment            string                    `json:"comment,omitempty"`
-	MetricType         string                    `json:"metric_type,omitempty"`
-	Unit               string                    `json:"unit,omitempty"`
-	UnitType           string                    `json:"unit_type,omitempty"`
-	OwnerObjectTypeID  string                    `json:"owner_object_type_id"`
-	AnalysisDimensions []ObjectMetricPropertyRef `json:"analysis_dimensions,omitempty"`
-	TimeDimensions     []ObjectMetricPropertyRef `json:"time_dimensions,omitempty"`
 }
 
 // RelationType Relation type structure definition
@@ -273,22 +246,6 @@ func (r *RelationType) MayHaveFallback() bool {
 	return r.Constraints == nil || len(r.Constraints.Characteristics) == 0
 }
 
-// ActionType Action type structure definition
-type ActionType struct {
-	ModuleType string   `json:"module_type,omitempty"` // Module type
-	ID         string   `json:"id"`                    // Action type ID
-	Name       string   `json:"name"`                  // Action type name
-	Tags       []string `json:"tags,omitempty"`        // Tags
-	Comment    string   `json:"comment,omitempty"`     // Comment
-	Score      float64  `json:"_score,omitzero"`       // Score
-
-	ObjectTypeID string `json:"object_type_id"` // Object type ID bound to action type
-	// Lifecycle says whether the action type is still in use (BKN spec 3.0 §4.3); nil is active.
-	Lifecycle *Lifecycle `json:"lifecycle,omitempty"`
-	// Aliases are other names of the action type (BKN spec 3.0 §8.2). search_schema surfaces them.
-	Aliases []string `json:"aliases,omitempty"`
-}
-
 // ConceptGroup BKN concept group structure used by exported knowledge-network detail.
 //
 // Tags and Comment carry the group's semantics. BKN stores them (t_concept_group
@@ -306,7 +263,6 @@ type ConceptGroup struct {
 	ObjectTypeIDs []string        `json:"object_type_ids,omitempty"`
 	ObjectTypes   []*ObjectType   `json:"object_types,omitempty"`
 	RelationTypes []*RelationType `json:"relation_types,omitempty"`
-	ActionTypes   []*ActionType   `json:"action_types,omitempty"`
 }
 
 type KnCondValueFrom string
@@ -364,34 +320,6 @@ type RelationTypeConcepts struct {
 	TotalCount int64           `json:"total_count,omitzero"` // Total count
 }
 
-// ActionTypeConcepts Action type concepts list
-type ActionTypeConcepts struct {
-	Entries    []*ActionType `json:"entries"`              // Action type data
-	TotalCount int64         `json:"total_count,omitzero"` // Total count
-}
-
-// MetricType Metric type structure definition
-type MetricType struct {
-	ID                 string `json:"id"`                            // Metric ID
-	Version            int    `json:"version,omitzero"`              // Published object-metric version
-	Name               string `json:"name"`                          // Metric name
-	Comment            string `json:"comment,omitempty"`             // Metric comment
-	UnitType           string `json:"unit_type,omitempty"`           // Unit type
-	Unit               string `json:"unit,omitempty"`                // Unit
-	MetricType         string `json:"metric_type"`                   // Metric type
-	ScopeType          string `json:"scope_type"`                    // Scope type
-	ScopeRef           string `json:"scope_ref"`                     // Scope ref
-	TimeDimension      any    `json:"time_dimension,omitempty"`      // Time dimension
-	CalculationFormula any    `json:"calculation_formula,omitempty"` // Legacy calculation formula, absent on V1 metrics
-	AnalysisDimensions any    `json:"analysis_dimensions,omitempty"` // Analysis dimensions
-}
-
-// MetricTypeConcepts Metric type concepts list
-type MetricTypeConcepts struct {
-	Entries    []*MetricType `json:"entries"`              // Metric type data
-	TotalCount int64         `json:"total_count,omitzero"` // Total count
-}
-
 // KnowledgeNetworkDetail Knowledge network detail with full schema
 type KnowledgeNetworkDetail struct {
 	ID            string          `json:"id"`             // Knowledge network ID
@@ -400,23 +328,10 @@ type KnowledgeNetworkDetail struct {
 	ConceptGroups []*ConceptGroup `json:"concept_groups"` // Concept groups
 	ObjectTypes   []*ObjectType   `json:"object_types"`   // Object types
 	RelationTypes []*RelationType `json:"relation_types"` // Relation types
-	ActionTypes   []*ActionType   `json:"action_types"`   // Action types
-	// MountedCapabilities counts what the network mounted, by kind. This tool answers "what is
-	// this network", and without it the answer stopped at the concept model: a network with three
-	// Skills and twenty one tools read as one that had none, and an agent had no reason to go
-	// looking. The platform's own export format carries these as part of the network, so leaving
-	// them out here made two surfaces disagree about what a knowledge network is.
-	//
-	// Counts, not the catalogue, for the same reason RelatedMetricCount is: enough to know the
-	// layer is there and worth a call to search_capabilities, without carrying an input schema per
-	// tool into every "describe this network" answer.
-	MountedCapabilities *MountedCapabilityCounts `json:"mounted_capabilities,omitempty"`
-
-	// The three counts appear only on the navigation shell -- see ReduceToNavigationShell.
+	// The two counts appear only on the navigation shell -- see ReduceToNavigationShell.
 	// On every other answer the arrays are the count, so repeating it would be noise.
 	ObjectTypeCount   int `json:"object_type_count,omitzero"`
 	RelationTypeCount int `json:"relation_type_count,omitzero"`
-	ActionTypeCount   int `json:"action_type_count,omitzero"`
 	// Notice appears whenever the answer carries less than the level asked for: on the
 	// navigation shell, and on an outline (see FitWithin).
 	Notice string `json:"notice,omitempty"`
@@ -434,57 +349,7 @@ func (d KnowledgeNetworkDetail) MarshalJSON() ([]byte, error) {
 		detail
 		ObjectTypes   *[]*ObjectType   `json:"object_types"`
 		RelationTypes *[]*RelationType `json:"relation_types"`
-		ActionTypes   *[]*ActionType   `json:"action_types"`
 	}{detail: detail(d)})
-}
-
-// MountedCapabilityCounts is how many capabilities of each kind a network has mounted.
-//
-// It is a property of the network rather than of the caller, like RelatedMetricCount: which
-// capabilities this account may see or run is search_capabilities' question, and answering it in
-// two places would be two answers to maintain.
-type MountedCapabilityCounts struct {
-	Total    int `json:"total"`
-	Skill    int `json:"skill"`
-	Function int `json:"function"`
-	MCPTool  int `json:"mcp_tool"`
-}
-
-// AttachMountedCapabilities records what the network mounted, by kind.
-//
-// Left absent rather than zeroed when the bindings could not be read: absent means unknown, a
-// present zero means the network really has mounted nothing. Collapsing the two would tell an
-// agent a network is empty because a lookup failed.
-func (d *KnowledgeNetworkDetail) AttachMountedCapabilities(refs []*CapabilityRef) {
-	if d == nil {
-		return
-	}
-	d.MountedCapabilities = CountMountedCapabilities(refs)
-}
-
-// CountMountedCapabilities tallies bindings by kind, ignoring anything malformed.
-//
-// A binding with no capability id is not a mount anyone can act on, and counting it would promise
-// a capability search_capabilities will never return.
-func CountMountedCapabilities(refs []*CapabilityRef) *MountedCapabilityCounts {
-	counts := &MountedCapabilityCounts{}
-	for _, ref := range refs {
-		if ref == nil || strings.TrimSpace(ref.CapabilityID) == "" {
-			continue
-		}
-		switch ref.CapabilityType {
-		case CapabilityTypeSkill:
-			counts.Skill++
-		case CapabilityTypeFunction:
-			counts.Function++
-		case CapabilityTypeMCPTool:
-			counts.MCPTool++
-		default:
-			continue
-		}
-		counts.Total++
-	}
-	return counts
 }
 
 // MaxSummaryObjectTypes is the size past which get_kn_detail answers with the
@@ -535,10 +400,8 @@ func (d *KnowledgeNetworkDetail) ReduceToNavigationShell() {
 	}
 	d.ObjectTypeCount = len(d.ObjectTypes)
 	d.RelationTypeCount = len(d.RelationTypes)
-	d.ActionTypeCount = len(d.ActionTypes)
 	d.ObjectTypes = nil
 	d.RelationTypes = nil
-	d.ActionTypes = nil
 	d.navigationShell = true
 }
 
@@ -602,7 +465,6 @@ func (d *KnowledgeNetworkDetail) Slim(level string) {
 		}
 		g.ObjectTypes = nil
 		g.RelationTypes = nil
-		g.ActionTypes = nil
 	}
 	for _, o := range d.ObjectTypes {
 		if o != nil {
@@ -614,25 +476,12 @@ func (d *KnowledgeNetworkDetail) Slim(level string) {
 			r.Score = 0
 		}
 	}
-	for _, a := range d.ActionTypes {
-		if a != nil {
-			a.Score = 0
-			a.Aliases = nil
-		}
-	}
 	// Property and relation declarations are search_schema's to surface; no level of this answer
 	// carries them, except lifecycle and the fallback marking (see OmitRelationDeclarations).
 	OmitPropertyDeclarations(d.ObjectTypes)
 	OmitRelationDeclarations(d.RelationTypes)
 	if level == DetailLevelFull {
 		return
-	}
-	for _, a := range d.ActionTypes {
-		if a == nil {
-			continue
-		}
-		a.ModuleType = ""
-		a.Comment = ""
 	}
 	for _, o := range d.ObjectTypes {
 		if o == nil {
@@ -964,39 +813,14 @@ type BknBackendAccess interface {
 	SearchRelationTypes(ctx context.Context, query *QueryConceptsReq) (releationTypes *RelationTypeConcepts, err error)
 	// GetRelationTypeDetail Get relation type details
 	GetRelationTypeDetail(ctx context.Context, knID string, rtIDs []string, includeDetail bool) ([]*RelationType, error)
-
-	// SearchActionTypes Search action types
-	SearchActionTypes(ctx context.Context, query *QueryConceptsReq) (actionTypes *ActionTypeConcepts, err error)
-	// GetActionTypeDetail Get action type details
-	GetActionTypeDetail(ctx context.Context, knID string, atIDs []string, includeDetail bool) ([]*ActionType, error)
-
-	// SearchMetricTypes searches published Object Metrics V1 definitions.
-	SearchMetricTypes(ctx context.Context, query *QueryConceptsReq) (metricTypes *MetricTypeConcepts, err error)
-
-	// ListMetricsByObjectTypes enumerates caller-visible published Object Metrics V1
-	// definitions owned by the given object types.
-	//
-	// SearchMetricTypes performs text recall over the same registry; this operation
-	// returns all visible metrics owned by the requested object types.
-	ListMetricsByObjectTypes(ctx context.Context, knID string, otIDs []string) ([]*RelatedMetric, error)
-
-	// ListKNCapabilities returns the Skills and Function tools bound to one knowledge network
-	// branch. capabilityType narrows the answer to "skill" or "function"; empty returns both.
-	//
-	// An empty list means the branch has bound nothing, and callers must treat it as an empty
-	// scope rather than an unrestricted one. That is the whole point of the switch away from
-	// object-type recall: the old "no relation type means the whole network" rule made an
-	// unconfigured network look maximally permissive.
-	ListKNCapabilities(ctx context.Context, knID, branch, capabilityType string) ([]*CapabilityRef, error)
 }
 
-// BranchBknBackendAccess is required when metric discovery names a non-main
+// BranchBknBackendAccess is required when discovery names a non-main
 // branch. Legacy readers continue to serve the default main branch only.
 type BranchBknBackendAccess interface {
 	GetKnowledgeNetworkDetailBranch(ctx context.Context, knID, branch string) (*KnowledgeNetworkDetail, error)
 	ListObjectTypesBranch(ctx context.Context, knID, branch string, offset, limit int) (*ObjectTypePage, error)
 	GetObjectTypeDetailBranch(ctx context.Context, knID, branch string, otIDs []string, includeDetail bool) ([]*ObjectType, error)
-	ListMetricsByObjectTypesBranch(ctx context.Context, knID, branch string, otIDs []string) ([]*RelatedMetric, error)
 }
 
 // KNProxyResolver is implemented by BKN clients used on managed execution
@@ -1032,19 +856,6 @@ type ValueTypeEnum struct {
 	Deprecated bool   `json:"deprecated,omitzero"`
 }
 
-// CapabilityRef is one capability a knowledge network branch has bound. Only the reference
-// travels: the master data lives in the execution factory, and Context Loader reads it there
-// directly, so having bkn-backend fill in names would only add a hop.
-//
-// A skill is identified by CapabilityID alone; a function needs BoxID too, because a tool id is
-// scoped to its box.
-type CapabilityRef struct {
-	ID             string `json:"id"`
-	CapabilityType string `json:"capability_type"`
-	BoxID          string `json:"box_id"`
-	CapabilityID   string `json:"capability_id"`
-}
-
 // KNProxyBinding identifies one exact server-derived capability grant source.
 type KNProxyBinding struct {
 	KNID       string `json:"-"`
@@ -1056,22 +867,12 @@ type KNProxyBinding struct {
 }
 
 const (
-	KNProxyChildTypeCapability = "capability_binding"
-	// KNProxyChildTypeActionType binds an action type to the Tool box or MCP
-	// server its action source names. Context Loader uses it only to read that
-	// target's invocation contract; running the action stays with ontology-query.
-	KNProxyChildTypeActionType = "action_type"
 	// KNProxyChildTypeLogicProperty binds an object type's logic property to the
 	// Tool box its tool data source names. Context Loader uses it only to read
 	// that tool's definition; running it stays with ontology-query.
 	KNProxyChildTypeLogicProperty = "logic_property"
 	KNProxyTargetTypeToolBox      = "tool_box"
-	KNProxyTargetTypeFunction     = "function"
-	KNProxyTargetTypeMCP          = "mcp"
-	// KNProxyTargetTypeSkill is a Skill mounted on the network. The proxy only
-	// reads it, relying on its execute grant; running a Skill stays caller-scoped.
-	KNProxyTargetTypeSkill  = "skill"
-	KNProxyOperationExecute = "execute"
+	KNProxyOperationExecute       = "execute"
 )
 
 // KNProxyAccount is the runtime subset of BKN's managed proxy mapping.
@@ -1083,15 +884,6 @@ type KNProxyAccount struct {
 	Version          int64  `json:"version"`
 	SyncStatus       string `json:"sync_status"`
 }
-
-// Capability types a knowledge network can bind.
-const (
-	CapabilityTypeSkill    = "skill"
-	CapabilityTypeFunction = "function"
-	// CapabilityTypeMCPTool is one tool of an MCP Server, addressed by (mcp_id, tool_name) and
-	// executed through the MCP proxy rather than the toolbox proxy.
-	CapabilityTypeMCPTool = "mcp_tool"
-)
 
 // OmitPropertyDeclarations clears the BKN spec 3.0 property declarations and the object type and
 // property aliases from the given object types. Only search_schema surfaces them; get_kn_detail

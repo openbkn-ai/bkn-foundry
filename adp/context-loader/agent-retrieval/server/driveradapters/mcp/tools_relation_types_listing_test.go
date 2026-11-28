@@ -16,7 +16,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // relationListingBackend answers relation type listings and reads, and records what
@@ -388,7 +387,7 @@ func TestListingThatFindsNothingSaysTotalCountZero(t *testing.T) {
 		assertListingTotalZero(t, "relation types/"+format, "relation_types", result)
 
 		objects := &listingBknBackend{total: 0}
-		handler := handleGetObjectTypes(objects, knmetrics.NewKnMetricsServiceWith(nil, objects, nil), nil)
+		handler := handleGetObjectTypes(objects, nil)
 		result, err = handler(context.Background(), mcpReq(map[string]any{
 			"kn_id": "kn-1", "branch": "main", "response_format": format,
 		}))

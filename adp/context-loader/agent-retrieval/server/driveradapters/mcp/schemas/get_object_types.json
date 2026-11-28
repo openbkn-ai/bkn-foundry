@@ -15,13 +15,17 @@
         "type": "string",
         "description": "知识网络 ID，来自 list_knowledge_networks 或 get_kn_detail，不可凭名称猜测。"
       },
-      "branch": {"type": "string", "default": "main", "description": "对象类与关联指标所属的知识网络分支；省略时使用 main。"},
+      "branch": {
+        "type": "string",
+        "default": "main",
+        "description": "对象类所属的知识网络分支；省略时使用 main。"
+      },
       "ids": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "要展开的对象类 id（取自 get_kn_detail summary 的 object_types[].id、search_schema，或本工具的列举模式）。支持多个，一次批量取回完整定义。**不传 ids 就是按 offset/limit 列举该网络的对象类索引**——只给 id/name/comment/tags/data_source，其中 comment 只是前 120 字的摘要，不含字段与指标；网络超过 get_kn_detail 的上限时它只回导航壳，那条路拿不到 id，这里是唯一的枚举入口。挑好之后再把 id 传回本工具取完整定义。传了 ids 则 offset/limit 无效。"
+        "description": "要展开的对象类 id（取自 get_kn_detail summary 的 object_types[].id、search_schema，或本工具的列举模式）。支持多个，一次批量取回完整定义。**不传 ids 就是按 offset/limit 列举该网络的对象类索引**——只给 id/name/comment/tags/data_source，其中 comment 只是前 120 字的摘要，不含字段；网络超过 get_kn_detail 的上限时它只回导航壳，那条路拿不到 id，这里是唯一的枚举入口。挑好之后再把 id 传回本工具取完整定义。传了 ids 则 offset/limit 无效。"
       },
       "offset": {
         "type": "integer",
@@ -92,12 +96,12 @@
                   },
                   "type": {
                     "type": "string",
-                    "description": "metric（已建模指标）或 tool（挂载工具）"
+                    "description": "逻辑属性的类型，取值 cypher"
                   },
                   "data_source": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "取数来源；tool 类型含 box_id / tool_id"
+                    "description": "取数来源：type=cypher，statement 为只读 Cypher 语句；参数见 parameters"
                   },
                   "parameters": {
                     "type": "array",
@@ -133,7 +137,7 @@
           },
           "additionalProperties": true
         },
-        "description": "对象类完整定义，含 data_properties、logic_properties 和 related_metrics。related_metrics 仅列当前账号可见的已发布对象指标 V1，含 id/version/name/metric_type 等；调用 query_metric 时须同时传 id 与 version，查询条件按该版本 query_capabilities 构造。对象类独立定义的逻辑属性可用 get_logic_properties_values。列举模式只有对象类索引条目，不含属性和指标；按 id 再取完整定义。"
+        "description": "对象类完整定义，含 data_properties 和 logic_properties。对象类独立定义的逻辑属性可用 get_logic_properties_values。列举模式只有对象类索引条目，不含属性；按 id 再取完整定义。"
       },
       "missing": {
         "type": "array",

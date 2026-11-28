@@ -27,29 +27,25 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kncypher"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knschema"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/objectpermission"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/permission"
 )
 
 // KnQueryToolsHandler is the REST entry for run_cypher, list_knowledge_networks,
-// get_kn_detail, get_object_types, get_relation_types and query_metric.
+// get_kn_detail, get_object_types, and get_relation_types.
 type KnQueryToolsHandler interface {
 	RunCypher(c *gin.Context)
 	ListKnowledgeNetworks(c *gin.Context)
 	GetKnDetail(c *gin.Context)
 	GetObjectTypes(c *gin.Context)
 	GetRelationTypes(c *gin.Context)
-	QueryMetric(c *gin.Context)
 }
 
 type knQueryToolsHandler struct {
 	logger       interfaces.Logger
 	cypher       kncypher.KnCypherService
 	bknBackend   interfaces.BknBackendAccess
-	metrics      knmetrics.KnMetricsService
 	schemaAccess interfaces.ObjectSchemaAccess
-	knAuthz      interfaces.KnowledgeNetworkAuthorizer
 }
 
 var (
@@ -65,9 +61,7 @@ func NewKnQueryToolsHandler() KnQueryToolsHandler {
 			logger:       conf.GetLogger(),
 			cypher:       kncypher.NewKnCypherService(),
 			bknBackend:   drivenadapters.NewBknBackendAccess(),
-			metrics:      knmetrics.NewKnMetricsService(),
 			schemaAccess: drivenadapters.NewObjectSchemaAccess(),
-			knAuthz:      permission.NewKnowledgeNetworkAuthorizer(conf),
 		}
 	})
 	return handler
@@ -145,7 +139,7 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 	if detailLevel == "" {
 		detailLevel = interfaces.DetailLevelSummary
 	}
-	resp, err := knmetrics.NetworkDetailForBranch(ctx, h.bknBackend, req.KnID, req.Branch)
+	resp, err := knschema.NetworkDetailForBranch(ctx, h.bknBackend, req.KnID, req.Branch)
 	if err != nil {
 		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] failed: %v", err)
 		rest.ReplyError(c, err)
@@ -168,7 +162,7 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 		resp.Notice = notice(interfaces.KnDetailReductionShell)
 	} else {
 		// The listing carries summaries without properties; read the definitions first.
-		resp.ObjectTypes, err = knmetrics.WithObjectTypeDefinitions(ctx, h.bknBackend, req.KnID, req.Branch, resp.ObjectTypes)
+		resp.ObjectTypes, err = knschema.WithObjectTypeDefinitions(ctx, h.bknBackend, req.KnID, req.Branch, resp.ObjectTypes)
 		if err != nil {
 			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] object type definitions unreadable: %v", err)
 			rest.ReplyError(c, err)
@@ -180,24 +174,6 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 			rest.ReplyError(c, err)
 			return
 		}
-		// Only the count is attached but not the details: it is enough for the Agent to judge which object type is worthy of drill-down metrics.
-		if err := h.metrics.AttachRelatedMetricCounts(ctx, req.KnID, resp.ObjectTypes, req.Branch); err != nil {
-			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] metric authorization failed: %v", err)
-			rest.ReplyError(c, err)
-			return
-		}
-	}
-	// The mounted Skills and tools, counted like the metrics above — but gated first. Those
-	// counts inherit their scope from object types that already survived FilterObjectTypes; the
-	// bindings have none, and are read with this service's identity, so every other reader of
-	// them authorizes the caller first. A refusal omits the field rather than failing the call:
-	// absent means unknown, which is what it must also mean for a list this call could not read.
-	if err := h.knAuthz.AuthorizeRead(ctx, req.KnID); err != nil {
-		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] capability counts withheld: %v", err)
-	} else if refs, err := h.bknBackend.ListKNCapabilities(ctx, req.KnID, req.Branch, ""); err == nil {
-		resp.AttachMountedCapabilities(refs)
-	} else {
-		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] capability bindings unreadable: %v", err)
 	}
 	resp.Slim(detailLevel)
 	// The same bound as the MCP tool, measured in the format this route replies in.
@@ -287,7 +263,7 @@ func (h *knQueryToolsHandler) GetObjectTypes(c *gin.Context) {
 			clamped bool
 		)
 		offset, limit, clamped = interfaces.ResolveObjectTypePage(req.Offset, req.Limit)
-		page, listErr := knmetrics.ObjectTypesForBranch(ctx, h.bknBackend, knID, req.Branch, offset, limit)
+		page, listErr := knschema.ObjectTypesForBranch(ctx, h.bknBackend, knID, req.Branch, offset, limit)
 		if listErr != nil {
 			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetObjectTypes] list failed: %v", listErr)
 			rest.ReplyError(c, listErr)
@@ -303,7 +279,7 @@ func (h *knQueryToolsHandler) GetObjectTypes(c *gin.Context) {
 			}
 			notice = localizedText
 		}
-	} else if matched, err = knmetrics.ObjectTypeDetailForBranch(ctx, h.bknBackend, knID, req.Branch, req.IDs, true); err != nil {
+	} else if matched, err = knschema.ObjectTypeDetailForBranch(ctx, h.bknBackend, knID, req.Branch, req.IDs, true); err != nil {
 		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetObjectTypes] failed: %v", err)
 		rest.ReplyError(c, err)
 		return
@@ -320,12 +296,6 @@ func (h *knQueryToolsHandler) GetObjectTypes(c *gin.Context) {
 			return
 		}
 		objectpermission.TrimObjectTypesToIndexBackedOps(matched)
-		// OT-first step 2: scoped metrics with unbound logical properties are only visible here.
-		if err := h.metrics.AttachRelatedMetrics(ctx, knID, matched, req.Branch); err != nil {
-			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetObjectTypes] metric authorization failed: %v", err)
-			rest.ReplyError(c, err)
-			return
-		}
 	}
 
 	// Property declarations are search_schema's to surface (#2260).
@@ -386,7 +356,7 @@ func (h *knQueryToolsHandler) GetRelationTypes(c *gin.Context) {
 		var limit int
 		var clamped bool
 		offset, limit, clamped = interfaces.ResolveObjectTypePage(req.Offset, req.Limit)
-		page, listErr := knmetrics.RelationTypesForBranch(ctx, h.bknBackend, knID, req.Branch, req.ObjectTypeIDs, offset, limit)
+		page, listErr := knschema.RelationTypesForBranch(ctx, h.bknBackend, knID, req.Branch, req.ObjectTypeIDs, offset, limit)
 		if listErr != nil {
 			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetRelationTypes] list failed: %v", listErr)
 			rest.ReplyError(c, listErr)
@@ -399,7 +369,7 @@ func (h *knQueryToolsHandler) GetRelationTypes(c *gin.Context) {
 			notice = renderNotice(lang, "agentRetrieval.Detail.RelationTypePageLimitClamped",
 				map[string]any{"Arg1": req.Limit, "Arg2": interfaces.MaxObjectTypePageSize, "Arg3": limit})
 		}
-	} else if matched, err = knmetrics.RelationTypeDetailForBranch(ctx, h.bknBackend, knID, req.Branch, req.IDs, true); err != nil {
+	} else if matched, err = knschema.RelationTypeDetailForBranch(ctx, h.bknBackend, knID, req.Branch, req.IDs, true); err != nil {
 		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetRelationTypes] failed: %v", err)
 		rest.ReplyError(c, err)
 		return
@@ -442,35 +412,4 @@ func renderNotice(lang i18n.Language, key string, args map[string]any) string {
 		logger.Errorf("localized message rendering failed: %v", err)
 	}
 	return text
-}
-
-// QueryMetric takes the number according to the metric's own semantics (step 3 of the OT-first path).
-//
-// Separate from get_logic_properties_values: instance level, which one has bound logical properties; class level, or unbound.
-// Logical attributes go this way. Neither should be re-derived in a query - the semantics is in MetricDefinition.
-func (h *knQueryToolsHandler) QueryMetric(c *gin.Context) {
-	ctx := c.Request.Context()
-	req := &interfaces.QueryMetricReq{}
-	if err := common.BindJSON(c.Request.Body, req); err != nil {
-		rest.ReplyError(c, errors.DefaultHTTPError(ctx, http.StatusBadRequest, err.Error()))
-		return
-	}
-	if req.KnID == "" {
-		req.KnID = c.GetHeader("X-Kn-ID")
-	}
-
-	resp, err := h.metrics.QueryMetric(ctx, req)
-	if err != nil {
-		h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#QueryMetric] kn=%s metric=%s failed: %v",
-			req.KnID, req.MetricID, err)
-		if httpErr, ok := err.(*httperrors.HTTPError); ok {
-			rest.ReplyError(c, httpErr)
-			return
-		}
-		// Errors in input parameters (missing kn_id / metric_id, contradictory time windows) are all the fault of the caller.
-		rest.ReplyError(c, errors.DefaultHTTPError(ctx, http.StatusBadRequest, err.Error()))
-		return
-	}
-	bkntrace.EmitQueryMetricEvents(ctx, h.logger, req, resp)
-	rest.ReplyOK(c, http.StatusOK, resp)
 }

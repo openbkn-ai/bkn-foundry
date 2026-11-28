@@ -47,19 +47,16 @@ func newDetailFixture() *KnowledgeNetworkDetail {
 		TargetObjectType:   map[string]any{"name": "order"},
 		MappingRules:       []any{map[string]any{"from": "a", "to": "b"}},
 	}
-	act := &ActionType{ID: "at_cancel", Name: "cancel", ObjectTypeID: "ot_order"}
 	return &KnowledgeNetworkDetail{
 		ID: "kn-1", Name: "sales", Comment: "c",
 		ObjectTypes:   []*ObjectType{obj},
 		RelationTypes: []*RelationType{rel},
-		ActionTypes:   []*ActionType{act},
 		ConceptGroups: []*ConceptGroup{{
 			ID: "cg1", Name: "core", ObjectTypeIDs: []string{"ot_order"},
 			Tags:          []string{"sales", "core"},
 			Comment:       "orders and their customers",
 			ObjectTypes:   []*ObjectType{obj}, // duplicate of top-level
 			RelationTypes: []*RelationType{rel},
-			ActionTypes:   []*ActionType{act},
 		}},
 	}
 }
@@ -100,7 +97,6 @@ func TestSlim_Summary(t *testing.T) {
 		convey.So(g.ObjectTypeIDs, convey.ShouldResemble, []string{"ot_order"})
 		convey.So(g.ObjectTypes, convey.ShouldBeNil)
 		convey.So(g.RelationTypes, convey.ShouldBeNil)
-		convey.So(g.ActionTypes, convey.ShouldBeNil)
 		// The group semantics are the whole point of listing groups: an agent picks
 		// which ones to pass to search_scope.concept_groups from these, so summary
 		// must not strip them the way it strips the duplicated type arrays.
@@ -127,7 +123,6 @@ func TestSlim_Full_KeepsPropertiesButStillDedups(t *testing.T) {
 		convey.So(g.ObjectTypeIDs, convey.ShouldResemble, []string{"ot_order"})
 		convey.So(g.ObjectTypes, convey.ShouldBeNil)
 		convey.So(g.RelationTypes, convey.ShouldBeNil)
-		convey.So(g.ActionTypes, convey.ShouldBeNil)
 		convey.So(g.Tags, convey.ShouldResemble, []string{"sales", "core"})
 		convey.So(g.Comment, convey.ShouldEqual, "orders and their customers")
 	})

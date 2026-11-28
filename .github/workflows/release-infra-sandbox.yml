@@ -36,19 +36,6 @@ jobs:
     if: (github.event_name != 'create' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/'))) && !(github.event_name == 'push' && github.ref_type == 'branch' && github.event.created && startsWith(github.ref_name, 'release/'))
     uses: ./.github/workflows/reusable-version.yml
 
-  # 沙箱镜像里的 BKN 能力面是签入产物，由 context-loader 的渲染器生成。产物签入
-  # 就得有人盯着它别过期：漂了只在调用失败时才暴露，而那时错误里看不出根因。
-  bkn-tools:
-    if: (github.event_name != 'create' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/'))) && !(github.event_name == 'push' && github.ref_type == 'branch' && github.event.created && startsWith(github.ref_name, 'release/'))
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: adp/context-loader/agent-retrieval/go.mod
-          cache-dependency-path: adp/context-loader/agent-retrieval/go.sum
-      - run: make -C infra/sandbox bkn-tools-check
-
   verify:
     needs: version
     uses: ./.github/workflows/reusable-release-verify.yml
@@ -109,7 +96,7 @@ jobs:
       publish: ${{ github.event_name == 'push' || github.event_name == 'create' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
   build-template-python-basic:
-    needs: [bkn-tools, version, verify, build-python-base]
+    needs: [version, verify, build-python-base]
     uses: ./.github/workflows/reusable-container-image.yml
     secrets: inherit
     with:
@@ -124,7 +111,7 @@ jobs:
         PREINSTALL_COMMON=true
 
   build-template-multi-language:
-    needs: [bkn-tools, version, verify, build-multi-language-base]
+    needs: [version, verify, build-multi-language-base]
     uses: ./.github/workflows/reusable-container-image.yml
     secrets: inherit
     with:

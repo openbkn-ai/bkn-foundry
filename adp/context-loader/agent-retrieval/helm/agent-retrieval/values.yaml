@@ -170,12 +170,9 @@ mcpExtensionManifestURL: ""
 # activation. Calls still use the HTTP provider and authenticated user identity.
 mcpExtensionManifestJSON: ""
 
-# Master switch for skill execution capability; disabled by default.
-# When disabled, execute_skill is not assembled as an MCP tool (absent from tools/list and /mcp/info),
-# and the corresponding REST route is not registered, so the route table reflects that this deployment has no skill execution capability.
-# It sends model-generated entry commands into the sandbox. Before enabling it, verify sandbox isolation and skill authorization are configured as needed.
-skill:
-  executeEnabled: false
+# Extra container environment variables, rendered verbatim. An edition that ships
+# more tools sets its own switches here.
+extraEnv: []
 
 resources:
   requests:

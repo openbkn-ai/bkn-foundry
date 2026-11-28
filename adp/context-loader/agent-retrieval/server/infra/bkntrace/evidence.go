@@ -352,13 +352,6 @@ func EmitQueryObjectInstanceEvents(ctx context.Context, logger interfaces.Logger
 	return submitAndReturnFirstEventID(ctx, logger, req, BuildQueryObjectInstanceEvents(ctx, req, resp))
 }
 
-func EmitQueryMetricEvents(ctx context.Context, logger interfaces.Logger, req *interfaces.QueryMetricReq, resp *interfaces.QueryMetricResp) string {
-	if !EvidenceEnabled() {
-		return ""
-	}
-	return submitAndReturnFirstEventID(ctx, logger, req, BuildQueryMetricEvents(ctx, req, resp))
-}
-
 func EmitQueryInstanceSubgraphEvents(ctx context.Context, logger interfaces.Logger, req *interfaces.QueryInstanceSubgraphReq, resp *interfaces.QueryInstanceSubgraphResp) string {
 	if !EvidenceEnabled() {
 		return ""
@@ -434,7 +427,7 @@ func BuildSearchSchemaEvents(ctx context.Context, req *interfaces.SearchSchemaRe
 	refs := schemaEvidenceRefs(resolvedKnID(req), resp)
 	candidateCount := 0
 	if resp != nil {
-		candidateCount = len(resp.ObjectTypes) + len(resp.RelationTypes) + len(resp.ActionTypes) + len(resp.MetricTypes)
+		candidateCount = len(resp.ObjectTypes) + len(resp.RelationTypes)
 	}
 	return buildRetrievalEvents(ec, "context.search_schema", HashValue(strings.TrimSpace(req.Query)), candidateCount, false, refs)
 }
@@ -500,51 +493,6 @@ func BuildQueryObjectInstanceEvents(ctx context.Context, req *interfaces.QueryOb
 		candidateCount = len(resp.Data)
 	}
 	return buildRetrievalEvents(ec, "context.query_object", queryObjectConditionHash(req), candidateCount, queryObjectTruncated(req, resp), refs)
-}
-
-func BuildQueryMetricEvents(ctx context.Context, req *interfaces.QueryMetricReq, resp *interfaces.QueryMetricResp) []Event {
-	ec, ok := contextFromRequest(ctx, nil)
-	if !ok || req == nil || strings.TrimSpace(req.KnID) == "" || strings.TrimSpace(req.MetricID) == "" {
-		return nil
-	}
-	rows := []map[string]any{}
-	status := ""
-	if resp != nil {
-		status = resp.Status
-		for _, entry := range resp.Entries {
-			row := map[string]any{"dimension_cells": entry.DimensionCells, "value": entry.Value, "status": entry.Status}
-			if entry.Time != nil {
-				row["time"] = *entry.Time
-			}
-			rows = append(rows, row)
-		}
-	}
-	metricRef := fmt.Sprintf("metric:%s:%s:v%d", strings.TrimSpace(req.KnID), strings.TrimSpace(req.MetricID), req.Version)
-	truncated := resp != nil && (resp.NextCursor != "" || resp.Status == "partial")
-	payload := map[string]any{
-		"metric_ref": metricRef, "network_ref": "kn:" + strings.TrimSpace(req.KnID),
-		"branch": req.Branch, "version": req.Version, "group_by": req.Query.GroupBy, "conditions": req.Query.Filter,
-		"having": req.Query.Having, "order_by": req.Query.OrderBy,
-		"page_size": req.Query.PageSize, "cursor": req.Query.Cursor,
-		"time": req.Query.Time, "status": status,
-		"aggregation_definition": "defined_by_metric", "rows": rows, "row_count": len(rows),
-		"complete": resp != nil && !truncated, "truncated": truncated, "cardinality": "object_metric_entries",
-		"source_refs": []map[string]any{
-			controlledRef("kn:"+strings.TrimSpace(req.KnID), "knowledge_network"),
-			controlledRef(metricRef, "metric"),
-		},
-	}
-	if resp != nil {
-		payload["total_count"] = resp.TotalCount
-		payload["empty_reason"] = resp.EmptyReason
-		payload["next_cursor"] = resp.NextCursor
-	}
-	if req.Query.BucketSelection != nil {
-		payload["bucket_selection"] = req.Query.BucketSelection
-	}
-	event := buildEvent(ec, "metric.query.completed", "context.query_metric", payload, "", ec.causationEventID)
-	event["bkn.trace.schema.version"] = "2.2.0"
-	return []Event{event}
 }
 
 func BuildQueryInstanceSubgraphEvents(ctx context.Context, req *interfaces.QueryInstanceSubgraphReq, resp *interfaces.QueryInstanceSubgraphResp) []Event {
@@ -775,8 +723,7 @@ func schemaDefinitionCount(kind string, definition any) int {
 		return 0
 	}
 	if kind == "network" {
-		count, _ := mountedCapabilityTotal(definition)
-		return count
+		return networkConceptCount(definition)
 	}
 	value := reflect.ValueOf(definition)
 	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
@@ -797,24 +744,23 @@ func schemaSnapshotComplete(kind string, definition any, complete bool) bool {
 	if kind != "network" {
 		return complete
 	}
-	_, known := mountedCapabilityTotal(definition)
-	return complete && known
+	return complete
 }
 
-func mountedCapabilityTotal(definition any) (int, bool) {
+// networkConceptCount counts the object and relation types a network snapshot carries.
+func networkConceptCount(definition any) int {
 	raw, err := json.Marshal(definition)
 	if err != nil {
-		return 0, false
+		return 0
 	}
 	var snapshot struct {
-		MountedCapabilities *struct {
-			Total int `json:"total"`
-		} `json:"mounted_capabilities"`
+		ObjectTypes   []json.RawMessage `json:"object_types"`
+		RelationTypes []json.RawMessage `json:"relation_types"`
 	}
-	if err := json.Unmarshal(raw, &snapshot); err != nil || snapshot.MountedCapabilities == nil || snapshot.MountedCapabilities.Total < 0 {
-		return 0, false
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return 0
 	}
-	return snapshot.MountedCapabilities.Total, true
+	return len(snapshot.ObjectTypes) + len(snapshot.RelationTypes)
 }
 
 func buildRetrievalEvents(ec eventContext, operation, queryHash string, candidateCount int, truncated bool, refs []map[string]any) []Event {
@@ -1413,7 +1359,7 @@ func schemaEvidenceRefs(knID string, resp *interfaces.SearchSchemaResp) []map[st
 	if resp == nil || strings.TrimSpace(knID) == "" {
 		return nil
 	}
-	refs := make([]map[string]any, 0, 1+len(resp.ObjectTypes)+len(resp.RelationTypes)+len(resp.ActionTypes)+len(resp.MetricTypes))
+	refs := make([]map[string]any, 0, 1+len(resp.ObjectTypes)+len(resp.RelationTypes))
 	refs = append(refs, map[string]any{
 		"ref_id":         "kn:" + knID,
 		"ref_type":       "knowledge_network",
@@ -1424,8 +1370,6 @@ func schemaEvidenceRefs(knID string, resp *interfaces.SearchSchemaResp) []map[st
 	})
 	refs = append(refs, conceptRefs("object", "object", knID, resp.ObjectTypes)...)
 	refs = append(refs, conceptRefs("relation", "relation", knID, resp.RelationTypes)...)
-	refs = append(refs, conceptRefs("action_type", "action", knID, resp.ActionTypes)...)
-	refs = append(refs, metricConceptRefs(knID, resp.MetricTypes)...)
 	return refs
 }
 
@@ -1447,32 +1391,6 @@ func conceptRefs(kind, refType, knID string, items []any) []map[string]any {
 			"summary_hash":   HashValue(safeConceptSummary(kind, itemMap)),
 			"validity":       "observed",
 			"version_status": "unversioned",
-			"visibility":     "visible",
-		})
-	}
-	return refs
-}
-
-func metricConceptRefs(knID string, items []any) []map[string]any {
-	refs := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		itemMap, ok := asMap(item)
-		if !ok {
-			continue
-		}
-		id := firstString(itemMap, "concept_id", "id")
-		version := intValue(itemMap["version"], 0)
-		if id == "" || version < 1 {
-			continue
-		}
-		versionStatus := fmt.Sprintf("v%d", version)
-		refs = append(refs, map[string]any{
-			"ref_id":         "metric:" + knID + ":" + id + ":" + versionStatus,
-			"ref_type":       "metric",
-			"source_system":  ModuleName,
-			"summary_hash":   HashValue(safeConceptSummary("metric", itemMap)),
-			"validity":       "observed",
-			"version_status": versionStatus,
 			"visibility":     "visible",
 		})
 	}

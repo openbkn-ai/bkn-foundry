@@ -17,7 +17,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
 
-//go:embed schemas/*.json schemas/*.py schemas/locales/*/*.json schemas/locales/*/*.txt
+//go:embed schemas/*.json schemas/locales/*/*.json schemas/locales/*/*.txt
 var schemasFS embed.FS
 
 // ToolMeta defines tool metadata: the wire identity (name, description) plus
@@ -42,19 +42,9 @@ type ToolMeta struct {
 	Gateway *GatewayCard `json:"gateway,omitempty"`
 }
 
-// GatewayCard is the compact gateway's copy for one tool, kept beside the
-// tool's other metadata so each tool is described in one place. Its short
-// fields let a model choose between neighbouring tools without reading full
-// schemas, its keywords feed search, and its example is the call template
-// describe_native_tool hands out.
-type GatewayCard struct {
-	Summary          string          `json:"summary,omitempty"`
-	UseWhen          string          `json:"use_when,omitempty"`
-	NotFor           string          `json:"not_for,omitempty"`
-	NextStep         string          `json:"next_step,omitempty"`
-	Keywords         []string        `json:"keywords,omitempty"`
-	ExampleArguments json.RawMessage `json:"example_arguments,omitempty"`
-}
+// GatewayCard is the gateway summary of a tool; the shape lives in mcptool so
+// enterprise tools can carry one.
+type GatewayCard = mcptool.GatewayCard
 
 // loadToolMeta loads a tool's metadata from schemas/tools_meta.json.
 func loadToolMeta(toolKey string) ToolMeta {
@@ -93,11 +83,6 @@ type toolSchemaFile struct {
 // File: schemas/<toolKey>.json, containing input_schema and output_schema keys.
 func loadToolSchemas(toolKey string) (input, output json.RawMessage) {
 	if input, output, ok := lifecycleToolSchemas(toolKey); ok {
-		return input, output
-	}
-	// The PTC tool has no files under schemas/, and the declaration exists in PTC's own locale resource.
-	// The baseline locale is sufficient: callers that require localization go to mcpLocaleBundle.ToolSchemas.
-	if input, output, ok := ptcToolSchemas(loadMCPLocaleBundle(defaultMCPLocale), toolKey); ok {
 		return input, output
 	}
 	path := fmt.Sprintf("schemas/%s.json", toolKey)
@@ -355,8 +340,8 @@ func businessRefOutputSchema() map[string]any {
 	// It will recursively compare the two sides item by item. If a value is missing, it will be red.
 	return closedSchema(map[string]any{
 		"ref_type": enumSchema(
-			"action_instance", "action_type", "data_resource", "function",
-			"knowledge_network", "logic", "metric", "object_instance",
+			"data_resource",
+			"knowledge_network", "logic", "object_instance",
 			"object_type", "property", "relation_type",
 		),
 		"ref_id":       stringSchema(),
@@ -510,7 +495,7 @@ func bknContextInputSchema() map[string]any {
 								"value itself except: knowledge_network=kn, object_type=object, "+
 								"relation_type=relation, data_resource=resource.",
 							"knowledge_network", "object_type", "object_instance", "property", "relation_type",
-							"data_resource", "metric", "logic", "function", "action_type", "action_instance",
+							"data_resource", "logic",
 						),
 						"ref_id": describedStringSchema(
 							"Canonical colon-separated id: the prefix ref_type requires, then, for every kind " +

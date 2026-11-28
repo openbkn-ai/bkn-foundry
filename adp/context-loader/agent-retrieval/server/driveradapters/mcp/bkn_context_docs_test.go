@@ -132,7 +132,7 @@ func assertBKNContextValidationIsUnchanged(t *testing.T, label string, input jso
 	refType := decodeDocumentedSchema(t, label+".business_refs.items.ref_type", item.Properties["ref_type"])
 	if !sameStringSet(refType.Enum, []string{
 		"knowledge_network", "object_type", "object_instance", "property", "relation_type",
-		"data_resource", "metric", "logic", "function", "action_type", "action_instance",
+		"data_resource", "logic",
 	}) {
 		t.Fatalf("%s: ref_type vocabulary changed: %v", label, refType.Enum)
 	}

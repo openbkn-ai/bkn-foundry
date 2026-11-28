@@ -9,7 +9,6 @@ package mcp
 import (
 	"context"
 	jsonv2 "encoding/json/v2"
-	"log"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -20,11 +19,10 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kncypher"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 	logicsKqs "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knquerysubgraph"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knschema"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knsearch"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/objectpermission"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/permissionguide"
@@ -315,158 +313,6 @@ func handleGetLogicPropertiesValues(service interfaces.IKnLogicPropertyResolverS
 	}
 }
 
-// handleGetActionInfo handles get_action_info tool calls.
-func handleGetActionInfo(service interfaces.IKnActionRecallService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		authCtx, ok := common.GetAccountAuthContextFromCtx(ctx)
-		if !ok {
-			return mcp.NewToolResultError("authentication required"), nil
-		}
-
-		actionReq := &interfaces.KnActionRecallRequest{}
-		if err := bindPreciseArguments(req, actionReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if actionReq.KnID == "" {
-			actionReq.KnID = getKnIDFromHeader(req)
-		}
-		actionReq.AccountID = authCtx.AccountID
-		actionReq.AccountType = string(authCtx.AccountType)
-
-		if err := validator.New().Struct(actionReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		resp, err := service.GetActionInfo(ctx, actionReq)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		// get_action_info always returns JSON: action tool definition needs to be machine consumable, response_format is ignored (TOON will destroy the structure).
-		result, err := BuildMCPToolResult(resp, rest.FormatJSON)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
-// handleExecuteAction handles execute_action tool calls.
-// Paired with get_action_info: Agent first uses get_action_info to get dynamic_params schema,
-// Then use this tool to fill in the real dynamic parameter values to trigger execution (asynchronously, return execution_id).
-func handleExecuteAction(service interfaces.IKnActionRecallService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		authCtx, ok := common.GetAccountAuthContextFromCtx(ctx)
-		if !ok {
-			return mcp.NewToolResultError("authentication required"), nil
-		}
-
-		execReq := &interfaces.KnActionExecuteRequest{}
-		if err := bindPreciseArguments(req, execReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if execReq.KnID == "" {
-			execReq.KnID = getKnIDFromHeader(req)
-		}
-		execReq.AccountID = authCtx.AccountID
-		execReq.AccountType = string(authCtx.AccountType)
-
-		if err := validator.New().Struct(execReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		resp, err := service.ExecuteAction(ctx, execReq)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		// execute_action always returns JSON: execution_id, etc. need to be consumed by the machine.
-		result, err := BuildMCPToolResult(resp, rest.FormatJSON)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
-// handleGetActionExecution handles get_action_execution tool calls.
-// Paired with execute_action: Use the execution_id returned by execute_action to query the status and results of the execution.
-func handleGetActionExecution(service interfaces.IKnActionRecallService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		authCtx, ok := common.GetAccountAuthContextFromCtx(ctx)
-		if !ok {
-			return mcp.NewToolResultError("authentication required"), nil
-		}
-
-		getReq := &interfaces.KnGetActionExecutionRequest{}
-		if err := bindArguments(req, getReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if getReq.KnID == "" {
-			getReq.KnID = getKnIDFromHeader(req)
-		}
-		getReq.AccountID = authCtx.AccountID
-		getReq.AccountType = string(authCtx.AccountType)
-
-		if err := validator.New().Struct(getReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		format, err := GetResponseFormatFromRequest(req)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		resp, err := service.GetActionExecution(ctx, getReq)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		result, err := BuildMCPToolResult(resp, format)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
-// handleListActionExecutions handles list_action_executions tool calls.
-// List action execution history (can be filtered and paginated by action type/status/trigger method).
-func handleListActionExecutions(service interfaces.IKnActionRecallService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		authCtx, ok := common.GetAccountAuthContextFromCtx(ctx)
-		if !ok {
-			return mcp.NewToolResultError("authentication required"), nil
-		}
-
-		listReq := &interfaces.KnListActionExecutionsRequest{}
-		if err := bindPreciseArguments(req, listReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		if listReq.KnID == "" {
-			listReq.KnID = getKnIDFromHeader(req)
-		}
-		listReq.AccountID = authCtx.AccountID
-		listReq.AccountType = string(authCtx.AccountType)
-
-		if err := validator.New().Struct(listReq); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		format, err := GetResponseFormatFromRequest(req)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		resp, err := service.ListActionExecutions(ctx, listReq)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		result, err := BuildMCPToolResult(resp, format)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
 // handleListKnowledgeNetworks handles list_knowledge_networks tool calls.
 // Used to let external agents discover available kn_id (prefix of other query tools).
 func handleListKnowledgeNetworks(bkn interfaces.BknBackendAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -568,7 +414,7 @@ func permissionGuidancesForObjectImpacts(ctx context.Context, guide *permissiong
 // handleGetKnDetail handles get_kn_detail tool calls.
 // Pack the knowledge network details (concept group/object type/relation type/action class) of bkn-backend and press.
 // detail_level does progressive cropping: summary (default) returns the skeleton + attribute name, full returns the full amount.
-func handleGetKnDetail(bkn interfaces.BknBackendAccess, metrics knmetrics.KnMetricsService, schemaAccess interfaces.ObjectSchemaAccess, knAuthz interfaces.KnowledgeNetworkAuthorizer) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.ObjectSchemaAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		format, err := GetResponseFormatFromRequest(req)
 		if err != nil {
@@ -584,7 +430,7 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, metrics knmetrics.KnMetr
 
 		branch := getStringArg(req, "branch", "main")
 		detailLevel := getStringArg(req, "detail_level", interfaces.DetailLevelSummary)
-		resp, err := knmetrics.NetworkDetailForBranch(ctx, bkn, knID, branch)
+		resp, err := knschema.NetworkDetailForBranch(ctx, bkn, knID, branch)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
@@ -600,7 +446,7 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, metrics knmetrics.KnMetr
 			resp.Notice = notice(interfaces.KnDetailReductionShell)
 		} else {
 			// The listing carries summaries without properties; read the definitions first.
-			resp.ObjectTypes, err = knmetrics.WithObjectTypeDefinitions(ctx, bkn, knID, branch, resp.ObjectTypes)
+			resp.ObjectTypes, err = knschema.WithObjectTypeDefinitions(ctx, bkn, knID, branch, resp.ObjectTypes)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -608,32 +454,6 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, metrics knmetrics.KnMetr
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			// Counts only: which object types have metrics worth drilling into, without
-			// carrying the metric list itself at this level.
-			if err := metrics.AttachRelatedMetricCounts(ctx, knID, resp.ObjectTypes, branch); err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
-			}
-		}
-		// The mounted Skills and tools, counted the same way — but gated first.
-		//
-		// The metric counts beside this one inherit their scope: they are counted under object
-		// types that already survived FilterObjectTypes. The bindings have no such upstream
-		// filter, and they are read over the internal face with this service's identity, which is
-		// why every other reader of them authorizes the caller first. Counting them here without
-		// that check would answer a question about a network on the strength of the id someone
-		// typed.
-		//
-		// A refusal omits the field rather than failing the call: the concept model is already
-		// filtered per caller and is still a correct answer to "what is this network". Absent
-		// means unknown either way, which is what it has to mean for an unreadable list too.
-		if err := knAuthz.AuthorizeRead(ctx, knID); err != nil {
-			log.Printf("WARN: get_kn_detail capability counts withheld for kn %s: %v", knID, err)
-		} else if refs, err := bkn.ListKNCapabilities(ctx, knID, branch, ""); err == nil {
-			resp.AttachMountedCapabilities(refs)
-		} else {
-			// Logged because an absent field and a silently dropped error look identical to
-			// whoever reads the answer, and only one of them is worth investigating.
-			log.Printf("WARN: get_kn_detail capability bindings unreadable for kn %s: %v", knID, err)
 		}
 		resp.Slim(detailLevel)
 		// Narrowed to what the caller can read in one result, measured as they will read
@@ -697,9 +517,9 @@ func (a *knDrillArgs) resolveKnID(req mcp.CallToolRequest) string {
 
 // handleGetObjectTypes handles get_object_types tool calls: return the full
 // definition (data/logic properties incl. mappings) of the requested object type
-// ids, plus the metrics scoped to them. Pairs with get_kn_detail summary, which
+// ids. Pairs with get_kn_detail summary, which
 // omits that heavy detail.
-func handleGetObjectTypes(bkn interfaces.BknBackendAccess, metrics knmetrics.KnMetricsService, schemaAccess interfaces.ObjectSchemaAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleGetObjectTypes(bkn interfaces.BknBackendAccess, schemaAccess interfaces.ObjectSchemaAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		format, err := GetResponseFormatFromRequest(req)
 		if err != nil {
@@ -731,7 +551,7 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, metrics knmetrics.KnM
 				clamped bool
 			)
 			offset, limit, clamped = interfaces.ResolveObjectTypePage(args.Offset, args.Limit)
-			page, err := knmetrics.ObjectTypesForBranch(ctx, bkn, knID, args.Branch, offset, limit)
+			page, err := knschema.ObjectTypesForBranch(ctx, bkn, knID, args.Branch, offset, limit)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -751,14 +571,14 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, metrics knmetrics.KnM
 			//
 			// Omitted IDs are not reported as missing because an omission may be an
 			// authorization filter.
-			matched, err = knmetrics.ObjectTypeDetailForBranch(ctx, bkn, knID, args.Branch, args.IDs, true)
+			matched, err = knschema.ObjectTypeDetailForBranch(ctx, bkn, knID, args.Branch, args.IDs, true)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 		}
 		// The index carries no properties, so there is no property plan to apply to
 		// it and no operator to trim; and it is an index, so it does not carry the
-		// metrics a caller drills for. Running either over it would be a downstream
+		// anything a caller drills for. Running either over it would be a downstream
 		// call per object type for a field the answer does not have -- which is what
 		// made a page of this cost a second an object type.
 		if len(args.IDs) > 0 {
@@ -770,11 +590,6 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, metrics knmetrics.KnM
 			// Determined by the attribute type, repeating each attribute for more than ten times is pure noise - the object type is small and it still occupies the context.
 			objectpermission.TrimObjectTypesToIndexBackedOps(matched)
 
-			// Step 2 of the OT-first metric path: a metric that is not bound to a logic
-			// property is unreachable from the object type without this.
-			if err := metrics.AttachRelatedMetrics(ctx, knID, matched, args.Branch); err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
-			}
 		}
 		// A listed page is complete for what it asked: nothing was requested by name,
 		// so nothing can be missing from it.
@@ -852,7 +667,7 @@ func handleGetRelationTypes(bkn interfaces.BknBackendAccess) func(ctx context.Co
 			var limit int
 			var clamped bool
 			offset, limit, clamped = interfaces.ResolveObjectTypePage(args.Offset, args.Limit)
-			page, err := knmetrics.RelationTypesForBranch(ctx, bkn, knID, args.Branch, args.ObjectTypeIDs, offset, limit)
+			page, err := knschema.RelationTypesForBranch(ctx, bkn, knID, args.Branch, args.ObjectTypeIDs, offset, limit)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -864,7 +679,7 @@ func handleGetRelationTypes(bkn interfaces.BknBackendAccess) func(ctx context.Co
 					map[string]any{"Arg1": args.Limit, "Arg2": interfaces.MaxObjectTypePageSize, "Arg3": limit})
 			}
 		} else {
-			matched, err = knmetrics.RelationTypeDetailForBranch(ctx, bkn, knID, args.Branch, args.IDs, true)
+			matched, err = knschema.RelationTypeDetailForBranch(ctx, bkn, knID, args.Branch, args.IDs, true)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
@@ -969,69 +784,7 @@ func bindPreciseArguments(req mcp.CallToolRequest, target any) error {
 	return jsoncodec.Unmarshal(data, target)
 }
 
-// handleQueryMetric handles query_metric tool calls: compute one modelled metric
-// by its own definition.
-//
-// This is step 3 of the OT-first metric path: the calculation formula lives in
-// the MetricDefinition, so the caller names the metric instead of re-deriving
-// it in a query.
-func handleQueryMetric(service knmetrics.KnMetricsService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		format, err := GetResponseFormatFromRequest(req)
-		if err != nil {
-			return inputValidationToolError(ctx, err.Error()), nil
-		}
-
-		args := &interfaces.QueryMetricReq{}
-		if err := bindPreciseArguments(req, args); err != nil {
-			return inputValidationToolError(ctx, err.Error()), nil
-		}
-		if args.KnID == "" {
-			args.KnID = getKnIDFromHeader(req)
-		}
-
-		resp, err := service.QueryMetric(ctx, args)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		bkntrace.EmitQueryMetricEvents(ctx, nil, args, resp)
-		result, err := BuildMCPToolResult(metricResultWithExactValues(resp), format)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
-// handleDrillThroughMetric pages participants of a server-issued metric bucket.
-func handleDrillThroughMetric(service knmetrics.KnMetricsService) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		format, err := GetResponseFormatFromRequest(req)
-		if err != nil {
-			return inputValidationToolError(ctx, err.Error()), nil
-		}
-		args := &interfaces.MetricDrillThroughReq{}
-		if err := bindPreciseArguments(req, args); err != nil {
-			return inputValidationToolError(ctx, err.Error()), nil
-		}
-		if args.KnID == "" {
-			args.KnID = getKnIDFromHeader(req)
-		}
-		resp, err := service.DrillThroughMetric(ctx, args)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		result, err := BuildMCPToolResult(resp, format)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return result, nil
-	}
-}
-
-// missingObjectTypeIDs returns the object type IDs that were requested but not obtained, maintaining the same semantics as when filtering exported views.
-//
-//nolint:unused // Retained for object-type validation extensions.
+// Retained for object-type validation extensions.
 func missingObjectTypeIDs(requested []string, matched []*interfaces.ObjectType) []string {
 	found := make(map[string]struct{}, len(matched))
 	for _, ot := range matched {

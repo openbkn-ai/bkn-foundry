@@ -64,8 +64,6 @@ func newKNDetailServer() *knDetailServer {
 				{"id":"ot1","name":"Material"}],"total_count":1}`},
 			"/relation-types": {code: http.StatusOK, body: `{"entries":[
 				{"id":"rt1","name":"Uses","source_object_type_id":"ot1","target_object_type_id":"ot2"}],"total_count":1}`},
-			"/action-types": {code: http.StatusOK, body: `{"entries":[
-				{"id":"at1","name":"Restock","object_type_id":"ot1"}],"total_count":1}`},
 		},
 		queries: map[string]url.Values{},
 	}
@@ -87,15 +85,15 @@ func (s *knDetailServer) serve(_ context.Context, src string, query url.Values, 
 //
 // mode=export requires view_detail on the network itself, so a caller authorized only on some
 // child resources was refused outright even though every child list would have answered with
-// exactly what that caller may see. The detail is the default network read plus the four child
+// exactly what that caller may see. The detail is the default network read plus the three child
 // lists, and export is never asked for.
 func TestGetKnowledgeNetworkDetail_ComposesChildListsWithoutExport(t *testing.T) {
-	convey.Convey("网络详情由默认读取与四个子资源列表组装，不走导出模式", t, func() {
+	convey.Convey("网络详情由默认读取与三个子资源列表组装，不走导出模式", t, func() {
 		client, mockHTTP, ctrl := newKNDetailTestClient(t)
 		defer ctrl.Finish()
 		server := newKNDetailServer()
 		mockHTTP.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(server.serve).Times(5)
+			DoAndReturn(server.serve).Times(4)
 
 		detail, err := client.GetKnowledgeNetworkDetail(context.Background(), "kn1")
 
@@ -109,8 +107,6 @@ func TestGetKnowledgeNetworkDetail_ComposesChildListsWithoutExport(t *testing.T)
 		convey.So(detail.ObjectTypes[0].ID, convey.ShouldEqual, "ot1")
 		convey.So(len(detail.RelationTypes), convey.ShouldEqual, 1)
 		convey.So(detail.RelationTypes[0].TargetObjectTypeID, convey.ShouldEqual, "ot2")
-		convey.So(len(detail.ActionTypes), convey.ShouldEqual, 1)
-		convey.So(detail.ActionTypes[0].ObjectTypeID, convey.ShouldEqual, "ot1")
 
 		for suffix, query := range server.queries {
 			convey.So(query.Get("mode"), convey.ShouldBeEmpty)
@@ -156,7 +152,7 @@ func TestGetKnowledgeNetworkDetail_ShellRefusalStopsBeforeLists(t *testing.T) {
 // A network missing its relation types reads as a network that has none; an authorization
 // service outage would then look like a successful, smaller answer.
 func TestGetKnowledgeNetworkDetail_AnyListFailureFailsTheWhole(t *testing.T) {
-	for _, suffix := range []string{"/concept-groups", "/object-types", "/relation-types", "/action-types"} {
+	for _, suffix := range []string{"/concept-groups", "/object-types", "/relation-types"} {
 		suffix := suffix
 		convey.Convey("子资源列表失败时整体失败: "+suffix, t, func() {
 			client, mockHTTP, ctrl := newKNDetailTestClient(t)
@@ -165,7 +161,7 @@ func TestGetKnowledgeNetworkDetail_AnyListFailureFailsTheWhole(t *testing.T) {
 			server.responses[suffix] = knDetailResponse{code: http.StatusServiceUnavailable,
 				body: `{"error_code":"BknBackend.InternalError","description":"authorization unavailable"}`}
 			mockHTTP.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-				DoAndReturn(server.serve).Times(5)
+				DoAndReturn(server.serve).Times(4)
 
 			detail, err := client.GetKnowledgeNetworkDetail(context.Background(), "kn1")
 
@@ -178,14 +174,14 @@ func TestGetKnowledgeNetworkDetail_AnyListFailureFailsTheWhole(t *testing.T) {
 
 	// bkn-backend always wraps a list as {"entries": ...}. An empty 200 body is not "this
 	// network has no object types"; accepting it would present a broken read as a small network.
-	for _, suffix := range []string{"", "/concept-groups", "/object-types", "/relation-types", "/action-types"} {
+	for _, suffix := range []string{"", "/concept-groups", "/object-types", "/relation-types"} {
 		suffix := suffix
 		convey.Convey("响应体为空时整体失败而非当作空网络: "+suffix, t, func() {
 			client, mockHTTP, ctrl := newKNDetailTestClient(t)
 			defer ctrl.Finish()
 			server := newKNDetailServer()
 			server.responses[suffix] = knDetailResponse{code: http.StatusOK}
-			calls := 5
+			calls := 4
 			if suffix == "" {
 				calls = 1
 			}
@@ -206,7 +202,7 @@ func TestGetKnowledgeNetworkDetail_AnyListFailureFailsTheWhole(t *testing.T) {
 		server := newKNDetailServer()
 		server.responses["/object-types"] = knDetailResponse{code: 0, err: errors.New("connection reset")}
 		mockHTTP.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(server.serve).Times(5)
+			DoAndReturn(server.serve).Times(4)
 
 		_, err := client.GetKnowledgeNetworkDetail(context.Background(), "kn1")
 

@@ -100,20 +100,18 @@ func (s *objectTypeScope) apply(objectTypes []*interfaces.ObjectType) (kept []*i
 	return kept, unmatched
 }
 
-// applyToConcepts drops the relation and action types that point at object types the scope removed.
+// applyToConcepts drops the relation types that point at object types the scope removed.
 //
 // Without it the schema half of the response keeps dangling references: a relation whose endpoint
-// is gone, or an action whose object type can no longer be named (convertActionTypesToLocal leaves
-// ObjectTypeName empty). search_instance discards both lists, but kn_search callers setting the
+// is gone. search_instance discards the list, but kn_search callers setting the
 // same knobs through retrieval_config read them, and object selection refills relation endpoints
 // without a limit — an out-of-scope endpoint kept here would walk straight back into the pool.
 func (s *objectTypeScope) applyToConcepts(
 	kept []*interfaces.ObjectType,
 	relations []*interfaces.RelationType,
-	actions []*interfaces.ActionType,
-) ([]*interfaces.RelationType, []*interfaces.ActionType) {
+) []*interfaces.RelationType {
 	if s == nil {
-		return relations, actions
+		return relations
 	}
 
 	inScope := make(map[string]struct{}, len(kept))
@@ -144,16 +142,7 @@ func (s *objectTypeScope) applyToConcepts(
 		}
 	}
 
-	keptActions := make([]*interfaces.ActionType, 0, len(actions))
-	for _, action := range actions {
-		if action == nil {
-			continue
-		}
-		if reachable(action.ObjectTypeID) {
-			keptActions = append(keptActions, action)
-		}
-	}
-	return keptRelations, keptActions
+	return keptRelations
 }
 
 // logScopeOutcome records what the scope did to the candidate pool.

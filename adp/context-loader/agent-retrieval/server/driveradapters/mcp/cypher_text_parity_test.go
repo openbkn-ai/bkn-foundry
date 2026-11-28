@@ -97,18 +97,3 @@ func TestServerInstructionsAndRunCypherAgreeOnTheSubsetBoundary(t *testing.T) {
 		})
 	}
 }
-
-// The PTC digest is a third copy, read by a model writing sandbox code, and it
-// drifted the other way once already: it describes OPTIONAL MATCH correctly
-// only because #1792 remembered it. Keep it in the same check.
-func TestPTCHintsAgreeOnTheSubsetBoundary(t *testing.T) {
-	for _, locale := range []string{"zh-CN", "en-US"} {
-		hints := strings.Join(loadMCPLocaleBundle(locale).PTCHints(toolKeyRunCypher), " ")
-		if hints == "" {
-			t.Fatalf("%s: run_cypher has no PTC hints", locale)
-		}
-		if !strings.Contains(hints, "OPTIONAL MATCH") {
-			t.Errorf("%s: the PTC hints do not mention OPTIONAL MATCH", locale)
-		}
-	}
-}

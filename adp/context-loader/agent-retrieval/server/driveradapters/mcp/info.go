@@ -10,7 +10,6 @@ import (
 	"sort"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knskills"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
 
@@ -33,20 +32,14 @@ type MCPToolInfo struct {
 // MCPInfo MCP service self-describing document: endpoint, protocol, authentication, tool directory, client configuration example.
 // For Agent/people to learn how to integrate in one go via GET without having to go through the MCP handshake first.
 type MCPInfo struct {
-	Service            string   `json:"service"`
-	Endpoint           string   `json:"endpoint"`
-	Protocol           string   `json:"protocol"`
-	Transport          string   `json:"transport"`
-	Auth               string   `json:"auth"`
-	Language           string   `json:"language"`
-	SupportedLanguages []string `json:"supported_languages"`
-	ToolCount          int      `json:"tool_count"`
-	// ToolkitVersion is the content hash of the tool surface the sandbox image is
-	// generated from. The image carries the same hash as __toolkit_version__, and
-	// the two drifting apart shows up only as signatures that no longer match,
-	// with nothing in the failure naming the cause. GET /mcp/ptc/toolkit used to
-	// be where an operator could ask; it is gone, so the answer lives here.
-	ToolkitVersion      string          `json:"toolkit_version,omitempty"`
+	Service             string          `json:"service"`
+	Endpoint            string          `json:"endpoint"`
+	Protocol            string          `json:"protocol"`
+	Transport           string          `json:"transport"`
+	Auth                string          `json:"auth"`
+	Language            string          `json:"language"`
+	SupportedLanguages  []string        `json:"supported_languages"`
+	ToolCount           int             `json:"tool_count"`
 	Tools               []MCPToolInfo   `json:"tools"`
 	ClientConfigExample json.RawMessage `json:"client_config_example"`
 }
@@ -56,9 +49,6 @@ type MCPInfo struct {
 func tryLoadToolSchemas(locale *mcpLocaleBundle, toolKey string) (input, output json.RawMessage) {
 	if input, output, ok := lifecycleToolSchemas(toolKey); ok {
 		return locale.OverlaySchemas(toolKey, input, output)
-	}
-	if input, output, ok := ptcToolSchemas(locale, toolKey); ok {
-		return input, output
 	}
 	data, err := schemasFS.ReadFile(fmt.Sprintf("schemas/%s.json", toolKey))
 	if err != nil {
@@ -84,14 +74,10 @@ func BuildMCPInfo(endpoint string) (*MCPInfo, error) {
 // BuildMCPInfoForLocale builds the MCP self-description using the requested
 // effective locale. endpoint is the public MCP Streamable HTTP address.
 func BuildMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
-	return buildMCPInfoForLocale(endpoint, localeName, true)
+	return buildMCPInfoForLocale(endpoint, localeName)
 }
 
-// buildMCPInfoForLocale carries a flag because the toolkit renderer builds its
-// tool list from this document: BuildPTCToolkit calls back in here, so filling
-// toolkit_version unconditionally would recurse forever. The renderer asks for
-// the document without it.
-func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool) (*MCPInfo, error) {
+func buildMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
 	data, err := schemasFS.ReadFile("schemas/tools_meta.json")
 	if err != nil {
 		return nil, fmt.Errorf("read tools_meta.json: %w", err)
@@ -114,9 +100,6 @@ func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool)
 	for key := range meta {
 		// Unassembled tools cannot appear here: the purpose of this endpoint is to "see the capabilities without shaking hands",
 		// Broadcasting a tools/call entry that will answer "No such tool" is worse than not broadcasting at all.
-		if key == toolKeyExecuteSkill && !knskills.ExecuteEnabled() {
-			continue
-		}
 		// The full profile never assembles the gateway, and the sandbox toolkit is
 		// rendered from this list, so a gateway tool here would reach both.
 		if _, gateway := gatewayTools[key]; gateway {
@@ -125,7 +108,7 @@ func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool)
 		m := locale.ToolMeta(key)
 		in, out := tryLoadToolSchemas(locale, key)
 		if d, ok := mcptool.DecoratorFor(key); ok && d.Allowed() {
-			in = d.Patch(in)
+			m, in, out = decoratedVariant(locale.locale, key, m, in, out)
 		}
 		all = append(all, entry{key, MCPToolInfo{
 			Name:         m.Name,
@@ -138,40 +121,26 @@ func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool)
 			OutputSchema: out,
 		}})
 	}
-	// Community binary here is an empty loop.
+	// Community binary here is an empty loop. Late-bound extension tools are
+	// rendered last, from the definitions of everything else, like tools/list.
+	var late []mcptool.ExtraTool
 	for _, t := range mcptool.Extras() {
 		if !t.Allowed() {
 			continue
 		}
-		all = append(all, entry{t.Key, MCPToolInfo{
-			Name:        t.Name,
-			Title:       t.Title,
-			Group:       t.Group,
-			GroupTitle:  t.GroupTitle,
-			Order:       t.Order,
-			Description: t.Desc,
-			// Same as tools/list (addExtras of assemble.go): Enterprise tools are based on this service.
-			// Discovery and tools/list must advertise the same lifecycle
-			// requirements for business and control-plane extensions.
-			InputSchema:  extraInputSchema(t),
-			OutputSchema: t.Output,
-		}})
-	}
-	// PTC tool descriptions must have the same origin as tools/list. run_code is rendered according to the current tool table.
-	// The function list cannot be stored in the static file; if you write one copy in each place, people who integrate it according to /mcp/info will.
-	// Get a different description than what the model saw.
-	//
-	// Here you can render directly without having to go back to adjust InlinePTCToolkit: the adjustable function table is just assembled.
-	// all, and ptcUsableTools has excluded the PTC tool itself, and there is no recursion.
-	catalogue := make([]MCPToolInfo, 0, len(all))
-	for _, e := range all {
-		catalogue = append(catalogue, e.info)
-	}
-	descriptions := ptcInlineDescriptions(locale, catalogue)
-	for i := range all {
-		if text, ok := descriptions[all[i].key]; ok {
-			all[i].info.Description = text
+		if t.Localize != nil || t.HandleFor != nil {
+			late = append(late, t)
+			continue
 		}
+		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale, SandboxPort: defaultSandboxPort}))
+	}
+	catalogue := make([]mcptool.Definition, 0, len(all))
+	for _, e := range all {
+		catalogue = append(catalogue, mcptool.Definition{Key: e.key, Name: e.info.Name, Description: e.info.Description,
+			Input: e.info.InputSchema, Output: e.info.OutputSchema})
+	}
+	for _, t := range late {
+		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale, SandboxPort: defaultSandboxPort, Tools: catalogue}))
 	}
 
 	// Sort by tool key, not by external name. Currently tools_meta.json is the same as locales/en-US.
@@ -201,17 +170,6 @@ func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool)
 		},
 	})
 
-	// The hash the sandbox image carries, not a hash of this document: the point
-	// is to be comparable with __toolkit_version__. A failure here is not worth
-	// failing the whole document over - the field is omitempty and the rest of
-	// the answer still helps.
-	toolkitVersion := ""
-	if withToolkitVersion {
-		if v, tkErr := ImageToolkitVersion(); tkErr == nil {
-			toolkitVersion = v
-		}
-	}
-
 	return &MCPInfo{
 		Service:             serverName,
 		Endpoint:            endpoint,
@@ -221,8 +179,23 @@ func buildMCPInfoForLocale(endpoint, localeName string, withToolkitVersion bool)
 		Language:            locale.locale,
 		SupportedLanguages:  []string{defaultMCPLocale, "en-US"},
 		ToolCount:           len(tools),
-		ToolkitVersion:      toolkitVersion,
 		Tools:               tools,
 		ClientConfigExample: cfg,
 	}, nil
+}
+
+// extraEntry describes one enterprise tool the way tools/list advertises it.
+func extraEntry(t mcptool.ExtraTool, env mcptool.Env) struct {
+	key  string
+	info MCPToolInfo
+} {
+	v := extraVariant(t, env)
+	t.Input = v.Input
+	return struct {
+		key  string
+		info MCPToolInfo
+	}{t.Key, MCPToolInfo{
+		Name: t.Name, Title: v.Title, Group: t.Group, GroupTitle: v.GroupTitle, Order: t.Order,
+		Description: v.Description, InputSchema: extraInputSchema(t), OutputSchema: v.Output,
+	}}
 }
