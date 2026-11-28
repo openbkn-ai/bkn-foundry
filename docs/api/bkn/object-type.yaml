@@ -2047,7 +2047,7 @@ components:
           maxLength: 128
           type: string
         type:
-          description: Logical property type. Only cypher is supported: one read-only Cypher statement on the object type. The retired tool type is rejected on save and import. Object metrics are independent instance-set resources.
+          description: Logical property type. Only cypher is supported, one read-only Cypher statement on the object type. The retired tool type is rejected on save and import. Object metrics are independent instance-set resources.
           type: string
           enum: [cypher]
         comment:

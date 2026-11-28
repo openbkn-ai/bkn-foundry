@@ -438,7 +438,7 @@ A logic property is one read-only Cypher statement on an object type, available 
 - The statement starts from the current instance by its primary key: bind `$id`, or one parameter per key for a composite key, with `value_from: property`.
 - Other `$name` values come from `parameters` (`property`, `input` or `const`); every parameter must be used and every `$name` bound.
 - It returns exactly one column and at most one row, a scalar. No row is null; more than one row is an error.
-- It runs as the person reading, so object and property permissions apply as in any query.
+- Permissions follow the knowledge network authorization, as in run_cypher: the caller needs knowledge-network access to the object types and properties involved; when the caller holds no grant on the underlying resource, the network's proxy reads it.
 - The retired `tool` source is rejected on save and import.
 
 ```cypher
