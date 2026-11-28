@@ -42,6 +42,39 @@ type MCPInfo struct {
 	ToolCount           int             `json:"tool_count"`
 	Tools               []MCPToolInfo   `json:"tools"`
 	ClientConfigExample json.RawMessage `json:"client_config_example"`
+	// Extensions are the top-level fields an extension adds (mcptool.InfoExtension),
+	// written after the fields above. Empty in a Community binary.
+	Extensions map[string]any `json:"-"`
+}
+
+// MarshalJSON writes the extension's fields, sorted by name, after the core's.
+func (m MCPInfo) MarshalJSON() ([]byte, error) {
+	type plain MCPInfo
+	raw, err := jsoncodec.Marshal(plain(m))
+	if err != nil || len(m.Extensions) == 0 || len(raw) < 2 || raw[len(raw)-1] != '}' {
+		return raw, err
+	}
+	names := make([]string, 0, len(m.Extensions))
+	for name := range m.Extensions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := append([]byte(nil), raw[:len(raw)-1]...)
+	for _, name := range names {
+		key, err := jsoncodec.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		value, err := jsoncodec.Marshal(m.Extensions[name])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ',')
+		out = append(out, key...)
+		out = append(out, ':')
+		out = append(out, value...)
+	}
+	return append(out, '}'), nil
 }
 
 // tryLoadToolSchemas has the same origin as loadToolSchemas, but returns nil instead of panic when it cannot be read or fails to parse.
@@ -74,6 +107,18 @@ func BuildMCPInfo(endpoint string) (*MCPInfo, error) {
 // BuildMCPInfoForLocale builds the MCP self-description using the requested
 // effective locale. endpoint is the public MCP Streamable HTTP address.
 func BuildMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
+	info, err := buildMCPInfoForLocale(endpoint, localeName)
+	if err != nil {
+		return nil, err
+	}
+	info.Extensions = mcptool.InfoExtensionFields(endpoint, info.Language)
+	return info, nil
+}
+
+// BuildBaseMCPInfoForLocale is the document without the fields an extension
+// adds. An extension that derives such a field from the catalogue builds the
+// catalogue with this, so it does not call itself.
+func BuildBaseMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
 	return buildMCPInfoForLocale(endpoint, localeName)
 }
 

@@ -39,3 +39,38 @@ func SetInstructions(i Instructions) {
 
 // InstructionsOverride returns the registered replacement, if any.
 func InstructionsOverride() (Instructions, bool) { return instructions.Get("instructions") }
+
+// InfoExtension adds top-level fields to the GET /mcp/info document while the
+// licence covers MinEdition. Fields receives the endpoint and the effective
+// locale the document describes and returns the fields to add; it must not
+// build the info document itself (use the base builder for that), since the
+// extension runs inside it.
+type InfoExtension struct {
+	Capability string
+	MinEdition licverify.Edition
+
+	Fields func(endpoint, locale string) map[string]any
+}
+
+// Allowed reports whether the licence in force covers the extension.
+func (i InfoExtension) Allowed() bool { return entitlement.AtLeast(i.MinEdition) }
+
+var infoExtension = socket.New[InfoExtension]("mcptool info")
+
+// SetInfoExtension registers the info extension. There is one slot.
+func SetInfoExtension(i InfoExtension) {
+	if i.Capability == "" || i.Fields == nil {
+		panic("mcptool: SetInfoExtension needs a Capability and Fields")
+	}
+	infoExtension.Add("info", i.Capability, i.MinEdition, i)
+}
+
+// InfoExtensionFields returns the extra /mcp/info fields, nil when there is no
+// extension or the licence does not cover it.
+func InfoExtensionFields(endpoint, locale string) map[string]any {
+	e, ok := infoExtension.Get("info")
+	if !ok || !e.Allowed() {
+		return nil
+	}
+	return e.Fields(endpoint, locale)
+}

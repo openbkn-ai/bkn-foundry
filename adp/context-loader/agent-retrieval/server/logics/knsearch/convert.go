@@ -151,6 +151,7 @@ func KnSearchLocalResponseToResp(local *interfaces.KnSearchLocalResponse) *inter
 	resp := &interfaces.KnSearchResp{
 		ObjectTypes:   local.ObjectTypes,
 		RelationTypes: local.RelationTypes,
+		Extra:         local.Extra,
 	}
 	// Only bring nodes/message if instance recall is actually done: Schema-only responses remain as is.
 	if len(local.Nodes) > 0 {

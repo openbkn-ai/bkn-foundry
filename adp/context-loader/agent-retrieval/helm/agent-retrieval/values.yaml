@@ -171,6 +171,14 @@ mcpExtensionManifestJSON: ""
 # more tools sets its own switches here.
 extraEnv: []
 
+# A second list of container environment variables, rendered after extraEnv.
+# Helm replaces a list value wholesale, so a values overlay that sets extraEnv
+# would discard the base release's entries; an overlay sets this key instead and
+# both lists are kept. Each entry is passed through `tpl`, so it may reference
+# chart values, for example {{ .Release.Name }}, {{ .Values.namespace }} and
+# {{ .Values.service.port }}.
+extraEnvOverlay: []
+
 resources:
   requests:
     cpu: 200m

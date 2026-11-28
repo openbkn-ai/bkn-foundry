@@ -167,8 +167,14 @@ func ParseBusinessRefs(value any, currentKNID string) ([]BusinessRef, *APIError)
 		refType := strings.TrimSpace(businessRefString(declaration["ref_type"]))
 		refID := strings.TrimSpace(businessRefString(declaration["ref_id"]))
 		prefix, registered := businessRefPrefixes[refType]
+		minSegments := businessRefMinSegments[refType]
+		if !registered {
+			if class, ok := extensionRefClass(refType); ok {
+				prefix, registered, minSegments = class.Prefix, true, class.Segments
+			}
+		}
 		parts := strings.Split(refID, ":")
-		if !registered || len(refID) > 512 || len(parts) < businessRefMinSegments[refType] || parts[0] != prefix {
+		if !registered || len(refID) > 512 || len(parts) < minSegments || parts[0] != prefix {
 			return nil, invalidBusinessRefError()
 		}
 		for _, part := range parts {

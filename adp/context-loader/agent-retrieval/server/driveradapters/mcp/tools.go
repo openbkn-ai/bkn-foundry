@@ -466,7 +466,7 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 		}); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		bkntrace.EmitSchemaSnapshotEvents(ctx, nil, "network", knID, nil, resp, true)
+		bkntrace.EmitSchemaSnapshotEvents(bkntrace.WithSnapshotParams(ctx, map[string]any{"branch": branch, "detail_level": detailLevel}), nil, "network", knID, nil, resp, true)
 		// After the snapshot, which records permissions as they are: the evidence
 		// keeps every entry, only the answer drops the ones that say nothing.
 		if detailLevel != interfaces.DetailLevelFull {
@@ -613,7 +613,7 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, schemaAccess interfac
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 		}
-		bkntrace.EmitSchemaSnapshotEvents(ctx, nil, "object", knID, schemaObjectTypeIDs(resp.ObjectTypes), resp.ObjectTypes, complete)
+		bkntrace.EmitSchemaSnapshotEvents(bkntrace.WithSnapshotParams(ctx, map[string]any{"branch": args.Branch}), nil, "object", knID, schemaObjectTypeIDs(resp.ObjectTypes), resp.ObjectTypes, complete)
 		result, err := BuildMCPToolResult(resp, format)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil

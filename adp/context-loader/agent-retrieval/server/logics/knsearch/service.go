@@ -56,6 +56,7 @@ func (s *localSearchImpl) Search(ctx context.Context, req *interfaces.KnSearchLo
 	response := &interfaces.KnSearchLocalResponse{
 		ObjectTypes:   conceptResult.ObjectTypes,
 		RelationTypes: conceptResult.RelationTypes,
+		Extra:         conceptResult.Extra,
 	}
 
 	// An allow list that matched nothing leaves an empty candidate pool. Say exactly that:

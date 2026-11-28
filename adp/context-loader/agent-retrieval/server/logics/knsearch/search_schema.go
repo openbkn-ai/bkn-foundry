@@ -16,6 +16,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/drivenadapters"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/conceptkind"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	aerrors "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
@@ -35,6 +36,10 @@ func (s *knSearchService) SearchSchema(ctx context.Context, req *interfaces.Sear
 		return nil, err
 	}
 
+	if err := s.resolveExtraConcepts(ctx, req, scope, resp); err != nil {
+		return nil, err
+	}
+
 	filtered := FilterSearchSchemaResp(resp, scope, *req.MaxConcepts)
 	bkntrace.EmitSearchSchemaEvents(ctx, s.Logger, req, filtered)
 	return filtered, nil
@@ -45,6 +50,9 @@ type SearchSchemaScope struct {
 	ConceptGroups        []string
 	IncludeObjectTypes   bool
 	IncludeRelationTypes bool
+	// ExtraFlags are the other include_* switches of the request, read by the
+	// concept kinds an extension registered.
+	ExtraFlags map[string]bool
 }
 
 // NormalizeSearchSchemaReq converts a SearchSchemaReq into KnSearchReq + scope.
@@ -64,8 +72,9 @@ func NormalizeSearchSchemaReq(req *interfaces.SearchSchemaReq) (*interfaces.KnSe
 		scope.ConceptGroups = normalizeConceptGroups(req.SearchScope.ConceptGroups)
 		scope.IncludeObjectTypes = *req.SearchScope.IncludeObjectTypes
 		scope.IncludeRelationTypes = *req.SearchScope.IncludeRelationTypes
+		scope.ExtraFlags = req.SearchScope.ExtraFlags
 	}
-	if !scope.IncludeObjectTypes && !scope.IncludeRelationTypes {
+	if !scope.IncludeObjectTypes && !scope.IncludeRelationTypes && !scope.anyExtraKindEnabled() {
 		return nil, scope, errors.New("search_scope must enable at least one concept type")
 	}
 
@@ -132,6 +141,7 @@ func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, scope SearchSchemaSco
 	result := &interfaces.SearchSchemaResp{
 		ObjectTypes:   []any{},
 		RelationTypes: []any{},
+		Extra:         scope.filterExtra(resp),
 	}
 	if scope.IncludeObjectTypes {
 		result.ObjectTypes = objectTypes
@@ -272,4 +282,65 @@ func limitObjectTypesKeepingRelationEndpoints(objectTypes, relationTypes []any, 
 	}
 
 	return out
+}
+
+// anyExtraKindEnabled reports whether a registered, licensed concept kind is
+// left on by the request's scope.
+func (s SearchSchemaScope) anyExtraKindEnabled() bool {
+	for _, kind := range conceptkind.Active() {
+		if kind.Enabled(s.ExtraFlags) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterExtra is the extension's part of the answer: every active kind's key,
+// holding its concepts when the scope leaves it on and an empty list when not.
+func (s SearchSchemaScope) filterExtra(resp *interfaces.KnSearchResp) interfaces.ExtraConcepts {
+	kinds := conceptkind.Active()
+	if len(kinds) == 0 {
+		return nil
+	}
+	out := make(interfaces.ExtraConcepts, len(kinds))
+	for _, kind := range kinds {
+		out[kind.Key] = []any{}
+		if resp != nil && kind.Enabled(s.ExtraFlags) && len(resp.Extra[kind.Key]) > 0 {
+			out[kind.Key] = resp.Extra[kind.Key]
+		}
+	}
+	return out
+}
+
+// resolveExtraConcepts lets the kinds that resolve their concepts after the
+// object and relation recall do so, from the object types that recall produced.
+func (s *knSearchService) resolveExtraConcepts(ctx context.Context, req *interfaces.SearchSchemaReq, scope SearchSchemaScope, resp *interfaces.KnSearchResp) error {
+	for _, kind := range conceptkind.Active() {
+		if kind.Schema == nil || !kind.Enabled(scope.ExtraFlags) {
+			continue
+		}
+		var objectItems []any
+		if resp != nil {
+			objectItems = toAnySlice(resp.ObjectTypes)
+		}
+		var poolItems []any
+		if resp != nil {
+			poolItems = resp.Extra[kind.Key]
+		}
+		items, err := kind.Schema.Resolve(ctx, conceptkind.SchemaRequest{
+			KnID: req.ResolvedKnID(), Query: strings.TrimSpace(req.Query), MaxConcepts: *req.MaxConcepts,
+			ConceptGroups: scope.ConceptGroups, PoolItems: poolItems, ObjectTypes: objectItems,
+		})
+		if err != nil {
+			return err
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.Extra == nil {
+			resp.Extra = interfaces.ExtraConcepts{}
+		}
+		resp.Extra[kind.Key] = items
+	}
+	return nil
 }

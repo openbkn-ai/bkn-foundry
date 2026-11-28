@@ -384,4 +384,5 @@ func reset() {
 	extras.ResetForTest()
 	decorators.ResetForTest()
 	instructions.ResetForTest()
+	infoExtension.ResetForTest()
 }

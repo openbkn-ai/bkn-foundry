@@ -427,6 +427,8 @@ func BuildSearchSchemaEvents(ctx context.Context, req *interfaces.SearchSchemaRe
 	candidateCount := 0
 	if resp != nil {
 		candidateCount = len(resp.ObjectTypes) + len(resp.RelationTypes)
+		_, extra := extensionConceptEvidence(resp.Extra)
+		candidateCount += extra
 	}
 	return buildRetrievalEvents(ec, "context.search_schema", HashValue(strings.TrimSpace(req.Query)), candidateCount, false, refs)
 }
@@ -707,9 +709,11 @@ func BuildSchemaSnapshotEvents(ctx context.Context, kind, knID string, ids []str
 		}
 		refs = append(refs, controlledRef(kind+":"+strings.TrimSpace(knID)+":"+id, refType))
 	}
+	count, done := schemaDefinitionCount(kind, definition), schemaSnapshotComplete(kind, definition, complete)
+	definition, count, done = extendSnapshot(ctx, kind, strings.TrimSpace(knID), ids, definition, count, done)
 	payload := map[string]any{
 		"network_ref": "kn:" + strings.TrimSpace(knID), "schema_kind": kind,
-		"definition_refs": refs, "definition_count": schemaDefinitionCount(kind, definition), "complete": schemaSnapshotComplete(kind, definition, complete),
+		"definition_refs": refs, "definition_count": count, "complete": done,
 		"definition": definition, "source_refs": refs,
 	}
 	event := buildEvent(ec, "ontology.schema.snapshot", "context.get_"+kind+"_schema", payload, "", ec.causationEventID)
@@ -1072,6 +1076,9 @@ func trace30BusinessRefs(event Event, derivedRefs []BusinessRef) []trace30Busine
 func trace30CanonicalRefID(refType, refID string) bool {
 	prefix, ok := businessRefPrefixes[refType]
 	if !ok {
+		if class, found := extensionRefClass(refType); found {
+			return canonicalExtensionRefID(class, refID)
+		}
 		return false
 	}
 	count := 3
@@ -1107,6 +1114,12 @@ func trace30RefType(value string) string {
 		"data_resource", "logic":
 		return value
 	default:
+		if class, ok := extensionRefClass(value); ok {
+			return class.Type
+		}
+		if class, ok := extensionRefClassByConceptKind(value); ok {
+			return class.Type
+		}
 		return ""
 	}
 }
@@ -1357,6 +1370,8 @@ func schemaEvidenceRefs(knID string, resp *interfaces.SearchSchemaResp) []map[st
 	})
 	refs = append(refs, conceptRefs("object", "object", knID, resp.ObjectTypes)...)
 	refs = append(refs, conceptRefs("relation", "relation", knID, resp.RelationTypes)...)
+	extraRefs, _ := extensionConceptEvidenceFor(knID, resp.Extra)
+	refs = append(refs, extraRefs...)
 	return refs
 }
 

@@ -322,6 +322,8 @@ type KnSearchResp struct {
 	RelationTypes any     `json:"relation_types,omitempty"`
 	Nodes         any     `json:"nodes,omitempty"`
 	Message       *string `json:"message,omitempty"`
+	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
+	Extra ExtraConcepts `json:"-"`
 }
 
 // LLMMessage LLM conversation message.

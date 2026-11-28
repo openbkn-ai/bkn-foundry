@@ -64,13 +64,7 @@ func (evidencePayloadArtifactWriter) Put(ctx context.Context, mediaType string, 
 	idSeed := strings.Join([]string{scope.InteractionID, scope.OperationID, scope.Direction, digest}, "|")
 	idSum := sha256.Sum256([]byte(idSeed))
 	artifactID := "art_payload_" + hex.EncodeToString(idSum[:16])
-	artifactType := "data_result"
-	if scope.Direction == "input" {
-		artifactType = "query"
-	}
-	if scope.Direction == "error" {
-		artifactType = "logic_execution"
-	}
+	artifactType, _ := artifactTypeForDirection(scope.Direction)
 	artifact := map[string]any{
 		"artifact_id": artifactID, "artifact_type": artifactType,
 		"bkn.request.id": ec.requestID, "trace_id": ec.traceID,

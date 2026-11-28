@@ -165,6 +165,8 @@ type KnSearchLocalResponse struct {
 	RelationTypes []*KnSearchRelationType `json:"relation_types,omitempty"`
 	Nodes         []*KnSearchNode         `json:"nodes,omitempty"`
 	Message       string                  `json:"message,omitempty"`
+	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
+	Extra ExtraConcepts `json:"-"`
 }
 
 // KnSearchObjectType object type (local response shape)
@@ -355,6 +357,8 @@ type KnSearchNode struct {
 type KnSearchConceptResult struct {
 	ObjectTypes   []*KnSearchObjectType
 	RelationTypes []*KnSearchRelationType
+	// Extra holds the concept lists the registered concept kinds recalled.
+	Extra ExtraConcepts
 	// UnmatchedObjectTypes lists the ids from the caller's object_types allow list that match no
 	// object type in this knowledge network. Carried out of concept retrieval so the caller can be
 	// told "these ids do not exist" instead of being handed a bare empty result.

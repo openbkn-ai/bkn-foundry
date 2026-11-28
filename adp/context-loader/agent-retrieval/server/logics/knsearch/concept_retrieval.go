@@ -100,6 +100,12 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 		return nil, protectedDependencyUnavailable(ctx, "BKN typed concept search")
 	}
 
+	// Concept kinds an extension registered recall their candidates into the same pool.
+	extraPools, err := s.recallExtraPools(ctx, req, config)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		objects   []*interfaces.ObjectType
 		relations []*interfaces.RelationType
@@ -116,7 +122,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 		config.ConceptGroups, len(objects), len(relations),
 	)
 
-	objects, err = s.completeReferencedObjectTypes(ctx, req.KnID, objects, relations)
+	objects, err = s.completeReferencedObjectTypes(ctx, req.KnID, objects, relations, extraPoolRefs(extraPools))
 	if err != nil {
 		s.logger.WithContext(ctx).Errorf("[ConceptRetrieval][Groups] complete referenced object types failed: %v", err)
 		return nil, err
@@ -142,6 +148,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	scope := newObjectTypeScope(config.ObjectTypes, config.ExcludeObjectTypes)
 	objects, unmatchedObjectTypes := scope.apply(objects)
 	relations = scope.applyToConcepts(objects, relations)
+	extraPools = restrictExtraPools(extraPools, scope.reachable(objects))
 	s.logScopeOutcome(ctx, "[Groups]", scope, objects, unmatchedObjectTypes)
 	// Ranking only renders object names and comments (buildObjectText) and relation
 	// endpoint names (buildRelationDocuments), so it does not need property metadata.
@@ -170,6 +177,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	objectTypesLocal := s.convertObjectTypesToLocal(selectedObjects, brief, req.IncludeColumns)
 	relationTypesLocal := s.convertRelationTypesToLocal(ctx, rankedRelations, fallbacks, brief)
 	s.expandEnums(ctx, req.KnID, objectTypesLocal, relationTypesLocal, brief, req.EnumQuery)
+	extraConcepts := presentExtraPools(req.KnID, extraPools, objects)
 
 	if boolValue(config.IncludeSampleData) && len(objectTypesLocal) > 0 {
 		if err := s.fetchAuthorizedSampleData(ctx, req.KnID, objectTypesLocal, brief); err != nil {
@@ -180,6 +188,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	return &interfaces.KnSearchConceptResult{
 		ObjectTypes:                  objectTypesLocal,
 		RelationTypes:                relationTypesLocal,
+		Extra:                        extraConcepts,
 		UnmatchedObjectTypes:         unmatchedObjectTypes,
 		SchemaUnavailableObjectTypes: schemaUnavailable,
 	}, nil
@@ -190,7 +199,7 @@ func (s *localSearchImpl) completeReferencedObjectTypes(
 	knID string,
 	objects []*interfaces.ObjectType,
 	relations []*interfaces.RelationType,
-
+	extraRefs []string,
 ) ([]*interfaces.ObjectType, error) {
 	known := make(map[string]struct{}, len(objects))
 	for _, obj := range objects {
@@ -223,6 +232,9 @@ func (s *localSearchImpl) completeReferencedObjectTypes(
 		}
 		addMissing(rel.SourceObjectTypeID)
 		addMissing(rel.TargetObjectTypeID)
+	}
+	for _, id := range extraRefs {
+		addMissing(id)
 	}
 
 	if len(missingIDs) == 0 {

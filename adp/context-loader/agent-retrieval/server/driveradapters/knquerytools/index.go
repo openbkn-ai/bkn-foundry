@@ -20,6 +20,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/drivenadapters"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/restroute"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
@@ -201,6 +202,7 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 	if detailLevel != interfaces.DetailLevelFull {
 		objectpermission.OmitUnrestrictedPermissions(resp.ObjectTypes)
 	}
+	restroute.SetReplyParams(c, map[string]any{"kn_id": req.KnID, "branch": req.Branch, "detail_level": detailLevel})
 	rest.ReplyOK(c, http.StatusOK, resp)
 }
 
@@ -326,6 +328,7 @@ func (h *knQueryToolsHandler) GetObjectTypes(c *gin.Context) {
 		}
 	}
 	bkntrace.EmitSchemaDefinitionEvents(ctx, h.logger, "object", knID, req.IDs, len(resp.ObjectTypes))
+	restroute.SetReplyParams(c, map[string]any{"kn_id": knID, "branch": req.Branch, "ids": req.IDs})
 	rest.ReplyOK(c, http.StatusOK, resp)
 }
 

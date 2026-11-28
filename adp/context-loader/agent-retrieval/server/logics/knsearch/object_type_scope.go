@@ -114,24 +114,7 @@ func (s *objectTypeScope) applyToConcepts(
 		return relations
 	}
 
-	inScope := make(map[string]struct{}, len(kept))
-	for _, objectType := range kept {
-		if objectType == nil {
-			continue
-		}
-		inScope[normalizeObjectTypeID(objectType.ID)] = struct{}{}
-	}
-	// An empty endpoint id says nothing about scope, so it is not a reason to drop the concept:
-	// only an id naming an object type that is no longer in the pool is.
-	reachable := func(id string) bool {
-		id = normalizeObjectTypeID(id)
-		if id == "" {
-			return true
-		}
-		_, ok := inScope[id]
-		return ok
-	}
-
+	reachable := s.reachable(kept)
 	keptRelations := make([]*interfaces.RelationType, 0, len(relations))
 	for _, relation := range relations {
 		if relation == nil {
@@ -143,6 +126,31 @@ func (s *objectTypeScope) applyToConcepts(
 	}
 
 	return keptRelations
+}
+
+// reachable reports whether a concept pointing at the given object type id survives the scope.
+// An empty endpoint id says nothing about scope, so it is not a reason to drop the concept:
+// only an id naming an object type that is no longer in the pool is. Without a scope everything
+// is reachable.
+func (s *objectTypeScope) reachable(kept []*interfaces.ObjectType) func(string) bool {
+	if s == nil {
+		return func(string) bool { return true }
+	}
+	inScope := make(map[string]struct{}, len(kept))
+	for _, objectType := range kept {
+		if objectType == nil {
+			continue
+		}
+		inScope[normalizeObjectTypeID(objectType.ID)] = struct{}{}
+	}
+	return func(id string) bool {
+		id = normalizeObjectTypeID(id)
+		if id == "" {
+			return true
+		}
+		_, ok := inScope[id]
+		return ok
+	}
 }
 
 // logScopeOutcome records what the scope did to the candidate pool.

@@ -97,4 +97,5 @@ func Gate(s Surface, basePath string) gin.HandlerFunc {
 // ResetForTest empties the registry. Test binaries only.
 func ResetForTest() {
 	routes.ResetForTest()
+	resetRewrites()
 }
