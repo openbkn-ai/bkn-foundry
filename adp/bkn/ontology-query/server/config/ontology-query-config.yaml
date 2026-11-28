@@ -67,10 +67,6 @@ depServices:
     host: localhost
     port: 13014
     protocol: http
-  agent-operator-integration:
-    host: localhost
-    port: 9000
-    protocol: http
   mf-model-manager:
     host: localhost
     port: 9899
