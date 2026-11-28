@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
@@ -1327,6 +1328,26 @@ func TestReconcileTaskFulltextFeatures(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, "ik_max_word", schema[0].Features[0].Config["analyzer"])
+	})
+
+	t.Run("preserves empty fulltext config across jsoncodec round-trip", func(t *testing.T) {
+		schema := []*interfaces.Property{
+			{Name: "material_name", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+				{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
+			}},
+		}
+		task := buildTaskWithFulltext("material_name", "")
+		encoded, err := jsoncodec.MarshalString(task.IndexConfig)
+		require.NoError(t, err)
+		assert.Contains(t, encoded, `"material_name":{"fulltext":{}}`)
+
+		var decoded interfaces.BuildTaskIndexConfig
+		require.NoError(t, jsoncodec.Unmarshal([]byte(encoded), &decoded))
+		roundTripped := &interfaces.BuildTask{IndexConfig: &decoded}
+
+		err = validateTaskFulltextFeatures(schema, roundTripped)
+
+		require.NoError(t, err)
 	})
 }
 
