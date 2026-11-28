@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2401,
+  "violation_count": 2396,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -986,13 +986,6 @@
       "6c11ca4df21075109969",
       "8b9213ebb3386e818e3e",
       "2db725d639beaac031fc"
-    ],
-    "infra/bkn-agent/app/core/skills.py": [
-      "8df51d7578ef780b69ee",
-      "bc7a747aa09e8890f10b",
-      "ee3b0780bb2131e318db",
-      "abcff4c6d5fc94c31301",
-      "7485024ea717bd943e91"
     ],
     "infra/bkn-agent/app/core/structured.py": [
       "6eefa4e921e841cfc3b6",
