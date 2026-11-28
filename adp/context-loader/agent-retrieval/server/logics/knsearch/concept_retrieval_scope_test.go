@@ -231,3 +231,75 @@ func TestConceptRetrievalByGroups_InScopeEndpointIsStillCompleted(t *testing.T) 
 		t.Fatalf("an id that only appears as an endpoint was reported unmatched: %v", res.UnmatchedObjectTypes)
 	}
 }
+
+func TestConceptRetrievalByGroups_ExcludedEndpointIsNotRefetched(t *testing.T) {
+	backend := &mockBknBackend{
+		objectTypesResp: &interfaces.ObjectTypeConcepts{Entries: []*interfaces.ObjectType{
+			{ID: "obj_0", Name: "对象类型_0"},
+			{ID: "audit_log", Name: "审计日志"},
+		}},
+		relationTypesResp: &interfaces.RelationTypeConcepts{Entries: []*interfaces.RelationType{
+			{ID: "rel_0", Name: "写入", SourceObjectTypeID: "obj_0", TargetObjectTypeID: "audit_log"},
+		}},
+		// What the pre-fix code would have pulled back in.
+		objectDetailResp: []*interfaces.ObjectType{{ID: "audit_log", Name: "审计日志"}},
+	}
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.ConceptGroups = []string{"g1"}
+	cfg.ExcludeObjectTypes = []string{"audit_log"}
+
+	svc := &localSearchImpl{logger: &mockLogger{}, bknBackend: backend}
+	res, err := svc.conceptRetrieval(context.Background(), &interfaces.KnSearchLocalRequest{KnID: "129", Query: "q"}, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if containsConcept(res.ObjectTypes, "audit_log") {
+		t.Fatalf("excluded object type came back through endpoint completion: %v", conceptIDs(res.ObjectTypes))
+	}
+	if !equalStrings(conceptIDs(res.ObjectTypes), []string{"obj_0"}) {
+		t.Fatalf("expected only obj_0, got %v", conceptIDs(res.ObjectTypes))
+	}
+	if backend.objectDetailCalls != 0 {
+		t.Fatalf("nothing was missing from the pool, yet completion fetched (%d calls)", backend.objectDetailCalls)
+	}
+	if len(res.RelationTypes) != 0 {
+		t.Fatalf("relation pointing at the excluded endpoint survived: %d", len(res.RelationTypes))
+	}
+}
+
+func TestConceptRetrieval_ScopeDropsDanglingRelations(t *testing.T) {
+	detail := createMockNetworkDetail(4, 4, 0)
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.TopK = 10
+	cfg.ObjectTypes = []string{"obj_0"}
+
+	svc := &localSearchImpl{logger: &mockLogger{}, bknBackend: &mockBknBackend{networkDetail: detail}}
+	res, err := svc.conceptRetrieval(context.Background(), &interfaces.KnSearchLocalRequest{KnID: "129", Query: "q"}, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !equalStrings(conceptIDs(res.ObjectTypes), []string{"obj_0"}) {
+		t.Fatalf("expected only obj_0, got %v", conceptIDs(res.ObjectTypes))
+	}
+	for _, relation := range res.RelationTypes {
+		if relation.SourceObjectTypeID != "obj_0" || relation.TargetObjectTypeID != "obj_0" {
+			t.Fatalf("relation %s points outside the scope: %s -> %s",
+				relation.ConceptID, relation.SourceObjectTypeID, relation.TargetObjectTypeID)
+		}
+	}
+}
+
+func TestConceptRetrieval_NoScopeLeavesConceptsUntouched(t *testing.T) {
+	detail := createMockNetworkDetail(4, 4, 0)
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.TopK = 10
+
+	svc := &localSearchImpl{logger: &mockLogger{}, bknBackend: &mockBknBackend{networkDetail: detail}}
+	res, err := svc.conceptRetrieval(context.Background(), &interfaces.KnSearchLocalRequest{KnID: "129", Query: "q"}, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.RelationTypes) != 4 {
+		t.Fatalf("unscoped query lost concepts: relations=%d", len(res.RelationTypes))
+	}
+}

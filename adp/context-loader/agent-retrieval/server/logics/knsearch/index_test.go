@@ -58,3 +58,74 @@ type fakeLocalSearch struct {
 func (f *fakeLocalSearch) Search(_ context.Context, _ *interfaces.KnSearchLocalRequest) (*interfaces.KnSearchLocalResponse, error) {
 	return f.resp, f.err
 }
+
+func TestKnSearch_Success(t *testing.T) {
+	convey.Convey("TestKnSearch_Success", t, func() {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		mockLogger := mocks.NewMockLogger(ctrl)
+		mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
+		mockLogger.EXPECT().Info(gomock.Any()).AnyTimes()
+		mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+		localResp := &interfaces.KnSearchLocalResponse{
+			ObjectTypes:   []*interfaces.KnSearchObjectType{},
+			RelationTypes: []*interfaces.KnSearchRelationType{},
+			Nodes:         []*interfaces.KnSearchNode{},
+		}
+		fakeLocal := &fakeLocalSearch{resp: localResp, err: nil}
+
+		service := &knSearchService{
+			Logger:      mockLogger,
+			LocalSearch: fakeLocal,
+		}
+
+		ctx := context.Background()
+		req := &interfaces.KnSearchReq{
+			Query: "测试查询",
+			KnID:  "kn-001",
+		}
+
+		resp, err := service.KnSearch(ctx, req)
+		convey.So(err, convey.ShouldBeNil)
+		convey.So(resp, convey.ShouldNotBeNil)
+	})
+}
+
+func TestKnSearch_KnIDConversion(t *testing.T) {
+	convey.Convey("TestKnSearch_KnIDConversion", t, func() {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		mockLogger := mocks.NewMockLogger(ctrl)
+		mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
+		mockLogger.EXPECT().Info(gomock.Any()).AnyTimes()
+		mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+		fakeLocal := &fakeLocalSearch{
+			resp: &interfaces.KnSearchLocalResponse{
+				ObjectTypes:   []*interfaces.KnSearchObjectType{},
+				RelationTypes: []*interfaces.KnSearchRelationType{},
+				Nodes:         []*interfaces.KnSearchNode{},
+			},
+		}
+
+		service := &knSearchService{
+			Logger:      mockLogger,
+			LocalSearch: fakeLocal,
+		}
+
+		ctx := context.Background()
+		req := &interfaces.KnSearchReq{
+			Query: "测试查询",
+			KnID:  "kn-001",
+		}
+
+		_, err := service.KnSearch(ctx, req)
+		convey.So(err, convey.ShouldBeNil)
+		knIDs := req.GetKnIDs()
+		convey.So(len(knIDs), convey.ShouldEqual, 1)
+		convey.So(knIDs[0].KnowledgeNetworkID, convey.ShouldEqual, "kn-001")
+	})
+}

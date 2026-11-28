@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -584,3 +586,186 @@ func (s failingSchemaAccess) GetObjectTypeSchema(_ context.Context, _ string, ot
 // search_schema response message names it so an agent does not read it as an
 // object type with none. Asserted on SearchSchema itself: the notice was once
 // written one layer down and never reached the tool's response.
+
+func TestConceptRetrieval_GroupScopeDelegatesToBkn(t *testing.T) {
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.TopK = 10
+	cfg.ConceptGroups = []string{"supply_chain"}
+
+	mockManager := &mockBknBackend{
+		objectTypesResp: &interfaces.ObjectTypeConcepts{
+			Entries: []*interfaces.ObjectType{
+				{ID: "obj_0", Name: "对象0"},
+			},
+		},
+		relationTypesResp: &interfaces.RelationTypeConcepts{
+			Entries: []*interfaces.RelationType{
+				{ID: "rel_0", Name: "关系0", SourceObjectTypeID: "obj_0", TargetObjectTypeID: "obj_0"},
+			},
+		},
+	}
+	svc := &localSearchImpl{
+		logger:     &mockLogger{},
+		bknBackend: mockManager,
+	}
+
+	req := &interfaces.KnSearchLocalRequest{KnID: "129", Query: "query"}
+	res, err := svc.conceptRetrieval(context.Background(), req, cfg)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	if mockManager.networkCalls != 0 {
+		t.Fatalf("GetKnowledgeNetworkDetail called %d times, want 0 when concept_groups is set",
+			mockManager.networkCalls)
+	}
+
+	want := []string{"supply_chain"}
+	if mockManager.objectTypesReq == nil {
+		t.Fatal("expected SearchObjectTypes to be invoked")
+	}
+	if !stringSlicesEqual(mockManager.objectTypesReq.ConceptGroups, want) {
+		t.Fatalf("object_types ConceptGroups=%v, want %v",
+			mockManager.objectTypesReq.ConceptGroups, want)
+	}
+	if mockManager.relationTypesReq == nil {
+		t.Fatal("expected SearchRelationTypes to be invoked")
+	}
+	if !stringSlicesEqual(mockManager.relationTypesReq.ConceptGroups, want) {
+		t.Fatalf("relation_types ConceptGroups=%v, want %v",
+			mockManager.relationTypesReq.ConceptGroups, want)
+	}
+
+	if got := len(res.ObjectTypes); got != 1 || res.ObjectTypes[0].ConceptID != "obj_0" {
+		t.Fatalf("ObjectTypes=%v, want [obj_0]", res.ObjectTypes)
+	}
+	if got := len(res.RelationTypes); got != 1 || res.RelationTypes[0].ConceptID != "rel_0" {
+		t.Fatalf("RelationTypes=%v, want [rel_0]", res.RelationTypes)
+	}
+}
+
+func TestConceptRetrieval_GroupScopeCompletesReferencedObjects(t *testing.T) {
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.TopK = 10
+	cfg.ConceptGroups = []string{"supply_chain"}
+
+	mockManager := &mockBknBackend{
+		objectTypesResp: &interfaces.ObjectTypeConcepts{
+			Entries: []*interfaces.ObjectType{
+				{ID: "obj_query", Name: "Query matched object"},
+			},
+		},
+		relationTypesResp: &interfaces.RelationTypeConcepts{
+			Entries: []*interfaces.RelationType{
+				{ID: "rel_supply", Name: "Supply relation", SourceObjectTypeID: "obj_source", TargetObjectTypeID: "obj_target"},
+			},
+		},
+		objectDetailResp: []*interfaces.ObjectType{
+			{ID: "obj_source", Name: "Source object"},
+			{ID: "obj_target", Name: "Target object"},
+		},
+	}
+	svc := &localSearchImpl{
+		logger:     &mockLogger{},
+		bknBackend: mockManager,
+	}
+
+	req := &interfaces.KnSearchLocalRequest{KnID: "129", Query: "query"}
+	res, err := svc.conceptRetrieval(context.Background(), req, cfg)
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	if mockManager.objectDetailCalls != 1 {
+		t.Fatalf("GetObjectTypeDetail calls=%d, want 1", mockManager.objectDetailCalls)
+	}
+	if mockManager.objectDetailKnID != "129" {
+		t.Fatalf("GetObjectTypeDetail knID=%q, want 129", mockManager.objectDetailKnID)
+	}
+	wantIDs := []string{"obj_source", "obj_target"}
+	if !sameStringSet(mockManager.objectDetailIDs, wantIDs) {
+		t.Fatalf("GetObjectTypeDetail ids=%v, want set %v", mockManager.objectDetailIDs, wantIDs)
+	}
+
+	gotObjects := map[string]bool{}
+	for _, obj := range res.ObjectTypes {
+		gotObjects[obj.ConceptID] = true
+	}
+	for _, id := range wantIDs {
+		if !gotObjects[id] {
+			t.Fatalf("expected enriched object %s in response, got objects %#v", id, res.ObjectTypes)
+		}
+	}
+
+	if len(res.RelationTypes) != 1 {
+		t.Fatalf("RelationTypes len=%d, want 1", len(res.RelationTypes))
+	}
+}
+
+func TestConceptRetrieval_UnknownConceptGroupPropagatesError(t *testing.T) {
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.ConceptGroups = []string{"missing_group"}
+
+	bknErr := errors.New("BknBackend.ObjectType.InternalError: all concept group not found")
+	mockManager := &mockBknBackend{
+		objectTypesError: bknErr,
+	}
+	svc := &localSearchImpl{
+		logger:     &mockLogger{},
+		bknBackend: mockManager,
+	}
+
+	req := &interfaces.KnSearchLocalRequest{KnID: "129", Query: "query"}
+	res, err := svc.conceptRetrieval(context.Background(), req, cfg)
+	if err == nil {
+		t.Fatal("expected BKN error to be propagated, got nil")
+	}
+	if res != nil {
+		t.Fatalf("expected nil result on propagated error, got %#v", res)
+	}
+	if mockManager.networkCalls != 0 {
+		t.Fatalf("GetKnowledgeNetworkDetail called %d times, want 0", mockManager.networkCalls)
+	}
+	if mockManager.relationTypesReq != nil {
+		t.Fatal("SearchRelationTypes should not be invoked after object-types error")
+	}
+}
+
+func TestSearchSchemaKeepsObjectTypeWhoseSchemaIsUnavailable(t *testing.T) {
+	detail := &interfaces.KnowledgeNetworkDetail{ObjectTypes: []*interfaces.ObjectType{
+		{ID: "customer", Name: "Customer", DataSource: &interfaces.ResourceInfo{Type: "resource", ID: "customers"},
+			DataProperties: []*interfaces.DataProperty{{Name: "id"}}},
+		{ID: "order", Name: "Order", DataSource: &interfaces.ResourceInfo{Type: "resource", ID: "orders"},
+			DataProperties: []*interfaces.DataProperty{{Name: "id"}}},
+	}}
+	local := &localSearchImpl{
+		logger: &mockLogger{}, bknBackend: &mockBknBackend{networkDetail: detail},
+		schemaAccess: failingSchemaAccess{fail: map[string]error{
+			"order": &infraErr.DependencyError{Err: &httperrors.HTTPError{HTTPCode: 503}, Body: []byte(`{}`)},
+		}},
+	}
+	svc := &knSearchService{Logger: &mockLogger{}, LocalSearch: local}
+	maxConcepts, off := 10, false
+
+	resp, err := svc.SearchSchema(context.Background(), &interfaces.SearchSchemaReq{
+		KnID: "kn-1", Query: "customer order", MaxConcepts: &maxConcepts, EnableRerank: &off,
+	})
+	if err != nil {
+		t.Fatalf("a dependency fault on one schema read failed the search: %v", err)
+	}
+	properties := map[string]int{}
+	for _, item := range resp.ObjectTypes {
+		objectType, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("object type item is %T", item)
+		}
+		dataProperties, _ := objectType["data_properties"].([]any)
+		properties[fmt.Sprint(objectType["concept_id"])] = len(dataProperties)
+	}
+	if properties["customer"] != 1 || properties["order"] != 0 {
+		t.Fatalf("properties per object type = %v, want customer=1 order=0", properties)
+	}
+	if !strings.Contains(resp.Message, "order") || strings.Contains(resp.Message, "%!") {
+		t.Fatalf("search_schema message does not name the object type without a schema: %q", resp.Message)
+	}
+}

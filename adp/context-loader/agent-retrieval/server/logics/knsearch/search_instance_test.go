@@ -319,3 +319,29 @@ func TestNormalizeSearchInstanceReqPrefersTheArgumentOverTheHeader(t *testing.T)
 		t.Errorf("kn id = %q, want the argument", knReq.KnID)
 	}
 }
+
+func TestFilterSearchInstanceResp_KeepsOnlyHitObjectTypes(t *testing.T) {
+	msg := "未检索到符合条件的实例数据"
+	out := FilterSearchInstanceResp(&interfaces.KnSearchResp{
+		ObjectTypes: []any{
+			map[string]any{"concept_id": "ot1"},
+			map[string]any{"concept_id": "ot2"}, // The concept recall was scanned, but no examples were produced.
+		},
+		RelationTypes: []any{map[string]any{"concept_id": "rt1"}},
+		Nodes:         []any{map[string]any{"object_type_id": "ot1", "score": 1.0}},
+		Message:       &msg,
+	}, true)
+
+	if len(out.Nodes) != 1 {
+		t.Fatalf("expected the instance to survive, got %d", len(out.Nodes))
+	}
+	if len(out.ObjectTypes) != 1 {
+		t.Fatalf("expected only the object type that produced rows, got %d", len(out.ObjectTypes))
+	}
+	if id := out.ObjectTypes[0].(map[string]any)["concept_id"]; id != "ot1" {
+		t.Errorf("expected ot1, got %v", id)
+	}
+	if out.Message != msg {
+		t.Errorf("retrieval's message must reach the caller, got %q", out.Message)
+	}
+}

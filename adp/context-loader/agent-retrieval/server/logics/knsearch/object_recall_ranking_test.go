@@ -267,3 +267,80 @@ func TestRelationEndpointsAreNeverDropped(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectTypesRankedByOwnRelevance(t *testing.T) {
+	allOn := SearchSchemaScope{IncludeObjectTypes: true, IncludeRelationTypes: true}
+	objectOnly := SearchSchemaScope{IncludeObjectTypes: true}
+
+	cases := []struct {
+		name          string
+		maxConcepts   int
+		scope         SearchSchemaScope
+		conceptGroups []string
+		// When the relationship is returned together, endpoint completion is allowed to exceed max_concepts (the existing schema self-consistent contract);
+		// As long as the object type is used, it must be strictly bound by max_concepts.
+		exactLimit bool
+	}{
+		{"对象与关系/传统路径", 5, allOn, nil, false},
+		{"仅对象类/传统路径", 5, objectOnly, nil, true},
+		{"对象与关系/分组路径", 5, allOn, []string{"grp_demo"}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runObjectRankingCase(t, tc.maxConcepts, tc.scope, tc.conceptGroups)
+			t.Logf("max_concepts=%d -> %v", tc.maxConcepts, got)
+
+			if len(got) == 0 {
+				t.Fatalf("expected object types, got none")
+			}
+			if got[0] != "员工" {
+				t.Errorf("expected 员工 ranked first, got %v", got)
+			}
+			if tc.exactLimit && len(got) != tc.maxConcepts {
+				t.Errorf("expected exactly %d object types (max_concepts), got %d: %v", tc.maxConcepts, len(got), got)
+			}
+		})
+	}
+}
+
+func runObjectRankingCase(t *testing.T, maxConcepts int, scope SearchSchemaScope, conceptGroups []string) []string {
+	t.Helper()
+
+	net := buildObjectRankingNetwork()
+	backend := &mockBknBackend{
+		networkDetail:     net,
+		objectTypesResp:   &interfaces.ObjectTypeConcepts{Entries: buildScoredObjectEntries(net, "员工")},
+		relationTypesResp: &interfaces.RelationTypeConcepts{Entries: net.RelationTypes},
+	}
+	svc := &localSearchImpl{
+		logger:       &mockLogger{},
+		bknBackend:   backend,
+		rerankClient: &objectRankingRerank{},
+	}
+
+	cfg := DefaultConceptRetrievalConfig()
+	cfg.TopK = maxConcepts
+	cfg.ConceptGroups = conceptGroups
+
+	req := &interfaces.KnSearchLocalRequest{KnID: "kn_demo", Query: "员工 性别", EnableRerank: true}
+	res, err := svc.conceptRetrieval(context.Background(), req, cfg)
+	if err != nil {
+		t.Fatalf("conceptRetrieval failed: %v", err)
+	}
+
+	knResp := &interfaces.KnSearchResp{ObjectTypes: res.ObjectTypes, RelationTypes: res.RelationTypes}
+	filtered := FilterSearchSchemaResp(knResp, scope, maxConcepts)
+
+	names := []string{}
+	for _, o := range filtered.ObjectTypes {
+		m, ok := o.(map[string]any)
+		if !ok {
+			continue
+		}
+		if n, ok := m["concept_name"].(string); ok {
+			names = append(names, n)
+		}
+	}
+	return names
+}
