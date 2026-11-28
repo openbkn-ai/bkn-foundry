@@ -87,8 +87,3 @@ When adding a version, all of the following are required:
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |
 | `oss-gateway-backend` | `openbkn` | `infra/oss-gateway-backend` |
-| `sandbox` | `openbkn` | `infra/sandbox` |
-
-`sandbox_control_plane` uses an independent Python migrator (a single `.py` file
-rather than the `<database-type>/<version>/init.sql` layout) and is not managed
-by data-migrator.

@@ -7,7 +7,6 @@ on:
     paths:
       - 'adp/bkn/**'
       - 'migrations/bkn-project/**'
-      - 'infra/sandbox/runtime/sandbox_sdk/**'
       - '.github/workflows/ci-adp-bkn.yml'
 
 permissions:

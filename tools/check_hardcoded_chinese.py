@@ -78,7 +78,6 @@ EXCLUDED_PATHS = (
     # Approved business-data/example paths.
     "bkn/**",
     "adp/bkn/bkn-backend/server/bkn-specification/examples/**",
-    "infra/sandbox/sandbox_control_plane/src/infrastructure/persistence/seed/**",
 )
 
 # Include Chinese characters as well as CJK and full-width punctuation.  Product
