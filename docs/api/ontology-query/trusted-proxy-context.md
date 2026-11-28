@@ -21,13 +21,12 @@ The real caller is carried separately for audit only:
 x-bkn-caller-id: <real caller id>
 x-bkn-caller-type: <real caller type>
 x-bkn-kn-id: <knowledge network id>
-x-bkn-child-type: object_type | relation_type | metric | action_type | logic_property
+x-bkn-child-type: object_type | relation_type | metric | logic_property
 x-bkn-child-id: <published child id>
 x-bkn-proxy-version: <positive mapping version>
 x-bkn-target-type: resource | tool_box | mcp
 x-bkn-target-id: <published target id>
 x-bkn-operation: view_detail | query_data | execute
-x-bkn-execution-id: <optional action execution id>
 traceparent: <W3C trace context>
 ```
 
@@ -38,7 +37,6 @@ The allowed combinations are:
 | `object_type` | `resource` | `view_detail` or `query_data` |
 | `relation_type`, `metric` | `resource` | `query_data` |
 | `logic_property` | `tool_box` | `execute` |
-| `action_type` | `tool_box` or `mcp` | `execute` |
 
 ## Internal dependencies
 
@@ -46,8 +44,6 @@ The allowed combinations are:
 - Vega schema read: `GET /api/vega-backend/in/v1/proxy/resources/{resource_id}/schema`
 - Vega data read: `POST /api/vega-backend/in/v1/proxy/resources/{resource_id}/data`
 - Tool-backed logic property: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
-- Tool action: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
-- MCP action: `POST /api/agent-operator-integration/internal-v1/mcp/proxy/{mcp_id}/tool/call`
 
 The BKN resolver rebuilds the current published binding set and returns a
 mapping only when that exact model version is synchronized. It must be available
@@ -55,11 +51,6 @@ to trusted ontology-query traffic after the caller's business PEP and must not
 require the ordinary business caller to hold knowledge-network `authorize`.
 Vega and the execution integration remain the final PEPs for the proxy app's
 current account state and target operation.
-
-Action execution records persist the proxy subject, mapping/model versions, and
-downstream permission snapshot for internal rechecks and audit. Public execution
-and action-log responses redact those internal fields; internal endpoints retain
-the complete snapshot for trusted execution workloads.
 
 Missing or incomplete caller context, missing/disabled proxy mappings, non-ready
 permission synchronization, model-version mismatch, invalid binding tuples, or

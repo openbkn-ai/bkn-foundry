@@ -161,7 +161,7 @@ server:
 Set `BKN_SAFE_BASE_URL` to the BKN Safe service root (for example,
 `http://bkn-safe:13020`). `BKN_SAFE_URL` is accepted only as a compatibility
 fallback. A missing or invalid URL does not enable an unauthenticated mode:
-object, relation, action-type, and metric data queries fail closed.
+object, relation, and metric data queries fail closed.
 
 Before reading data, ontology-query resolves dependencies from the published
 `main` knowledge-network model and checks `query_data` on canonical resources:
@@ -179,60 +179,6 @@ and `x-account-type`. Permission denial returns HTTP 403. Missing subjects,
 disabled accounts, BKN Safe failures, timeouts, invalid responses, or incomplete
 published dependencies prevent the data query from running; authorization
 infrastructure failures return HTTP 503.
-
-### Action governance pilot
-
-`GOVERNANCE_MANAGED_ACTIONS` is an optional comma-separated rollout list of
-`{kn_id}/{action_type_id}` entries. An empty list leaves action execution
-unchanged. Invalid entries make all action execution return 503, including
-actions outside the pilot list. The list selects pilot actions; the
-governance policy and one-time permit still belong to the Professional Edition
-governance service. Do not populate the list before its adapter is installed.
-
-An EE composition can inject an `ActionGovernanceGate` through
-`Application.InstallActionGovernanceGate` between Boot and Run. All public and
-internal execute routes share that scheduler, including requests forwarded by
-Context Loader. After existing
-action and proxy authorization, the scheduler resolves the exact target,
-rejects duplicate submissions, then asks the gate to compare the current
-action plan with the approved plan and atomically claim its permit. A managed
-action without an adapter returns 503; missing, stale or consumed permits
-return 409. An EE gate implementing `ActionGovernancePreparer` can issue a
-permit for a ready request when the caller supplies its request ID and plan
-digest but no permit ID. It then claims that permit before execution. The
-gate must verify the authenticated initiator, resolved target,
-parameters, action definition, request, and permit. The caller-provided digest
-is a reference, not proof of approval. A permit is claimed before the
-execution record is saved; if that write fails, the caller needs a new permit.
-
-The Helm `actionGovernance` values set the pilot list, governance service URL,
-Hydra token URL, executor client ID and a Kubernetes Secret reference for its
-client secret. The list defaults to empty. When it is set, the chart requires
-all connection values and the EE executable obtains a client-credentials token
-for each claim. The first rollout supports network-scoped policies; a trusted
-bkn-project binding must be added before using project-scoped policies.
-
-The governance service may also call the read-only internal endpoint
-`POST /api/ontology-query/in/v1/knowledge-networks/{kn_id}/action-types/{at_id}/execute/facts/check`.
-Set `actionGovernance.factsClientID` in the Helm chart (or
-`GOVERNANCE_FACTS_CLIENT_ID` directly) to the OAuth application client ID
-allowed to call it. This endpoint requires that application's bearer token; an unset ID
-rejects every caller. The JSON body requires the immutable plan's `initiator`
-user ID, `definition_digest`,
-`target_identity`, and the action's `dynamic_params`, `object_input` or
-`relation_target`. It returns 204 only when the published action definition,
-single explicit target, target conditions and parameter bindings still pass.
-It returns no source data and never creates an execution. The configured
-application is a trusted delegator: it must derive `initiator`
-from the saved plan, never an unverified browser field. Model permissions, data
-permissions, proxy binding and row filters are evaluated as that user; the
-application token only authenticates this service call. Governance also rechecks
-the same initiator's network-scoped action permission before calling it.
-
-The internal facts contract requires coordinated rollout with the governance
-adapter that supplies the saved initiator. An older caller without `initiator`
-is rejected with 400; do not enable managed actions until both services have
-been upgraded.
 
 ### EE metric result pagination
 
@@ -295,24 +241,6 @@ EE exposes operational counters at
 count, accounted bytes, hits, misses by reason, skips, eviction, expiry and
 fallback recomputations. Keep this internal endpoint on the service network;
 it contains no caller IDs, query content or result data.
-
-### Action-execution authorization
-
-When authentication is enabled, both submission and the real external invocation
-require all of the following for the authenticated execution subject:
-
-- `execute` on `knowledge_network:{kn_id}`;
-- `execute` on `action_type:{kn_id}/{action_type_id}`; this operation never
-  inherits from the knowledge network;
-- `execute` on the referenced `tool_box` or `mcp` resource;
-- `query_data` on every object type referenced by the action's target, affect,
-  and impact contracts.
-
-The worker rechecks the stored subject's current account state and permissions
-immediately before invocation. A missing subject, missing permission snapshot,
-incomplete dependency, or BKN Safe failure prevents the external call. See the
-[shared authorization contract](../../../docs/api/knowledge-network-authorization.md)
-for canonical IDs and error semantics.
 
 ## Monitoring and operations
 
