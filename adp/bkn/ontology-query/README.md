@@ -72,10 +72,6 @@ server/
 - **Object properties**: `POST /api/ontology-query/v1/knowledge-networks/{kn_id}/object-types/{ot_id}/properties`
 - **Object subgraph**: `POST /api/ontology-query/v1/knowledge-networks/{kn_id}/subgraph`
 
-### Action queries
-
-- **Action data**: `POST /api/ontology-query/v1/knowledge-networks/{kn_id}/action-types/{at_id}`
-
 ### Internal APIs
 
 - Uses the same paths with the prefix changed to `/api/ontology-query/in/v1/`

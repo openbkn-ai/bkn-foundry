@@ -1,12 +1,12 @@
 # Shared error response bodies — single source of truth
 #
 # `Error` is the JSON representation of comm-go/httperrors.BaseError. Vega, BKN,
-# dataflow, execution-factory, and bkn-safe use this envelope. Module YAML files
+# dataflow, and bkn-safe use this envelope. Module YAML files
 # reference it with:
 #   $ref: '../_shared/errors.yaml#/components/schemas/Error'
 # instead of embedding independent copies.
 #
-# Context-loader and execution-factory also use Error for local failures.
+# Context-loader also uses Error for local failures.
 # Raw proxy responses can retain their dependency-owned envelope (e.g. ErrorOpenAI).
 # ErrorAgentRetrieval is a legacy schema name referencing Error.
 #
@@ -68,8 +68,7 @@ components:
       description: |
         OpenAI-compatible error response. `mf-model-api`
         `/v1/chat/completions` returns only this shape, and endpoints that pass
-        large-model failures through, such as execution-factory
-        `/ai_generate/function/{type}`, return it unchanged.
+        large-model failures through return it unchanged.
 
         Unlike `Error`, the top level contains only `error`. The business
         code is in `error.code`, and there are no `solution` or `link` fields.
