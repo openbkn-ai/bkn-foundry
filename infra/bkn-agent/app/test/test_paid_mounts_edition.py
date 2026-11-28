@@ -1,0 +1,218 @@
+"""Community edition: toolbox / mcp tool refs and Skill mounts are Professional.
+
+Saving is refused with an edition error; an agent that already carries such a
+mount still runs with the paid mount skipped. The Professional distribution is
+simulated through the same extension socket an `openbkn.ee` entry point uses.
+"""
+
+import asyncio
+import logging
+from importlib import metadata
+
+import pytest
+from fastapi import HTTPException
+from langchain_core.tools import StructuredTool
+
+from app import extension
+from app.core import tools as tools_module
+from app.core.tools import _derive_agent_tool_name, load_tools
+from app.models import AgentSpec
+
+
+@pytest.fixture(autouse=True)
+def _community():
+    extension.reset()
+    yield
+    extension.reset()
+
+
+def _install(licensed=lambda: True):
+    calls = []
+
+    def tool(name):
+        async def run(x: str = "") -> str:
+            return name
+
+        return StructuredTool.from_function(coroutine=run, name=name, description=name)
+
+    async def toolbox(refs, account_id, account_type):
+        calls.append(("toolbox", [r["box_id"] for r in refs]))
+        return [tool("box_tool")]
+
+    async def mcp(refs, account_id, account_type):
+        calls.append(("mcp", [r["url"] for r in refs]))
+        return [tool("mcp_tool")]
+
+    async def skills(ids, account_id, account_type):
+        calls.append(("skills", list(ids)))
+        return "\n# Skills\n"
+
+    extension.Registry().set_professional_mounts(
+        extension.ProfessionalMounts(
+            licensed=licensed,
+            load_toolbox_tools=toolbox,
+            load_mcp_tools=mcp,
+            load_skills=skills,
+            skill_reader_tool=lambda a, t: tool("read_skill_file"),
+        )
+    )
+    return calls
+
+
+def test_community_image_has_no_enterprise_entry_point():
+    assert list(metadata.entry_points(group=extension.ENTRY_POINT_GROUP)) == []
+    extension.load()
+    assert extension.mounts() is None
+
+
+@pytest.mark.parametrize(
+    "tools, skills, code",
+    [
+        ([{"type": "toolbox", "box_id": "b"}], [], "BknAgent.Edition.ToolRefRequired"),
+        ([{"type": "mcp", "url": "http://x/mcp"}], [], "BknAgent.Edition.ToolRefRequired"),
+        ([], ["skill-1"], "BknAgent.Edition.SkillRequired"),
+    ],
+)
+def test_community_refuses_to_save_paid_mounts(tools, skills, code):
+    spec = AgentSpec(name="a", tools=tools, skills=skills)
+    with pytest.raises(HTTPException) as caught:
+        extension.require_edition_for_save(spec.tools, spec.skills)
+    assert caught.value.status_code == 403
+    assert caught.value.detail["code"] == code
+
+
+def test_community_saves_the_free_mounts():
+    spec = AgentSpec(
+        name="a",
+        tools=[
+            {"type": "context_loader"},
+            {"type": "agent", "agent_id": "x"},
+        ],
+    )
+    extension.require_edition_for_save(spec.tools, spec.skills)
+
+
+def test_professional_saves_paid_mounts_only_while_licensed():
+    state = {"on": True}
+    _install(licensed=lambda: state["on"])
+    spec = AgentSpec(name="a", tools=[{"type": "toolbox", "box_id": "b"}], skills=["s"])
+    extension.require_edition_for_save(spec.tools, spec.skills)
+    state["on"] = False
+    with pytest.raises(HTTPException):
+        extension.require_edition_for_save(spec.tools, spec.skills)
+
+
+def test_create_route_refuses_before_touching_the_database():
+    from app.auth import Account
+    from app.routers import agents
+
+    spec = AgentSpec(name="paid", tools=[{"type": "toolbox", "box_id": "b"}])
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(agents.create_agent(spec, Account(account_id="u", account_type="user"), None))
+    assert caught.value.status_code == 403
+    assert caught.value.detail["code"] == "BknAgent.Edition.ToolRefRequired"
+
+
+def test_import_reports_a_paid_agent_as_failed_and_goes_on():
+    from app.auth import Account
+    from app.models import AgentExportItem, ExportPackage, ImportRequest
+    from app.routers import impex
+
+    spec = AgentSpec(name="paid", skills=["s"])
+    package = ExportPackage(
+        exported_at=1, items=[AgentExportItem(agent_id="p1", spec=spec)]
+    )
+    result = asyncio.run(
+        impex.import_agents(
+            ImportRequest(package=package), Account(account_id="u", account_type="user"), None
+        )
+    )
+    assert [r.action for r in result.results] == ["failed"]
+    assert "Professional" in result.results[0].error or "专业版" in result.results[0].error
+
+
+def test_existing_agent_with_paid_refs_runs_with_them_skipped(caplog):
+    refs = [
+        {"type": "toolbox", "box_id": "b"},
+        {"type": "mcp", "url": "http://x/mcp"},
+        {"type": "builtin", "provider": "none"},
+    ]
+    refs = refs[:2]
+    with caplog.at_level(logging.WARNING, logger="bkn-agent.tools"):
+        loaded = asyncio.run(load_tools(refs, "u", "user", skill_ids=["s"]))
+    assert loaded == []
+    assert "Professional edition" in caplog.text
+
+
+def test_skills_are_skipped_with_a_reason_in_community(caplog):
+    with caplog.at_level(logging.WARNING, logger="bkn-agent.extension"):
+        text = asyncio.run(extension.load_skills(["s1", "s2"], "u", "user"))
+    assert text == ""
+    assert "Professional edition" in caplog.text
+    assert asyncio.run(extension.load_skills([], "u", "user")) == ""
+
+
+def test_professional_loads_paid_mounts_and_the_skill_reader():
+    calls = _install()
+    refs = [{"type": "toolbox", "box_id": "b"}, {"type": "mcp", "url": "http://x/mcp"}]
+    loaded = asyncio.run(load_tools(refs, "u", "user", skill_ids=["s"]))
+    assert [t.name for t in loaded] == ["box_tool", "mcp_tool", "read_skill_file"]
+    assert calls == [("toolbox", ["b"]), ("mcp", ["http://x/mcp"])]
+    assert asyncio.run(extension.load_skills(["s"], "u", "user")) == "\n# Skills\n"
+
+
+def test_professional_skill_reader_never_mounts_alone():
+    _install()
+    assert asyncio.run(load_tools([], "u", "user", skill_ids=[])) == []
+    only_skills = asyncio.run(load_tools([], "u", "user", skill_ids=["s"]))
+    assert [t.name for t in only_skills] == ["read_skill_file"]
+
+
+def test_unknown_type_is_still_rejected():
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(load_tools([{"type": "xxx"}], "u", "user"))
+    assert caught.value.status_code == 400
+
+
+def test_a_failing_entry_point_leaves_community_running(monkeypatch, caplog):
+    class _Boom:
+        name = "boom"
+
+        def load(self):
+            def register(registry):
+                raise RuntimeError("broken package")
+
+            return register
+
+    monkeypatch.setattr(extension.metadata, "entry_points", lambda group: [_Boom()])
+    with caplog.at_level(logging.ERROR, logger="bkn-agent.extension"):
+        extension.load()
+    assert extension.mounts() is None
+    assert "running as Community" in caplog.text
+
+
+_OPENAI_NAME_RE = __import__("re").compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def test_agent_as_tool_name_is_openai_legal():
+    name = _derive_agent_tool_name({}, "语义理解", "abcdef123456")
+    assert _OPENAI_NAME_RE.match(name), name
+    assert "语" not in name
+    assert len(_derive_agent_tool_name({}, "a" * 200, "x")) == 64
+    assert _derive_agent_tool_name({}, "translator", "x") == "agent_translator"
+    assert (
+        _derive_agent_tool_name({"name": "我的工具"}, "translator", "abcdef1234")
+        == "tool_abcdef12"
+    )
+    assert _derive_agent_tool_name({"name": "my_tool"}, "translator", "x") == "my_tool"
+    assert _OPENAI_NAME_RE.match(
+        _derive_agent_tool_name({"name": "工具" * 40}, "x", "abcdef1234")
+    )
+
+
+def test_community_never_ships_the_paid_implementation():
+    import importlib.util
+
+    for module in ("app.core.toolbox", "app.core.skills", "openbkn_ee_bkn_agent"):
+        assert importlib.util.find_spec(module) is None, module
+    assert not hasattr(tools_module, "load_toolbox_tools")

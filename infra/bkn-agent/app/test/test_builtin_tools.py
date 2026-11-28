@@ -88,26 +88,13 @@ def test_reference_names_a_registered_provider_and_its_tools():
 def test_load_tools_mounts_the_current_runs_tools_first():
     async def run():
         builtin_tools.set_current(_run())
-
-        async def toolbox(refs, account_id, account_type):
-            async def other(note: str = "") -> str:
-                return "toolbox"
-
-            return [StructuredTool.from_function(coroutine=other, name="canvas_state", description="x")]
-
-        original = tools_module._toolbox_tools
-        tools_module._toolbox_tools = toolbox
-        try:
-            loaded = await tools_module.load_tools(
-                [{"type": "builtin", "provider": "test_canvas", "tools": ["canvas_state"]}],
-                "user-1",
-                "user",
-            )
-        finally:
-            tools_module._toolbox_tools = original
-        # The subset is honoured and the builtin tool wins the name collision.
-        names = [t.name for t in loaded if t.name != "read_skill_file"]
-        assert names == ["canvas_state"]
+        loaded = await tools_module.load_tools(
+            [{"type": "builtin", "provider": "test_canvas", "tools": ["canvas_state"]}],
+            "user-1",
+            "user",
+        )
+        # The subset is honoured, and Community never adds a Skill reader.
+        assert [t.name for t in loaded] == ["canvas_state"]
         assert builtin_tools.is_builtin(loaded[0])
         assert await loaded[0].ainvoke({"note": ""}) == "canvas_state ok"
 

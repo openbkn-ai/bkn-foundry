@@ -12,7 +12,7 @@ from app.core.llm import build_chat_model
 from app.core.structured import structured_extract_with_path
 from app.core.tool_budget import budget_instruction, budget_middleware
 from app.core.prompt import resolve_prompt
-from app.core.skills import load_skills
+from app.extension import load_skills
 from app.db import SessionLocal
 from app.errors import err
 from app.models import AgentOut

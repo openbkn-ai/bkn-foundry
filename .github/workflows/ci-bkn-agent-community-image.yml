@@ -1,0 +1,38 @@
+name: ci-bkn-agent-community-image
+
+# The Community bkn-agent must not carry an enterprise package. The Professional
+# tool mounts (toolbox, external MCP, Skills) are a separate distribution in the
+# enterprise repository, discovered through the `openbkn.ee` entry point group;
+# nothing here may install it. Checked on the sources, then on the built image.
+
+on:
+  pull_request:
+    paths:
+      - 'infra/bkn-agent/**'
+      - '.github/workflows/ci-bkn-agent-community-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/bkn-agent/**'
+      - '.github/workflows/ci-bkn-agent-community-image.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  no-ee-package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Sources carry no enterprise package
+        working-directory: infra/bkn-agent
+        run: python scripts/check_no_ee_package.py
+      - name: Build the Community image
+        working-directory: infra/bkn-agent
+        run: docker build -t bkn-agent-community:ci .
+      - name: Image carries no enterprise package
+        working-directory: infra/bkn-agent
+        run: python scripts/check_no_ee_package.py --image bkn-agent-community:ci

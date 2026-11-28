@@ -137,12 +137,24 @@ def test_broken_template_falls_back_to_plain_text():
     assert content["detail"] == en_us.error_messages["BknAgent.Thread.Busy"]["detail"]
 
 
-def test_placeholder_named_status_does_not_collide_with_err_signature():
+def test_placeholder_named_status_does_not_collide_with_err_signature(monkeypatch):
     from app.errors import err
 
-    exception = err(502, "BknAgent.Toolbox.ListFailed", box_id="b", status=503, body="boom")
+    for catalog in (en_us, zh_cn):
+        monkeypatch.setitem(
+            catalog.error_messages,
+            "BknAgent.Test.Placeholder",
+            {
+                "code": "BknAgent.Test.Placeholder",
+                "description": "d",
+                "detail_template": "list failed: HTTP {status} {body}",
+                "detail": "d",
+                "solution": "",
+            },
+        )
+    exception = err(502, "BknAgent.Test.Placeholder", status=503, body="boom")
     assert exception.status_code == 502
-    assert exception.detail["detail"] == "toolbox b list failed: HTTP 503 boom"
+    assert exception.detail["detail"] == "list failed: HTTP 503 boom"
 
 
 # --- HTTP surface -----------------------------------------------------------
@@ -243,8 +255,6 @@ def test_unhandled_exception_keeps_the_negotiated_locale():
 def test_downstream_headers_carry_the_frozen_locale():
     """Every downstream call sends one normalized Accept-Language, never the
     caller's raw multi-candidate header."""
-    from app.core import skills, toolbox
-
     token = locale.set_effective_locale(locale.ENGLISH_LOCALE)
     try:
         built = locale.internal_request_headers(
@@ -253,10 +263,12 @@ def test_downstream_headers_carry_the_frozen_locale():
     finally:
         locale.reset_effective_locale(token)
     assert built["Accept-Language"] == "en-US"
-    # Guard the wiring itself: these modules must go through the helper.
-    for module in (skills, toolbox):
-        source = open(module.__file__, encoding="utf-8").read()
-        assert "locale.internal_request_headers(" in source, module.__name__
+    # Guard the wiring itself: the core's downstream callers must go through the
+    # helper (the Professional mounts' own callers are guarded in the enterprise repository).
+    from app.core import context_loader
+
+    source = open(context_loader.__file__, encoding="utf-8").read()
+    assert "locale.internal_request_headers(" in source, context_loader.__name__
 
 
 # --- Claims that were reasoned about but never exercised --------------------
@@ -339,50 +351,3 @@ def test_non_business_path_gets_neither_header():
     assert "Cache-Control" not in response.headers
 
 
-def test_toolbox_list_forwards_the_frozen_locale_downstream():
-    """The wiring guard elsewhere in this file only greps the source; this runs
-    the real call path and reads the headers that actually go out."""
-    import asyncio
-    import json as json_module
-
-    from app.core import toolbox
-
-    captured = {}
-
-    class _Resp:
-        status = 200
-
-        async def text(self):
-            return json_module.dumps({"tools": [], "has_next": False})
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    class _Session:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def get(self, url, params=None, headers=None):
-            captured.update(headers or {})
-            return _Resp()
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    original = toolbox.aiohttp.ClientSession
-    toolbox.aiohttp.ClientSession = _Session
-    token = locale.set_effective_locale(locale.ENGLISH_LOCALE)
-    try:
-        asyncio.run(toolbox._list_tools("box-1", "acct", "user"))
-    finally:
-        locale.reset_effective_locale(token)
-        toolbox.aiohttp.ClientSession = original
-
-    assert captured["Accept-Language"] == "en-US"
-    assert captured["x-account-id"] == "acct"
