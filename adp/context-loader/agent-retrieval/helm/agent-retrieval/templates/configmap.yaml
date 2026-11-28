@@ -1,3 +1,4 @@
+{{- include "agent-retrieval.validateExtraPorts" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,6 +16,13 @@ data:
       pod_id : {{ .Values.service.podID | quote }}
       machine_id: {{ .Values.service.machineID | quote }}
       debug: {{ .Values.service.debug }}
+    {{- with .Values.service.extraPorts }}
+    extra_listeners:
+      {{- range . }}
+      {{ .name }}:
+        port: {{ int .port }}
+      {{- end }}
+    {{- end }}
     concept_search_config:
       concept_recall_size: {{ .Values.service.concept_search_config.concept_recall_size }}
       knn_k: {{ .Values.service.concept_search_config.knn_k }}

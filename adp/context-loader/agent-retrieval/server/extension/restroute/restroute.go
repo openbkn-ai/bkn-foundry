@@ -24,8 +24,7 @@ import (
 type Surface string
 
 const (
-	// Public is the authenticated public router; it is also served on the
-	// restricted sandbox listener.
+	// Public is the authenticated public router.
 	Public Surface = "public"
 	// Private is the trusted in-cluster router.
 	Private Surface = "private"

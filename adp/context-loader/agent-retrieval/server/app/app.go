@@ -31,7 +31,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -41,6 +43,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/listener"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
@@ -70,6 +73,15 @@ type Server struct {
 	restPublicHandler  interfaces.HTTPRouterInterface
 	restPrivateHandler interfaces.HTTPRouterInterface
 	config             *config.Config
+	// extras are the extra listeners (extension/listener) that have a port.
+	extras  []extraListener
+	servers []*http.Server
+}
+
+// extraListener is a registered extra listener with the port the deployment gave it.
+type extraListener struct {
+	spec listener.Spec
+	port int
 }
 
 // Boot brings up configuration and installs the licence gate. It builds no
@@ -129,6 +141,10 @@ func (a *App) Run() error {
 		}
 	}
 	entitlement.Freeze()
+	extras, err := planExtraListeners(listener.Registered(), a.config.ExtraListeners, a.config.Project.Port)
+	if err != nil {
+		return err
+	}
 	if caps := entitlement.Assembled(); len(caps) > 0 {
 		a.config.Logger.Infof("extensions assembled: %+v", caps)
 	}
@@ -141,6 +157,7 @@ func (a *App) Run() error {
 		httpHealthHandler:  driveradapters.NewHTTPHealthHandler(),
 		restPublicHandler:  driveradapters.NewRestPublicHandler(a.config.Logger),
 		restPrivateHandler: driveradapters.NewRestPrivateHandler(a.config.Logger),
+		extras:             extras,
 	}
 	s.config.Logger.Info("start agent-retrieval server")
 	if a.config.OTelProviders != nil {
@@ -179,6 +196,7 @@ func (a *App) Run() error {
 	}
 	<-ctx.Done()
 	close(a.stop)
+	s.shutdown(5 * time.Second)
 	if flushStop != nil {
 		// Do not cancel an in-flight Flush: comm-go detaches the current batch
 		// before sending it, so cancellation would drop its unsent tail and the
@@ -214,7 +232,38 @@ func (a *App) Run() error {
 func (s *Server) Start() {
 	gin.SetMode(gin.ReleaseMode)
 
-	go s.serve(s.platformEngine(), s.config.Project.Port, "platform")
+	s.listen(s.platformEngine(), s.config.Project.Port, "platform")
+	for _, x := range s.extras {
+		s.listen(x.spec.Serve(s.config.Logger), x.port, x.spec.Name)
+	}
+}
+
+// planExtraListeners pairs each registered extra listener with its configured
+// port. A listener without a port is left off; a port that is out of range or
+// that collides with the main port or another listener is a configuration
+// error, since a second listener that silently failed to bind would leave its
+// callers with nothing to reach.
+func planExtraListeners(
+	registered []listener.Spec, cfg map[string]config.ExtraListenerConfig, mainPort int,
+) ([]extraListener, error) {
+	var out []extraListener
+	used := map[int]string{mainPort: "project.port"}
+	for _, spec := range registered {
+		port := cfg[spec.Name].Port
+		if port == 0 {
+			continue
+		}
+		key := "extra_listeners." + spec.Name + ".port"
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("%s must be between 1 and 65535", key)
+		}
+		if other, taken := used[port]; taken {
+			return nil, fmt.Errorf("%s must differ from %s", key, other)
+		}
+		used[port] = key
+		out = append(out, extraListener{spec: spec, port: port})
+	}
+	return out, nil
 }
 
 // platformEngine serves both the public authenticated API and the trusted
@@ -245,9 +294,23 @@ func (s *Server) registerPublicRoutes(engine *gin.Engine) {
 	s.restPublicHandler.RegisterRouter(routerGroup)
 }
 
-func (s *Server) serve(engine *gin.Engine, port int, surface string) {
-	url := fmt.Sprintf("%s:%d", s.config.Project.Host, port)
-	if err := engine.Run(url); err != nil {
-		s.config.Logger.Errorf("start %s server failed, error: %v", surface, err)
+func (s *Server) listen(handler http.Handler, port int, surface string) {
+	srv := &http.Server{Addr: fmt.Sprintf("%s:%d", s.config.Project.Host, port), Handler: handler}
+	s.servers = append(s.servers, srv)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.config.Logger.Errorf("start %s server failed, error: %v", surface, err)
+		}
+	}()
+}
+
+// shutdown stops every listener, letting requests in flight finish.
+func (s *Server) shutdown(timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for _, srv := range s.servers {
+		if err := srv.Shutdown(ctx); err != nil {
+			s.config.Logger.Warnf("shutdown %s: %v", srv.Addr, err)
+		}
 	}
 }

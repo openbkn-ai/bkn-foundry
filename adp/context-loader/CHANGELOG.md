@@ -5,6 +5,7 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 ## Unreleased
 
 - Community Context Loader no longer exposes the Execution Factory and Dynamic Model tools or routes (action, metric, function, Skill and PTC tools and their `/kn/*` REST routes); from 0.2.2 these are part of the Professional edition. The restricted `sandbox_port` listener (default 30780) and the `service.sandboxPort` chart value are removed with them: the Community service listens on the public port only. The query tools, `run_cypher` and `get_logic_properties_values` are unchanged.
+- Context Loader gains an opt-in extra listener socket (`extension/listener`) and the chart value `service.extraPorts` (default empty). A binary that registers a listener and a deployment that gives it a port (`extra_listeners.<name>.port`) get an isolated second port that serves only the routes the listener registers; the Community binary registers none and opens no second port.
 
 - Context Loader's JSON v2 migration changes the PTC toolkit fingerprint. Rebuild the sandbox image with the regenerated SDK and upgrade it alongside Context Loader so `run_code` can start.
 

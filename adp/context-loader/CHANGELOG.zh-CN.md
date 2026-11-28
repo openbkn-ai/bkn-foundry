@@ -5,6 +5,7 @@
 ## Unreleased
 
 - 社区版 Context Loader 不再提供执行工厂与动力模型相关的工具和路由（行动、指标、函数、Skill 与 PTC 工具及其 `/kn/*` REST 路由）；自 0.2.2 起这些能力归专业版。受限的 `sandbox_port` 监听端口（默认 30780）与 Chart 的 `service.sandboxPort` 配置项一并移除，社区版只监听公共端口。查询类工具、`run_cypher` 与 `get_logic_properties_values` 不变。
+- Context Loader 新增可选的额外监听扩展点（`extension/listener`）与 Chart 配置项 `service.extraPorts`（默认为空）。二进制注册了监听器、部署又为其配置端口（`extra_listeners.<name>.port`）时，才会开启一个隔离的第二端口，且只提供该监听器注册的路由；社区版不注册监听器，也不开第二端口。
 
 - Context Loader 迁移到 JSON v2 后，PTC 工具包指纹发生变化。发布时需用重新生成的 SDK 构建沙箱镜像，并与 Context Loader 配套升级，确保 `run_code` 能启动。
 

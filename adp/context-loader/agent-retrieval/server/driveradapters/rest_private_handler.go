@@ -46,11 +46,22 @@ func NewRestPrivateHandler(logger interfaces.Logger) interfaces.HTTPRouterInterf
 	}
 }
 
+// PrivateRouteMiddleware is the middleware chain of the trusted in-cluster
+// router (identity from X-Account-* headers). RegisterRouter installs exactly
+// this chain; it is exported so that an edition can drive the routes it
+// contributed through the real guard in its own tests. Never serve it to
+// callers that are not trusted.
+func PrivateRouteMiddleware(logger interfaces.Logger, lifecycle *bkntrace.LifecycleClient, basePath string) []gin.HandlerFunc {
+	return []gin.HandlerFunc{
+		restroute.Gate(restroute.Private, basePath), middlewareRequestLog(logger), middlewareTrace,
+		sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(),
+		middlewareHeaderAuthContext(), middlewareResponseFormat(), middlewareLifecycle(lifecycle),
+	}
+}
+
 // RegisterRouter registers routes.
 func (r *restPrivateHandler) RegisterRouter(engine *gin.RouterGroup) {
-	mws := []gin.HandlerFunc{}
-	mws = append(mws, restroute.Gate(restroute.Private, engine.BasePath()), middlewareRequestLog(r.Logger), middlewareTrace, sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(), middlewareHeaderAuthContext(), middlewareResponseFormat(), middlewareLifecycle(r.LifecycleClient))
-	engine.Use(mws...)
+	engine.Use(PrivateRouteMiddleware(r.Logger, r.LifecycleClient, engine.BasePath())...)
 
 	engine.POST("/kn/logic-property-resolver", r.KnLogicPropertyResolverHandler.ResolveLogicProperties)
 	engine.POST("/kn/query_object_instance", r.KnQueryObjectInstanceHandler.QueryObjectInstance)

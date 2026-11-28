@@ -157,6 +157,10 @@ spec:
           ports:
             - name: public-port
               containerPort: {{ .Values.service.port }}
+          {{- range .Values.service.extraPorts }}
+            - name: ext-{{ .name }}
+              containerPort: {{ int .port }}
+          {{- end }}
           {{- if ne .Values.runMode "dev"}}
           readinessProbe:
             httpGet:

@@ -35,6 +35,18 @@ service:
   type: ClusterIP
   enableDualStack: false
   port: 30779
+  # Extra listeners, off by default (an empty list opens no second port). Each
+  # entry is {name, port}: the name selects an extra listener the binary
+  # registered (extra_listeners.<name>.port in the config), and the port is
+  # opened on the container and the Service as "ext-<name>". A listener serves
+  # a restricted set of routes for callers that must not reach the main port,
+  # which also carries the trusted /in router. The port must differ from
+  # service.port and from the other entries. A name no binary registered is
+  # ignored by the process, so an edition that has such a listener sets this in
+  # its own values, for example:
+  #   extraPorts:
+  #     - {name: sandbox, port: 30780}
+  extraPorts: []
   language: zh-CN
   loggerOutput: stdout
   loggerLevel: 1

@@ -65,11 +65,62 @@ func NewRestPublicHandler(logger interfaces.Logger) interfaces.HTTPRouterInterfa
 	}
 }
 
+// NewMCPOnlyHandler serves the MCP endpoints (/mcp and /mcp-compact, with their
+// /info) of the public API and nothing else: no /kn REST route, no edition
+// route and no /in router. It carries the same authentication, execution
+// credential and lifecycle middleware as the public router, so a caller is
+// authenticated exactly as on the main port.
+//
+// It is meant for an extra listener (see extension/listener) that untrusted
+// workloads may reach: routes that are not registered here answer 404 there.
+func NewMCPOnlyHandler(logger interfaces.Logger) http.Handler {
+	gin.SetMode(gin.ReleaseMode)
+	r := &restPublicHandler{
+		Hydra:             drivenadapters.NewHydra(),
+		AppKeys:           drivenadapters.NewAppKeyVerifier(),
+		MCPHandler:        mcp.NewMCPHandler(),
+		CompactMCPHandler: mcp.NewCompactMCPHandler(),
+		Logger:            logger,
+		LifecycleClient:   bkntrace.NewLifecycleClientFromEnv(),
+	}
+	return r.mcpOnlyEngine()
+}
+
+func (r *restPublicHandler) mcpOnlyEngine() *gin.Engine {
+	engine := gin.New()
+	engine.Use(gin.Recovery())
+	engine.UseRawPath = true
+	NewHTTPHealthHandler().RegisterRouter(engine.Group("/health"))
+	group := engine.Group("/api/agent-retrieval/v1")
+	group.Use(gin.Recovery())
+	r.useMiddleware(group)
+	r.registerMCPRoutes(group)
+	return engine
+}
+
+func (r *restPublicHandler) useMiddleware(engine *gin.RouterGroup) {
+	engine.Use(PublicRouteMiddleware(r.Logger, r.Hydra, r.AppKeys, r.LifecycleClient, engine.BasePath())...)
+}
+
+// PublicRouteMiddleware is the middleware chain of the public router, in order:
+// licence gate, request log, trace, language, no-cache, token introspection (or
+// AppKey verification), response format and the lifecycle guard. RegisterRouter
+// installs exactly this chain; it is exported so that an edition can drive the
+// routes it contributed through the real guard in its own tests.
+func PublicRouteMiddleware(
+	logger interfaces.Logger, hydra interfaces.Hydra, appKeys interfaces.AppKeyVerifier,
+	lifecycle *bkntrace.LifecycleClient, basePath string,
+) []gin.HandlerFunc {
+	return []gin.HandlerFunc{
+		restroute.Gate(restroute.Public, basePath), middlewareRequestLog(logger), middlewareTrace,
+		sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(),
+		middlewareIntrospectVerify(hydra, appKeys), middlewareResponseFormat(), middlewareLifecycle(lifecycle),
+	}
+}
+
 // RegisterRouter registers public routes.
 func (r *restPublicHandler) RegisterRouter(engine *gin.RouterGroup) {
-	mws := []gin.HandlerFunc{}
-	mws = append(mws, restroute.Gate(restroute.Public, engine.BasePath()), middlewareRequestLog(r.Logger), middlewareTrace, sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(), middlewareIntrospectVerify(r.Hydra, r.AppKeys), middlewareResponseFormat(), middlewareLifecycle(r.LifecycleClient))
-	engine.Use(mws...)
+	r.useMiddleware(engine)
 
 	engine.POST("/kn/logic-property-resolver", r.KnLogicPropertyResolverHandler.ResolveLogicProperties)
 	engine.POST("/kn/query_object_instance", r.KnQueryObjectInstanceHandler.QueryObjectInstance)
@@ -89,6 +140,10 @@ func (r *restPublicHandler) RegisterRouter(engine *gin.RouterGroup) {
 	// Routes the enterprise code line contributed; empty in a community binary.
 	restroute.Install(engine, restroute.Public)
 
+	r.registerMCPRoutes(engine)
+}
+
+func (r *restPublicHandler) registerMCPRoutes(engine *gin.RouterGroup) {
 	// MCP Server (Bearer token auth, supports Cursor/Claude Desktop)
 	// GET /mcp/info returns the self-description (tool catalog and connection
 	// details). All other
