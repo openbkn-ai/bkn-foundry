@@ -24,7 +24,7 @@ const (
 	OntologyQuery_ObjectType_TooManyRequests = "OntologyQuery.ObjectType.TooManyRequests"
 
 	// 500
-	OntologyQuery_ObjectType_InternalError_ExecuteToolFailed            = "OntologyQuery.ObjectType.InternalError.ExecuteToolFailed"
+	OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed  = "OntologyQuery.ObjectType.InternalError.EvaluateLogicPropertyFailed"
 	OntologyQuery_ObjectType_InternalError_GetMetricDataByIDFailed      = "OntologyQuery.ObjectType.InternalError.GetMetricDataByIDFailed"
 	OntologyQuery_ObjectType_InternalError_GetViewDataByIDFailed        = "OntologyQuery.ObjectType.InternalError.GetViewDataByIDFailed"
 	OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed     = "OntologyQuery.ObjectType.InternalError.GetObjectTypesByIDFailed"
@@ -51,7 +51,7 @@ var (
 		OntologyQuery_ObjectType_TooManyRequests,
 
 		// 500
-		OntologyQuery_ObjectType_InternalError_ExecuteToolFailed,
+		OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed,
 		OntologyQuery_ObjectType_InternalError_GetMetricDataByIDFailed,
 		OntologyQuery_ObjectType_InternalError_GetViewDataByIDFailed,
 		OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed,

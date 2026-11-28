@@ -37,7 +37,7 @@ The allowed combinations are:
 | --- | --- | --- |
 | `object_type` | `resource` | `view_detail` or `query_data` |
 | `relation_type`, `metric` | `resource` | `query_data` |
-| `logic_property` | `tool_box` | `execute` |
+| `logic_property` | `tool_box` | `execute` (retired: logic properties are Cypher statements and no longer use the proxy) |
 | `action_type` | `tool_box` or `mcp` | `execute` |
 
 ## Internal dependencies
@@ -45,7 +45,7 @@ The allowed combinations are:
 - Proxy and current-binding resolution: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/proxy-account/resolve`
 - Vega schema read: `GET /api/vega-backend/in/v1/proxy/resources/{resource_id}/schema`
 - Vega data read: `POST /api/vega-backend/in/v1/proxy/resources/{resource_id}/data`
-- Tool-backed logic property: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
+- Cypher logic property: evaluated as the viewer through `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/cypher-queries`; no proxy identity and no Execution Factory call
 - Tool action: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
 - MCP action: `POST /api/agent-operator-integration/internal-v1/mcp/proxy/{mcp_id}/tool/call`
 

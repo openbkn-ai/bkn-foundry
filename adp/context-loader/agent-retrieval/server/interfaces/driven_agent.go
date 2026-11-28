@@ -5,10 +5,8 @@
 
 package interfaces
 
-// ToolDynamicParamsGeneratorReq describes a ToolBox logical-property request.
-type ToolDynamicParamsGeneratorReq struct {
-	BoxID             string            `json:"box_id"`
-	ToolID            string            `json:"tool_id"`
+// LogicPropertyParamsGeneratorReq describes a Cypher logical-property request.
+type LogicPropertyParamsGeneratorReq struct {
 	LogicProperty     *LogicPropertyDef `json:"logic_property"`
 	Query             string            `json:"query"`
 	UniqueIdentities  []map[string]any  `json:"unique_identities"`

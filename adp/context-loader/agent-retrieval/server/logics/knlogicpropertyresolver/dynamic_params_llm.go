@@ -21,8 +21,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
 
-//go:embed prompts/tool_dynamic_params.md
-var toolDynamicParamsPrompt string
+//go:embed prompts/cypher_dynamic_params.md
+var cypherDynamicParamsPrompt string
 
 // Dynamic parameter generation pins its own sampling parameters (temperature=0 / top_k=2 / top_p=0.5):
 // What we want here is deterministic output of structured JSON, not divergence. top_p / top_k must be set explicitly - leave empty to give Go zero value,
@@ -35,7 +35,7 @@ const (
 	dynamicParamsTopP        = 0.5
 )
 
-// dynamicParamsLLM generates ToolBox-tool dynamic parameters.
+// dynamicParamsLLM generates the input parameters of logic properties.
 // Do not specify a model: mf-model-api parses the system default large model when model is empty (t_llm_model.f_default=1,
 // Set globally by the administrator through the mf-model-manager /llm/default/edit interface), the same mechanism as the small model, and zero configuration on the service side.
 type dynamicParamsLLM struct {
@@ -51,19 +51,16 @@ func newDynamicParamsLLM(
 	return &dynamicParamsLLM{logger: logger, mfModelClient: mfModelClient}
 }
 
-// GenerateToolParams generates dynamic parameters from the selected ToolBox tool schema. The
-// schema is read by the caller, which knows whose grant allows the read; empty means none was read.
-func (d *dynamicParamsLLM) GenerateToolParams(
+// GenerateParams generates the input parameters of a Cypher logic property.
+func (d *dynamicParamsLLM) GenerateParams(
 	ctx context.Context,
-	req *interfaces.ToolDynamicParamsGeneratorReq,
-	toolSchema string,
+	req *interfaces.LogicPropertyParamsGeneratorReq,
 	llmModel string,
 ) (dynamicParams map[string]any, missingParams *interfaces.MissingPropertyParams, err error) {
-	userMsg := fmt.Sprintf("【输入】\n%s\n\n【工具的 Schema 信息】\n%s", utils.ObjectToJSON(req), toolSchema)
-	d.logger.WithContext(ctx).Infof("  ├─ [LLM] Tool input: property=%s, box_id=%s, tool_id=%s",
-		req.LogicProperty.Name, req.BoxID, req.ToolID)
+	userMsg := fmt.Sprintf("【输入】\n%s", utils.ObjectToJSON(req))
+	d.logger.WithContext(ctx).Infof("  ├─ [LLM] input: property=%s", req.LogicProperty.Name)
 
-	resultStr, err := d.chatJSON(ctx, toolDynamicParamsPrompt, userMsg, llmModel)
+	resultStr, err := d.chatJSON(ctx, cypherDynamicParamsPrompt, userMsg, llmModel)
 	if err != nil {
 		d.logger.WithContext(ctx).Errorf("  ├─ [LLM] Tool chat failed: %v", err)
 		return nil, nil, err

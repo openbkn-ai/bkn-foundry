@@ -43,7 +43,7 @@
   "get_logic_properties_values": {
     "title": "Compute Logic Properties",
     "group_title": "Knowledge network data queries",
-    "description": "Resolve logic properties independently defined on an object type for a batch of object instances. Logic properties may use tools, functions, or other object-type capabilities; object metrics are always queried with query_metric.",
+    "description": "Resolve logic properties independently defined on an object type for a batch of object instances. A logic property is one read-only Cypher statement on the object type, started from the instance by primary key and returning a single scalar; object metrics are always queried with query_metric.",
     "gateway": {
       "summary": "Compute object-type logic properties for given instances.",
       "use_when": "You need a logic property of a few specific instances, such as the gross margin of one order.",

@@ -1172,6 +1172,35 @@ name: coupon
 	assert.Equal(t, src, reparsed.LogicProperties[0].DataSource)
 }
 
+// A cypher logic property writes its statement in a fenced block under **Statement**; the
+// statement keeps its line breaks and indentation through a write and a read.
+func TestLogicPropertySource_CypherStatementRoundTrip(t *testing.T) {
+	statement := "MATCH (s:supplier {supplier_id: $id})-[:supplies]->(m:material)\n  WHERE m.status = 'active'\nRETURN count(m)"
+	ot := &BknObjectType{
+		BknObjectTypeFrontmatter: BknObjectTypeFrontmatter{Type: "object_type", ID: "supplier", Name: "Supplier"},
+		LogicProperties: []*LogicProperty{{
+			Name: "active_materials", DisplayName: "Active materials", Type: "cypher",
+			DataSource: &ResourceInfo{Type: "cypher", Statement: statement},
+			Parameters: []Parameter{{Name: "id", Type: "string", ValueFrom: "property", Value: "supplier_id"}},
+		}},
+	}
+
+	text := SerializeObjectType(ot)
+	assert.Contains(t, text, "**Statement**\n\n```cypher\nMATCH (s:supplier")
+	assert.NotContains(t, text, "BoxID")
+
+	reparsed, err := ParseObjectTypeFile(text, "/test/supplier.bkn")
+	require.NoError(t, err)
+	require.Len(t, reparsed.LogicProperties, 1)
+	lp := reparsed.LogicProperties[0]
+	require.NotNil(t, lp.DataSource)
+	assert.Equal(t, "cypher", lp.Type)
+	assert.Equal(t, "cypher", lp.DataSource.Type)
+	assert.Equal(t, statement, lp.DataSource.Statement)
+	require.Len(t, lp.Parameters, 1)
+	assert.Equal(t, "supplier_id", lp.Parameters[0].Value)
+}
+
 func TestLogicPropertySource_IncompleteToolStillGetsColumns(t *testing.T) {
 	ot := &BknObjectType{
 		BknObjectTypeFrontmatter: BknObjectTypeFrontmatter{Type: "object_type", ID: "ot1", Name: "OT1"},
