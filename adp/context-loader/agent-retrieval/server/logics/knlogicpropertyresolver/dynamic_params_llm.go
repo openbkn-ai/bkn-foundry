@@ -57,7 +57,7 @@ func (d *dynamicParamsLLM) GenerateParams(
 	req *interfaces.LogicPropertyParamsGeneratorReq,
 	llmModel string,
 ) (dynamicParams map[string]any, missingParams *interfaces.MissingPropertyParams, err error) {
-	userMsg := fmt.Sprintf("【输入】\n%s", utils.ObjectToJSON(req))
+	userMsg := fmt.Sprintf("INPUT\n%s", utils.ObjectToJSON(req))
 	d.logger.WithContext(ctx).Infof("  ├─ [LLM] input: property=%s", req.LogicProperty.Name)
 
 	resultStr, err := d.chatJSON(ctx, cypherDynamicParamsPrompt, userMsg, llmModel)

@@ -5,7 +5,7 @@
 基于输入上下文，为 `logic_property.parameters` 中 `value_from="input"` 且没有 `default` 的参数生成值，输出可直接作为 `dynamic_params[logic_property.name]` 的对象。
 
 【输入】
-- 【输入】为 JSON 对象，包含 query、logic_property（含 data_source.statement 与 parameters）、additional_context 和 unique_identities。
+- 紧随 INPUT 的是 JSON 对象，包含 query、logic_property（含 data_source.statement 与 parameters）、additional_context 和 unique_identities。
 
 【输出】
 只能输出一个严格合法 JSON 对象：

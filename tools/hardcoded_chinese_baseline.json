@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2401,
+  "violation_count": 2398,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -396,9 +396,7 @@
     "adp/bkn/ontology-query/server/logics/object_type/object_type_service.go": [
       "42e8ec9b530d59b832a9",
       "9380035c0d87b37bb13c",
-      "d8700fcf673eca4ebf03",
-      "76ffd09ccaf6918f2a07",
-      "cd672e635dd30380b4c5"
+      "76ffd09ccaf6918f2a07"
     ],
     "adp/context-loader/agent-retrieval/cmd/ptc-stub/main.go": [
       "fee6a3d30e916b39e08d",
@@ -466,9 +464,6 @@
     ],
     "adp/context-loader/agent-retrieval/server/infra/rest/reply.go": [
       "ea5a7d3340c16df26371"
-    ],
-    "adp/context-loader/agent-retrieval/server/logics/knlogicpropertyresolver/dynamic_params_llm.go": [
-      "c88705cf71ee5da75345"
     ],
     "adp/context-loader/agent-retrieval/server/logics/knlogicpropertyresolver/index.go": [
       "fd9642d093abf56c2bfb",
