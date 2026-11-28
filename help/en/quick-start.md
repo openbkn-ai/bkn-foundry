@@ -448,7 +448,6 @@ openbkn call /api/vega-backend/v1/resources/query -X POST \
 | Enable semantic search in the cluster (ConfigMap) | [Enable BKN semantic search](manual/model.md#enable-bkn-semantic-search) |
 | Data virtualization & catalog management | [vega.md](manual/vega.md) |
 | MCP layered retrieval | [context-loader.md](manual/context-loader.md) |
-| Tools & skill management | [execution-factory.md](manual/execution-factory.md) |
 | Trace & evidence chain | [bkn-trace.md](manual/bkn-trace.md) |
 | Auth & security governance | [bkn-safe.md](manual/bkn-safe.md) |
 

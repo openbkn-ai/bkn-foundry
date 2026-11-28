@@ -491,6 +491,5 @@ const messages = await bkn.agents.history(agent.key, sessions[0].conversation_id
 | 🔧 集群中启用语义搜索（ConfigMap） | [启用 BKN 语义搜索](manual/model.md#启用-bkn-语义搜索) |
 | 🗄️ 数据虚拟化与 Catalog 管理 | [vega.md](manual/vega.md) |
 | 📚 MCP 分层检索 | [context-loader.md](manual/context-loader.md) |
-| 🛠️ 工具与技能管理 | [execution-factory.md](manual/execution-factory.md) |
 | 🔭 链路追踪与证据链 | [bkn-trace.md](manual/bkn-trace.md) |
 | 🔐 认证与安全治理 | [bkn-safe.md](manual/bkn-safe.md) |

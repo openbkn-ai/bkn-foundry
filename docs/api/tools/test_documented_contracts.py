@@ -74,18 +74,6 @@ class DocumentationContracts(unittest.TestCase):
                 self.assertEqual(python_routes(ROOT / 'infra' / module / 'app/routers'),
                                  documented_routes(module))
 
-    def test_capabilities_lab_routes(self):
-        source = (ROOT / 'adp/execution-factory/operator-integration/server/'
-                  'capabilitieslab/handler/capabilities.go').read_text()
-        expected = set()
-        for group, method, path in re.findall(
-                r'(group|cap)\.(GET|POST|PUT|PATCH|DELETE)\("([^"]*)", h\.', source):
-            path = ('/capabilities/:id' if group == 'cap' else '') + path
-            expected.add((method.lower(), re.sub(r':(\w+)', r'{\1}', path)))
-        spec = load('execution-factory/capabilities-lab.yaml')
-        actual = {(m, p) for p, item in spec['paths'].items() for m in item}
-        self.assertEqual(expected, actual)
-
     def test_retired_producer_outbox_is_not_documented(self):
         for module in ('bkn', 'ontology-query'):
             for method, route in documented_routes(module):
@@ -132,7 +120,7 @@ class DocumentationContracts(unittest.TestCase):
         self.assertIn('/internal/session-config/sync', spec['paths'])
 
     def test_retired_service_local_audit_is_not_documented(self):
-        for module in ('bkn', 'vega', 'execution-factory', 'mf-model-manager'):
+        for module in ('bkn', 'vega', 'mf-model-manager'):
             for method, route in documented_routes(module):
                 self.assertNotIn('/operation-audits', route)
 

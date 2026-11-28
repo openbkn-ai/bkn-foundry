@@ -17,7 +17,6 @@ by the service OpenAPI files:
 - [bkn-safe row-filter policy management](bkn-safe-admin/row-filter-policies.yaml)
 - [BKN](bkn/)
 - [ontology-query](ontology-query/ontology-query.yaml)
-- [execution-factory](execution-factory/)
 
 Detailed design background and decision history belong in
 [bkn-docs](https://github.com/openbkn-ai/bkn-docs/issues/92).
