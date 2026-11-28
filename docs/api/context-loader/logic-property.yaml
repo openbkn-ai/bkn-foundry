@@ -13,11 +13,6 @@ info:
     [kn-explore.yaml](kn-explore.yaml) 的 `get_object_types` 返回的
     `logic_properties[].parameters`。
 
-    同一份文件里还有 `POST /kn/query_metric`：对象指标只支持实例集合，始终按
-    `metric_id` 与不可变的对象指标 V1 版本通过该接口取数，不绑定为逻辑属性。
-    已建模的指标一律不该在查询里重写口径。指标清单来自 `get_object_types`
-    返回的 `related_metrics`。
-
     **认证**：`Authorization: Bearer <token>`（OAuth access token 或 `bak_` AppKey）。
   version: 0.1.4
 servers:
@@ -574,7 +569,7 @@ components:
           type: array
           items:
             type: string
-          description: 要求值的逻辑属性名列表（`cypher`）。对象指标请使用 `query_metric`。
+          description: 要求值的逻辑属性名列表（`cypher`）。
         additional_context:
           type: string
           description: |
