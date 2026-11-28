@@ -13,6 +13,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 )
 
@@ -51,7 +52,7 @@ func (p mcpProfile) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 	out := make([]mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if p.published != nil {
-			if _, ok := p.published[tool.Name]; !ok && isBusinessTool(tool.Name) {
+			if !p.publishes(tool.Name) && isBusinessTool(tool.Name) {
 				continue
 			}
 		}
@@ -61,6 +62,25 @@ func (p mcpProfile) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 		out = append(out, tool)
 	}
 	return out
+}
+
+// publishes reports whether the profile offers the tool directly. Besides its
+// fixed list, the compact profile offers the extension tools that ask for it
+// (mcptool.ExtraTool.Compact), looked up per call because extensions register
+// after this package initialises.
+func (p mcpProfile) publishes(name string) bool {
+	if _, ok := p.published[name]; ok {
+		return true
+	}
+	if p.endpointPath != compactEndpointPath {
+		return false
+	}
+	for _, tool := range mcptool.Extras() {
+		if tool.Compact && (tool.Key == name || tool.Name == name) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewritesListing reports whether the profile changes what tools/list returns,
@@ -139,7 +159,7 @@ func BuildCompactMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error)
 	}
 	tools := make([]MCPToolInfo, 0, len(compactProfile.published))
 	for _, tool := range info.Tools {
-		if _, ok := compactProfile.published[tool.Name]; ok || !isBusinessTool(tool.Name) {
+		if compactProfile.publishes(tool.Name) || !isBusinessTool(tool.Name) {
 			tools = append(tools, compactInfoView(tool))
 		}
 	}
