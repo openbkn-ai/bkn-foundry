@@ -112,7 +112,6 @@ own backend. Existing business tools and their evidence handling are unchanged.
 ``` bash
 server/
 ├── driveradapters/     # HTTP/MCP adapters
-│   ├── knactionrecall/
 │   ├── knlogicpropertyresolver/
 │   ├── knqueryobjectinstance/
 │   ├── knquerysubgraph/
@@ -128,7 +127,6 @@ server/
 │   └── ...
 ├── interfaces/         # Port interfaces
 ├── logics/             # Business logic
-│   ├── knactionrecall/
 │   ├── knlogicpropertyresolver/
 │   ├── knquerysubgraph/
 │   └── knsearch/
@@ -175,9 +173,7 @@ server/
    cd server && go run main.go
    ```
 
-   The service listens on `http://0.0.0.0:30779` by default. A second listener
-   on port `30780` exposes only authenticated public routes; trusted `/in`
-   routes remain exclusive to port `30779`.
+   The service listens on `http://0.0.0.0:30779` by default.
 
 ### Make Targets
 
@@ -220,7 +216,7 @@ Main config file: `server/infra/config/agent-retrieval.yaml`.
 
 Key sections:
 
-- **project**: `host`, `port` (default 30779), `sandbox_port` (default 30780), `language`, `logger_level`, `debug`
+- **project**: `host`, `port` (default 30779), `language`, `logger_level`, `debug`
 - **ontology_query**, **ontology_manager**, **data_retrieval**, **operator_integration**: backend service URLs/ports
 - **oauth**: Hydra OAuth (for public API)
 - **redis**: optional Redis (e.g. sentinel) for cache

@@ -20,11 +20,7 @@ var businessRefPrefixes = map[string]string{
 	"object_instance":   "object_instance",
 	"property":          "property",
 	"relation_type":     "relation",
-	"metric":            "metric",
 	"logic":             "logic",
-	"function":          "function",
-	"action_type":       "action_type",
-	"action_instance":   "action_instance",
 	"data_resource":     "resource",
 }
 
@@ -34,11 +30,7 @@ var businessRefMinSegments = map[string]int{
 	"object_instance":   4,
 	"property":          4,
 	"relation_type":     3,
-	"metric":            3,
 	"logic":             3,
-	"function":          3,
-	"action_type":       3,
-	"action_instance":   4,
 	"data_resource":     2,
 }
 

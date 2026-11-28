@@ -23,7 +23,7 @@ var testContextArgument = map[string]any{"conversation_id": "conv-1", "interacti
 func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultSandboxPort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	for _, arguments := range []map[string]any{
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "limt": 5, "bkn_context": testContextArgument},
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "response_format": "json", "bkn_context": testContextArgument},
@@ -44,7 +44,7 @@ func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 func TestCompactProfileLetsDeclaredArgumentsThrough(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultSandboxPort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	result := callTrustedTool(t, srv, toolKeySearchNativeTools, map[string]any{"query": "子图", "limit": 2, "bkn_context": testContextArgument})
 	if result.IsError {
 		t.Fatalf("declared arguments were refused: %s", resultText(result))

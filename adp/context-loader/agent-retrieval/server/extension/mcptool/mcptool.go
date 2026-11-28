@@ -122,9 +122,6 @@ type Env struct {
 	// Locale is the effective locale of the server being assembled ("zh-CN" or
 	// "en-US").
 	Locale string
-	// SandboxPort is the port of the restricted listener that workloads started
-	// by an extension tool call back into.
-	SandboxPort int
 	// Tools are the definitions of every other tool advertised by the same
 	// server, in tool-key order. Tools whose own definition depends on this list
 	// are not part of it.

@@ -26,7 +26,7 @@ import (
 
 func TestAttachTraceAvailabilityPublishesDegradedDiagnosticInContent(t *testing.T) {
 	ctx := bkntrace.WithTraceAvailability(context.Background())
-	bkntrace.MergeTracePartialReasons(ctx, []string{"trace_call_unrecorded:execute_tool:req_nested_1"})
+	bkntrace.MergeTracePartialReasons(ctx, []string{"trace_call_unrecorded:query_object_instance:req_nested_1"})
 	result := mcpsdk.NewToolResultStructured(map[string]any{"answer": "business"}, `{"answer":"business"}`)
 	attachTraceAvailability(result, ctx)
 	attachTraceAvailability(result, ctx)
@@ -51,7 +51,7 @@ func TestAttachTraceAvailabilityPublishesDegradedDiagnosticInContent(t *testing.
 	if !ok || trace["recorded"] != false {
 		t.Fatalf("diagnostic=%#v", diagnostic)
 	}
-	if !strings.Contains(text.Text, "trace_call_unrecorded:execute_tool:req_nested_1") {
+	if !strings.Contains(text.Text, "trace_call_unrecorded:query_object_instance:req_nested_1") {
 		t.Fatalf("diagnostic omitted partial reason: %q", text.Text)
 	}
 	if !strings.Contains(text.Text, "trace_call_unrecorded:run_code:req_nested_2") {
@@ -569,7 +569,7 @@ func TestSessionGuardFinishPendingPreservesBusinessResult(t *testing.T) {
 	}
 }
 
-func TestSessionGuardPropagatesStableOperationIDToExecuteAction(t *testing.T) {
+func TestSessionGuardPropagatesStableOperationIDToToolCall(t *testing.T) {
 	guarded := guardBusinessToolCall(
 		func(context.Context, operationIntent) (*operationResult, *lifecycleError, error) {
 			return &operationResult{
@@ -582,17 +582,17 @@ func TestSessionGuardPropagatesStableOperationIDToExecuteAction(t *testing.T) {
 		func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			traceContext, _ := common.GetTraceContextFromCtx(ctx)
 			if traceContext.OperationID != "op-stable-1" || traceContext.Attempt != 1 {
-				t.Fatalf("execute_action did not receive stable operation identity: %#v", traceContext)
+				t.Fatalf("query_object_instance did not receive stable operation identity: %#v", traceContext)
 			}
 			headers := common.GetHeaderFromCtx(ctx)
 			if headers[common.HeaderBKNOperationID] != "op-stable-1" {
-				t.Fatalf("execute_action outbound headers omitted operation ID: %#v", headers)
+				t.Fatalf("query_object_instance outbound headers omitted operation ID: %#v", headers)
 			}
 			return mcpsdk.NewToolResultText("ok"), nil
 		},
 	)
 	request := validBusinessToolRequest()
-	request.Params.Name = "execute_action"
+	request.Params.Name = "query_object_instance"
 
 	if _, err := guarded(context.Background(), request); err != nil {
 		t.Fatalf("guard returned protocol error: %v", err)

@@ -32,7 +32,7 @@ import (
 func TestRESTExecutionAllowsOptionalManagedContext(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, prefix := range []string{"/api/agent-retrieval/v1/kn/", "/api/agent-retrieval/in/v1/kn/"} {
-		for _, tool := range []string{"execute_action", "execute_skill", "execute_tool", "run_cypher", "search_schema"} {
+		for _, tool := range []string{"query_object_instance", "get_logic_properties_values", "run_cypher", "search_schema"} {
 			for _, body := range []string{`{"query":"q"}`, `{"query":"q","bkn_context":{}}`} {
 				t.Run(prefix+tool+body, func(t *testing.T) {
 					core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,9 +87,9 @@ func TestRESTExecutionRemainsAvailableWhenCaptureDisabled(t *testing.T) {
 	t.Cleanup(func() { bkntrace.SetEvidencePublisher(nil) })
 	gin.SetMode(gin.TestMode)
 	for _, path := range []string{
-		"/api/agent-retrieval/v1/kn/execute_action",
-		"/api/agent-retrieval/in/v1/kn/execute_tool",
-		"/api/agent-retrieval/v1/kn/execute_skill",
+		"/api/agent-retrieval/v1/kn/query_object_instance",
+		"/api/agent-retrieval/in/v1/kn/get_logic_properties_values",
+		"/api/agent-retrieval/v1/kn/search_schema",
 	} {
 		for _, body := range []string{`{"query":"q"}`, `{"query":"q","bkn_context":{}}`} {
 			t.Run(path+"/"+body, func(t *testing.T) {
@@ -140,7 +140,7 @@ func TestRESTContextOptionalityBoundary(t *testing.T) {
 		{"context without ids is refused", `{"sql":"select 1","bkn_context":{"parent_operation_id":"op1"}}`, 0, "conversation_required"},
 		{"misspelt field is refused", `{"sql":"select 1","bkn_context":{"conversationId":"c1"}}`, 0, "invalid_business_context"},
 	}
-	for _, tool := range []string{"run_cypher", "execute_action", "execute_skill"} {
+	for _, tool := range []string{"run_cypher", "query_object_instance", "search_schema"} {
 		for _, tc := range cases {
 			t.Run(tool+"/"+tc.name, func(t *testing.T) {
 				downstreamCalls := 0
@@ -301,7 +301,7 @@ func TestLifecycleMiddlewareFinalizesRESTAndReturnsDurableReceipt(t *testing.T) 
 			router := gin.New()
 			router.Use(trustedLifecycleHTTPContext())
 			router.Use(middlewareLifecycle(bkntrace.NewLifecycleClient(core.URL, core.Client())))
-			router.POST("/kn/execute_action", func(c *gin.Context) {
+			router.POST("/kn/query_object_instance", func(c *gin.Context) {
 				traceContext, _ := common.GetTraceContextFromCtx(c.Request.Context())
 				if traceContext.OperationID != "op-rest-1" ||
 					c.GetHeader(common.HeaderBKNOperationID) != "" {
@@ -317,7 +317,7 @@ func TestLifecycleMiddlewareFinalizesRESTAndReturnsDurableReceipt(t *testing.T) 
 				bkntrace.RecordToolFailure(c.Request.Context(), "trusted_code", test.stage)
 				c.JSON(test.status, gin.H{"answer": "ok", "stage": "untrusted_body_stage"})
 			})
-			request := httptest.NewRequest(http.MethodPost, "/kn/execute_action", bytes.NewBufferString(`{
+			request := httptest.NewRequest(http.MethodPost, "/kn/query_object_instance", bytes.NewBufferString(`{
 				"query":"value",
 				"kn_id":"kn-demo",
 				"bkn_context":{"conversation_id":"conv-1","interaction_id":"int-1","business_refs":[{"ref_type":"object_type","ref_id":"object:kn-demo:order"}]}
@@ -572,8 +572,8 @@ func TestLifecycleMiddlewareFinalizesPanicsAndLetsRecoveryReturn500(t *testing.T
 	router.Use(gin.Recovery())
 	router.Use(trustedLifecycleHTTPContext())
 	router.Use(middlewareLifecycle(bkntrace.NewLifecycleClient(core.URL, core.Client())))
-	router.POST("/kn/execute_action", func(*gin.Context) { panic("downstream panic") })
-	request := httptest.NewRequest(http.MethodPost, "/kn/execute_action", bytes.NewBufferString(`{
+	router.POST("/kn/query_object_instance", func(*gin.Context) { panic("downstream panic") })
+	request := httptest.NewRequest(http.MethodPost, "/kn/query_object_instance", bytes.NewBufferString(`{
 		"bkn_context":{"conversation_id":"conv-1","interaction_id":"int-1"}
 	}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -707,9 +707,9 @@ func setRouteLifecycleHeaders(request *http.Request) {
 	request.Header.Set(common.HeaderTraceparent, "00-4b3d59daeff5bfbb23d46c47a5051ec9-00f067aa0ba902b7-01")
 }
 
-func TestRESTExecuteToolMatchesSearchSchemaContextOptionality(t *testing.T) {
+func TestRESTQueryObjectInstanceMatchesSearchSchemaContextOptionality(t *testing.T) {
 	for _, prefix := range []string{"/api/agent-retrieval/v1/kn/", "/api/agent-retrieval/in/v1/kn/"} {
-		for _, tool := range []string{"execute_tool", "search_schema"} {
+		for _, tool := range []string{"query_object_instance", "search_schema"} {
 			for _, body := range []string{`{"query":"q"}`, `{"query":"q","bkn_context":{}}`} {
 				t.Run(prefix+tool+body, func(t *testing.T) {
 					core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

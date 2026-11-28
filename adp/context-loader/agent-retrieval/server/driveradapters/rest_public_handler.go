@@ -49,12 +49,11 @@ var (
 )
 
 // NewRestPublicHandler createrestHandlerinstance.
-// sandboxPort is used to derive the sandbox return address; the sandbox is within the cluster and cannot reach the gateway address on the browser side.
-func NewRestPublicHandler(logger interfaces.Logger, sandboxPort int) interfaces.HTTPRouterInterface {
+func NewRestPublicHandler(logger interfaces.Logger) interfaces.HTTPRouterInterface {
 	return &restPublicHandler{
 		Hydra:                          drivenadapters.NewHydra(),
 		AppKeys:                        drivenadapters.NewAppKeyVerifier(),
-		MCPHandler:                     mcp.NewMCPHandlerForSandboxPort(sandboxPort),
+		MCPHandler:                     mcp.NewMCPHandler(),
 		CompactMCPHandler:              mcp.NewCompactMCPHandler(),
 		KnLogicPropertyResolverHandler: knlogicpropertyresolver.NewKnLogicPropertyResolverHandler(),
 		KnQueryObjectInstanceHandler:   knqueryobjectinstance.NewKnQueryObjectInstanceHandler(),

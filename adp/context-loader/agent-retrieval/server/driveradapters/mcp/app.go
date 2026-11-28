@@ -30,8 +30,6 @@ import (
 )
 
 const (
-	// defaultSandboxPort is the restricted listener extension tools call back into.
-	defaultSandboxPort              = 30780
 	serverName                      = "context-loader"
 	serverVersion                   = "1.0.0"
 	endpointPath                    = "/api/agent-retrieval/v1/mcp"
@@ -57,37 +55,31 @@ const (
 // frozen — app.Run freezes first, then builds handlers. What each caller is
 // shown is decided per request against the licence, not here.
 func NewMCPHandler() http.Handler {
-	return NewMCPHandlerForSandboxPort(defaultSandboxPort)
-}
-
-// NewMCPHandlerForSandboxPort creates an MCP handler whose inline PTC tools
-// call back through the configured sandbox listener.
-func NewMCPHandlerForSandboxPort(sandboxPort int) http.Handler {
-	return newMCPHandlerWithLifecycle(bkntrace.NewLifecycleClientFromEnv(), sandboxPort)
+	return newMCPHandlerWithLifecycle(bkntrace.NewLifecycleClientFromEnv())
 }
 
 func NewMCPHandlerWithLifecycle(lifecycleClient *bkntrace.LifecycleClient) http.Handler {
-	return newMCPHandlerWithLifecycle(lifecycleClient, defaultSandboxPort)
+	return newMCPHandlerWithLifecycle(lifecycleClient)
 }
 
-func newMCPHandlerWithLifecycle(lifecycleClient *bkntrace.LifecycleClient, sandboxPort int) http.Handler {
-	return newLocalizedMCPHandler(lifecycleClient, sandboxPort)
+func newMCPHandlerWithLifecycle(lifecycleClient *bkntrace.LifecycleClient) http.Handler {
+	return newLocalizedMCPHandler(lifecycleClient)
 }
 
 type localizedMCPHandler struct {
 	handlers map[string]http.Handler
 }
 
-func newLocalizedMCPHandler(lifecycleClient *bkntrace.LifecycleClient, sandboxPort int) http.Handler {
-	return newLocalizedMCPHandlerForProfile(lifecycleClient, sandboxPort, fullProfile)
+func newLocalizedMCPHandler(lifecycleClient *bkntrace.LifecycleClient) http.Handler {
+	return newLocalizedMCPHandlerForProfile(lifecycleClient, fullProfile)
 }
 
 func newLocalizedMCPHandlerForProfile(
-	lifecycleClient *bkntrace.LifecycleClient, sandboxPort int, profile mcpProfile,
+	lifecycleClient *bkntrace.LifecycleClient, profile mcpProfile,
 ) http.Handler {
 	handlers := make(map[string]http.Handler, 2)
 	for _, locale := range []i18n.Language{i18n.SimplifiedChinese, i18n.AmericanEnglish} {
-		srv, _ := newMCPServerForProfile(lifecycleClient, string(locale), sandboxPort, profile)
+		srv, _ := newMCPServerForProfile(lifecycleClient, string(locale), profile)
 		handlers[string(locale)] = newMCPStreamableHTTPHandler(srv, profile.endpointPath)
 	}
 	return &localizedMCPHandler{handlers: handlers}
@@ -140,23 +132,16 @@ func newMCPServer(lifecycleClient *bkntrace.LifecycleClient) (*server.MCPServer,
 }
 
 func newMCPServerForLocale(lifecycleClient *bkntrace.LifecycleClient, locale string) (*server.MCPServer, *toolBuilder) {
-	return newMCPServerForLocaleAtSandboxPort(lifecycleClient, locale, defaultSandboxPort)
-}
-
-func newMCPServerForLocaleAtSandboxPort(
-	lifecycleClient *bkntrace.LifecycleClient, locale string, sandboxPort int,
-) (*server.MCPServer, *toolBuilder) {
-	return newMCPServerForProfile(lifecycleClient, locale, sandboxPort, fullProfile)
+	return newMCPServerForProfile(lifecycleClient, locale, fullProfile)
 }
 
 // newMCPServerForProfile assembles every tool for every profile and lets the
 // profile narrow what is published afterwards (see mcpProfile).
 func newMCPServerForProfile(
-	lifecycleClient *bkntrace.LifecycleClient, locale string, sandboxPort int, profile mcpProfile,
+	lifecycleClient *bkntrace.LifecycleClient, locale string, profile mcpProfile,
 ) (*server.MCPServer, *toolBuilder) {
 	localeBundle := loadMCPLocaleBundle(locale)
 	b := newToolBuilder(localeBundle)
-	b.sandboxPort = sandboxPort
 
 	bknBackend := drivenadapters.NewBknBackendAccess()
 	schemaAccess := drivenadapters.NewObjectSchemaAccess()

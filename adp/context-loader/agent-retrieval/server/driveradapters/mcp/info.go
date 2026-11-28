@@ -132,7 +132,7 @@ func buildMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
 			late = append(late, t)
 			continue
 		}
-		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale, SandboxPort: defaultSandboxPort}))
+		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale}))
 	}
 	catalogue := make([]mcptool.Definition, 0, len(all))
 	for _, e := range all {
@@ -140,7 +140,7 @@ func buildMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
 			Input: e.info.InputSchema, Output: e.info.OutputSchema})
 	}
 	for _, t := range late {
-		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale, SandboxPort: defaultSandboxPort, Tools: catalogue}))
+		all = append(all, extraEntry(t, mcptool.Env{Locale: locale.locale, Tools: catalogue}))
 	}
 
 	// Sort by tool key, not by external name. Currently tools_meta.json is the same as locales/en-US.

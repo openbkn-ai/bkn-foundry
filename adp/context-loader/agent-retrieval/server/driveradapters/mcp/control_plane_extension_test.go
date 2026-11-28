@@ -27,7 +27,7 @@ func TestHTTPProviderDisplayMetadataReachesMCPDiscovery(t *testing.T) {
 	mcptool.Register(tools[0])
 	for _, profile := range []mcpProfile{fullProfile, compactProfile} {
 		t.Run(profile.endpointPath, func(t *testing.T) {
-			srv, _ := newMCPServerForProfile(nil, "zh-CN", defaultSandboxPort, profile)
+			srv, _ := newMCPServerForProfile(nil, "zh-CN", profile)
 			registered, ok := srv.ListTools()[tools[0].Name]
 			if !ok {
 				t.Fatal("provider tool missing from tools/list")
@@ -108,7 +108,7 @@ func TestControlPlaneExtensionIsDirectlyPublishedAcrossProfiles(t *testing.T) {
 
 	for _, profile := range []mcpProfile{fullProfile, compactProfile} {
 		t.Run(profile.endpointPath, func(t *testing.T) {
-			srv, builder := newMCPServerForProfile(nil, "en-US", defaultSandboxPort, profile)
+			srv, builder := newMCPServerForProfile(nil, "en-US", profile)
 			if !slices.Contains(listedToolNames(t, srv), tool.Name) {
 				t.Fatal("control tool missing from tools/list")
 			}

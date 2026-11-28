@@ -154,8 +154,6 @@ spec:
           ports:
             - name: public-port
               containerPort: {{ .Values.service.port }}
-            - name: sandbox-port
-              containerPort: {{ .Values.service.sandboxPort }}
           {{- if ne .Values.runMode "dev"}}
           readinessProbe:
             httpGet:

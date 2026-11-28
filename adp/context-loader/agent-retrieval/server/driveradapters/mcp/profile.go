@@ -144,7 +144,7 @@ func toolNameSet(names []string) map[string]struct{} {
 // locale like the full profile. There is no switch: a new URL is opt-in by
 // itself, and /mcp is unaffected by it.
 func NewCompactMCPHandler() http.Handler {
-	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), defaultSandboxPort, compactProfile)
+	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), compactProfile)
 }
 
 // BuildCompactMCPInfoForLocale describes /mcp-compact: the full catalogue

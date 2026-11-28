@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1079,23 +1078,13 @@ func trace30CanonicalRefID(refType, refID string) bool {
 	switch refType {
 	case "knowledge_network", "data_resource":
 		count = 2
-	case "object_instance", "action_instance", "property", "logic":
+	case "object_instance", "property", "logic":
 		count = 4
 	}
 	parts := strings.Split(refID, ":")
-	if refType == "object_instance" || refType == "action_instance" {
+	if refType == "object_instance" {
 		// Instance keys may themselves contain colons.
 		parts = strings.SplitN(refID, ":", count)
-	}
-	if refType == "metric" && len(parts) == 4 {
-		if len(parts[3]) < 2 || parts[3][0] != 'v' {
-			return false
-		}
-		version, err := strconv.Atoi(parts[3][1:])
-		if err != nil || version <= 0 {
-			return false
-		}
-		parts = parts[:3]
 	}
 	if len(parts) != count || parts[0] != prefix {
 		return false
@@ -1114,10 +1103,8 @@ func trace30RefType(value string) string {
 		return "object_type"
 	case "relation":
 		return "relation_type"
-	case "action":
-		return "action_type"
 	case "knowledge_network", "object_type", "object_instance", "property", "relation_type",
-		"data_resource", "metric", "logic", "function", "action_type", "action_instance":
+		"data_resource", "logic":
 		return value
 	default:
 		return ""

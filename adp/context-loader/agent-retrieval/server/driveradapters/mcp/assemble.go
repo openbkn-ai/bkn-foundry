@@ -40,8 +40,6 @@ type toolBuilder struct {
 	// gated maps an enterprise tool's advertised name to its declaration, for
 	// the visibility filter.
 	gated map[string]mcptool.ExtraTool
-	// sandboxPort is handed to extension tools that call back into this server.
-	sandboxPort int
 }
 
 type pendingTool struct {
@@ -151,7 +149,7 @@ func extraVariant(t mcptool.ExtraTool, env mcptool.Env) mcptool.Variant {
 // extraSchemas is the input (with bkn_context offered for business tools) and
 // output schema an extension tool advertises in the locale.
 func extraSchemas(t mcptool.ExtraTool, locale string) (json.RawMessage, json.RawMessage) {
-	v := extraVariant(t, mcptool.Env{Locale: locale, SandboxPort: defaultSandboxPort})
+	v := extraVariant(t, mcptool.Env{Locale: locale})
 	t.Input = v.Input
 	return extraInputSchema(t), v.Output
 }
@@ -166,10 +164,10 @@ func (b *toolBuilder) addExtras() {
 			late = append(late, t)
 			continue
 		}
-		b.addExtra(t, mcptool.Env{Locale: b.locale.locale, SandboxPort: b.sandboxPort})
+		b.addExtra(t, mcptool.Env{Locale: b.locale.locale})
 	}
 	// Late-bound tools are rendered from the tools assembled so far.
-	env := mcptool.Env{Locale: b.locale.locale, SandboxPort: b.sandboxPort, Tools: b.definitions()}
+	env := mcptool.Env{Locale: b.locale.locale, Tools: b.definitions()}
 	for _, t := range late {
 		b.addExtra(t, env)
 	}

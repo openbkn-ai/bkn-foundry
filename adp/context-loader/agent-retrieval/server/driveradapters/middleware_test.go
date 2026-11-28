@@ -389,7 +389,7 @@ func TestRedactSensitiveFields(t *testing.T) {
 				"jsonrpc": "2.0",
 				"method":  "tools/call",
 				"params": map[string]interface{}{
-					"name": "execute_action",
+					"name": "query_object_instance",
 					"arguments": map[string]interface{}{
 						"kn_id":          "kn-1",
 						"dynamic_params": map[string]interface{}{"token": "SECRET"},

@@ -115,9 +115,6 @@ func Boot(opts Options) (*App, error) {
 // every call, so a certificate installed after startup takes effect without a
 // restart.
 func (a *App) Run() error {
-	if err := validatePorts(a.config.Project); err != nil {
-		return err
-	}
 	endpoint := strings.TrimSpace(os.Getenv("CONTEXT_LOADER_EXTENSION_MANIFEST_URL"))
 	manifest := []byte(os.Getenv("CONTEXT_LOADER_EXTENSION_MANIFEST_JSON"))
 	if endpoint != "" || len(manifest) > 0 {
@@ -142,7 +139,7 @@ func (a *App) Run() error {
 	s := &Server{
 		config:             a.config,
 		httpHealthHandler:  driveradapters.NewHTTPHealthHandler(),
-		restPublicHandler:  driveradapters.NewRestPublicHandler(a.config.Logger, a.config.Project.SandboxPort),
+		restPublicHandler:  driveradapters.NewRestPublicHandler(a.config.Logger),
 		restPrivateHandler: driveradapters.NewRestPrivateHandler(a.config.Logger),
 	}
 	s.config.Logger.Info("start agent-retrieval server")
@@ -213,26 +210,15 @@ func (a *App) Run() error {
 	return nil
 }
 
-func validatePorts(project config.Project) error {
-	if project.SandboxPort < 1 || project.SandboxPort > 65535 {
-		return fmt.Errorf("project.sandbox_port must be between 1 and 65535")
-	}
-	if project.SandboxPort == project.Port {
-		return fmt.Errorf("project.sandbox_port must differ from project.port")
-	}
-	return nil
-}
-
 // Start starts the server
 func (s *Server) Start() {
 	gin.SetMode(gin.ReleaseMode)
 
 	go s.serve(s.platformEngine(), s.config.Project.Port, "platform")
-	go s.serve(s.sandboxEngine(), s.config.Project.SandboxPort, "sandbox")
 }
 
 // platformEngine serves both the public authenticated API and the trusted
-// in-cluster API. Sandbox workloads must never be allowed to reach its port.
+// in-cluster API.
 func (s *Server) platformEngine() *gin.Engine {
 	engine := s.baseEngine()
 
@@ -240,15 +226,6 @@ func (s *Server) platformEngine() *gin.Engine {
 	routerInternalGroup.Use(gin.Recovery())
 	s.restPrivateHandler.RegisterRouter(routerInternalGroup)
 
-	s.registerPublicRoutes(engine)
-	return engine
-}
-
-// sandboxEngine is a separate L4 boundary for untrusted sandbox workloads.
-// It deliberately omits the /in router so a NetworkPolicy can allow public
-// BKN/MCP calls without also exposing trusted internal APIs on the same port.
-func (s *Server) sandboxEngine() *gin.Engine {
-	engine := s.baseEngine()
 	s.registerPublicRoutes(engine)
 	return engine
 }

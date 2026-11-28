@@ -241,7 +241,7 @@ func (c *nativeCatalog) targetMeta(name string, tool mcp.Tool) ToolMeta {
 	}
 	meta := ToolMeta{Name: name, Title: tool.Title, Description: tool.Description}
 	if extra, ok := c.builder.gated[name]; ok {
-		meta.Gateway = extraVariant(extra, mcptool.Env{Locale: c.builder.locale.locale, SandboxPort: c.builder.sandboxPort}).Gateway
+		meta.Gateway = extraVariant(extra, mcptool.Env{Locale: c.builder.locale.locale}).Gateway
 	}
 	return meta
 }

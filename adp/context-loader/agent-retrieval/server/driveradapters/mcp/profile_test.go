@@ -62,7 +62,7 @@ func listedToolNames(t *testing.T, srv *server.MCPServer) []string {
 
 func compactServer(t *testing.T, locale string) *server.MCPServer {
 	t.Helper()
-	srv, _ := newMCPServerForProfile(nil, locale, defaultSandboxPort, compactProfile)
+	srv, _ := newMCPServerForProfile(nil, locale, compactProfile)
 	return srv
 }
 
