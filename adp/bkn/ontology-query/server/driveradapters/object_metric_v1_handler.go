@@ -23,9 +23,9 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/visitor"
+	metricauth "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/drivenadapters/auth"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/logics/auth"
 	queryauthorization "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/logics/query_authorization"
 )
 
@@ -39,7 +39,7 @@ func RegisterObjectMetricRoutes(
 ) {
 	handler := &restHandler{
 		appSetting: appSetting,
-		as:         auth.NewAuthService(appSetting),
+		as:         metricauth.NewObjectMetricHydraAuth(appSetting.HydraAdminSetting),
 		oms:        service,
 		qas:        queryauthorization.NewQueryAuthorizationService(appSetting),
 	}
@@ -61,8 +61,24 @@ func RegisterObjectMetricRoutes(
 	internal.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/data/drill-through", handler.verifyJsonContentType(), handler.PostObjectMetricDrillThroughV1ByIn)
 }
 
+const maxObjectMetricRequestBytes = 4 << 20
+
 func bindObjectMetricRequestV1(c *gin.Context, target any) error {
-	return common.BindStrictJSON(c.Request.Body, target)
+	if c.Request.ContentLength > maxObjectMetricRequestBytes {
+		return &http.MaxBytesError{Limit: maxObjectMetricRequestBytes}
+	}
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, maxObjectMetricRequestBytes)
+	return common.BindStrictJSON(body, target)
+}
+
+func replyObjectMetricBindingError(c *gin.Context, ctx context.Context, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusRequestEntityTooLarge, httperrors.PublicError_RequestEntityTooLarge))
+		return
+	}
+	rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_Metric_InvalidParameter).
+		WithErrorDetails(objectMetricBindingDetail(err)))
 }
 
 func objectMetricBindingDetail(err error) string {
@@ -118,8 +134,7 @@ func (r *restHandler) postObjectMetricDrillThroughV1(c *gin.Context, visitorInfo
 	}
 	var body interfaces.ObjectMetricDrillThroughRequestV1
 	if err := bindObjectMetricRequestV1(c, &body); err != nil {
-		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_Metric_InvalidParameter).
-			WithErrorDetails(objectMetricBindingDetail(err)))
+		replyObjectMetricBindingError(c, ctx, err)
 		return
 	}
 	if !r.authorizeObjectMetricQuery(c, ctx, func() error {
@@ -147,8 +162,7 @@ func (r *restHandler) postObjectMetricTrialDrillThroughV1(c *gin.Context, visito
 	knID, branch := c.Param("kn_id"), c.DefaultQuery("branch", interfaces.MAIN_BRANCH)
 	var body interfaces.ObjectMetricTrialDrillThroughRequestV1
 	if err := bindObjectMetricRequestV1(c, &body); err != nil {
-		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_Metric_InvalidParameter).
-			WithErrorDetails(objectMetricBindingDetail(err)))
+		replyObjectMetricBindingError(c, ctx, err)
 		return
 	}
 	if !r.authorizeObjectMetricQuery(c, ctx, func() error {
@@ -172,8 +186,10 @@ func (r *restHandler) postObjectMetricTrialDrillThroughV1(c *gin.Context, visito
 
 func (r *restHandler) verifyObjectMetricOAuth(ctx context.Context, c *gin.Context) (hydra.Visitor, error) {
 	visitorInfo, err := r.as.VerifyToken(ctx, c)
-	if err != nil {
+	if errors.Is(err, metricauth.ErrInactiveMetricToken) {
 		replyObjectMetricFailureV1(c, ctx, httperrors.NewHTTPError(ctx, http.StatusUnauthorized, httperrors.PublicError_Unauthorized))
+	} else if err != nil {
+		replyObjectMetricFailureV1(c, ctx, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, httperrors.PublicError_ServiceUnavailable))
 	}
 	return visitorInfo, err
 }
@@ -286,8 +302,7 @@ func (r *restHandler) postObjectMetricTrialV1(c *gin.Context, visitorInfo hydra.
 	branch := c.DefaultQuery("branch", interfaces.MAIN_BRANCH)
 	var body interfaces.ObjectMetricTrialRequestV1
 	if err := bindObjectMetricRequestV1(c, &body); err != nil {
-		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_Metric_InvalidParameter).
-			WithErrorDetails(objectMetricBindingDetail(err)))
+		replyObjectMetricBindingError(c, ctx, err)
 		return
 	}
 	if !r.authorizeObjectMetricQuery(c, ctx, func() error {
@@ -317,8 +332,7 @@ func (r *restHandler) postObjectMetricDataV1(c *gin.Context, visitorInfo hydra.V
 	}
 	var body interfaces.ObjectMetricQueryRequestV1
 	if err := bindObjectMetricRequestV1(c, &body); err != nil {
-		rest.ReplyError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_Metric_InvalidParameter).
-			WithErrorDetails(objectMetricBindingDetail(err)))
+		replyObjectMetricBindingError(c, ctx, err)
 		return
 	}
 	if !r.authorizeObjectMetricQuery(c, ctx, func() error {

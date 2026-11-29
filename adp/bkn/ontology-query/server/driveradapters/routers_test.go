@@ -13,8 +13,10 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -591,4 +593,94 @@ func TestCommunityDoesNotRegisterActionExecution(t *testing.T) {
 			t.Errorf("%s: status = %d, want 404", prefix, response.Code)
 		}
 	}
+}
+
+func TestObjectMetricRequestBodyLimit(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+	engine := objectMetricTestRouter(t)
+	t.Run("exact limit", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := "{}" + strings.Repeat(" ", maxObjectMetricRequestBytes-2)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		ctx.Request.ContentLength = -1
+		var query interfaces.ObjectMetricQueryRequestV1
+		if err := bindObjectMetricRequestV1(ctx, &query); err != nil {
+			t.Fatalf("request at the limit failed to bind: %v", err)
+		}
+	})
+	payload := "{}" + strings.Repeat(" ", maxObjectMetricRequestBytes)
+	for _, prefix := range []string{"/api/ontology-query/v1", "/api/ontology-query/in/v1"} {
+		for _, path := range []string{"/trial", "/metric/data?version=1", "/trial/drill-through", "/metric/data/drill-through?version=1"} {
+			for _, length := range []int64{int64(len(payload)), -1} {
+				request := httptest.NewRequest(http.MethodPost, prefix+"/knowledge-networks/kn/object-metrics"+path, strings.NewReader(payload))
+				request.ContentLength = length
+				request.Header.Set("Authorization", "Bearer active-app")
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, request)
+				if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), "Public.RequestEntityTooLarge") {
+					t.Fatalf("%s %s length=%d status=%d body=%s", prefix, path, length, response.Code, response.Body.String())
+				}
+			}
+		}
+	}
+}
+
+func TestObjectMetricOAuthDistinguishesInactiveAndUnavailable(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+	engine := objectMetricTestRouter(t)
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer inactive", http.StatusUnauthorized},
+		{"Bearer unavailable", http.StatusServiceUnavailable},
+		{"Bearer invalid-response", http.StatusServiceUnavailable},
+		{"Bearer active-app", http.StatusBadRequest},
+		{"Bearer active-user", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/ontology-query/v1/knowledge-networks/kn/object-metrics/trial", strings.NewReader("{"))
+		req.Header.Set("Authorization", tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		if res.Code != tc.want || strings.Contains(res.Body.String(), "internal upstream diagnostic") {
+			t.Fatalf("case %q status=%d body=%s", tc.token, res.Code, res.Body.String())
+		}
+	}
+}
+
+func objectMetricTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	hydraServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.FormValue("token") {
+		case "active-app":
+			_, _ = w.Write([]byte(`{"active":true,"sub":"app","client_id":"app"}`))
+		case "active-user":
+			_, _ = w.Write([]byte(`{"active":true,"sub":"user","client_id":"studio","ext":{"visitor_type":"realname"}}`))
+		case "unavailable":
+			http.Error(w, "internal upstream diagnostic", http.StatusBadGateway)
+		case "invalid-response":
+			_, _ = w.Write([]byte(`{"error":"internal upstream diagnostic"}`))
+		default:
+			_, _ = w.Write([]byte(`{"active":false}`))
+		}
+	}))
+	t.Cleanup(hydraServer.Close)
+	host, portText, err := net.SplitHostPort(strings.TrimPrefix(hydraServer.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	RegisterObjectMetricRoutes(engine, &common.AppSetting{HydraAdminSetting: hydra.HydraAdminSetting{
+		HydraAdminHost: host, HydraAdminPort: port,
+	}}, nil, nil)
+	return engine
 }

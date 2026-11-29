@@ -2,7 +2,10 @@ openapi: 3.1.0
 info:
   title: OpenBKN Object Metric Query API
   version: 1.0.0
-  description: Trials an unpublished definition or executes an immutable, published object-metric version.
+  description: >-
+    Trials an unpublished definition or executes an immutable, published object-metric version.
+    Metric query and drill-through POST bodies are limited to 4 MiB after HTTP transfer decoding.
+    The same body limit applies to service-network endpoints under /in/v1.
 servers:
   - url: /api/ontology-query
 security:
@@ -52,9 +55,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ObjectMetricData" }
         "400": { description: "Invalid definition, runtime input, or time range. An object-data source property error during execution may include metadata.reason=property_unavailable." }
+        "401": { $ref: "#/components/responses/MetricUnauthorized" }
         "403": { description: "The caller lacks query_data on a required resource or full access to a trial input property (including an unknown property). These authorization failures occur before execution and do not include metadata.reason=property_unavailable." }
         "409": { description: Result changed between pages; restart pagination from the first page. }
+        "413": { $ref: "#/components/responses/MetricBodyTooLarge" }
         "422": { description: "The definition cannot be executed, or HAVING was requested on an incomplete result." }
+        "503": { $ref: "#/components/responses/MetricUnavailable" }
   /v1/knowledge-networks/{kn_id}/object-metrics/{metric_id}/data:
     post:
       operationId: queryObjectMetricData
@@ -88,10 +94,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ObjectMetricData" }
         "400": { description: "Invalid runtime filter, dimension, time range, or version. An object-data source property error during execution includes metadata.reason=property_unavailable and does not distinguish inaccessible from unknown properties." }
+        "401": { $ref: "#/components/responses/MetricUnauthorized" }
         "403": { description: "The caller cannot query this metric, or no source property can be returned. The latter includes metadata.reason=property_unavailable." }
         "404": { description: Metric or referenced ontology element not found. }
         "409": { description: "The requested version is not published, or the result changed between pages." }
+        "413": { $ref: "#/components/responses/MetricBodyTooLarge" }
         "422": { description: "The immutable definition cannot be executed against current data, or HAVING was requested on an incomplete result." }
+        "503": { $ref: "#/components/responses/MetricUnavailable" }
   /v1/knowledge-networks/{kn_id}/object-metrics/{metric_id}/data/drill-through:
     post:
       operationId: drillThroughObjectMetricData
@@ -124,9 +133,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ObjectMetricDrillThrough" }
         "400": { description: "Invalid bucket, query, or cursor." }
+        "401": { $ref: "#/components/responses/MetricUnauthorized" }
         "403": { description: The caller cannot query the metric or source data. }
         "409": { description: The selected bucket is no longer available. }
+        "413": { $ref: "#/components/responses/MetricBodyTooLarge" }
         "422": { description: "The selected result does not advertise participants, or participant lookup is unavailable for this metric." }
+        "503": { $ref: "#/components/responses/MetricUnavailable" }
   /v1/knowledge-networks/{kn_id}/object-metrics/trial/drill-through:
     post:
       operationId: trialObjectMetricDrillThrough
@@ -151,10 +163,20 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ObjectMetricDrillThrough" }
         "400": { description: "Invalid bucket, query, or cursor." }
+        "401": { $ref: "#/components/responses/MetricUnauthorized" }
         "403": { description: The caller cannot query the trial or source data. }
         "409": { description: The selected bucket is no longer available. }
+        "413": { $ref: "#/components/responses/MetricBodyTooLarge" }
         "422": { description: "The selected result does not advertise participants, or participant lookup is unavailable for this metric." }
+        "503": { $ref: "#/components/responses/MetricUnavailable" }
 components:
+  responses:
+    MetricUnauthorized:
+      description: Missing, malformed, inactive or expired OAuth bearer token.
+    MetricBodyTooLarge:
+      description: Request body exceeds 4 MiB.
+    MetricUnavailable:
+      description: Authentication or another required dependency is unavailable.
   securitySchemes:
     bearerAuth:
       type: http
@@ -426,7 +448,7 @@ components:
         query: { $ref: "#/components/schemas/ObjectMetricQuery" }
         bucket_key: { type: string }
         page_size: { type: integer, minimum: 1, maximum: 100, description: "Maximum participants per page. A source batch can be short, and filtering can produce an empty page." }
-        cursor: { type: string, description: Opaque next_cursor from the previous page of the same request. Keep page_size unchanged. }
+        cursor: { type: string, description: Opaque next_cursor from the previous page of the same request. Keep page_size unchanged. Restart from the first page if a cursor issued before the upgrade is rejected. }
     ObjectMetricTrialDrillThroughRequest:
       type: object
       additionalProperties: false
@@ -435,7 +457,7 @@ components:
         query: { $ref: "#/components/schemas/ObjectMetricQuery" }
         bucket_key: { type: string }
         page_size: { type: integer, minimum: 1, maximum: 100, description: "Maximum participants per page. A source batch can be short, and filtering can produce an empty page." }
-        cursor: { type: string, description: Opaque next_cursor from the previous page of the same request. Keep page_size unchanged. }
+        cursor: { type: string, description: Opaque next_cursor from the previous page of the same request. Keep page_size unchanged. Restart from the first page if a cursor issued before the upgrade is rejected. }
         definition: { type: object, additionalProperties: true }
     ObjectMetricDrillThrough:
       type: object
