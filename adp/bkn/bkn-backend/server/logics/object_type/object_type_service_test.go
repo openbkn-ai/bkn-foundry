@@ -1289,7 +1289,7 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, q interfaces.CypherQuery) (*interfaces.CypherQueryResult, error) {
 					So(q.Explain, ShouldBeTrue)
-					So(q.Parameters["id"], ShouldEqual, "x")
+					So(q.Parameters["id"], ShouldEqual, "2000-01-01")
 					return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
 						WithErrorDetails("comparing a computed value")
 				})

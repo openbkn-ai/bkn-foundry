@@ -132,16 +132,7 @@ func logicPropertyPlaceholders(objectType *interfaces.ObjectType, lp *interfaces
 		if name, ok := parameter.Value.(string); ok && parameter.ValueFrom == interfaces.VALUE_FROM_PROPERTY && propertyTypes[name] != "" {
 			typ = propertyTypes[name]
 		}
-		switch typ {
-		case data_type.DATATYPE_INTEGER, data_type.DATATYPE_UNSIGNED_INTEGER:
-			values[parameter.Name] = int64(1)
-		case data_type.DATATYPE_FLOAT, data_type.DATATYPE_DECIMAL:
-			values[parameter.Name] = 1.5
-		case data_type.DATATYPE_BOOLEAN:
-			values[parameter.Name] = true
-		default:
-			values[parameter.Name] = "x"
-		}
+		values[parameter.Name] = data_type.PlaceholderValue(typ)
 	}
 	return values
 }
