@@ -237,6 +237,8 @@ type ResourceInfo struct {
 	BoxID      string `json:"box_id,omitempty" mapstructure:"box_id"`
 	ToolID     string `json:"tool_id,omitempty" mapstructure:"tool_id"`
 	ResultPath string `json:"result_path,omitempty" mapstructure:"result_path"`
+	// Statement is the read-only Cypher statement of a logic property whose type is cypher.
+	Statement string `json:"statement,omitempty" mapstructure:"statement"`
 }
 
 // Concept index ID format: kn_id + module_type + id + branch.

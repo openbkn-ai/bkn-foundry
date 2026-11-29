@@ -19,6 +19,18 @@ import (
 
 // After the instance is recalled and brought back: the local layer will reveal the nodes/messages after the instance is recalled.
 // If it is not done (Schema-only, that is, the default path of the existing caller), even the field will not appear in the response.
+// only_schema is handled by true by default: the caller of the existing kn_search will not suddenly recall additional instances.
+func TestKnSearchReqToLocal_OnlySchemaDefaultsToTrue(t *testing.T) {
+	convey.Convey("TestKnSearchReqToLocal_OnlySchemaDefaultsToTrue", t, func() {
+		local := KnSearchReqToLocal(&interfaces.KnSearchReq{Query: "q", KnID: "kn-001"})
+		convey.So(local.OnlySchema, convey.ShouldBeTrue)
+
+		wantInstances := false
+		local = KnSearchReqToLocal(&interfaces.KnSearchReq{Query: "q", KnID: "kn-001", OnlySchema: &wantInstances})
+		convey.So(local.OnlySchema, convey.ShouldBeFalse)
+	})
+}
+
 func TestKnSearch_PassesThroughInstanceNodes(t *testing.T) {
 	convey.Convey("TestKnSearch_PassesThroughInstanceNodes", t, func() {
 		ctrl := gomock.NewController(t)
@@ -32,7 +44,6 @@ func TestKnSearch_PassesThroughInstanceNodes(t *testing.T) {
 		localResp := &interfaces.KnSearchLocalResponse{
 			ObjectTypes:   []*interfaces.KnSearchObjectType{},
 			RelationTypes: []*interfaces.KnSearchRelationType{},
-			ActionTypes:   []*interfaces.KnSearchActionType{},
 			Nodes:         []*interfaces.KnSearchNode{{ObjectTypeID: "legacy-node"}},
 			Message:       "legacy message",
 		}
@@ -58,7 +69,6 @@ func TestKnSearch_PassesThroughInstanceNodes(t *testing.T) {
 			schemaOnly := &interfaces.KnSearchLocalResponse{
 				ObjectTypes:   []*interfaces.KnSearchObjectType{},
 				RelationTypes: []*interfaces.KnSearchRelationType{},
-				ActionTypes:   []*interfaces.KnSearchActionType{},
 			}
 			service.LocalSearch = &fakeLocalSearch{resp: schemaOnly, err: nil}
 
@@ -70,17 +80,5 @@ func TestKnSearch_PassesThroughInstanceNodes(t *testing.T) {
 			convey.So(resp.Nodes, convey.ShouldBeNil)
 			convey.So(resp.Message, convey.ShouldBeNil)
 		})
-	})
-}
-
-// only_schema is handled by true by default: the caller of the existing kn_search will not suddenly recall additional instances.
-func TestKnSearchReqToLocal_OnlySchemaDefaultsToTrue(t *testing.T) {
-	convey.Convey("TestKnSearchReqToLocal_OnlySchemaDefaultsToTrue", t, func() {
-		local := KnSearchReqToLocal(&interfaces.KnSearchReq{Query: "q", KnID: "kn-001"})
-		convey.So(local.OnlySchema, convey.ShouldBeTrue)
-
-		wantInstances := false
-		local = KnSearchReqToLocal(&interfaces.KnSearchReq{Query: "q", KnID: "kn-001", OnlySchema: &wantInstances})
-		convey.So(local.OnlySchema, convey.ShouldBeFalse)
 	})
 }

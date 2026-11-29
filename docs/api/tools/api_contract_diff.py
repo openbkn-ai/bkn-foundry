@@ -698,7 +698,6 @@ DEFAULT_HOSTS = {
     # 本工具只发 GET，因此实际会全部跳过；这条映射是为 GET /mcp/info 及后续可能新增的
     # GET 端点预留，不代表 context-loader 已被覆盖。
     "/api/agent-retrieval/": "http://agent-retrieval:30779",
-    "/api/agent-operator-integration/": "http://agent-operator-integration:9000",
 }
 
 

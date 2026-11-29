@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // listingBknBackend answers a listing and records the window it was asked for,
@@ -41,7 +40,7 @@ func (s *branchListingBknBackend) ListObjectTypesBranch(ctx context.Context, knI
 
 func TestGetObjectTypesListingUsesRequestedBranch(t *testing.T) {
 	bkn := &branchListingBknBackend{listingBknBackend: &listingBknBackend{total: 1}}
-	handler := handleGetObjectTypes(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), nil)
+	handler := handleGetObjectTypes(bkn, nil)
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn-001", "branch": "release", "response_format": "json",
 	}))
@@ -81,7 +80,7 @@ func callGetObjectTypes(t *testing.T, bkn *listingBknBackend, args map[string]an
 	schemaAccess := &mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{
 		"id": interfaces.PropertyAccessFull,
 	}}
-	handler := handleGetObjectTypes(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), schemaAccess)
+	handler := handleGetObjectTypes(bkn, schemaAccess)
 	args["response_format"] = "json"
 	result, err := handler(context.Background(), mcpReq(args))
 	if err != nil {
@@ -195,9 +194,9 @@ func TestGetObjectTypesWithIDsIgnoresPaging(t *testing.T) {
 // property-plan read each -- for properties the index does not carry -- which is
 // what made a page of twenty take about twenty seconds on a large network.
 func TestListedPageCostsNothingPerObjectType(t *testing.T) {
-	bkn := &metricCountingBknBackend{listingBknBackend: listingBknBackend{total: 1000}}
+	bkn := &listingBknBackend{total: 1000}
 	access := &countingSchemaAccess{}
-	handler := handleGetObjectTypes(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access)
+	handler := handleGetObjectTypes(bkn, access)
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn-001", "response_format": "json", "limit": 50,
 	}))
@@ -206,9 +205,6 @@ func TestListedPageCostsNothingPerObjectType(t *testing.T) {
 	}
 	if access.calls.Load() != 0 {
 		t.Fatalf("read %d object type schemas for an index that carries no properties", access.calls.Load())
-	}
-	if bkn.metricCalls != 0 {
-		t.Fatalf("read metrics %d times for an index that does not carry them", bkn.metricCalls)
 	}
 	got, _ := resultToMap(t, result)["object_types"].([]any)
 	if len(got) != 50 {
@@ -221,18 +217,6 @@ func TestListedPageCostsNothingPerObjectType(t *testing.T) {
 	}
 }
 
-// metricCountingBknBackend is the by-id backend that also counts metric reads,
-// so a drill-down's whole downstream bill can be read off one test.
-type metricCountingBknBackend struct {
-	listingBknBackend
-	metricCalls int
-}
-
-func (s *metricCountingBknBackend) ListMetricsByObjectTypes(_ context.Context, _ string, _ []string) ([]*interfaces.RelatedMetric, error) {
-	s.metricCalls++
-	return nil, nil
-}
-
 // The drill-down #1908 measured at about a second per object type. What
 // get_object_types itself owes per object type is one property-plan read and
 // nothing more: the definitions and the metrics are one batched read each, however
@@ -241,9 +225,9 @@ func (s *metricCountingBknBackend) ListMetricsByObjectTypes(_ context.Context, _
 // count that makes the call's cost the price of a read, not a multiple of it.
 func TestGetObjectTypesByIDCostsOneSchemaReadPerObjectType(t *testing.T) {
 	for _, n := range []int{1, 10, 50} {
-		bkn := &metricCountingBknBackend{}
+		bkn := &listingBknBackend{}
 		access := &countingSchemaAccess{}
-		handler := handleGetObjectTypes(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access)
+		handler := handleGetObjectTypes(bkn, access)
 		ids := make([]any, n)
 		for i := range ids {
 			ids[i] = fmt.Sprintf("ot-%04d", i)
@@ -256,9 +240,6 @@ func TestGetObjectTypesByIDCostsOneSchemaReadPerObjectType(t *testing.T) {
 		}
 		if bkn.byIDCalls != 1 || bkn.listCalls != 0 {
 			t.Fatalf("%d ids: definition reads byID=%d list=%d, want one batched read", n, bkn.byIDCalls, bkn.listCalls)
-		}
-		if bkn.metricCalls != 1 {
-			t.Fatalf("%d ids: %d metric reads, want one batched read", n, bkn.metricCalls)
 		}
 		if got := access.calls.Load(); got != int64(n) {
 			t.Fatalf("%d ids: %d schema reads, want exactly one per object type", n, got)

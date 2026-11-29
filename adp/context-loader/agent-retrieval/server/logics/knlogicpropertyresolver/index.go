@@ -24,8 +24,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/objectpermission"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/permission"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/utils"
 )
 
 const (
@@ -55,14 +53,7 @@ type knLogicPropertyResolverService struct {
 	bknBackendAccess    interfaces.BknBackendAccess
 	ontologyQueryClient interfaces.DrivenOntologyQuery
 	schemaAccess        interfaces.ObjectSchemaAccess
-	dynamicLLM          *dynamicParamsLLM // Metric and ToolBox-tool dynamic parameter generator.
-
-	// A tool-backed logic property's definition is read as the caller, and as the network's
-	// proxy when the caller holds no grant on the tool box (see bound_tool_definition.go).
-	toolReader      interfaces.DrivenOperatorIntegration
-	toolReaderAs    interfaces.ToolDetailReaderAs
-	proxyResolver   interfaces.KNProxyResolver
-	objectTypeAuthz interfaces.ObjectTypeViewAuthorizer
+	dynamicLLM          *dynamicParamsLLM // Input parameter generator.
 }
 
 var (
@@ -75,19 +66,12 @@ func NewKnLogicPropertyResolverService() interfaces.IKnLogicPropertyResolverServ
 	serviceOnce.Do(func() {
 		conf := config.NewConfigLoader()
 		bknBackendAccess := drivenadapters.NewBknBackendAccess()
-		operatorIntegration := drivenadapters.NewOperatorIntegrationClient()
-		toolReaderAs, _ := operatorIntegration.(interfaces.ToolDetailReaderAs)
-		proxyResolver, _ := bknBackendAccess.(interfaces.KNProxyResolver)
 		service = &knLogicPropertyResolverService{
 			logger:              conf.GetLogger(),
 			bknBackendAccess:    bknBackendAccess,
 			ontologyQueryClient: drivenadapters.NewOntologyQueryAccess(),
 			schemaAccess:        drivenadapters.NewObjectSchemaAccess(),
 			dynamicLLM:          newDynamicParamsLLM(conf.GetLogger(), drivenadapters.NewMFModelAPIClient()),
-			toolReader:          operatorIntegration,
-			toolReaderAs:        toolReaderAs,
-			proxyResolver:       proxyResolver,
-			objectTypeAuthz:     permission.NewObjectTypeViewAuthorizer(conf),
 		}
 	})
 	return service
@@ -102,6 +86,8 @@ const (
 	paramsSourceCaller    = "caller"
 	paramsSourceGenerated = "generated"
 	paramsSourceMerged    = "merged"
+	// paramsSourceNone marks a property that takes no input from the caller.
+	paramsSourceNone = "none"
 )
 
 func (s *knLogicPropertyResolverService) ResolveLogicProperties(
@@ -249,12 +235,8 @@ func (s *knLogicPropertyResolverService) validateRequest(req *interfaces.Resolve
 	if req.OtID == "" {
 		return fmt.Errorf("ot_id is required")
 	}
-	// query feeds parameter generation and nothing else, so it is required
-	// only when something still has to be generated. A caller that supplies
-	// every property's parameters has nothing left for a model to infer.
-	if req.Query == "" && !supplierCoversEveryProperty(req) {
-		return fmt.Errorf("query is required unless dynamic_params supplies the parameters of every requested property")
-	}
+	// query feeds parameter generation and nothing else; a property that takes no input needs none,
+	// and resolveSinglePropertyParams asks for it only when something has to be generated.
 	if len(req.InstanceIdentities) == 0 {
 		return fmt.Errorf("_instance_identities is required and cannot be empty")
 	}
@@ -474,23 +456,6 @@ func (s *knLogicPropertyResolverService) generateDynamicParams(
 	return dynamicParams, sources, missingParams, genFailures, callerFailures, nil
 }
 
-// generateSinglePropertyParams generates dynamic_params for a single property.
-// supplierCoversEveryProperty reports whether the caller supplied an entry for
-// every requested property. It is a cheap pre-check for the query argument;
-// whether those entries are complete is only known once the definitions are
-// read, and resolveSinglePropertyParams says so per property.
-func supplierCoversEveryProperty(req *interfaces.ResolveLogicPropertiesRequest) bool {
-	if len(req.DynamicParams) == 0 {
-		return false
-	}
-	for _, name := range req.Properties {
-		if len(req.DynamicParams[name]) == 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // callerParamError marks a failure the caller can fix: a value it supplied is
 // wrong, or it left out parameters and no query to infer them from. It exists
 // to keep those out of the generation-failure bucket, which reports a server
@@ -503,13 +468,23 @@ type callerParamError struct {
 func (e callerParamError) Error() string { return e.err.Error() }
 func (e callerParamError) Unwrap() error { return e.err }
 
+// hasInputParams reports whether the property has a parameter the caller or a model has to provide.
+func hasInputParams(property *interfaces.LogicPropertyDef) bool {
+	for _, parameter := range property.Parameters {
+		if parameter.ValueFrom == parameterValueFromInput {
+			return true
+		}
+	}
+	return false
+}
+
 // missingCallerInputParams lists the business parameters the caller alone can
 // provide: value_from=input, and not one of the ones the server works out for
 // itself.
 func missingCallerInputParams(property *interfaces.LogicPropertyDef, supplied map[string]any) []string {
 	missing := make([]string, 0, len(property.Parameters))
 	for _, parameter := range property.Parameters {
-		if parameter.ValueFrom != parameterValueFromInput || parameter.IfSystemGenerate {
+		if parameter.ValueFrom != parameterValueFromInput || parameter.IfSystemGenerate || parameter.Default != nil {
 			continue
 		}
 		if _, given := supplied[parameter.Name]; !given {
@@ -525,7 +500,7 @@ func missingCallerInputParams(property *interfaces.LogicPropertyDef, supplied ma
 func missingInputParams(property *interfaces.LogicPropertyDef, supplied map[string]any) []string {
 	missing := make([]string, 0, len(property.Parameters))
 	for _, parameter := range property.Parameters {
-		if parameter.ValueFrom != parameterValueFromInput {
+		if parameter.ValueFrom != parameterValueFromInput || parameter.Default != nil {
 			continue
 		}
 		if _, given := supplied[parameter.Name]; !given {
@@ -546,6 +521,10 @@ func (s *knLogicPropertyResolverService) resolveSinglePropertyParams(
 	debugCollector *DebugCollector,
 ) (dynamicParams map[string]interface{}, source string, missingParams *interfaces.MissingPropertyParams, err error) {
 	supplied := req.DynamicParams[propertyName]
+	if !hasInputParams(property) {
+		// Everything is read from the instance or fixed at modelling time: nothing to ask or infer.
+		return map[string]interface{}{}, paramsSourceNone, nil, nil
+	}
 	if len(supplied) > 0 {
 		resolved := make(map[string]interface{}, len(supplied))
 		for name, value := range supplied {
@@ -613,8 +592,8 @@ func (s *knLogicPropertyResolverService) generateSinglePropertyParams(
 		propertyName, property.Type)
 
 	switch property.Type {
-	case interfaces.LogicPropertyTypeTool:
-		dynamicParams, missingParams, err = s.generateToolParams(ctx, req, property, propertyName, debugCollector)
+	case interfaces.LogicPropertyTypeCypher:
+		dynamicParams, missingParams, err = s.generateCypherParams(ctx, req, property, propertyName, debugCollector)
 	default:
 		return nil, nil, fmt.Errorf("unknown property type: %s", property.Type)
 	}
@@ -657,8 +636,8 @@ func (s *knLogicPropertyResolverService) validatePropertyParams(
 
 	var err error
 	switch property.Type {
-	case interfaces.LogicPropertyTypeTool:
-		err = s.validateToolParams(ctx, property, dynamicParams)
+	case interfaces.LogicPropertyTypeCypher:
+		err = s.validateCypherParams(ctx, property, dynamicParams)
 	}
 	if err != nil {
 		s.logger.WithContext(ctx).Errorf("[KnLogicPropertyResolver] Validation failed for %s: %v", propertyName, err)
@@ -668,54 +647,29 @@ func (s *knLogicPropertyResolverService) validatePropertyParams(
 	return nil
 }
 
-// generateToolParams generates dynamic parameters for ToolBox-backed logical properties.
-func (s *knLogicPropertyResolverService) generateToolParams(
+// generateCypherParams generates the input parameters of a Cypher logic property.
+func (s *knLogicPropertyResolverService) generateCypherParams(
 	ctx context.Context,
 	req *interfaces.ResolveLogicPropertiesRequest,
 	property *interfaces.LogicPropertyDef,
 	propertyName string,
 	debugCollector *DebugCollector,
 ) (dynamicParams map[string]any, missingParams *interfaces.MissingPropertyParams, err error) {
-	s.logger.WithContext(ctx).Debugf("[KnLogicPropertyResolver] Generating tool parameters for: %s", property.Name)
+	s.logger.WithContext(ctx).Debugf("[KnLogicPropertyResolver] Generating parameters for: %s", property.Name)
 
-	var boxID, toolID string
-	if property.DataSource != nil {
-		boxID, _ = property.DataSource["box_id"].(string)
-		toolID, _ = property.DataSource["tool_id"].(string)
-	}
-
-	// Build the Agent request.
-	agentReq := &interfaces.ToolDynamicParamsGeneratorReq{
-		BoxID:             boxID,
-		ToolID:            toolID,
+	agentReq := &interfaces.LogicPropertyParamsGeneratorReq{
 		LogicProperty:     property,
 		Query:             req.Query,
 		UniqueIdentities:  req.InstanceIdentities,
 		AdditionalContext: req.AdditionalContext,
 	}
-
-	// Log Agent request information.
 	if debugCollector != nil {
-		debugCollector.RecordToolAgentRequest(propertyName, agentReq)
+		debugCollector.RecordAgentRequest(propertyName, agentReq)
 	}
 
-	// The schema stays best-effort, as it always was: a failed read leaves generation without it.
-	// What changed is that a caller who may compute this property is no longer denied the schema
-	// for want of a grant on the tool box.
-	var toolSchema string
-	if boxID != "" && toolID != "" {
-		tool, toolErr := s.readBoundToolDefinition(ctx, req.KnID, req.OtID, property.Name, boxID, toolID)
-		if toolErr != nil {
-			s.logger.WithContext(ctx).Warnf("[KnLogicPropertyResolver] tool schema lookup failed(box_id=%s, tool_id=%s): %v",
-				boxID, toolID, toolErr)
-		} else if tool != nil {
-			toolSchema = utils.ObjectToJSON(tool.Metadata.APISpec)
-		}
-	}
-
-	agentResult, missingParams, err := s.dynamicLLM.GenerateToolParams(ctx, agentReq, toolSchema, req.LLMModel)
+	agentResult, missingParams, err := s.dynamicLLM.GenerateParams(ctx, agentReq, req.LLMModel)
 	if err != nil {
-		s.logger.WithContext(ctx).Errorf("[KnLogicPropertyResolver] GenerateToolParams failed: %v", err)
+		s.logger.WithContext(ctx).Errorf("[KnLogicPropertyResolver] GenerateParams failed: %v", err)
 		return nil, nil, err
 	}
 
@@ -738,17 +692,15 @@ func (s *knLogicPropertyResolverService) generateToolParams(
 	return nil, nil, nil
 }
 
-// validateToolParams validates ToolBox dynamic parameters.
-// validateToolParams checks a tool property's parameters against the types the
+// validateCypherParams checks a Cypher property's parameters against the types the
 // model declares. It used to accept anything, which mattered little while a
 // model produced the values from the tool's own schema and matters now that a
 // caller can supply them.
 //
 // Only declared parameters are checked, and a name that is not declared is
-// logged rather than refused: a ToolBox tool's own schema can name arguments
-// the logic property does not declare, and those were being passed through
-// long before this check existed.
-func (s *knLogicPropertyResolverService) validateToolParams(
+// logged rather than refused: a caller may send names the statement never reads,
+// and those are ignored by the evaluation.
+func (s *knLogicPropertyResolverService) validateCypherParams(
 	ctx context.Context,
 	property *interfaces.LogicPropertyDef,
 	params map[string]interface{},
@@ -766,11 +718,11 @@ func (s *knLogicPropertyResolverService) validateToolParams(
 			continue
 		}
 		if !valueMatchesDeclaredType(value, declaredType) {
-			return fmt.Errorf("tool property %s: param %q should be %s, got %T",
+			return fmt.Errorf("logic property %s: param %q should be %s, got %T",
 				property.Name, name, declaredType, value)
 		}
 	}
-	s.logger.WithContext(ctx).Debugf("[KnLogicPropertyResolver] Tool parameter validation passed")
+	s.logger.WithContext(ctx).Debugf("[KnLogicPropertyResolver] Parameter validation passed")
 	return nil
 }
 

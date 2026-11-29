@@ -42,36 +42,18 @@ var communityTools = []string{
 	"bkn_finish_interaction",
 	"bkn_start_interaction",
 	// knowledge network tools.
-	"drill_through_metric",
-	"execute_action",
-	"execute_tool",
 	"explore_subgraph",
-	"get_action_execution",
-	"get_action_info",
 	"get_kn_detail",
 	"get_logic_properties_values",
 	"get_object_types",
 	"get_relation_types",
-	"get_skill_content",
-	"list_action_executions",
 	"list_knowledge_networks",
-	"list_skills",
 	"query_instance_subgraph",
-	"query_metric",
 	"query_object_instance",
-	"read_skill_file",
-	// Code execution tools: listed on the same surface as business tools, and models are selected based on the nature of the task.
-	// Not subject to MCP_EXECUTE_SKILL_ENABLED, so they go into baseline but execute_skill does not.
-	"run_code",
 	// Cypher over the model, compiled by bkn-backend.
 	"run_cypher",
-	"run_shell",
-	// One ranking over all four kinds; the two narrow tools below are it with types pinned (#1388).
-	"search_capabilities",
 	"search_instance",
 	"search_schema",
-	// execute_skill is not configured by default (MCP_EXECUTE_SKILL_ENABLED), so it is not included in this baseline.
-	// Watched by TestExecuteSkillOnlyAppearsWhenEnabled alone.
 }
 
 // noExtensions puts the process in the state a community binary is always in:

@@ -33,14 +33,6 @@ const (
 	ErrExtMCPInfoBuildFailed       = "MCPInfoBuildFailed"       // MCP information construction failed.
 )
 
-// Business knowledge network action recall expansion error code definition.
-const (
-	ErrExtKnActionRecallUnsupportedType     = "KnActionRecallUnsupportedType"     // Unsupported action source type.
-	ErrExtKnActionRecallNoActionsFound      = "KnActionRecallNoActionsFound"      // No available actions found.
-	ErrExtKnActionRecallSchemaConvertFailed = "KnActionRecallSchemaConvertFailed" // Schemaconvertfailure.
-	ErrExtKnActionRecallToolNotFound        = "KnActionRecallToolNotFound"        // Tooldoes not exist.
-)
-
 // Common error code definitions.
 const (
 	ErrExtCommonNameInvalid = "CommonNameInvalid" // Only supports input of Chinese characters, letters, numbers, underlines or spaces.

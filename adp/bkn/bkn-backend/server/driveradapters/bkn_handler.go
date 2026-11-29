@@ -389,7 +389,7 @@ func (r *restHandler) UploadBKN(c *gin.Context) {
 }
 
 // detachBKNExternalBindings keeps the portable model topology while removing
-// environment-local resource, toolbox, and MCP identifiers. The existing
+// environment-local resource, toolbox, and MCP identifiers (a cypher logic property has none). The existing
 // incremental APIs can bind targets later and publish proxy grants atomically.
 func detachBKNExternalBindings(kn *interfaces.KN) {
 	if kn == nil {
@@ -401,8 +401,9 @@ func detachBKNExternalBindings(kn *interfaces.KN) {
 				continue
 			}
 			objectType.DataSource = nil
+			// A cypher logic property names no environment-local identifier, so it stays whole.
 			for _, property := range objectType.LogicProperties {
-				if property != nil {
+				if property != nil && (property.DataSource == nil || property.DataSource.Type != interfaces.LOGIC_PROPERTY_TYPE_CYPHER) {
 					property.DataSource = nil
 				}
 			}

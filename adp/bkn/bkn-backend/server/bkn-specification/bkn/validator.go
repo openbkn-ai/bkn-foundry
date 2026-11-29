@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/PaesslerAG/jsonpath"
-
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 )
 
@@ -107,12 +105,13 @@ var validIncrementalKeyTypes = map[string]bool{
 	"integer": true, "datetime": true, "timestamp": true,
 }
 
+// A logic property is one read-only Cypher statement. The tool source is retired.
 var validLogicPropertyTypes = map[string]bool{
-	"tool": true,
+	"cypher": true,
 }
 
 var validLogicSourceTypes = map[string]bool{
-	"tool": true,
+	"cypher": true,
 }
 
 var validActionKinds = map[string]bool{
@@ -590,37 +589,35 @@ func validateObjectTypeDeep(result *ValidationResult, table string, ot *BknObjec
 		}
 		if strings.TrimSpace(lp.Type) != "" {
 			nt := normType(lp.Type)
-			if !validLogicPropertyTypes[nt] {
+			if nt == "tool" {
 				appendError(result, table, "logic_properties", "invalid_object_type",
-					fmt.Sprintf("logic property %q type must be tool", lp.Name))
+					fmt.Sprintf("logic property %q: the tool source is retired; write the logic property as a cypher statement", lp.Name))
+			} else if !validLogicPropertyTypes[nt] {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q type must be cypher", lp.Name))
 			}
 		}
 		if lp.DataSource != nil {
 			dst := normType(lp.DataSource.Type)
-			if !validLogicSourceTypes[dst] {
+			if dst == "tool" {
 				appendError(result, table, "logic_properties", "invalid_object_type",
-					fmt.Sprintf("logic property %q data_source.type must be tool", lp.Name))
+					fmt.Sprintf("logic property %q: the tool data_source is retired; write the logic property as a cypher statement", lp.Name))
+			} else if !validLogicSourceTypes[dst] {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q data_source.type must be cypher", lp.Name))
 			}
 			if strings.TrimSpace(lp.Type) != "" && normType(lp.Type) != dst {
 				appendError(result, table, "logic_properties", "invalid_object_type",
 					fmt.Sprintf("logic property %q type must match data_source.type", lp.Name))
 			}
-			// Mirror the backend contract so an incomplete tool source is caught offline
-			// instead of coming back as an HTTP 400 from push.
-			if dst == "tool" {
-				if strings.TrimSpace(lp.DataSource.BoxID) == "" || strings.TrimSpace(lp.DataSource.ToolID) == "" {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q with a tool data_source requires both box_id and tool_id", lp.Name))
-				}
+			if dst == "cypher" && strings.TrimSpace(lp.DataSource.Statement) == "" {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q with a cypher data_source requires a statement", lp.Name))
 			}
-			if strings.TrimSpace(lp.DataSource.ResultPath) != "" {
-				if dst != "tool" {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q result_path is only valid for a tool data_source", lp.Name))
-				} else if _, err := jsonpath.New(lp.DataSource.ResultPath); err != nil {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q result_path is not a valid jsonpath: %v", lp.Name, err))
-				}
+			if dst != "tool" && (strings.TrimSpace(lp.DataSource.BoxID) != "" ||
+				strings.TrimSpace(lp.DataSource.ToolID) != "" || strings.TrimSpace(lp.DataSource.ResultPath) != "") {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q: box_id, tool_id and result_path are not used by a cypher data_source", lp.Name))
 			}
 		}
 		for _, p := range lp.Parameters {

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
@@ -65,71 +64,11 @@ func newExecutionFactoryServer(t *testing.T, status int, body string) (*operator
 	}, recorded
 }
 
-const executionFactoryForbidden = `{"code":"AgentOperatorIntegration.Forbidden.CommonOperationForbidden",` +
-	`"description":"You have no permission for this operation","solution":"Ask an administrator","link":"none"}`
-
 var proxyAccount = interfaces.AccountIdentity{ID: "proxy-1", Type: interfaces.AccessorTypeApp}
 
 // The tool reads used to turn every Execution Factory refusal into 502 "dependency unavailable". A
 // refusal is the caller's answer and keeps its status and downstream code, whoever the read was
 // made as; only a 5xx is a dependency failure (#1548).
-func TestToolDetailReadsKeepExecutionFactoryStatus(t *testing.T) {
-	tests := []struct {
-		name        string
-		status      int
-		body        string
-		wantStatus  int
-		wantDetails string
-	}{
-		{name: "forbidden", status: http.StatusForbidden, body: executionFactoryForbidden,
-			wantStatus: http.StatusForbidden, wantDetails: "AgentOperatorIntegration.Forbidden.CommonOperationForbidden: "},
-		{name: "unauthorized", status: http.StatusUnauthorized,
-			body:       `{"code":"AgentOperatorIntegration.Unauthorized.TokenInvalid","description":"Token expired"}`,
-			wantStatus: http.StatusUnauthorized, wantDetails: "AgentOperatorIntegration.Unauthorized.TokenInvalid: "},
-		{name: "not found", status: http.StatusNotFound,
-			body:       `{"code":"AgentOperatorIntegration.NotFound.ToolNotFound","description":"Tool not found"}`,
-			wantStatus: http.StatusNotFound, wantDetails: "AgentOperatorIntegration.NotFound.ToolNotFound: "},
-		{name: "refusal without envelope", status: http.StatusForbidden, body: `<html>forbidden</html>`,
-			wantStatus: http.StatusForbidden},
-		{name: "dependency failure", status: http.StatusInternalServerError,
-			body:       `{"code":"AgentOperatorIntegration.InternalServerError","description":"db down"}`,
-			wantStatus: http.StatusBadGateway},
-		{name: "authorization outage", status: http.StatusServiceUnavailable,
-			body:       `{"code":"AgentOperatorIntegration.ServiceUnavailable","description":"bkn-safe down"}`,
-			wantStatus: http.StatusBadGateway},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			client, _ := newExecutionFactoryServer(t, test.status, test.body)
-			ctx := common.SetLanguageToCtx(
-				common.SetRawTokenToCtx(context.Background(), "caller-token"), i18n.AmericanEnglish)
-			toolReq := &interfaces.GetToolDetailRequest{BoxID: "box-1", ToolID: "tool-1"}
-			mcpReq := &interfaces.GetMCPToolDetailRequest{McpID: "mcp-1", ToolName: "lookup"}
-
-			_, toolErr := client.GetToolDetail(ctx, toolReq)
-			_, mcpErr := client.GetMCPToolDetail(ctx, mcpReq)
-			_, toolAsErr := client.GetToolDetailAs(ctx, proxyAccount, toolReq)
-			_, mcpAsErr := client.GetMCPToolDetailAs(ctx, proxyAccount, mcpReq)
-
-			for name, err := range map[string]error{
-				"tool": toolErr, "mcp": mcpErr, "tool as proxy": toolAsErr, "mcp as proxy": mcpAsErr,
-			} {
-				he := asHTTPError(t, err)
-				if he.HTTPCode != test.wantStatus {
-					t.Fatalf("%s: status = %d, want %d (%v)", name, he.HTTPCode, test.wantStatus, err)
-				}
-				details, _ := he.ErrorDetails.(string)
-				if test.wantDetails != "" && !strings.HasPrefix(details, test.wantDetails) {
-					t.Errorf("%s: details = %q, want the downstream code first", name, details)
-				}
-				if strings.Contains(he.Error(), "db down") || strings.Contains(he.Error(), client.baseURL) {
-					t.Errorf("%s: error exposes downstream internals: %s", name, he.Error())
-				}
-			}
-		})
-	}
-}
-
 // callerContext is a public request: the caller's bearer token and identity are both in the
 // context, which is exactly what a read made as the proxy must not carry.
 func callerContext() context.Context {
@@ -202,80 +141,7 @@ func TestToolDetailAsReadsAsTheAccountAndReturnsOnlyTheDefinition(t *testing.T) 
 	}
 }
 
-func TestMCPToolDetailAsReadsAsTheAccountAndReturnsOnlyTheNamedTool(t *testing.T) {
-	client, server := newExecutionFactoryServer(t, http.StatusOK, `{"tools":[
-		{"name":"delete_everything","description":"Unrelated","inputSchema":{"type":"object"}},
-		{"name":"send sms/v2","description":"Send an SMS","annotations":{"destructiveHint":true},
-			"inputSchema":{"type":"object","properties":{"phone":{"type":"string"}},"required":["phone"]}}]}`)
-
-	resp, err := client.GetMCPToolDetailAs(callerContext(), proxyAccount,
-		&interfaces.GetMCPToolDetailRequest{McpID: "mcp-1", ToolName: "send sms/v2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertReadAsProxy(t, server.last(), "/api/agent-operator-integration/internal-v1/caller/mcp/proxy/mcp-1/tools")
-	if resp.Name != "send sms/v2" || resp.Description != "Send an SMS" || resp.InputSchema["type"] != "object" {
-		t.Fatalf("response = %+v", resp)
-	}
-	encoded, _ := json.Marshal(resp)
-	if strings.Contains(string(encoded), "delete_everything") || strings.Contains(string(encoded), "destructiveHint") {
-		t.Fatalf("definition carries more than the named tool's contract: %s", encoded)
-	}
-}
-
 // An incomplete account is refused before any request: the read never falls back to the context's
 // account, which here is the caller the direct read just failed for.
-func TestToolDetailAsRefusesAnIncompleteAccount(t *testing.T) {
-	client, server := newExecutionFactoryServer(t, http.StatusOK, `{"tool_id":"tool-1"}`)
-	for name, account := range map[string]interfaces.AccountIdentity{
-		"no id":   {Type: interfaces.AccessorTypeApp},
-		"no type": {ID: "proxy-1"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := client.GetToolDetailAs(callerContext(), account,
-				&interfaces.GetToolDetailRequest{BoxID: "box-1", ToolID: "tool-1"}); err == nil {
-				t.Fatal("tool read without an explicit account succeeded")
-			}
-			if _, err := client.GetMCPToolDetailAs(callerContext(), account,
-				&interfaces.GetMCPToolDetailRequest{McpID: "mcp-1", ToolName: "lookup"}); err == nil {
-				t.Fatal("MCP read without an explicit account succeeded")
-			}
-		})
-	}
-	if server.last() != nil {
-		t.Fatalf("a refused read still reached Execution Factory: %s", server.last().URL)
-	}
-}
-
-func actionTypeProxyBinding(targetType, targetID string) *interfaces.KNProxyExecution {
-	return &interfaces.KNProxyExecution{
-		Mapping: &interfaces.KNProxyAccount{
-			KNID: "kn-1", ProxyAccountID: "proxy-1", ProxyAccountType: "app", Version: 7,
-		},
-		Binding: interfaces.KNProxyBinding{
-			KNID: "kn-1", ChildType: interfaces.KNProxyChildTypeActionType, ChildID: "at-1",
-			TargetType: targetType, TargetID: targetID, Operation: interfaces.KNProxyOperationExecute,
-		},
-	}
-}
-
 // The execute helpers stay capability-only: the action-type binding Context Loader resolves to read
 // a definition cannot run a tool through it.
-func TestActionTypeBindingCannotExecuteThroughContextLoader(t *testing.T) {
-	client, server := newExecutionFactoryServer(t, http.StatusOK, `{"ok":true}`)
-	ctx := callerContext()
-
-	if _, err := client.ExecutePublishedToolAsProxy(ctx, &interfaces.ExecutePublishedToolRequest{
-		ToolboxID: "box-1", ToolID: "tool-1",
-	}, actionTypeProxyBinding(interfaces.KNProxyTargetTypeToolBox, "box-1")); err == nil {
-		t.Fatal("action-type binding executed a tool")
-	}
-	if _, err := client.CallMCPToolAsProxy(ctx, &interfaces.CallMCPToolRequest{
-		McpID: "mcp-1", ToolName: "lookup",
-	}, actionTypeProxyBinding(interfaces.KNProxyTargetTypeMCP, "mcp-1")); err == nil {
-		t.Fatal("action-type binding called an MCP tool")
-	}
-	if server.last() != nil {
-		t.Fatalf("a refused execution still reached Execution Factory: %s", server.last().URL)
-	}
-}

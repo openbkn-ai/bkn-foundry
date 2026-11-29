@@ -25,11 +25,10 @@ func propertyHeavyNetwork(objectTypes, properties int) *KnowledgeNetworkDetail {
 		Name:          "供应链",
 		Comment:       "采购、库存与交付",
 		ConceptGroups: []*ConceptGroup{{ID: "cg-1", Name: "采购", ObjectTypeIDs: []string{"ot-0000"}}},
-		ActionTypes:   []*ActionType{{ID: "at-1", Name: "下单", Comment: "创建采购订单"}},
 	}
 	for i := range objectTypes {
 		o := &ObjectType{ID: fmt.Sprintf("ot-%04d", i), Name: fmt.Sprintf("对象类-%04d", i), Comment: "长段说明",
-			Tags: []string{"core"}, RelatedMetricCount: 2,
+			Tags:                 []string{"core"},
 			EffectivePermissions: map[string]PropertyAccessLevel{"p": PropertyAccessFull}}
 		for j := range properties {
 			o.DataProperties = append(o.DataProperties, &DataProperty{Name: fmt.Sprintf("property_%02d", j), Type: "string"})
@@ -65,8 +64,8 @@ func TestFitWithinNarrowsToTheOutlineFirst(t *testing.T) {
 	if n, _ := jsonSize(d); n > 20000 {
 		t.Fatalf("outline is %d characters, past the limit it was fitted to", n)
 	}
-	if len(d.ObjectTypes) != 40 || len(d.RelationTypes) != 40 || len(d.ActionTypes) != 1 {
-		t.Fatalf("the outline must keep every concept, got %d/%d/%d", len(d.ObjectTypes), len(d.RelationTypes), len(d.ActionTypes))
+	if len(d.ObjectTypes) != 40 || len(d.RelationTypes) != 40 {
+		t.Fatalf("the outline must keep every concept, got %d/%d", len(d.ObjectTypes), len(d.RelationTypes))
 	}
 	o := d.ObjectTypes[0]
 	if o.DataProperties != nil || o.LogicProperties != nil || o.EffectivePermissions != nil || o.Comment != "" {
@@ -75,7 +74,7 @@ func TestFitWithinNarrowsToTheOutlineFirst(t *testing.T) {
 	if o.DataPropertyCount != 30 || o.LogicPropertyCount != 1 {
 		t.Fatalf("property counts = %d/%d, want 30/1", o.DataPropertyCount, o.LogicPropertyCount)
 	}
-	if o.ID != "ot-0000" || o.Name == "" || len(o.Tags) != 1 || o.RelatedMetricCount != 2 {
+	if o.ID != "ot-0000" || o.Name == "" || len(o.Tags) != 1 {
 		t.Fatalf("the outline must keep what an object type is chosen by, got %+v", o)
 	}
 	r := d.RelationTypes[1]

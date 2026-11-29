@@ -122,6 +122,7 @@ func ToADPObjectType(knID string, branch string, bknObj *bknsdk.BknObjectType) *
 				BoxID:      lp.DataSource.BoxID,
 				ToolID:     lp.DataSource.ToolID,
 				ResultPath: lp.DataSource.ResultPath,
+				Statement:  lp.DataSource.Statement,
 			}
 		}
 
@@ -222,6 +223,7 @@ func ToBKNObjectType(adpObj *interfaces.ObjectType) *bknsdk.BknObjectType {
 				BoxID:      adpLP.DataSource.BoxID,
 				ToolID:     adpLP.DataSource.ToolID,
 				ResultPath: adpLP.DataSource.ResultPath,
+				Statement:  adpLP.DataSource.Statement,
 			}
 		}
 

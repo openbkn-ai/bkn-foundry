@@ -36,14 +36,14 @@ The allowed combinations are:
 | --- | --- | --- |
 | `object_type` | `resource` | `view_detail` or `query_data` |
 | `relation_type`, `metric` | `resource` | `query_data` |
-| `logic_property` | `tool_box` | `execute` |
+| `logic_property` | `tool_box` | `execute` (retired: logic properties are Cypher statements and read through the Cypher route, which uses the resource proxy) |
 
 ## Internal dependencies
 
 - Proxy and current-binding resolution: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/proxy-account/resolve`
 - Vega schema read: `GET /api/vega-backend/in/v1/proxy/resources/{resource_id}/schema`
 - Vega data read: `POST /api/vega-backend/in/v1/proxy/resources/{resource_id}/data`
-- Tool-backed logic property: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
+- Cypher logic property: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/cypher-queries`, sent with the caller's identity after the knowledge-network checks on the instance read. bkn-backend applies the knowledge-network checks on the statement's concepts and properties and, when Vega refuses the caller on a resource, re-runs it under the network's managed proxy account (the same path as run_cypher). No Execution Factory call
 
 The BKN resolver rebuilds the current published binding set and returns a
 mapping only when that exact model version is synchronized. It must be available

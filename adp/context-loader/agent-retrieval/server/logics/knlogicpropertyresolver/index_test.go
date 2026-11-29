@@ -115,24 +115,18 @@ func TestValidateRequest_MissingOtID(t *testing.T) {
 	})
 }
 
-// TestValidateRequest_MissingQuery test validateRequest missing Query.
-func TestValidateRequest_MissingQuery(t *testing.T) {
-	convey.Convey("TestValidateRequest_MissingQuery", t, func() {
+// A property that takes no input needs no query, so validateRequest no longer asks for one;
+// resolveSinglePropertyParams asks only when something has to be generated.
+func TestValidateRequest_QueryNotRequiredUpFront(t *testing.T) {
+	convey.Convey("TestValidateRequest_QueryNotRequiredUpFront", t, func() {
 		service := &knLogicPropertyResolverService{}
-
 		req := &interfaces.ResolveLogicPropertiesRequest{
-			KnID:  "kn-001",
-			OtID:  "ot-001",
-			Query: "",
-			InstanceIdentities: []map[string]interface{}{
-				{"id": "obj-001"},
-			},
-			Properties: []string{"prop1"},
+			KnID:               "kn-001",
+			OtID:               "ot-001",
+			InstanceIdentities: []map[string]interface{}{{"id": "obj-001"}},
+			Properties:         []string{"prop1"},
 		}
-
-		err := service.validateRequest(req)
-		convey.So(err, convey.ShouldNotBeNil)
-		convey.So(err.Error(), convey.ShouldContainSubstring, "query")
+		convey.So(service.validateRequest(req), convey.ShouldBeNil)
 	})
 }
 
@@ -193,9 +187,9 @@ func TestExtractLogicProperties_Success(t *testing.T) {
 		objectType := &interfaces.ObjectType{
 			ID: "ot-001",
 			LogicProperties: []*interfaces.LogicPropertyDef{
-				{Name: "prop1", Type: interfaces.LogicPropertyTypeTool},
-				{Name: "prop2", Type: interfaces.LogicPropertyTypeTool},
-				{Name: "prop3", Type: interfaces.LogicPropertyTypeTool},
+				{Name: "prop1", Type: interfaces.LogicPropertyTypeCypher},
+				{Name: "prop2", Type: interfaces.LogicPropertyTypeCypher},
+				{Name: "prop3", Type: interfaces.LogicPropertyTypeCypher},
 			},
 		}
 
@@ -252,7 +246,7 @@ func TestExtractLogicProperties_PropertyNotFound(t *testing.T) {
 		objectType := &interfaces.ObjectType{
 			ID: "ot-001",
 			LogicProperties: []*interfaces.LogicPropertyDef{
-				{Name: "prop1", Type: interfaces.LogicPropertyTypeTool},
+				{Name: "prop1", Type: interfaces.LogicPropertyTypeCypher},
 			},
 		}
 
@@ -263,28 +257,24 @@ func TestExtractLogicProperties_PropertyNotFound(t *testing.T) {
 	})
 }
 
-// A caller that supplies every input parameter should not have to invent a
-// question for a model that is no longer asked anything.
-func TestValidateRequestAcceptsSuppliedParametersInsteadOfQuery(t *testing.T) {
-	convey.Convey("TestValidateRequestAcceptsSuppliedParametersInsteadOfQuery", t, func() {
+// A Cypher property with no input parameter resolves to an empty parameter set without a query.
+func TestResolveSinglePropertyParamsNoInput(t *testing.T) {
+	convey.Convey("TestResolveSinglePropertyParamsNoInput", t, func() {
 		service := &knLogicPropertyResolverService{}
-
-		req := &interfaces.ResolveLogicPropertiesRequest{
-			KnID:               "kn-001",
-			OtID:               "ot-001",
-			InstanceIdentities: []map[string]interface{}{{"id": "obj-001"}},
-			Properties:         []string{"forecast_qty_sum"},
-			DynamicParams: map[string]map[string]any{
-				"forecast_qty_sum": {"closestatus_title": "open"},
+		property := &interfaces.LogicPropertyDef{
+			Name: "open_count",
+			Type: interfaces.LogicPropertyTypeCypher,
+			Parameters: []interfaces.PropertyParameter{
+				{Name: "id", ValueFrom: "property", Value: "id"},
 			},
 		}
-		convey.So(service.validateRequest(req), convey.ShouldBeNil)
-
-		// One property supplied, another not: the question is still needed.
-		req.Properties = append(req.Properties, "open_forecast_count")
-		err := service.validateRequest(req)
-		convey.So(err, convey.ShouldNotBeNil)
-		convey.So(err.Error(), convey.ShouldContainSubstring, "query")
+		convey.So(hasInputParams(property), convey.ShouldBeFalse)
+		params, source, missing, err := service.resolveSinglePropertyParams(
+			context.Background(), &interfaces.ResolveLogicPropertiesRequest{}, "open_count", property, nil)
+		convey.So(err, convey.ShouldBeNil)
+		convey.So(missing, convey.ShouldBeNil)
+		convey.So(source, convey.ShouldEqual, paramsSourceNone)
+		convey.So(params, convey.ShouldBeEmpty)
 	})
 }
 
@@ -295,7 +285,7 @@ func TestMissingInputParamsCountsOnlyWhatACallerSupplies(t *testing.T) {
 	convey.Convey("TestMissingInputParamsCountsOnlyWhatACallerSupplies", t, func() {
 		property := &interfaces.LogicPropertyDef{
 			Name: "forecast_qty_sum",
-			Type: interfaces.LogicPropertyTypeTool,
+			Type: interfaces.LogicPropertyTypeCypher,
 			Parameters: []interfaces.PropertyParameter{
 				{Name: "material_number", ValueFrom: "property", Value: "material_number"},
 				{Name: "closestatus_title", ValueFrom: "input"},
@@ -313,10 +303,10 @@ func TestMissingInputParamsCountsOnlyWhatACallerSupplies(t *testing.T) {
 	})
 }
 
-// Tool properties had no validation at all: whatever a model produced, or a
+// Cypher properties had no validation at all: whatever a model produced, or a
 // caller now supplies, went straight to the engine.
-func TestValidateToolParamsChecksDeclaredTypes(t *testing.T) {
-	convey.Convey("TestValidateToolParamsChecksDeclaredTypes", t, func() {
+func TestValidateCypherParamsChecksDeclaredTypes(t *testing.T) {
+	convey.Convey("TestValidateCypherParamsChecksDeclaredTypes", t, func() {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 		mockLogger := mocks.NewMockLogger(ctrl)
@@ -327,7 +317,7 @@ func TestValidateToolParamsChecksDeclaredTypes(t *testing.T) {
 
 		property := &interfaces.LogicPropertyDef{
 			Name: "exchange_rate",
-			Type: interfaces.LogicPropertyTypeTool,
+			Type: interfaces.LogicPropertyTypeCypher,
 			Parameters: []interfaces.PropertyParameter{
 				{Name: "target_currency", Type: "string", ValueFrom: "input"},
 				{Name: "rounding", Type: "integer", ValueFrom: "input"},
@@ -336,18 +326,18 @@ func TestValidateToolParamsChecksDeclaredTypes(t *testing.T) {
 		}
 		ctx := context.Background()
 
-		convey.So(service.validateToolParams(ctx, property, map[string]any{
+		convey.So(service.validateCypherParams(ctx, property, map[string]any{
 			"target_currency": "USD", "rounding": float64(2), "live": true,
 		}), convey.ShouldBeNil)
 
 		// A number where a string is declared is what a model gets wrong.
-		convey.So(service.validateToolParams(ctx, property, map[string]any{
+		convey.So(service.validateCypherParams(ctx, property, map[string]any{
 			"target_currency": 1,
 		}), convey.ShouldNotBeNil)
 
 		// A tool's own schema may name arguments the property does not
 		// declare, and those travelled long before this check existed.
-		convey.So(service.validateToolParams(ctx, property, map[string]any{
+		convey.So(service.validateCypherParams(ctx, property, map[string]any{
 			"undeclared": "value",
 		}), convey.ShouldBeNil)
 	})

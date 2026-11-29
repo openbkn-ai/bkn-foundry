@@ -48,7 +48,3 @@ check_chart adp/context-loader/agent-retrieval/helm/agent-retrieval \
 
 check_chart infra/bkn-agent/charts \
   --set observability.evidencePublisher.enabled=true
-
-check_chart adp/execution-factory/operator-integration/helm/agent-operator-integration \
-  --set observability.evidence.publisher.brokers=kafka:9092 \
-  --set observability.evidence.publisher.credentials_secret_name=kafka-auth

@@ -25,13 +25,10 @@ func TestBothFacesRegisterEveryKnRoute(t *testing.T) {
 	public := &restPublicHandler{
 		Hydra:                          stubPublicHydra{},
 		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
 		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 		KnSearchHandler:                stubKnSearchHandler{},
 		KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
 		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
 		Logger:                         logger.DefaultLogger(),
 	}
@@ -40,14 +37,10 @@ func TestBothFacesRegisterEveryKnRoute(t *testing.T) {
 	privateEngine := gin.New()
 	private := &restPrivateHandler{
 		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
 		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 		KnSearchHandler:                stubKnSearchHandler{},
 		KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
-		MCPProxyHandler:                &countingMCPProxyHandler{},
 		LifecycleClient:                bkntrace.NewLifecycleClient("", nil),
 		Logger:                         logger.DefaultLogger(),
 	}
@@ -61,12 +54,6 @@ func TestBothFacesRegisterEveryKnRoute(t *testing.T) {
 	}
 	if _, ok := privateRoutes["POST /kn/run_cypher"]; !ok {
 		t.Fatal("private face does not register /kn/run_cypher")
-	}
-	if _, ok := publicRoutes["POST /kn/get_action_execution"]; !ok {
-		t.Fatal("public face does not register /kn/get_action_execution")
-	}
-	if _, ok := privateRoutes["POST /kn/get_action_execution"]; !ok {
-		t.Fatal("private face does not register /kn/get_action_execution")
 	}
 	// The private face carries a few endpoints that are deliberately internal
 	// only, so the invariant runs one way: everything public must also exist

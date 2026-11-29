@@ -246,9 +246,10 @@ func (rts *relationTypeService) CreateRelationTypes(ctx context.Context, tx *sql
 	permission.TrackResourceParents(ctx, interfaces.RESOURCE_TYPE_RELATION_TYPE,
 		interfaces.RESOURCE_TYPE_KN, parentItems)
 
-	// Update.
+	// Update. Modify on these relation types was checked above, or by the trusted caller that marked
+	// the save prechecked, such as an event class saving its own system relation (#3462).
 	if len(updateRelationTypes) == 1 {
-		err = rts.updateRelationType(ctx, tx, updateRelationTypes[0], strictMode, false)
+		err = rts.updateRelationType(ctx, tx, updateRelationTypes[0], strictMode, false, true)
 		if err != nil {
 			return []string{}, err
 		}
@@ -659,13 +660,16 @@ func (rts *relationTypeService) UpdateRelationType(ctx context.Context, tx *sql.
 		[]*interfaces.RelationType{relationType}, nil); err != nil {
 		return err
 	}
-	return rts.updateRelationType(ctx, tx, relationType, strictMode, true)
+	return rts.updateRelationType(ctx, tx, relationType, strictMode, true, false)
 }
 
 // updateRelationType saves a relation type over the stored one. keepStoredDeclarations is set for an
-// interactive update; an overwrite import takes its file as the whole state.
+// interactive update; an overwrite import takes its file as the whole state. modifyChecked is set
+// when the caller has already checked modify on the relation type, so it is not checked again
+// here: CreateRelationTypes checks its updates as a batch, or skips them for a save its trusted
+// caller already authorized.
 func (rts *relationTypeService) updateRelationType(ctx context.Context, tx *sql.Tx,
-	relationType *interfaces.RelationType, strictMode bool, keepStoredDeclarations bool) error {
+	relationType *interfaces.RelationType, strictMode bool, keepStoredDeclarations bool, modifyChecked bool) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update relation type")
 	defer span.End()
 
@@ -679,11 +683,12 @@ func (rts *relationTypeService) updateRelationType(ctx context.Context, tx *sql.
 	if !exists {
 		return httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_RelationType_RelationTypeNotFound)
 	}
-	resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_RELATION_TYPE,
-		relationType.KNID, relationType.RTID)
-	err = rts.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_MODIFY})
-	if err != nil {
-		return err
+	if !modifyChecked {
+		resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_RELATION_TYPE,
+			relationType.KNID, relationType.RTID)
+		if err = rts.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_MODIFY}); err != nil {
+			return err
+		}
 	}
 	if keepStoredDeclarations {
 		stored, err := rts.rta.GetRelationTypeByID(ctx, relationType.KNID, relationType.Branch, relationType.RTID)

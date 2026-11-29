@@ -84,6 +84,8 @@ test-cover:
 test-helm:
 	bash scripts/test_health_probes_chart.sh
 	bash scripts/test_license_hub_chart.sh
+	bash scripts/test_extra_env_overlay_chart.sh
+	bash scripts/test_extra_ports_chart.sh
 
 ci: lint test-cover
 

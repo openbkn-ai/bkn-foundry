@@ -52,7 +52,7 @@ func TestCatalogReachesEveryToolNotPublishedDirectly(t *testing.T) {
 		if !slices.Equal(catalog.order, want) {
 			t.Errorf("%s: catalogue = %v, want %v", locale, catalog.order, want)
 		}
-		for _, name := range []string{toolKeyExploreSubgraph, toolKeyExecuteAction, toolKeySearchCapabilities, toolKeyExecuteTool, toolKeyGetSkillContent} {
+		for _, name := range []string{toolKeyExploreSubgraph} {
 			if _, _, ok := catalog.lookup(context.Background(), name); !ok {
 				t.Errorf("%s: %s is not reachable through the gateway", locale, name)
 			}
@@ -277,7 +277,7 @@ func TestGatewayToolsAreDefinedInEveryLocale(t *testing.T) {
 // rendered from that catalogue, would gain a stub for it.
 func TestFullProfileLeavesTheGatewayOut(t *testing.T) {
 	for _, locale := range []string{"zh-CN", "en-US"} {
-		info, err := buildMCPInfoForLocale("", locale, false)
+		info, err := buildMCPInfoForLocale("", locale)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,15 +291,6 @@ func TestFullProfileLeavesTheGatewayOut(t *testing.T) {
 			if _, gateway := gatewayTools[name]; gateway {
 				t.Errorf("%s: tools/list on the full profile lists %s", locale, name)
 			}
-		}
-	}
-	toolkit, err := BuildPTCToolkit("", defaultPTCServicePort)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name := range gatewayTools {
-		if strings.Contains(toolkit.Stub, name) || strings.Contains(toolkit.Digest, name) {
-			t.Errorf("the sandbox toolkit mentions %s", name)
 		}
 	}
 }

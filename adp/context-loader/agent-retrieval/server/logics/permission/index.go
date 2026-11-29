@@ -180,34 +180,6 @@ func (a *knowledgeNetworkAuthorizer) AuthorizeExecute(ctx context.Context, knID 
 	return a.authorize(ctx, knID, interfaces.PermissionOperationExecute)
 }
 
-// NewActionTypeViewAuthorizer wires the production Safe adapter.
-func NewActionTypeViewAuthorizer(conf *config.Config) interfaces.ActionTypeViewAuthorizer {
-	return NewActionTypeViewAuthorizerWith(drivenadapters.NewPermissionAccess(conf))
-}
-
-// NewActionTypeViewAuthorizerWith allows focused tests to inject the outbound boundary.
-func NewActionTypeViewAuthorizerWith(access interfaces.PermissionAccess) interfaces.ActionTypeViewAuthorizer {
-	return &knowledgeNetworkAuthorizer{access: access}
-}
-
-// AuthorizeActionTypeView checks view_detail on one action type, the same canonical child
-// resource bkn-backend checks before it returns the action type's detail. A grant on the whole
-// network reaches it through Safe's resource hierarchy.
-func (a *knowledgeNetworkAuthorizer) AuthorizeActionTypeView(ctx context.Context, knID, atID string) error {
-	account, ok := trustedAccount(ctx)
-	if !ok {
-		return infraerrors.DefaultHTTPError(ctx, http.StatusUnauthorized, "request subject is missing or invalid")
-	}
-	knID, atID = strings.TrimSpace(knID), strings.TrimSpace(atID)
-	if !validAuthorizationID(knID) || !validAuthorizationID(atID) {
-		return infraerrors.DefaultHTTPError(ctx, http.StatusBadRequest, "invalid knowledge network or action type id")
-	}
-	return a.authorizeResource(ctx, account, interfaces.PermissionResource{
-		Type: interfaces.PermissionResourceTypeActionType,
-		ID:   knID + "/" + atID,
-	}, interfaces.PermissionOperationViewDetail, "ActionTypeNotAuthorized")
-}
-
 // NewObjectTypeViewAuthorizer wires the production Safe adapter.
 func NewObjectTypeViewAuthorizer(conf *config.Config) interfaces.ObjectTypeViewAuthorizer {
 	return NewObjectTypeViewAuthorizerWith(drivenadapters.NewPermissionAccess(conf))
@@ -278,31 +250,4 @@ func (a *knowledgeNetworkAuthorizer) authorizeResource(ctx context.Context, acco
 		logger.Errorf("localized message rendering failed: %v", renderErr)
 	}
 	return infraerrors.DefaultHTTPError(ctx, http.StatusForbidden, localizedText)
-}
-
-// Refusal details for the network-scoped capability tools.
-const (
-	// CapabilityNetworkViewRequired explains a refused discovery or Skill read.
-	CapabilityNetworkViewRequired = "CapabilityNetworkViewRequired"
-	// CapabilityNetworkExecuteRequired explains a refused tool execution.
-	CapabilityNetworkExecuteRequired = "CapabilityNetworkExecuteRequired"
-)
-
-// CapabilityScopeError restates a knowledge-network refusal for the tools that
-// work on what a network has mounted (#1550).
-//
-// Those tools need the operation on the network itself: a caller who holds
-// only child grants, or a standalone grant on one Skill, is refused, and the
-// generic "not authorized to read this network" leaves them guessing which
-// grant is missing. Only a 403 is restated; every other outcome, including an
-// unavailable authorization service, keeps its own status and detail.
-func CapabilityScopeError(ctx context.Context, err error, detailKey string) error {
-	if status, ok := infraerrors.HTTPStatus(err); ok && status == http.StatusForbidden {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail."+detailKey, map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		return infraerrors.DefaultHTTPError(ctx, http.StatusForbidden, localizedText)
-	}
-	return err
 }

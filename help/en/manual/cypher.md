@@ -73,7 +73,7 @@ With `"explain": true` the query is read, authorized and compiled as usual but n
 
 - A **label** is an object type's id or name, and a **relationship type** is a relation type's id or name, both as `search_schema`, `get_object_types` and `get_relation_types` return them.
 - Object type names are unique in a network; relation type names are not, and relation types may share a name, as Sales Order → Customer and Invoice → Customer may both be called Customer. Written by name, a relationship type resolves to the relation type that connects the two nodes' object types the way the arrow reads; when two of them do, the query is refused as ambiguous, so use the relation type's id. So `(o:SalesOrder)-[:Customer]->(c:Customer)` and `(i:Invoice)-[:Customer]->(c:Customer)` each take their own relation type, while two same-named relation types with the same ends, or an undirected `-[:R]-` with a same-named relation type each way, are refused as ambiguous; the latter can also be settled by writing the arrow's direction. When none connects, the error lists every relation type of that name with its ends.
-- A **property** is a logical property name. Display names and physical column names are not accepted. Logic properties (computed by a function or a metric) cannot be used in Cypher; read them with `get_logic_properties_values`.
+- A **property** is a logical property name. Display names and physical column names are not accepted. A logic property is itself one read-only Cypher statement stored on the object type (see below); it cannot be referenced as a property inside another query, so read its value with `get_logic_properties_values`.
 - Quote a name that holds spaces or special characters with backticks: `` (p:`产品BOM`) ``.
 
 ---
@@ -428,6 +428,24 @@ Only the basic forms are available there:
 - A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE or inline condition on it returns 400 `Unsupported` naming the property, before any data is read; returning it and filtering on other properties are unaffected, so to compare its values, return them and compare.
 - Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`, so narrow it with conditions.
 - Only relation types join by key here. Two nodes connected only by an equality such as `a.code = b.code` are read in full, combined pairwise and then filtered, which easily exceeds the limit; use a relation type where there is one. explain gives no warning for this.
+
+---
+
+## 🧮 Logic properties are Cypher
+
+A logic property is one read-only Cypher statement on an object type, available in every edition and evaluated without Execution Factory. In JSON it is `type: "cypher"` with `data_source: {"type": "cypher", "statement": "..."}`; in a `.bkn` file the Source table has `Source Type` `cypher` and a `**Statement**` label followed by one fenced `cypher` block.
+
+- The statement starts from the current instance by its primary key: bind `$id`, or one parameter per key for a composite key, with `value_from: property`.
+- Other `$name` values come from `parameters` (`property`, `input` or `const`); every parameter must be used and every `$name` bound.
+- It returns exactly one column and at most one row, a scalar. No row is null; more than one row is an error.
+- Permissions follow the knowledge network authorization, as in run_cypher: the caller needs knowledge-network access to the object types and properties involved; when the caller holds no grant on the underlying resource, the network's proxy reads it.
+- The retired `tool` source is rejected on save and import.
+
+```cypher
+MATCH (o:order {order_no: $id})-[:order_has_item]->(i:order_item)
+WHERE i.status = $status
+RETURN sum(i.amount) AS total
+```
 
 ---
 

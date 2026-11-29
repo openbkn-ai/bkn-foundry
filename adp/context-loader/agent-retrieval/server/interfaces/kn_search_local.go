@@ -163,9 +163,10 @@ type KnSearchPropertyFilterConfig struct {
 type KnSearchLocalResponse struct {
 	ObjectTypes   []*KnSearchObjectType   `json:"object_types,omitempty"`
 	RelationTypes []*KnSearchRelationType `json:"relation_types,omitempty"`
-	ActionTypes   []*KnSearchActionType   `json:"action_types,omitempty"`
 	Nodes         []*KnSearchNode         `json:"nodes,omitempty"`
 	Message       string                  `json:"message,omitempty"`
+	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
+	Extra ExtraConcepts `json:"-"`
 }
 
 // KnSearchObjectType object type (local response shape)
@@ -303,20 +304,6 @@ type KnSearchRelationFallback struct {
 	Rule         string `json:"rule"`
 }
 
-// KnSearchActionType action type (local response shape)
-type KnSearchActionType struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Aliases        []string `json:"aliases,omitempty"`
-	ObjectTypeID   string   `json:"object_type_id"`
-	ObjectTypeName string   `json:"object_type_name"`
-	Comment        string   `json:"comment,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	KnID           string   `json:"kn_id"`
-	// Lifecycle is omitted while the action type is active.
-	Lifecycle *Lifecycle `json:"lifecycle,omitempty"`
-}
-
 // KnSearchNode node (semantic instance) in local response
 type KnSearchNode struct {
 	ObjectTypeID     string         `json:"object_type_id"`
@@ -370,7 +357,8 @@ type KnSearchNode struct {
 type KnSearchConceptResult struct {
 	ObjectTypes   []*KnSearchObjectType
 	RelationTypes []*KnSearchRelationType
-	ActionTypes   []*KnSearchActionType
+	// Extra holds the concept lists the registered concept kinds recalled.
+	Extra ExtraConcepts
 	// UnmatchedObjectTypes lists the ids from the caller's object_types allow list that match no
 	// object type in this knowledge network. Carried out of concept retrieval so the caller can be
 	// told "these ids do not exist" instead of being handed a bare empty result.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 )
 
@@ -51,7 +52,7 @@ func (p mcpProfile) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 	out := make([]mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if p.published != nil {
-			if _, ok := p.published[tool.Name]; !ok && isBusinessTool(tool.Name) {
+			if !p.publishes(tool.Name) && isBusinessTool(tool.Name) {
 				continue
 			}
 		}
@@ -61,6 +62,25 @@ func (p mcpProfile) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 		out = append(out, tool)
 	}
 	return out
+}
+
+// publishes reports whether the profile offers the tool directly. Besides its
+// fixed list, the compact profile offers the extension tools that ask for it
+// (mcptool.ExtraTool.Compact), looked up per call because extensions register
+// after this package initialises.
+func (p mcpProfile) publishes(name string) bool {
+	if _, ok := p.published[name]; ok {
+		return true
+	}
+	if p.endpointPath != compactEndpointPath {
+		return false
+	}
+	for _, tool := range mcptool.Extras() {
+		if tool.Compact && (tool.Key == name || tool.Name == name) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewritesListing reports whether the profile changes what tools/list returns,
@@ -91,8 +111,6 @@ var compactProfileTools = []string{
 	toolKeySearchSchema,
 	toolKeySearchInstance,
 	toolKeyQueryObjectInstance,
-	toolKeyQueryMetric,
-	toolKeyDrillThroughMetric,
 	// Aggregation, ranking and multi-hop questions are the common case; behind
 	// the gateway they cost three calls each, and hosts that only pass
 	// network-scoped tools cannot reach them at all.
@@ -126,23 +144,22 @@ func toolNameSet(names []string) map[string]struct{} {
 // locale like the full profile. There is no switch: a new URL is opt-in by
 // itself, and /mcp is unaffected by it.
 func NewCompactMCPHandler() http.Handler {
-	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), defaultPTCServicePort, compactProfile)
+	return newLocalizedMCPHandlerForProfile(bkntrace.NewLifecycleClientFromEnv(), compactProfile)
 }
 
 // BuildCompactMCPInfoForLocale describes /mcp-compact: the full catalogue
 // narrowed to the profile's tools, plus the gateway tools the full catalogue
 // leaves out, so it agrees with the profile's tools/list. It carries no
-// toolkit_version: run_code and run_shell are reachable here but not
-// published, and the hash describes the published surface of /mcp, which is
-// what the sandbox image is built against. Compare it at GET /mcp/info.
+// toolkit_version: the hash describes the published surface of /mcp.
+// Compare it at GET /mcp/info.
 func BuildCompactMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error) {
-	info, err := buildMCPInfoForLocale(endpoint, localeName, false)
+	info, err := buildMCPInfoForLocale(endpoint, localeName)
 	if err != nil {
 		return nil, err
 	}
 	tools := make([]MCPToolInfo, 0, len(compactProfile.published))
 	for _, tool := range info.Tools {
-		if _, ok := compactProfile.published[tool.Name]; ok || !isBusinessTool(tool.Name) {
+		if compactProfile.publishes(tool.Name) || !isBusinessTool(tool.Name) {
 			tools = append(tools, compactInfoView(tool))
 		}
 	}

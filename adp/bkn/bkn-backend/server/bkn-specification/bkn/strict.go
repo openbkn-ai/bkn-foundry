@@ -177,6 +177,8 @@ var logicLabelRules = map[string]tableRule{
 		refused: parameterTableRule.refused,
 	},
 	"Analysis Dimensions": {columns: []string{"Name", "Display Name", "Type", "Description"}},
+	// Statement holds one fenced cypher block, no table.
+	"Statement": {},
 }
 
 var keyLinePrefixes = []string{"Primary Keys:", "Display Key:", "Incremental Key:"}
@@ -577,7 +579,7 @@ func checkLogicContent(text string) error {
 		head = text[:matches[0][0]]
 	}
 	if content := scanContent(head); len(content.tables) > 0 || len(content.blocks) > 0 {
-		return specErrorf("%s uses the flat table; write one #### item per logic property with **Meta**, **Source**, **Parameters** and **Analysis Dimensions** tables", where)
+		return specErrorf("%s uses the flat table; write one #### item per logic property with **Meta**, **Source**, **Statement**, **Parameters** and **Analysis Dimensions** tables", where)
 	}
 	for i, m := range matches {
 		name := strings.TrimSpace(text[m[2]:m[3]])
@@ -601,7 +603,7 @@ func checkLogicItem(where, text string) error {
 		if m := boldLabelRE.FindStringSubmatch(s); len(m) == 2 {
 			label = m[1]
 			if _, ok := logicLabelRules[label]; !ok {
-				return specErrorf("%s label %q is unknown; the labels are **Meta**, **Source**, **Parameters** and **Analysis Dimensions**", where, s)
+				return specErrorf("%s label %q is unknown; the labels are **Meta**, **Source**, **Statement**, **Parameters** and **Analysis Dimensions**", where, s)
 			}
 			parts[label] = nil
 			order = append(order, label)

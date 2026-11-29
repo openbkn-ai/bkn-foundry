@@ -17,7 +17,11 @@ import (
 
 const (
 	MAX_PROPERTY_NUM = 1000
-	// Logical property types.
+	// Logical property types. A logical property is one read-only Cypher statement that starts from
+	// the current instance and returns one scalar column.
+	LOGIC_PROPERTY_TYPE_CYPHER = "cypher"
+	// LOGIC_PROPERTY_TYPE_TOOL is retired: a tool-backed logical property is rejected on save and
+	// import. Stored ones are kept as they are.
 	LOGIC_PROPERTY_TYPE_TOOL = "tool"
 )
 
@@ -50,9 +54,9 @@ var (
 		data_type.DATATYPE_BOOLEAN:          true,
 	}
 
-	// Logical resource types must be valid. Tool-backed logical properties are supported.
+	// Logical resource types must be valid. Only Cypher-backed logical properties are accepted.
 	ValidLogicSourceTypes = map[string]bool{
-		LOGIC_PROPERTY_TYPE_TOOL: true,
+		LOGIC_PROPERTY_TYPE_CYPHER: true,
 	}
 
 	// Valid property types are integer, unsigned integer, float, decimal, string, keyword, text, date, timestamp, time, datetime, boolean, binary, json, vector, point, shape, and ip.
