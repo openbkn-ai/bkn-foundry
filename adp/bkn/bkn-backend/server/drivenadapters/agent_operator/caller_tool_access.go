@@ -32,7 +32,7 @@ func NewCallerToolAccess(appSetting *common.AppSetting) interfaces.CallerToolAcc
 		callerTools = &agentOperatorAccess{
 			appSetting:       appSetting,
 			agentOperatorURL: appSetting.AgentOperatorUrl,
-			httpClient:       common.NewHTTPClient(),
+			httpClient:       newHTTPClient(appSetting.AgentOperatorUrl),
 		}
 	})
 	return callerTools

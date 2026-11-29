@@ -362,7 +362,7 @@ func Test_ValidateObjectType(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name:        "logic1",
-							Type:        "tool",
+							Type:        "cypher",
 							DisplayName: "logic1",
 							DataSource: &interfaces.ResourceInfo{
 								Type: "operator",
@@ -375,7 +375,7 @@ func Test_ValidateObjectType(t *testing.T) {
 			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
 			So(err, ShouldNotBeNil)
 			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldEqual,
-				"Logic property logic1 on object type object1 has unsupported data-source type operator; only tool is supported.")
+				"Logic property logic1 on object type object1 has unsupported data-source type operator; only cypher is supported.")
 		})
 
 		Convey("Failed with logic property empty parameter name\n", func() {
@@ -395,12 +395,11 @@ func Test_ValidateObjectType(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name:        "logic1",
-							Type:        "tool",
+							Type:        "cypher",
 							DisplayName: "logic1",
 							DataSource: &interfaces.ResourceInfo{
-								Type:   "tool",
-								BoxID:  "box-1",
-								ToolID: "tool-1",
+								Type:      "cypher",
+								Statement: "MATCH (n:object1) RETURN count(n)",
 							},
 							Parameters: []interfaces.Parameter{
 								{
@@ -415,6 +414,36 @@ func Test_ValidateObjectType(t *testing.T) {
 			So(err, ShouldNotBeNil)
 			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldEqual,
 				"A parameter on logic property logic1 for object type object1 requires name.")
+		})
+
+		Convey("Success with a backticked parameter name declared by its raw name\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "order-no", Type: "string", DisplayName: "order-no"},
+					},
+					PrimaryKeys: []string{"order-no"},
+					DisplayKey:  "order-no",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name:        "logic1",
+							Type:        "cypher",
+							DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{
+								Type:      "cypher",
+								Statement: "MATCH (n:object1 {`order-no`: $`order-no`}) RETURN count(n)",
+							},
+							Parameters: []interfaces.Parameter{
+								{Name: "order-no", Type: "string", ValueFrom: "property", Value: "order-no"},
+							},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldBeNil)
 		})
 
 		Convey("Failed with empty logic property type\n", func() {
@@ -444,166 +473,192 @@ func Test_ValidateObjectType(t *testing.T) {
 			So(err, ShouldNotBeNil)
 		})
 
-		Convey("Failed with logic property data source missing tool id\n", func() {
+		Convey("Success with a valid cypher logic property\n", func() {
 			ot := &interfaces.ObjectType{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
 					OTID:   "ot1",
 					OTName: "object1",
 					DataProperties: []*interfaces.DataProperty{
-						{
-							Name:        "prop1",
-							Type:        "string",
-							DisplayName: "prop1",
-						},
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
 					},
 					PrimaryKeys: []string{"prop1"},
 					DisplayKey:  "prop1",
 					LogicProperties: []*interfaces.LogicProperty{
 						{
-							Name:        "logic1",
-							Type:        "tool",
-							DisplayName: "logic1",
+							Name: "logic1", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER, DisplayName: "logic1",
 							DataSource: &interfaces.ResourceInfo{
-								Type:  "tool",
-								BoxID: "box-1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:object1 {prop1: $id}) RETURN count(n)",
 							},
+							Parameters: []interfaces.Parameter{{Name: "id", Type: "string", ValueFrom: "property", Value: "prop1"}},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldBeNil)
+		})
+
+		Convey("Failed with the retired tool logic property\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
+					},
+					PrimaryKeys: []string{"prop1"},
+					DisplayKey:  "prop1",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name: "logic1", Type: "tool", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "tool", BoxID: "box1", ToolID: "tool1"},
 						},
 					},
 				},
 			}
 			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
 			So(err, ShouldNotBeNil)
-			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldEqual,
-				"Logic property logic1 on object type object1 requires both box_id and tool_id.")
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "retired tool source")
 		})
 
-		Convey("Success with valid tool logic property\n", func() {
+		Convey("Failed with a tool data source on a cypher logic property\n", func() {
 			ot := &interfaces.ObjectType{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
 					OTID:   "ot1",
 					OTName: "object1",
 					DataProperties: []*interfaces.DataProperty{
-						{
-							Name:        "prop1",
-							Type:        "string",
-							DisplayName: "prop1",
-						},
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
 					},
 					PrimaryKeys: []string{"prop1"},
 					DisplayKey:  "prop1",
 					LogicProperties: []*interfaces.LogicProperty{
 						{
-							Name:        "logic1",
-							Type:        interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-							DisplayName: "logic1",
-							DataSource: &interfaces.ResourceInfo{
-								Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								BoxID:  "box1",
-								ToolID: "tool1",
-							},
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "MATCH (n:object1) RETURN count(n)", ToolID: "tool1"},
 						},
 					},
 				},
 			}
-			err := ValidateObjectType(ctx, ot, true)
-			So(err, ShouldBeNil)
-		})
-
-		Convey("Success with valid tool logic property result path\n", func() {
-			ot := &interfaces.ObjectType{
-				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-					OTID:   "ot1",
-					OTName: "object1",
-					DataProperties: []*interfaces.DataProperty{
-						{
-							Name:        "prop1",
-							Type:        "string",
-							DisplayName: "prop1",
-						},
-					},
-					PrimaryKeys: []string{"prop1"},
-					DisplayKey:  "prop1",
-					LogicProperties: []*interfaces.LogicProperty{
-						{
-							Name:        "logic1",
-							Type:        interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-							DisplayName: "logic1",
-							DataSource: &interfaces.ResourceInfo{
-								Type:       interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								BoxID:      "box1",
-								ToolID:     "tool1",
-								ResultPath: "$.data.result",
-							},
-						},
-					},
-				},
-			}
-			err := ValidateObjectType(ctx, ot, true)
-			So(err, ShouldBeNil)
-		})
-
-		Convey("Failed with invalid tool logic property result path\n", func() {
-			ot := &interfaces.ObjectType{
-				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-					OTID:   "ot1",
-					OTName: "object1",
-					DataProperties: []*interfaces.DataProperty{
-						{
-							Name:        "prop1",
-							Type:        "string",
-							DisplayName: "prop1",
-						},
-					},
-					PrimaryKeys: []string{"prop1"},
-					DisplayKey:  "prop1",
-					LogicProperties: []*interfaces.LogicProperty{
-						{
-							Name:        "logic1",
-							Type:        interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-							DisplayName: "logic1",
-							DataSource: &interfaces.ResourceInfo{
-								Type:       interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								BoxID:      "box1",
-								ToolID:     "tool1",
-								ResultPath: "$.data[",
-							},
-						},
-					},
-				},
-			}
-			err := ValidateObjectType(ctx, ot, true)
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
 			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "box_id, tool_id and result_path are not used")
 		})
 
-		Convey("Failed with tool logic property missing tool id\n", func() {
+		Convey("Failed with a cypher logic property without a statement\n", func() {
 			ot := &interfaces.ObjectType{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
 					OTID:   "ot1",
 					OTName: "object1",
 					DataProperties: []*interfaces.DataProperty{
-						{
-							Name:        "prop1",
-							Type:        "string",
-							DisplayName: "prop1",
-						},
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
 					},
 					PrimaryKeys: []string{"prop1"},
 					DisplayKey:  "prop1",
 					LogicProperties: []*interfaces.LogicProperty{
 						{
-							Name:        "logic1",
-							Type:        interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-							DisplayName: "logic1",
-							DataSource: &interfaces.ResourceInfo{
-								Type:  interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								BoxID: "box1",
-							},
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "  "},
 						},
 					},
 				},
 			}
-			err := ValidateObjectType(ctx, ot, true)
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
 			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "requires data_source.statement")
+		})
+
+		Convey("Failed with a write statement\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
+					},
+					PrimaryKeys: []string{"prop1"},
+					DisplayKey:  "prop1",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "MATCH (n:object1) DELETE n RETURN 1"},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "not a valid read-only Cypher statement")
+		})
+
+		Convey("Failed with a statement that does not parse\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
+					},
+					PrimaryKeys: []string{"prop1"},
+					DisplayKey:  "prop1",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "MATCH (n RETURN"},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "not a valid read-only Cypher statement")
+		})
+
+		Convey("Failed when the statement uses an undeclared parameter\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
+					},
+					PrimaryKeys: []string{"prop1"},
+					DisplayKey:  "prop1",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "MATCH (n:object1 {prop1: $id}) RETURN count(n)"},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "$id, which is not a declared parameter")
+		})
+
+		Convey("Failed when a declared parameter is not used\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "prop1", Type: "string", DisplayName: "prop1"},
+					},
+					PrimaryKeys: []string{"prop1"},
+					DisplayKey:  "prop1",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name: "logic1", Type: "cypher", DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{Type: "cypher", Statement: "MATCH (n:object1) RETURN count(n)"},
+							Parameters: []interfaces.Parameter{{Name: "id", Type: "string", ValueFrom: "const", Value: "a"}},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldNotBeNil)
+			So(err.(*httperrors.HTTPError).ErrorDetails, ShouldContainSubstring, "is not used in the statement")
 		})
 
 		Convey("Failed with invalid data property\n", func() {
@@ -692,12 +747,11 @@ func Test_PropertyDisplayNameBoundaries(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name:        "logic_property",
-							Type:        interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type:        interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							DisplayName: testCase.displayName,
 							DataSource: &interfaces.ResourceInfo{
-								Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								BoxID:  "box-1",
-								ToolID: "tool-1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:object1) RETURN count(n)",
 							},
 						},
 					},

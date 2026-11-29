@@ -3,7 +3,7 @@ name: automation-ghcr-cleanup
 # 定期清理 GHCR 上过期的 container packages（镜像 + helm OCI chart）。
 # 保留规则：
 #   - 纯 semver tag（X.Y.Z）—— 主版本发布
-#   - base 稳定 tag（v1 / v2）—— 共享 base image (model-factory-base, sandbox-*-base)
+#   - base 稳定 tag（v1 / v2）—— 共享 base image (model-factory-base)
 #   - latest
 # 清理候选：其它一切 tag（含分支版本 0.1.0-<branch>.sha<7>）+ untagged 孤儿。
 # 超过 cut-off（默认 30 天）才真删。手动触发默认 dry-run（只列不删），需要真删

@@ -91,7 +91,8 @@ var errorcodeEnUS = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.PropertyQueryPropertyNotFound":      "Property {{.property}} requested by the property query is not an object-type property.",
 		"OntologyQuery.Validation.Detail.DynamicParamDecodeFailed":           "Failed to decode dynamic parameters for property {{.property}}: {{.error}}",
 		"OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired": "Logic property {{.property}} requires dynamic parameters {{.parameters}}. Provide them in dynamic_params.",
-		"OntologyQuery.Validation.Detail.ToolExecutionFailed":                "Toolbox {{.toolbox}} tool {{.tool}} failed while evaluating logic property {{.property}}: {{.error}}",
+		"OntologyQuery.Validation.Detail.LogicPropertyEvaluationFailed":      "Evaluating logic property {{.property}} failed: {{.error}}",
+		"OntologyQuery.Validation.Detail.LogicPropertyResultInvalid":         "Logic property {{.property}} must return exactly one scalar value: {{.reason}}.",
 		"OntologyQuery.Validation.Detail.LogicPropertyProcessFailed":         "Failed to process logic property {{.property}} for object at index {{.index}}.",
 	},
 }

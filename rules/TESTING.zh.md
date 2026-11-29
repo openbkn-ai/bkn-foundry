@@ -239,12 +239,10 @@ GO_MODULES=(
     vega/mdl-data-model-job
     vega/vega-backend
     vega/vega-gateway-pro
-    execution-factory/operator-integration
 )
 
 # Python AT 套件
 PYTHON_MODULES=(
-    execution-factory/tests
 )
 
 PASSED=()
@@ -329,11 +327,9 @@ GO_MODULES=(
     vega/mdl-data-model-job
     vega/vega-backend
     vega/vega-gateway-pro
-    execution-factory/operator-integration
 )
 
 PYTHON_MODULES=(
-    execution-factory/tests
 )
 
 ALL_MODULES=("${GO_MODULES[@]}" "${PYTHON_MODULES[@]}")

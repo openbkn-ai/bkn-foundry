@@ -44,7 +44,7 @@ const (
 type LogicPropertyType string
 
 const (
-	LogicPropertyTypeTool LogicPropertyType = "tool" // Tool type
+	LogicPropertyTypeCypher LogicPropertyType = "cypher" // One read-only Cypher statement
 )
 
 type ResourceInfo struct {
@@ -112,7 +112,7 @@ type LengthRange struct {
 type LogicPropertyDef struct {
 	Name        string              `json:"name"`
 	DisplayName string              `json:"display_name,omitempty"`
-	Type        LogicPropertyType   `json:"type"` // Logic property type: tool
+	Type        LogicPropertyType   `json:"type"` // Logic property type: cypher
 	Comment     string              `json:"comment,omitempty"`
 	DataSource  map[string]any      `json:"data_source,omitempty"`
 	Parameters  []PropertyParameter `json:"parameters,omitempty"`
@@ -126,6 +126,8 @@ type PropertyParameter struct {
 	Value            any    `json:"value,omitempty"`
 	IfSystemGenerate bool   `json:"if_system_generate,omitzero"`
 	Comment          string `json:"comment,omitempty"`
+	// Default stands in for an input the caller leaves out.
+	Default any `json:"default,omitempty"`
 }
 
 // ObjectType Object type structure definition

@@ -8,8 +8,6 @@ package object_type
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PaesslerAG/jsonpath"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
-	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
@@ -46,7 +41,6 @@ var (
 
 type objectTypeService struct {
 	appSetting     *common.AppSetting
-	aoAccess       interfaces.AgentOperatorAccess
 	mfa            interfaces.ModelFactoryAccess
 	omAccess       interfaces.OntologyManagerAccess
 	vba            interfaces.VegaBackendAccess
@@ -68,7 +62,6 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 	otServiceOnce.Do(func() {
 		otService = &objectTypeService{
 			appSetting:     appSetting,
-			aoAccess:       logics.AOA,
 			mfa:            logics.MFA,
 			omAccess:       logics.OMA,
 			vba:            logics.VBA,
@@ -623,65 +616,26 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 func (*objectTypeService) addLogicProperties(ctx context.Context, object map[string]any,
 	logicProperties []*interfaces.LogicProperty) error {
 
-	var err error
-
 	for _, logicProp := range logicProperties {
 		switch logicProp.Type {
-		case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-			paramsJson := "{}"
-			dynamicParamsJson := "{}"
+		case interfaces.LOGIC_PROPERTY_TYPE_CYPHER:
+			known := map[string]any{}
+			var inputs []interfaces.Parameter
 			for _, param := range logicProp.Parameters {
 				switch param.ValueFrom {
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_PROP:
-					value := object[param.Value.(string)]
-					paramsJson, err = sjson.Set(paramsJson, param.Name, value)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
-
+					propertyName, _ := param.Value.(string)
+					known[param.Name] = object[propertyName]
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_CONST:
-					paramsJson, err = sjson.Set(paramsJson, param.Name, param.Value)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
+					known[param.Name] = param.Value
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT:
-					dynamicParamsJson, err = sjson.Set(dynamicParamsJson, param.Name, param)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s dynamic parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
+					inputs = append(inputs, param)
 				}
 			}
-			params := map[string]any{}
-			err = jsoncodec.Unmarshal([]byte(paramsJson), &params)
-			if err != nil {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-					WithErrorDetails(fmt.Sprintf("failed to Unmarshal logic property[%s]'s paramtersJson to map, %s",
-						logicProp.Name, err.Error()))
-			}
-
-			dynamicParams := map[string]any{}
-			err = jsoncodec.Unmarshal([]byte(dynamicParamsJson), &dynamicParams)
-			if err != nil {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-					WithErrorDetails(fmt.Sprintf("failed to Unmarshal logic property[%s]'s dynamicParamsJson to map, %s",
-						logicProp.Name, err.Error()))
-			}
-
-			toolProp := interfaces.ToolProperty{
-				PropertyType:  logicProp.Type,
-				Parameters:    params,
-				DynamicParams: dynamicParams,
-			}
-			object[logicProp.Name] = toolProp
+			object[logicProp.Name] = interfaces.CypherProperty{Parameters: known, Inputs: inputs}
 
 		default:
-			logger.Warnf("系统支持的逻辑属性类型有[metric, tool],当前请求的逻辑属性类型为[%s]，请求将不返回逻辑属性的计算参数", logicProp.Type)
+			logger.Warnf("The supported logic property type is cypher; the requested type is [%s], so the request returns no value for it", logicProp.Type)
 		}
 	}
 	return nil
@@ -1362,33 +1316,70 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 
 // processLogicProperty handles a single logical property and wraps the original processing logic.
 func (ots *objectTypeService) processLogicProperty(ctx context.Context,
-	knID, _, otID string,
+	knID, branch, _ string,
 	propName string,
 	propValue any,
 	logicProp *interfaces.LogicProperty,
 	dynamicParams map[string]map[string]any) (any, error) {
 
 	switch logicProp.Type {
-	case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-		return ots.handleToolProperty(ctx, knID, otID, propName, propValue, logicProp, dynamicParams)
+	case interfaces.LOGIC_PROPERTY_TYPE_CYPHER:
+		return ots.handleCypherProperty(ctx, knID, branch, propName, propValue, logicProp, dynamicParams)
 	default:
-		logger.Warnf("不支持的逻辑属性类型: %s", logicProp.Type)
+		logger.Warnf("Unsupported logic property type: %s", logicProp.Type)
 		return nil, nil
 	}
 }
 
-// handleToolProperty handles logic properties backed by ToolBox tools.
-func (ots *objectTypeService) handleToolProperty(ctx context.Context,
+// logicPropertyTimeout bounds one evaluation of a logic property.
+const logicPropertyTimeout = 300 * time.Second
+
+// handleCypherProperty evaluates a Cypher logic property of one instance: the statement runs in
+// bkn-backend as the caller, with the instance's values bound to its parameters. The result is
+// one scalar: no row is null, more than one row is an error.
+func (ots *objectTypeService) handleCypherProperty(ctx context.Context,
 	knID string,
-	objectTypeID string,
+	branch string,
 	propName string,
 	propValue any,
 	logicProp *interfaces.LogicProperty,
 	dynamicParams map[string]map[string]any) (any, error) {
 
-	toolValue := propValue.(interfaces.ToolProperty)
-	if _, dynamicParamExist := dynamicParams[propName]; !dynamicParamExist && len(toolValue.DynamicParams) > 0 {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired", map[string]any{"property": propName, "parameters": toolValue.DynamicParams})
+	cypherValue := propValue.(interfaces.CypherProperty)
+	if logicProp.DataSource == nil || strings.TrimSpace(logicProp.DataSource.Statement) == "" {
+		return nil, logicPropertyEvaluationError(ctx, propName, "the logic property has no statement")
+	}
+
+	arguments := make(map[string]any, len(cypherValue.Parameters)+len(cypherValue.Inputs))
+	for name, value := range cypherValue.Parameters {
+		if value == nil {
+			// The Cypher interface takes no null: an instance without the value has no result.
+			return nil, nil
+		}
+		argument, err := cypherArgument(value)
+		if err != nil {
+			return nil, logicPropertyEvaluationError(ctx, propName, fmt.Sprintf("parameter %s %v", name, err))
+		}
+		arguments[name] = argument
+	}
+	var missing []string
+	for _, input := range cypherValue.Inputs {
+		value, provided := dynamicParams[propName][input.Name]
+		if !provided || value == nil {
+			value = input.Default
+		}
+		if value == nil {
+			missing = append(missing, input.Name)
+			continue
+		}
+		argument, err := cypherArgument(value)
+		if err != nil {
+			return nil, logicPropertyEvaluationError(ctx, propName, fmt.Sprintf("parameter %s %v", input.Name, err))
+		}
+		arguments[input.Name] = argument
+	}
+	if len(missing) > 0 {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired", map[string]any{"property": propName, "parameters": missing})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
@@ -1397,170 +1388,77 @@ func (ots *objectTypeService) handleToolProperty(ctx context.Context,
 			WithErrorDetails(localizedText)
 	}
 
-	toolRequest := generateToolExecutionRequest(logicProp.Parameters, toolValue.Parameters, dynamicParams[propName])
-	request := interfaces.ToolExecutionRequest{
-		Header:  toolRequest.Header,
-		Query:   toolRequest.Query,
-		Body:    toolRequest.Body,
-		Path:    toolRequest.Path,
-		Timeout: 300,
-	}
-	if ots.proxy == nil {
+	if ots.omAccess == nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable,
 			oerrors.OntologyQuery_InternalError_CheckPermissionFailed).
-			WithErrorDetails("knowledge network proxy resolver is not configured")
+			WithErrorDetails("the knowledge network model service is not configured")
 	}
-	proxyContext, err := logics.ResolveDataProxy(ctx, ots.proxy, interfaces.TrustedProxyBinding{
-		KNID:      knID,
-		ChildType: interfaces.PermissionResourceTypeLogicProperty,
-		ChildID:   logicPropertyBindingID(knID, objectTypeID, propName),
-		TargetID:  logicProp.DataSource.BoxID,
-		Operation: interfaces.PermissionOperationExecute,
+	runCtx, cancel := context.WithTimeout(ctx, logicPropertyTimeout)
+	defer cancel()
+	result, err := ots.omAccess.RunCypher(runCtx, knID, branch, &interfaces.CypherQueryRequest{
+		Query: logicProp.DataSource.Statement, Parameters: arguments,
 	})
 	if err != nil {
-		return nil, err
+		// A refusal of the caller (permission, a version that is gone) keeps its status; the
+		// statement's own failure is reported with the reason bkn-backend gave.
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) {
+			return nil, httpErr
+		}
+		logger.Warnf("Evaluating logic property %s failed: %v", propName, err)
+		return nil, logicPropertyEvaluationError(ctx, propName, "the Cypher query failed")
 	}
-	var toolResult any
-	if proxyContext == nil {
-		// The draft or a history version: the tool runs with the caller's own permissions.
-		toolResult, err = ots.aoAccess.ExecuteTool(ctx, logicProp.DataSource.BoxID, logicProp.DataSource.ToolID, request)
-	} else {
-		toolResult, err = ots.aoAccess.ExecuteToolAsProxy(interfaces.WithTrustedProxyContext(ctx, proxyContext),
-			logicProp.DataSource.BoxID, logicProp.DataSource.ToolID, request)
-	}
-	if err != nil {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.ToolExecutionFailed", map[string]any{
-			"property": propName, "toolbox": logicProp.DataSource.BoxID, "tool": logicProp.DataSource.ToolID,
-			"error": "tool execution failed",
-		})
+	return scalarFromCypherResult(ctx, propName, result)
+}
+
+// scalarFromCypherResult reads the value of a logic property out of the rows its statement returned.
+func scalarFromCypherResult(ctx context.Context, propName string, result *interfaces.CypherQueryResult) (any, error) {
+	invalid := func(reason string) error {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyResultInvalid", map[string]any{"property": propName, "reason": reason})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, oerrors.OntologyQuery_ObjectType_InternalError_ExecuteToolFailed).WithErrorDetails(localizedText)
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+			oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed).WithErrorDetails(localizedText)
 	}
-
-	if logicProp.DataSource.ResultPath != "" {
-		toolResult, err = jsonpath.Get(logicProp.DataSource.ResultPath, toolResult)
-		if err != nil {
-			logger.Warnf("extract tool result with path %q failed for logic property %s",
-				logicProp.DataSource.ResultPath, propName)
-			return nil, nil
-		}
+	if result == nil || len(result.Columns) != 1 {
+		return nil, invalid("the statement must return one column")
 	}
-
-	return toolResult, nil
+	switch len(result.Entries) {
+	case 0:
+		return nil, nil
+	case 1:
+	default:
+		return nil, invalid(fmt.Sprintf("the statement returned %d rows; aggregate it to one row", len(result.Entries)))
+	}
+	value := result.Entries[0][result.Columns[0].Name]
+	switch value.(type) {
+	case map[string]any, []any:
+		return nil, invalid("the column holds an object or a list")
+	}
+	return value, nil
 }
 
-// logicPropertyBindingID mirrors BKN's published-model projection key. The
-// opaque value keeps the object type/property tuple safe for an HTTP header.
-func logicPropertyBindingID(knID, objectTypeID, propertyName string) string {
-	propertyKey := strings.Join([]string{objectTypeID, propertyName}, "\x00")
-	digest := sha256.Sum256([]byte(strings.Join([]string{
-		knID, interfaces.PermissionResourceTypeLogicProperty, propertyKey,
-	}, "\x00")))
-	return hex.EncodeToString(digest[:])
+func logicPropertyEvaluationError(ctx context.Context, propName, reason string) error {
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyEvaluationFailed", map[string]any{"property": propName, "error": reason})
+	if renderErr != nil {
+		logger.Errorf("localized message rendering failed: %v", renderErr)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed).WithErrorDetails(localizedText)
 }
 
-func generateToolExecutionRequest(configParams []interfaces.Parameter, parameters map[string]any,
-	dynamicParams map[string]any) interfaces.ToolExecutionRequest {
-
-	toolExecRequest := interfaces.ToolExecutionRequest{
-		Header: map[string]any{},
-		Query:  map[string]any{},
-		Body:   map[string]any{},
-		Path:   map[string]any{},
-	}
-
-	// First process all parameters and build the base structure.
-	for _, param := range configParams {
-		var value any
-
-		if param.ValueFrom == interfaces.VALUE_FROM_INPUT {
-			// Dynamic input parameters are obtained from dynamicParameterMap.
-			value = getNestedValue(dynamicParams, param.Name)
-		} else {
-			// Fixed-value parameters are obtained from parameterMap.
-			value = getNestedValue(parameters, param.Name)
-		}
-
-		// Assign to different groups by source.
-		switch strings.ToLower(param.Source) {
-		case interfaces.PARAMETER_HEADER:
-			setNestedValue(toolExecRequest.Header, param.Name, value)
-		case interfaces.PARAMETER_QUERY:
-			setNestedValue(toolExecRequest.Query, param.Name, value)
-		case interfaces.PARAMETER_BODY:
-			setNestedValue(toolExecRequest.Body, param.Name, value)
-		case interfaces.PARAMETER_PATH:
-			setNestedValue(toolExecRequest.Path, param.Name, value)
-		}
-	}
-	return toolExecRequest
-}
-
-// getNestedValue gets the value of a nested field from a map.
-func getNestedValue(data map[string]any, key string) any {
-	if data == nil {
-		return nil
-	}
-
-	// If the key contains dots, it represents a nested field.
-	if strings.Contains(key, ".") {
-		parts := strings.Split(key, ".")
-		current := data
-
-		for i, part := range parts {
-			if i == len(parts)-1 {
-				// Last part; return the value.
-				return current[part]
-			}
-
-			// Middle part; continue descending.
-			if next, ok := current[part].(map[string]any); ok {
-				current = next
-			} else {
-				return nil
-			}
-		}
-	}
-
-	return data[key]
-}
-
-// setNestedValue sets a nested field value in a map.
-func setNestedValue(target map[string]any, key string, value any) {
-	if value == nil {
-		return
-	}
-
-	// If the key contains dots, a nested field needs to be set.
-	if strings.Contains(key, ".") {
-		parts := strings.Split(key, ".")
-		current := target
-
-		for i, part := range parts {
-			if i == len(parts)-1 {
-				// Last part; set the value.
-				current[part] = value
-				return
-			}
-
-			// Middle part; ensure the map exists.
-			if _, exists := current[part]; !exists {
-				current[part] = make(map[string]any)
-			}
-
-			// Type assert and continue descending.
-			if next, ok := current[part].(map[string]any); ok {
-				current = next
-			} else {
-				// If the type does not match, overwrite it with a new map.
-				current[part] = make(map[string]any)
-				current = current[part].(map[string]any)
-			}
-		}
-	} else {
-		// Set simple fields directly.
-		target[key] = value
+// cypherArgument turns a value read from an instance or sent by a caller into something the
+// Cypher interface binds: a string, a number or a boolean.
+func cypherArgument(value any) (any, error) {
+	switch typed := value.(type) {
+	case string, bool, json.Number, int, int32, int64, uint, uint32, uint64, float32, float64:
+		return typed, nil
+	case time.Time:
+		return typed.Format(time.RFC3339Nano), nil
+	case []byte:
+		return string(typed), nil
+	default:
+		return nil, fmt.Errorf("is %T; a parameter must be a string, a number or a boolean", value)
 	}
 }

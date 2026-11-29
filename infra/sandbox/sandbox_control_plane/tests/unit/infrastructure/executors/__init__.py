@@ -1,1 +1,0 @@
-"""Executors unit tests package."""
