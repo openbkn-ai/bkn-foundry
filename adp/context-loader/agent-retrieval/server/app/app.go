@@ -45,6 +45,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/listener"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/restroute"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
@@ -232,7 +233,7 @@ func (a *App) Run() error {
 func (s *Server) Start() {
 	gin.SetMode(gin.ReleaseMode)
 
-	s.listen(s.platformEngine(), s.config.Project.Port, "platform")
+	s.listen(s.platformHandler(), s.config.Project.Port, "platform")
 	for _, x := range s.extras {
 		s.listen(x.spec.Serve(s.config.Logger), x.port, x.spec.Name)
 	}
@@ -264,6 +265,14 @@ func planExtraListeners(
 		out = append(out, extraListener{spec: spec, port: port})
 	}
 	return out, nil
+}
+
+// platformHandler serves the platform router for the licence in force: a
+// request the licence does not cover goes to a router the edition's routes were
+// never mounted on (see restroute.Handler). A community binary registers no
+// such route, and it is platformEngine itself.
+func (s *Server) platformHandler() http.Handler {
+	return restroute.Handler(func() http.Handler { return s.platformEngine() })
 }
 
 // platformEngine serves both the public authenticated API and the trusted

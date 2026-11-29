@@ -19,6 +19,7 @@ import (
 	"github.com/openbkn-ai/licverify"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/listener"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/restroute"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/logger"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
@@ -45,6 +46,59 @@ func TestPlatformEngineRoutes(t *testing.T) {
 		server.platformEngine().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != want {
 			t.Fatalf("%s: status = %d, want %d", path, response.Code, want)
+		}
+	}
+}
+
+// editionRouter mounts the surface's edition routes behind the gate, as the
+// core's REST handlers do.
+type editionRouter struct{ surface restroute.Surface }
+
+func (r editionRouter) RegisterRouter(group *gin.RouterGroup) {
+	group.Use(restroute.Gate(r.surface, group.BasePath()))
+	restroute.Install(group, r.surface)
+}
+
+// The main listener serves an unlicensed edition route, trailing slash
+// included, like a path that was never mounted, and keeps gin's redirect for
+// the licensed one.
+func TestPlatformHandlerHidesUnlicensedEditionRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(restroute.ResetForTest)
+	restroute.ResetForTest()
+	restroute.Register(restroute.Route{
+		Surface: restroute.Public, Method: http.MethodPost, Path: "/kn/paid_tool",
+		Capability: "paid", MinEdition: licverify.EditionProfessional,
+		Handler: func(c *gin.Context) { c.Status(http.StatusNoContent) },
+	})
+	server := &Server{
+		httpHealthHandler:  probeRouter{},
+		restPublicHandler:  editionRouter{restroute.Public},
+		restPrivateHandler: editionRouter{restroute.Private},
+	}
+	handler := server.platformHandler()
+	post := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
+		return w
+	}
+	for _, tc := range []struct {
+		edition licverify.Edition
+		path    string
+		status  int
+	}{
+		{licverify.EditionCommunity, "/api/agent-retrieval/v1/kn/paid_tool", http.StatusNotFound},
+		{licverify.EditionCommunity, "/api/agent-retrieval/v1/kn/paid_tool/", http.StatusNotFound},
+		{licverify.EditionProfessional, "/api/agent-retrieval/v1/kn/paid_tool", http.StatusNoContent},
+		{licverify.EditionProfessional, "/api/agent-retrieval/v1/kn/paid_tool/", http.StatusTemporaryRedirect},
+	} {
+		entitlement.SetGateForTest(entitlement.FixedGate(tc.edition))
+		w := post(tc.path)
+		if w.Code != tc.status {
+			t.Errorf("%s %s: status = %d, want %d", tc.edition, tc.path, w.Code, tc.status)
+		}
+		if tc.status == http.StatusNotFound && w.Body.String() != "404 page not found" {
+			t.Errorf("%s %s: body = %q, want gin's 404", tc.edition, tc.path, w.Body)
 		}
 	}
 }
