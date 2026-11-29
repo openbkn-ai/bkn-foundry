@@ -784,24 +784,6 @@ func bindPreciseArguments(req mcp.CallToolRequest, target any) error {
 	return jsoncodec.Unmarshal(data, target)
 }
 
-// Retained for object-type validation extensions.
-func missingObjectTypeIDs(requested []string, matched []*interfaces.ObjectType) []string {
-	found := make(map[string]struct{}, len(matched))
-	for _, ot := range matched {
-		if ot != nil {
-			found[ot.ID] = struct{}{}
-		}
-	}
-
-	var missing []string
-	for _, id := range requested {
-		if _, ok := found[id]; !ok {
-			missing = append(missing, id)
-		}
-	}
-	return missing
-}
-
 // inputValidationToolError preserves the public MCP result while retaining a
 // producer-owned classification for the managed attempt's terminal fact.
 func inputValidationToolError(ctx context.Context, message string) *mcp.CallToolResult {

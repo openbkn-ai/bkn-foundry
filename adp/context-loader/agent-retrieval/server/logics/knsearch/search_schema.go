@@ -158,35 +158,6 @@ func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, scope SearchSchemaSco
 	return result
 }
 
-func extractObjectCandidateIDs(resp *interfaces.KnSearchResp) []string {
-	if resp == nil {
-		return nil
-	}
-	objectTypes := toAnySlice(resp.ObjectTypes)
-	if len(objectTypes) == 0 {
-		return nil
-	}
-
-	objectIDs := make([]string, 0, len(objectTypes))
-	seen := make(map[string]struct{}, len(objectTypes))
-	for _, obj := range objectTypes {
-		objMap, ok := obj.(map[string]any)
-		if !ok {
-			continue
-		}
-		conceptID, ok := objMap["concept_id"].(string)
-		if !ok || conceptID == "" {
-			continue
-		}
-		if _, exists := seen[conceptID]; exists {
-			continue
-		}
-		seen[conceptID] = struct{}{}
-		objectIDs = append(objectIDs, conceptID)
-	}
-	return objectIDs
-}
-
 func toAnySlice(v any) []any {
 	if v == nil {
 		return []any{}
