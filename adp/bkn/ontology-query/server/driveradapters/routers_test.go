@@ -10,8 +10,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,6 +28,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/visitor"
+	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces"
 	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces/mock"
 )
@@ -57,7 +63,7 @@ func TestBindObjectMetricRequestRejectsRemovedInstanceIdentityFilter(t *testing.
 		`{"instance_identities":[{"id":"order-1"}]}`))
 	var body interfaces.ObjectMetricQueryRequestV1
 	err := bindObjectMetricRequestV1(ctx, &body)
-	if err == nil || !strings.Contains(err.Error(), "unknown field") {
+	if !errors.Is(err, jsonv2.ErrUnknownName) {
 		t.Fatalf("error = %v, want unknown-field rejection", err)
 	}
 }
@@ -69,8 +75,120 @@ func TestBindObjectMetricRequestRejectsLifecycleContext(t *testing.T) {
 		`{"bkn_context":{"conversation_id":"conv-1","interaction_id":"int-1"}}`))
 	var body interfaces.ObjectMetricQueryRequestV1
 	err := bindObjectMetricRequestV1(ctx, &body)
-	if err == nil || !strings.Contains(err.Error(), `unknown field "bkn_context"`) {
+	if !errors.Is(err, jsonv2.ErrUnknownName) || !strings.Contains(objectMetricBindingDetail(err), "/bkn_context") {
 		t.Fatalf("error = %v, want lifecycle unknown-field rejection", err)
+	}
+}
+
+func TestBindObjectMetricRequestRejectsDuplicateKeys(t *testing.T) {
+	defer setGinMode()()
+	for _, input := range []string{
+		`{"page_size":1,"page_size":2}`,
+		`{"page_size":1,"PAGE_SIZE":2}`,
+		`{"having":{"operator":"eq","value":{"literal":1,"literal":2}}}`,
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(input))
+		var body interfaces.ObjectMetricQueryRequestV1
+		if err := bindObjectMetricRequestV1(ctx, &body); err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Errorf("bind %s: expected duplicate-key rejection, got %v", input, err)
+		}
+	}
+}
+
+func TestObjectMetricBindingDetailsUseJSONFields(t *testing.T) {
+	defer setGinMode()()
+	for _, test := range []struct {
+		body string
+		want string
+	}{
+		{`{"group_by":"wrong"}`, `invalid type or value for JSON field "/group_by"`},
+		{`{"runtime_anchor":1}`, `unknown JSON field "/runtime_anchor"`},
+		{`{"time":{"start":1,"start":2}}`, `duplicate JSON field "/time/start"`},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(test.body))
+		var body interfaces.ObjectMetricQueryRequestV1
+		err := bindObjectMetricRequestV1(ctx, &body)
+		if err == nil {
+			t.Errorf("bind %s unexpectedly succeeded", test.body)
+		} else if got := objectMetricBindingDetail(err); got != test.want {
+			t.Errorf("bind %s: got %q, want %q", test.body, got, test.want)
+		}
+	}
+}
+
+func TestReplyObjectMetricErrorKeepsPublicContract(t *testing.T) {
+	defer setGinMode()()
+	ctx := context.Background()
+	const unknownDetail = "private dependency detail"
+	const retryDetail = "metric result changed while paging; restart from the first page"
+	metricCode := oerrors.OntologyQuery_Metric_InvalidParameter
+	for _, test := range []struct {
+		name      string
+		err       error
+		status    int
+		code      string
+		details   string
+		reason    string
+		requestID bool
+	}{
+		{
+			name: "untyped error", err: errors.New(unknownDetail),
+			status: http.StatusInternalServerError, code: oerrors.OntologyQuery_Metric_InternalError_QueryFailed, requestID: true,
+		},
+		{
+			name: "wrapped downstream 4xx",
+			err: fmt.Errorf("load metric: %w", httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+				WithErrorDetails(httperrors.BaseError{ErrorDetails: unknownDetail}).WithMetadata(map[string]any{"private": true})),
+			status: http.StatusForbidden, code: httperrors.PublicError_Forbidden, requestID: true,
+		},
+		{
+			name:   "typed internal metric failure",
+			err:    httperrors.NewHTTPError(ctx, http.StatusBadGateway, metricCode).WithErrorDetails(unknownDetail),
+			status: http.StatusBadGateway, code: metricCode, requestID: true,
+		},
+		{
+			name: "property unavailable",
+			err: httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ObjectType_InvalidParameter).
+				WithErrorDetails("the request contains an unavailable property").
+				WithMetadata(map[string]any{"reason": "property_unavailable", "private": true}),
+			status: http.StatusBadRequest, code: oerrors.OntologyQuery_ObjectType_InvalidParameter,
+			details: "the request contains an unavailable property", reason: "property_unavailable",
+		},
+		{
+			name: "permission denial before execution",
+			err: httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+				WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail("query_data with full property access was not granted for every object metric input")),
+			status: http.StatusForbidden, code: httperrors.PublicError_Forbidden,
+			details: "query_data with full property access was not granted for every object metric input",
+		},
+		{
+			name:   "pagination conflict",
+			err:    httperrors.NewHTTPError(ctx, http.StatusConflict, metricCode).WithErrorDetails(retryDetail),
+			status: http.StatusConflict, code: metricCode, details: retryDetail,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			replyObjectMetricErrorV1(c, ctx, test.err, http.StatusInternalServerError, oerrors.OntologyQuery_Metric_InternalError_QueryFailed)
+			var public httperrors.BaseError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &public); err != nil {
+				t.Fatal(err)
+			}
+			reason, _ := public.Metadata["reason"].(string)
+			_, hasReason := public.Metadata["reason"]
+			_, hasPrivate := public.Metadata["private"]
+			if recorder.Code != test.status || public.ErrorCode != test.code || public.ErrorDetails != test.details ||
+				reason != test.reason || hasReason != (test.reason != "") || hasPrivate {
+				t.Fatalf("unexpected metric error: status=%d body=%s", recorder.Code, recorder.Body)
+			}
+			if test.requestID && !common.IsValidBKNRequestID(recorder.Header().Get(common.HeaderBKNRequestID)) {
+				t.Fatal("sanitized failure did not include a request ID")
+			}
+		})
 	}
 }
 
@@ -475,4 +593,94 @@ func TestCommunityDoesNotRegisterActionExecution(t *testing.T) {
 			t.Errorf("%s: status = %d, want 404", prefix, response.Code)
 		}
 	}
+}
+
+func TestObjectMetricRequestBodyLimit(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+	engine := objectMetricTestRouter(t)
+	t.Run("exact limit", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := "{}" + strings.Repeat(" ", maxObjectMetricRequestBytes-2)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		ctx.Request.ContentLength = -1
+		var query interfaces.ObjectMetricQueryRequestV1
+		if err := bindObjectMetricRequestV1(ctx, &query); err != nil {
+			t.Fatalf("request at the limit failed to bind: %v", err)
+		}
+	})
+	payload := "{}" + strings.Repeat(" ", maxObjectMetricRequestBytes)
+	for _, prefix := range []string{"/api/ontology-query/v1", "/api/ontology-query/in/v1"} {
+		for _, path := range []string{"/trial", "/metric/data?version=1", "/trial/drill-through", "/metric/data/drill-through?version=1"} {
+			for _, length := range []int64{int64(len(payload)), -1} {
+				request := httptest.NewRequest(http.MethodPost, prefix+"/knowledge-networks/kn/object-metrics"+path, strings.NewReader(payload))
+				request.ContentLength = length
+				request.Header.Set("Authorization", "Bearer active-app")
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, request)
+				if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), "Public.RequestEntityTooLarge") {
+					t.Fatalf("%s %s length=%d status=%d body=%s", prefix, path, length, response.Code, response.Body.String())
+				}
+			}
+		}
+	}
+}
+
+func TestObjectMetricOAuthDistinguishesInactiveAndUnavailable(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+	engine := objectMetricTestRouter(t)
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{"", http.StatusUnauthorized},
+		{"Bearer inactive", http.StatusUnauthorized},
+		{"Bearer unavailable", http.StatusServiceUnavailable},
+		{"Bearer invalid-response", http.StatusServiceUnavailable},
+		{"Bearer active-app", http.StatusBadRequest},
+		{"Bearer active-user", http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/ontology-query/v1/knowledge-networks/kn/object-metrics/trial", strings.NewReader("{"))
+		req.Header.Set("Authorization", tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		if res.Code != tc.want || strings.Contains(res.Body.String(), "internal upstream diagnostic") {
+			t.Fatalf("case %q status=%d body=%s", tc.token, res.Code, res.Body.String())
+		}
+	}
+}
+
+func objectMetricTestRouter(t *testing.T) *gin.Engine {
+	t.Helper()
+	hydraServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.FormValue("token") {
+		case "active-app":
+			_, _ = w.Write([]byte(`{"active":true,"sub":"app","client_id":"app"}`))
+		case "active-user":
+			_, _ = w.Write([]byte(`{"active":true,"sub":"user","client_id":"studio","ext":{"visitor_type":"realname"}}`))
+		case "unavailable":
+			http.Error(w, "internal upstream diagnostic", http.StatusBadGateway)
+		case "invalid-response":
+			_, _ = w.Write([]byte(`{"error":"internal upstream diagnostic"}`))
+		default:
+			_, _ = w.Write([]byte(`{"active":false}`))
+		}
+	}))
+	t.Cleanup(hydraServer.Close)
+	host, portText, err := net.SplitHostPort(strings.TrimPrefix(hydraServer.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	RegisterObjectMetricRoutes(engine, &common.AppSetting{HydraAdminSetting: hydra.HydraAdminSetting{
+		HydraAdminHost: host, HydraAdminPort: port,
+	}}, nil, nil)
+	return engine
 }

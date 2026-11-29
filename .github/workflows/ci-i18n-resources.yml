@@ -64,10 +64,6 @@ jobs:
         working-directory: adp/context-loader/agent-retrieval
         run: go test ./server/locale
 
-      - name: Validate Operator Integration locale catalogs
-        working-directory: adp/execution-factory/operator-integration
-        run: go test ./server/locale
-
       - name: Validate Agent Observability locale catalogs
         working-directory: bkn-trace/agent-observability
         run: go test ./locale

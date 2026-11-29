@@ -5,6 +5,10 @@
 
 package interfaces
 
+// ObjectMetricPublicErrorDetail marks a locally produced, client-facing
+// validation or retry message. Dependency errors must keep their original type.
+type ObjectMetricPublicErrorDetail string
+
 // ObjectMetricQueryRequestV1 contains only runtime choices. Fixed business
 // qualifiers and fixed statistical grain always come from the published metric
 // version and cannot be overridden by a caller.

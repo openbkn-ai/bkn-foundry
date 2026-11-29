@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2139,
+  "violation_count": 2093,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -488,62 +488,6 @@
     "adp/context-loader/agent-retrieval/server/logics/knsearch/concept_retrieval.go": [
       "0a8f8f4933f4fa5e1d30",
       "ff8f1d259e8a8c2619e8"
-    ],
-    "adp/execution-factory/operator-integration/server/infra/common/ormhelper/debug.go": [
-      "acfb04ec55b3183464a3",
-      "4eb7cb44af0839d16162",
-      "89da203785cb2dc55987",
-      "b098c1a134ff20dac26a",
-      "5b831f8d283c5dc9a0ec",
-      "6a51d780393564b49d8f",
-      "dc9db1f9fac1299b2812",
-      "0e6722efc0a85accd5ff",
-      "8198a2431d714aadfe8d",
-      "605dd13d0aa1039e0530",
-      "1704a7726eb29726439c",
-      "1416dda6e2fcfa0c77ed",
-      "78fa465c88355e11cfbf",
-      "a529bf82061aa21b2680",
-      "04a1282a80f69ca45bed",
-      "ca9f0c527334d76c7836"
-    ],
-    "adp/execution-factory/operator-integration/server/infra/common/ormhelper/example/basic_usage.go": [
-      "c173b1d77593f68029ef",
-      "405198c3ee4b20e983d6",
-      "b552a690b123091dc858",
-      "ea494d3da7d0e500bd65",
-      "f31674024cf23d4c5978",
-      "165feb50d8e21afde301"
-    ],
-    "adp/execution-factory/operator-integration/server/infra/common/ormhelper/example/debug_example.go": [
-      "1712f47ef8fb6b13f0ad",
-      "29edaa73e643440d5477",
-      "e635f035ad9bad21ac4a",
-      "d7a403af480521f394fa",
-      "7c2f46d4069d6d2202a3",
-      "a0337b36463dc95d9d1a",
-      "4d73c78600ee870ee4c8",
-      "6684e5a9a78121ff6ff2",
-      "bffa45082b8fb078f045",
-      "a109ec1a172de20eaab7",
-      "7503339a5e7c5598e744",
-      "6352562bcca4ce02443b",
-      "7b54f9d562e9b9873e8e",
-      "b75df9be7aaf20d354d1",
-      "a839b752a563b5022966",
-      "a1bfd0f8756b7ad00c63"
-    ],
-    "adp/execution-factory/operator-integration/server/infra/common/ormhelper/example/example.go": [
-      "0d410368d07d1570d4fb",
-      "beb9cf1b79b5d7eeee1f",
-      "75ca6afaa55d21c43f2e",
-      "7332fccdf1282101949b",
-      "bb572e204c0ab4a15dc9",
-      "dcd27ad33ed4963522b3"
-    ],
-    "adp/execution-factory/operator-integration/server/logics/skill/reader.go": [
-      "5e9ba2b55cd7aa48cd6d",
-      "396a28a1fb18be7451a2"
     ],
     "bkn-trace/agent-observability/src/domain/service/evidencesvc/summary.go": [
       "2b3696925db04b094337"

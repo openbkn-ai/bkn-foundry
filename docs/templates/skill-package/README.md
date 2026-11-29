@@ -139,7 +139,7 @@ openbkn call -X POST /api/bkn-backend/v1/knowledge-networks/<kn_id>/capabilities
   -d '{"capabilities":[{"capability_type":"function","box_id":"<box-id>","capability_id":"<tool-id>"}]}'
 ```
 
-对应的 REST 接口（不依赖 CLI 版本）：
+对应的 REST 接口（不依赖 CLI 版本；这些接口由执行工厂提供，执行工厂属于专业版及以上，社区版未部署）：
 
 | 步骤 | 接口 |
 | --- | --- |

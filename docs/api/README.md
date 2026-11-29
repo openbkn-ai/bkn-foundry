@@ -38,7 +38,6 @@ The order below matches the card groups on the documentation home page. It is co
 | 🟫 context-loader | [`context-loader/`](context-loader/) | Agent context entry points: schema retrieval, instance and subgraph queries, logical properties, action execution, Skill retrieval, direct data access, and MCP. **Complete external surface**; internal `/in/v1` APIs are excluded |
 | 🟩 ontology-query | [`ontology-query/`](ontology-query/) | Ontology queries, semantic retrieval, action execution, logs, and [Object Metrics V1](ontology-query/object-metrics-v1.yaml). |
 | 🟨 vega-backend | [`vega/`](vega/) | Data observability: catalogs, resources, connectors, build tasks, discovery tasks, and raw queries. **Complete** |
-| 🟩 execution-factory | [`execution-factory/`](execution-factory/) | Execution factory: functions, sandbox observability, import/export, MCP, toolboxes, and Skills. **Complete public surface** (76 documented operations). The principal Ingress-exposed `/v1` APIs are included; the tokenless `internal-v1` surface is intentionally excluded, and the separate `/api/capabilities-lab/v1` group has 31 documented operations |
 | 🟧 mf-model-manager | [`mf-model-manager/`](mf-model-manager/) | Model factory: large/small models, quotas, prompts, defaults and monitoring. All 46 public business route operations are covered; controller responses without a fixed response model use an open JSON schema |
 | 🟧 mf-model-api | [`mf-model-api/`](mf-model-api/) | Chat completions (JSON/SSE), reranking and both embedding aliases: all four public inference operations |
 | 🟥 agent-observability | [`agent-observability/`](agent-observability/) | BKN Trace: managed session lifecycle, business evidence, technical traces, and snapshots. Generated from Go annotations; **do not edit the YAML directly**. **Complete** |
@@ -75,7 +74,7 @@ The legacy `/api/ontology-manager/v1` and `/api/ontology-manager/in/v1` aliases 
 
 The [OSS gateway API reference](../../infra/oss-gateway-backend/API_DOCUMENTATION.md) documents its 16 native routes and service-specific response envelope. Route coverage does not imply that every controller result has a closed, field-level response contract or that every operation was exercised against a live deployment.
 
-The resource IDs, operation inheritance, execution subjects, batch behavior, and failure boundaries shared by bkn-safe, BKN, ontology-query, context-loader, and execution-factory are defined in the [knowledge-network authorization contract](knowledge-network-authorization.md). Concrete methods, request fields, and response fields remain authoritative in the corresponding module YAML.
+The resource IDs, operation inheritance, execution subjects, batch behavior, and failure boundaries shared by bkn-safe, BKN, ontology-query, and context-loader are defined in the [knowledge-network authorization contract](knowledge-network-authorization.md). Concrete methods, request fields, and response fields remain authoritative in the corresponding module YAML.
 
 ## 🛠️ Rendering pipeline
 
