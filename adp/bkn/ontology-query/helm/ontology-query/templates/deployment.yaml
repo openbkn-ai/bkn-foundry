@@ -95,6 +95,8 @@ spec:
               secretKeyRef:
                 name: {{ include "ontology-query.cursorSecretName" . | quote }}
                 key: {{ .Values.cursorEncryption.secretKey | quote }}
+          - name: BKN_METRIC_DRILL_CURSOR_WRITE_VERSION
+            value: {{ .Values.metricDrillCursor.writeVersion | quote }}
           - name: BKN_METRIC_SNAPSHOT_MAX_ROWS
             value: {{ .Values.metricResultSnapshot.maxRows | int64 | quote }}
           - name: BKN_METRIC_SNAPSHOT_MAX_ENTRY_BYTES
