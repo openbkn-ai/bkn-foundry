@@ -19,7 +19,7 @@ paths:
           required: true
           schema:
             type: string
-            enum: [knowledge_network, catalog, resource, tool_box, function, mcp, skill]
+            enum: [knowledge_network, catalog, resource]
         - name: name
           in: query
           schema:
