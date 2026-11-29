@@ -65,10 +65,6 @@ depServices:
     host: bkn-backend-svc
     port: 13014
     protocol: http
-  agent-operator-integration:
-    host: agent-operator-integration
-    port: 9000
-    protocol: http
   mf-model-manager:
     host: mf-model-manager
     port: 9898
@@ -135,6 +131,10 @@ resources:
 cursorEncryption:
   existingSecret: ""
   secretKey: "cursor-key"
+
+# Keep v3 writes until every EE replica can read v4.
+metricDrillCursor:
+  writeVersion: v3
 
 # EE metric result pagination: best-effort per-process snapshots. A miss uses
 # the authenticated cursor's full-result hash to safely recompute the page.

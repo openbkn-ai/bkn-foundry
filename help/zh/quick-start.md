@@ -81,13 +81,13 @@ openbkn config show
 
 > 💡 **无浏览器 / CI 场景** 的更多登录方式（`--no-browser` 一次性 OAuth、`openbkn auth export` + 重放、HTTP 用户名密码等）见 [安装与部署 — Post-install：`onboard.sh`](install.md#post-installonboardsh安装后引导)（脚本内部用的就是 HTTP `-u`/`-p`）以及 [OpenBKN SDK 认证文档](https://github.com/openbkn-ai/bkn-sdk#authentication)。
 
-Context Loader 的工具（供 Agent 调用知识网络）**只通过 MCP 面对外提供**，不再往执行工厂注册工具箱。查工具目录：
+Context Loader 的工具（供 Agent 调用知识网络）**只通过 MCP 面对外提供**。查工具目录：
 
 ```bash
 openbkn context info
 ```
 
-（按知识网络看则用 `openbkn context tools <kn-id>`。执行工厂的 `/tool-box/list` 里查不到 Context Loader 的工具，这是预期的。）
+（按知识网络看则用 `openbkn context tools <kn-id>`。）
 
 ### 🧠 配置模型（按需）
 
@@ -491,6 +491,5 @@ const messages = await bkn.agents.history(agent.key, sessions[0].conversation_id
 | 🔧 集群中启用语义搜索（ConfigMap） | [启用 BKN 语义搜索](manual/model.md#启用-bkn-语义搜索) |
 | 🗄️ 数据虚拟化与 Catalog 管理 | [vega.md](manual/vega.md) |
 | 📚 MCP 分层检索 | [context-loader.md](manual/context-loader.md) |
-| 🛠️ 工具与技能管理 | [execution-factory.md](manual/execution-factory.md) |
 | 🔭 链路追踪与证据链 | [bkn-trace.md](manual/bkn-trace.md) |
 | 🔐 认证与安全治理 | [bkn-safe.md](manual/bkn-safe.md) |

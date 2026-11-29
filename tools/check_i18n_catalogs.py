@@ -33,11 +33,6 @@ PYTHON_CATALOGS = (
         REPOSITORY_ROOT / "infra/bkn-agent/app/commons/i18n/zh_cn.py",
         REPOSITORY_ROOT / "infra/bkn-agent/app/commons/i18n/en_us.py",
     ),
-    (
-        "sandbox-control-plane",
-        REPOSITORY_ROOT / "infra/sandbox/sandbox_control_plane/src/shared/i18n/zh_cn.py",
-        REPOSITORY_ROOT / "infra/sandbox/sandbox_control_plane/src/shared/i18n/en_us.py",
-    ),
 )
 MCP_SCHEMAS_DIRECTORY = REPOSITORY_ROOT / "adp/context-loader/agent-retrieval/server/driveradapters/mcp/schemas"
 DEFAULT_MCP_LOCALE = "zh-CN"

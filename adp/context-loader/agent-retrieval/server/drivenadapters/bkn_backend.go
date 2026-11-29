@@ -171,7 +171,7 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 	conceptGroups := &knListEnvelope[*interfaces.ConceptGroup]{}
 	objectTypes := &knListEnvelope[*interfaces.ObjectType]{}
 	relationTypes := &knListEnvelope[*interfaces.RelationType]{}
-	actionTypes := &knListEnvelope[*interfaces.ActionType]{}
+	actionTypes := &actionTypeList{}
 	lists := []struct {
 		path      string
 		operation string
@@ -222,6 +222,56 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 // knListEnvelope is the {"entries": [...]} wrapper bkn-backend puts around every list.
 type knListEnvelope[T any] struct {
 	Entries []T `json:"entries"`
+}
+
+// actionTypeList is a list of action types from bkn-backend without the recognition actions of
+// event classes: only the platform runs them, on their schedule, so an agent can neither use nor
+// execute them. Their executions stay where they are; only the definitions are left out.
+type actionTypeList struct {
+	Entries []*interfaces.ActionType
+	// TotalCount is the count bkn-backend gave, less the recognition actions left out.
+	TotalCount int64
+}
+
+func (l *actionTypeList) UnmarshalJSON(data []byte) error {
+	var all struct {
+		Entries    []*interfaces.ActionType `json:"entries"`
+		TotalCount int64                    `json:"total_count"`
+	}
+	if err := jsoncodec.Unmarshal(data, &all); err != nil {
+		return err
+	}
+	var kinds struct {
+		Entries []struct {
+			OperationConfig json.RawMessage `json:"operation_config"`
+		} `json:"entries"`
+	}
+	if err := jsoncodec.Unmarshal(data, &kinds); err != nil {
+		return err
+	}
+	l.Entries = make([]*interfaces.ActionType, 0, len(all.Entries))
+	l.TotalCount = all.TotalCount
+	for i, entry := range all.Entries {
+		if i < len(kinds.Entries) && recordsEvents(kinds.Entries[i].OperationConfig) {
+			l.TotalCount--
+			continue
+		}
+		l.Entries = append(l.Entries, entry)
+	}
+	return nil
+}
+
+// recordsEvents says whether an operation configuration is that of a recognition action. A
+// concept search hit may carry it as its JSON text.
+func recordsEvents(raw json.RawMessage) bool {
+	var text string
+	if jsoncodec.Unmarshal(raw, &text) == nil {
+		raw = json.RawMessage(text)
+	}
+	var config struct {
+		Type string `json:"type"`
+	}
+	return len(raw) > 0 && jsoncodec.Unmarshal(raw, &config) == nil && config.Type == "event"
 }
 
 // getKnowledgeNetworkJSON reads one bkn-backend knowledge-network endpoint into out, keeping
@@ -689,10 +739,12 @@ func (b *bknBackendAccess) SearchActionTypes(ctx context.Context, query *interfa
 	}
 
 	// Handle the returned result.
-	if err := jsoncodec.Unmarshal(respBody, actionTypes); err != nil {
+	var found actionTypeList
+	if err := jsoncodec.Unmarshal(respBody, &found); err != nil {
 		b.logger.Errorf("[BknBackendAccess]SearchActionTypes unmalshal actionTypes failed: %v\n", err)
 		return nil, err
 	}
+	actionTypes.Entries, actionTypes.TotalCount = found.Entries, found.TotalCount
 
 	return actionTypes, nil
 }

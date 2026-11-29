@@ -1367,6 +1367,9 @@ func processQueryCondition(query interfaces.ActionTypesQueryParams, subBuilder s
 	if query.OperationKind != "" {
 		subBuilder = subBuilder.Where(sq.Expr("JSON_VALUE(f_operation_config, '$.type') = ?", query.OperationKind))
 	}
+	if query.ExcludeOperationKind != "" {
+		subBuilder = subBuilder.Where(sq.Expr("(JSON_VALUE(f_operation_config, '$.type') IS NULL OR JSON_VALUE(f_operation_config, '$.type') <> ?)", query.ExcludeOperationKind))
+	}
 	if query.RelationOperation != "" {
 		subBuilder = subBuilder.Where(sq.Expr("JSON_VALUE(f_operation_config, '$.relation_operation') = ?", query.RelationOperation))
 	}

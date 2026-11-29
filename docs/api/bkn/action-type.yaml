@@ -137,6 +137,15 @@ paths:
           schema:
             type: string
             enum: [object, relation, tool, event]
+        - name: exclude_operation_kind
+          in: query
+          description: |-
+            Leaves out the action types of this operation type; applied before authorization-filtered pagination
+            and total count. Action types stored without an operation type are kept. exclude_operation_kind=event
+            lists the action types other than the recognition actions of event classes.
+          schema:
+            type: string
+            enum: [object, relation, tool, event]
         - name: event_class
           in: query
           description: Record-event action types of this event class; applied before pagination and total count.

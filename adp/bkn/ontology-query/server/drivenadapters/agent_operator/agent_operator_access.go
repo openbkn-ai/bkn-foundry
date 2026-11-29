@@ -75,7 +75,7 @@ func NewAgentOperatorAccess(appSetting *common.AppSetting) interfaces.AgentOpera
 	aoAccessOnce.Do(func() {
 		aoAccess = &agentOperatorAccess{
 			appSetting: appSetting,
-			httpClient: common.NewHTTPClient(),
+			httpClient: newHTTPClient(appSetting),
 		}
 	})
 

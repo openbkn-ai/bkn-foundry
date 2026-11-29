@@ -518,6 +518,33 @@ func Test_ActionTypeRestHandler_ListActionTypes(t *testing.T) {
 			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
 		})
 
+		Convey("An excluded operation kind reaches the query\n", func() {
+			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+			var got interfaces.ActionTypesQueryParams
+			ats.EXPECT().ListActionTypeSummaries(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, query interfaces.ActionTypesQueryParams) ([]*interfaces.ActionType, int, error) {
+					got = query
+					return []*interfaces.ActionType{}, 0, nil
+				})
+
+			req := httptest.NewRequest(http.MethodGet, url+"?exclude_operation_kind=event", nil)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+			So(got.ExcludeOperationKind, ShouldEqual, "event")
+		})
+
+		Convey("An unknown excluded operation kind is refused\n", func() {
+			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).AnyTimes().Return(knID, true, nil)
+
+			req := httptest.NewRequest(http.MethodGet, url+"?exclude_operation_kind=recognition", nil)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
+		})
+
 		Convey("KN not found\n", func() {
 			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return("", false, nil)
 
