@@ -7,7 +7,7 @@ info:
 
     From 0.2.2 these capabilities are part of the Professional edition: in the Community edition a mapping covers
     the data bindings of object types and relation types only. The execution targets (tool boxes, functions, MCP
-    servers, Skills) and the action, metric and event bindings are documented with the Professional edition.
+    servers, Skills) and the action, metric and event bindings are described in the Professional edition documentation, which is provided separately.
 paths:
   /api/bkn-backend/v1/proxy-accounts:
     get:
