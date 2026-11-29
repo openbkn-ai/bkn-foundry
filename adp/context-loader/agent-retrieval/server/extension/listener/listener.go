@@ -71,9 +71,19 @@ func (s Spec) Serve(logger interfaces.Logger) http.Handler {
 	inner := s.Handler(logger)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Allowed() {
-			http.NotFound(w, r)
+			notFound(w)
 			return
 		}
 		inner.ServeHTTP(w, r)
 	})
+}
+
+// notFound writes what the core's gin routers answer for a path they do not
+// serve, byte for byte (http.NotFound would add a newline and nosniff), so a
+// listener the licence does not cover is indistinguishable from one that never
+// had the route.
+func notFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte("404 page not found"))
 }

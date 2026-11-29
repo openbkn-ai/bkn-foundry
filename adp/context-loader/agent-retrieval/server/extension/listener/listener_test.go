@@ -5,9 +5,13 @@
 package listener
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/licverify"
 
@@ -47,5 +51,50 @@ func TestRegisterRejectsBadSpecs(t *testing.T) {
 			}()
 			Register(s)
 		}()
+	}
+}
+
+// A listener the licence does not cover answers exactly like a gin router that
+// has no such route: same status, headers (but Date) and body over a real
+// connection.
+func TestUnlicensedListenerAnswersLikeAnUnservedRoute(t *testing.T) {
+	ResetForTest(entitlement.FixedGate(licverify.EditionCommunity))
+	t.Cleanup(func() { ResetForTest(entitlement.FixedGate(licverify.EditionCommunity)) })
+	served := false
+	spec := Spec{Capability: "probe", MinEdition: licverify.EditionProfessional, Name: "probe",
+		Handler: func(interfaces.Logger) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served = true })
+		}}
+
+	gin.SetMode(gin.TestMode)
+	reference := httptest.NewServer(gin.New())
+	defer reference.Close()
+	unlicensed := httptest.NewServer(spec.Serve(nil))
+	defer unlicensed.Close()
+
+	get := func(srv *httptest.Server, method string) (int, http.Header, string) {
+		req, err := http.NewRequest(method, srv.URL+"/anything", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		header := resp.Header.Clone()
+		header.Del("Date")
+		return resp.StatusCode, header, string(body)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		wantStatus, wantHeader, wantBody := get(reference, method)
+		status, header, body := get(unlicensed, method)
+		if status != wantStatus || body != wantBody || !reflect.DeepEqual(header, wantHeader) {
+			t.Errorf("%s: got %d %v %q, want %d %v %q", method, status, header, body, wantStatus, wantHeader, wantBody)
+		}
+	}
+	if served {
+		t.Fatal("the handler ran under a licence that does not cover it")
 	}
 }
