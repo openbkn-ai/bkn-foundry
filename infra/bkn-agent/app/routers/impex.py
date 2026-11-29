@@ -14,12 +14,12 @@ agent-to-agent reference is recorded as a warning.
 
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import dao
+from app import dao, extension
 from app.auth import Account, get_account
 from app.commons.i18n import localized_message
 from app.db import get_session
@@ -82,6 +82,18 @@ async def import_agents(
 
     for item in req.package.items:
         prompt_action = "none"
+        try:
+            extension.require_edition_for_save(item.spec.tools, item.spec.skills)
+        except HTTPException as e:
+            results.append(
+                ImportItemResult(
+                    agent_id=item.agent_id,
+                    name=item.spec.name,
+                    action="failed",
+                    error=e.detail["detail"],
+                )
+            )
+            continue
         # Check before writing: prompt and agent used to commit separately, so
         # discovering a conflict halfway left no way back (a rollback cannot
         # undo an already committed new prompt version, and a live agent would

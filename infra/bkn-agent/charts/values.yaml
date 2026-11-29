@@ -54,8 +54,10 @@ runtime:
   hydraAdminBase: "http://bkn-safe-hydra-admin:4445"
   bknSafeBase: "http://bkn-safe:3000/api/safe/v1"
   mfModelApiPrivateBase: "http://mf-model-api:9898/api/private/mf-model-api/v1"
-  # Both the tool and skill surfaces use this endpoint (#322).
-  operatorIntegrationBase: "http://agent-operator-integration:9000/api/agent-operator-integration"
+  # Professional only: the Execution Factory endpoint the toolbox and Skill
+  # mounts use. Empty in Community, which has no such mounts; the enterprise
+  # values file sets it.
+  operatorIntegrationBase: ""
   # The Context Loader MCP surface (loaded by ToolRef type=context_loader).
   # This is a public surface with introspection: it accepts real tokens, not
   # the header identity used by /in.

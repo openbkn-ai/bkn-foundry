@@ -20,7 +20,7 @@ from app.core.agent_settings import instruction_block, shared_limits
 from app.core.context_budget import context_middleware
 from app.core.tool_budget import budget_instruction, budget_middleware
 from app.core.public_chat import PublicChat, classify_failure
-from app.core.skills import load_skills
+from app.extension import load_skills
 from app.core.tools import apply_tool_call_cap, instrument_tool_calls, load_tools
 from app.commons.i18n import build_error_content
 from app.errors import err, not_found

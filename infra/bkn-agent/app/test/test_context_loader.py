@@ -407,11 +407,6 @@ def test_load_tools_never_opens_its_own_session(monkeypatch):
     monkeypatch.setattr(tools_mod.context_loader, "current_session", lambda: None)
     monkeypatch.setattr(tools_mod.context_loader, "wanted", lambda _refs: True)
 
-    async def no_toolbox(*_a, **_k):
-        return []
-
-    monkeypatch.setattr(tools_mod, "_toolbox_tools", no_toolbox)
-
     result = asyncio.run(
         tools_mod.load_tools([{"type": "context_loader"}], "acct", "user")
     )
