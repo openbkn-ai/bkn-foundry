@@ -31,7 +31,6 @@ decision-agent/**                          @guodawn
 infra/mf-model-api/**                      @jiankang-kw
 infra/mf-model-manager/**                  @jiankang-kw
 infra/oss-gateway-backend/**               @jiankang-kw
-infra/sandbox/**                           @guodawn
 
 # ── BKN Trace (Observability) ────────────────────────────────
 bkn-trace/**                               @guodawn

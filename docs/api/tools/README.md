@@ -154,8 +154,6 @@ python3 -m unittest discover -s docs/api/tools -p 'test_*.py' -v
 ```
 
 `test_documented_contracts.py` checks Model Factory and capabilities-lab route
-coverage, retired producer-outbox and service-local audit routes, omitted object properties, sandbox request
-constraints and synchronized documentation copies, asynchronous executor
-acknowledgements. It needs PyYAML
+coverage, retired producer-outbox and service-local audit routes, omitted object properties. It needs PyYAML
 and does not contact services. These focused checks complement OpenAPI lint
 and live inspection; they do not prove every controller response field.

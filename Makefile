@@ -20,7 +20,7 @@ MODULES      := bkn bkn-safe-admin bkn-safe context-loader ontology-query vega m
 MODFILES_bkn-safe := oauth-clients
 # 暂不发布的模块目录（YAML 保留在仓库，只是不进站点；仍参与 lint）：
 #   observability 只有 observability.json，没有可发布的 YAML，渲染出来是空分组
-MODULES_UNPUBLISHED := observability sandbox-control-plane sandbox-executor
+MODULES_UNPUBLISHED := observability
 # 某模块实际发布的 YAML 列表（见 MODFILES_<module>）
 mod_yamls = $(if $(MODFILES_$(1)),$(foreach r,$(MODFILES_$(1)),$(API_DIR)/$(1)/$(r).yaml),$(wildcard $(API_DIR)/$(1)/*.yaml))
 # Unpublished modules are linted too, so service-to-service request and error
@@ -109,9 +109,7 @@ MODTITLE_mf-model-manager       := 模型管理
 MODTITLE_ontology-query         := 本体查询
 MODTITLE_vega                   := VEGA 引擎
 
-MODTITLE_sandbox-control-plane  := 沙箱管理
 
-MODTITLE_sandbox-executor       := 沙箱执行器
 
 MODTITLE_bkn-safe               := 身份与授权
 
@@ -127,8 +125,6 @@ MODDESC_mf-model-api       := 模型调用：聊天补全 / embedding / rerank
 MODDESC_ontology-query    := 本体查询与语义检索
 MODDESC_vega              := 数据可观测：目录 / 资源 / 连接器 / 构建任务 / 发现任务 / 原生查询
 
-MODDESC_sandbox-control-plane  := 沙箱会话 / 代码执行 / 模板 / 文件 / 内部回调
-MODDESC_sandbox-executor       := 代码提交 / 执行状态 / 会话依赖同步
 MODDESC_bkn-safe               := MCP 客户端自注册（RFC 7591）/ 已连接客户端查看与断开 / 管理员清理
 
 # 资源中文名（侧栏显示用；未列出的回落为文件名）
@@ -185,8 +181,6 @@ RESNAME_mf-model-manager_prompt                    := 提示词管理
 RESNAME_mf-model-manager_small-model               := 小模型管理
 RESNAME_mf-model-api_llm                           := 聊天补全
 RESNAME_mf-model-api_small-model                   := 向量化与重排
-RESNAME_sandbox-control-plane_sandbox-control-plane := 会话与执行管理
-RESNAME_sandbox-executor_sandbox-executor          := 执行与依赖同步
 RESNAME_bkn-safe_authorization                     := 授权校验
 RESNAME_bkn-safe_managed-proxy                     := 受管代理账户
 RESNAME_bkn-safe_oauth-access-origins              := OAuth 访问入口

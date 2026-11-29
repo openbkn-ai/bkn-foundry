@@ -49,8 +49,6 @@ These directories remain in the repository but are not published on the site. Th
 
 | Directory | Reason |
 | --- | --- |
-| [`sandbox-control-plane/`](sandbox-control-plane/) | Private control-plane REST contract, derived from current Pydantic models; callbacks remain cluster internal |
-| [`sandbox-executor/`](sandbox-executor/) | Private executor contract, including asynchronous submission and session dependency synchronization |
 | [`observability/`](observability/) | Contains only `observability.json`; it has no publishable YAML and would render as an empty group |
 
 A published module can also publish only some of its files with `MODFILES_<module>` in the Makefile. `bkn-safe/` uses this: only `oauth-clients.yaml` is published, while its self-service reads and cluster-internal authorization and managed-proxy contracts are linted but not published as general integration APIs.
@@ -72,7 +70,7 @@ The legacy `/api/ontology-manager/v1` and `/api/ontology-manager/in/v1` aliases 
 | [`_shared/errors.yaml`](_shared/errors.yaml) | Common Go service error envelope (`httperrors.BaseError`: `error_code / description / solution / error_link / error_details`). Reference: `$ref: '../_shared/errors.yaml#/components/schemas/Error'` |
 | [`_shared/auth.yaml`](_shared/auth.yaml) | Authentication schemes (OAuth2 client credentials and `bak_` AppKey). Reference: `$ref: '../_shared/auth.yaml#/components/securitySchemes/OAuth2'` |
 
-> Model Factory uses its own FastAPI error envelope; chat-completion errors use the OpenAI-compatible envelope. Sandbox also has service-specific errors. See each operation rather than assuming the common Go error schema.
+> Model Factory uses its own FastAPI error envelope; chat-completion errors use the OpenAI-compatible envelope.  See each operation rather than assuming the common Go error schema.
 
 The [OSS gateway API reference](../../infra/oss-gateway-backend/API_DOCUMENTATION.md) documents its 16 native routes and service-specific response envelope. Route coverage does not imply that every controller result has a closed, field-level response contract or that every operation was exercised against a live deployment.
 

@@ -62,10 +62,3 @@ services:
   oss-gateway-backend:
     path: migrations/oss-gateway-backend
     # check_from: "1.0.0"  # 可选，从指定版本开始检测，不配置则检测所有版本
-  sandbox:
-    path: migrations/sandbox
-    # check_from: "1.0.0"  # 可选，从指定版本开始检测，不配置则检测所有版本
-
-  # sandbox_control_plane/scripts/migrations uses its own python migration
-  # runner (single .py file, not <db_type>/<version>/init.sql layout) and is
-  # intentionally excluded from data-migrator.
