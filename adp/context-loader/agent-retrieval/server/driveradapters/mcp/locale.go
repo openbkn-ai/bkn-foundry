@@ -156,19 +156,6 @@ func buildMCPLocaleBundle(normalized string) *mcpLocaleBundle {
 	return bundle
 }
 
-func mustReadMCPStaticResource(resource string) string {
-	path := fmt.Sprintf("schemas/%s", resource)
-	data, err := fs.ReadFile(schemasFS, path)
-	if err != nil {
-		panic("cannot load MCP static resource: " + err.Error())
-	}
-	content := string(data)
-	if strings.TrimSpace(content) == "" {
-		panic("MCP static resource must not be empty: " + path)
-	}
-	return content
-}
-
 func readMCPResource(resources fs.FS, locale, resource string) (string, error) {
 	path := fmt.Sprintf("schemas/locales/%s/%s", locale, resource)
 	data, err := fs.ReadFile(resources, path)

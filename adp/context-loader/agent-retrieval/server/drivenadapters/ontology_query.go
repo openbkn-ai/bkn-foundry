@@ -48,30 +48,13 @@ const (
 	// into this format string: the set is no longer fixed (exclude_system_properties
 	// repeats, ignore_local_index is conditional), and ot_id reaches us straight
 	// from an agent, so an unescaped "?" or "&" in it would smuggle parameters into
-	// the downstream request — the same hazard queryMetricDataURI documents below.
+	// the downstream request — so it is escaped at call time.
 	queryObjectInstancesURI  = "/in/v1/knowledge-networks/%s/object-types/%s"
 	queryObjectTypeSchemaURI = "/in/v1/knowledge-networks/%s/object-types/%s/schema"
 	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/object-types/:ot_id/properties
 	queryLogicPropertiesURI = "/in/v1/knowledge-networks/%s/object-types/%s/properties"
-	// https://{host}:{port}/api/ontology-query/v1/knowledge-networks/:kn_id/action-types/:at_id
-	queryActionsURI = "/in/v1/knowledge-networks/%s/action-types/%s"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-types/:at_id/execute
-	executeActionsURI = "/in/v1/knowledge-networks/%s/action-types/%s/execute"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-executions/:execution_id
-	getActionExecutionURI = "/in/v1/knowledge-networks/%s/action-executions/%s"
-	getActionLogURI       = "/in/v1/knowledge-networks/%s/action-logs/%s"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-logs
-	listActionExecutionsURI = "/in/v1/knowledge-networks/%s/action-logs"
 	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/subgraph
 	queryInstanceSubgraphURI = "/in/v1/knowledge-networks/%s/subgraph"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/object-metrics/:metric_id/data
-	//
-	// Both ids are escaped at call time: metric_id arrives straight from an agent
-	// (the tool schema constrains it to a string and nothing more), and an
-	// unescaped one carrying "?" or "&" would smuggle query parameters — branch
-	// and fill_null among them — into the downstream request.
-	queryMetricDataURI        = "/in/v1/knowledge-networks/%s/object-metrics/%s/data"
-	drillThroughMetricDataURI = "/in/v1/knowledge-networks/%s/object-metrics/%s/data/drill-through"
 )
 
 func metricBranch(branch string) string {
@@ -314,29 +297,6 @@ func downstreamErrorDetails(err error) any {
 		return he.ErrorDetails
 	}
 	return he.Error()
-}
-
-// classifyActionError maps a downstream ontology-query failure on the action
-// endpoints, which carry an operation-specific "dependency unavailable" detail.
-//
-// A 4xx is the caller's or the model's fault, so classifyQueryError surfaces it
-// verbatim; only a 5xx or a transport error is a real dependency fault and keeps
-// the localized fallback detail.
-//
-// Without the split, a modelling error reached the caller as an outage: an action
-// type bound to an object type with no data source makes ontology-query answer 400
-// "对象类 X 未绑定数据源", and get_action_info reported that as 502 "依赖服务不可用",
-// pointing triage at pod health instead of at the knowledge network. See #1225.
-func classifyActionError(ctx context.Context, err error, fallbackDetailKey string) error {
-	var he *httperrors.HTTPError
-	if errors.As(err, &he) && he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
-		return classifyQueryError(ctx, err)
-	}
-	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail."+fallbackDetailKey, map[string]any{})
-	if renderErr != nil {
-		logger.Errorf("localized message rendering failed: %v", renderErr)
-	}
-	return infraErr.DefaultHTTPError(ctx, http.StatusBadGateway, localizedText)
 }
 
 // withFunctionRuntimeCredential forwards the caller's own credential, so a

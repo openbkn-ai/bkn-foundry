@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
@@ -647,75 +646,6 @@ func (b *bknBackendAccess) GetRelationTypeDetailBranch(ctx context.Context, knID
 
 	return response.Entries, nil
 }
-
-func hasHanPhraseContainedByQuery(text, query string) bool {
-	var phrase []rune
-	for _, char := range text + " " {
-		if unicode.Is(unicode.Han, char) {
-			phrase = append(phrase, char)
-			continue
-		}
-		if len(phrase) >= 2 && strings.Contains(query, string(phrase)) {
-			return true
-		}
-		phrase = phrase[:0]
-	}
-	return false
-}
-
-// metricsListEntry is one entry of the bkn-backend Object Metrics V1 list.
-type metricsListEntry struct {
-	Definition struct {
-		ID                string `json:"id"`
-		Code              string `json:"code"`
-		Version           int    `json:"version"`
-		Name              string `json:"name"`
-		Description       string `json:"description"`
-		MetricType        string `json:"metric_type"`
-		OwnerObjectTypeID string `json:"owner_object_type_id"`
-		ResultSemantics   struct {
-			Value struct {
-				Unit *struct {
-					Code         string `json:"code"`
-					QuantityKind string `json:"quantity_kind"`
-				} `json:"unit"`
-			} `json:"value"`
-		} `json:"result_semantics"`
-		QueryCapabilities struct {
-			AnalysisDimensions []struct {
-				ObjectTypeID      string `json:"object_type_id"`
-				PropertyName      string `json:"property_name"`
-				RelationPathAlias string `json:"relation_path_alias"`
-			} `json:"analysis_dimensions"`
-			TimeDimensions []struct {
-				ObjectTypeID      string `json:"object_type_id"`
-				PropertyName      string `json:"property_name"`
-				RelationPathAlias string `json:"relation_path_alias"`
-			} `json:"time_dimensions"`
-		} `json:"query_capabilities"`
-		Lifecycle struct {
-			Status string `json:"status"`
-		} `json:"lifecycle"`
-	} `json:"definition"`
-}
-
-// metricsListResp is the bkn-backend GET .../object-metrics response.
-type metricsListResp struct {
-	Entries    []metricsListEntry `json:"entries"`
-	TotalCount int64              `json:"total_count"`
-}
-
-const (
-	// metricsPageSize is one request's worth of metrics; bkn-backend's own MAX_LIMIT.
-	metricsPageSize = 500
-	// maxScopedMetrics bounds the paged walk of one batch. It is a runaway guard for
-	// a knowledge network with an absurd metric count, not the expected ceiling.
-	maxScopedMetrics = 10000
-)
-
-// capabilityListNoLimit disables paging on bkn-backend's capability listing. The binding list is
-// a scope, and a scope cannot be a page.
-const capabilityListNoLimit = "-1"
 
 // ResolveKNProxyBinding asks BKN to validate the exact mounted capability and
 // return its current managed proxy mapping. No proxy identity is accepted from

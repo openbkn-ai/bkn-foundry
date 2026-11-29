@@ -64,9 +64,6 @@ func newExecutionFactoryServer(t *testing.T, status int, body string) (*operator
 	}, recorded
 }
 
-const executionFactoryForbidden = `{"code":"AgentOperatorIntegration.Forbidden.CommonOperationForbidden",` +
-	`"description":"You have no permission for this operation","solution":"Ask an administrator","link":"none"}`
-
 var proxyAccount = interfaces.AccountIdentity{ID: "proxy-1", Type: interfaces.AccessorTypeApp}
 
 // The tool reads used to turn every Execution Factory refusal into 502 "dependency unavailable". A

@@ -115,19 +115,3 @@ func (o *operatorIntegrationClient) readToolDetail(ctx context.Context, operatio
 
 	return resp, nil
 }
-
-// mcpServerDetailURI reads one MCP Server, including its publication state.
-const mcpServerDetailURI = "/internal-v1/mcp/%s"
-
-// toolBoxDetailURI reads one tool box, including its publication state.
-const toolBoxDetailURI = "/internal-v1/tool-box/%s"
-
-// toolBoxToolsURI lists the tools of one box; status=enabled narrows to the callable ones.
-const toolBoxToolsURI = "/internal-v1/tool-box/%s/tools/list"
-
-// An MCP Server's tools are callable in two states: published, and editing — a published server
-// with a draft beside it, still served from its release. The tool box's lifecycle reuses the first.
-const (
-	mcpServerStatusPublished = "published"
-	mcpServerStatusEditing   = "editing"
-)

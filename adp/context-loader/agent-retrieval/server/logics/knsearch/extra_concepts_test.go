@@ -48,7 +48,7 @@ func (p fakePool) Present(knID string, objects []*interfaces.ObjectType) []any {
 type fakeKind struct{ targets []string }
 
 func (k fakeKind) Recall(context.Context, conceptkind.PoolRequest) (conceptkind.Pool, error) {
-	return fakePool{targets: k.targets}, nil
+	return fakePool(k), nil
 }
 
 type fakeResolver struct{ seen *conceptkind.SchemaRequest }

@@ -199,16 +199,6 @@ func TestLifecycleMiddlewareExemptsCapabilityDiscovery(t *testing.T) {
 	}
 }
 
-type countingQueryToolsHandler struct {
-	stubKnQueryToolsHandler
-	calls int
-}
-
-func (h *countingQueryToolsHandler) RunCypher(c *gin.Context) {
-	h.calls++
-	c.Status(http.StatusNoContent)
-}
-
 func TestLifecycleMiddlewareFinalizesRESTAndReturnsDurableReceipt(t *testing.T) {
 	var mu sync.Mutex
 	var finishActions []string

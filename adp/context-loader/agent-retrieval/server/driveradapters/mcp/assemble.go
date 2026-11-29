@@ -262,25 +262,6 @@ func (b *toolBuilder) claimLifecycleNames() {
 	}
 }
 
-// extraToolMeta reads an enterprise tool's presentation hints off its
-// declaration.
-//
-// They are optional there and stay optional here: an ee build that declares
-// none gets a tool with no title and no group, which is what every tool looked
-// like before this existed. Core does not invent a group for it — inventing one
-// would put a paid tool under a heading core made up, and core cannot see the
-// capability well enough to name it.
-func extraToolMeta(t mcptool.ExtraTool) ToolMeta {
-	return ToolMeta{
-		Name:        t.Name,
-		Title:       t.Title,
-		Group:       t.Group,
-		GroupTitle:  t.GroupTitle,
-		Order:       t.Order,
-		Description: t.Desc,
-	}
-}
-
 // filter is mcp-go's ToolFilterFunc: it decides what tools/list shows, per
 // request, against the licence in force at that moment.
 //
