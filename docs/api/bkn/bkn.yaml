@@ -51,7 +51,11 @@ paths:
       tags:
         - BKN Import/Export
       summary: Upload and import a BKN tar archive
-      description: Upload a BKN tar archive and import it as a business knowledge network. For the archive format, see docs/design/bkn/features/bkn_docs/SPECIFICATION.md
+      description: |
+        Upload a BKN tar archive and import it as a business knowledge network. For the archive format, see
+        docs/design/bkn/features/bkn_docs/SPECIFICATION.md. From 0.2.2 action types, event classes, object metrics
+        and capability mounts are part of the Professional edition: the Community edition rejects an archive that
+        contains them.
       operationId: uploadBKN
       security:
         - OAuth2: []
@@ -90,14 +94,13 @@ paths:
           in: query
           description: |
             With overwrite, a file that does not carry the BKN spec 3.0 declarations of an existing object type
-            (aliases, lifecycle and property declarations), relation type or action type (aliases, lifecycle, and
-            for a relation type its other declarations), such as a 2.x package or an old JSON export, would clear
+            (aliases, lifecycle and property declarations) or relation type (aliases, lifecycle and its other
+            declarations), such as a 2.x package or an old JSON export, would clear
             them. Without this parameter the request is refused with 409. Its `error_details.cleared` lists the
-            declarations of all three kinds of definition at once, each entry naming `object_type_id`,
-            `relation_type_id` or `action_type_id`; the error code is that of the first kind listed
+            declarations of both kinds of definition at once, each entry naming `object_type_id` or
+            `relation_type_id`; the error code is that of the first kind listed
             (BknBackend.ObjectType.DeclarationsWouldBeCleared, then
-            BknBackend.RelationType.DeclarationsWouldBeCleared, then
-            BknBackend.ActionType.DeclarationsWouldBeCleared). Pass true to clear them.
+            BknBackend.RelationType.DeclarationsWouldBeCleared). Pass true to clear them.
 
             If the network the overwrite would produce also breaks a rule that spans definitions (for example a
             kept relation type whose `fallback_for` names a relation type the file overwrites without a cardinality),
@@ -110,14 +113,11 @@ paths:
           description: |
             Import mode. normal reports an error for duplicate concept IDs or names; overwrite updates
             an existing concept with the same ID; ignore skips existing concepts. A name collision with a
-            different ID remains an error in overwrite and ignore modes. This mode controls the knowledge-network model;
-            capability declarations in an uploaded archive are resolved and mounted independently after model
-            processing, including when ignore leaves an existing model unchanged. Defaults to overwrite for
+            different ID remains an error in overwrite and ignore modes. This mode controls the knowledge-network model. Defaults to overwrite for
             compatibility with archive uploads that predate this parameter.
 
             replace is overwrite that also deletes whatever the archive leaves out, so the target
-            branch ends up holding exactly the archive: definitions and capability bindings, in one
-            transaction. Only archive uploads accept it. overwrite never deletes definitions the archive
+            branch ends up holding exactly the archive, in one transaction. Only archive uploads accept it. overwrite never deletes definitions the archive
             lacks.
           schema:
             type: string
@@ -143,24 +143,10 @@ paths:
             type: boolean
             default: false
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
-        - name: overwrite_changes
-          in: query
-          description: |
-            With `import_mode=replace` into a versioned network, confirms that the unpublished changes
-            of the draft may be overwritten. Without it a draft that has such changes is refused with
-            409 `BknBackend.KNVersion.DraftHasChanges`. Defaults to false.
-          schema:
-            type: boolean
-            default: false
       responses:
         '200':
           description: |
-            Import succeeded. A versioned network is imported into its draft: every import needs
-            `expected_draft_revision`, and the response carries the draft revision the import produced.
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
+            Import succeeded.
           content:
             application/json:
               schema:
@@ -173,10 +159,6 @@ paths:
           description: Invalid request parameters
         '401':
           description: Unauthorized
-        '409':
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
-        '428':
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
 
   /api/bkn-backend/v1/bkns/{kn_id}:
     get:
@@ -204,11 +186,8 @@ paths:
           in: query
           description: |
             Specification the archive is written in. Left out, a network with a declaration only
-            BKN spec 3.0 can hold is written as 3.0, a network with event classes and no such
-            declaration as 2.1, and every other network as 2.x, byte for byte as before. `2.0` writes
-            2.x and leaves 3.0 declarations and event classes out (an event class is written as a
-            plain object type); `2.1` writes 2.x with event classes and leaves 3.0 declarations out;
-            `3.0` writes 3.0, event classes included. A 3.0 export
+            BKN spec 3.0 can hold is written as 3.0 and every other network as 2.x, byte for byte as
+            before. `2.0` and `2.1` write 2.x and leave 3.0 declarations out; `3.0` writes 3.0. A 3.0 export
             first runs the network check and is refused with
             `BknBackend.KnowledgeNetwork.ExportNeedsNetworkCheck` while it finds misplaced or invalid
             parameters (the error details are the check result), then reads the written package
@@ -217,20 +196,10 @@ paths:
           schema:
             type: string
             enum: ['2.0', '2.1', '3.0']
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         '200':
           description: |
-            Export succeeded. A versioned network exports its running version unless `kn_version`
-            names the draft or another version.
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
+            Export succeeded.
           content:
             application/octet-stream:
               schema:
@@ -242,17 +211,13 @@ paths:
           description: Unauthorized
         '404':
           description: Knowledge network not found
-        '409':
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        '410':
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
   /api/bkn-backend/v1/bkns/{kn_id}/check:
     get:
       tags:
         - BKN Import/Export
       summary: Check the definitions of a knowledge network
       description: |
-        Read-only. Reports the parameters of action types and logic properties that execution drops
+        Read-only. Reports the parameters of logic properties that execution drops
         and a BKN spec 3.0 package refuses: misplaced ones, whose value source sits in `source` as
         the legacy parameter table (Parameter | Type | Source | Binding) wrote it, each with the
         rewrite the 3.0 refusal shows; and invalid ones, whose `value_from` is not property, input or
@@ -274,18 +239,9 @@ paths:
           schema:
             type: string
             default: main
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         '200':
           description: Check result
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -296,10 +252,6 @@ paths:
           description: No permission to read the knowledge network
         '404':
           description: Knowledge network not found
-        '409':
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        '410':
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
   /api/bkn-backend/v1/bkns/diff:
     post:
       tags:
@@ -321,11 +273,8 @@ paths:
         Definitions that are identical on both sides are counted in `summary` and left out of
         `entries`.
 
-        A side of a versioned network names what to compare with `kn_version` (`running`, `draft` or a
-        version number) instead of `branch`; comparing the draft needs `modify` on the network. The
-        comparison covers object types, relation types, action types, risk types, concept groups,
-        metrics, value types and capability bindings, and the network itself. `base` and `target`
-        in the result echo the branch that was read (`draft`, or `v<N>` for a version).
+        The comparison covers object types, relation types, risk types, concept groups and value types,
+        and the network itself. `base` and `target` in the result echo the branch that was read.
       operationId: diffKNs
       security:
         - OAuth2: []
@@ -377,10 +326,6 @@ paths:
           description: The caller may not read one of the two networks
         '404':
           description: Knowledge network not found
-        '409':
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        '410':
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
   /api/bkn-backend/v1/bkns/diff/object-data-stats:
     post:
       tags:
@@ -580,7 +525,7 @@ components:
       properties:
         misplaced_parameters:
           type: array
-          description: Misplaced parameters, action types first, then object types, each by id.
+          description: Misplaced parameters of logic properties, each by object type id.
           items:
             $ref: '#/components/schemas/NetworkCheckParameter'
         invalid_parameters:
@@ -592,9 +537,6 @@ components:
       type: object
       required: [parameter, current, suggested, conflict]
       properties:
-        action_type_id:
-          type: string
-          description: Set for a parameter of an action type.
         object_type_id:
           type: string
           description: Set, with logic_property, for a parameter of a logic property.
@@ -613,8 +555,6 @@ components:
       type: object
       required: [parameter, current]
       properties:
-        action_type_id:
-          type: string
         object_type_id:
           type: string
         logic_property:
@@ -640,14 +580,7 @@ components:
         branch:
           type: string
           default: main
-          description: Branch name; `default` also names main. Defaults to main. Do not combine it with `kn_version`.
-        kn_version:
-          type: string
-          description: |
-            Which version of a versioned network to compare: `running`, `draft` or a version number.
-            On a network without versioning `running`, `draft` and `1` are accepted, and all mean main.
-            Do not combine it with `branch`.
-          example: draft
+          description: Branch name; `default` also names main. Defaults to main.
 
     ObjectDataStatsSideRequest:
       type: object
@@ -763,7 +696,7 @@ components:
       properties:
         type:
           type: string
-          enum: [object_type, relation_type, action_type, risk_type, concept_group, metric, value_type, capability_binding, network]
+          enum: [object_type, relation_type, risk_type, concept_group, value_type, network]
         id:
           type: string
         action:

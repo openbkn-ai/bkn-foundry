@@ -459,14 +459,8 @@ SUB_DISCOVERY = [
     # 在文档里都用 rt_id/rt_ids,不隔离就会拿关系类 id 去查风险类。
     (_KN + "/object-types", ["ot_id", "ot_ids", "ob_id", "ob_ids"], _KN + "/object-types"),
     (_KN + "/relation-types", ["rt_id", "rt_ids"], _KN + "/relation-types"),
-    (_KN + "/action-types", ["at_id", "at_ids"], _KN + "/action-types"),
     (_KN + "/concept-groups", ["group_id", "cg_id"], _KN + "/concept-groups"),
-    (_KN + "/object-metrics", ["metric_id", "metric_ids"], _KN + "/object-metrics"),
-    (_KN + "/action-schedules", ["schedule_id", "schedule_ids"], _KN + "/action-schedules"),
     (_KN + "/risk-types", ["rt_id", "rt_ids"], _KN + "/risk-types"),
-    # ontology-query 的执行/日志 id 只能从 action-logs 列表里取
-    ("/api/ontology-query/{v}/knowledge-networks/{kn}/action-logs",
-     ["log_id", "execution_id"], "/api/ontology-query/"),
 ]
 
 

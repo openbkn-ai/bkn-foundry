@@ -133,8 +133,6 @@ RESNAME_row-filter-policies       := 行过滤策略
 RESNAME_agent-observability       := BKN Trace
 RESNAME_large-model               := 大模型
 RESNAME_semantic-understanding-task := 语义理解任务
-RESNAME_action-schedules          := 行动调度
-RESNAME_action-type               := 行动类
 RESNAME_bkn-metrics               := 指标
 RESNAME_bkn                       := 导入导出
 RESNAME_business-knowledge-network := 知识网络
@@ -163,10 +161,8 @@ RESNAME_data-access               := 数据层直查
 # context-loader
 RESNAME_context-loader_mcp        := MCP 服务
 RESNAME_context-loader_skill                       := Skill 读取与执行
-RESNAME_bkn-capabilities                           := 能力绑定
 RESNAME_cypher-queries                             := Cypher 查询
 RESNAME_proxy-accounts                             := 代理账户
-RESNAME_kn-versions                                := 版本管理
 RESNAME_context-loader_cypher                      := Cypher 查询
 RESNAME_context-loader_tool                        := 能力检索与调用
 RESNAME_catalog-health-check-schedule              := 目录健康检查调度
@@ -191,10 +187,7 @@ RESNAME_bkn-safe_oauth-clients                     := 客户端注册与连接
 RESNAME_bkn-safe_departments                       := 部门管理
 RESNAME_bkn-safe_build-grants                      := 构建委托授权
 RESNAME_bkn-safe-admin_role-permissions            := 角色权限
-RESNAME_bkn_bkn-object-metrics-v1                  := 对象指标
 RESNAME_bkn_value-types                            := 值类型
-RESNAME_bkn_kn-events                              := 事件
-RESNAME_ontology-query_object-metrics-v1           := 对象指标
 RESNAME_bkn-safe_self-service                      := 用户自助授权
 
 ## api-docs-html: 用 redocly 为每个 YAML 渲染交互式 HTML 文档（带搜索/折叠/示例），
