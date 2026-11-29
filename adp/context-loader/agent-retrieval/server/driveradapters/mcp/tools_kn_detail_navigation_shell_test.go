@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // countingSchemaAccess answers like the ordinary stub and says how often it was asked,
@@ -50,10 +49,9 @@ func knDetailWithSchemaCounter(t *testing.T, n int, level string) (map[string]an
 	t.Helper()
 	access := &countingSchemaAccess{}
 	bkn := &stubMetricBknBackend{
-		detail:       networkOfSize(n),
-		capabilities: capabilityRefs(interfaces.CapabilityTypeSkill, "s1"),
+		detail: networkOfSize(n),
 	}
-	handler := handleGetKnDetail(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access, stubKnAuthz{})
+	handler := handleGetKnDetail(bkn, access)
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn-001", "response_format": "json", "detail_level": level,
 	}))
@@ -89,7 +87,7 @@ func TestKnDetailNarrowsAnOversizedNetworkToItsNavigationShell(t *testing.T) {
 		// null, not absent: the field has no omitempty, and an empty network under the
 		// cap already answers with null, so the shell says "none here" the same way.
 		// The documented contract states null, and this is what pins it.
-		for _, field := range []string{"object_types", "relation_types", "action_types"} {
+		for _, field := range []string{"object_types", "relation_types"} {
 			got, present := m[field]
 			if !present {
 				t.Fatalf("%s: %s must be present as null, not dropped", level, field)
@@ -112,9 +110,6 @@ func TestKnDetailNarrowsAnOversizedNetworkToItsNavigationShell(t *testing.T) {
 		groups, ok := m["concept_groups"].([]any)
 		if !ok || len(groups) != 1 {
 			t.Fatalf("%s: concept_groups must survive the shell, got %v", level, m["concept_groups"])
-		}
-		if m["mounted_capabilities"] == nil {
-			t.Fatalf("%s: mounted_capabilities must survive the shell", level)
 		}
 	}
 }
@@ -147,7 +142,7 @@ func TestKnDetailShellWithoutConceptGroupsPointsAtSearchSchema(t *testing.T) {
 	detail := networkOfSize(1000)
 	detail.ConceptGroups = nil
 	bkn := &stubMetricBknBackend{detail: detail}
-	handler := handleGetKnDetail(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access, stubKnAuthz{})
+	handler := handleGetKnDetail(bkn, access)
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn-001", "response_format": "json", "detail_level": interfaces.DetailLevelSummary,
 	}))
@@ -178,7 +173,7 @@ func TestKnDetailNarrowsARelationHeavyNetwork(t *testing.T) {
 	}
 	relations := len(detail.RelationTypes)
 	bkn := &stubMetricBknBackend{detail: detail}
-	handler := handleGetKnDetail(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access, stubKnAuthz{})
+	handler := handleGetKnDetail(bkn, access)
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn-001", "response_format": "json", "detail_level": interfaces.DetailLevelSummary,
 	}))

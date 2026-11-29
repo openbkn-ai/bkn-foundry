@@ -91,7 +91,8 @@ var errorcodeZhCN = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.PropertyQueryPropertyNotFound":      "属性查询指定的属性 {{.property}} 不是对象类属性。",
 		"OntologyQuery.Validation.Detail.DynamicParamDecodeFailed":           "解析属性 {{.property}} 的动态参数失败：{{.error}}",
 		"OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired": "逻辑属性 {{.property}} 需要动态参数 {{.parameters}}，请在 dynamic_params 中提供。",
-		"OntologyQuery.Validation.Detail.ToolExecutionFailed":                "计算逻辑属性 {{.property}} 时，工具箱 {{.toolbox}} 的工具 {{.tool}} 执行失败：{{.error}}",
+		"OntologyQuery.Validation.Detail.LogicPropertyEvaluationFailed":      "计算逻辑属性 {{.property}} 失败：{{.error}}",
+		"OntologyQuery.Validation.Detail.LogicPropertyResultInvalid":         "逻辑属性 {{.property}} 必须返回单个标量值：{{.reason}}。",
 		"OntologyQuery.Validation.Detail.LogicPropertyProcessFailed":         "处理第 {{.index}} 个对象的逻辑属性 {{.property}} 失败。",
 	},
 }

@@ -8,8 +8,8 @@ info:
     能直接消费的形态返回。
 
     典型链路：`search_schema` 拿到对象类与可用算子 → 本接口取实例 → 从每条记录的
-    `_instance_identity` 取标识 → 喂给 [action.yaml](action.yaml) 的 `get_action_info`
-    或 [logic-property.yaml](logic-property.yaml) 的 `logic-property-resolver`。
+    `_instance_identity` 取标识 → 喂给
+    [logic-property.yaml](logic-property.yaml) 的 `logic-property-resolver`。
 
     **查询分页**：
 

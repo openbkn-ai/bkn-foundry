@@ -28,7 +28,7 @@
             "items": {
               "type": "string"
             },
-            "description": "BKN 概念分组 ID 列表，用于限定对象类、关系类、动作类和指标类的 Schema 召回范围；不传或为空表示不限定分组。分组语义由 BKN 完成（ContextLoader 直接调用 BKN 分组搜索接口并把列表透传下去）。当传入的分组在该知识网络中不存在时，BKN 当前会返回 5xx 错误（如 'BknBackend.ObjectType.InternalError' 含 'all concept group not found ...'），本工具会直接向上透传该错误而不是返回空结果，调用方据此区分'分组不存在'与'分组合法但范围内无概念'。"
+            "description": "BKN 概念分组 ID 列表，用于限定对象类和关系类的 Schema 召回范围；不传或为空表示不限定分组。分组语义由 BKN 完成（ContextLoader 直接调用 BKN 分组搜索接口并把列表透传下去）。当传入的分组在该知识网络中不存在时，BKN 当前会返回 5xx 错误（如 'BknBackend.ObjectType.InternalError' 含 'all concept group not found ...'），本工具会直接向上透传该错误而不是返回空结果，调用方据此区分'分组不存在'与'分组合法但范围内无概念'。"
           },
           "include_object_types": {
             "type": "boolean",
@@ -39,16 +39,6 @@
             "type": "boolean",
             "default": true,
             "description": "是否返回关系类"
-          },
-          "include_action_types": {
-            "type": "boolean",
-            "default": true,
-            "description": "是否返回动作类"
-          },
-          "include_metric_types": {
-            "type": "boolean",
-            "default": true,
-            "description": "是否返回指标类"
           }
         }
       },
@@ -94,11 +84,11 @@
           "properties": {
             "concept_id": {
               "type": "string",
-              "description": "对象类 / 关系类 ID。注意本工具的 action_types 用的是 id 而非 concept_id。"
+              "description": "对象类 / 关系类 ID。"
             },
             "concept_name": {
               "type": "string",
-              "description": "名称。同上，action_types 那一项叫 name。"
+              "description": "名称。"
             },
             "aliases": {
               "type": "array",
@@ -142,12 +132,12 @@
                   },
                   "type": {
                     "type": "string",
-                    "description": "metric（已建模指标）或 tool（挂载工具）"
+                    "description": "逻辑属性的类型，取值 cypher"
                   },
                   "data_source": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "取数来源；tool 类型含 box_id / tool_id"
+                    "description": "取数来源：type=cypher，statement 为只读 Cypher 语句；参数见 parameters"
                   },
                   "parameters": {
                     "type": "array",
@@ -262,65 +252,6 @@
               "type": "object",
               "additionalProperties": true,
               "description": "替代路径 {relation_id, relation_name, comment, verification, rule}：本关系对某个 Source 实例没有对端时，按 rule 改用 relation_id 这条关系。平台不自动执行替代，由你按 rule 分步查询。替代路径不会单独出现在 relation_types 里。"
-            }
-          },
-          "additionalProperties": true
-        }
-      },
-      "action_types": {
-        "type": "array",
-        "description": "动作类型列表",
-        "items": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "description": "行动类 ID。注意与同一响应里 object_types 的 concept_id 命名不一致。"
-            },
-            "name": {
-              "type": "string",
-              "description": "行动名。同上，与 object_types 的 concept_name 不一致。"
-            },
-            "aliases": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "行动类的别名。没有时不带这个键。"
-            },
-            "object_type_id": {
-              "type": "string",
-              "description": "所属对象类 ID"
-            },
-            "object_type_name": {
-              "type": "string",
-              "description": "所属对象类名"
-            },
-            "comment": {
-              "type": "string",
-              "description": "说明"
-            }
-          },
-          "additionalProperties": true
-        }
-      },
-      "metric_types": {
-        "type": "array",
-        "description": "指标类型列表",
-        "items": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "description": "指标 ID，可传给 query_metric"
-            },
-            "version": {
-              "type": "integer",
-              "description": "已发布对象指标版本，可传给 query_metric"
-            },
-            "name": {
-              "type": "string",
-              "description": "指标名"
             }
           },
           "additionalProperties": true

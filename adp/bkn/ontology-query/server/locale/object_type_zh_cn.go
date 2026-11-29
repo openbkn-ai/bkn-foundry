@@ -19,7 +19,7 @@ var objectTypeZhCN = i18n.I18nMessages{
 		"OntologyQuery.ObjectType.ObjectTypeNotFound":                         "对象类不存在。请检查参数是否正确。",
 		"OntologyQuery.ObjectType.SmallModelNotFound":                         "小模型不存在。请检查参数是否正确。",
 		"OntologyQuery.ObjectType.InternalError":                              "内部错误。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
-		"OntologyQuery.ObjectType.InternalError.ExecuteToolFailed":            "工具执行失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
+		"OntologyQuery.ObjectType.InternalError.EvaluateLogicPropertyFailed":  "计算逻辑属性失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
 		"OntologyQuery.ObjectType.InternalError.GetMetricDataByIDFailed":      "按id获取指标数据失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
 		"OntologyQuery.ObjectType.InternalError.GetViewDataByIDFailed":        "按id获取视图数据失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
 		"OntologyQuery.ObjectType.InternalError.GetObjectTypesByIDFailed":     "按id获取对象类信息失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",

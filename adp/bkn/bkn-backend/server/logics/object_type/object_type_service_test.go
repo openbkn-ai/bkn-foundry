@@ -708,7 +708,6 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 		cga := bmock.NewMockConceptGroupAccess(mockCtrl)
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
-		aoa := bmock.NewMockAgentOperatorAccess(mockCtrl)
 		db, smock, _ := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 
 		service := &objectTypeService{
@@ -719,7 +718,6 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			cga:        cga,
 			vbs:        vbs,
 			mfs:        mfs,
-			aoa:        aoa,
 		}
 
 		Convey("Success creating object types with normal mode\n", func() {
@@ -1177,7 +1175,7 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 		ota.EXPECT().ListAliasedObjectTypes(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
-		aoa := bmock.NewMockAgentOperatorAccess(mockCtrl)
+		cqs := bmock.NewMockCypherQueryService(mockCtrl)
 		cga := bmock.NewMockConceptGroupAccess(mockCtrl)
 		db, smock, _ := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 
@@ -1187,7 +1185,7 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 			ota: ota,
 			vbs: vbs,
 			mfs: mfs,
-			aoa: aoa,
+			cqs: cqs,
 			cga: cga,
 		}
 
@@ -1265,105 +1263,86 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 			So(err, ShouldBeNil)
 		})
 
-		Convey("Fails strict mode when tool does not exist\n", func() {
-			objectTypes := []*interfaces.ObjectType{
-				{
-					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-						OTName: "ot1",
-						LogicProperties: []*interfaces.LogicProperty{
-							{
-								Name: "lp1",
-								Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								DataSource: &interfaces.ResourceInfo{
-									Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-									BoxID:  "box1",
-									ToolID: "tool1",
-								},
-							},
+		cypherObjectType := func() []*interfaces.ObjectType {
+			return []*interfaces.ObjectType{{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTName: "ot1",
+					LogicProperties: []*interfaces.LogicProperty{{
+						Name: "lp1", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+						DataSource: &interfaces.ResourceInfo{
+							Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+							Statement: "MATCH (n:ot1 {id: $id}) RETURN count(n)",
 						},
-					},
-					KNID: "kn1",
+						Parameters: []interfaces.Parameter{{Name: "id", Type: "string", ValueFrom: interfaces.VALUE_FROM_PROPERTY, Value: "id"}},
+					}},
 				},
-			}
-			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			expectImportModeOK()
-			aoa.EXPECT().GetToolByID(gomock.Any(), "box1", "tool1").Return(sql.ErrNoRows)
-			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
-			So(err, ShouldNotBeNil)
-		})
+				KNID: "kn1",
+			}}
+		}
+		explainPlan := func(columns ...interfaces.CypherPlanColumn) *interfaces.CypherQueryResult {
+			return &interfaces.CypherQueryResult{Plan: &interfaces.CypherPlan{Columns: columns}}
+		}
 
-		Convey("Fails strict mode without panicking when a tool binding is absent\n", func() {
-			objectTypes := []*interfaces.ObjectType{
-				{
-					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-						OTName: "ot1",
-						LogicProperties: []*interfaces.LogicProperty{
-							{Name: "lp1", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL},
-						},
-					},
-					KNID: "kn1",
-				},
-			}
+		Convey("Fails strict mode when explain rejects the statement\n", func() {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			expectImportModeOK()
-			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, q interfaces.CypherQuery) (*interfaces.CypherQueryResult, error) {
+					So(q.Explain, ShouldBeTrue)
+					So(q.Parameters["id"], ShouldEqual, "2000-01-01")
+					return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
+						WithErrorDetails("comparing a computed value")
+				})
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
 			So(err, ShouldNotBeNil)
 			httpErr, ok := err.(*httperrors.HTTPError)
 			So(ok, ShouldBeTrue)
 			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_ObjectType_InvalidParameter)
 		})
 
-		Convey("Success strict mode when tool binding resolves\n", func() {
-			objectTypes := []*interfaces.ObjectType{
-				{
-					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-						OTName: "ot1",
-						LogicProperties: []*interfaces.LogicProperty{
-							{
-								Name: "lp1",
-								Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								DataSource: &interfaces.ResourceInfo{
-									Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-									BoxID:  "box1",
-									ToolID: "tool1",
-								},
-							},
-						},
-					},
-					KNID: "kn1",
-				},
-			}
+		Convey("Strict mode defers a statement that names concepts the network does not hold yet\n", func() {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			expectImportModeOK()
-			aoa.EXPECT().GetToolByID(gomock.Any(), "box1", "tool1").Return(nil)
-			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).Return(nil,
+				httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
+					WithErrorDetails(`unknown label "ot1" in knowledge network "kn1"`))
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
 			So(err, ShouldBeNil)
 		})
 
-		Convey("Success strict mode when tool exists\n", func() {
-			objectTypes := []*interfaces.ObjectType{
-				{
-					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-						OTName: "ot1",
-						LogicProperties: []*interfaces.LogicProperty{
-							{
-								Name: "lp1",
-								Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-								DataSource: &interfaces.ResourceInfo{
-									Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-									BoxID:  "box1",
-									ToolID: "tool1",
-								},
-							},
-						},
-					},
-					KNID: "kn1",
-				},
-			}
+		Convey("Strict mode does not refuse a caller who may not read the concepts\n", func() {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			expectImportModeOK()
-			aoa.EXPECT().GetToolByID(gomock.Any(), "box1", "tool1").Return(nil)
-			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).Return(nil,
+				httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden))
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
+			So(err, ShouldBeNil)
+		})
+
+		Convey("Fails strict mode when the statement returns two columns\n", func() {
+			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			expectImportModeOK()
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).Return(explainPlan(
+				interfaces.CypherPlanColumn{Name: "a"}, interfaces.CypherPlanColumn{Name: "b"}), nil)
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
+			So(err, ShouldNotBeNil)
+		})
+
+		Convey("Fails strict mode when the column is a node\n", func() {
+			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			expectImportModeOK()
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).Return(explainPlan(
+				interfaces.CypherPlanColumn{Name: "n", Type: &interfaces.CypherValueType{Kind: interfaces.CYPHER_KIND_OBJECT}}), nil)
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
+			So(err, ShouldNotBeNil)
+		})
+
+		Convey("Success strict mode with one scalar column\n", func() {
+			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			expectImportModeOK()
+			cqs.EXPECT().Query(gomock.Any(), gomock.Any()).Return(explainPlan(
+				interfaces.CypherPlanColumn{Name: "count(n)", Type: &interfaces.CypherValueType{Kind: "integer"}}), nil)
+			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, cypherObjectType(), true, nil, interfaces.ImportMode_Normal)
 			So(err, ShouldBeNil)
 		})
 
@@ -1483,49 +1462,6 @@ func TestObjectTypeStrictLookupUsesBindingScopedDelegator(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-}
-
-func TestObjectTypeStrictToolDependencyErrorMapping(t *testing.T) {
-	tests := []struct {
-		kind   interfaces.DependencyErrorKind
-		status int
-		code   string
-	}{
-		{kind: interfaces.DependencyInvalidBinding, status: http.StatusBadRequest, code: berrors.BknBackend_ObjectType_InvalidParameter},
-		{kind: interfaces.DependencyNotFound, status: http.StatusBadRequest, code: berrors.BknBackend_ObjectType_InvalidParameter},
-		{kind: interfaces.DependencyForbidden, status: http.StatusBadGateway, code: berrors.BknBackend_ObjectType_InternalError},
-		{kind: interfaces.DependencyTimeout, status: http.StatusServiceUnavailable, code: berrors.BknBackend_ObjectType_InternalError},
-		{kind: interfaces.DependencyUnavailable, status: http.StatusServiceUnavailable, code: berrors.BknBackend_ObjectType_InternalError},
-		{kind: interfaces.DependencyDownstreamError, status: http.StatusBadGateway, code: berrors.BknBackend_ObjectType_InternalError},
-		{kind: interfaces.DependencyInvalidResponse, status: http.StatusBadGateway, code: berrors.BknBackend_ObjectType_InternalError},
-	}
-
-	for _, tc := range tests {
-		t.Run(string(tc.kind), func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			aoa := bmock.NewMockAgentOperatorAccess(ctrl)
-			aoa.EXPECT().GetToolByID(gomock.Any(), "box-1", "tool-1").Return(
-				interfaces.NewDependencyError("execution-factory", "get_tool", tc.kind, 0))
-			service := &objectTypeService{aoa: aoa}
-
-			err := service.validateObjectTypeStrictExternalDeps(context.Background(), &interfaces.ObjectType{
-				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
-					OTName: "orders",
-					LogicProperties: []*interfaces.LogicProperty{{
-						Name: "calculate", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-						DataSource: &interfaces.ResourceInfo{
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL, BoxID: "box-1", ToolID: "tool-1",
-						},
-					}},
-				},
-			})
-
-			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, err, &httpErr)
-			assert.Equal(t, tc.status, httpErr.HTTPCode)
-			assert.Equal(t, tc.code, httpErr.ErrorCode)
-		})
-	}
 }
 
 func Test_objectTypeService_ListObjectTypes(t *testing.T) {

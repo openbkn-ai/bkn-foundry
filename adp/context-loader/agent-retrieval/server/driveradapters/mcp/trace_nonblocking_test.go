@@ -9,9 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/mark3labs/mcp-go/server"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"net/http"
 	"strings"
 	"syscall"
@@ -47,31 +44,6 @@ func TestStartCoreOutageRequiresRetryWithoutFakeIDs(t *testing.T) {
 	}
 	if _, exists := value["interaction_id"]; exists {
 		t.Fatalf("fake interaction id: %#v", value)
-	}
-}
-
-func TestUntracedPTCKeepsManagedContextForNestedCalls(t *testing.T) {
-	for _, name := range []string{"run_code", "run_shell"} {
-		t.Run(name, func(t *testing.T) {
-			executor := &fakeExecutor{}
-			handler := guardBusinessToolCall(nil, handlePTCExecute(executor, ptcTestToolkit(t), ptcToolByName(t, name)))
-			arguments := map[string]any{
-				"bkn_context": map[string]any{"conversation_id": "conv_a", "interaction_id": "int_b"},
-			}
-			if name == "run_code" {
-				arguments["code"] = "print(1)"
-			} else {
-				arguments["command"] = "pwd"
-			}
-			result, err := handler(context.Background(), ptcCallRequest(name, arguments))
-			if err != nil || result == nil || result.IsError || executor.last == nil {
-				t.Fatalf("untraced %s failed: result=%#v err=%v", name, result, err)
-			}
-			bkn, ok := executor.last.Event["bkn"].(map[string]any)
-			if !ok || bkn["conversation_id"] != "conv_a" || bkn["interaction_id"] != "int_b" {
-				t.Fatalf("sandbox lost managed IDs: %#v", executor.last.Event)
-			}
-		})
 	}
 }
 
@@ -120,13 +92,6 @@ func TestTraceDomainRefusalStillPreventsBusiness(t *testing.T) {
 	}
 }
 
-func TestUnmanagedPTCWorkdirNeverSharesFallback(t *testing.T) {
-	first, second := ptcWorkdirRelative(nil), ptcWorkdirRelative(nil)
-	if first == "shared" || first == second {
-		t.Fatalf("missing Core IDs share a sandbox: first=%q second=%q", first, second)
-	}
-}
-
 func TestMissingTraceAdapterStillRejectsConflictingDeclaredReference(t *testing.T) {
 	calls := 0
 	handler := guardBusinessToolCall(nil, func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
@@ -143,40 +108,6 @@ func TestMissingTraceAdapterStillRejectsConflictingDeclaredReference(t *testing.
 	}
 }
 
-func TestUnmanagedPTCScopeUsesTrustedSessionAndOwnerIsolation(t *testing.T) {
-	srv := server.NewMCPServer("scope-test", "1")
-	scope := func(owner, client string, req mcpsdk.CallToolRequest, withSession bool) string {
-		ctx := common.SetAccountAuthContextToCtx(context.Background(), &interfaces.AccountAuthContext{AccountID: owner, AccountType: interfaces.AccessorTypeUser, TokenInfo: &interfaces.TokenInfo{ClientID: client}})
-		if withSession {
-			ctx = srv.WithContext(ctx, &clientInfoSession{})
-		}
-		value, err := ptcWorkspaceScope(ctx, req, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	code := mcpsdk.CallToolRequest{Params: mcpsdk.CallToolParams{Name: "run_code"}}
-	shell := mcpsdk.CallToolRequest{Params: mcpsdk.CallToolParams{Name: "run_shell"}}
-	first := scope("user-a", "app-a", code, true)
-	if scope("user-a", "app-a", shell, true) != first {
-		t.Fatal("run_code/run_shell lost actual session workspace continuity")
-	}
-	if scope("user-b", "app-a", code, true) == first || scope("user-a", "app-b", code, true) == first {
-		t.Fatal("different owner/app shared trusted session workspace")
-	}
-	host := code
-	host.Header = http.Header{hostConversationKeyHeader: []string{"host-one"}}
-	if scope("user-a", "app-a", host, false) == scope("user-b", "app-a", host, false) {
-		t.Fatal("different owner shared host workspace")
-	}
-	rawHeader := code
-	rawHeader.Header = http.Header{"Mcp-Session-Id": []string{"untrusted"}}
-	a, b := scope("user-a", "app-a", rawHeader, false), scope("user-a", "app-a", rawHeader, false)
-	if a == b || !strings.HasPrefix(a, "adhoc-") {
-		t.Fatal("sessionless or caller header shared namespace")
-	}
-}
 func TestBusinessCancellationAndTraceOnlyTimeoutHaveDifferentOutcomes(t *testing.T) {
 	for _, cancelled := range []bool{true, false} {
 		t.Run(map[bool]string{true: "caller_cancelled", false: "trace_only_deadline"}[cancelled], func(t *testing.T) {

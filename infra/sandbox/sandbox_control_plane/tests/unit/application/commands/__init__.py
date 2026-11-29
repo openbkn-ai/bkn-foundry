@@ -1,1 +1,0 @@
-"""Commands unit tests package."""

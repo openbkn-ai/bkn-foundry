@@ -213,46 +213,6 @@ func TestExpandEnumsWithoutValueTypes(t *testing.T) {
 
 // Aliases of object types, relation types and action types come at either level; property aliases
 // and the property's value type id follow the property rules.
-func TestConceptRetrievalAliasesAndEnums(t *testing.T) {
-	detail := createMockNetworkDetail(1, 0, 1)
-	ot := detail.ObjectTypes[0]
-	ot.Aliases = []string{"病人", "就诊人"}
-	ot.DataProperties = []*interfaces.DataProperty{{
-		Name: "status", Type: "string", Aliases: []string{"状态码"},
-		Constraints: &interfaces.PropertyConstraints{ValueType: "apply_status"},
-	}}
-	detail.ActionTypes[0].ObjectTypeID = ot.ID
-	detail.ActionTypes[0].Aliases = []string{"作废"}
-	backend := &valueTypeBackend{mockBknBackend: &mockBknBackend{networkDetail: detail},
-		valueTypes: []*interfaces.ValueType{applyStatus()}}
-
-	for _, brief := range []bool{true, false} {
-		cfg := DefaultConceptRetrievalConfig()
-		cfg.SchemaBrief = &brief
-		res, err := newEnumSearch(backend, 0).conceptRetrieval(context.Background(),
-			&interfaces.KnSearchLocalRequest{KnID: "129", Query: "q"}, cfg)
-		if err != nil {
-			t.Fatalf("brief=%v: %v", brief, err)
-		}
-		if len(res.ObjectTypes) != 1 || len(res.ActionTypes) != 1 {
-			t.Fatalf("brief=%v: got %d object types, %d action types", brief, len(res.ObjectTypes), len(res.ActionTypes))
-		}
-		if got := res.ObjectTypes[0].Aliases; !equalStrings(got, []string{"病人", "就诊人"}) {
-			t.Errorf("brief=%v: object type aliases %v", brief, got)
-		}
-		if got := res.ActionTypes[0].Aliases; !equalStrings(got, []string{"作废"}) {
-			t.Errorf("brief=%v: action type aliases %v", brief, got)
-		}
-		p := res.ObjectTypes[0].DataProperties[0]
-		if brief && (p.Aliases != nil || p.Enum != nil || p.EnumCount != 5) {
-			t.Errorf("brief: property %s", enumJSON(t, p))
-		}
-		if !brief && (!equalStrings(p.Aliases, []string{"状态码"}) || len(p.Enum) != 5 || p.EnumCount != 0) {
-			t.Errorf("full: property %s", enumJSON(t, p))
-		}
-	}
-}
-
 func TestConvertRelationTypesToLocalAliases(t *testing.T) {
 	svc := &localSearchImpl{logger: &mockLogger{}}
 	got := svc.convertRelationTypesToLocal(context.Background(),
@@ -263,19 +223,6 @@ func TestConvertRelationTypesToLocalAliases(t *testing.T) {
 }
 
 // Every other answer leaves aliases out, as it does the other declarations.
-func TestOmitDeclarationsDropsAliases(t *testing.T) {
-	ot := &interfaces.ObjectType{Aliases: []string{"病人"},
-		DataProperties: []*interfaces.DataProperty{{Name: "id", Aliases: []string{"病历号"}}}}
-	rt := &interfaces.RelationType{Aliases: []string{"归属"}}
-	at := &interfaces.ActionType{Aliases: []string{"作废"}}
-	interfaces.OmitPropertyDeclarations([]*interfaces.ObjectType{ot})
-	interfaces.OmitRelationDeclarations([]*interfaces.RelationType{rt})
-	(&interfaces.KnowledgeNetworkDetail{ActionTypes: []*interfaces.ActionType{at}}).Slim(interfaces.DetailLevelFull)
-	if ot.Aliases != nil || ot.DataProperties[0].Aliases != nil || rt.Aliases != nil || at.Aliases != nil {
-		t.Fatalf("aliases kept: %v %v %v %v", ot.Aliases, ot.DataProperties[0].Aliases, rt.Aliases, at.Aliases)
-	}
-}
-
 // A property that names a value type takes its unit from it, in full mode, whether or not the value
 // type is an enum; brief mode and a value type without a unit add nothing, and a failed read leaves
 // the property as it was.
@@ -324,4 +271,50 @@ func TestExpandEnumsGivesTheValueTypeUnit(t *testing.T) {
 		`{"name":"tag","type":"string","value_type":"plain"}`,
 		`{"name":"note","type":"string"}`,
 	})
+}
+
+func TestOmitDeclarationsDropsAliases(t *testing.T) {
+	ot := &interfaces.ObjectType{Aliases: []string{"病人"},
+		DataProperties: []*interfaces.DataProperty{{Name: "id", Aliases: []string{"病历号"}}}}
+	rt := &interfaces.RelationType{Aliases: []string{"归属"}}
+	interfaces.OmitPropertyDeclarations([]*interfaces.ObjectType{ot})
+	interfaces.OmitRelationDeclarations([]*interfaces.RelationType{rt})
+	if ot.Aliases != nil || ot.DataProperties[0].Aliases != nil || rt.Aliases != nil {
+		t.Fatalf("aliases kept: %v %v %v", ot.Aliases, ot.DataProperties[0].Aliases, rt.Aliases)
+	}
+}
+
+func TestConceptRetrievalAliasesAndEnums(t *testing.T) {
+	detail := createMockNetworkDetail(1, 0, 0)
+	ot := detail.ObjectTypes[0]
+	ot.Aliases = []string{"病人", "就诊人"}
+	ot.DataProperties = []*interfaces.DataProperty{{
+		Name: "status", Type: "string", Aliases: []string{"状态码"},
+		Constraints: &interfaces.PropertyConstraints{ValueType: "apply_status"},
+	}}
+	backend := &valueTypeBackend{mockBknBackend: &mockBknBackend{networkDetail: detail},
+		valueTypes: []*interfaces.ValueType{applyStatus()}}
+
+	for _, brief := range []bool{true, false} {
+		cfg := DefaultConceptRetrievalConfig()
+		cfg.SchemaBrief = &brief
+		res, err := newEnumSearch(backend, 0).conceptRetrieval(context.Background(),
+			&interfaces.KnSearchLocalRequest{KnID: "129", Query: "q"}, cfg)
+		if err != nil {
+			t.Fatalf("brief=%v: %v", brief, err)
+		}
+		if len(res.ObjectTypes) != 1 {
+			t.Fatalf("brief=%v: got %d object types", brief, len(res.ObjectTypes))
+		}
+		if got := res.ObjectTypes[0].Aliases; !equalStrings(got, []string{"病人", "就诊人"}) {
+			t.Errorf("brief=%v: object type aliases %v", brief, got)
+		}
+		p := res.ObjectTypes[0].DataProperties[0]
+		if brief && (p.Aliases != nil || p.Enum != nil || p.EnumCount != 5) {
+			t.Errorf("brief: property %s", enumJSON(t, p))
+		}
+		if !brief && (!equalStrings(p.Aliases, []string{"状态码"}) || len(p.Enum) != 5 || p.EnumCount != 0) {
+			t.Errorf("full: property %s", enumJSON(t, p))
+		}
+	}
 }

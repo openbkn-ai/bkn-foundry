@@ -54,7 +54,7 @@ func TestTraceInfrastructureClassificationKeepsDomainErrors(t *testing.T) {
 
 func TestUnknownFinishDoesNotInventAnUnrecordedCall(t *testing.T) {
 	ctx := WithTraceAvailability(context.Background())
-	MarkTraceUnavailable(ctx, "finish_operation", "execute_tool", "trace_finish_unconfirmed")
+	MarkTraceUnavailable(ctx, "finish_operation", "query_object_instance", "trace_finish_unconfirmed")
 	if len(TracePartialReasons(ctx)) != 0 {
 		t.Fatal("unknown finish falsely asserts registration absent")
 	}

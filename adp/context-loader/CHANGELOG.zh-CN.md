@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- 社区版 Context Loader 不再提供执行工厂与动力模型相关的工具和路由（行动、指标、函数、Skill 与 PTC 工具及其 `/kn/*` REST 路由）；自 0.2.2 起这些能力归专业版。受限的 `sandbox_port` 监听端口（默认 30780）与 Chart 的 `service.sandboxPort` 配置项一并移除，社区版只监听公共端口。查询类工具、`run_cypher` 与 `get_logic_properties_values` 不变。
+- Context Loader 新增可选的额外监听扩展点（`extension/listener`）与 Chart 配置项 `service.extraPorts`（默认为空）。二进制注册了监听器、部署又为其配置端口（`extra_listeners.<name>.port`）时，才会开启一个隔离的第二端口，且只提供该监听器注册的路由；社区版不注册监听器，也不开第二端口。
+
 - Context Loader 迁移到 JSON v2 后，PTC 工具包指纹发生变化。发布时需用重新生成的 SDK 构建沙箱镜像，并与 Context Loader 配套升级，确保 `run_code` 能启动。
 
 - `execute_skill` 改为传 `entry_point`（技能包内的 `.py` 文件，如 `scripts/main.py`）和 `arguments`（脚本的命令行参数，一个元素一个参数），由 execution-factory 用 Python 执行。`entry_shell` 已弃用：`python <脚本> [参数]` 的写法仍被接受并自动转换，其他写法（如 `bash run.sh`）原样转发，由 execution-factory 拒绝并说明原因；`entry_shell` 自带参数，不能与 `entry_point` 或 `arguments` 同传。`get_skill_content` 透传 execution-factory 返回的 `runtime`（`runtime`、`executable`、`entry_points`、`reason`）；Skill 不可执行（如包内只有 Shell/Bash 脚本）时，`message` 写明原因，agent 只阅读它，不再尝试执行。需要 execution-factory 已升级到 Python-only 的 Skill 契约（#3209）。(#3213)

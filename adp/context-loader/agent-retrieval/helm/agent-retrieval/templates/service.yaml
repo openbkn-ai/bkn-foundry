@@ -20,10 +20,12 @@ spec:
       {{- if eq .Values.service.type "NodePort" }}
       nodePort: {{ .Values.service.port }}
       {{- end}}
-    - name: sandbox-port
-      port: {{ .Values.service.sandboxPort }}
+    {{- range .Values.service.extraPorts }}
+    - name: ext-{{ .name }}
+      port: {{ int .port }}
       protocol: TCP
-      targetPort: {{ .Values.service.sandboxPort }}
+      targetPort: {{ int .port }}
+    {{- end }}
   selector:
     app: {{ .Release.Name }}
   type: {{ .Values.service.type }}

@@ -35,9 +35,18 @@ service:
   type: ClusterIP
   enableDualStack: false
   port: 30779
-  # Public authenticated API only. Sandbox execution pods use this port so an
-  # egress NetworkPolicy can deny the main port that also carries /in routes.
-  sandboxPort: 30780
+  # Extra listeners, off by default (an empty list opens no second port). Each
+  # entry is {name, port}: the name selects an extra listener the binary
+  # registered (extra_listeners.<name>.port in the config), and the port is
+  # opened on the container and the Service as "ext-<name>". A listener serves
+  # a restricted set of routes for callers that must not reach the main port,
+  # which also carries the trusted /in router. The port must differ from
+  # service.port and from the other entries. A name no binary registered is
+  # ignored by the process, so an edition that has such a listener sets this in
+  # its own values, for example:
+  #   extraPorts:
+  #     - {name: sandbox, port: 30780}
+  extraPorts: []
   language: zh-CN
   loggerOutput: stdout
   loggerLevel: 1
@@ -170,12 +179,17 @@ mcpExtensionManifestURL: ""
 # activation. Calls still use the HTTP provider and authenticated user identity.
 mcpExtensionManifestJSON: ""
 
-# Master switch for skill execution capability; disabled by default.
-# When disabled, execute_skill is not assembled as an MCP tool (absent from tools/list and /mcp/info),
-# and the corresponding REST route is not registered, so the route table reflects that this deployment has no skill execution capability.
-# It sends model-generated entry commands into the sandbox. Before enabling it, verify sandbox isolation and skill authorization are configured as needed.
-skill:
-  executeEnabled: false
+# Extra container environment variables, rendered verbatim. An edition that ships
+# more tools sets its own switches here.
+extraEnv: []
+
+# A second list of container environment variables, rendered after extraEnv.
+# Helm replaces a list value wholesale, so a values overlay that sets extraEnv
+# would discard the base release's entries; an overlay sets this key instead and
+# both lists are kept. Each entry is passed through `tpl`, so it may reference
+# chart values, for example {{ .Release.Name }}, {{ .Values.namespace }} and
+# {{ .Values.service.port }}.
+extraEnvOverlay: []
 
 resources:
   requests:

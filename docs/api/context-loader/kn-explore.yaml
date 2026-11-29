@@ -83,40 +83,31 @@ paths:
           cl_rt_id: relation_types[0].id
           cl_rt_src: relation_types[0].source_object_type_id
           cl_rt_tgt: relation_types[0].target_object_type_id
-          cl_at_id: action_types[0].id
       description: |
-        返回一张知识网络的概念全景：概念组、对象类、关系类、行动类。
+        返回一张知识网络的概念全景：概念组、对象类、关系类。
 
         **`detail_level` 决定返回多少**：
 
         | 级别 | 保留 | 剥掉 |
         |---|---|---|
-        | `brief` | 网络的 `name` / `comment`、概念组、`mounted_capabilities`，以及 `object_type_count` / `relation_type_count` / `action_type_count` | 三个概念数组（回 `null`）；也不做逐对象类的属性授权读取，几 KB |
+        | `brief` | 网络的 `name` / `comment`、概念组，以及 `object_type_count` / `relation_type_count` | 两个概念数组（回 `null`）；也不做逐对象类的属性授权读取，几 KB |
         | `summary`（默认） | 骨架 + 每个属性的 `name` / `type` | 属性的 `display_name` / `comment` / `mapped_field` / `condition_operations`，逻辑属性的 `data_source` / `parameters`，关系类的 `mapping_rules` 与起终点对象类详情 |
         | `full` | 全部 | —— |
 
-        两种级别都会**去掉 `concept_groups` 里嵌套的对象类 / 关系类 / 行动类副本**：
+        两种级别都会**去掉 `concept_groups` 里嵌套的对象类 / 关系类副本**：
         这些是顶层数组的重复拷贝，概念组只保留 `object_type_ids` 作为分组边界。
 
-        两种级别都**不带 BKN 3.0 声明**，这些只由 `search_schema` 给出：对象类、关系类、
-        行动类的 `aliases`；对象类属性和间接关系 `mapping_rules.properties` 中关系属性的
+        两种级别都**不带 BKN 3.0 声明**，这些只由 `search_schema` 给出：对象类、关系类的 `aliases`；对象类属性和间接关系 `mapping_rules.properties` 中关系属性的
         `aliases` / `semantic` / `required` / `constraints`；关系类的 `reverse_name` /
         `cardinality` / `constraints` / `verification`。关系类的 `lifecycle`、`importance`、
         `fallback_for` 保留：它们说明弃用的关系由谁替代、哪条是替代路径，缺了调用方可能把
         主关系和替代路径的结果相加。
 
         被剥掉的细节按需用 `get_object_types` / `get_relation_types` 取回。
-        对象类条目带 `related_metric_count`（该对象类下已建模指标数），`>0` 才值得
-        为取指标下钻。
-
-        顶层带 `mounted_capabilities`：该网络已挂载的 Skill 与工具按类型计数。两个
-        `detail_level` 都会返回——它是网络的形状，不是可以剥掉的细节。同样只给计数：
-        要具体能力用 `search_capabilities`。
-
         **超过 200 个对象类、或超过 600 个关系类的网络只返回导航壳**，两个 `detail_level` 都是：此时
-        `object_types` / `relation_types` / `action_types` **均回 `null`**，改由
-        `object_type_count` / `relation_type_count` / `action_type_count` 给出数量，
-        `notice` 说明原因与下一步。概念组与 `mounted_capabilities` 照常返回。
+        `object_types` / `relation_types` **均回 `null`**，改由
+        `object_type_count` / `relation_type_count` 给出数量，
+        `notice` 说明原因与下一步。概念组照常返回。
 
         **该网络没划概念组时**（存在这种网：一千个对象类、零个概念组），`concept_groups`
         为空，`notice` 改为让调用方直接调 `search_schema` 按语义召回——把人指向一个空字段
@@ -129,7 +120,7 @@ paths:
 
         非 `main` 分支暂不支持通过 `search_schema` 召回概念。此时用相同 `branch`
         调 `get_object_types`，不传 `ids` 按页列举对象类索引，再带选中的 `ids`
-        读取完整定义和关联指标。
+        读取完整定义。
 
         收窄发生在逐对象类的属性授权读取之前：那一步每个对象类一次下游调用，为一份
         不会返回的列表付这个代价没有意义。
@@ -204,10 +195,9 @@ paths:
         逻辑属性的 `data_source` 与 `parameters`。与 `get_kn_detail` 相同，不带对象类与属性的
         BKN 3.0 声明（`aliases` / `semantic` / `required` / `constraints`），用 `search_schema` 取。
 
-        同时返回 `related_metrics`——挂在该对象类下的已发布实例集合指标。这是 Agent
-        选指标的权威清单，选定后统一走 `query_metric`。`logic_properties` 只包含工具型
-        逻辑属性，通过 [logic-property.yaml](logic-property.yaml) 的
-        `logic-property-resolver` 按对象实例求值；二者不建立绑定关系。
+        `logic_properties` 是 Cypher 取值的逻辑属性（`type` 为 `cypher`，`data_source`
+        为 `{type: cypher, statement}`），通过 [logic-property.yaml](logic-property.yaml) 的
+        `logic-property-resolver` 按对象实例求值。
 
         `ids` 里既可以传对象类 ID，也可以传对象类名（ID 优先，名称仅作兜底）；
         匹配不到的 ID 原样回填在 `missing` 里，不报错。属性的 `display_name`
@@ -215,7 +205,7 @@ paths:
 
         **不传 `ids` 就是列举对象类索引**：按名称升序返回一页，每条只有
         `id` / `name` / `comment` / `tags` / `data_source`，**没有 `data_properties`、
-        `logic_properties` 与 `related_metrics`**，`comment` 只保留前 120 个字符。`limit` 默认 50、上限 200，响应带
+        `logic_properties`**，`comment` 只保留前 120 个字符。`limit` 默认 50、上限 200，响应带
         `total_count`（当前账号可见总数）与 `next_offset`（走完最后一页即不再出现，
         别自己用 `offset + len` 推）。单页内容超过约 30000 字符时提前截断，`next_offset`
         指向截断处，`notice` 说明原因。
@@ -482,7 +472,7 @@ components:
       description: |
         `get_object_types` 的入参。`ids` 可选：传了就是按 ID 取完整定义，不传就是按
         `offset` / `limit` 列举对象类索引。两种模式的条目形状**不同**——索引条目不含
-        字段、逻辑属性与指标；列举还会额外带 `total_count` 与 `next_offset`。
+        字段与逻辑属性；列举还会额外带 `total_count` 与 `next_offset`。
       properties:
         bkn_context:
           $ref: '../_shared/common.yaml#/components/schemas/BKNContext'
@@ -492,7 +482,7 @@ components:
         branch:
           type: string
           default: main
-          description: 对象类与关联指标所属的知识网络分支；省略时使用 main。
+          description: 对象类所属的知识网络分支；省略时使用 main。
         ids:
           type: array
           items:
@@ -586,13 +576,6 @@ components:
           nullable: true
           items:
             $ref: '#/components/schemas/RelationType'
-        action_types:
-          type: array
-          nullable: true
-          items:
-            $ref: '#/components/schemas/ActionType'
-        mounted_capabilities:
-          $ref: '#/components/schemas/MountedCapabilityCounts'
         object_type_count:
           type: integer
           description: |
@@ -602,48 +585,16 @@ components:
         relation_type_count:
           type: integer
           description: 该网络的关系类总数。出现条件同 `object_type_count`。
-        action_type_count:
-          type: integer
-          description: 该网络的行动类总数。出现条件同 `object_type_count`。
         notice:
           type: string
           description: |
             本次返回比所请求的级别少了什么，以及下一步指引。两种情形：
 
             - **导航壳**（`detail_level=brief`，或网络超过单次返回上限）：`object_types` /
-              `relation_types` / `action_types` 都回 `null`，这不表示该网络没有这些概念，
-              数量见三个 `*_count` 字段。
-            - **大纲**（返回超过约 30000 字符）：三个数组都在，对象类只给
+              `relation_types` 都回 `null`，这不表示该网络没有这些概念，
+              数量见两个 `*_count` 字段。
+            - **大纲**（返回超过约 30000 字符）：两个数组都在，对象类只给
               `data_property_count` / `logic_property_count`，不带属性列表。
-
-    MountedCapabilityCounts:
-      type: object
-      description: |
-        该知识网络已挂载的能力数量，按类型分。只回答「有没有、有多少」——要具体能力
-        用 [tool.yaml](tool.yaml) 的 `search_capabilities`，那里带名称、说明与调用所需的
-        `input_schema`。
-
-        **字段缺席表示这次没读到绑定、或调用方无权读该网络**，都不等于没挂：present 的
-        `total: 0` 才是「确实一个都没挂」。把两者合成一个值，会因为一次查询失败就告诉调用方
-        这个网络是空的。
-
-        **数的是挂载，不是你能调用的数量**：`search_capabilities` 还会按调用方能否看到所属
-        工具箱再筛一道，所以它返回的条数可能少于这里的计数，两者对不上是预期内的。要判断
-        「我能用哪些」以那条为准。
-      properties:
-        total:
-          type: integer
-          description: 已挂载能力总数。
-        skill:
-          type: integer
-          description: Skill 数量。用 `get_skill_content` 读、`execute_skill` 执行。
-        function:
-          type: integer
-          description: |
-            函数工具数量，含 `metadata_type=openapi` 的 API 工具。用 `execute_tool` 调用。
-        mcp_tool:
-          type: integer
-          description: MCP 工具数量。同样用 `execute_tool` 调用。
 
     ObjectTypesResponse:
       type: object
@@ -656,8 +607,7 @@ components:
             $ref: '#/components/schemas/ObjectType'
           description: |
             传了 `ids` 时是完整定义；**列举模式下是索引条目**，只有 `id` / `name` /
-            `comment`（只保留前 120 个字符，被截断时以「…」结尾）/ `tags` / `data_source`，`data_properties` / `logic_properties` /
-            `related_metrics` 一概不下发。要它们或完整说明把 `id` 传回本接口。
+            `comment`（只保留前 120 个字符，被截断时以「…」结尾）/ `tags` / `data_source`，`data_properties` / `logic_properties` 一概不下发。要它们或完整说明把 `id` 传回本接口。
         missing:
           type: array
           items:
@@ -720,8 +670,8 @@ components:
     ConceptGroup:
       type: object
       description: |
-        概念组。`get_kn_detail` 返回时嵌套的 `object_types` / `relation_types` /
-        `action_types` 一律被剥掉（它们是顶层数组的重复拷贝），只留 `object_type_ids`。
+        概念组。`get_kn_detail` 返回时嵌套的 `object_types` /
+        `relation_types` 一律被剥掉（它们是顶层数组的重复拷贝），只留 `object_type_ids`。
       properties:
         id:
           type: string
@@ -811,54 +761,6 @@ components:
             仅在组装本响应时读不到绑定资源才出现且为 true：由资源派生的字段
             （`data_source.name`、映射字段的显示名与类型、`condition_operations`）
             是「未知」而不是「没有」。资源读到了、或资源已被删除时都不下发。
-        related_metrics:
-          type: array
-          description: |
-            挂在该对象类下的已发布实例集合指标（`scope_type=object_type` 且
-            `scope_ref` 等于本对象类 ID）。仅 `get_object_types` 返回。选定后统一把
-            `id` 与固定版本传给 [logic-property.yaml](logic-property.yaml) 的
-            `query_metric`；对象指标不绑定为逻辑属性。
-          items:
-            $ref: '#/components/schemas/RelatedMetric'
-        related_metric_count:
-          type: integer
-          description: |
-            该对象类下的指标数。`get_kn_detail` 只给这个数，判断值不值得用
-            `get_object_types` 下钻拿 `related_metrics` 明细。
-
-    RelatedMetric:
-      type: object
-      description: |
-        对象类下可用指标的精简描述——够选指标，不含计算公式：口径在
-        MetricDefinition 里，由 `query_metric` 执行，调用方不该自己重写。
-      properties:
-        id:
-          type: string
-          description: 指标 ID，直接传给 `query_metric` 的 `metric_id`。
-        name:
-          type: string
-        comment:
-          type: string
-        metric_type:
-          type: string
-          description: 指标类型（如 `atomic`）。
-        unit:
-          type: string
-        unit_type:
-          type: string
-        scope_ref:
-          type: string
-          description: 统计主体对象类 ID，等于所在对象类的 `id`。
-        analysis_dimensions:
-          type: array
-          items:
-            type: string
-          description: 可用的分析维度名；传给 `query_metric` 时使用 `query.group_by` 属性引用。
-        time_dimension:
-          type: string
-          description: |
-            指标的时间属性名；为空表示该指标没有时间维度，`query_metric` 可以不传 `time`。
-
     DataProperty:
       type: object
       properties:
@@ -872,7 +774,7 @@ components:
           description: 显示名。summary 级别与 `get_object_types` 均不返回。
         type:
           type: string
-          description: 属性类型。除视图字段类型外，还有 metric / objective / event / trace / log / tool。
+          description: 属性类型。视图字段类型。
         comment:
           type: string
           description: 备注。summary 级别不返回。
@@ -905,7 +807,7 @@ components:
 
     LogicProperty:
       type: object
-      description: 工具型逻辑属性，值需要计算，不直接存在于数据源里；对象指标列在 `related_metrics`。
+      description: Cypher 取值的逻辑属性，值需要计算，不直接存在于数据源里。
       properties:
         name:
           type: string
@@ -915,15 +817,15 @@ components:
         type:
           type: string
           enum:
-            - tool
-          description: 逻辑属性类型，目前只支持 `tool`。
+            - cypher
+          description: 逻辑属性类型，目前只支持 `cypher`。
         comment:
           type: string
           description: 备注。summary 级别不返回。
         data_source:
           type: object
           additionalProperties: true
-          description: 取数配置。summary 级别不返回。
+          description: "取数配置，形如 `{type: cypher, statement}`。summary 级别不返回。"
         parameters:
           type: array
           items:
@@ -1034,28 +936,6 @@ components:
         display_name:
           type: string
           description: 显示名；未设置时为空串。
-
-    ActionType:
-      type: object
-      properties:
-        module_type:
-          type: string
-        id:
-          type: string
-        name:
-          type: string
-        tags:
-          type: array
-          items:
-            type: string
-        comment:
-          type: string
-        _score:
-          type: number
-          format: float
-        object_type_id:
-          type: string
-          description: 该行动类绑定的对象类 ID。
 
     ResourceInfo:
       type: object

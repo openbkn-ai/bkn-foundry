@@ -38,10 +38,10 @@ func (dc *DebugCollector) AddPropertyType(propertyName, propertyType string) {
 	dc.propertyTypes[propertyName] = propertyType
 }
 
-// RecordToolAgentRequest stores a ToolBox-tool parameter generation request.
-func (dc *DebugCollector) RecordToolAgentRequest(
+// RecordAgentRequest stores a parameter generation request.
+func (dc *DebugCollector) RecordAgentRequest(
 	propertyName string,
-	agentReq *interfaces.ToolDynamicParamsGeneratorReq,
+	agentReq *interfaces.LogicPropertyParamsGeneratorReq,
 ) {
 	// Store the Agent request structure directly.
 	dc.agentRequests[propertyName] = agentReq

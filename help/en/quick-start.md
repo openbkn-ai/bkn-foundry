@@ -83,13 +83,13 @@ After a successful browser login, the page states you can close the tab and expl
 openbkn config show
 ```
 
-Context Loader's tools (used by agents to query knowledge networks) are served **over MCP only** — it no longer registers a toolbox into the execution factory. To list the catalog:
+Context Loader's tools (used by agents to query knowledge networks) are served **over MCP only**. To list the catalog:
 
 ```bash
 openbkn context info
 ```
 
-(Use `openbkn context tools <kn-id>` for one knowledge network. Context Loader's tools do not appear in the execution factory's `/tool-box/list`; that is expected.)
+(Use `openbkn context tools <kn-id>` for one knowledge network.)
 
 ### Step 2: Connect a Database (register a Vega catalog)
 
@@ -448,7 +448,6 @@ openbkn call /api/vega-backend/v1/resources/query -X POST \
 | Enable semantic search in the cluster (ConfigMap) | [Enable BKN semantic search](manual/model.md#enable-bkn-semantic-search) |
 | Data virtualization & catalog management | [vega.md](manual/vega.md) |
 | MCP layered retrieval | [context-loader.md](manual/context-loader.md) |
-| Tools & skill management | [execution-factory.md](manual/execution-factory.md) |
 | Trace & evidence chain | [bkn-trace.md](manual/bkn-trace.md) |
 | Auth & security governance | [bkn-safe.md](manual/bkn-safe.md) |
 

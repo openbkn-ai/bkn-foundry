@@ -467,17 +467,15 @@ paths:
                           type: timestamp
                           display_name: timestamp
                       logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: pod的工具
+                      - name: pod_metric_count
+                        display_name: pod_metric_count
+                        type: cypher
+                        comment: 该 pod 的指标数
                         data_source:
-                          type: tool
-                          id: 657a114e-2061-4314-8853-f84afecc5113
+                          type: cypher
+                          statement: 'MATCH (p:pod {pod_ip: $pod_ip})-[:pod_has_metric]->(m) RETURN count(m)'
                         parameters:
-                        - name: Authorization
-                          value_from: input
-                        - name: string
+                        - name: pod_ip
                           value_from: property
                           value: pod_ip
                       - name: a_action
@@ -505,13 +503,6 @@ paths:
                       s_create_time: 2025-06-20 11:15:53.000
                       pod_node_name: node-111-175
                       pod_create_time: "1750389421667"
-                      tool_test:
-                        property_type: tool
-                        mapping_source_id: 657a114e-2061-4314-8853-f84afecc5113
-                        has_any_unfilled_params: false
-                        parameters:
-                          string: 192.169.37.17
-                        dynamic_params: {}
                       id: 1471
                       pod_delete_time: ""
                       pod_name: aladdin-tika-deploy-6564c49fbb-2nb9k
@@ -675,17 +666,15 @@ paths:
                           type: timestamp
                           display_name: timestamp
                       logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: pod的工具
+                      - name: pod_metric_count
+                        display_name: pod_metric_count
+                        type: cypher
+                        comment: 该 pod 的指标数
                         data_source:
-                          type: tool
-                          id: 657a114e-2061-4314-8853-f84afecc5113
+                          type: cypher
+                          statement: 'MATCH (p:pod {pod_ip: $pod_ip})-[:pod_has_metric]->(m) RETURN count(m)'
                         parameters:
-                        - name: Authorization
-                          value_from: input
-                        - name: string
+                        - name: pod_ip
                           value_from: property
                           value: pod_ip
                       - name: a_action
@@ -713,13 +702,6 @@ paths:
                       s_create_time: 2025-06-20 11:15:53.000
                       pod_node_name: node-111-175
                       pod_create_time: "1750389421667"
-                      tool_test:
-                        property_type: tool
-                        mapping_source_id: 657a114e-2061-4314-8853-f84afecc5113
-                        has_any_unfilled_params: false
-                        parameters:
-                          string: 192.169.37.17
-                        dynamic_params: {}
                       id: 1471
                       pod_delete_time: ""
                       pod_name: aladdin-tika-deploy-6564c49fbb-2nb9k
@@ -3217,38 +3199,23 @@ components:
         name:
           description: 名称。查看详情时返回。
           type: string
-    ToolProperty:
+    CypherProperty:
       description: |
-        工具型逻辑属性在实例数据中的取值：不是计算结果，而是调用该工具所需的参数。
-        实际取值需通过属性查询接口（/objects/properties）传入 dynamic_params 计算。
+        Cypher 逻辑属性在对象数据中的取值，仅在 include_logic_params=true 时返回：不是计算结果，而是计算所需的参数。
+        实际取值需通过属性查询接口（/objects/properties）计算，调用方在 dynamic_params 中补齐 inputs。
       required:
-      - property_type
-      - mapping_source_id
-      - has_any_unfilled_params
       - parameters
-      - dynamic_params
       type: object
       properties:
-        property_type:
-          description: 逻辑属性类型，当前只支持 tool。
-          enum:
-          - tool
-          type: string
-        mapping_source_id:
-          description: 预留字段，当前恒为空字符串。
-          type: string
-        has_any_unfilled_params:
-          description: 预留字段，当前恒为 false；是否需要动态参数以 dynamic_params 是否为空为准。
-          type: boolean
         parameters:
-          description: |
-            已由对象属性值或常量填好的参数。参数名含 `.` 时展开为嵌套对象（`a.b` → `{"a": {"b": ...}}`）。
+          description: 已由对象属性值或常量填好的参数，key 为参数名（语句中的 `$<name>`）。
           type: object
           additionalProperties: true
-        dynamic_params:
-          description: 需调用方在属性查询时通过 dynamic_params 传入的参数，value 为参数定义；参数名含 `.` 时同样展开为嵌套对象。
-          type: object
-          additionalProperties: true
+        inputs:
+          description: 需调用方在属性查询时通过 dynamic_params 传入的参数定义。没有这类参数时省略。
+          type: array
+          items:
+            $ref: '#/components/schemas/Parameter'
     ObjectTypeDetail:
       description: 节点（对象类）信息
       required:
@@ -3412,7 +3379,9 @@ components:
           description: 属性显示名
           type: string
         type:
-          description: 逻辑属性类型，当前只支持 tool。
+          description: 逻辑属性类型，当前只支持 cypher。
+          enum:
+          - cypher
           type: string
         comment:
           description: 属性描述
@@ -3432,19 +3401,17 @@ components:
       description: 数据来源
       required:
       - type
-      - id
+      - statement
       type: object
       properties:
         type:
           description: 数据来源类型
           enum:
-          - tool
+          - cypher
           type: string
-        id:
-          description: 数据来源ID
-          type: string
-        name:
-          description: 名称。查看详情时返回。
+        statement:
+          description: |
+            内联 Cypher 语句。从参数 `$<name>` 绑定的对象实例出发，只读，返回一列、至多一行的标量。
           type: string
     Parameter:
       oneOf:
@@ -3636,7 +3603,7 @@ components:
       type: object
       properties:
         objects:
-          description: 子图中参与关系的对象map，key是对象id，value是对象信息。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 子图中参与关系的对象map，key是对象id，value是对象信息。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ObjectInfoInSubgraph'
@@ -3646,7 +3613,7 @@ components:
           items:
             $ref: '#/components/schemas/RelationPath'
         isolated_objects:
-          description: 子图中未建立关系的孤立对象map，key是对象id，value是对象信息。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 子图中未建立关系的孤立对象map，key是对象id，value是对象信息。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ObjectInfoInSubgraph'
@@ -3818,7 +3785,7 @@ components:
           $ref: '#/components/schemas/ObjectTypeDetail'
           description: 对象类信息
         datas:
-          description: 对象实例数据。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 对象实例数据。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: array
           items:
             $ref: '#/components/schemas/ObjectInfo'
@@ -3870,7 +3837,7 @@ components:
       type: object
       properties:
         datas:
-          description: 对象实例数据。数据属性为原值；逻辑属性为工具执行结果（配置了 data_source.result_path 时为按该 JSONPath 提取后的值，可为任意 JSON），提取失败时为 null
+          description: 对象实例数据。数据属性为原值；逻辑属性为其 Cypher 语句的结果（单个标量），无结果时为 null
           type: array
           items:
             $ref: '#/components/schemas/ObjectPropertyValue'
@@ -3933,7 +3900,7 @@ components:
         - type: number
         - type: boolean
         - type: integer
-        - $ref: '#/components/schemas/ToolProperty'
+        - $ref: '#/components/schemas/CypherProperty'
     ObjectInfoInSubgraph:
       description: 子图中的对象信息
       required:
@@ -3957,7 +3924,7 @@ components:
             - type: number
             - type: boolean
             - type: integer
-            - $ref: '#/components/schemas/ToolProperty'
+            - $ref: '#/components/schemas/CypherProperty'
         _instance_id:
           description: 对象实例id：对象类id-根据联合主键生成的对象id。默认返回，当 exclude_system_properties 排除时，不返回。
           type: string
@@ -3985,7 +3952,7 @@ components:
         _display:
           description: 对象实例的显示属性值。显示属性只选一个，所以这里直接展示值即可。默认返回，当 exclude_system_properties 排除时，不返回。
       additionalProperties:
-        description: 属性值。数据属性为原值；逻辑属性为工具执行结果，可为任意 JSON（含数组），提取失败时为 null。
+        description: 属性值。数据属性为原值；逻辑属性为其 Cypher 语句的结果（单个标量），无结果时为 null。
     PropertyQueryBody:
       description: 属性查询请求体
       required:

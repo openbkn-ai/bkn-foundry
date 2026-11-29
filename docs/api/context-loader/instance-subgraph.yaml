@@ -80,7 +80,7 @@ paths:
 
         **取主键**：子图对象的主键在 `_instance_identity` 里，与
         `query_object_instance` 同名同义。要把子图结果喂给
-        [action.yaml](action.yaml) 或 [logic-property.yaml](logic-property.yaml) 时，
+        [logic-property.yaml](logic-property.yaml) 时，
         从这里取键值对，不要自己拼。
       parameters:
         - name: kn_id
@@ -217,7 +217,7 @@ paths:
         跳数内没有关联」。不要因为它有值就重试或改问法。
 
         **取主键**：与 `query_instance_subgraph` 一致，对象主键在 `_instance_identity`
-        里，可直接喂给 [action.yaml](action.yaml) 或
+        里，可直接喂给
         [logic-property.yaml](logic-property.yaml)。
       parameters:
         - name: kn_id

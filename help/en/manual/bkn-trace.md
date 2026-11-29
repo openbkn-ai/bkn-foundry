@@ -324,7 +324,7 @@ openbkn agent trace conv-xyz789 --pretty
 | --- | --- |
 | `agent` | Top-level agent turn (root span) |
 | `retrieval` | Context retrieval from BKN / knowledge network |
-| `tool` | Tool invocation via Execution Factory |
+| `tool` | Tool invocation (emitted only when the Professional edition's Execution Factory is installed) |
 | `llm` | LLM inference call (prompt → completion) |
 | `memory` | Memory read/write operations |
 | `policy` | Policy evaluation (permission checks, guardrails) |

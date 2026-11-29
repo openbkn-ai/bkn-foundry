@@ -142,7 +142,7 @@ func TestScoreIsOnlyReturnedForExplicitFullPropertySearch(t *testing.T) {
 func TestLogicPropertyRequiresEveryPropertyInputToBeFull(t *testing.T) {
 	objectType := accessPlanObjectType()
 	objectType.LogicProperties = []*interfaces.LogicProperty{{
-		Name: "risk_label", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+		Name: "risk_label", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 		Parameters: []interfaces.Parameter{{
 			Name: "mobile", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_PROP, Value: "mobile",
 		}},

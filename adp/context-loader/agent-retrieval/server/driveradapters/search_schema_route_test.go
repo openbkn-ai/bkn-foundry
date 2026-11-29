@@ -32,13 +32,10 @@ func TestRestPublicHandler_RegistersSearchSchemaRoute(t *testing.T) {
 			Hydra:                          stubPublicHydra{},
 			MCPHandler:                     http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 			KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-			KnActionRecallHandler:          stubActionRecallHandler{},
 			KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 			KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 			KnSearchHandler:                stubKnSearchHandler{},
 			KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-			KnSkillsHandler:                stubKnSkillsHandler{},
-			KnToolsHandler:                 stubKnToolsHandler{},
 			LifecycleClient:                inProcessLifecycleClient(t),
 			Logger:                         logger.DefaultLogger(),
 		}

@@ -4,7 +4,10 @@
     "properties": {
       "response_format": {
         "type": "string",
-        "enum": ["json", "toon"],
+        "enum": [
+          "json",
+          "toon"
+        ],
         "default": "toon",
         "description": "文本格式：json 或 toon，默认 toon"
       },
@@ -26,7 +29,10 @@
       },
       "direction": {
         "type": "string",
-        "enum": ["asc", "desc"],
+        "enum": [
+          "asc",
+          "desc"
+        ],
         "description": "排序方向，默认 desc"
       }
     }
@@ -40,10 +46,22 @@
         "items": {
           "type": "object",
           "properties": {
-            "id": { "type": "string", "description": "知识网络 ID（即 kn_id，供其余查询工具使用）" },
-            "name": { "type": "string", "description": "知识网络名称" },
-            "description": { "type": "string", "description": "描述" },
-            "module_type": { "type": "string", "description": "模块类型" }
+            "id": {
+              "type": "string",
+              "description": "知识网络 ID（即 kn_id，供其余查询工具使用）"
+            },
+            "name": {
+              "type": "string",
+              "description": "知识网络名称"
+            },
+            "description": {
+              "type": "string",
+              "description": "描述"
+            },
+            "module_type": {
+              "type": "string",
+              "description": "模块类型"
+            }
           },
           "additionalProperties": true
         }

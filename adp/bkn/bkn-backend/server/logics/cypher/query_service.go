@@ -77,6 +77,8 @@ func NewCypherQueryService(appSetting *common.AppSetting) interfaces.CypherQuery
 			proxies: proxies,
 			vba:     logics.VBA,
 		}
+		// The object type service runs a logic property's statement with explain when it saves it.
+		object_type.RegisterCypherQueryService(cypherQueryServiceInst)
 	})
 	return cypherQueryServiceInst
 }

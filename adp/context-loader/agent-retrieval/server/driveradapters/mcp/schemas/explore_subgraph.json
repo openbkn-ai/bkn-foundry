@@ -156,7 +156,9 @@
   },
   "output_schema": {
     "type": "object",
-    "required": ["is_sorted"],
+    "required": [
+      "is_sorted"
+    ],
     "properties": {
       "objects": {
         "type": "object",
@@ -187,7 +189,9 @@
       "warnings": {
         "type": "array",
         "minItems": 1,
-        "items": {"type": "string"},
+        "items": {
+          "type": "string"
+        },
         "description": "起点查询产生的告警。没有告警时省略。"
       }
     }

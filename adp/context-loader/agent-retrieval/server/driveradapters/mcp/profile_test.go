@@ -62,7 +62,7 @@ func listedToolNames(t *testing.T, srv *server.MCPServer) []string {
 
 func compactServer(t *testing.T, locale string) *server.MCPServer {
 	t.Helper()
-	srv, _ := newMCPServerForProfile(nil, locale, defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(nil, locale, compactProfile)
 	return srv
 }
 
@@ -71,10 +71,10 @@ func compactServer(t *testing.T, locale string) *server.MCPServer {
 func TestCompactProfilePublishesExactlyItsToolList(t *testing.T) {
 	want := []string{
 		"bkn_finish_interaction", "bkn_start_interaction",
-		"describe_native_tool", "drill_through_metric",
+		"describe_native_tool",
 		"execute_native_tool",
 		"get_kn_detail", "list_knowledge_networks",
-		"query_instance_subgraph", "query_metric", "query_object_instance",
+		"query_instance_subgraph", "query_object_instance",
 		"run_cypher",
 		"search_instance", "search_native_tools", "search_schema",
 	}
@@ -92,45 +92,6 @@ func TestCompactProfilePublishesExactlyItsToolList(t *testing.T) {
 	}
 }
 
-func TestMetricToolsDoNotAdvertiseAnApp(t *testing.T) {
-	// A leftover deployment setting must not turn the metric result into an
-	// interactive MCP resource after the app integration is removed.
-	t.Setenv("MCP_METRIC_APP_HTML_URL", "http://example.test/metric-analysis-mcp.html")
-	for name, makeServer := range map[string]func() *server.MCPServer{
-		"full": func() *server.MCPServer {
-			srv, _ := newMCPServerForLocale(nil, "en-US")
-			return srv
-		},
-		"compact": func() *server.MCPServer { return compactServer(t, "en-US") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := makeServer()
-			names := listedToolNames(t, srv)
-			for _, tool := range []string{"query_metric", "drill_through_metric"} {
-				if !slices.Contains(names, tool) {
-					t.Fatalf("%s missing from tools/list: %v", tool, names)
-				}
-			}
-			listed, err := json.Marshal(rpc(t, srv, "tools/list", map[string]any{}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(listed), "resourceUri") || strings.Contains(string(listed), "ui://openbkn/object-metric-analysis") {
-				t.Fatalf("metric tool still advertises an MCP App: %s", listed)
-			}
-			if response, ok := rpc(t, srv, "resources/list", map[string]any{}).(mcpsdk.JSONRPCResponse); ok {
-				resources, err := json.Marshal(response.Result)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if strings.Contains(string(resources), "ui://openbkn/object-metric-analysis") {
-					t.Fatalf("metric MCP App resource is still listed: %s", resources)
-				}
-			}
-		})
-	}
-}
-
 func TestCompactProfileRefusesUnpublishedToolsLikeUnknownOnes(t *testing.T) {
 	srv := compactServer(t, "zh-CN")
 	unknown := rpc(t, srv, "tools/call", map[string]any{"name": "no_such_tool", "arguments": map[string]any{}})
@@ -138,7 +99,7 @@ func TestCompactProfileRefusesUnpublishedToolsLikeUnknownOnes(t *testing.T) {
 	if !ok {
 		t.Fatalf("unknown tool: expected a JSON-RPC error, got %#v", unknown)
 	}
-	for _, hidden := range []string{toolKeyGetObjectTypes, toolKeyExecuteAction, "run_code"} {
+	for _, hidden := range []string{toolKeyGetObjectTypes} {
 		t.Run(hidden, func(t *testing.T) {
 			got := rpc(t, srv, "tools/call", map[string]any{"name": hidden, "arguments": map[string]any{}})
 			refused, ok := got.(mcpsdk.JSONRPCError)
@@ -238,9 +199,6 @@ func TestCompactInfoAgreesWithToolsList(t *testing.T) {
 			}
 			if info.ToolCount != len(info.Tools) {
 				t.Fatalf("tool_count = %d, want %d", info.ToolCount, len(info.Tools))
-			}
-			if info.ToolkitVersion != "" {
-				t.Fatalf("compact info must not carry a sandbox toolkit version, got %q", info.ToolkitVersion)
 			}
 		})
 	}

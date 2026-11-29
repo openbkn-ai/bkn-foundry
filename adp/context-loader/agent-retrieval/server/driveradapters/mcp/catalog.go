@@ -58,7 +58,7 @@ func newNativeCatalog(b *toolBuilder) *nativeCatalog {
 		if !isBusinessTool(name) {
 			continue
 		}
-		if _, published := compactProfile.published[name]; published {
+		if compactProfile.publishes(name) {
 			continue
 		}
 		if _, gateway := gatewayTools[name]; gateway {

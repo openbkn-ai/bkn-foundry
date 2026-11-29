@@ -15,7 +15,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // setAsideKnDetailBudget lifts the character limit for a test written against the
@@ -35,7 +34,6 @@ func propertyHeavyNetwork() *interfaces.KnowledgeNetworkDetail {
 		Name:          "供应链",
 		Comment:       "采购、库存与交付",
 		ConceptGroups: []*interfaces.ConceptGroup{{ID: "cg-1", Name: "采购", Comment: "采购订单与供应商"}},
-		ActionTypes:   []*interfaces.ActionType{{ID: "at-1", Name: "下单"}},
 	}
 	for i := range 60 {
 		o := &interfaces.ObjectType{
@@ -70,7 +68,7 @@ func callKnDetail(t *testing.T, detail *interfaces.KnowledgeNetworkDetail, args 
 	t.Helper()
 	access := &grantingSchemaAccess{}
 	bkn := &stubMetricBknBackend{detail: detail}
-	handler := handleGetKnDetail(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil), access, stubKnAuthz{})
+	handler := handleGetKnDetail(bkn, access)
 	result, err := handler(context.Background(), mcpReq(args))
 	if err != nil || result.IsError {
 		t.Fatalf("get_kn_detail failed: %v %+v", err, result)
@@ -171,7 +169,7 @@ func TestKnDetailBriefAnswersWithTheShellOutright(t *testing.T) {
 	if m["name"] != "medical" {
 		t.Fatalf("name = %v, want the network's", m["name"])
 	}
-	for _, field := range []string{"object_types", "relation_types", "action_types"} {
+	for _, field := range []string{"object_types", "relation_types"} {
 		if got, present := m[field]; !present || got != nil {
 			t.Fatalf("%s should be present and null, got %v", field, got)
 		}

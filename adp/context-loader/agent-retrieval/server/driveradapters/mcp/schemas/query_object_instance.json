@@ -219,7 +219,10 @@
       },
       "paging_mode": {
         "type": "string",
-        "enum": ["single", "cursor"],
+        "enum": [
+          "single",
+          "cursor"
+        ],
         "description": "省略或指定 single 时只查一页。要用游标翻页，首屏和续页都指定 cursor。"
       },
       "cursor": {
@@ -245,11 +248,16 @@
   },
   "output_schema": {
     "type": "object",
-    "required": ["is_sorted"],
+    "required": [
+      "is_sorted"
+    ],
     "properties": {
       "query_source": {
         "type": "string",
-        "enum": ["local_index", "source"],
+        "enum": [
+          "local_index",
+          "source"
+        ],
         "description": "Vega 实际查询来源：local_index 表示资源本地索引，source 表示数据源；未执行资源查询时省略。该字段不用于决定分页，续页应使用 cursor。"
       },
       "is_sorted": {
@@ -258,7 +266,9 @@
       },
       "warnings": {
         "type": "array",
-        "items": {"type": "string"},
+        "items": {
+          "type": "string"
+        },
         "description": "Vega 返回的查询警告。API 资源收到非空 sort 时会说明排序请求已被忽略。"
       },
       "datas": {
@@ -268,7 +278,12 @@
           "type": "object",
           "properties": {
             "_display": {
-              "type": ["string", "number", "boolean", "null"],
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
               "description": "给人看的展示名，由服务端按对象类的展示字段挑出；类型随展示字段而变（数值、布尔或日期等字符串），该行展示字段为空时为 null。"
             },
             "_instance_id": {
@@ -289,7 +304,11 @@
         "type": "object",
         "additionalProperties": {
           "type": "string",
-          "enum": ["schema", "masked", "full"]
+          "enum": [
+            "schema",
+            "masked",
+            "full"
+          ]
         }
       },
       "total_count": {
@@ -312,11 +331,21 @@
             "type": "object",
             "description": "受限的对象类。name 仅在当前账号可查看该对象类定义时给出。",
             "properties": {
-              "type": {"type": "string"},
-              "id": {"type": "string"},
-              "kn_id": {"type": "string"},
-              "ot_id": {"type": "string"},
-              "name": {"type": "string"}
+              "type": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kn_id": {
+                "type": "string"
+              },
+              "ot_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
             }
           },
           "shortfalls": {
@@ -327,11 +356,25 @@
               "properties": {
                 "scope": {
                   "type": "string",
-                  "enum": ["grant", "row_filter", "property_grants"],
+                  "enum": [
+                    "grant",
+                    "row_filter",
+                    "property_grants"
+                  ],
                   "description": "property_grants：properties 中的字段拿不到原始值（已脱敏或只可见字段名）；row_filter：行访问范围收窄了结果，结果可能不完整，但不代表一定缺数据；grant：缺少基础操作权限。"
                 },
-                "operations": {"type": "array", "items": {"type": "string"}},
-                "properties": {"type": "array", "items": {"type": "string"}},
+                "operations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "properties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "request_permission_url": {
                   "type": "string",
                   "description": "Studio 权限申请地址。以 http 开头时可直接给用户点击；以 / 开头时是相对 Studio 所在主机的路径，不要自行拼接域名，请用户在 BKN Studio 中打开。没有此字段时请用户联系管理员。"

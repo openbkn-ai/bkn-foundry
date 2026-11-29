@@ -6,6 +6,13 @@
 
 package interfaces
 
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+)
+
 // SearchSchemaReq search_schema standard request
 type SearchSchemaReq struct {
 	XAccountID   string `json:"-" header:"x-account-id"`
@@ -41,18 +48,49 @@ type SearchSchemaScope struct {
 	ConceptGroups        []string `json:"concept_groups,omitempty"`
 	IncludeObjectTypes   *bool    `json:"include_object_types,omitempty" default:"true"`
 	IncludeRelationTypes *bool    `json:"include_relation_types,omitempty" default:"true"`
-	IncludeActionTypes   *bool    `json:"include_action_types,omitempty" default:"true"`
-	IncludeMetricTypes   *bool    `json:"include_metric_types,omitempty" default:"true"`
+	// ExtraFlags are the other include_* switches the request carried, by
+	// name. The core reads none of them; the concept kinds an extension
+	// registers claim theirs (see extension/conceptkind).
+	ExtraFlags map[string]bool `json:"-"`
+}
+
+// UnmarshalJSON reads the core's switches and keeps every other boolean
+// include_* switch for the extension's concept kinds.
+func (s *SearchSchemaScope) UnmarshalJSON(data []byte) error {
+	type plain SearchSchemaScope
+	if err := jsoncodec.Unmarshal(data, (*plain)(s)); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := jsoncodec.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	s.ExtraFlags = nil
+	for name, value := range raw {
+		if !strings.HasPrefix(name, "include_") || name == "include_object_types" || name == "include_relation_types" {
+			continue
+		}
+		var flag bool
+		if err := jsoncodec.Unmarshal(value, &flag); err != nil {
+			continue
+		}
+		if s.ExtraFlags == nil {
+			s.ExtraFlags = map[string]bool{}
+		}
+		s.ExtraFlags[name] = flag
+	}
+	return nil
 }
 
 // SearchSchemaResp search_schema standard response
 type SearchSchemaResp struct {
 	ObjectTypes   []any `json:"object_types"`
 	RelationTypes []any `json:"relation_types"`
-	ActionTypes   []any `json:"action_types"`
-	MetricTypes   []any `json:"metric_types"`
 	// Message is what retrieval says about this result: object_types ids that
 	// matched nothing, or object types returned without properties because
 	// their schema could not be read in time. Omitted when there is nothing to say.
 	Message string `json:"message,omitempty"`
+	// Extra holds the concept lists an extension contributes, written after the
+	// fields above under their own keys. Empty without an extension.
+	Extra ExtraConcepts `json:"-"`
 }

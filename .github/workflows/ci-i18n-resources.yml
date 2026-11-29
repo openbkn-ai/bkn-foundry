@@ -17,7 +17,6 @@ on:
       - 'adp/context-loader/agent-retrieval/server/driveradapters/mcp/schemas/**'
       - 'bkn-trace/agent-observability/locale/**'
       - 'infra/**/app/commons/i18n/**'
-      - 'infra/sandbox/sandbox_control_plane/src/shared/i18n/**'
       - 'tools/check_i18n_catalogs.py'
       - 'tools/test_check_i18n_catalogs.py'
       - '.github/workflows/ci-i18n-resources.yml'
@@ -32,7 +31,6 @@ on:
       - 'adp/context-loader/agent-retrieval/server/driveradapters/mcp/schemas/**'
       - 'bkn-trace/agent-observability/locale/**'
       - 'infra/**/app/commons/i18n/**'
-      - 'infra/sandbox/sandbox_control_plane/src/shared/i18n/**'
       - 'tools/check_i18n_catalogs.py'
       - 'tools/test_check_i18n_catalogs.py'
       - '.github/workflows/ci-i18n-resources.yml'
@@ -64,10 +62,6 @@ jobs:
 
       - name: Validate Context Loader locale catalogs
         working-directory: adp/context-loader/agent-retrieval
-        run: go test ./server/locale
-
-      - name: Validate Operator Integration locale catalogs
-        working-directory: adp/execution-factory/operator-integration
         run: go test ./server/locale
 
       - name: Validate Agent Observability locale catalogs

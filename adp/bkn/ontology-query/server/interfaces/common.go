@@ -81,6 +81,8 @@ type ResourceInfo struct {
 	BoxID      string `json:"box_id,omitempty"`
 	ToolID     string `json:"tool_id,omitempty"`
 	ResultPath string `json:"result_path,omitempty"`
+	// Statement is the read-only Cypher statement of a cypher logic property.
+	Statement string `json:"statement,omitempty"`
 }
 
 type CommonInfo struct {

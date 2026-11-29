@@ -19,7 +19,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 type detailRESTBackend struct {
@@ -56,18 +55,6 @@ func (b *detailRESTBackend) GetObjectTypeDetail(_ context.Context, _ string, ids
 	return found, nil
 }
 
-func (b *detailRESTBackend) ListKNCapabilities(context.Context, string, string, string) ([]*interfaces.CapabilityRef, error) {
-	return nil, nil
-}
-
-func (b *detailRESTBackend) ListMetricsByObjectTypes(context.Context, string, []string) ([]*interfaces.RelatedMetric, error) {
-	return nil, nil
-}
-
-type allowReads struct{}
-
-func (allowReads) AuthorizeRead(context.Context, string) error { return nil }
-
 type grantAll struct{ properties int }
 
 func (g grantAll) GetObjectTypeSchema(context.Context, string, string) (*interfaces.ObjectTypeSchemaResp, error) {
@@ -102,9 +89,7 @@ func getKnDetailRESTFrom(t *testing.T, backend *detailRESTBackend, properties in
 	gin.SetMode(gin.TestMode)
 	handler := &knQueryToolsHandler{
 		bknBackend:   backend,
-		metrics:      knmetrics.NewKnMetricsServiceWith(nil, backend, nil),
 		schemaAccess: grantAll{properties: properties},
-		knAuthz:      allowReads{},
 	}
 	router := gin.New()
 	router.POST("/kn/get_kn_detail", handler.GetKnDetail)
@@ -158,9 +143,7 @@ func TestGetKnDetailRESTNarrowsWithinTheCharacterLimitInTOON(t *testing.T) {
 	backend := &detailRESTBackend{detail: restNetwork(60, 40)}
 	handler := &knQueryToolsHandler{
 		bknBackend:   backend,
-		metrics:      knmetrics.NewKnMetricsServiceWith(nil, backend, nil),
 		schemaAccess: grantAll{properties: 40},
-		knAuthz:      allowReads{},
 	}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
