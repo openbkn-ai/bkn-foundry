@@ -128,8 +128,8 @@ type ObjectTypeSampleData struct {
 // Parameters are the values already known (a property of the instance, or a constant), and
 // Inputs are the parameters the caller supplies in dynamic_params.
 type CypherProperty struct {
-	Parameters map[string]any
-	Inputs     []Parameter
+	Parameters map[string]any `json:"parameters"`
+	Inputs     []Parameter    `json:"inputs,omitempty"`
 }
 
 type Filter struct {
