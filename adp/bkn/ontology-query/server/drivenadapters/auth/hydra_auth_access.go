@@ -44,6 +44,30 @@ var (
 	ErrMetricOAuthUnavailable = errors.New("OAuth introspection unavailable")
 )
 
+// MetricOAuthFailure carries only operator-safe diagnostics about introspection.
+type MetricOAuthFailure struct {
+	Reason         string
+	UpstreamStatus int
+}
+
+func (*MetricOAuthFailure) Error() string { return ErrMetricOAuthUnavailable.Error() }
+func (*MetricOAuthFailure) Unwrap() error { return ErrMetricOAuthUnavailable }
+
+func metricOAuthTransportFailure(err error) *MetricOAuthFailure {
+	var networkError net.Error
+	var dnsError *net.DNSError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return &MetricOAuthFailure{Reason: "canceled"}
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
+		return &MetricOAuthFailure{Reason: "timeout"}
+	case errors.As(err, &dnsError):
+		return &MetricOAuthFailure{Reason: "dns_failure"}
+	default:
+		return &MetricOAuthFailure{Reason: "transport_failure"}
+	}
+}
+
 type objectMetricHydraAuth struct {
 	endpoint string
 	client   *http.Client
@@ -77,19 +101,24 @@ func (h objectMetricHydraAuth) VerifyToken(ctx context.Context, c *gin.Context) 
 	body := url.Values{"token": {fields[1]}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, h.endpoint, strings.NewReader(body))
 	if err != nil {
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+		return hydra.Visitor{}, &MetricOAuthFailure{Reason: "invalid_configuration"}
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := h.client.Do(request)
 	if err != nil {
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+		return hydra.Visitor{}, metricOAuthTransportFailure(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+		return hydra.Visitor{}, &MetricOAuthFailure{Reason: "upstream_status", UpstreamStatus: response.StatusCode}
 	}
 	const maxIntrospectionBytes = 64 << 10
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes+1))
+	if err != nil {
+		failure := metricOAuthTransportFailure(err)
+		failure.UpstreamStatus = response.StatusCode
+		return hydra.Visitor{}, failure
+	}
 	var info struct {
 		Active   *bool  `json:"active"`
 		Subject  string `json:"sub"`
@@ -98,14 +127,14 @@ func (h objectMetricHydraAuth) VerifyToken(ctx context.Context, c *gin.Context) 
 			VisitorType hydra.VisitorType `json:"visitor_type"`
 		} `json:"ext"`
 	}
-	if err != nil || len(raw) > maxIntrospectionBytes || jsoncodec.Unmarshal(raw, &info) != nil || info.Active == nil {
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+	if len(raw) > maxIntrospectionBytes || jsoncodec.Unmarshal(raw, &info) != nil || info.Active == nil {
+		return hydra.Visitor{}, &MetricOAuthFailure{Reason: "invalid_response", UpstreamStatus: response.StatusCode}
 	}
 	if !*info.Active {
 		return hydra.Visitor{}, ErrInactiveMetricToken
 	}
 	if strings.TrimSpace(info.Subject) == "" {
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+		return hydra.Visitor{}, &MetricOAuthFailure{Reason: "invalid_response", UpstreamStatus: response.StatusCode}
 	}
 	kind := info.Ext.VisitorType
 	if info.Subject == info.ClientID {
@@ -116,7 +145,7 @@ func (h objectMetricHydraAuth) VerifyToken(ctx context.Context, c *gin.Context) 
 		kind = hydra.VisitorType_User
 	case hydra.VisitorType_User, hydra.VisitorType_App, hydra.VisitorType_Anonymous:
 	default:
-		return hydra.Visitor{}, ErrMetricOAuthUnavailable
+		return hydra.Visitor{}, &MetricOAuthFailure{Reason: "invalid_response", UpstreamStatus: response.StatusCode}
 	}
 	return hydra.Visitor{ID: info.Subject, Type: kind, ClientID: info.ClientID}, nil
 }

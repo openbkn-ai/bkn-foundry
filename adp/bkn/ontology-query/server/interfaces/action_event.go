@@ -165,6 +165,8 @@ func ScalarText(value any) (string, bool) {
 	switch v := value.(type) {
 	case string:
 		return v, true
+	case ObjectMetricPublicErrorDetail:
+		return string(v), true
 	case json.Number:
 		return v.String(), true
 	case float64:

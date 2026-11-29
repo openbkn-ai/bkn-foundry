@@ -190,6 +190,11 @@ func (r *restHandler) verifyObjectMetricOAuth(ctx context.Context, c *gin.Contex
 		replyObjectMetricFailureV1(c, ctx, httperrors.NewHTTPError(ctx, http.StatusUnauthorized, httperrors.PublicError_Unauthorized))
 	} else if err != nil {
 		replyObjectMetricFailureV1(c, ctx, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, httperrors.PublicError_ServiceUnavailable))
+		var failure *metricauth.MetricOAuthFailure
+		if errors.As(err, &failure) {
+			logger.Warnf("object metric OAuth introspection failed: route=%s request_id=%s reason=%s upstream_status=%d",
+				c.FullPath(), c.Writer.Header().Get(common.HeaderBKNRequestID), failure.Reason, failure.UpstreamStatus)
+		}
 	}
 	return visitorInfo, err
 }
