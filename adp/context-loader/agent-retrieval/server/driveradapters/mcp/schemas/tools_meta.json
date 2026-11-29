@@ -90,11 +90,11 @@
     "group": "query",
     "group_title": "知识网络数据查询",
     "order": 230,
-    "description": "针对实例批量计算对象类上已经定义的逻辑属性值。逻辑属性由对象类独立管理，可由工具、函数等能力实现；对象指标始终使用 query_metric 查询。",
+    "description": "针对实例批量计算对象类上已经定义的逻辑属性值。逻辑属性是对象类上的一条只读 Cypher 语句，按实例主键起算，返回单个标量值。",
     "gateway": {
       "summary": "为给定实例计算对象类上已经定义的逻辑属性值。",
       "use_when": "要算某几个具体实例的逻辑属性，例如某个订单的毛利率。",
-      "not_for": "对象指标用 query_metric；普通字段直接用 query_object_instance。",
+      "not_for": "普通字段直接用 query_object_instance。",
       "next_step": "逻辑属性名与参数定义取自 get_object_types；实例标识取自查询结果。",
       "keywords": [
         "逻辑属性",

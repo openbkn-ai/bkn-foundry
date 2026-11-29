@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: 上下文加载 · 逻辑属性求值 API
   description: |
-    批量求一批对象实例的工具型**逻辑属性**（`tool`）值。
+    批量求一批对象实例的**逻辑属性**值。逻辑属性是对象类上的一条只读 Cypher 语句，按实例主键起算，返回单个标量值，所有版本都可用，不依赖执行工厂。
 
     逻辑属性不直接存在于数据源里，需要带参数计算，而参数往往藏在用户的自然语言里
     （「最近一年」→ 时间窗、「按省份」→ 分析维度）。本接口先用大模型把 `query`
@@ -12,11 +12,6 @@ info:
     对象类有哪些逻辑属性、各自需要什么参数，看
     [kn-explore.yaml](kn-explore.yaml) 的 `get_object_types` 返回的
     `logic_properties[].parameters`。
-
-    同一份文件里还有 `POST /kn/query_metric`：对象指标只支持实例集合，始终按
-    `metric_id` 与不可变的对象指标 V1 版本通过该接口取数，不绑定为逻辑属性。
-    已建模的指标一律不该在查询里重写口径。指标清单来自 `get_object_types`
-    返回的 `related_metrics`。
 
     **认证**：`Authorization: Bearer <token>`（OAuth access token 或 `bak_` AppKey）。
   version: 0.1.4
@@ -55,7 +50,7 @@ paths:
             schema:
               $ref: '#/components/schemas/ResolveLogicPropertiesRequest'
             examples:
-              工具型属性求值:
+              Cypher 属性求值:
                 value:
                   kn_id: kn_medical
                   ot_id: ot_company
@@ -123,7 +118,7 @@ paths:
         `related_metrics` 里选定 `metric_id` 和 `version` → 本接口计算。
 
         对象指标只支持实例集合，统一走本接口；`logic-property-resolver` 只负责独立的
-        工具型逻辑属性。指标参数由调用方显式给出，不经大模型。
+        Cypher 逻辑属性。指标参数由调用方显式给出，不经大模型。
 
         `version` 必填，必须使用已发布、不可变的版本；`query` 只包含定义允许的
         运行时选择（过滤条件、分析维度、毫秒时间范围）。固定口径和统计
@@ -574,7 +569,7 @@ components:
           type: array
           items:
             type: string
-          description: 要求值的工具型逻辑属性名列表（`tool`）。对象指标请使用 `query_metric`。
+          description: 要求值的逻辑属性名列表（`cypher`）。
         additional_context:
           type: string
           description: |

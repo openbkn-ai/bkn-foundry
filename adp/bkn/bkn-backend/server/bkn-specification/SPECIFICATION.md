@@ -91,12 +91,12 @@ bkn_spec: "3.0"
 | 小节内的表格与 YAML 块 | 每个小节至多一张表或一个 YAML 块；YAML 必须合法 | 第二张表或第二个块（忽略）；YAML 不合法（小节视为空） |
 | 行动意图 | frontmatter `action_intent` | `action_type` 字段；`Bound Object` 表的 `Action Type` 列 |
 | 行动的工具 | `### Action Source`，列 `BoxID`、`ToolID`、`McpID`、`ToolName` | `### Tool Configuration`；列 `Box ID`、`Toolbox ID`、`Tool ID`、`MCP ID`、`Mcp ID`、`Tool Name` |
-| 逻辑属性 | `####` 子项写法；Source 列 `BoxID`、`ToolID`、`ResultPath` | 无 `####` 的扁平表；列 `Box ID`、`Toolbox ID`、`Tool ID`、`Result Path` |
+| 逻辑属性 | `####` 子项写法；Source 列 `Source Type`、`Source ID`、`Source Name`，语句写在 `**Statement**` 的 `cypher` 代码块 | 无 `####` 的扁平表；已退役的 `tool` 来源列 `Box ID`、`Toolbox ID`、`Tool ID`、`Result Path` |
 | 参数表 | 列 `Name`、`ValueFrom` | 列 `Parameter`、`Value From`、`Binding`；旧列布局 `Parameter \| Source \| Binding`（3.0 原为自动转换，改为拒绝并提示改写） |
 | 条件 YAML（`Trigger Condition`、`Source Condition`、`Target Condition`） | 直接写条件 | 包在 `condition:` 或 `trigger_condition:` 键下 |
 | `Impact Contracts` | `impact_contracts:` 键下的列表 | 省略键、直接写列表 |
 | `### Keys` 中的行 | `Primary Keys:`、`Display Key:`、`Incremental Key:` | 其他行（忽略） |
-| 逻辑属性子项中的粗体标签 | `**Meta**`、`**Source**`、`**Parameters**`、`**Analysis Dimensions**` | 其他标签（忽略） |
+| 逻辑属性子项中的粗体标签 | `**Meta**`、`**Source**`、`**Statement**`、`**Parameters**`、`**Analysis Dimensions**` | 其他标签（忽略） |
 | 关系类的映射小节 | 只写 `Endpoint` 的 `Type` 对应的小节 | 与 `Type` 不符的小节，如 `indirect` 关系写了 `Mapping Rules`（忽略） |
 
 - **生成内容不在收紧范围。** `network.bkn` 的 `## Network Overview`、`## Directory Structure` 与概念分组表的 `Name`、`Description` 列由导出器生成，导入时仍然忽略、不报错，导出的包才能原样导入。手工修改它们没有效果。
@@ -477,57 +477,74 @@ Incremental Key: updated_at
 
 ### 6.7 Logic Properties
 
-每个逻辑属性一个 `####` 子项，子项下用粗体标签分隔四张表：
+逻辑属性是对象类上的一条只读 Cypher 语句：从当前实例出发，沿关系取值，返回一个标量。它在对象类所在的网络内计算，不依赖执行工厂，各版本一致。每个逻辑属性一个 `####` 子项，子项下用粗体标签分隔表与语句块：
 
-```markdown
+````markdown
 ### Logic Properties
 
-#### lead_time_days
+#### active_materials
 
 **Meta**
 
 | Display Name | Type | Description |
 |--------------|------|-------------|
-| 交期天数 | tool | 按供应商计算交期 |
+| 在供物料数 | cypher | 该供应商供应的在用物料数量 |
 
 **Source**
 
-| Source Type | Source ID | Source Name | BoxID | ToolID | ResultPath |
-|-------------|-----------|-------------|-------|--------|------------|
-| tool | | | box_supply | tool_lead_time | $.days |
+| Source Type | Source ID | Source Name |
+|-------------|-----------|-------------|
+| cypher | | |
+
+**Statement**
+
+```cypher
+MATCH (s:supplier {supplier_id: $id})-[:supplies]->(m:material)
+WHERE m.status = 'active'
+RETURN count(m)
+```
 
 **Parameters**
 
 | Name | Type | Source | Operation | ValueFrom | Value | Description |
 |------|------|--------|-----------|-----------|-------|-------------|
-| supplier_id | string | Query | | property | supplier_id | 供应商 |
-| as_of | string | Query | | input | | 查询日期 |
+| id | string | | | property | supplier_id | 供应商主键 |
 
 **Analysis Dimensions**
 
 | Name | Display Name | Type | Description |
 |------|--------------|------|-------------|
-```
+````
 
 `####` 后的文字就是属性名。粗体标签必须独占一行，写作 `**Meta**` 等。逻辑属性最多 1000 个。
 
-**Meta**：`Display Name` 必需，最长 128 个 Unicode 字符；`Type` 只支持 `tool`。对象指标是独立的实例集合资源，不作为对象类逻辑属性的数据源。
+**Meta**：`Display Name` 必需，最长 128 个 Unicode 字符；`Type` 只支持 `cypher`。对象指标是独立的实例集合资源，不作为对象类逻辑属性的数据源。
 
 **Source**：
 
 | 列 | 说明 |
 |----|------|
-| `Source Type` | 只支持 `tool`；与 Meta 的 `Type` 都写时必须一致 |
+| `Source Type` | 只支持 `cypher`；与 Meta 的 `Type` 都写时必须一致 |
 | `Source ID` | 可选的外部来源标识 |
 | `Source Name` | 仅供阅读 |
-| `BoxID` | `tool` 时必需，工具箱 ID；也接受 `Box ID`、`Toolbox ID` |
-| `ToolID` | `tool` 时必需，工具 ID；也接受 `Tool ID` |
-| `ResultPath` | 仅 `tool` 可写，从工具结果中取值的 JSONPath；也接受 `Result Path` |
 
-**Parameters** 与行动类的参数表同义，见 §8.7；3.0 下同样要求 `ValueFrom` 为 `property`、`input` 或 `const`。
-逻辑属性的参数表不接受旧列布局。
+**Statement**：一个 `cypher` 围栏代码块，写语句本身；语句必需，只取块内文字，保留换行与缩进。`BoxID`、`ToolID`、`ResultPath` 不再使用。
+
+语句的约定：
+
+- **只读。** 只能使用 Cypher 手册支持的只读子集，写子句、过程调用被拒绝。
+- **从当前实例出发，按主键匹配。** 单主键用参数 `$id`（写成 `{supplier_id: $id}`）；联合主键每个主键一个参数，参数名与主键属性同名。这是约定，平台不校验；参数绑定到哪个属性由 **Parameters** 决定。
+- **返回一列、至多一行、标量。** 只能 `RETURN` 一列，值为字符串、数字、布尔或 null；0 行得到 `null`；多于 1 行报错，不取第一行，需要汇总时在语句里用 `count()`、`max()` 等聚合；返回节点、关系、map 或列表的语句被拒绝。
+- **参数只替换值。** 语句里的每个 `$name` 必须在 Parameters 里声明，声明的每个参数也必须在语句里使用；参数不接受 null。
+- **权限跟着知识网络授权走。** 调用人须对该逻辑属性绑定的数据属性有完整（full）的知识网络权限，否则这个逻辑属性不返回；语句经 bkn-backend 的 Cypher 查询路径执行，与 run_cypher 相同：先核对调用人在知识网络侧对语句所涉对象类与属性的授权，读底层资源时调用人若没有资源权限，由知识网络代理读取，不要求调用人自身的资源权限。
+
+保存时（网络内的新建、更新、上传）平台先检查语句的语法、只读和参数；严格模式下再对网络做一次 `explain`，确认只返回一列标量。语句里引用的对象类、关系类或属性在网络里还不存在时（例如随同一个包导入），这一步推迟到取值时。
+
+**Parameters** 与行动类的参数表同义，见 §8.7；`ValueFrom` 为 `property`（取当前实例的该数据属性）、`input`（查询时由调用方传入）或 `const`（`Value` 写死的值，不能为空）。逻辑属性的参数表不接受旧列布局。
 
 **Analysis Dimensions**：分析维度，列为 `Name`、`Display Name`、`Type`、`Description`。
+
+**tool 来源已退役。** 2.x 的 `tool` 来源（`BoxID`、`ToolID`、`ResultPath`）不再接受：保存与导入含 `tool` 逻辑属性的对象类或包时被拒绝，并提示改写为 `cypher`。平台不转换已有数据。
 
 没有任何 `####` 子项时，解析器把小节内的第一张表当作扁平写法读取（列 `Name`、`Display Name`、
 `Type`、`Description`），这种写法只有元数据，没有来源与参数。
@@ -1520,9 +1537,9 @@ SKILL.md  sha256:...
 它只是声明，不携带能力本身：Skill 包、工具箱、MCP 服务、知识库通过各自的渠道迁移，
 类似 package.json 只列依赖、不打包依赖。
 
-行动类与逻辑属性引用的工具（§6.7、§8.6）不必写入 `capabilities`：引用由模型文件本身给出，
+行动类引用的工具（§8.6）不必写入 `capabilities`：引用由模型文件本身给出，
 导出时也不会写进这一段；写进去会在导入时把引用变成显式挂载，和源网络不一致。
-迁移时要搬的完整依赖是 `capabilities` 加上模型中的工具引用（§13.1）。
+迁移时要搬的完整依赖是 `capabilities` 加上行动类的工具引用（§13.1）。
 
 ```yaml
 capabilities:
@@ -1564,11 +1581,11 @@ capabilities:
 
 BKN 包只携带对工具的**引用**，不携带工具的实现：
 
-- Action Source 与逻辑属性的 tool 来源只写环境内的 ID（§6.7、§8.6），执行时按 ID 找工具。
+- Action Source 只写环境内的 ID（§8.6），执行时按 ID 找工具。
 - `capabilities` 写 ID 和名称，但只用于挂载能力绑定，不会改写行动与逻辑属性里的 ID。
 
 因此把包导入到另一个环境之前，需要先把用到的能力搬过去：既包括 `capabilities` 中的条目，
-也包括 Action Source 与逻辑属性 tool 来源引用的工具箱和 MCP 服务，后者不一定出现在 `capabilities` 中。
+也包括 Action Source 引用的工具箱和 MCP 服务，后者不一定出现在 `capabilities` 中。
 
 | 能力 | 搬迁方式 | 导入后 ID |
 |------|----------|-----------|
@@ -1644,7 +1661,7 @@ BKN 包只携带对工具的**引用**，不携带工具的实现：
   行动类总是输出 `Bound Object`、`Affect Object`、`Trigger Condition`、`Action Source`、
   `Parameter Binding`、`Schedule`，没有内容的输出空表；有操作定义时在 `Bound Object` 之前输出 `Operation Config`，
   `const` 参数的值按 JSON 写出（字符串带双引号，§8.7）。
-- 逻辑属性的 Source 表在来源为 `tool` 时输出 6 列，否则输出 3 列。
+- 逻辑属性的 Source 表输出 3 列；来源为 `cypher` 时，在 Source 之后输出 `**Statement**` 与一个 `cypher` 代码块。已退役的 `tool` 来源仍按 6 列原样输出，导入时被拒绝（§6.7）。
 - **（2.1）** 网络中有事件类（§6.9）而没有 3.0 专有声明时，`network.bkn` 写 `bkn_spec: "2.1"`，事件类只输出 frontmatter 的 `kinds` 与 `### Event`，记录事件的行动类输出 `type: event` 与带 `Timezone` 列的 `Schedule`（§8.8、§8.9），其余内容与 2.x 导出逐字节相同。
 - **（3.0）** 网络中存在任一 3.0 专有声明（§4.3、§6.8、§7.6、§8.2 的 `aliases`、§16）时，`network.bkn` 写
   `bkn_spec: "3.0"` 并输出新列、新小节与 `value_types/`，全部内容按 §1.3 的唯一写法输出（只写 `action_intent`，列顺序固定，`Affect Object` 只在有内容时输出）；否则导出与现在逐字节相同，不写 `bkn_spec`。
@@ -1790,7 +1807,7 @@ unit: 元
 | A-4 | 当前列布局下把值的来源写进 `Source` | 2.x 现状：`Source` 写 `property`、属性名写在 `ValueFrom` 的表（bkn-sdk 的 `SPECIFICATION.llm.md` 对逻辑属性就是这样教的）按字面读取。3.0 拒绝导入 | 2.x 下逻辑属性的该参数在执行时被静默丢弃，行动类的该参数自 0.2.2 起在导入时被拒绝；SDK 文档需修正 |
 | A-5 | 未知的 frontmatter 字段与 `###` 小节都被静默处理 | 2.x 现状：字段被丢弃，小节并入描述，都不提示。3.0 拒绝（§1.3） | 拼错的小节名、`enabled` / `risk_level` / `requires_approval` 等字段写了无效且没人知道 |
 | A-6 | 往返丢失字段 | 对象类与关系类的 `icon`、`color`，参数的 `required`、`default`、`if_system_generate` 都没有 BKN 写法 | 导出再导入后这些设置丢失 |
-| A-7 | 工具引用只有 ID | Action Source 与逻辑属性的 tool 来源只写环境内 ID，没有名称 | 跨环境导入后 capabilities 能按名称匹配，行动和逻辑属性仍指向不存在的 ID；现状的规避方式见 §13.1 |
+| A-7 | 工具引用只有 ID | Action Source 的 tool 来源只写环境内 ID，没有名称 | 跨环境导入后 capabilities 能按名称匹配，行动仍指向不存在的 ID；现状的规避方式见 §13.1 |
 | A-9 | 子目录与 frontmatter `type` 可以不一致 | 2.x 现状：解析看子目录，CHECKSUM 看 `type`。3.0 拒绝不一致（§1.3） | 同一文件在两处被当作不同类型 |
 | A-10 | 能力依赖缺少版本与接口信息 | 只有 ID 和名称 | 按名称匹配到的工具与原工具参数不兼容时无法发现 |
 | A-11 | BKN 包不携带能力实现 | 函数代码、OpenAPI 定义、MCP 配置、Skill 包都要另外通过执行工厂搬迁（§13.1） | 跨环境迁移需要多步手工操作，顺序错误时静默失败；规划见 §13.2 |
@@ -1805,7 +1822,7 @@ unit: 元
 | 数据来源类型 | `data_view` | `resource`（Vega 资源） |
 | 间接关系 | `data_view` 类型 + `### Mapping View` + `View Property` 列 | `indirect` 类型 + `### Backing Resource` + `Resource Property` 列 |
 | 关系映射方式 | `direct`、`data_view` | `direct`、`indirect`、`filtered_cross_join` |
-| 逻辑属性 | 列表式元数据，类型 `metric` / `operator` | 四张表（Meta / Source / Parameters / Analysis Dimensions），只支持 `tool`；对象指标独立建模与查询 |
+| 逻辑属性 | 列表式元数据，类型 `metric` / `operator` | 四张表加一个语句块（Meta / Source / Statement / Parameters / Analysis Dimensions），只支持 `cypher`（0.2.2 起；此前是 `tool`，已退役）；对象指标独立建模与查询 |
 | 参数表 | `Parameter`、`Source`、`Binding` | `Name`、`Type`、`Source`、`Operation`、`ValueFrom`、`Value`、`Description` |
 | 行动执行配置 | `### Tool Configuration` | `### Action Source`（旧标题 2.x 下仍可读，3.0 拒绝，见 A-1） |
 | 行动类小节 | 含 `Pre-conditions`、`Scope of Impact`、`Execution Description` | 不再结构化解析，写了会并入描述 |

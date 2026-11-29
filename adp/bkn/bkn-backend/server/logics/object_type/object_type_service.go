@@ -48,7 +48,6 @@ var (
 type objectTypeService struct {
 	appSetting *common.AppSetting
 	db         *sql.DB
-	aoa        interfaces.AgentOperatorAccess
 	cga        interfaces.ConceptGroupAccess
 	mfs        interfaces.ModelFactoryService
 	nr         *logics.NetworkRelations
@@ -59,6 +58,8 @@ type objectTypeService struct {
 	vbs        interfaces.VegaBackendService
 	// kpr overrides the registered knowledge-network proxy resolver; tests set it directly.
 	kpr interfaces.KNProxyBindingResolver
+	// cqs overrides the registered Cypher query service; tests set it directly.
+	cqs interfaces.CypherQueryService
 }
 
 // registeredKNProxyResolver holds the knowledge-network service, which owns the proxy mapping.
@@ -91,7 +92,6 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 		otService = &objectTypeService{
 			appSetting: appSetting,
 			db:         logics.DB,
-			aoa:        logics.AOA,
 			cga:        logics.CGA,
 			mfs:        model_factory.NewModelFactoryService(appSetting, logics.MFA),
 			nr:         logics.NewNetworkRelations(),
@@ -143,29 +143,21 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 			return logics.UnsupportedObjectTypeDataSourceError(ctx, objectType.OTID, objectType.DataSource.Type)
 		}
 	}
-	// Schema for logic properties (type, data_source) is validated in driveradapters.ValidateObjectType.
+	// The shape of a logic property (type, data_source, parameters) is validated in
+	// driveradapters.ValidateObjectType; its statement is run with explain here.
 	for _, lp := range objectType.LogicProperties {
-		switch lp.Type {
-		case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-			if lp.DataSource == nil {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceRequired", map[string]any{"objectType": objectType.OTName, "property": lp.Name})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+		if lp.Type != interfaces.LOGIC_PROPERTY_TYPE_CYPHER {
+			continue
+		}
+		if lp.DataSource == nil {
+			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceRequired", map[string]any{"objectType": objectType.OTName, "property": lp.Name})
+			if renderErr != nil {
+				logger.Errorf("localized message rendering failed: %v", renderErr)
 			}
-			if err := ots.aoa.GetToolByID(ctx, lp.DataSource.BoxID, lp.DataSource.ToolID); err != nil {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.ToolLookupFailed", map[string]any{"objectType": objectType.OTName, "property": lp.Name, "box": lp.DataSource.BoxID, "tool": lp.DataSource.ToolID})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				invalidErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
-				// The execution-factory internal metadata endpoint does not perform
-				// caller resource authorization. A 403 therefore indicates an
-				// internal identity/configuration failure, not a user-scoped denial.
-				return logics.MapDependencyError(ctx, err, false, invalidErr,
-					berrors.BknBackend_ObjectType_InternalError)
-			}
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+		}
+		if err := ots.validateLogicPropertyStatement(ctx, objectType, lp); err != nil {
+			return err
 		}
 	}
 	return nil

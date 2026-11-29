@@ -14,8 +14,8 @@ const (
 	// Object-type data sources aligned with bkn-backend.
 	DATA_SOURCE_TYPE_RESOURCE = "resource"
 
-	// Logical property types.
-	LOGIC_PROPERTY_TYPE_TOOL = "tool"
+	// Logical property types: one read-only Cypher statement that starts from the current instance.
+	LOGIC_PROPERTY_TYPE_CYPHER = "cypher"
 
 	// Logic-property parameter source types.
 	LOGIC_PARAMS_VALUE_FROM_PROP  = "property"
@@ -124,13 +124,12 @@ type ObjectTypeSampleData struct {
 	EffectivePermissions map[string]PropertyAccessLevel `json:"effective_permissions,omitempty"`
 }
 
-// ToolProperty holds execution parameters for a ToolBox-backed logical property.
-type ToolProperty struct {
-	PropertyType         string         `json:"property_type"`
-	MappingSourceId      string         `json:"mapping_source_id"`
-	HasAnyUnfilledParams bool           `json:"has_any_unfilled_params"`
-	Parameters           map[string]any `json:"parameters"`
-	DynamicParams        map[string]any `json:"dynamic_params"`
+// CypherProperty holds the parameters of a Cypher logical property while an object is read:
+// Parameters are the values already known (a property of the instance, or a constant), and
+// Inputs are the parameters the caller supplies in dynamic_params.
+type CypherProperty struct {
+	Parameters map[string]any `json:"parameters"`
+	Inputs     []Parameter    `json:"inputs,omitempty"`
 }
 
 type Filter struct {

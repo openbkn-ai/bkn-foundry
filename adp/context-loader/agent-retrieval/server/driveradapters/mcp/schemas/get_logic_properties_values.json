@@ -21,7 +21,7 @@
       },
       "query": {
         "type": "string",
-        "description": "用户查询，需含时间、统计维度、业务上下文。服务端据此为缺失的参数调一次大模型生成；dynamic_params 已覆盖全部属性的 input 参数时可以不传"
+        "description": "用户查询，需含时间、统计维度、业务上下文。服务端据此为缺失的 input 参数调一次大模型生成；dynamic_params 已覆盖全部 input 参数、或属性没有 input 参数时可以不传"
       },
       "_instance_identities": {
         "type": "array",
@@ -33,7 +33,7 @@
       },
       "properties": {
         "type": "array",
-        "description": "逻辑属性名列表（metric/tool）。必须为 Schema 中存在的逻辑属性",
+        "description": "逻辑属性名列表。必须为 Schema 中存在的逻辑属性（每个是对象类上的一条只读 Cypher 语句）",
         "items": {
           "type": "string"
         }
@@ -48,7 +48,7 @@
       },
       "additional_context": {
         "type": "string",
-        "description": "可选。补充 timezone、instant、step 等上下文"
+        "description": "可选。补充 timezone、instant 等上下文"
       },
       "llm_model": {
         "type": "string",
@@ -115,7 +115,7 @@
         "additionalProperties": {
           "type": "string"
         },
-        "description": "每个逻辑属性的参数来源：caller（全部由调用方给出）、generated（全部由服务端生成）、merged（调用方给一部分，其余生成）"
+        "description": "每个逻辑属性的参数来源：caller（全部由调用方给出）、generated（全部由服务端生成）、merged（调用方给一部分，其余生成）、none（属性没有 input 参数，无需生成）"
       },
       "permission_guidance": {
         "type": "object",

@@ -18,7 +18,7 @@ info:
     preflight instead of requiring the current editor to repeat the downstream permission.
     Missing bindings return 400; a current-user permission denial returns 403; controlled lookup
     failures return 502, and timeout/unavailable dependencies return 503. Downstream bodies are
-    never copied into the public response. Tool-backed logical properties use the same 400/502/503
+    never copied into the public response. Cypher logical properties use the same 400/502/503
     dependency classification.
 
     ### Event classes
@@ -222,7 +222,7 @@ paths:
                     tags:
                       - event network
                       - topology
-                    comment: Pod information with a tool-backed logical property
+                    comment: Pod information with a Cypher-backed logical property
                     icon: ""
                     color: ""
                     branch: main
@@ -339,22 +339,21 @@ paths:
                         mapped_field:
                           name: _action
                     logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: Pod tools
+                      - name: pod_peer_count
+                        display_name: pod_peer_count
+                        type: cypher
+                        comment: Pods sharing the same name
                         data_source:
-                          type: tool
-                          box_id: pod_toolbox
-                          tool_id: pod_tool
+                          type: cypher
+                          statement: |-
+                            MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                            WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                            RETURN count(q) AS peers
                         parameters:
-                          - name: tool_param1
+                          - name: id
                             value_from: property
                             value: id
-                          - name: tool_param2
-                            value_from: property
-                            value: pod_name
-                          - name: tool_param3
+                          - name: exclude
                             value_from: input
                             value: ""
                     primary_keys:
@@ -712,7 +711,7 @@ paths:
                         tags:
                           - event network
                           - topology
-                        comment: Pod information with a tool-backed logical property
+                        comment: Pod information with a Cypher-backed logical property
                         icon: ""
                         color: ""
                         branch: main
@@ -955,23 +954,21 @@ paths:
                               - in
                               - not_in
                         logic_properties:
-                          - name: tool_test
-                            display_name: tool_test
-                            type: tool
-                            comment: Pod tools
+                          - name: pod_peer_count
+                            display_name: pod_peer_count
+                            type: cypher
+                            comment: Pods sharing the same name
                             data_source:
-                              type: tool
-                              box_id: pod_toolbox
-                              tool_id: pod_tool
-                              name: ""
+                              type: cypher
+                              statement: |-
+                                MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                                WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                                RETURN count(q) AS peers
                             parameters:
-                              - name: tool_param1
+                              - name: id
                                 value_from: property
                                 value: id
-                              - name: tool_param2
-                                value_from: property
-                                value: pod_name
-                              - name: tool_param3
+                              - name: exclude
                                 value_from: input
                                 value: ""
                         primary_keys:
@@ -989,7 +986,7 @@ paths:
                         tags:
                           - event network
                           - topology
-                        comment: Pod information with a tool-backed logical property
+                        comment: Pod information with a Cypher-backed logical property
                         icon: ""
                         color: ""
                         branch: main
@@ -1232,22 +1229,21 @@ paths:
                               - in
                               - not_in
                         logic_properties:
-                          - name: tool_test
-                            display_name: tool_test
-                            type: tool
-                            comment: Pod tools
+                          - name: pod_peer_count
+                            display_name: pod_peer_count
+                            type: cypher
+                            comment: Pods sharing the same name
                             data_source:
-                              type: tool
-                              box_id: pod_toolbox
-                              tool_id: pod_tool
+                              type: cypher
+                              statement: |-
+                                MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                                WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                                RETURN count(q) AS peers
                             parameters:
-                              - name: tool_param1
+                              - name: id
                                 value_from: property
                                 value: id
-                              - name: tool_param2
-                                value_from: property
-                                value: pod_name
-                              - name: tool_param3
+                              - name: exclude
                                 value_from: input
                                 value: ""
                         primary_keys:
@@ -1292,7 +1288,7 @@ paths:
             type: string
           in: query
         - name: strict_mode
-          description: Whether to strictly validate dependencies. When true, validates external dependencies such as data views, embedding models, and tools used by logical properties. When false, skips this validation.
+          description: Whether to strictly validate dependencies. When true, validates external dependencies such as data views and embedding models. When false, skips this validation.
           schema:
             type: boolean
             default: true
@@ -1630,7 +1626,7 @@ paths:
       summary: Validate object types
       description: |
         Validates concept dependency existence only and does not write data. Use it for pre-import checks or batch self-checks.
-        When strict_mode is true, validates dependencies such as data views, vector-index embedding models, tools used by logical properties, and concept groups.
+        When strict_mode is true, validates dependencies such as data views, vector-index embedding models, and concept groups.
 
         For same-batch references, such as a relation type referencing an object type that has not been persisted, single-type validation recognizes only persisted resources in strict mode when the request cannot include the referenced definition.
         In that case, use full knowledge-network validation with the same structure as the create API, or concept-group validation with nested object_types, relation_types, and action_types. The server derives BatchIDIndex from the submitted JSON, making entries visible within the same create transaction.
@@ -2051,9 +2047,9 @@ components:
           maxLength: 128
           type: string
         type:
-          description: Logical property type. Only tool is supported; object metrics are independent instance-set resources.
+          description: Logical property type. Only cypher is supported, one read-only Cypher statement on the object type. The retired tool type is rejected on save and import. Object metrics are independent instance-set resources.
           type: string
-          enum: [tool]
+          enum: [cypher]
         comment:
           description: Property description
           type: string
@@ -2066,7 +2062,7 @@ components:
           items:
             $ref: "#/components/schemas/Parameter"
         analysis_dimensions:
-          description: Optional analysis dimensions exposed by the tool-backed property.
+          description: Optional analysis dimensions exposed by the property.
           type: array
           items:
             $ref: "#/components/schemas/AnalysisDim"
@@ -2363,31 +2359,24 @@ components:
           description: Analysis dimension description, consistent with the view field description
           type: string
     LogicSource:
-      description: Data source
+      description: |
+        The logic property's Cypher statement. It starts from the current instance by primary key (`$id`, or one
+        parameter per key for a composite key), is read-only, returns exactly one column, and yields at most one row
+        whose value is a scalar. No row is null; more than one row is an error. Every `$name` in the statement is
+        bound by `parameters`, and every parameter is used by the statement. The statement is checked on save: parse,
+        read-only, parameter binding always; with `strict_mode=true` also the explain plan against the network, which
+        is deferred when the statement names concepts that are not in the network yet.
       required:
         - type
-        - box_id
-        - tool_id
+        - statement
       type: object
       properties:
         type:
           description: Data source type
-          enum: [tool]
+          enum: [cypher]
           type: string
-        id:
-          description: Optional external source ID.
-          type: string
-        box_id:
-          description: Toolbox ID. Required when type is tool.
-          type: string
-        tool_id:
-          description: Tool ID. Required when type is tool.
-          type: string
-        result_path:
-          description: Optional JSONPath for the tool response. Configurable when type is tool; the full response is returned when omitted.
-          type: string
-        name:
-          description: Name. Returned when retrieving details.
+        statement:
+          description: One read-only Cypher statement.
           type: string
     ObjectTypeSummary:
       description: Lightweight object type projection returned by list endpoints. Property definitions and primary keys are available from the detail endpoint.
@@ -2882,7 +2871,7 @@ components:
     Parameter:
       allOf:
         - $ref: "#/components/schemas/Parameter4Operator"
-      description: Tool-backed logical-property parameter.
+      description: Logical-property parameter, bound to `$<name>` in the Cypher statement.
       type: object
     KeywordConfig:
       title: Root Type for KeywordConfig

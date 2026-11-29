@@ -37,7 +37,7 @@ The allowed combinations are:
 | --- | --- | --- |
 | `object_type` | `resource` | `view_detail` or `query_data` |
 | `relation_type`, `metric` | `resource` | `query_data` |
-| `logic_property` | `tool_box` | `execute` |
+| `logic_property` | `tool_box` | `execute` (retired: logic properties are Cypher statements and read through the Cypher route, which uses the resource proxy) |
 | `action_type` | `tool_box` or `mcp` | `execute` |
 
 ## Internal dependencies
@@ -45,13 +45,13 @@ The allowed combinations are:
 - Proxy and current-binding resolution: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/proxy-account/resolve`
 - Vega schema read: `GET /api/vega-backend/in/v1/proxy/resources/{resource_id}/schema`
 - Vega data read: `POST /api/vega-backend/in/v1/proxy/resources/{resource_id}/data`
-- Tool-backed logic property: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
+- Cypher logic property: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/cypher-queries`, sent with the caller's identity after the knowledge-network checks on the instance read. bkn-backend applies the knowledge-network checks on the statement's concepts and properties and, when Vega refuses the caller on a resource, re-runs it under the network's managed proxy account (the same path as run_cypher). No Execution Factory call
 - Tool action: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
 - MCP action: `POST /api/agent-operator-integration/internal-v1/mcp/proxy/{mcp_id}/tool/call`
 
-The three `agent-operator-integration` routes are served by Execution Factory, which
+The two `agent-operator-integration` routes are served by Execution Factory, which
 ships with the Professional edition and above. A Community installation does not run
-it, so tool-backed logic properties, tool actions and MCP actions are unavailable there.
+it, so tool actions and MCP actions are unavailable there.
 
 The BKN resolver rebuilds the current published binding set and returns a
 mapping only when that exact model version is synchronized. It must be available
