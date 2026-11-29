@@ -930,7 +930,8 @@ func uniqueStrings(values []string) []string {
 
 func invalidQuery(ctx context.Context, detail string) error {
 	return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-		oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter).WithErrorDetails(detail)
+		oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
 }
 
 func dependencyResolutionFailed(ctx context.Context, err error) error {
@@ -948,5 +949,6 @@ func dependencyResolutionFailed(ctx context.Context, err error) error {
 }
 
 func queryPermissionDenied(ctx context.Context, detail string) error {
-	return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).WithErrorDetails(detail)
+	return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
 }

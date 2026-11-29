@@ -8,12 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"go.uber.org/mock/gomock"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/condition"
@@ -597,5 +599,15 @@ func TestHitsAreClippedToTheLedger(t *testing.T) {
 		if len(attribute.Key) != interfaces.EventAttributeKeyMax {
 			t.Fatalf("attribute key %d", len(attribute.Key))
 		}
+	}
+}
+
+func TestDependencyReasonKeepsMetricPermissionDetailAsText(t *testing.T) {
+	const detail = "query_data with full property access was not granted for every object metric input"
+	err := httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
+	want := "Public.Forbidden: " + detail + " (HTTP 403)"
+	if got := DependencyReason(err); got != want {
+		t.Fatalf("dependency reason = %q, want %q", got, want)
 	}
 }

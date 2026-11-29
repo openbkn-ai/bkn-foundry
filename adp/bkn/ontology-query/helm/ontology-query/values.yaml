@@ -136,6 +136,10 @@ cursorEncryption:
   existingSecret: ""
   secretKey: "cursor-key"
 
+# Keep v3 writes until every EE replica can read v4.
+metricDrillCursor:
+  writeVersion: v3
+
 # EE metric result pagination: best-effort per-process snapshots. A miss uses
 # the authenticated cursor's full-result hash to safely recompute the page.
 metricResultSnapshot:

@@ -236,6 +236,13 @@ environment variable to a persistent deployment secret; without it, a random
 process key makes old cursors invalid after restart. For GitOps renderers that
 do not support Helm `lookup`, supply `cursorEncryption.existingSecret`.
 
+EE drill-through cursors accept v3 and encrypted v4. The default
+`metricDrillCursor.writeVersion: v3` (`BKN_METRIC_DRILL_CURSOR_WRITE_VERSION`)
+keeps mixed-version deployments compatible. After all serving replicas
+support both formats and share the cursor secret, change the writer to v4.
+When rolling back, switch all writers back to v3 while keeping both readers.
+Wait 15 minutes after the last v4 issuance before restoring a v3-only image.
+
 EE exposes operational counters at
 `GET /api/ontology-query/in/v1/object-metric-snapshots/metrics`: current entry
 count, accounted bytes, hits, misses by reason, skips, eviction, expiry and
