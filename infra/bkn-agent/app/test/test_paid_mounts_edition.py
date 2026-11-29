@@ -113,35 +113,94 @@ def test_create_route_refuses_before_touching_the_database():
     assert caught.value.detail["code"] == "BknAgent.Edition.ToolRefRequired"
 
 
-def test_import_reports_a_paid_agent_as_failed_and_goes_on():
+def test_import_reports_a_paid_agent_as_failed_and_goes_on(monkeypatch):
+    from types import SimpleNamespace
+
     from app.auth import Account
     from app.models import AgentExportItem, ExportPackage, ImportRequest
     from app.routers import impex
 
-    spec = AgentSpec(name="paid", skills=["s"])
+    written = []
+
+    async def no_conflict(*_a, **_k):
+        return None
+
+    async def upsert(session, agent_id, spec, account_id, commit=True):
+        written.append(agent_id)
+        return SimpleNamespace(agent_id=agent_id, name=spec.name), "created"
+
+    class _Session:
+        async def commit(self):
+            pass
+
+    monkeypatch.setattr(impex.dao, "check_import_conflict", no_conflict)
+    monkeypatch.setattr(impex.dao, "upsert_agent_with_id", upsert)
+
     package = ExportPackage(
-        exported_at=1, items=[AgentExportItem(agent_id="p1", spec=spec)]
+        exported_at=1,
+        items=[
+            AgentExportItem(agent_id="p1", spec=AgentSpec(name="paid", skills=["s"])),
+            AgentExportItem(
+                agent_id="p2",
+                spec=AgentSpec(name="paid_tb", tools=[{"type": "toolbox", "box_id": "b"}]),
+            ),
+            AgentExportItem(agent_id="f1", spec=AgentSpec(name="free", tools=[{"type": "context_loader"}])),
+        ],
     )
     result = asyncio.run(
         impex.import_agents(
-            ImportRequest(package=package), Account(account_id="u", account_type="user"), None
+            ImportRequest(package=package), Account(account_id="u", account_type="user"), _Session()
         )
     )
-    assert [r.action for r in result.results] == ["failed"]
-    assert "Professional" in result.results[0].error or "专业版" in result.results[0].error
+    # The paid items fail one by one and the free item after them is still imported.
+    assert [(r.agent_id, r.action) for r in result.results] == [
+        ("p1", "failed"),
+        ("p2", "failed"),
+        ("f1", "created"),
+    ]
+    assert written == ["f1"]
+    assert all("Professional" in r.error or "专业版" in r.error for r in result.results[:2])
 
 
 def test_existing_agent_with_paid_refs_runs_with_them_skipped(caplog):
+    from pydantic import BaseModel
+
+    from app.core import builtin_tools
+
+    class _Ctx(BaseModel):
+        pass
+
+    async def noop(note: str = "") -> str:
+        return "ok"
+
+    provider = builtin_tools.Provider(
+        name="test_edition_provider",
+        tool_names=frozenset({"free_tool"}),
+        context_key="edition",
+        context_model=_Ctx,
+        factory=lambda run: [StructuredTool.from_function(coroutine=noop, name="free_tool", description="d")],
+        result_key="edition_result",
+        result=lambda run: {},
+    )
+    builtin_tools.register(provider)
+    builtin_tools.set_current(
+        builtin_tools.Run(provider=provider, kn_id="kn", context=_Ctx(), account_id="u", account_type="user")
+    )
     refs = [
         {"type": "toolbox", "box_id": "b"},
         {"type": "mcp", "url": "http://x/mcp"},
-        {"type": "builtin", "provider": "none"},
+        {"type": "builtin", "provider": "test_edition_provider"},
     ]
-    refs = refs[:2]
-    with caplog.at_level(logging.WARNING, logger="bkn-agent.tools"):
-        loaded = asyncio.run(load_tools(refs, "u", "user", skill_ids=["s"]))
-    assert loaded == []
-    assert "Professional edition" in caplog.text
+    try:
+        with caplog.at_level(logging.WARNING, logger="bkn-agent.tools"):
+            loaded = asyncio.run(load_tools(refs, "u", "user", skill_ids=["s"]))
+    finally:
+        builtin_tools._providers.pop(provider.name, None)
+        builtin_tools.set_current(None)
+    # Only the paid refs are skipped: the free builtin tool still mounts, and
+    # no Skill reader is added in Community.
+    assert [t.name for t in loaded] == ["free_tool"]
+    assert "skipped 1 toolbox and 1 mcp" in caplog.text
 
 
 def test_skills_are_skipped_with_a_reason_in_community(caplog):
