@@ -132,7 +132,9 @@ businessResolver:
   enabled: true
   bknBaseURL: "http://bkn-backend-svc:13014"
   vegaBaseURL: "http://vega-backend-svc:13014"
-  executionFactoryURL: "http://agent-operator-integration:9000"
+  # Execution Factory is not part of the Community platform. The service reads this address but
+  # nothing resolves through it; the Enterprise delivery sets it when it installs Execution Factory.
+  executionFactoryURL: ""
   modelManagerURL: "http://mf-model-manager:9898"
   timeout: 3s
 

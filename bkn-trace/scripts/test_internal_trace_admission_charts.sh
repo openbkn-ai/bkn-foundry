@@ -18,7 +18,6 @@ check() {
 check adp/bkn/bkn-backend/helm/bkn-backend bknTrace.evidencePublisher usernameSecretName passwordSecretName
 check adp/bkn/ontology-query/helm/ontology-query bknTrace.evidencePublisher usernameSecretName passwordSecretName
 check adp/context-loader/agent-retrieval/helm/agent-retrieval observability.evidencePublisher usernameSecretName passwordSecretName
-check adp/execution-factory/operator-integration/helm/agent-operator-integration observability.evidence.publisher credentials_secret_name credentials_secret_name
 echo 'internal Trace Admission publisher charts: PASS'
 rendered=$(helm template test "$root/bkn-trace/agent-observability/charts/agent-observability" --namespace openbkn --show-only templates/network-policy.yaml)
 [[ "$rendered" == *"module: bkn-backend"* ]] || exit 1

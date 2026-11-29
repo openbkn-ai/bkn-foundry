@@ -83,7 +83,6 @@ When adding a version, all of the following are required:
 | `bkn-backend-trace-outbox` | `openbkn` | `adp/bkn/bkn-backend` |
 | `ontology-query-trace-outbox` | `openbkn` | `adp/bkn/ontology-query` |
 | `vega-backend` | `openbkn` | `vega/vega-backend` |
-| `agent-operator-integration` | `openbkn` | `adp/execution-factory/operator-integration` |
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |
 | `oss-gateway-backend` | `openbkn` | `infra/oss-gateway-backend` |

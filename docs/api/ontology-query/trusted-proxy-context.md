@@ -49,6 +49,10 @@ The allowed combinations are:
 - Tool action: `POST /api/agent-operator-integration/internal-v1/tool-box/{box_id}/proxy/{tool_id}`
 - MCP action: `POST /api/agent-operator-integration/internal-v1/mcp/proxy/{mcp_id}/tool/call`
 
+The three `agent-operator-integration` routes are served by Execution Factory, which
+ships with the Professional edition and above. A Community installation does not run
+it, so tool-backed logic properties, tool actions and MCP actions are unavailable there.
+
 The BKN resolver rebuilds the current published binding set and returns a
 mapping only when that exact model version is synchronized. It must be available
 to trusted ontology-query traffic after the caller's business PEP and must not
