@@ -13,11 +13,8 @@
 - 知识网络创建、列表、详情、更新、删除、名称查询和校验。
 - 对象类管理，包括数据属性、逻辑属性、校验、样例数据查询和部分数据属性更新。
 - 关系类管理和关系类型路径查询。
-- 行动类管理、校验和概念搜索。
 - 概念组管理，包括嵌套概念和对象类成员关系。
-- 指标定义管理和校验。
 - 风险类管理。
-- 行动调度管理，包括 cron 校验、状态更新和下次运行时间计算。
 - 通过 VEGA 集成查询资源列表。
 - BKN 包上传和下载，用于导入导出。
 - 通过 OpenSearch 和 model-factory embedding 进行概念索引与搜索。
@@ -54,10 +51,7 @@
 | 概念组 | `/knowledge-networks/{kn_id}/concept-groups` |
 | 对象类 | `/knowledge-networks/{kn_id}/object-types` |
 | 关系类 | `/knowledge-networks/{kn_id}/relation-types`、`/knowledge-networks/{kn_id}/relation-type-paths` |
-| 行动类 | `/knowledge-networks/{kn_id}/action-types` |
-| 指标 | `/knowledge-networks/{kn_id}/metrics` |
 | 风险类 | `/knowledge-networks/{kn_id}/risk-types` |
-| 行动调度 | `/knowledge-networks/{kn_id}/action-schedules` |
 | BKN 导入导出 | `/bkns`、`/bkns/{kn_id}`、`/bkns/{kn_id}/check` |
 | 资源 | `/resources` |
 

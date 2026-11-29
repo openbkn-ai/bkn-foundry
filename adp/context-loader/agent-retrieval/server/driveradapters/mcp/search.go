@@ -239,14 +239,18 @@ func (c *nativeCatalog) targetMeta(name string, tool mcp.Tool) ToolMeta {
 	if _, core := allToolMeta()[name]; core {
 		return c.builder.locale.ToolMeta(name)
 	}
-	return ToolMeta{Name: name, Title: tool.Title, Description: tool.Description}
+	meta := ToolMeta{Name: name, Title: tool.Title, Description: tool.Description}
+	if extra, ok := c.builder.gated[name]; ok {
+		meta.Gateway = extraVariant(extra, mcptool.Env{Locale: c.builder.locale.locale}).Gateway
+	}
+	return meta
 }
 
 // targetDescription is what describe_native_tool says a target does.
 //
-// A tool whose description is rendered at assembly time - run_code carries the
-// whole tool digest - has none in tools_meta.json, and its rendered one runs to
-// thousands of characters, which is the cost this entry exists to avoid. The
+// A tool whose description is rendered at assembly time has none in
+// tools_meta.json, and its rendered one can run to thousands of characters,
+// which is the cost this entry exists to avoid. The
 // card's summary is the one-line form written for exactly this place; the
 // rendered text, cut short, is the last resort.
 func targetDescription(meta ToolMeta, tool mcp.Tool) string {
@@ -404,28 +408,30 @@ func (c *nativeCatalog) resolve(ctx context.Context, name string) (targetDefinit
 	if tool, handler, ok := c.lookup(ctx, name); ok {
 		return targetDefinition{input: tool.RawInputSchema, output: tool.RawOutputSchema, handler: handler}, nil
 	}
-	if _, published := compactProfile.published[name]; published || !isBusinessTool(name) {
+	if compactProfile.publishes(name) || !isBusinessTool(name) {
 		return targetDefinition{}, &gatewayRefusal{
 			Code: refusalPublishedDirectly, Name: name,
 			Message: fmt.Sprintf("%s is published on this entry; call it directly.", name),
 		}
 	}
-	// The commonest miss is a mounted function called by the name or id
-	// search_capabilities returned. Those are not on-demand tools, and pointing
-	// the caller back at search_native_tools sends it in a circle, so the refusal
-	// spells out the one call that runs them. The text is the same for every
-	// name: it must not tell a real function from a made-up one.
+	// The text is the same for every name: it must not tell a real tool from a
+	// made-up one.
 	return targetDefinition{}, &gatewayRefusal{
 		Code: refusalUnknownTool, Name: name,
-		Message: fmt.Sprintf("No on-demand tool is named %q. %s", name, unknownToolHint),
+		Message: fmt.Sprintf("No on-demand tool is named %q. %s", name, unknownToolHint(c.builder.locale.locale)),
 	}
 }
 
 // unknownToolHint is the recovery path shown with every unknown_tool refusal.
-const unknownToolHint = `A function or MCP tool found by search_capabilities is not an on-demand tool: ` +
-	`run it with name "execute_tool" and arguments {"kn_id": "<kn_id>", "toolbox_id": "<owner_id>", ` +
-	`"tool_id": "<capability_id>", "arguments": {<its input>}}. A skill is read with name "get_skill_content". ` +
-	`For anything else, find the tool with search_native_tools.`
+// The enterprise line may replace it through mcptool.SetInstructions.
+func unknownToolHint(locale string) string {
+	if o, ok := mcptool.InstructionsOverride(); ok && o.Allowed() && o.UnknownToolHint != nil {
+		if text := o.UnknownToolHint(locale); text != "" {
+			return text
+		}
+	}
+	return "Find the tool with search_native_tools."
+}
 
 // describe returns what a caller needs to run a target through the gateway.
 func (c *nativeCatalog) describe(ctx context.Context, name string, includeOutputSchema bool) (gatewayDescription, error) {

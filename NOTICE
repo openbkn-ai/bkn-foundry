@@ -37,12 +37,11 @@ with Additional Conditions):
   - BKN Studio
   - BKN SDK / CLI
   - BKN Skill
-  - Capabilities Lab
   - Data Migrator
 
 Several upstream-derived components also contain OpenBKN net-new files
 and are licensed per file accordingly (Apache 2.0 for upstream files,
-OpenBKN License for OpenBKN net-new files): adp/execution-factory,
+OpenBKN License for OpenBKN net-new files):
 vega, adp/context-loader, adp/bkn, infra/mf-model-manager, deploy.
 
 Full license text: LICENSE-OPENBKN.txt

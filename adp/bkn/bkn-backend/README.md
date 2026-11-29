@@ -14,12 +14,8 @@ Implemented capabilities:
 - Object type management, including data properties, logic properties, validation,
   sample data lookup, and selected data-property updates.
 - Relation type management and relation-type path lookup.
-- Action type management, validation, and concept search.
 - Concept group management, including nested concepts and object-type membership.
-- Metric definition management and validation.
 - Risk type management.
-- Action schedule management, including cron validation, status update, and next
-  run-time calculation.
 - Resource listing through VEGA integration.
 - BKN package upload/download for import/export.
 - Concept indexing and search through OpenSearch and model-factory embeddings.
@@ -61,10 +57,7 @@ Representative public routes are registered in `server/driveradapters/routers.go
 | Concept groups | `/knowledge-networks/{kn_id}/concept-groups` |
 | Object types | `/knowledge-networks/{kn_id}/object-types` |
 | Relation types | `/knowledge-networks/{kn_id}/relation-types`, `/knowledge-networks/{kn_id}/relation-type-paths` |
-| Action types | `/knowledge-networks/{kn_id}/action-types` |
-| Metrics | `/knowledge-networks/{kn_id}/metrics` |
 | Risk types | `/knowledge-networks/{kn_id}/risk-types` |
-| Action schedules | `/knowledge-networks/{kn_id}/action-schedules` |
 | BKN import/export | `/bkns`, `/bkns/{kn_id}`, `/bkns/{kn_id}/check` |
 | Resources | `/resources` |
 

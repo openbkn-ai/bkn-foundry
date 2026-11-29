@@ -6,30 +6,6 @@ from langchain_core.messages import AIMessage
 SCHEMA = {"type": "object", "properties": {"greeting": {"type": "string"}}, "required": ["greeting"]}
 
 
-# ---------- P1-A 技能缓存键含账户 ----------
-
-def test_skills_cache_keyed_by_account(monkeypatch):
-    from app.core import skills
-
-    skills._cache.clear()
-    fetched = []
-
-    async def fake_fetch(session, cid, headers):
-        fetched.append((headers["x-account-id"], cid))
-        return f"content-for-{headers['x-account-id']}"
-
-    monkeypatch.setattr(skills, "_fetch_skill_content", fake_fetch)
-    a = asyncio.run(skills.load_skills(["cap1"], "acc-A", "user"))
-    b = asyncio.run(skills.load_skills(["cap1"], "acc-B", "user"))
-    # 两账户各自 fetch（B 不复用 A 的缓存正文），各拿自己的内容
-    assert ("acc-A", "cap1") in fetched and ("acc-B", "cap1") in fetched
-    assert "content-for-acc-A" in a and "content-for-acc-B" in b
-    # 同账户第二次命中缓存（不再 fetch）
-    fetched.clear()
-    asyncio.run(skills.load_skills(["cap1"], "acc-A", "user"))
-    assert fetched == []
-
-
 # ---------- P2-A 原生结构化也过 schema 校验 ----------
 
 def test_native_invalid_falls_back(monkeypatch):

@@ -17,7 +17,6 @@ by the service OpenAPI files:
 - [bkn-safe row-filter policy management](bkn-safe-admin/row-filter-policies.yaml)
 - [BKN](bkn/)
 - [ontology-query](ontology-query/ontology-query.yaml)
-- [execution-factory](execution-factory/)
 
 Detailed design background and decision history belong in
 [bkn-docs](https://github.com/openbkn-ai/bkn-docs/issues/92).
@@ -34,7 +33,6 @@ business ID joined by `/`.
 | Concept group | `concept_group` | `supply_chain/core_concepts` |
 | Object type | `object_type` | `supply_chain/purchase_order` |
 | Relation type | `relation_type` | `supply_chain/order_supplier` |
-| Action type | `action_type` | `supply_chain/approve_order` |
 | Metric | `metric` | `supply_chain/on_time_rate` |
 | Risk type | `risk_type` | `supply_chain/delivery_delay` |
 
@@ -55,10 +53,6 @@ applies the following one-hop parent operation mapping:
 | `delete` | `modify` |
 | `authorize` | `authorize` |
 | `task_manage` | `task_manage` |
-| `action_type.execute` | no inheritance; direct action-type grant required |
-
-`action_type:*:execute` is invalid. Execution permission is granted only on a
-concrete `action_type:{kn_id}/{action_type_id}` resource.
 
 ## Cross-service enforcement
 
@@ -69,15 +63,7 @@ concrete `action_type:{kn_id}/{action_type_id}` resource.
 | Create knowledge network | `knowledge_network:*:create` |
 | Modify child | `modify` on the canonical child |
 | Delete child | `delete` on every target; a batch is all-or-nothing |
-| Query object, relation, metric, or action data | `query_data` on every dependency resolved from the published model |
-| Submit or invoke an action | knowledge-network `execute` AND action-type `execute` AND execution-resource `execute` AND all data dependencies `query_data` |
-| Manage action schedules or tasks | `task_manage` on the applicable action type or knowledge network |
-
-An action execution stores the authenticated execution subject. The worker
-rechecks that same subject immediately before the external call. Automatic
-retries retain the original subject; a manual rerun creates a new execution
-for the current caller. Caller-supplied body fields do not replace the
-authenticated subject.
+| Query object, relation, or metric data | `query_data` on every dependency resolved from the published model |
 
 For an object-instance query, a successful base `query_data` decision is
 necessary but not sufficient when row-filter policies apply. The querying

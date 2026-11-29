@@ -18,7 +18,7 @@ func TestStampKnVersionRecordsTheVersionReadOnNetworkRefsOnly(t *testing.T) {
 		{RefType: "object_type", RefID: "object:a:b", Version: "unversioned"},
 		{RefType: "relation_type", RefID: "relation:a:c", Version: "unversioned"},
 		{RefType: "data_resource", RefID: "resource:r", Version: "unversioned"},
-		{RefType: "metric", RefID: "metric:a:m:v2", Version: "v2"},
+		{RefType: "logic", RefID: "logic:a:b:c", Version: "v2"},
 	}
 	got := stampKnVersion(refs, "draft@12")
 	for i, want := range []string{"draft@12", "draft@12", "draft@12", "unversioned", "v2"} {

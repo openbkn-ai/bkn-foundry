@@ -36,11 +36,6 @@ class Config:
     # internal callers keep using the established /in identity headers; the
     # fixed high-value owner additionally requires this chart-managed secret.
 
-    # Operator factory (operator-integration): both the tool surface and the
-    # skill surface go through its internal-v1 route (#322 moved the skill
-    # surface over from capabilities-lab).
-    OPERATOR_INTEGRATION_BASE = _env("OPERATOR_INTEGRATION_BASE", "http://agent-operator-integration:9000/api/agent-operator-integration")
-
     # The Context Loader MCP surface. A ToolRef with type=context_loader loads
     # from here, so no URL has to be hard-coded in the agent definition; a
     # hard-coded one would stop the definition from moving between
@@ -86,8 +81,6 @@ class Config:
     # An execution stream quiet this long gets an SSE comment line, so a proxy that closes idle
     # connections (60 or 180 seconds) does not cut a run that is still thinking or calling a tool.
     SSE_HEARTBEAT_S = float(_env("BKN_AGENT_SSE_HEARTBEAT_S", "15"))
-
-    SKILL_CACHE_TTL_S = int(_env("BKN_AGENT_SKILL_TTL", "60"))
 
     @property
     def db_url(self) -> str:

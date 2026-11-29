@@ -61,6 +61,14 @@ func TestAllReturnsCopy(t *testing.T) {
 	}
 }
 
+// professionalOnly lists the operations of the shared vocabulary that only
+// Professional resource types carry, so the Community registry in this
+// repository does not publish them. Their wire values stay reserved here
+// because both editions share the vocabulary.
+var professionalOnly = map[ID]struct{}{
+	PublicAccess: {}, // Execution Factory resource types
+}
+
 func TestMonorepoRegistryMatchesPublishedVocabulary(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "bkn-safe", "server", "internal", "seed", "data", "authorization-registry.json")
 	data, err := os.ReadFile(path)
@@ -97,6 +105,12 @@ func TestMonorepoRegistryMatchesPublishedVocabulary(t *testing.T) {
 		if operation == FullBusinessAccess {
 			// This is a logical request bundle, intentionally absent from the
 			// resource catalog and therefore not a registry operation.
+			continue
+		}
+		if _, ok := professionalOnly[operation]; ok {
+			if _, published := registered[string(operation)]; published {
+				t.Errorf("operation %q is marked Professional-only but the Community registry publishes it", operation)
+			}
 			continue
 		}
 		if _, ok := registered[string(operation)]; !ok {

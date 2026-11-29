@@ -113,7 +113,7 @@ func callTrustedTool(t *testing.T, srv *server.MCPServer, name string, arguments
 func TestCompactGatewayRunsEndToEnd(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	bknContext := map[string]any{"conversation_id": "conv-1", "interaction_id": "int-1"}
 
 	found := callTrustedTool(t, srv, toolKeySearchNativeTools, map[string]any{"query": "看订单对象类有哪些字段", "bkn_context": bknContext})
@@ -185,13 +185,13 @@ func TestGatewayDerivesTheTargetsBusinessRefs(t *testing.T) {
 	arguments := map[string]any{"kn_id": "kn-1", "ids": []any{"ot-1"}}
 
 	gatewayClient, _, gatewayFinished := fakeTraceCore(t)
-	gateway, _ := newMCPServerForProfile(gatewayClient, "zh-CN", defaultPTCServicePort, compactProfile)
+	gateway, _ := newMCPServerForProfile(gatewayClient, "zh-CN", compactProfile)
 	callTrustedTool(t, gateway, toolKeyExecuteNativeTool, map[string]any{
 		"name": toolKeyGetObjectTypes, "arguments": arguments, "bkn_context": bknContext,
 	})
 
 	directClient, _, directFinished := fakeTraceCore(t)
-	direct, _ := newMCPServerForProfile(directClient, "zh-CN", defaultPTCServicePort, fullProfile)
+	direct, _ := newMCPServerForProfile(directClient, "zh-CN", fullProfile)
 	callTrustedTool(t, direct, toolKeyGetObjectTypes, mergedArguments(arguments, bknContext))
 
 	throughGateway, directly := lastFinishedRefs(t, gatewayFinished()), lastFinishedRefs(t, directFinished())

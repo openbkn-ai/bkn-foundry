@@ -41,21 +41,6 @@ func (m *MockDrivenOntologyQuery) EXPECT() *MockDrivenOntologyQueryMockRecorder 
 	return m.recorder
 }
 
-// ExecuteActions mocks base method.
-func (m *MockDrivenOntologyQuery) ExecuteActions(ctx context.Context, req *interfaces.ExecuteActionsRequest) (*interfaces.ExecuteActionsResponse, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteActions", ctx, req)
-	ret0, _ := ret[0].(*interfaces.ExecuteActionsResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ExecuteActions indicates an expected call of ExecuteActions.
-func (mr *MockDrivenOntologyQueryMockRecorder) ExecuteActions(ctx, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteActions", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).ExecuteActions), ctx, req)
-}
-
 // ExploreSubgraph mocks base method.
 func (m *MockDrivenOntologyQuery) ExploreSubgraph(ctx context.Context, req *interfaces.ExploreSubgraphReq) (*interfaces.ExploreSubgraphResp, error) {
 	m.ctrl.T.Helper()
@@ -69,51 +54,6 @@ func (m *MockDrivenOntologyQuery) ExploreSubgraph(ctx context.Context, req *inte
 func (mr *MockDrivenOntologyQueryMockRecorder) ExploreSubgraph(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExploreSubgraph", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).ExploreSubgraph), ctx, req)
-}
-
-// GetActionExecution mocks base method.
-func (m *MockDrivenOntologyQuery) GetActionExecution(ctx context.Context, req *interfaces.GetActionExecutionRequest) (map[string]any, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetActionExecution", ctx, req)
-	ret0, _ := ret[0].(map[string]any)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetActionExecution indicates an expected call of GetActionExecution.
-func (mr *MockDrivenOntologyQueryMockRecorder) GetActionExecution(ctx, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActionExecution", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).GetActionExecution), ctx, req)
-}
-
-// ListActionExecutions mocks base method.
-func (m *MockDrivenOntologyQuery) ListActionExecutions(ctx context.Context, req *interfaces.ListActionExecutionsRequest) (map[string]any, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListActionExecutions", ctx, req)
-	ret0, _ := ret[0].(map[string]any)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ListActionExecutions indicates an expected call of ListActionExecutions.
-func (mr *MockDrivenOntologyQueryMockRecorder) ListActionExecutions(ctx, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListActionExecutions", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).ListActionExecutions), ctx, req)
-}
-
-// QueryActions mocks base method.
-func (m *MockDrivenOntologyQuery) QueryActions(ctx context.Context, req *interfaces.QueryActionsRequest) (*interfaces.QueryActionsResponse, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QueryActions", ctx, req)
-	ret0, _ := ret[0].(*interfaces.QueryActionsResponse)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// QueryActions indicates an expected call of QueryActions.
-func (mr *MockDrivenOntologyQueryMockRecorder) QueryActions(ctx, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryActions", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).QueryActions), ctx, req)
 }
 
 // QueryInstanceSubgraph mocks base method.
@@ -144,36 +84,6 @@ func (m *MockDrivenOntologyQuery) QueryLogicProperties(ctx context.Context, req 
 func (mr *MockDrivenOntologyQueryMockRecorder) QueryLogicProperties(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryLogicProperties", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).QueryLogicProperties), ctx, req)
-}
-
-// QueryMetricData mocks base method.
-func (m *MockDrivenOntologyQuery) QueryMetricData(ctx context.Context, knID, branch, metricID string, version int, req *interfaces.ObjectMetricQuery) (*interfaces.MetricQueryDownstreamResp, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "QueryMetricData", ctx, knID, branch, metricID, version, req)
-	ret0, _ := ret[0].(*interfaces.MetricQueryDownstreamResp)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// QueryMetricData indicates an expected call of QueryMetricData.
-func (mr *MockDrivenOntologyQueryMockRecorder) QueryMetricData(ctx, knID, branch, metricID, version, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryMetricData", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).QueryMetricData), ctx, knID, branch, metricID, version, req)
-}
-
-// DrillThroughMetricData mocks base method.
-func (m *MockDrivenOntologyQuery) DrillThroughMetricData(ctx context.Context, knID, branch, metricID string, version int, req *interfaces.MetricDrillThroughReq) (*interfaces.MetricDrillThroughResp, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DrillThroughMetricData", ctx, knID, branch, metricID, version, req)
-	ret0, _ := ret[0].(*interfaces.MetricDrillThroughResp)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// DrillThroughMetricData indicates an expected call of DrillThroughMetricData.
-func (mr *MockDrivenOntologyQueryMockRecorder) DrillThroughMetricData(ctx, knID, branch, metricID, version, req any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DrillThroughMetricData", reflect.TypeOf((*MockDrivenOntologyQuery)(nil).DrillThroughMetricData), ctx, knID, branch, metricID, version, req)
 }
 
 // QueryObjectInstances mocks base method.

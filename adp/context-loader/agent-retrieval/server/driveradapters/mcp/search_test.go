@@ -107,11 +107,12 @@ func TestSearchWithoutAMatchListsEveryTarget(t *testing.T) {
 
 func TestSearchHonoursTheLimit(t *testing.T) {
 	catalog := catalogForLocale(t, "zh-CN")
-	// Hits several targets at once: 对象类, 关系类, 子图, 行动, 逻辑属性.
-	query := "对象类 关系类 子图 行动 逻辑属性 执行结果 执行历史 探索"
-	for _, tc := range []struct{ limit, want int }{{0, searchDefaultLimit}, {1, 1}, {5, 5}, {9, searchMaxLimit}} {
+	// Hits several targets at once: 对象类, 关系类, 子图, 逻辑属性.
+	query := "对象类 关系类 子图 逻辑属性 探索"
+	for _, tc := range []struct{ limit, want int }{{0, searchDefaultLimit}, {1, 1}, {3, 3}, {9, 4}} {
 		result := catalog.search(context.Background(), query, tc.limit)
-		if len(result.Candidates) != tc.want || !result.Truncated || result.Matched <= tc.want {
+		// The community catalogue holds four targets, so a limit past four is not truncated.
+		if len(result.Candidates) != tc.want || result.Truncated != (result.Matched > tc.want) || result.Matched < tc.want {
 			t.Errorf("limit %d: got %d candidates, matched %d, truncated %v", tc.limit, len(result.Candidates), result.Matched, result.Truncated)
 		}
 		for _, candidate := range result.Candidates {

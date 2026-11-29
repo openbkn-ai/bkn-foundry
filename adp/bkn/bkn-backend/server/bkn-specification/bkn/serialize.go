@@ -45,8 +45,8 @@ func tableCell(s string) string {
 }
 
 // hasToolSourceColumns reports whether a logical-property source needs tool addressing columns.
-// Serialization deliberately remains lossless for documents that validation may reject; this is
-// separate from the business rule that only tool-backed logical properties are valid.
+// The tool source is retired; serialization stays lossless for a stored one so that an export
+// shows what is kept, while validation refuses it on import.
 func hasToolSourceColumns(src *ResourceInfo) bool {
 	if src == nil {
 		return false
@@ -337,6 +337,11 @@ func serializeObjectType(ot *BknObjectType, opts serializeOptions) string {
 			}
 		}
 		_, _ = fmt.Fprintf(&sb, "\n")
+
+		// Statement block: the Cypher statement of a cypher logic property.
+		if lp.DataSource != nil && strings.TrimSpace(lp.DataSource.Statement) != "" {
+			_, _ = fmt.Fprintf(&sb, "**Statement**\n\n```cypher\n%s\n```\n\n", strings.TrimSpace(lp.DataSource.Statement))
+		}
 
 		// Parameter table
 		_, _ = fmt.Fprintf(&sb, "**Parameters**\n\n")

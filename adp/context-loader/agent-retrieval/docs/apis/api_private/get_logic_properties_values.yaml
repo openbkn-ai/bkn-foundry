@@ -2,14 +2,14 @@ openapi: 3.0.2
 info:
   title: 逻辑属性解析服务
   version: 1.0.0
-  description: 批量查询对象的工具型逻辑属性值，自动生成 dynamic_params。
+  description: 批量查询对象的逻辑属性值（内联 Cypher），逻辑属性有 input 参数时根据 query 自动生成 dynamic_params。
 servers:
   - url: http://agent-retrieval:30779
 paths:
   /api/agent-retrieval/in/v1/kn/logic-property-resolver:
     post:
       summary: get_logic_properties_values
-      description: 根据 query 生成 dynamic_params，批量查询指定对象的逻辑属性值。
+      description: 批量查询指定对象的逻辑属性值；逻辑属性有 input 参数时，根据 query 生成 dynamic_params。
       parameters:
         - name: x-account-id
           in: header
@@ -114,7 +114,6 @@ components:
       required:
         - kn_id
         - ot_id
-        - query
         - _instance_identities
         - properties
       properties:
@@ -129,7 +128,7 @@ components:
           description: 对象类ID。例 company、drug
         query:
           type: string
-          description: 用户查询，需含时间（如"最近一年"）、统计维度、业务上下文，用于生成 dynamic_params
+          description: 用户查询，需含时间（如"最近一年"）、统计维度、业务上下文，用于生成 dynamic_params。所请求的逻辑属性有 input 参数时必填；都没有 input 参数时可省略。
         _instance_identities:
           type: array
           description: 对象实例标识数组。**必须从上游提取，不可臆造。** 流程：先调 query_object_instance 或 query_instance_subgraph → 从每个对象的 _instance_identity 字段取值 → 按原顺序组成数组传入。
@@ -145,7 +144,7 @@ components:
             - company_id: company_000001
         properties:
           type: array
-          description: 工具型逻辑属性名列表。自动生成 dynamic_params 并查询。
+          description: 逻辑属性名列表。有 input 参数的逻辑属性会根据 query 生成 dynamic_params 后查询。
           items:
             type: string
         additional_context:

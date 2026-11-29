@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.models import ErrorEnvelope
-from app import auth, evidence, observability
+from app import auth, evidence, extension, observability
 from app.commons import locale
 from app.commons.i18n import build_error_content
 from app.observability import setup_otel, setup_otlp_logging
@@ -67,6 +67,7 @@ async def _recover_stale_tasks() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    extension.load()
     await evidence.start_publisher()
     await _recover_stale_tasks()
     try:

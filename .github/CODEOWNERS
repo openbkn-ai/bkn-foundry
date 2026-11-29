@@ -21,7 +21,6 @@ bkn-safe/**                                @sh00tg0a1
 # ── ADP (Application Delivery Platform) ─────────────────────
 adp/bkn/**                                 @kenlee1988 @Flynn-Zh @Yana-tao
 adp/context-loader/**                      @criller
-adp/execution-factory/**                   @criller
 vega/**                                    @kenlee1988 @Flynn-Zh @LuckyCaptain-go
 adp/docs/**                                @kenlee1988 @Flynn-Zh @LuckyCaptain-go @Yana-tao
 
@@ -32,7 +31,6 @@ decision-agent/**                          @guodawn
 infra/mf-model-api/**                      @jiankang-kw
 infra/mf-model-manager/**                  @jiankang-kw
 infra/oss-gateway-backend/**               @jiankang-kw
-infra/sandbox/**                           @guodawn
 
 # ── BKN Trace (Observability) ────────────────────────────────
 bkn-trace/**                               @guodawn

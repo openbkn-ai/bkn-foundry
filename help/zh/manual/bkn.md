@@ -2,7 +2,7 @@
 
 ## 📖 概述
 
-**业务知识网络（BKN）** 是 BKN Foundry 的语义层，用**对象类**、**关系类**、**行动类**描述领域，并存储**实例**与**关系**，为智能体与分析提供统一本体。
+**业务知识网络（BKN）** 是 BKN Foundry 的语义层，用**对象类**和**关系类**描述领域，并存储**实例**与**关系**，为智能体与分析提供统一本体。
 
 **相关模块：** [VEGA 引擎](vega.md)（视图背后的数据）、[Context Loader](context-loader.md)（基于本体的上下文）。
 
@@ -12,7 +12,7 @@
 
 ## 📝 BKN 语言
 
-**BKN (Business Knowledge Network)** 是一种基于 Markdown 的声明式建模语言，用于定义业务知识网络中的对象类、关系类和行动类。BKN 只负责描述模型结构与语义，不包含执行逻辑。
+**BKN (Business Knowledge Network)** 是一种基于 Markdown 的声明式建模语言，用于定义业务知识网络中的对象类和关系类（专业版另有行动类）。BKN 只负责描述模型结构与语义，不包含执行逻辑。
 
 > ℹ️ 完整 BKN 语言规范以产品附带文档为准。
 
@@ -23,7 +23,7 @@
 | **knowledge_network** | 业务知识网络的整体集合，是顶层容器 |
 | **object_type** | 业务对象类（如 Pod、客户、订单），定义属性与数据来源 |
 | **relation_type** | 连接两个对象类的关系（如 "Pod 属于 Node"、"客户下单"） |
-| **action_type** | 对对象执行的操作定义，可绑定 tool 或 MCP |
+| **action_type** | 对对象执行的操作定义（专业版；社区版导入会拒绝） |
 | **risk_type** | 对行动和对象的执行风险进行结构化建模 |
 | **concept_group** | 将相关对象类组织在一起的分组 |
 
@@ -285,22 +285,6 @@ openbkn bkn relation-type delete kn_abc123 rt_purchase
 openbkn bkn search kn_abc123 "近三个月高价值客户"
 ```
 
-### 行动类与执行
-
-```bash
-openbkn bkn action-type list kn_abc123
-openbkn bkn action-type query kn_abc123 at_send_email
-openbkn bkn action-type execute kn_abc123 at_send_email \
-  --body '{"dynamic_params":{"to":"user@example.com","subject":"提醒","body":"您好"}}'
-
-openbkn bkn action-log list kn_abc123 --limit 20
-openbkn bkn action-log get kn_abc123 log_789
-openbkn bkn action-log cancel kn_abc123 log_789
-openbkn bkn action-execution kn_abc123 exec_456
-```
-
-`--body` 是执行请求体。执行目标按行动类的操作类别填写，不按适用条件扫描：修改、删除传 `_instance_identities` 指定实例；新建传 `object_input` 给出新实例被引用的属性值；建立或解除关系传 `relation_target`（`source_identity` 与 `target_identity` 各一个实例）；独立的工具调用（如上例）只传 `dynamic_params`。
-
 ### 端到端流程
 
 ```bash
@@ -354,8 +338,6 @@ for (const rt of relationTypes) {
   console.log(`${rt.source_object_type?.name} —[${rt.name}]→ ${rt.target_object_type?.name}`);
 }
 
-const actionTypes = await bkn.kn.actionTypes(knId);
-
 // 查询对象实例
 const otId = objectTypes[0].id;
 const instances = await bkn.kn.objectTypeQuery(knId, otId, {
@@ -380,11 +362,6 @@ const subgraph = await bkn.kn.subgraph(knId, {
 // 语义搜索
 const result = await bkn.kn.search(knId, '高价值客户');
 console.log(result);
-
-// 行为类 + 执行日志
-const atId = actionTypes[0].id;
-const actionDetail = await bkn.kn.actionTypeQuery(knId, atId, {});
-const logs = await bkn.kn.actionLogs(knId, { limit: 5 });
 
 // 提交 Vega BuildTask 构建知识网络索引，并等待完成
 const buildTask = await bkn.vega.build(
@@ -452,16 +429,4 @@ curl -sk -X POST "https://<访问地址>/api/bkn-backend/v1/knowledge-networks/k
       {"name": "status", "type": "string"}
     ]
   }'
-
-# 执行动作
-curl -sk -X POST "https://<访问地址>/api/ontology-query/v1/knowledge-networks/kn_abc123/action-types/at_send_email/execute" \
-  -H "Authorization: Bearer $(openbkn token)" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dynamic_params": {"to": "user@example.com", "subject": "提醒", "body": "您好"}
-  }'
-
-# 查询执行结果（execution_id 取自上一步的响应）
-curl -sk "https://<访问地址>/api/ontology-query/v1/knowledge-networks/kn_abc123/action-executions/exec_456" \
-  -H "Authorization: Bearer $(openbkn token)"
 ```

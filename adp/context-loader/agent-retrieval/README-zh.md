@@ -8,14 +8,13 @@ Agent Retrieval 是 ADP context-loader 中的检索服务组件，面向知识�
 
 ## 核心功能
 
-核心功能为五个工具及 Context Loader MCP 服务：
+核心功能为四个工具及 Context Loader MCP 服务：
 
 1. **kn_search**：知识网络搜索，支持概念与实例级语义检索
 2. **query_object_instance**：按对象类型查询知识网络中的实例
 3. **query_instance_subgraph**：按深度与关系配置查询实例周边子图
-4. **get_action_info**：获取行动元数据、入参 Schema 与执行结果 Schema（`output_schema`），供算子/智能体工具使用
-5. **get_logic_properties_values**：解析逻辑属性并获取属性值
-6. **Context Loader MCP Server**：对外提供上述五个工具，供 Cursor、Claude Desktop 等 MCP 客户端调用
+4. **get_logic_properties_values**：解析 Cypher 逻辑属性并获取属性值
+5. **Context Loader MCP Server**：对外提供上述四个工具，供 Cursor、Claude Desktop 等 MCP 客户端调用
 
 ## Interaction 终态提交预算
 
@@ -34,7 +33,7 @@ finish 的准备工作保留现有 1 秒 Trace 观察预算；最终 POST／幂�
 
 对象查询面（`search_schema`、`get_kn_detail`、`get_object_types`、对象实例、子图和逻辑属性）统一消费 ontology-query 的授权安全结果：`none` 属性不暴露，`schema` 只暴露元数据，`masked` 实例值按列掩码规则返回；规则仅作用于查询结果中的属性值，不修改源数据。仅 `full` 属性可用于过滤、排序、对象标识或逻辑属性依赖。REST 与 MCP 复用同一服务；Schema、对象实例和逻辑属性响应会返回 ontology-query 提供的有效权限摘要。
 
-`list_resources`、`describe_resource`、`run_sql` 已移除。它们按调用者自己的 Vega 数据资源权限授权，不受对象属性级别约束，可能暴露原始物理列。要聚合用 `run_cypher`，要指标用 `query_metric`。
+`list_resources`、`describe_resource`、`run_sql` 已移除。它们按调用者自己的 Vega 数据资源权限授权，不受对象属性级别约束，可能暴露原始物理列。要聚合用 `run_cypher`。
 
 ## 技术架构
 
@@ -51,7 +50,6 @@ finish 的准备工作保留现有 1 秒 Trace 观察预算；最终 POST／幂�
 ``` bash
 server/
 ├── driveradapters/     # HTTP/MCP 适配层
-│   ├── knactionrecall/
 │   ├── knlogicpropertyresolver/
 │   ├── knqueryobjectinstance/
 │   ├── knquerysubgraph/
@@ -67,7 +65,6 @@ server/
 │   └── ...
 ├── interfaces/         # 端口接口定义
 ├── logics/             # 业务逻辑
-│   ├── knactionrecall/
 │   ├── knlogicpropertyresolver/
 │   ├── knquerysubgraph/
 │   └── knsearch/
@@ -114,8 +111,7 @@ server/
    cd server && go run main.go
    ```
 
-   默认监听 `http://0.0.0.0:30779`。另在 `30780` 端口仅暴露经过鉴权的
-   公共接口，供沙箱负载访问；可信 `/in` 接口仍只在 `30779` 端口提供。
+   默认监听 `http://0.0.0.0:30779`。
 
 ### Make 目标
 
@@ -158,7 +154,7 @@ helm template agent-retrieval ./helm/agent-retrieval -n <命名空间> -f ./helm
 
 主要配置项：
 
-- **project**：`host`、`port`（默认 30779）、`sandbox_port`（默认 30780）、`language`、`logger_level`、`debug`
+- **project**：`host`、`port`（默认 30779）、`language`、`logger_level`、`debug`
 - **ontology_query**、**ontology_manager**、**data_retrieval**、**operator_integration**：各后端服务地址与端口
 - **oauth**：Hydra OAuth（对外 API）
 - **redis**：可选 Redis（如哨兵模式）缓存

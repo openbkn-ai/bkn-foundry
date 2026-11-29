@@ -591,8 +591,8 @@ func TestGuardKeepsFabricatedDeclaredRefsOutOfTheReceipt(t *testing.T) {
 				{RefType: "object_type", RefID: "object:kn_demo:never_read", Version: "v999-fabricated"},
 			},
 		},
-		ToolName: "query_metric", Protocol: "mcp", SourceModule: "context-loader",
-		Input: json.RawMessage(`{"metric_id":"metric:kn_demo:revenue"}`),
+		ToolName: "get_logic_properties_values", Protocol: "mcp", SourceModule: "context-loader",
+		Input: json.RawMessage(`{"kn_id":"kn_demo"}`),
 	})
 	if err != nil || apiErr != nil {
 		t.Fatalf("begin operation failed: api=%#v err=%v", apiErr, err)

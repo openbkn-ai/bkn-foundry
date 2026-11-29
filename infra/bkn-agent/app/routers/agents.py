@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import dao
+from app import dao, extension
 from app.auth import Account, get_account
 from app.db import get_session
 from app.errors import bad_request, err, forbidden, not_found
@@ -44,6 +44,7 @@ async def create_agent(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
+    extension.require_edition_for_save(spec.tools, spec.skills)
     try:
         agent = await dao.create_agent(session, spec, account.account_id)
     except IntegrityError:
@@ -113,6 +114,7 @@ async def update_agent(
     # Platform features depend on built-in Agents; they stay published.
     if agent_id in BUILTIN_AGENT_IDS and spec.status != "published":
         raise bad_request("BknAgent.Agent.BuiltinStaysPublished", agent_id=agent_id)
+    extension.require_edition_for_save(spec.tools, spec.skills)
     try:
         agent = await dao.update_agent(session, agent_id, spec, account.account_id)
     except IntegrityError:

@@ -14,7 +14,6 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 func setAsideObjectPageBound(t *testing.T, chars int) {
@@ -26,8 +25,7 @@ func setAsideObjectPageBound(t *testing.T, chars int) {
 
 func callObjectTypesRaw(t *testing.T, bkn *listingBknBackend, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
-	handler := handleGetObjectTypes(bkn, knmetrics.NewKnMetricsServiceWith(nil, bkn, nil),
-		&mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{"id": interfaces.PropertyAccessFull}})
+	handler := handleGetObjectTypes(bkn, &mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{"id": interfaces.PropertyAccessFull}})
 	result, err := handler(context.Background(), mcpReq(args))
 	if err != nil || result.IsError {
 		t.Fatalf("listing failed: %v %+v", err, result)
