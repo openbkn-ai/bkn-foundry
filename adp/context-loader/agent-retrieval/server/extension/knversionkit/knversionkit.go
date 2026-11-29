@@ -2,7 +2,13 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package mcp
+// Package knversionkit is the one owner of how an MCP tool reads a knowledge
+// network version: the kn_version / draft_revision schema properties, the
+// argument-then-header resolution, the branch conflict rule and the single retry
+// when the draft moves mid-call. The core's own tools and the extension tools an
+// edition registers through the mcptool socket use these same functions, so the
+// contract cannot drift between them.
+package knversionkit
 
 import (
 	"context"
@@ -19,10 +25,10 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 )
 
-// offerKnVersion adds kn_version and draft_revision to the input schema of a
+// OfferKnVersion adds kn_version and draft_revision to the input schema of a
 // tool that addresses a knowledge network (one that has kn_id). Other schemas
 // are returned unchanged.
-func offerKnVersion(input json.RawMessage) json.RawMessage {
+func OfferKnVersion(input json.RawMessage) json.RawMessage {
 	var schema map[string]any
 	if err := jsoncodec.Unmarshal(input, &schema); err != nil {
 		return input
@@ -46,7 +52,8 @@ func offerKnVersion(input json.RawMessage) json.RawMessage {
 	return raw
 }
 
-func hasKnVersionProperty(input json.RawMessage) bool {
+// HasKnVersionProperty tells whether an input schema already offers kn_version.
+func HasKnVersionProperty(input json.RawMessage) bool {
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`
 	}
@@ -57,7 +64,7 @@ func hasKnVersionProperty(input json.RawMessage) bool {
 	return ok
 }
 
-// withKnVersion makes a tool read one knowledge-network version.
+// WithKnVersion makes a tool read one knowledge-network version.
 //
 // The version comes from the tool arguments, else from the connection headers.
 // It is carried on the context to the bkn-backend and ontology-query clients,
@@ -65,11 +72,12 @@ func hasKnVersionProperty(input json.RawMessage) bool {
 // moves on during a call whose draft revision the caller did not fix, the whole
 // call is repeated once against the new draft, and the schema snapshot targets
 // the first run retained for the receipt are dropped with its answer.
-func withKnVersion(h mcptool.Handler) mcptool.Handler {
+func WithKnVersion(h mcptool.Handler) mcptool.Handler {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		sel, err := knVersionFromRequest(req)
 		if err != nil {
-			return inputValidationToolError(ctx, err.Error()), nil
+			bkntrace.RecordToolFailure(ctx, "invalid_arguments", "input_validation")
+			return mcp.NewToolResultError(err.Error()), nil
 		}
 		if sel == nil {
 			return h(ctx, req)

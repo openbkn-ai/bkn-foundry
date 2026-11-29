@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
@@ -94,7 +95,7 @@ func tryLoadToolSchemas(locale *mcpLocaleBundle, toolKey string) (input, output 
 	if isBusinessTool(toolKey) {
 		wrapper.InputSchema = offerBKNContext(wrapper.InputSchema)
 	}
-	wrapper.InputSchema = offerKnVersion(wrapper.InputSchema)
+	wrapper.InputSchema = knversionkit.OfferKnVersion(wrapper.InputSchema)
 	return locale.OverlaySchemas(toolKey, wrapper.InputSchema, wrapper.OutputSchema)
 }
 

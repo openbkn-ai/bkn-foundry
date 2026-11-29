@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
@@ -100,7 +101,7 @@ func loadToolSchemas(toolKey string) (input, output json.RawMessage) {
 	if isBusinessTool(toolKey) {
 		wrapper.InputSchema = offerBKNContext(wrapper.InputSchema)
 	}
-	wrapper.InputSchema = offerKnVersion(wrapper.InputSchema)
+	wrapper.InputSchema = knversionkit.OfferKnVersion(wrapper.InputSchema)
 	return wrapper.InputSchema, wrapper.OutputSchema
 }
 

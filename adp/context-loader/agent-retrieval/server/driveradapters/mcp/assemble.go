@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 )
 
@@ -62,8 +63,8 @@ func newToolBuilder(locale *mcpLocaleBundle) *toolBuilder {
 // bundle.
 func (b *toolBuilder) add(key string, h mcptool.Handler) {
 	in, out := b.locale.ToolSchemas(key)
-	if hasKnVersionProperty(in) {
-		h = withKnVersion(h)
+	if knversionkit.HasKnVersionProperty(in) {
+		h = knversionkit.WithKnVersion(h)
 	}
 	b.addWith(key, b.locale.ToolMeta(key), in, out, h)
 }

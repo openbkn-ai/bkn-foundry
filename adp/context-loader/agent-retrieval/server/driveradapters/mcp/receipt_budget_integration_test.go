@@ -18,6 +18,7 @@ import (
 
 	mcpsdk "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
@@ -254,7 +255,7 @@ func TestRepeatedCallReceiptNamesOnlyTheLastRun(t *testing.T) {
 		t.Fatalf("assembled MCP server omitted %s", toolKeyGetObjectTypes)
 	}
 	runs := 0
-	srv.AddTool(registered.Tool, withKnVersion(func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+	srv.AddTool(registered.Tool, knversionkit.WithKnVersion(func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		runs++
 		if runs == 1 {
 			bkntrace.EmitSchemaSnapshotEvents(ctx, nil, "object", "kn-001", []string{"ot_first_a", "ot_first_b"}, nil, true)

@@ -2,7 +2,7 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package mcp
+package knversionkit
 
 import (
 	"context"
@@ -91,7 +91,7 @@ func TestKnVersionBranchConflict(t *testing.T) {
 
 func TestWithKnVersionPassesTheSelectorDown(t *testing.T) {
 	var got *knversion.Selector
-	h := withKnVersion(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	h := WithKnVersion(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		got = knversion.FromContext(ctx)
 		return mcp.NewToolResultText("ok"), nil
 	})
@@ -119,7 +119,7 @@ func mismatchingHandler(calls *int) func(context.Context, mcp.CallToolRequest) (
 
 func TestWithKnVersionRetriesOnceOnDraftRevisionMismatch(t *testing.T) {
 	calls := 0
-	h := withKnVersion(mismatchingHandler(&calls))
+	h := WithKnVersion(mismatchingHandler(&calls))
 	res, _ := h(context.Background(), versionReq(map[string]any{"kn_version": "draft"}, nil))
 	if calls != 2 || res.IsError {
 		t.Fatalf("calls = %d, error = %v; want one retry that succeeds", calls, res.IsError)
@@ -128,7 +128,7 @@ func TestWithKnVersionRetriesOnceOnDraftRevisionMismatch(t *testing.T) {
 
 func TestWithKnVersionDoesNotRetryWhenTheCallerFixedTheRevision(t *testing.T) {
 	calls := 0
-	h := withKnVersion(mismatchingHandler(&calls))
+	h := WithKnVersion(mismatchingHandler(&calls))
 	res, _ := h(context.Background(), versionReq(map[string]any{"kn_version": "draft", "draft_revision": 2}, nil))
 	if calls != 1 || !res.IsError || !strings.Contains(knvResultText(res), "draft moved") {
 		t.Fatalf("calls = %d, error = %v", calls, res.IsError)
@@ -137,7 +137,7 @@ func TestWithKnVersionDoesNotRetryWhenTheCallerFixedTheRevision(t *testing.T) {
 
 func TestWithKnVersionRetriesAtMostOnce(t *testing.T) {
 	calls := 0
-	h := withKnVersion(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	h := WithKnVersion(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		calls++
 		knversion.FromContext(ctx).Observe(http.StatusConflict, http.Header{},
 			[]byte(knversion.CodeDraftRevisionMismatch))
@@ -150,12 +150,12 @@ func TestWithKnVersionRetriesAtMostOnce(t *testing.T) {
 }
 
 func TestOfferKnVersionOnlyOnNetworkTools(t *testing.T) {
-	with := offerKnVersion([]byte(`{"type":"object","properties":{"kn_id":{"type":"string"}}}`))
-	if !hasKnVersionProperty(with) {
+	with := OfferKnVersion([]byte(`{"type":"object","properties":{"kn_id":{"type":"string"}}}`))
+	if !HasKnVersionProperty(with) {
 		t.Fatal("a tool with kn_id must offer kn_version")
 	}
-	without := offerKnVersion([]byte(`{"type":"object","properties":{"q":{"type":"string"}}}`))
-	if hasKnVersionProperty(without) {
+	without := OfferKnVersion([]byte(`{"type":"object","properties":{"q":{"type":"string"}}}`))
+	if HasKnVersionProperty(without) {
 		t.Fatal("a tool without kn_id must not offer kn_version")
 	}
 }
