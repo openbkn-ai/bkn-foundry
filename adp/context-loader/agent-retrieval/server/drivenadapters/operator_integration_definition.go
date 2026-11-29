@@ -88,34 +88,6 @@ func (o *operatorIntegrationClient) GetToolDetailAs(ctx context.Context, account
 	return definition, nil
 }
 
-// GetMCPToolDetailAs reads one MCP tool as account rather than as the account in the context, over
-// the same caller-scoped route as the direct read. Only the named tool's name, description and
-// input schema come back; the rest of the server's listing never leaves this adapter.
-func (o *operatorIntegrationClient) GetMCPToolDetailAs(ctx context.Context, account interfaces.AccountIdentity,
-	req *interfaces.GetMCPToolDetailRequest) (*interfaces.GetMCPToolDetailResponse, error) {
-	header, err := o.accountHeader(ctx, account, "operator.mcp_tool.get")
-	if err != nil {
-		return nil, err
-	}
-	if req == nil || strings.TrimSpace(req.McpID) == "" || strings.TrimSpace(req.ToolName) == "" {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ToolAuthorizationUnavailable", map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		return nil, infraErr.DefaultHTTPError(ctx, http.StatusForbidden, localizedText)
-	}
-	fullURL := o.baseURL + fmt.Sprintf(getMCPToolListInternalURI, url.PathEscape(strings.TrimSpace(req.McpID)))
-	tool, err := o.readMCPToolDetail(ctx, "GetMCPToolDetailAs", fullURL, header, req.ToolName)
-	if err != nil {
-		return nil, err
-	}
-	return &interfaces.GetMCPToolDetailResponse{
-		Name:        tool.Name,
-		Description: tool.Description,
-		InputSchema: tool.InputSchema,
-	}, nil
-}
-
 // accountHeader carries account, and only account, as the principal of the request. An incomplete
 // account fails before any request is made: there is no falling back to the context's account.
 func (o *operatorIntegrationClient) accountHeader(ctx context.Context, account interfaces.AccountIdentity,

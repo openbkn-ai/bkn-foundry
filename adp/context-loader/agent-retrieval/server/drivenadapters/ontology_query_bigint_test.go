@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
@@ -115,15 +114,6 @@ func TestQueryLogicPropertiesPreservesBigIntegers(t *testing.T) {
 	wantNumber(t, resp.Datas[0]["id"], "18446744073709551615")
 }
 
-func TestQueryMetricDataPreservesBigIntegers(t *testing.T) {
-	resp, err := rawBodyClient(t, `{"entries":[{"status":"ok","value":9223372036854775808}],"status":"ok"}`).QueryMetricData(
-		context.Background(), "kn-1", "main", "m-1", 1, &interfaces.ObjectMetricQuery{})
-	if err != nil {
-		t.Fatalf("QueryMetricData() error = %v", err)
-	}
-	wantNumber(t, resp.Entries[0].Value, "9223372036854775808")
-}
-
 func TestExploreSubgraphPreservesBigIntegers(t *testing.T) {
 	resp, err := rawBodyClient(t, `{"objects":{"o1":{"id":9223372036854775808}},"relation_paths":[]}`).ExploreSubgraph(
 		context.Background(), &interfaces.ExploreSubgraphReq{
@@ -139,46 +129,5 @@ func TestExploreSubgraphPreservesBigIntegers(t *testing.T) {
 	wantNumber(t, object["id"], "9223372036854775808")
 }
 
-func TestGetActionExecutionPreservesBigIntegers(t *testing.T) {
-	resp, err := rawBodyClient(t, `{"result":{"affected_id":18446744073709551615}}`).GetActionExecution(
-		context.Background(), &interfaces.GetActionExecutionRequest{KnID: "kn-1", ExecutionID: "e-1"})
-	if err != nil {
-		t.Fatalf("GetActionExecution() error = %v", err)
-	}
-	result, ok := resp["result"].(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T, want map[string]any", resp["result"])
-	}
-	wantNumber(t, result["affected_id"], "18446744073709551615")
-}
-
 // An MCP tool's output is arbitrary business data — a SQL-backed tool returns
 // whatever the customer's columns hold — so it goes through the same decoder.
-func TestCallMCPToolPreservesBigIntegers(t *testing.T) {
-	client := &operatorIntegrationClient{
-		logger:  &mockLogger{},
-		baseURL: "http://operator.example.com",
-		httpClient: &mockHTTPClient{
-			bytesFunc: func(_ context.Context, _, _ string, _ map[string]string, _ interface{}) (int, []byte, error) {
-				return 200, []byte(`{"rows":[{"id":18446744073709551615}]}`), nil
-			},
-		},
-	}
-
-	ctx := common.SetRawTokenToCtx(context.Background(), "caller-token")
-	result, err := client.CallMCPTool(ctx, &interfaces.CallMCPToolRequest{
-		McpID: "mcp-1", ToolName: "run_cypher",
-	})
-	if err != nil {
-		t.Fatalf("CallMCPTool() error = %v", err)
-	}
-	rows, ok := result["rows"].([]any)
-	if !ok {
-		t.Fatalf("rows type = %T, want []any", result["rows"])
-	}
-	row, ok := rows[0].(map[string]any)
-	if !ok {
-		t.Fatalf("row type = %T, want map[string]any", rows[0])
-	}
-	wantNumber(t, row["id"], "18446744073709551615")
-}

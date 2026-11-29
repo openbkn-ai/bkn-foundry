@@ -21,7 +21,7 @@
     "group": "discovery",
     "group_title": "知识网络概念检索",
     "order": 130,
-    "description": "统一的 Schema 探索入口，先锁定对象类（object_types）。**优先带 search_scope.concept_groups 收敛范围**（分组 ID 与语义来自 get_kn_detail）；判断不出该选哪个分组时才全网检索。根据 query 返回相关 object_types、relation_types、action_types、metric_types，供 query_*、find_*、get_* 工具继续消费；其中 metric_types 只是辅助线索，指标的权威清单以 get_object_types 返回的 related_metrics 为准（按对象类 scope 全量枚举）。默认返回精简 Schema（schema_brief=true：保留 data_source.id 与属性 name/type，并只列索引带来的算子 match/multi_match/knn，省约 70%），够规划查询；需要属性备注/主键/标签的完整 Schema 时传 schema_brief=false。"
+    "description": "统一的 Schema 探索入口，先锁定对象类（object_types）。**优先带 search_scope.concept_groups 收敛范围**（分组 ID 与语义来自 get_kn_detail）；判断不出该选哪个分组时才全网检索。根据 query 返回相关 object_types、relation_types，供 query_*、find_*、get_* 工具继续消费；默认返回精简 Schema（schema_brief=true：保留 data_source.id 与属性 name/type，并只列索引带来的算子 match/multi_match/knn，省约 70%），够规划查询；需要属性备注/主键/标签的完整 Schema 时传 schema_brief=false。"
   },
   "search_instance": {
     "name": "search_instance",
@@ -119,144 +119,6 @@
       }
     }
   },
-  "query_metric": {
-    "name": "query_metric",
-    "title": "指标查询",
-    "group": "query",
-    "group_title": "知识网络数据查询",
-    "order": 250,
-    "description": "按已发布对象指标 V1 的固定口径取数。先在 get_object_types 的 related_metrics 中选择 metric_id 与 version。query 可传受控 filter、group_by、having、order_by、分页和时间范围；逐层下钻时把上一层完整 query 与返回的 bucket_key 放入 bucket_selection，并至多追加一个已开放分组维度。只对 available_actions 允许的结果桶操作；participants 请调用 drill_through_metric。"
-  },
-  "drill_through_metric": {
-    "name": "drill_through_metric",
-    "title": "查看指标参与实例",
-    "group": "query",
-    "group_title": "知识网络数据查询",
-    "order": 251,
-    "description": "对 query_metric 返回且 available_actions 包含 participants 的桶，分页查看当前数据中参与计算的对象实例。drill 仅表示可继续按分析维度下钻，不代表可查看参与实例；status=no_data 的桶不提供 participants。传入该次查询的完整 query、bucket_key 与固定指标版本；服务端重新执行并校验桶及读权限。明细不是历史快照，翻页时数据可能变化。"
-  },
-  "get_action_info": {
-    "name": "get_action_info",
-    "title": "行动类详情与参数",
-    "group": "action",
-    "group_title": "行动类执行",
-    "order": 310,
-    "description": "按行动类 ID 查询业务定义与可执行参数，无需提供对象实例。显式提供目标时可预览该目标的参数；不按条件扫描实例或发现候选行动类。action_type 给出业务名称、说明和对象/关系/独立工具操作语义；_dynamic_tools 给出底层执行工具的入参 schema 与（工具已声明时的）结果 schema output_schema。",
-    "gateway": {
-      "summary": "查看一个行动类的业务语义与执行入参，只读，不会执行。",
-      "use_when": "已知行动类 ID，想确认它对对象、关系或独立任务做什么，以及需要哪些参数。",
-      "not_for": "不用于发现有哪些行动类，也不执行行动；发现行动类用 search_schema 或 get_kn_detail，执行用 execute_action。",
-      "next_step": "行动类 ID 取自 get_kn_detail 或 search_schema。",
-      "keywords": [
-        "行动类定义",
-        "需要哪些参数",
-        "动作定义",
-        "action inputs",
-        "action parameters",
-        "action definition"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "at_id": "at_close_order"
-      }
-    }
-  },
-  "execute_action": {
-    "name": "execute_action",
-    "title": "执行行动",
-    "group": "action",
-    "group_title": "行动类执行",
-    "order": 320,
-    "description": "执行行动。先用 get_action_info 查看行动的业务语义与参数 schema；按对象新建、对象修改/删除、关系操作或独立工具行动分别填写 object_input、_instance_identities、relation_target 或仅 dynamic_params。执行是异步的，返回 execution_id；重复提交可能返回 409，不要重试，改用 get_action_execution 查询已有 execution。",
-    "gateway": {
-      "summary": "执行知识网络上的一个行动（异步，会改变业务数据或触发外部操作），返回执行 ID。",
-      "use_when": "用户明确要求执行某个行动，例如发起采购订单、关闭监控任务、发送通知。",
-      "not_for": "查询有哪些行动类用 search_schema 或 get_kn_detail；查询已知行动类的参数用 get_action_info；查执行结果用 get_action_execution。",
-      "next_step": "先用 get_action_info 取 dynamic_params 的定义；执行后用 get_action_execution 查结果。重复提交会返回 409，不要重试。",
-      "keywords": [
-        "执行行动",
-        "触发行动",
-        "发起",
-        "修改数据",
-        "写入",
-        "通知",
-        "execute action",
-        "trigger action",
-        "run action"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "at_id": "at_close_order",
-        "_instance_identities": [
-          {
-            "order_no": "SO-0001"
-          }
-        ],
-        "dynamic_params": {}
-      }
-    }
-  },
-  "get_action_execution": {
-    "name": "get_action_execution",
-    "title": "行动执行状态与结果",
-    "group": "action",
-    "group_title": "行动类执行",
-    "order": 330,
-    "description": "查询单次行动执行的状态与结果。用 execute_action 返回的 execution_id 查询整体 status 与逐条 results；通过 results_total、results_offset 与本页条数判断是否还需翻页。传分页参数后每页默认 100 条、最多 1000 条；最多可翻到第 10000 条。",
-    "gateway": {
-      "summary": "按执行 ID 查看一次行动执行的状态和逐对象结果。",
-      "use_when": "已经有执行 ID，想知道它成功了没有、每个对象的结果是什么。",
-      "not_for": "不知道执行 ID 时先用 list_action_executions 查历史。",
-      "next_step": "执行 ID 取自 execute_action 的返回值，或从 list_action_executions 的历史记录中查找。",
-      "keywords": [
-        "执行结果",
-        "执行状态",
-        "执行详情",
-        "execution",
-        "result",
-        "status",
-        "execution result",
-        "execution status",
-        "execution detail",
-        "run result"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "execution_id": "exec_0001"
-      }
-    }
-  },
-  "list_action_executions": {
-    "name": "list_action_executions",
-    "title": "行动执行历史",
-    "group": "action",
-    "group_title": "行动类执行",
-    "order": 340,
-    "description": "列出行动执行历史，可按行动类型、状态、触发方式过滤并分页。",
-    "gateway": {
-      "summary": "列出行动的执行历史，可按行动类型、状态、触发方式过滤并分页。",
-      "use_when": "想看最近执行过哪些行动、有哪些失败了。",
-      "not_for": "看单次执行的逐对象结果用 get_action_execution。",
-      "next_step": "要看某次执行的细节，把它的执行 ID 交给 get_action_execution。",
-      "keywords": [
-        "执行历史",
-        "执行记录",
-        "最近执行",
-        "失败的执行",
-        "execution history",
-        "runs",
-        "executions",
-        "past runs",
-        "recent executions",
-        "failed executions"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "status": "failed",
-        "limit": 20
-      }
-    }
-  },
   "list_knowledge_networks": {
     "name": "list_knowledge_networks",
     "title": "知识网络列表",
@@ -271,7 +133,7 @@
     "group": "discovery",
     "group_title": "知识网络概念检索",
     "order": 120,
-    "description": "获取知识网络 schema（概念组、对象类型含 data_source.id、关系类型、行动类型）。**概念组带 name/tags/comment，是收敛检索范围的入口：先据此选出 1-3 个相关分组，再传给 search_schema 的 search_scope.concept_groups。**默认 detail_level=summary：返回骨架 + 每个属性仅 name+type（不含 display_name/comment/字段映射/查询算子/映射规则）——足够理解结构与规划查询，体积小。需要某对象的完整字段映射（含 comment）时调 get_object_types，需要关系的 mapping_rules 时调 get_relation_types。detail_level=full 一次拿全量（体积大，慎用）。对象类条目附带 related_metric_count（该对象类下已建模指标数），用来判断是否值得下钻取指标。**顶层附带 mounted_capabilities**：该网络已挂载的能力按类型计数（skill / function / mcp_tool，function 含 API 工具）。它只回答「有没有、有多少」——要具体能力用 search_capabilities，那里带名称、说明与调用所需的 input_schema。该字段缺席表示这次没读到绑定或无权读该网络，不等于没挂。**它数的是挂载,不是你能调用的数量**:某个工具箱你看不到时，search_capabilities 会少返回几条，两个数字对不上是正常的。**超过 200 个对象类、或超过 600 个关系类的知识网络只返回导航壳**：概念组清单 + object_type_count / relation_type_count / action_type_count 三个数量 + notice，三个概念数组回 null。这类网络的全量 schema 有一兆多，读不进上下文，也不该读——按 concept_groups 选簇再 search_schema 才是路径。detail_level=full 在这个规模下同样不返回数组。**该网络没划概念组时**，notice 改为让你直接调 search_schema 按语义召回。非 main 分支的概念发现请用相同 branch 调 get_object_types，不传 ids 分页列举，再带 ids 取完整定义与关联指标；search_schema 当前只查询 main。**detail_level=brief 只返回名称、说明（comment）、概念组与各类数量，几 KB，适合开局先弄清网络是做什么的。** summary 与 full 的返回超过约 30000 字符时自动收窄并附 notice：先省略对象类属性列表（改为 data_property_count / logic_property_count），仍超过则只返回导航壳。"
+    "description": "获取知识网络 schema（概念组、对象类型含 data_source.id、关系类型）。**概念组带 name/tags/comment，是收敛检索范围的入口：先据此选出 1-3 个相关分组，再传给 search_schema 的 search_scope.concept_groups。**默认 detail_level=summary：返回骨架 + 每个属性仅 name+type（不含 display_name/comment/字段映射/查询算子/映射规则）——足够理解结构与规划查询，体积小。需要某对象的完整字段映射（含 comment）时调 get_object_types，需要关系的 mapping_rules 时调 get_relation_types。detail_level=full 一次拿全量（体积大，慎用）。**超过 200 个对象类、或超过 600 个关系类的知识网络只返回导航壳**：概念组清单 + object_type_count / relation_type_count 两个数量 + notice，两个概念数组回 null。这类网络的全量 schema 有一兆多，读不进上下文，也不该读——按 concept_groups 选簇再 search_schema 才是路径。detail_level=full 在这个规模下同样不返回数组。**该网络没划概念组时**，notice 改为让你直接调 search_schema 按语义召回。非 main 分支的概念发现请用相同 branch 调 get_object_types，不传 ids 分页列举，再带 ids 取完整定义；search_schema 当前只查询 main。**detail_level=brief 只返回名称、说明（comment）、概念组与各类数量，几 KB，适合开局先弄清网络是做什么的。** summary 与 full 的返回超过约 30000 字符时自动收窄并附 notice：先省略对象类属性列表（改为 data_property_count / logic_property_count），仍超过则只返回导航壳。"
   },
   "get_object_types": {
     "name": "get_object_types",
@@ -279,24 +141,22 @@
     "group": "discovery",
     "group_title": "知识网络概念检索",
     "order": 140,
-    "description": "按 id 批量取对象类的完整定义，并返回当前账号可见的已发布对象指标 V1 related_metrics（含 id/version）。查询指标须把 id 和 version 一起传给 query_metric；对象类独立定义的逻辑属性可用 get_logic_properties_values。ids 支持多个，未匹配的 id 在 missing 返回。不传 ids 时按 offset/limit 列举对象类索引（不含属性和指标，comment 只是前 120 字摘要，默认 50 条，上限 200；单页超过约 3 万字符会提前截断，按 next_offset 续页即可）；需要完整定义时再按 id 查询。",
+    "description": "按 id 批量取对象类的完整定义。对象类独立定义的逻辑属性可用 get_logic_properties_values。ids 支持多个，未匹配的 id 在 missing 返回。不传 ids 时按 offset/limit 列举对象类索引（不含属性，comment 只是前 120 字摘要，默认 50 条，上限 200；单页超过约 3 万字符会提前截断，按 next_offset 续页即可）；需要完整定义时再按 id 查询。",
     "gateway": {
-      "summary": "按 ID 取对象类的完整定义：字段、可用的查询算子、逻辑属性和相关指标。",
+      "summary": "按 ID 取对象类的完整定义：字段、可用的查询算子、逻辑属性。",
       "use_when": "要知道某个对象类有哪些字段、能怎么过滤，或想按页列举全网络的对象类。",
       "not_for": "找「哪个对象类相关」用 search_schema；这里只按 ID 取或按页列举。",
-      "next_step": "查实例用 query_object_instance；相关指标用 query_metric。",
+      "next_step": "查实例用 query_object_instance。",
       "keywords": [
         "对象类",
         "字段",
         "属性",
         "定义",
         "schema",
-        "指标列表",
         "object type",
         "fields",
         "properties",
-        "definition",
-        "metrics of"
+        "definition"
       ],
       "example_arguments": {
         "kn_id": "kn_demo",
@@ -349,248 +209,13 @@
     "order": 245,
     "description": "按知识网络的**模型**提问：用对象类名与关系类名写 Cypher，服务端编译成一条只读 SQL 执行。本工具走模型（标签=对象类、关系=已建模的关联、属性=逻辑属性名），不需要知道物理表名与物理列名。\n支持的写法：MATCH 一个或多个路径（可用逗号分隔，也可写多个 MATCH；同名变量指同一个节点，不共享变量则两两组合；有两部分都没有条件限制时会被拒）；关系写 -[:R]->、<-[:R]- 或无向 -[:R]-，必须指名一个关系类（关系类可以同名：按名称写时取连接两端对象类、且符合箭头方向的那一个，同名又都连得上时报歧义，改用关系类 id）；节点必须指名一个对象类，首次出现要带标签，可带内联属性 {prop: value}；WHERE 支持 =、<>、<、>、<=、>=（不等于写 <>，!= 也接受；两边也可以都是属性，如 o.shipped < o.ordered、a.code = b.code）、IN [...]（或 IN $list：整个列表作为一个参数传入，须为同类标量数组，最多 500 个元素；空数组不匹配任何行）、IS NULL / IS NOT NULL（$x IS NULL 让条件可选：WHERE ($x IS NULL OR a.p = $x)，$x 传 null 或不传时该条件不生效，可写在 MATCH、OPTIONAL MATCH、WITH 的 WHERE 里）、STARTS WITH / ENDS WITH / CONTAINS（右侧为字符串字面量或字符串参数，按字面子串匹配，% 和 _ 不是通配符；只能用于字符串属性，大小写是否敏感取决于数据源的排序规则），用 AND / OR / NOT 组合，括号分组；值可写字面量或参数 $name（参数在 parameters 里传，只能是值，不能当表名列名），日期写 date('2026-08-13')，与日期属性比较时也可直接写 '2026-08-13' 或 '2026-08-13T09:30:00' 这样的字符串，不是日期的字符串会被拒绝；RETURN 支持属性、别名 AS、DISTINCT、条件（写法同 WHERE，如 g.name CONTAINS 'Men' AS mens，值为 true/false/null），以及聚合 count/sum/avg/min/max（含 count(*)、count(n)、count(r) 与 DISTINCT 形式）——Cypher 没有 GROUP BY，聚合时按 RETURN 里其余列自动分组；RETURN 可做 + - * / % 算术，如 count(*) * 2、sum(o.price * o.qty)、count(o.x) * 1.0 / count(*)：操作数是数值属性、聚合、数字或数值参数；两个整数相除会被拒（Cypher 丢余数，各 SQL 库不一致），要小数结果把一边乘 1.0；% 只用于整数；WHERE 比较的两侧（如 o.amount * o.rate > $floor）和 ORDER BY（如 count(g.id) * 0.5 + p.rank * 0.3 DESC）也能写算术，聚合后排序键里聚合外读的属性须同时在 RETURN 返回，DISTINCT 结果要按算出来的值排序请用别名；ORDER BY 可用属性、返回列名或聚合；SKIP / LIMIT 分页（可写整数或值为非负整数的 $参数）。\nRETURN、WITH、ORDER BY、比较两侧和聚合参数里可写 CASE WHEN … THEN … ELSE … END（或 CASE x WHEN v THEN …）和 coalesce(a, b, …)，如 sum(CASE WHEN g.penalty = '1' THEN 1 ELSE 0 END)：各分支须都是数字或都不是数字，不能返回布尔，分支条件里的聚合要先用 WITH 命名。\nWITH 有两种用法。一是放在所有 MATCH 之后做聚合后过滤：MATCH (g:goal)-[:rel_goal_team]->(t:team) WITH t, count(*) AS n WHERE n > 100 RETURN t.name AS team, n。WITH 里的值用 AS 命名，节点按主键分组；可以连写多个 WITH，只有第一个能聚合，后面的用前面的名字算新值并过滤，如 WITH code, stock - usage * 50 AS gap WHERE gap < 0；第一个 WITH 里的 collect(x.p) AS s 只能写 size(s)，如 WHERE size(s) = 3；RETURN 取 WITH 的名字、节点属性或由它们算出的值，也可只写聚合（如 RETURN count(*)）对分组再统计，返回一行。二是把一个属性的值传给下一个 MATCH：WITH DISTINCT x.p AS v（或 collect(x.p) AS s）再接 MATCH … WHERE y.q = v（或 y.q IN s），后一段每行最多保留一次，之后不能再接 WITH。三是把节点传给下一个 MATCH 再做第二层聚合：WITH p, count(g) AS total MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total（下一段里 p 可不写标签；total 用在含聚合的表达式里时要同时单独返回；不能写在下一段的 WHERE 里）。WITH 之后 RETURN 可直接返回传下来的节点。查询可用 WITH ['a', 'b'] AS codes 开头定义常量，供后面 MATCH 的条件使用。\nRETURN 可返回节点 n 和关系 r（返回对象标识；节点要带属性时在 object_properties 里按变量或返回别名指定），collect(x) 把每组的 x 收成列表，{k: v} 构造映射。一次返回「起点、关系类型、终点、证据」：MATCH (p:A)-[:R1]->(c:B)-[:R2]->(l:C) RETURN p AS source, 'REL' AS relationType, l AS target, collect({via: c}) AS evidence；带 collect 时 LIMIT 按结论计数、证据不截断，证据达到 10000 行会报错，请加条件。source 和 target 中的一端也可以是属性值（如 p AS source, 'STATUS' AS relationType, p.status AS target），图上画成值节点，同名同值是同一个节点，用于按属性把对象归类；两端都是值的行不画。比较两组对象（如两个产品的共用物料）请在一个 MATCH 里让两条路径共享节点：(p1)-[:R]->(m)<-[:R]-(p2)。要数两个列表的共有元素，可各自收集后比较：MATCH … WITH collect(DISTINCT a.p) AS l1 MATCH … WITH l1, collect(DISTINCT b.q) AS l2 RETURN size([x IN l1 WHERE x IN l2]) AS common（还可返回 size(l1)、size(l2)）；不支持 UNWIND。\nOPTIONAL MATCH 写一条关系，把一个新节点挂到前面子句已经找到的节点上：匹配不到时该行保留、新节点的列为 NULL，所以 count(可选侧的属性) 得 0 而不是整行消失（count(*) 仍然算 1 行）。它自带的 WHERE 与内联属性决定这条关系匹配到什么，不决定哪些行留下。首个子句必须是 MATCH；一条 OPTIONAL MATCH 只能写一条关系、只能引入一个新节点；它引入的节点不能被后面的 MATCH 或查询的 WHERE 再要求（那会把留下来的行又删掉）。\nUNION / UNION ALL 合并几段查询的结果：每段返回同样的列（名称和顺序一致），可各带 ORDER BY / LIMIT，不能返回节点、关系、collect，不能混用两者；最多 10 段，合计最多返回 10000 行。\n不支持（会以 400 明确报出用了哪个构造）：第二个 WITH 之后再 MATCH、变长路径 [:R*1..3]、XOR、date() / datetime() / localdatetime()、coalesce()、round()、abs()、toUpper()、toLower()、toString()、toInteger()、toFloat()、size()（只用于 WITH 收集的列表）和聚合以外的函数调用、乘方 ^、关系属性 r.x。节点和关系已按身份去重，不能再对它们用 DISTINCT（RETURN DISTINCT n、collect(DISTINCT n)），也不能按节点或关系排序，按它们的属性排序；collect 不能与 count/sum/avg/min/max 同时返回，计数请单独查询；做过聚合的 WITH 之后不能再 collect。对象类绑定的是数据集或索引（不是 SQL 数据源），或一条查询跨多个数据源时，只支持基础写法：CASE、coalesce、对分组再统计、比较两个列表、把节点传给下一个 MATCH 和 collect 会被拒（返回节点、关系和 UNION 可以，UNION 每段各自读取）。经关联表连接两端的关系（知识库构建的网络常见）在这类数据上可以写在 MATCH 里，不能写在 OPTIONAL MATCH 里。在这类数据上，search_schema / get_object_types 里标了 filterable=false 的属性可以返回，但不能用来过滤：WHERE 或内联属性里写了它，查询会被拒并指出属性名，请改用其他属性过滤，或取回值后再比对。一条查询最多 8 条关系、9 个节点；不写 LIMIT 默认 1000 行（结果达到 1000 行时带 limited: true，说明可能还有更多），LIMIT 上限 10000。被聚合或 DISTINCT 折叠过的结果只能按返回的值排序。带 WITH、多段 MATCH 或多跳的复杂查询，可先传 explain: true 校验：不读数据，返回逻辑计划和提醒，写错时的报错与执行时相同。例外：explain 看不出数据存在哪里，只在数据集、索引或跨多个数据源时才被拒的写法（CASE、coalesce、按 filterable=false 的属性过滤等）explain 照样通过，执行时才被拒。"
   },
-  "list_skills": {
-    "name": "list_skills",
-    "title": "技能列表",
-    "group": "skill",
-    "group_title": "技能",
-    "order": 520,
-    "description": "浏览平台上已发布的 Skill（技能市场），**不受知识网络挂载约束**，列出的 Skill 不一定能在当前知识网络里读取或执行。要拿当前网络可用的 Skill 用 search_capabilities；本工具的结果是目录，不是权限。",
-    "gateway": {
-      "summary": "浏览平台上已发布的技能目录（技能市场），不限于当前知识网络挂载的技能。",
-      "use_when": "想知道平台上有哪些技能。",
-      "not_for": "当前网络能用的技能用 search_capabilities 查。",
-      "next_step": "要读某个技能的说明，用 get_skill_content。",
-      "keywords": [
-        "技能列表",
-        "技能市场",
-        "技能目录",
-        "有哪些技能",
-        "平台技能",
-        "skill list",
-        "skill catalog",
-        "skill market"
-      ],
-      "example_arguments": {
-        "page": 1,
-        "page_size": 20
-      }
-    }
-  },
-  "get_skill_content": {
-    "name": "get_skill_content",
-    "title": "技能内容",
-    "group": "skill",
-    "group_title": "技能",
-    "order": 530,
-    "description": "读技能主文档 SKILL.md 正文，并返回技能包内的文件清单（files[].rel_path）。技能的用法写在这里；需要哪个附属文件再用 read_skill_file 单取，不必整包读。返回的 runtime 说明平台能否执行该 Skill：executable 为 true 时 runtime.entry_points 列出可作 entry_point 的 .py 文件；为 false 时（如只有 Shell/Bash 脚本）reason 给出原因，该 Skill 只能阅读，不要尝试执行。\n需要该知识网络本身的查看权限：挂载的 Skill 经知识网络的受管代理读取，不必另有 Skill 授权；只有对象类等子资源权限或单独的 Skill 授权会被拒绝。",
-    "gateway": {
-      "summary": "读取技能的主文档 SKILL.md，以及技能包里的文件清单。",
-      "use_when": "要了解某个技能的用途和使用方法。",
-      "not_for": "运行技能脚本用 execute_skill。",
-      "next_step": "需要某个附属文件时，用 read_skill_file 单独读取。",
-      "keywords": [
-        "技能",
-        "技能说明",
-        "技能文档",
-        "SKILL.md",
-        "skill",
-        "skill document",
-        "skill content"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "skill_id": "skill_demo"
-      }
-    }
-  },
-  "read_skill_file": {
-    "name": "read_skill_file",
-    "title": "读技能文件",
-    "group": "skill",
-    "group_title": "技能",
-    "order": 540,
-    "description": "读技能包内单个文件的正文，rel_path 取自 get_skill_content 返回的 files 清单。渐进式加载用：大文件不必常驻上下文。二进制文件只回元数据不回正文。\n权限要求与 get_skill_content 相同：需要该知识网络本身的查看权限，不必另有 Skill 授权。",
-    "gateway": {
-      "summary": "读取技能包里的单个文件。",
-      "use_when": "技能说明里提到某个附属文件，需要看它的内容。",
-      "not_for": "不知道文件路径时，先用 get_skill_content 拿文件清单。",
-      "next_step": "文件路径取自 get_skill_content 返回的 files。",
-      "keywords": [
-        "技能文件",
-        "附属文件",
-        "读文件",
-        "skill file",
-        "supporting file",
-        "read file"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "skill_id": "skill_demo",
-        "rel_path": "references/usage.md"
-      }
-    }
-  },
-  "execute_skill": {
-    "name": "execute_skill",
-    "title": "执行技能",
-    "group": "skill",
-    "group_title": "技能",
-    "order": 550,
-    "description": "在沙箱内用 Python 执行技能包中的一个 .py 脚本，返回 exit_code / stdout / stderr。entry_point 是包内相对路径（如 scripts/main.py），取自 SKILL.md 声明的入口或 get_skill_content 返回的 runtime.entry_points；脚本的命令行参数逐个放进 arguments。只支持 Python：runtime.executable 为 false 的 Skill 不可执行。已弃用的 entry_shell（形如 python <script> [args]）仍被接受，新调用请改用 entry_point 加 arguments。",
-    "gateway": {
-      "summary": "在沙箱中运行知识网络挂载技能的入口脚本。",
-      "use_when": "技能说明要求运行它的脚本时。",
-      "not_for": "只需要阅读技能说明时用 get_skill_content。",
-      "next_step": "entry_point 取自技能说明或 runtime.entry_points，命令行参数放进 arguments。",
-      "keywords": [
-        "执行技能",
-        "运行技能",
-        "技能脚本",
-        "execute skill",
-        "run skill"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "skill_id": "skill_demo",
-        "entry_point": "main.py",
-        "arguments": ["--input", "contract.txt"]
-      }
-    }
-  },
-  "run_code": {
-    "name": "run_code",
-    "title": "运行代码",
-    "group": "execution",
-    "group_title": "代码与命令执行",
-    "order": 610,
-    "gateway": {
-      "summary": "在沙箱里跑一段 Python，代码里可以直接调用本服务的工具；适合把多次查询的结果在本地汇总、转换或批量处理。",
-      "use_when": "一次问题要串起多次查询再算，或需要循环、分页遍历、临时脚本这类本地计算。",
-      "not_for": "单次取数用对应的查询工具；网络挂载了与问题相符的已发布函数时用函数（search_capabilities），不要在代码里自行重算。",
-      "next_step": "代码里按工具名调用本服务的工具；run_code 与 run_shell 共用一个按会话隔离的工作目录。",
-      "keywords": [
-        "跑代码",
-        "运行代码",
-        "Python",
-        "脚本",
-        "批量",
-        "本地计算",
-        "循环",
-        "run code",
-        "python",
-        "script",
-        "sandbox"
-      ],
-      "example_arguments": {
-        "code": "print(1 + 1)"
-      }
-    }
-  },
-  "run_shell": {
-    "name": "run_shell",
-    "title": "运行命令",
-    "group": "execution",
-    "group_title": "代码与命令执行",
-    "order": 620,
-    "gateway": {
-      "summary": "在沙箱里执行一条 shell 命令，返回 stdout 与 stderr；用来看环境和 run_code 落盘的文件。",
-      "use_when": "查看沙箱里的文件、目录或环境，通常是核对 run_code 写出来的结果。",
-      "not_for": "取知识网络的数据不要用它，对象类、实例、SQL 都有各自的工具。",
-      "next_step": "命令交给 sh -c 执行，工作目录与 run_code 相同。",
-      "keywords": [
-        "shell",
-        "命令",
-        "执行命令",
-        "查看文件",
-        "目录",
-        "沙箱",
-        "run shell",
-        "command",
-        "ls"
-      ],
-      "example_arguments": {
-        "command": "ls -la"
-      }
-    }
-  },
-  "search_capabilities": {
-    "name": "search_capabilities",
-    "title": "能力检索",
-    "group": "tool",
-    "group_title": "工具",
-    "order": 555,
-    "description": "检索某个知识网络已挂载的全部能力：Skill、函数工具（含 API 工具）与 MCP 工具，在同一个排序空间里竞争，按相关度混排返回。想找「能做某件事的东西」时用它，不必先猜是 Skill 还是工具。\n每条带 capability_type，据此决定下一步：function / mcp_tool 用 execute_tool 调用（返回带 input_schema），skill 用 get_skill_content 读取、execute_skill 执行。\n可选 types 收窄到 skill / function / mcp_tool；函数工具还可用 metadata_types 再分 openapi（API 工具）与 function。需要该知识网络本身的查看权限；只有对象类等子资源权限或单独的 Skill / 工具授权会被拒绝。范围是该网络挂载的能力，当前账户看不到的函数工具不返回，未挂载则返回空。",
-    "gateway": {
-      "summary": "查找知识网络挂载的已发布函数、技能和外部工具，返回它们的 ID、用途和入参定义。",
-      "use_when": "网络挂载了函数、技能或外部工具时，先查有没有与问题相符的；有就用它，口径以已发布函数为准。",
-      "not_for": "本服务自带的查询能力用 search_native_tools 找。",
-      "next_step": "找到函数后用 execute_tool 执行：toolbox_id 取 owner_id，tool_id 取 capability_id，arguments 按返回的 input_schema 填写。",
-      "keywords": [
-        "函数",
-        "已发布函数",
-        "挂载",
-        "挂载能力",
-        "技能",
-        "外部工具",
-        "业务计算",
-        "口径",
-        "可售",
-        "齐套",
-        "缺料",
-        "产能",
-        "交期",
-        "替代料",
-        "function",
-        "published function",
-        "capability",
-        "skill",
-        "business calculation"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "query": "按产品查询订单明细"
-      }
-    }
-  },
-  "execute_tool": {
-    "name": "execute_tool",
-    "title": "执行工具",
-    "group": "tool",
-    "group_title": "工具",
-    "order": 570,
-    "description": "调用一个已挂载到该知识网络的函数工具或 MCP 工具，返回工具原始响应。需要该知识网络本身的执行权限：工具经知识网络的受管代理执行，不必另有工具授权。kn_id / toolbox_id / tool_id 必须取自 search_capabilities；arguments 按其返回的 input_schema 填。工具可能对外部系统写入且不可回滚，调用前先读清 description 与 use_rule。",
-    "gateway": {
-      "summary": "执行一个知识网络挂载的函数或外部工具，返回它的原始结果。",
-      "use_when": "已经通过 search_capabilities 找到要用的函数或工具。",
-      "not_for": "不知道 toolbox_id 和 tool_id 时先用 search_capabilities。",
-      "next_step": "arguments 按 search_capabilities 返回的 input_schema 填写；外部工具可能写外部系统，调用前先看它的说明。",
-      "keywords": [
-        "执行函数",
-        "调用函数",
-        "调用工具",
-        "外部工具",
-        "调用挂载",
-        "挂载函数",
-        "execute tool",
-        "call function",
-        "run function"
-      ],
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "toolbox_id": "tb_demo",
-        "tool_id": "tool_demo",
-        "arguments": {}
-      }
-    }
-  },
   "search_native_tools": {
     "name": "search_native_tools",
     "title": "查找按需工具",
     "group": "gateway",
     "group_title": "按需工具",
     "order": 710,
-    "description": "在本入口按需提供的工具中，按要做的事查找合适的工具，返回最多 5 个候选：名称、用途、适用与不适用的场景、下一步和参数签名。范围覆盖本入口没有直接公布的全部能力，包括统计查询、行动、技能和查找挂载函数的工具。候选不能按名称直接调用，要经执行器执行。结果里带 ready 时，它就是最佳候选的可执行参数 schema 与调用模板，直接照它调 execute_native_tool，不必再调 describe_native_tool；没有 ready（多个候选打平，或该工具 schema 太大）才去 describe_native_tool 取。本入口直接公布的工具不在搜索范围内。"
+    "description": "在本入口按需提供的工具中，按要做的事查找合适的工具，返回最多 5 个候选：名称、用途、适用与不适用的场景、下一步和参数签名。范围覆盖本入口没有直接公布的全部能力，包括统计查询等工具。候选不能按名称直接调用，要经执行器执行。结果里带 ready 时，它就是最佳候选的可执行参数 schema 与调用模板，直接照它调 execute_native_tool，不必再调 describe_native_tool；没有 ready（多个候选打平，或该工具 schema 太大）才去 describe_native_tool 取。本入口直接公布的工具不在搜索范围内。"
   },
   "describe_native_tool": {
     "name": "describe_native_tool",
@@ -606,6 +231,6 @@
     "group": "gateway",
     "group_title": "按需工具",
     "order": 730,
-    "description": "执行一个按需工具：name 是目标工具名，arguments 按 search_native_tools 返回的 ready 或 describe_native_tool 返回的可执行参数 schema 填写，不要放 bkn_context。目标可以是本入口没有直接公布的任何工具，包括会修改数据或调用外部系统的工具（执行行动、挂载函数等），执行前先确认用户的意图。参数不合法时，错误中附目标的可执行参数 schema 和出错字段，可据此修正后重试。本入口直接公布的工具请直接调用。"
+    "description": "执行一个按需工具：name 是目标工具名，arguments 按 search_native_tools 返回的 ready 或 describe_native_tool 返回的可执行参数 schema 填写，不要放 bkn_context。目标可以是本入口没有直接公布的任何工具，包括会修改数据或调用外部系统的工具，执行前先确认用户的意图。参数不合法时，错误中附目标的可执行参数 schema 和出错字段，可据此修正后重试。本入口直接公布的工具请直接调用。"
   }
 }

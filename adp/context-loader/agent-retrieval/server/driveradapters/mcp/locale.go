@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +30,6 @@ type mcpLocaleBundle struct {
 	locale              string
 	instructions        string
 	compactInstructions string
-	ptcInstructions     string
 	toolMeta            map[string]ToolMeta
 	schemaDescriptions  map[string]map[string]string
 }
@@ -54,7 +52,6 @@ func loadMCPLocaleBundle(locale string) *mcpLocaleBundle {
 }
 
 const mcpResourcePrefix = "agentRetrieval.MCP.Resource."
-const mcpErrorPrefix = "agentRetrieval.MCP.Error."
 
 // init installs immutable embedded copy before any MCP handler can render it.
 func init() {
@@ -85,13 +82,12 @@ func loadMCPMessages(resources fs.FS) ([]i18n.I18nMessages, error) {
 			}
 		}
 	}
-	for _, required := range []string{"instructions.txt", compactInstructionsResource, "ptc_instructions.txt", "tools_meta.json", "schema_descriptions.json", "ptc_errors.json"} {
+	for _, required := range []string{"instructions.txt", compactInstructionsResource, "tools_meta.json", "schema_descriptions.json"} {
 		if !names[required] {
 			return nil, fmt.Errorf("missing required MCP resource %s", required)
 		}
 	}
 	bundles := make([]i18n.I18nMessages, 0, 2)
-	parameter := regexp.MustCompile(`%[sdv]`)
 	for _, language := range []i18n.Language{i18n.SimplifiedChinese, i18n.AmericanEnglish} {
 		messages := map[string]string{}
 		for name := range names {
@@ -128,24 +124,11 @@ func loadMCPMessages(resources fs.FS) ([]i18n.I18nMessages, error) {
 			case "schema_descriptions.json":
 				var descriptions map[string]map[string]string
 				decodeErr = json.Unmarshal([]byte(content), &descriptions)
-			case "ptc_hints.json":
-				var hints map[string][]string
-				decodeErr = json.Unmarshal([]byte(content), &hints)
 			}
 			if decodeErr != nil {
 				return nil, fmt.Errorf("invalid MCP locale %s resource %s: %w", language, name, decodeErr)
 			}
 			messages[mcpResourcePrefix+name] = `{{printf "%s" ` + strconv.Quote(content) + `}}`
-			if name == "ptc_errors.json" {
-				var errors map[string]string
-				if err := json.Unmarshal([]byte(content), &errors); err != nil {
-					return nil, err
-				}
-				for key, message := range errors {
-					index := 0
-					messages[mcpErrorPrefix+key] = parameter.ReplaceAllStringFunc(message, func(_ string) string { index++; return fmt.Sprintf("{{.Arg%d}}", index) })
-				}
-			}
 		}
 		bundles = append(bundles, i18n.I18nMessages{Locale: language, Messages: messages})
 	}
@@ -162,29 +145,15 @@ func loadMCPMessages(resources fs.FS) ([]i18n.I18nMessages, error) {
 
 func buildMCPLocaleBundle(normalized string) *mcpLocaleBundle {
 	bundle := &mcpLocaleBundle{locale: normalized}
-	bundle.instructions = bundle.PTCResource("instructions.txt")
-	bundle.compactInstructions = bundle.PTCResource(compactInstructionsResource)
-	bundle.ptcInstructions = bundle.PTCResource("ptc_instructions.txt")
-	if err := jsoncodec.Unmarshal([]byte(bundle.PTCResource("tools_meta.json")), &bundle.toolMeta); err != nil {
+	bundle.instructions = bundle.Resource("instructions.txt")
+	bundle.compactInstructions = bundle.Resource(compactInstructionsResource)
+	if err := jsoncodec.Unmarshal([]byte(bundle.Resource("tools_meta.json")), &bundle.toolMeta); err != nil {
 		panic(err)
 	}
-	if err := jsoncodec.Unmarshal([]byte(bundle.PTCResource("schema_descriptions.json")), &bundle.schemaDescriptions); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(bundle.Resource("schema_descriptions.json")), &bundle.schemaDescriptions); err != nil {
 		panic(err)
 	}
 	return bundle
-}
-
-func mustReadMCPStaticResource(resource string) string {
-	path := fmt.Sprintf("schemas/%s", resource)
-	data, err := fs.ReadFile(schemasFS, path)
-	if err != nil {
-		panic("cannot load MCP static resource: " + err.Error())
-	}
-	content := string(data)
-	if strings.TrimSpace(content) == "" {
-		panic("MCP static resource must not be empty: " + path)
-	}
-	return content
 }
 
 func readMCPResource(resources fs.FS, locale, resource string) (string, error) {
@@ -223,38 +192,10 @@ func (b *mcpLocaleBundle) CompactServerInstructions() string {
 	return b.compactInstructions
 }
 
-func (b *mcpLocaleBundle) PTCServerInstructions() string {
-	return b.ptcInstructions
-}
-
-func (b *mcpLocaleBundle) PTCResource(name string) string {
+func (b *mcpLocaleBundle) Resource(name string) string {
 	text, err := i18n.Render(i18n.Language(b.locale), mcpResourcePrefix+name, nil)
 	if err != nil {
 		log.Printf("WARN: cannot render MCP resource: %v", err)
-	}
-	return text
-}
-
-func (b *mcpLocaleBundle) PTCHints(toolName string) []string {
-	// Hints are advisory. An unreadable file costs the model a hint; it must not
-	// cost the caller their request.
-	var hints map[string][]string
-	if err := jsoncodec.Unmarshal([]byte(b.PTCResource("ptc_hints.json")), &hints); err != nil {
-		log.Printf("WARN: cannot parse PTC hints for %s, continuing without them: %v", b.locale, err)
-		return nil
-	}
-	return hints[toolName]
-}
-
-func (b *mcpLocaleBundle) PTCError(key string, params ...any) string {
-	data := make(map[string]any, len(params))
-	for index, value := range params {
-		data[fmt.Sprintf("Arg%d", index+1)] = value
-	}
-	text, err := i18n.Render(i18n.Language(b.locale), mcpErrorPrefix+key, data)
-	if err != nil {
-		log.Printf("WARN: cannot render MCP error: %v", err)
-		return key
 	}
 	return text
 }
@@ -330,11 +271,6 @@ func localizeGatewayCard(base, localized *GatewayCard) *GatewayCard {
 }
 
 func (b *mcpLocaleBundle) ToolSchemas(toolKey string) (input, output json.RawMessage) {
-	// The schema of the PTC tool is stored in files according to locale. It is already localized and cannot be used as follows:
-	// The way of "reading the benchmark and then overlaying it" - reading from the benchmark will allow en-US to get the Chinese copy.
-	if input, output, ok := ptcToolSchemas(b, toolKey); ok {
-		return input, output
-	}
 	input, output = loadToolSchemas(toolKey)
 	return b.OverlaySchemas(toolKey, input, output)
 }

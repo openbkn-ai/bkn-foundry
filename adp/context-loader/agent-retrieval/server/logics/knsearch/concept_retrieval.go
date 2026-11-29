@@ -81,9 +81,6 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 ) (*interfaces.KnSearchConceptResult, error) {
 	objectLimit := config.CoarseObjectLimit
 	relationLimit := config.CoarseRelationLimit
-	// The Action type lacks a dedicated limit; the action magnitude on the BKN side is similar to that of object and can be reused.
-	// CoarseObjectLimit is enough to avoid introducing new fields to the configuration surface.
-	actionLimit := config.CoarseObjectLimit
 
 	objectReq := s.buildCoarseRecallQuery(req.KnID, req.Query, objectLimit, config.ConceptGroups)
 	objectResp, err := s.bknBackend.SearchObjectTypes(ctx, objectReq)
@@ -99,20 +96,19 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 		return nil, err
 	}
 
-	actionReq := s.buildCoarseRecallQuery(req.KnID, req.Query, actionLimit, config.ConceptGroups)
-	actionResp, err := s.bknBackend.SearchActionTypes(ctx, actionReq)
-	if err != nil {
-		s.logger.WithContext(ctx).Errorf("[ConceptRetrieval][Groups] SearchActionTypes failed: %v", err)
-		return nil, err
-	}
-	if objectResp == nil || relationResp == nil || actionResp == nil {
+	if objectResp == nil || relationResp == nil {
 		return nil, protectedDependencyUnavailable(ctx, "BKN typed concept search")
+	}
+
+	// Concept kinds an extension registered recall their candidates into the same pool.
+	extraPools, err := s.recallExtraPools(ctx, req, config)
+	if err != nil {
+		return nil, err
 	}
 
 	var (
 		objects   []*interfaces.ObjectType
 		relations []*interfaces.RelationType
-		actions   []*interfaces.ActionType
 	)
 	if objectResp != nil {
 		objects = objectResp.Entries
@@ -120,23 +116,20 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	if relationResp != nil {
 		relations = relationResp.Entries
 	}
-	if actionResp != nil {
-		actions = actionResp.Entries
-	}
 
 	s.logger.WithContext(ctx).Debugf(
-		"[ConceptRetrieval][Groups] BKN returned: groups=%v object_types=%d relation_types=%d action_types=%d",
-		config.ConceptGroups, len(objects), len(relations), len(actions),
+		"[ConceptRetrieval][Groups] BKN returned: groups=%v object_types=%d relation_types=%d",
+		config.ConceptGroups, len(objects), len(relations),
 	)
 
-	objects, err = s.completeReferencedObjectTypes(ctx, req.KnID, objects, relations, actions)
+	objects, err = s.completeReferencedObjectTypes(ctx, req.KnID, objects, relations, extraPoolRefs(extraPools))
 	if err != nil {
 		s.logger.WithContext(ctx).Errorf("[ConceptRetrieval][Groups] complete referenced object types failed: %v", err)
 		return nil, err
 	}
 
 	// Scope after endpoint completion, not before. Two reasons pull the same way:
-	//   - completion appends every object type a relation or action points at and is not already
+	//   - completion appends every object type a relation points at and is not already
 	//     in the pool, so filtering first would let it fetch the excluded ones straight back in;
 	//   - an object type the caller pinned may sit outside the concept groups and reach the pool
 	//     only through completion, so filtering first would report it as non-existent.
@@ -154,7 +147,8 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 
 	scope := newObjectTypeScope(config.ObjectTypes, config.ExcludeObjectTypes)
 	objects, unmatchedObjectTypes := scope.apply(objects)
-	relations, actions = scope.applyToConcepts(objects, relations, actions)
+	relations = scope.applyToConcepts(objects, relations)
+	extraPools = restrictExtraPools(extraPools, scope.reachable(objects))
 	s.logScopeOutcome(ctx, "[Groups]", scope, objects, unmatchedObjectTypes)
 	// Ranking only renders object names and comments (buildObjectText) and relation
 	// endpoint names (buildRelationDocuments), so it does not need property metadata.
@@ -182,8 +176,8 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	brief := boolValue(config.SchemaBrief)
 	objectTypesLocal := s.convertObjectTypesToLocal(selectedObjects, brief, req.IncludeColumns)
 	relationTypesLocal := s.convertRelationTypesToLocal(ctx, rankedRelations, fallbacks, brief)
-	actionTypesLocal := s.convertActionTypesToLocal(actions, req.KnID, objects)
 	s.expandEnums(ctx, req.KnID, objectTypesLocal, relationTypesLocal, brief, req.EnumQuery)
+	extraConcepts := presentExtraPools(req.KnID, extraPools, objects)
 
 	if boolValue(config.IncludeSampleData) && len(objectTypesLocal) > 0 {
 		if err := s.fetchAuthorizedSampleData(ctx, req.KnID, objectTypesLocal, brief); err != nil {
@@ -194,7 +188,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	return &interfaces.KnSearchConceptResult{
 		ObjectTypes:                  objectTypesLocal,
 		RelationTypes:                relationTypesLocal,
-		ActionTypes:                  actionTypesLocal,
+		Extra:                        extraConcepts,
 		UnmatchedObjectTypes:         unmatchedObjectTypes,
 		SchemaUnavailableObjectTypes: schemaUnavailable,
 	}, nil
@@ -205,7 +199,7 @@ func (s *localSearchImpl) completeReferencedObjectTypes(
 	knID string,
 	objects []*interfaces.ObjectType,
 	relations []*interfaces.RelationType,
-	actions []*interfaces.ActionType,
+	extraRefs []string,
 ) ([]*interfaces.ObjectType, error) {
 	known := make(map[string]struct{}, len(objects))
 	for _, obj := range objects {
@@ -239,11 +233,8 @@ func (s *localSearchImpl) completeReferencedObjectTypes(
 		addMissing(rel.SourceObjectTypeID)
 		addMissing(rel.TargetObjectTypeID)
 	}
-	for _, action := range actions {
-		if action == nil {
-			continue
-		}
-		addMissing(action.ObjectTypeID)
+	for _, id := range extraRefs {
+		addMissing(id)
 	}
 
 	if len(missingIDs) == 0 {
@@ -1127,34 +1118,4 @@ func convertDeclaredProperty(prop *interfaces.DataProperty, brief bool) *interfa
 		}
 	}
 	return p
-}
-
-func (s *localSearchImpl) convertActionTypesToLocal(
-	actions []*interfaces.ActionType,
-	knID string,
-	objectTypes []*interfaces.ObjectType,
-) []*interfaces.KnSearchActionType {
-	objNameMap := make(map[string]string, len(objectTypes))
-	for _, obj := range objectTypes {
-		if obj == nil || obj.ID == "" {
-			continue
-		}
-		objNameMap[obj.ID] = obj.Name
-	}
-
-	result := make([]*interfaces.KnSearchActionType, len(actions))
-	for i, act := range actions {
-		result[i] = &interfaces.KnSearchActionType{
-			ID:             act.ID,
-			Name:           act.Name,
-			Aliases:        act.Aliases,
-			ObjectTypeID:   act.ObjectTypeID,
-			ObjectTypeName: objNameMap[act.ObjectTypeID],
-			Comment:        act.Comment,
-			Tags:           act.Tags,
-			KnID:           knID,
-			Lifecycle:      act.Lifecycle.Inactive(),
-		}
-	}
-	return result
 }

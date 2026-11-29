@@ -141,13 +141,13 @@ func TestExecutorIgnoresLegacySubgraphPositionAndPreservesWideIntegers(t *testin
 // reaches the guard or the target.
 func TestExecutorRefusesInvalidArgumentsWithTheSchema(t *testing.T) {
 	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"get_action_info","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`))
+	refusal := refusalOf(t, h.call(t, `{"name":"explore_subgraph","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`))
 	if refusal["error"] != refusalInvalidArguments || refusal["arguments_schema"] == nil {
 		t.Fatalf("refusal = %v", refusal)
 	}
 	violations, _ := refusal["violations"].([]any)
-	if len(violations) == 0 || !strings.Contains(resultText(h.call(t, `{"name":"get_action_info","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`)), "at_id") {
-		t.Fatalf("violations = %v, want the missing at_id named", violations)
+	if len(violations) == 0 || !strings.Contains(resultText(h.call(t, `{"name":"explore_subgraph","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`)), "source_object_type_id") {
+		t.Fatalf("violations = %v, want the missing source_object_type_id named", violations)
 	}
 	if len(h.intents) != 0 || len(h.calls) != 0 {
 		t.Fatalf("an invalid call reached the guard (%d) or the target (%d)", len(h.intents), len(h.calls))
@@ -217,23 +217,6 @@ func TestExecutorRefusesWhatItCannotRun(t *testing.T) {
 	}
 	if len(h.intents) != 0 || len(h.calls) != 0 {
 		t.Fatal("a refused call reached the guard or a target")
-	}
-}
-
-// A model that found a mounted function with search_capabilities tends to call
-// it by that name. The refusal must name the call that runs it, not send the
-// model back to search_native_tools, where the function will never appear.
-func TestExecutorRefusalPointsMountedFunctionsAtExecuteTool(t *testing.T) {
-	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"bf2abe46-d177-4eec-a945-2514488a1a8f","arguments":{"product":"382-000005"},"bkn_context":`+testBKNContext+`}`))
-	message, _ := refusal["message"].(string)
-	if refusal["error"] != refusalUnknownTool {
-		t.Fatalf("refusal = %v, want unknown_tool", refusal)
-	}
-	for _, want := range []string{`"execute_tool"`, `"toolbox_id"`, `"tool_id"`, `"get_skill_content"`} {
-		if !strings.Contains(message, want) {
-			t.Errorf("message %q does not mention %s", message, want)
-		}
 	}
 }
 

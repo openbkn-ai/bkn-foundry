@@ -307,3 +307,26 @@ func sortedStrings(s []string) bool {
 	}
 	return true
 }
+
+// An extension tool that asks for the compact profile is published there, and
+// one that does not stays behind the gateway. The flag used to be accepted and
+// ignored.
+func TestCompactProfilePublishesCompactExtensionTools(t *testing.T) {
+	mcptool.ResetForTest(entitlement.FixedGate(licverify.EditionEnterprise))
+	t.Cleanup(func() { mcptool.ResetForTest(entitlement.FixedGate(licverify.EditionCommunity)) })
+
+	direct := extraTool("probe_direct", "probe_direct")
+	direct.Compact = true
+	mcptool.Register(direct)
+	mcptool.Register(extraTool("probe_gateway", "probe_gateway"))
+
+	if !compactProfile.publishes("probe_direct") {
+		t.Fatal("compact extension tool is not published on the compact profile")
+	}
+	if compactProfile.publishes("probe_gateway") {
+		t.Fatal("extension tool without Compact must stay behind the gateway")
+	}
+	if fullProfile.publishes("probe_gateway") != false {
+		t.Fatal("the full profile has no published list")
+	}
+}

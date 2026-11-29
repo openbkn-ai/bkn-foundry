@@ -314,7 +314,7 @@ def validate_mcp_ptc_resources(schemas_directory: Path, locale: str = "en-US") -
         baseline_path = schemas_directory / "locales" / DEFAULT_MCP_LOCALE / name
         translated_path = schemas_directory / "locales" / locale / name
         if not baseline_path.exists():
-            errors.append(f"mcp-ptc: {baseline_path} is missing")
+            # Community builds ship no PTC catalogs; the Professional edition adds them.
             continue
         if not translated_path.exists():
             # A whole missing file falls back to the baseline at runtime.

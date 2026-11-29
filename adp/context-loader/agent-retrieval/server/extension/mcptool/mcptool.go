@@ -95,6 +95,81 @@ type ExtraTool struct {
 	Group      string
 	GroupTitle string
 	Order      int
+
+	// Localize renders the tool's wording and schemas for one locale at
+	// assembly time. It is optional; without it Desc, Input and Output above
+	// are used for every locale. Env carries what a late-bound tool needs: the
+	// locale, the sandbox listener port and the definitions of every other tool
+	// the same server advertises.
+	Localize func(env Env) Variant
+	// HandleFor builds the handler for one assembled server. It is optional and
+	// replaces Handle when set, for tools whose handler depends on the locale or
+	// on the catalogue of the other tools.
+	HandleFor func(env Env) Handler
+	// Annotations are the MCP behavioural hints the tool advertises.
+	Annotations *mcp.ToolAnnotation
+	// Compact publishes the tool on the compact profile itself. Tools without
+	// it stay reachable through the compact profile's gateway.
+	Compact bool
+	// Trace declares how Trace treats the tool. Nil means an ordinary
+	// execution-only extension tool.
+	Trace *Trace
+}
+
+// Env is what assembly knows when it asks an extension for locale-specific
+// wording or a handler.
+type Env struct {
+	// Locale is the effective locale of the server being assembled ("zh-CN" or
+	// "en-US").
+	Locale string
+	// Tools are the definitions of every other tool advertised by the same
+	// server, in tool-key order. Tools whose own definition depends on this list
+	// are not part of it.
+	Tools []Definition
+}
+
+// Definition is one advertised tool as a client sees it.
+type Definition struct {
+	Key, Name, Title, Group, GroupTitle string
+	Order                               int
+	Description                         string
+	Input, Output                       json.RawMessage
+}
+
+// GatewayCard is the one-screen summary the compact profile's gateway shows
+// for a tool it does not publish.
+type GatewayCard struct {
+	Summary          string          `json:"summary,omitempty"`
+	UseWhen          string          `json:"use_when,omitempty"`
+	NotFor           string          `json:"not_for,omitempty"`
+	NextStep         string          `json:"next_step,omitempty"`
+	Keywords         []string        `json:"keywords,omitempty"`
+	ExampleArguments json.RawMessage `json:"example_arguments,omitempty"`
+}
+
+// Variant is a tool's advertised wording and schemas in one locale. Empty
+// fields mean "unchanged" when a Decorator returns it.
+type Variant struct {
+	Title, GroupTitle, Description string
+	Input, Output                  json.RawMessage
+	Gateway                        *GatewayCard
+}
+
+// Trace declares how Trace records one extension tool.
+type Trace struct {
+	// Role, Evidence, Children and Mapper fill the tool's capability manifest
+	// entry. Empty values mean "extension", "execution_only",
+	// "managed_children_only" and "none".
+	Role, Evidence, Children, Mapper string
+	// Opaque tools carry caller or function data that must not reach Trace:
+	// only IdentityKeys of the arguments are recorded, the terminal value is
+	// reduced to a status and a hash, and a replayed receipt is returned in its
+	// compact form.
+	Opaque       bool
+	IdentityKeys []string
+	// KeepBKNContext keeps bkn_context in the arguments when Trace capture is
+	// off, for tools that forward the validated identifiers to nested calls.
+	KeepBKNContext bool
 }
 
 // Decorator adds to a tool core already serves.
@@ -123,7 +198,11 @@ type Decorator struct {
 	MinEdition licverify.Edition
 
 	PatchInput func(json.RawMessage) json.RawMessage
-	After      func(context.Context, mcp.CallToolRequest, *mcp.CallToolResult) (*mcp.CallToolResult, error)
+	// Variant, when set, replaces the tool's wording and schemas while the
+	// decorator is allowed. It receives core's own variant and returns the
+	// complete one to advertise; empty fields keep core's value.
+	Variant func(env Env, core Variant) Variant
+	After   func(context.Context, mcp.CallToolRequest, *mcp.CallToolResult) (*mcp.CallToolResult, error)
 }
 
 // Both registries come from comm-go: they carry the invariants every socket
@@ -304,4 +383,6 @@ func GateMiddleware() server.ToolHandlerMiddleware {
 func reset() {
 	extras.ResetForTest()
 	decorators.ResetForTest()
+	instructions.ResetForTest()
+	infoExtension.ResetForTest()
 }

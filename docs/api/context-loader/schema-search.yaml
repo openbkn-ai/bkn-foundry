@@ -4,7 +4,7 @@ info:
   title: 上下文加载 · Schema 检索 API
   description: |
     Context Loader（服务名 `agent-retrieval`）的 Schema 探索入口：把一句自然语言
-    映射到知识网络里的**概念**（对象类 / 关系类 / 行动类 / 指标类），供 Agent
+    映射到知识网络里的**概念**（对象类 / 关系类），供 Agent
     据此决定下一步调哪个查询接口。
 
     两个端点的分工：
@@ -90,8 +90,8 @@ paths:
                   kn_id: kn_medical
                   query: 药品与生产企业的关系
                   search_scope:
-                    include_action_types: false
-                    include_metric_types: false
+                    include_object_types: true
+                    include_relation_types: true
                   include_columns: true
                   max_concepts: 5
       responses:
@@ -287,14 +287,6 @@ components:
           type: boolean
           default: true
           description: 是否包含关系类。
-        include_action_types:
-          type: boolean
-          default: true
-          description: 是否包含行动类。
-        include_metric_types:
-          type: boolean
-          default: true
-          description: 是否包含指标类。
 
     KnSearchScope:
       type: object
@@ -410,10 +402,9 @@ components:
       type: object
       description: |
         Schema 探索结果。各数组元素为对应概念的定义对象，字段随知识网络建模而变，
-        故此处不逐字段约束；对象类 / 关系类 / 行动类的完整字段见
-        [kn-explore.yaml](kn-explore.yaml) 的 `ObjectType` / `RelationType` / `ActionType`。
+        故此处不逐字段约束；对象类 / 关系类的完整字段见
+        [kn-explore.yaml](kn-explore.yaml) 的 `ObjectType` / `RelationType`。
 
-        `metric_types` 仅 `search_schema` 返回；`kn_search` 兼容口不返回该字段。
         `nodes` 只有 `kn_search` 传 `only_schema: false` 时才出现；`message` 在检索层
         有话要说时出现（见该字段说明）。
       properties:
@@ -426,18 +417,6 @@ components:
         relation_types:
           type: array
           description: 关系类列表。
-          items:
-            type: object
-            additionalProperties: true
-        action_types:
-          type: array
-          description: 行动类列表。不含事件类的识别行动：它们只由平台按定时执行，智能体不能使用。
-          items:
-            type: object
-            additionalProperties: true
-        metric_types:
-          type: array
-          description: 指标类列表（仅 `search_schema`）。
           items:
             type: object
             additionalProperties: true

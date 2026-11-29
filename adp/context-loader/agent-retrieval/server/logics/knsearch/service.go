@@ -41,8 +41,8 @@ func (s *localSearchImpl) Search(ctx context.Context, req *interfaces.KnSearchLo
 		return nil, err
 	}
 
-	s.logger.WithContext(ctx).Infof("[KnSearchLocal] Concept retrieval completed: object_types=%d, relation_types=%d, action_types=%d",
-		len(conceptResult.ObjectTypes), len(conceptResult.RelationTypes), len(conceptResult.ActionTypes))
+	s.logger.WithContext(ctx).Infof("[KnSearchLocal] Concept retrieval completed: object_types=%d, relation_types=%d",
+		len(conceptResult.ObjectTypes), len(conceptResult.RelationTypes))
 
 	// Concept recall takes the knowledge network export view by default. Data source enrichment is not performed in that way.
 	// condition_operations is always empty. The caller (especially the Agent) relies on it to determine whether the field can be.
@@ -56,7 +56,7 @@ func (s *localSearchImpl) Search(ctx context.Context, req *interfaces.KnSearchLo
 	response := &interfaces.KnSearchLocalResponse{
 		ObjectTypes:   conceptResult.ObjectTypes,
 		RelationTypes: conceptResult.RelationTypes,
-		ActionTypes:   conceptResult.ActionTypes,
+		Extra:         conceptResult.Extra,
 	}
 
 	// An allow list that matched nothing leaves an empty candidate pool. Say exactly that:

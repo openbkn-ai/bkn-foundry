@@ -12,7 +12,7 @@
   "search_schema": {
     "title": "Explore Schema",
     "group_title": "Knowledge network concept search",
-    "description": "Explore schema by natural language. Returns relevant object types, relation types, action types, metric types, condition operations, and data source metadata for downstream query tools. Object types come first: metric_types here is only a hint — the authoritative list of a metric for an object type is related_metrics from get_object_types. Prefer passing search_scope.concept_groups to narrow recall (group ids and their semantics come from get_kn_detail); search the whole network only when the semantics do not tell you which group to pick."
+    "description": "Explore schema by natural language. Returns relevant object types, relation types, condition operations, and data source metadata for downstream query tools. Object types come first. Prefer passing search_scope.concept_groups to narrow recall (group ids and their semantics come from get_kn_detail); search the whole network only when the semantics do not tell you which group to pick."
   },
   "search_instance": {
     "title": "Instance Semantic Search",
@@ -64,60 +64,6 @@
       }
     }
   },
-  "query_metric": {
-    "title": "Query Metrics",
-    "group_title": "Knowledge network data queries",
-    "description": "Query an immutable published Object Metric V1 definition. Select metric_id and version from get_object_types.related_metrics. Runtime query supports filter, group_by, having, order_by, and result pagination. To drill down, pass the prior complete query and returned bucket_key as bucket_selection, appending at most one allowed group_by dimension. Follow available_actions; use drill_through_metric to page through participants. Read entries and status together."
-  },
-  "drill_through_metric": {
-    "title": "Metric Participants",
-    "group_title": "Knowledge network data queries",
-    "description": "Page through authorized participants of a query_metric result bucket only when available_actions contains participants. drill only means that more analysis dimensions are available; it does not allow participant lookup. Buckets with status=no_data do not advertise participants. Pass the same published version, complete query and server-issued bucket_key. This reads current data, not a historical snapshot."
-  },
-  "get_action_info": {
-    "title": "Action Details and Inputs",
-    "group_title": "Action execution",
-    "description": "Look up an action type by ID without supplying an object instance. Explicit targets can preview target-specific inputs; this tool does not scan instances or discover candidate action types. action_type provides the business definition; _dynamic_tools provides the bound tool's input schema and, when declared, the result output_schema.",
-    "gateway": {
-      "summary": "Inspect an action type's business meaning and execution inputs. Read-only: nothing is executed.",
-      "use_when": "You have an action type ID and need to confirm what it does and which inputs it needs.",
-      "not_for": "Do not use this to discover action types or execute actions. Use search_schema or get_kn_detail for discovery, and execute_action for execution.",
-      "next_step": "Take action type IDs from get_kn_detail or search_schema."
-    }
-  },
-  "execute_action": {
-    "title": "Execute Action",
-    "group_title": "Action execution",
-    "description": "Execute an action. First use get_action_info for its business meaning and input schema. Supply object_input for object creation, _instance_identities for object modification or deletion, relation_target for relation operations, or only dynamic_params for an independent tool action. Execution is asynchronous and returns execution_id. A duplicate submission may return HTTP 409; do not retry. Use get_action_execution to check the existing execution.",
-    "gateway": {
-      "summary": "Execute an action on the network (asynchronous; it changes business data or triggers external work) and return its execution ID.",
-      "use_when": "The user explicitly asks to run an action, such as raising a purchase order, closing a monitoring task or sending a notice.",
-      "not_for": "Use search_schema or get_kn_detail to discover action types, get_action_info to inspect a known action type's inputs, and get_action_execution to check a run.",
-      "next_step": "Get the dynamic_params definition from get_action_info first; afterwards check the result with get_action_execution. A duplicate submission returns 409; do not retry."
-    }
-  },
-  "get_action_execution": {
-    "title": "Action Status and Results",
-    "group_title": "Action execution",
-    "description": "Query one action execution by its execution_id. Use results_total, results_offset, and the current results length to decide whether to fetch another page. When pagination is requested, the default page size is 100 and the maximum is 1000; pages cannot pass result 10000.",
-    "gateway": {
-      "summary": "Look up one action execution by its ID: overall status and the result for each object.",
-      "use_when": "You have an execution ID and want to know whether it succeeded and what each object's result was.",
-      "not_for": "Without an execution ID, list the history with list_action_executions first.",
-      "next_step": "Take the execution ID from execute_action, or find it in list_action_executions."
-    }
-  },
-  "list_action_executions": {
-    "title": "Action Execution History",
-    "group_title": "Action execution",
-    "description": "List action execution history, filterable by action type, status, and trigger type, with pagination.",
-    "gateway": {
-      "summary": "List the history of action executions, filtered by action type, status or trigger, with paging.",
-      "use_when": "You want to see which actions ran recently, or which of them failed.",
-      "not_for": "For the per-object result of one execution, use get_action_execution.",
-      "next_step": "To see the details of an execution, pass its ID to get_action_execution."
-    }
-  },
   "list_knowledge_networks": {
     "title": "Knowledge Networks",
     "group_title": "Knowledge network concept search",
@@ -126,17 +72,17 @@
   "get_kn_detail": {
     "title": "Network Structure",
     "group_title": "Knowledge network concept search",
-    "description": "Get full knowledge network details, including concept groups, object types, relation types, and action types. Use this when a known kn_id needs a complete schema snapshot. Object type entries carry related_metric_count, the number of metrics modelled on that object type, so you can tell whether drilling in for metrics is worth it. Concept groups carry name/tags/comment and are the entry point for narrowing recall: pick the 1-3 relevant groups here, then pass them to search_schema's search_scope.concept_groups. The top level carries mounted_capabilities: how many capabilities the network has mounted, by kind (skill / function / mcp_tool, where function covers API tools). It answers whether the layer is there and how big it is; for the capabilities themselves — names, descriptions and the input_schema needed to call one — use search_capabilities. An absent field means the bindings could not be read on this call, or that the caller may not read this network — neither is the same as none being mounted. It counts what is mounted, not what you can call: a tool box you cannot see makes search_capabilities return fewer, and the two numbers differing is expected.**A network of more than 200 object types, or more than 600 relation types, answers with its navigation shell**: the concept groups, the three counts object_type_count / relation_type_count / action_type_count, and notice, with the three concept arrays null. The full schema of such a network runs past a megabyte, which no caller can read and none should: pick concept groups and call search_schema. detail_level=full withholds the arrays at this size too. When the network defines no concept groups, the notice sends you straight to search_schema instead. **detail_level=brief returns only the name, description (comment), concept groups and concept counts, in a few KB: the way to learn what a network is about first.** A summary or full answer past about 30000 characters is narrowed, with a notice: first the object type property lists are left out (data_property_count / logic_property_count stand in), then, if still too long, the answer is the navigation shell."
+    "description": "Get full knowledge network details, including concept groups, object types, and relation types. Use this when a known kn_id needs a complete schema snapshot. Concept groups carry name/tags/comment and are the entry point for narrowing recall: pick the 1-3 relevant groups here, then pass them to search_schema's search_scope.concept_groups. **A network of more than 200 object types, or more than 600 relation types, answers with its navigation shell**: the concept groups, the two counts object_type_count / relation_type_count, and notice, with the two concept arrays null. The full schema of such a network runs past a megabyte, which no caller can read and none should: pick concept groups and call search_schema. detail_level=full withholds the arrays at this size too. When the network defines no concept groups, the notice sends you straight to search_schema instead. **detail_level=brief returns only the name, description (comment), concept groups and concept counts, in a few KB: the way to learn what a network is about first.** A summary or full answer past about 30000 characters is narrowed, with a notice: first the object type property lists are left out (data_property_count / logic_property_count stand in), then, if still too long, the answer is the navigation shell."
   },
   "get_object_types": {
     "title": "Object Type Detail",
     "group_title": "Knowledge network concept search",
-    "description": "Fetch full object type definitions by id (data_properties carry mapped_field/condition_operations, logic_properties carry data_source/parameters). For progressive drill-down: call get_kn_detail (summary) for the object ids first, then expand only the ones you need. ids takes several at once; ids that match nothing come back under missing. **Leave ids out to list the network's object type index** by offset/limit: id, name, comment, tags and data source, without fields or metrics and with only the first 120 characters of each comment (50 per page, 200 at most; a page past about 30,000 characters is cut short; the response carries total_count and next_offset). A network past get_kn_detail's caps answers with its navigation shell, and this is the only way to the ids from there -- name them back here for the definitions.",
+    "description": "Fetch full object type definitions by id (data_properties carry mapped_field/condition_operations, logic_properties carry data_source/parameters). For progressive drill-down: call get_kn_detail (summary) for the object ids first, then expand only the ones you need. ids takes several at once; ids that match nothing come back under missing. **Leave ids out to list the network's object type index** by offset/limit: id, name, comment, tags and data source, without fields and with only the first 120 characters of each comment (50 per page, 200 at most; a page past about 30,000 characters is cut short; the response carries total_count and next_offset). A network past get_kn_detail's caps answers with its navigation shell, and this is the only way to the ids from there -- name them back here for the definitions.",
     "gateway": {
       "summary": "Full definition of object types by ID, or one page of them when given no ID.",
       "use_when": "You need an object type's fields and filters, or want to walk the network's object types.",
       "not_for": "To find which object type is relevant, use search_schema.",
-      "next_step": "Instances: query_object_instance. Metrics: query_metric."
+      "next_step": "Instances: query_object_instance."
     }
   },
   "get_relation_types": {
@@ -155,124 +101,10 @@
     "group_title": "Knowledge network data queries",
     "description": "Ask a knowledge network in the terms it is modelled in: write Cypher over object type and relation type names, and the server compiles it into a single read-only SQL statement. This tool speaks the model (a label is an object type, a relationship is a modelled relation, a property is its logical name), so physical table and column names are never needed.\nAccepted: one MATCH or several, and several comma-separated paths in one; a variable written twice is the same node, and paths sharing no variable are a cartesian product, refused when two of its parts have no condition. A relationship is written -[:R]->, <-[:R]- or undirected -[:R]-, and names exactly one relation type (relation types may share a name: written by name, a relationship type resolves to the one that connects the two nodes' object types the way the arrow reads, and when two of them do, the query is refused as ambiguous, so use the relation type's id); a node names exactly one object type on first mention and may carry an inline property map {prop: value}. WHERE takes =, <>, <, >, <=, >= (not-equal is <>, and != is read as <>; both sides may be properties, as in o.shipped < o.ordered or a.code = b.code), IN [...] (or IN $list, the whole list passed as one parameter: an array of scalars of one kind, at most 500 elements; an empty array matches nothing), IS NULL / IS NOT NULL (a $x IS NULL makes a condition optional: WHERE ($x IS NULL OR a.p = $x) drops the condition when $x is null or left out; in the WHERE of a MATCH, OPTIONAL MATCH or WITH), STARTS WITH / ENDS WITH / CONTAINS (the right side is a string literal or a string parameter and is matched as a literal substring -- % and _ are not wildcards; string properties only; case sensitivity follows the data source collation), combined with AND / OR / NOT and grouped by parentheses; values are literals or $name parameters supplied in `parameters` — parameters are values only, never table or column names. Dates are written date('2026-08-13'), or as a plain string such as '2026-08-13' or '2026-08-13T09:30:00' against a date property; a string that is not a date is refused. RETURN takes properties, AS aliases, DISTINCT, conditions written as in WHERE (g.name CONTAINS 'Men' AS mens, valued true/false/null), and the aggregates count/sum/avg/min/max including count(*), count(n), count(r) and DISTINCT forms; Cypher has no GROUP BY, so aggregating groups by whatever else is returned. RETURN also computes + - * / % over numeric properties, aggregates, numbers and numeric parameters, as in count(*) * 2, sum(o.price * o.qty) or count(o.x) * 1.0 / count(*); dividing two integers is refused (Cypher drops the remainder and SQL databases disagree), so multiply one side by 1.0 for a fraction; % takes integers; arithmetic also works on either side of a WHERE comparison (o.amount * o.rate > $floor) and in ORDER BY (count(g.id) * 0.5 + p.rank * 0.3 DESC); once rows are aggregated, a property read outside an aggregate in a sort key must also be returned, and a DISTINCT result is sorted by a computed value through its alias. ORDER BY takes a property, a returned column name, or an aggregate. SKIP / LIMIT page the result, each an integer or a $parameter holding a non-negative integer. CASE WHEN … THEN … ELSE … END (or CASE x WHEN v THEN …) and coalesce(a, b, …) work in RETURN, WITH, ORDER BY, comparisons and aggregate arguments, as in sum(CASE WHEN g.penalty = '1' THEN 1 ELSE 0 END): branches must be all numbers or all non-numbers, never booleans, and an aggregate in a branch's condition must first be named in a WITH. WITH is used one of two ways. After every MATCH it filters after aggregating: MATCH (g:goal)-[:rel_goal_team]->(t:team) WITH t, count(*) AS n WHERE n > 100 RETURN t.name AS team, n. Values in WITH are named with AS and a node groups by its primary key. More WITHs may follow; only the first aggregates, and later ones compute from earlier names and filter, as in WITH code, stock - usage * 50 AS gap WHERE gap < 0. collect(x.p) AS s in the first WITH is read only as size(s), as in WHERE size(s) = 3. RETURN uses the WITH's names, node properties or values computed from them, or holds only aggregates (RETURN count(*)) over the groups, returning one row. Or it passes one property's values to the next MATCH: WITH DISTINCT x.p AS v (or collect(x.p) AS s) then MATCH ... WHERE y.q = v (or y.q IN s), which keeps each row of the later stage at most once and takes no WITH after it. Or it passes nodes on to the next MATCH for a second aggregation: WITH p, count(g) AS total MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total (p needs no label there; inside an expression with an aggregate, return total on its own too; the next MATCH's WHERE cannot test it). After a WITH, RETURN may return the nodes it passed on. A query may open with WITH ['a', 'b'] AS codes to name constants for the conditions of the following MATCH.\nRETURN may return nodes n and relationships r (their identity; name node properties to carry in object_properties, by variable or by the alias it is returned as), collect(x) gathers each group's x into a list, and {k: v} builds a map. To return a source, a relationship type, a target and the evidence at once: MATCH (p:A)-[:R1]->(c:B)-[:R2]->(l:C) RETURN p AS source, 'REL' AS relationType, l AS target, collect({via: c}) AS evidence; with collect, LIMIT counts conclusions and never cuts evidence, and evidence reaching 10000 rows is refused, so add conditions. One of source and target may be a property value instead (p AS source, 'STATUS' AS relationType, p.status AS target): a graph draws it as a value node, one per name and value, which groups objects by that property; a row whose two ends are both values draws nothing. To compare two sets (common materials of two products), share a node in one MATCH: (p1)-[:R]->(m)<-[:R]-(p2). To count what two lists share, collect each and compare: MATCH ... WITH collect(DISTINCT a.p) AS l1 MATCH ... WITH l1, collect(DISTINCT b.q) AS l2 RETURN size([x IN l1 WHERE x IN l2]) AS common (size(l1) and size(l2) may be returned too); UNWIND is refused. OPTIONAL MATCH writes one relationship attaching one new node to a node an earlier clause already found: when nothing matches, the row stays and the new node's columns are null, so count over a property of the optional side is 0 instead of the row being gone (count(*) still counts the row as 1). The WHERE and the inline property map it carries decide what the relationship matched, not which rows survive. The first clause must be MATCH; one OPTIONAL MATCH holds exactly one relationship and introduces exactly one node; and what it introduces may not be required again by a later MATCH or by the query's WHERE, which would drop the very rows it kept.\nUNION / UNION ALL put the rows of several queries together: every part returns the same columns by name and order, may carry its own ORDER BY / LIMIT, returns no nodes, relationships or collect, and the two are not mixed; at most 10 parts, returning at most 10000 rows together.\nRefused, each by name with the construct and its position: MATCH after a second WITH, variable-length paths [:R*1..3], XOR, function calls other than date() / datetime() / localdatetime(), coalesce(), round(), abs(), toUpper(), toLower(), toString(), toInteger(), toFloat(), size() (on a list a WITH collected) and the aggregates, exponentiation ^, relationship properties r.x. Nodes and relationships already group by identity, so DISTINCT does not apply to them (RETURN DISTINCT n, collect(DISTINCT n)) and they cannot be sort keys: sort by one of their properties. collect cannot be returned beside count, sum, avg, min or max (count in a query of its own), nor follow a WITH that aggregates. Object types bound to a dataset or an index, not a SQL data source, or a query across more than one data source, take the basic forms only: CASE, coalesce, totals over groups, comparing two lists, passing nodes on and collect are refused there (returning nodes and relationships works, and so does UNION, each part read on its own). A relation that links its ends through a link table, common in networks built from a knowledge base, works there in MATCH but not in OPTIONAL MATCH. A property marked filterable=false in search_schema or get_object_types can be returned there but not filtered on: a WHERE or inline condition on it is refused naming the property, so filter on another property or compare the values it returns. A query holds at most 8 relationships and 9 nodes; a query without LIMIT is capped at 1000 rows (a result that reaches it carries limited: true, so more may exist) and LIMIT itself at 10000. A result collapsed by an aggregate or by DISTINCT can only be ordered by a value it returns. A complex query, with WITH, several MATCH clauses or several hops, can be checked first with explain: true, which reads nothing and returns the plan and warnings, or the same error running it would. One exception: explain does not see where the data lives, so a form refused only on datasets, indexes or across data sources (CASE, coalesce, a condition on a filterable=false property and the like) passes explain and is refused when run."
   },
-  "list_skills": {
-    "title": "Skill List",
-    "group_title": "Skills",
-    "description": "Browse the platform's published Skills (the marketplace). **Not scoped by knowledge network mounts** — a Skill listed here is not necessarily readable or runnable in the current network. Use search_capabilities for what this network can actually use; these results are a catalogue, not a permission.",
-    "gateway": {
-      "summary": "Browse the catalogue of skills published on the platform (the skill market), not limited to those mounted on the network.",
-      "use_when": "You want to know which skills exist on the platform.",
-      "not_for": "Skills this network can use are found with search_capabilities.",
-      "next_step": "To read a skill, use get_skill_content."
-    }
-  },
-  "get_skill_content": {
-    "title": "Skill Content",
-    "group_title": "Skills",
-    "description": "Read a skill's SKILL.md body and the file listing of its bundle (files[].rel_path). Usage is documented there; fetch individual bundled files with read_skill_file instead of reading the whole package. The returned runtime tells whether the platform can execute the Skill: when executable is true, runtime.entry_points lists the .py files usable as entry_point; when false (for example a package with Shell/Bash scripts only), reason says why, and the Skill can be read but must not be executed.\nNeeds view permission on the knowledge network itself: a mounted Skill is read through the network's managed proxy, so no separate grant on the Skill is needed. Permissions on object types or other child resources alone, or a standalone Skill grant, are refused.",
-    "gateway": {
-      "summary": "Read a skill's main document, SKILL.md, and the list of files in the skill package.",
-      "use_when": "You want to understand what a skill does and how to use it.",
-      "not_for": "To run a skill's script, use execute_skill.",
-      "next_step": "To read one of the listed files, use read_skill_file."
-    }
-  },
-  "read_skill_file": {
-    "title": "Read Skill File",
-    "group_title": "Skills",
-    "description": "Read one file from a skill bundle; rel_path comes from the files listing returned by get_skill_content. For progressive loading — large files need not stay in context. Binary files return metadata only, no body.\nSame permission as get_skill_content: view on the knowledge network itself, no separate Skill grant.",
-    "gateway": {
-      "summary": "Read one file from a skill package.",
-      "use_when": "The skill document mentions a supporting file and you need its content.",
-      "not_for": "Without the file path, get the file list with get_skill_content first.",
-      "next_step": "Take the file path from the files returned by get_skill_content."
-    }
-  },
-  "execute_skill": {
-    "title": "Execute Skill",
-    "group_title": "Skills",
-    "description": "Run one .py script of a skill package with Python inside the sandbox and return exit_code / stdout / stderr. entry_point is a path inside the package (for example scripts/main.py), taken from the entry declared in SKILL.md or from runtime.entry_points of get_skill_content; pass the script's command-line arguments one by one in arguments. Python only: a Skill whose runtime.executable is false cannot be executed. The deprecated entry_shell (of the form python <script> [args]) is still accepted; new calls should use entry_point plus arguments.",
-    "gateway": {
-      "summary": "Run the entry script of a skill mounted on the network in the sandbox.",
-      "use_when": "The skill's instructions tell you to run its script.",
-      "not_for": "To read a skill's instructions, use get_skill_content.",
-      "next_step": "Take entry_point from the skill's instructions or runtime.entry_points, and put command-line arguments in arguments."
-    }
-  },
-  "run_code": {
-    "title": "Run Code",
-    "group_title": "Code and command execution",
-    "gateway": {
-      "summary": "Run Python in the sandbox, with this service's tools callable from the code; for combining, reshaping or batching the results of several queries locally.",
-      "use_when": "One question needs several queries and then a computation, or a loop, paging sweep or throwaway script.",
-      "not_for": "A single query goes to the matching query tool; when the network mounts a published function that matches the question, use it (search_capabilities) instead of recomputing in code.",
-      "next_step": "Call this service's tools by name from the code; run_code and run_shell share one session-isolated working directory.",
-      "keywords": [
-        "run code",
-        "python",
-        "script",
-        "batch",
-        "loop",
-        "local computation",
-        "sandbox"
-      ],
-      "example_arguments": {
-        "code": "print(1 + 1)"
-      }
-    }
-  },
-  "run_shell": {
-    "title": "Run Command",
-    "group_title": "Code and command execution",
-    "gateway": {
-      "summary": "Run one shell command in the sandbox and return stdout and stderr; for inspecting the environment and what run_code wrote.",
-      "use_when": "Looking at files, directories or the environment in the sandbox, usually to check what run_code produced.",
-      "not_for": "Do not fetch knowledge network data with it: object types, instances and SQL each have their own tool.",
-      "next_step": "The command runs under sh -c, in the same working directory as run_code.",
-      "keywords": [
-        "run shell",
-        "command",
-        "shell",
-        "inspect files",
-        "directory",
-        "sandbox",
-        "ls"
-      ],
-      "example_arguments": {
-        "command": "ls -la"
-      }
-    }
-  },
-  "search_capabilities": {
-    "title": "Capability Search",
-    "group_title": "Tools",
-    "description": "Search everything one knowledge network has mounted -- Skills, Function tools (including API tools) and MCP tools -- ranked together in one space and returned interleaved by relevance. Use it when looking for something that can do a job, without first guessing whether it is a Skill or a tool.\nEvery hit carries capability_type, which decides what to do next: function / mcp_tool are called through execute_tool (their hits carry input_schema), a skill is read through get_skill_content and run through execute_skill.\nOptional types narrows to skill / function / mcp_tool; Function tools can be narrowed further with metadata_types into openapi (API tools) and function. Needs view permission on the knowledge network itself; permissions on object types or other child resources alone, or a standalone Skill or tool grant, are refused. The scope is what the network mounted; Function tools this account cannot see are left out, and a network that mounted none returns nothing.",
-    "gateway": {
-      "summary": "Find the published functions, skills and external tools mounted on the network, with their IDs, purpose and input definitions.",
-      "use_when": "The network mounts functions, skills or external tools: check whether one matches the question, and if so use it; published functions define their measures.",
-      "not_for": "This service's own query tools are found with search_native_tools.",
-      "next_step": "Run a function with execute_tool: toolbox_id is owner_id, tool_id is capability_id, and arguments follow the returned input_schema.",
-      "example_arguments": {
-        "kn_id": "kn_demo",
-        "query": "order details for a product"
-      }
-    }
-  },
-  "execute_tool": {
-    "title": "Execute Tool",
-    "group_title": "Tools",
-    "description": "Invoke one Function or MCP tool mounted on the knowledge network and return its raw response. Needs execute permission on the knowledge network itself: the tool runs through the network's managed proxy, so no separate grant on the tool is needed. kn_id, toolbox_id and tool_id must come from search_capabilities, and arguments follows the input_schema it returned. A tool may write to external systems irreversibly, so read its description and use_rule before calling.",
-    "gateway": {
-      "summary": "Run one function or external tool mounted on the network and return its raw result.",
-      "use_when": "You found the function or tool with search_capabilities.",
-      "not_for": "Without toolbox_id and tool_id, use search_capabilities first.",
-      "next_step": "Fill arguments from the input_schema search_capabilities returned; an external tool may write to external systems, so read its description first."
-    }
-  },
   "search_native_tools": {
     "title": "Find On-demand Tools",
     "group_title": "On-demand Tools",
-    "description": "Find the right tool for a task among the tools this entry offers on demand. Returns up to 5 candidates with their name, purpose, when to use them, when not to, the next step and an argument signature. The search covers every capability this entry does not publish directly, including statistics, actions, skills and the tool that finds mounted functions. Candidates cannot be called by name; run them through the executor. When the result carries `ready`, that is the top candidate's executable arguments schema and a call template for it: go straight to execute_native_tool with them and skip describe_native_tool. Ask describe_native_tool only when there is no `ready` — several candidates tied, or that tool's schema is too large to carry. Tools this entry publishes directly are not searched."
+    "description": "Find the right tool for a task among the tools this entry offers on demand. Returns up to 5 candidates with their name, purpose, when to use them, when not to, the next step and an argument signature. The search covers every tool this entry does not publish directly, including statistics. Candidates cannot be called by name; run them through the executor. When the result carries `ready`, that is the top candidate's executable arguments schema and a call template for it: go straight to execute_native_tool with them and skip describe_native_tool. Ask describe_native_tool only when there is no `ready` — several candidates tied, or that tool's schema is too large to carry. Tools this entry publishes directly are not searched."
   },
   "describe_native_tool": {
     "title": "Describe On-demand Tool",
@@ -282,6 +114,6 @@
   "execute_native_tool": {
     "title": "Run On-demand Tool",
     "group_title": "On-demand Tools",
-    "description": "Run one on-demand tool: name is the target tool, and arguments follow the executable arguments schema from search_native_tools.ready or describe_native_tool, without bkn_context. The target may be any tool this entry does not publish directly, including tools that change data or call external systems (actions, mounted functions and so on), so confirm the user's intent before running one. When the arguments are invalid, the error carries the target's executable arguments schema and the failing fields, so you can fix them and retry. Call the tools this entry publishes directly yourself."
+    "description": "Run one on-demand tool: name is the target tool, and arguments follow the executable arguments schema from search_native_tools.ready or describe_native_tool, without bkn_context. The target may be any tool this entry does not publish directly, including tools that change data or call external systems, so confirm the user's intent before running one. When the arguments are invalid, the error carries the target's executable arguments schema and the failing fields, so you can fix them and retry. Call the tools this entry publishes directly yourself."
   }
 }

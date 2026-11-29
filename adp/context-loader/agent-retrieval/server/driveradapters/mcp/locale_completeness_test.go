@@ -64,7 +64,6 @@ func TestEnglishCatalogHasNoHanText(t *testing.T) {
 
 		convey.Convey("server instructions", func() {
 			convey.So(containsHan(bundle.ServerInstructions()), convey.ShouldBeFalse)
-			convey.So(containsHan(bundle.PTCServerInstructions()), convey.ShouldBeFalse)
 		})
 
 		convey.Convey("tool metadata and schemas", func() {

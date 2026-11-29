@@ -47,8 +47,18 @@ type Config struct {
 	OTelProviders        *bknotel.Providers     `yaml:"-"`
 	// New configuration - knowledge rearrangement and retrieval related.
 	MFModelAPI PrivateBaseConfig `yaml:"mf_model_api"` // MF-Model API unified service configuration.
+	// ExtraListeners holds the ports of the extra listeners an edition has
+	// registered (extension/listener), keyed by listener name. A registered
+	// listener without an entry here, or with port 0, is not started.
+	ExtraListeners map[string]ExtraListenerConfig `yaml:"extra_listeners"`
 	// PermissionRequest controls the Studio links attached to permission guidance.
 	PermissionRequest PermissionRequestConfig `yaml:"permission_request"`
+}
+
+// ExtraListenerConfig is the deployment's setting for one extra listener.
+type ExtraListenerConfig struct {
+	// Port to listen on; 0 or unset leaves the listener off.
+	Port int `yaml:"port"`
 }
 
 // PermissionRequestConfig describes where a user requests more access in Studio.
@@ -90,7 +100,6 @@ type ObservabilityConfig struct {
 type Project struct {
 	Host        string              `yaml:"host"`
 	Port        int                 `yaml:"port"`
-	SandboxPort int                 `yaml:"sandbox_port" default:"30780"`
 	Language    string              `yaml:"language"`
 	LoggerLevel int                 `yaml:"logger_level"`
 	Name        string              `yaml:"name" default:"agent-retrieval"`

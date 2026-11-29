@@ -16,6 +16,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/drivenadapters"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/conceptkind"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	aerrors "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
@@ -35,15 +36,11 @@ func (s *knSearchService) SearchSchema(ctx context.Context, req *interfaces.Sear
 		return nil, err
 	}
 
-	metricTypes := []any{}
-	if scope.IncludeMetricTypes {
-		metricTypes, err = s.resolveMetricTypes(ctx, req, scope, resp)
-		if err != nil {
-			return nil, err
-		}
+	if err := s.resolveExtraConcepts(ctx, req, scope, resp); err != nil {
+		return nil, err
 	}
 
-	filtered := FilterSearchSchemaResp(resp, metricTypes, scope, *req.MaxConcepts)
+	filtered := FilterSearchSchemaResp(resp, scope, *req.MaxConcepts)
 	bkntrace.EmitSearchSchemaEvents(ctx, s.Logger, req, filtered)
 	return filtered, nil
 }
@@ -53,8 +50,9 @@ type SearchSchemaScope struct {
 	ConceptGroups        []string
 	IncludeObjectTypes   bool
 	IncludeRelationTypes bool
-	IncludeActionTypes   bool
-	IncludeMetricTypes   bool
+	// ExtraFlags are the other include_* switches of the request, read by the
+	// concept kinds an extension registered.
+	ExtraFlags map[string]bool
 }
 
 // NormalizeSearchSchemaReq converts a SearchSchemaReq into KnSearchReq + scope.
@@ -64,22 +62,19 @@ func NormalizeSearchSchemaReq(req *interfaces.SearchSchemaReq) (*interfaces.KnSe
 		return nil, SearchSchemaScope{}, errors.New("failed to apply defaults: " + err.Error())
 	}
 
-	// When SearchScope is nil (not passed by the user), all four categories are enabled by default;
+	// When SearchScope is nil (not passed by the user), both categories are enabled by default;
 	// When non-nil defaults.Set has subfields populated.
 	scope := SearchSchemaScope{
 		IncludeObjectTypes:   true,
 		IncludeRelationTypes: true,
-		IncludeActionTypes:   true,
-		IncludeMetricTypes:   true,
 	}
 	if req.SearchScope != nil {
 		scope.ConceptGroups = normalizeConceptGroups(req.SearchScope.ConceptGroups)
 		scope.IncludeObjectTypes = *req.SearchScope.IncludeObjectTypes
 		scope.IncludeRelationTypes = *req.SearchScope.IncludeRelationTypes
-		scope.IncludeActionTypes = *req.SearchScope.IncludeActionTypes
-		scope.IncludeMetricTypes = *req.SearchScope.IncludeMetricTypes
+		scope.ExtraFlags = req.SearchScope.ExtraFlags
 	}
-	if !scope.IncludeObjectTypes && !scope.IncludeRelationTypes && !scope.IncludeActionTypes && !scope.IncludeMetricTypes {
+	if !scope.IncludeObjectTypes && !scope.IncludeRelationTypes && !scope.anyExtraKindEnabled() {
 		return nil, scope, errors.New("search_scope must enable at least one concept type")
 	}
 
@@ -124,14 +119,12 @@ func NormalizeSearchSchemaReq(req *interfaces.SearchSchemaReq) (*interfaces.KnSe
 }
 
 // FilterSearchSchemaResp builds a SearchSchemaResp from KnSearchResp, applying scope filtering.
-func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, metricTypes []any, scope SearchSchemaScope, maxConcepts int) *interfaces.SearchSchemaResp {
+func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, scope SearchSchemaScope, maxConcepts int) *interfaces.SearchSchemaResp {
 	objectTypes := []any{}
 	relationTypes := []any{}
-	actionTypes := []any{}
 	if resp != nil {
 		objectTypes = toAnySlice(resp.ObjectTypes)
 		relationTypes = toAnySlice(resp.RelationTypes)
-		actionTypes = toAnySlice(resp.ActionTypes)
 	}
 
 	if scope.IncludeRelationTypes {
@@ -148,20 +141,13 @@ func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, metricTypes []any, sc
 	result := &interfaces.SearchSchemaResp{
 		ObjectTypes:   []any{},
 		RelationTypes: []any{},
-		ActionTypes:   []any{},
-		MetricTypes:   []any{},
+		Extra:         scope.filterExtra(resp),
 	}
 	if scope.IncludeObjectTypes {
 		result.ObjectTypes = objectTypes
 	}
 	if scope.IncludeRelationTypes {
 		result.RelationTypes = relationTypes
-	}
-	if scope.IncludeActionTypes {
-		result.ActionTypes = actionTypes
-	}
-	if scope.IncludeMetricTypes {
-		result.MetricTypes = limitAnySlice(metricTypes, maxConcepts)
 	}
 	// search_instance already forwards this; without it the schema surface
 	// dropped every notice retrieval wrote, so an object type returned without
@@ -170,157 +156,6 @@ func FilterSearchSchemaResp(resp *interfaces.KnSearchResp, metricTypes []any, sc
 		result.Message = strings.TrimSpace(*resp.Message)
 	}
 	return result
-}
-
-func (s *knSearchService) resolveMetricTypes(ctx context.Context, req *interfaces.SearchSchemaReq, scope SearchSchemaScope, resp *interfaces.KnSearchResp) ([]any, error) {
-	backend := newBknBackendAccess()
-	if backend == nil {
-		return []any{}, nil
-	}
-
-	directReq := buildMetricRecallQuery(req.ResolvedKnID(), strings.TrimSpace(req.Query), *req.MaxConcepts, scope.ConceptGroups)
-
-	directResp, err := backend.SearchMetricTypes(ctx, directReq)
-	if err != nil {
-		return nil, err
-	}
-
-	objectIDs := extractObjectCandidateIDs(resp)
-	expansionMetrics := []*interfaces.MetricType{}
-	if len(objectIDs) > 0 {
-		expansionReq := buildMetricExpansionQuery(directReq.KnID, strings.TrimSpace(req.Query), objectIDs, *req.MaxConcepts, scope.ConceptGroups)
-		expansionResp, expansionErr := backend.SearchMetricTypes(ctx, expansionReq)
-		if expansionErr != nil {
-			s.Logger.WithContext(ctx).Warnf("[SearchSchema] metric expansion failed, fallback to direct recall: %v", expansionErr)
-		} else if expansionResp != nil {
-			expansionMetrics = expansionResp.Entries
-		}
-	}
-
-	directMetrics := []*interfaces.MetricType{}
-	if directResp != nil {
-		directMetrics = directResp.Entries
-	}
-
-	return toAnySlice(mergeMetricTypesByID(directMetrics, expansionMetrics, *req.MaxConcepts)), nil
-}
-
-func buildMetricRecallQuery(knID, query string, limit int, conceptGroups []string) *interfaces.QueryConceptsReq {
-	return &interfaces.QueryConceptsReq{
-		KnID:          knID,
-		ConceptGroups: normalizeConceptGroups(conceptGroups),
-		Cond: &interfaces.KnCondition{
-			Operation: interfaces.KnOperationTypeOr,
-			SubConditions: []*interfaces.KnCondition{
-				{
-					Field:      "*",
-					Operation:  interfaces.KnOperationTypeKnn,
-					Value:      query,
-					ValueFrom:  interfaces.CondValueFromConst,
-					LimitKey:   interfaces.CondLimitKeyK,
-					LimitValue: limit,
-				},
-				{
-					Field:     "*",
-					Operation: interfaces.KnOperationTypeMatch,
-					Value:     query,
-					ValueFrom: interfaces.CondValueFromConst,
-				},
-			},
-		},
-		Sort: []*interfaces.KnSortParams{
-			{Field: "_score", Direction: "desc"},
-		},
-		Limit:     limit,
-		NeedTotal: false,
-	}
-}
-
-func buildMetricExpansionQuery(knID, query string, objectIDs []string, limit int, conceptGroups []string) *interfaces.QueryConceptsReq {
-	return &interfaces.QueryConceptsReq{
-		KnID:          knID,
-		ConceptGroups: normalizeConceptGroups(conceptGroups),
-		Cond: &interfaces.KnCondition{
-			Operation: interfaces.KnOperationTypeAnd,
-			SubConditions: []*interfaces.KnCondition{
-				{
-					Field:     "scope_type",
-					Operation: interfaces.KnOperationTypeEqual,
-					Value:     "object_type",
-					ValueFrom: interfaces.CondValueFromConst,
-				},
-				{
-					Field:     "scope_ref",
-					Operation: interfaces.KnOperationTypeIn,
-					Value:     objectIDs,
-					ValueFrom: interfaces.CondValueFromConst,
-				},
-				buildMetricRecallQuery(knID, query, limit, conceptGroups).Cond,
-			},
-		},
-		Sort: []*interfaces.KnSortParams{
-			{Field: "_score", Direction: "desc"},
-		},
-		Limit:     limit,
-		NeedTotal: false,
-	}
-}
-
-func extractObjectCandidateIDs(resp *interfaces.KnSearchResp) []string {
-	if resp == nil {
-		return nil
-	}
-	objectTypes := toAnySlice(resp.ObjectTypes)
-	if len(objectTypes) == 0 {
-		return nil
-	}
-
-	objectIDs := make([]string, 0, len(objectTypes))
-	seen := make(map[string]struct{}, len(objectTypes))
-	for _, obj := range objectTypes {
-		objMap, ok := obj.(map[string]any)
-		if !ok {
-			continue
-		}
-		conceptID, ok := objMap["concept_id"].(string)
-		if !ok || conceptID == "" {
-			continue
-		}
-		if _, exists := seen[conceptID]; exists {
-			continue
-		}
-		seen[conceptID] = struct{}{}
-		objectIDs = append(objectIDs, conceptID)
-	}
-	return objectIDs
-}
-
-func mergeMetricTypesByID(directMetrics, expansionMetrics []*interfaces.MetricType, limit int) []*interfaces.MetricType {
-	merged := make([]*interfaces.MetricType, 0, len(directMetrics)+len(expansionMetrics))
-	seen := make(map[string]struct{}, len(directMetrics)+len(expansionMetrics))
-
-	appendMetric := func(metric *interfaces.MetricType) {
-		if metric == nil || metric.ID == "" {
-			return
-		}
-		if _, exists := seen[metric.ID]; exists {
-			return
-		}
-		seen[metric.ID] = struct{}{}
-		merged = append(merged, metric)
-	}
-
-	for _, metric := range directMetrics {
-		appendMetric(metric)
-	}
-	for _, metric := range expansionMetrics {
-		appendMetric(metric)
-	}
-
-	if limit > 0 && len(merged) > limit {
-		return merged[:limit]
-	}
-	return merged
 }
 
 func toAnySlice(v any) []any {
@@ -418,4 +253,65 @@ func limitObjectTypesKeepingRelationEndpoints(objectTypes, relationTypes []any, 
 	}
 
 	return out
+}
+
+// anyExtraKindEnabled reports whether a registered, licensed concept kind is
+// left on by the request's scope.
+func (s SearchSchemaScope) anyExtraKindEnabled() bool {
+	for _, kind := range conceptkind.Active() {
+		if kind.Enabled(s.ExtraFlags) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterExtra is the extension's part of the answer: every active kind's key,
+// holding its concepts when the scope leaves it on and an empty list when not.
+func (s SearchSchemaScope) filterExtra(resp *interfaces.KnSearchResp) interfaces.ExtraConcepts {
+	kinds := conceptkind.Active()
+	if len(kinds) == 0 {
+		return nil
+	}
+	out := make(interfaces.ExtraConcepts, len(kinds))
+	for _, kind := range kinds {
+		out[kind.Key] = []any{}
+		if resp != nil && kind.Enabled(s.ExtraFlags) && len(resp.Extra[kind.Key]) > 0 {
+			out[kind.Key] = resp.Extra[kind.Key]
+		}
+	}
+	return out
+}
+
+// resolveExtraConcepts lets the kinds that resolve their concepts after the
+// object and relation recall do so, from the object types that recall produced.
+func (s *knSearchService) resolveExtraConcepts(ctx context.Context, req *interfaces.SearchSchemaReq, scope SearchSchemaScope, resp *interfaces.KnSearchResp) error {
+	for _, kind := range conceptkind.Active() {
+		if kind.Schema == nil || !kind.Enabled(scope.ExtraFlags) {
+			continue
+		}
+		var objectItems []any
+		if resp != nil {
+			objectItems = toAnySlice(resp.ObjectTypes)
+		}
+		var poolItems []any
+		if resp != nil {
+			poolItems = resp.Extra[kind.Key]
+		}
+		items, err := kind.Schema.Resolve(ctx, conceptkind.SchemaRequest{
+			KnID: req.ResolvedKnID(), Query: strings.TrimSpace(req.Query), MaxConcepts: *req.MaxConcepts,
+			ConceptGroups: scope.ConceptGroups, PoolItems: poolItems, ObjectTypes: objectItems,
+		})
+		if err != nil {
+			return err
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.Extra == nil {
+			resp.Extra = interfaces.ExtraConcepts{}
+		}
+		resp.Extra[kind.Key] = items
+	}
+	return nil
 }

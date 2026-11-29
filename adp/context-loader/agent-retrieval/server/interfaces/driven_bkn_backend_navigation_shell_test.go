@@ -9,7 +9,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 )
 
-func networkWith(objectTypes, relationTypes, actionTypes int) *KnowledgeNetworkDetail {
+func networkWith(objectTypes, relationTypes int) *KnowledgeNetworkDetail {
 	d := &KnowledgeNetworkDetail{
 		ID:            "kn-001",
 		ConceptGroups: []*ConceptGroup{{ID: "cg-1", Name: "临床", Comment: "就诊与医嘱"}},
@@ -20,23 +20,20 @@ func networkWith(objectTypes, relationTypes, actionTypes int) *KnowledgeNetworkD
 	for range relationTypes {
 		d.RelationTypes = append(d.RelationTypes, &RelationType{ID: "rt"})
 	}
-	for range actionTypes {
-		d.ActionTypes = append(d.ActionTypes, &ActionType{ID: "at"})
-	}
 	return d
 }
 
 func TestNeedsNavigationShellTurnsOnJustPastEitherCap(t *testing.T) {
-	if networkWith(MaxSummaryObjectTypes, MaxSummaryRelationTypes, 0).NeedsNavigationShell() {
+	if networkWith(MaxSummaryObjectTypes, MaxSummaryRelationTypes).NeedsNavigationShell() {
 		t.Fatalf("a network at both caps must still carry its model")
 	}
-	if !networkWith(MaxSummaryObjectTypes+1, 0, 0).NeedsNavigationShell() {
+	if !networkWith(MaxSummaryObjectTypes+1, 0).NeedsNavigationShell() {
 		t.Fatalf("a network past the object type cap must narrow")
 	}
 	// Relations cost no downstream call, so they were not what made #1877 time out --
 	// but they were a quarter of that network's bytes, and a relation-heavy model can
 	// be unreadable on their count alone.
-	if !networkWith(1, MaxSummaryRelationTypes+1, 0).NeedsNavigationShell() {
+	if !networkWith(1, MaxSummaryRelationTypes+1).NeedsNavigationShell() {
 		t.Fatalf("a network past the relation type cap must narrow too")
 	}
 	var absent *KnowledgeNetworkDetail
@@ -48,16 +45,16 @@ func TestNeedsNavigationShellTurnsOnJustPastEitherCap(t *testing.T) {
 // The shell has to keep what a caller narrows by, and has to say how much it is
 // standing in for -- empty arrays with no counts read as a network with no concepts.
 func TestReduceToNavigationShellKeepsTheWayIn(t *testing.T) {
-	d := networkWith(1000, 2925, 7)
+	d := networkWith(1000, 2925)
 	d.ReduceToNavigationShell()
 
-	if d.ObjectTypes != nil || d.RelationTypes != nil || d.ActionTypes != nil {
-		t.Fatalf("the three concept arrays must be dropped, got %d/%d/%d",
-			len(d.ObjectTypes), len(d.RelationTypes), len(d.ActionTypes))
+	if d.ObjectTypes != nil || d.RelationTypes != nil {
+		t.Fatalf("the concept arrays must be dropped, got %d/%d",
+			len(d.ObjectTypes), len(d.RelationTypes))
 	}
-	if d.ObjectTypeCount != 1000 || d.RelationTypeCount != 2925 || d.ActionTypeCount != 7 {
-		t.Fatalf("counts = %d/%d/%d, want 1000/2925/7",
-			d.ObjectTypeCount, d.RelationTypeCount, d.ActionTypeCount)
+	if d.ObjectTypeCount != 1000 || d.RelationTypeCount != 2925 {
+		t.Fatalf("counts = %d/%d, want 1000/2925",
+			d.ObjectTypeCount, d.RelationTypeCount)
 	}
 	if len(d.ConceptGroups) != 1 || d.ConceptGroups[0].Comment == "" {
 		t.Fatalf("concept groups are the way in and must survive with their comment, got %+v", d.ConceptGroups)
@@ -79,7 +76,7 @@ func TestKnowledgeNetworkDetailJSONLists(t *testing.T) {
 		if err := json.Unmarshal(encoded, &fields); err != nil {
 			t.Fatal(err)
 		}
-		for _, field := range []string{"object_types", "relation_types", "action_types"} {
+		for _, field := range []string{"object_types", "relation_types"} {
 			if got := string(fields[field]); got != want {
 				t.Errorf("%s = %s, want %s", field, got, want)
 			}
@@ -96,7 +93,7 @@ func TestKnowledgeNetworkDetailJSONLists(t *testing.T) {
 // Slim runs after the shell on the oversized path, so it has to tolerate the
 // arrays being gone rather than assume it is trimming them.
 func TestSlimAfterNavigationShellIsNilSafe(t *testing.T) {
-	d := networkWith(1000, 10, 2)
+	d := networkWith(1000, 10)
 	d.ReduceToNavigationShell()
 	d.Slim(DetailLevelSummary)
 
@@ -111,7 +108,7 @@ func TestSlimAfterNavigationShellIsNilSafe(t *testing.T) {
 // The network #1877 reported defines no concept groups, so the notice that tells a
 // caller to pick some would be pointing at an empty field.
 func TestNavigationShellNoticeFollowsWhetherThereAreConceptGroups(t *testing.T) {
-	withGroups := networkWith(1000, 0, 0)
+	withGroups := networkWith(1000, 0)
 	if got := withGroups.NavigationShellNoticeKey(); got != "KnDetailNavigationShell" {
 		t.Fatalf("with concept groups: key = %q", got)
 	}

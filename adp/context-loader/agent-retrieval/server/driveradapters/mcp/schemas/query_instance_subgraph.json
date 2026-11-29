@@ -222,7 +222,9 @@
         "description": "路径子图返回体数组（每条路径对应一个子图响应）",
         "items": {
           "type": "object",
-          "required": ["is_sorted"],
+          "required": [
+            "is_sorted"
+          ],
           "properties": {
             "is_sorted": {
               "type": "boolean",
@@ -231,11 +233,18 @@
             "warnings": {
               "type": "array",
               "minItems": 1,
-              "items": {"type": "string"},
+              "items": {
+                "type": "string"
+              },
               "description": "这条路径的起点查询产生的告警。没有告警时省略。"
             },
             "_display": {
-              "type": ["string", "number", "boolean", "null"],
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
               "description": "给人看的展示名，由服务端按对象类的展示字段挑出；类型随展示字段而变（数值、布尔或日期等字符串），该行展示字段为空时为 null。"
             },
             "_instance_id": {

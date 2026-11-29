@@ -54,13 +54,11 @@ func capabilityProfileJSON(toolName string) json.RawMessage {
 func capabilityToolSchemas(locale *mcpLocaleBundle, toolName string) (json.RawMessage, json.RawMessage) {
 	input, output := tryLoadToolSchemas(locale, toolName)
 	if decorator, ok := mcptool.DecoratorFor(toolName); ok && decorator.Allowed() {
-		input = decorator.Patch(input)
+		_, input, output = decoratedVariant(locale.locale, toolName, ToolMeta{}, input, output)
 	}
 	if len(input) == 0 {
-		for _, extra := range mcptool.Extras() {
-			if extra.Name == toolName {
-				return extraInputSchema(extra), extra.Output
-			}
+		if extra, ok := extraByName(toolName); ok {
+			return extraSchemas(extra, locale.locale)
 		}
 	}
 	return input, output
@@ -130,18 +128,24 @@ func mustLoadCapabilityManifest() CapabilityManifest {
 		})
 	}
 	for _, extra := range mcptool.Extras() {
+		role, evidence, children, mapper := "extension", "execution_only", "managed_children_only", "none"
+		if t := extra.Trace; t != nil {
+			role, evidence = firstNonEmpty(t.Role, role), firstNonEmpty(t.Evidence, evidence)
+			children, mapper = firstNonEmpty(t.Children, children), firstNonEmpty(t.Mapper, mapper)
+		}
+		input, output := extraSchemas(extra, defaultMCPLocale)
 		tools = append(tools, CapabilityContract{
 			CanonicalToolName:   extra.Name,
 			ToolVersion:         serverVersion,
-			InputSchemaDigest:   schemaDigest(extraInputSchema(extra)),
-			OutputSchemaDigest:  schemaDigest(extra.Output),
-			ExecutionRole:       "extension",
-			EvidenceContract:    "execution_only",
-			ChildEvidencePolicy: "managed_children_only",
-			MapperID:            "none",
+			InputSchemaDigest:   schemaDigest(input),
+			OutputSchemaDigest:  schemaDigest(output),
+			ExecutionRole:       role,
+			EvidenceContract:    evidence,
+			ChildEvidencePolicy: children,
+			MapperID:            mapper,
 			MapperVersion:       "1.0.0",
 			MinimumTraceSchema:  "3.0.0",
-			RequiredTraceFields: requiredTraceFields("execution_only"),
+			RequiredTraceFields: requiredTraceFields(evidence),
 			FailurePolicy:       "preserve_execution_and_downgrade",
 		})
 	}
@@ -236,29 +240,22 @@ func capabilitySpecs() []capabilitySpec {
 		{toolKeyQueryInstanceSubgraph, "semantic_query", "ontology_subgraph/v1", "cover_physical_descendants", "ontology_subgraph/v1"},
 		{toolKeyExploreSubgraph, "semantic_query", "ontology_subgraph/v1", "cover_physical_descendants", "ontology_subgraph/v1"},
 		{toolKeyGetLogicPropertiesValues, "semantic_query", "execution_only", "none", "none"},
-		{toolKeyQueryMetric, "semantic_query", "ontology_metric_result/v1", "cover_physical_descendants", "ontology_metric_result/v1"},
-		{toolKeyDrillThroughMetric, "semantic_query", "execution_only", "none", "none"},
-		{toolKeyGetActionInfo, "discovery", "execution_only", "none", "none"},
-		{toolKeyExecuteAction, "business_function", "execution_only", "managed_children_only", "none"},
-		{toolKeyGetActionExecution, "business_function", "execution_only", "none", "none"},
-		{toolKeyListActionExecutions, "discovery", "execution_only", "none", "none"},
 		{toolKeyListKnowledgeNetworks, "discovery", "execution_only", "none", "none"},
 		{toolKeyGetKnDetail, "discovery", "ontology_schema_snapshot/v1", "none", "ontology_schema_snapshot/v1"},
 		{toolKeyGetObjectTypes, "discovery", "ontology_schema_snapshot/v1", "none", "ontology_schema_snapshot/v1"},
 		{toolKeyGetRelationTypes, "discovery", "ontology_schema_snapshot/v1", "none", "ontology_schema_snapshot/v1"},
 		{toolKeyRunCypher, "semantic_query", "semantic_query_descriptor/v1", "cover_physical_descendants", "semantic_query_descriptor/v1"},
-		{toolKeyListSkills, "discovery", "execution_only", "none", "none"},
-		{toolKeyGetSkillContent, "discovery", "execution_only", "none", "none"},
-		{toolKeyReadSkillFile, "discovery", "execution_only", "none", "none"},
-		{toolKeyExecuteSkill, "orchestrator", "execution_only", "managed_children_only", "none"},
-		{toolKeySearchCapabilities, "discovery", "execution_only", "none", "none"},
-		{toolKeyExecuteTool, "business_function", "execution_only", "managed_children_only", "none"},
-		{toolKeyRunCode, "orchestrator", "execution_only", "managed_children_only", "none"},
-		{toolKeyRunShell, "orchestrator", "execution_only", "managed_children_only", "none"},
 		// The compact gateway. search and describe read this service's own
 		// catalogue. The executor has no entry: it is never governed under its
 		// own name, its target is (see nativeExecutor).
 		{toolKeySearchNativeTools, "discovery", "execution_only", "none", "none"},
 		{toolKeyDescribeNativeTool, "discovery", "execution_only", "none", "none"},
 	}
+}
+
+func firstNonEmpty(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
 }

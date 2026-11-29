@@ -32,13 +32,13 @@ func TestLocalizedDetailUsesBCP47Locale(t *testing.T) {
 		locale string
 		want   string
 	}{
-		{locale: "en-US", want: "Code is required for sandbox execution."},
-		{locale: "zh-CN", want: "沙箱执行必须提供代码。"},
+		{locale: "en-US", want: "You are not authorized to view this object type."},
+		{locale: "zh-CN", want: "无权查看该对象类。"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.locale, func(t *testing.T) {
 			ctx := common.SetLanguageToCtx(context.Background(), i18n.ResolveLanguage(tt.locale))
-			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.FunctionCodeRequired", map[string]any{})
+			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ObjectTypeNotAuthorized", map[string]any{})
 			if renderErr != nil {
 				logger.Errorf("localized message rendering failed: %v", renderErr)
 			}

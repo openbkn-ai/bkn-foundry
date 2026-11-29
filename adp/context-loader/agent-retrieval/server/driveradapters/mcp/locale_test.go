@@ -15,7 +15,6 @@ func TestMCPLocaleBundle(t *testing.T) {
 		bundle := loadMCPLocaleBundle("en-US")
 
 		convey.So(bundle.ServerInstructions(), convey.ShouldContainSubstring, "Context Loader knowledge network tools")
-		convey.So(bundle.PTCServerInstructions(), convey.ShouldContainSubstring, "This endpoint provides two execution tools")
 
 		meta := bundle.ToolMeta(toolKeySearchSchema)
 		convey.So(meta.Name, convey.ShouldEqual, "search_schema")
@@ -141,16 +140,14 @@ var removedToolNames = []string{"run_sql", "list_resources", "describe_resource"
 // #1545 routed model-expressible aggregation to run_cypher and left run_sql as
 // the fallback; run_sql and the two resource tools have since been removed, so
 // run_cypher is the whole routing. Both locales, in the server instructions
-// and in the PTC digest, must say that — and must name none of the removed
+// must say that — and must name none of the removed
 // tools, because an instruction pointing at one spends a turn on a call that
 // answers "no such tool".
 func TestServerInstructionsRouteModelAggregationToCypher(t *testing.T) {
 	tests := []struct {
-		locale       string
-		expected     []string
-		forbidden    []string
-		ptcExpected  []string
-		ptcForbidden []string
+		locale    string
+		expected  []string
+		forbidden []string
 	}{
 		{
 			locale: "zh-CN",
@@ -159,11 +156,6 @@ func TestServerInstructionsRouteModelAggregationToCypher(t *testing.T) {
 				"聚合类问题（如「每个 X 的 Y 总数/排名」）用 run_cypher",
 			},
 			forbidden: removedToolNames,
-			ptcExpected: []string{
-				"**优先写一条 `run_cypher`**",
-				`print("答案:", run_cypher(`,
-			},
-			ptcForbidden: removedToolNames,
 		},
 		{
 			locale: "en-US",
@@ -172,23 +164,15 @@ func TestServerInstructionsRouteModelAggregationToCypher(t *testing.T) {
 				"write them on the model with run_cypher",
 			},
 			forbidden: removedToolNames,
-			ptcExpected: []string{
-				"prefer run_cypher whenever the question can be stated in object types, relation types and logical properties",
-			},
-			ptcForbidden: removedToolNames,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.locale, func(t *testing.T) {
 			bundle := loadMCPLocaleBundle(test.locale)
 			for resource, text := range map[string]string{
-				"instructions.txt":      bundle.ServerInstructions(),
-				"ptc_digest_suffix.txt": bundle.PTCResource("ptc_digest_suffix.txt"),
+				"instructions.txt": bundle.ServerInstructions(),
 			} {
 				expected, forbidden := test.expected, test.forbidden
-				if resource == "ptc_digest_suffix.txt" {
-					expected, forbidden = test.ptcExpected, test.ptcForbidden
-				}
 				for _, want := range expected {
 					if !strings.Contains(text, want) {
 						t.Fatalf("%s for %s omits %q", resource, test.locale, want)
@@ -224,13 +208,10 @@ func TestServerInstructionsRequireRecomputableMembershipThresholdAndDetail(t *te
 	}
 }
 
-// #2515: a caller found the right published function through
-// search_capabilities, skipped it because the question (a product's full
-// sales detail) was not on a domain list of business calculations, read one
-// unfiltered object page and reported its in-page matches as the product
-// total. Both profiles must route any matching mounted function regardless of
-// domain, and say that a total only comes from a result under the same filter.
-func TestServerInstructionsFollowDiscoveredFunctionAndScopedTotals(t *testing.T) {
+// #2515: a caller read one unfiltered object page and reported its in-page
+// matches as the product total. Both profiles must say that a total only
+// comes from a result under the same filter.
+func TestServerInstructionsKeepTotalsScopedToTheirFilter(t *testing.T) {
 	tests := []struct {
 		locale  string
 		full    []string
@@ -240,15 +221,10 @@ func TestServerInstructionsFollowDiscoveredFunctionAndScopedTotals(t *testing.T)
 			locale: "zh-CN",
 			full: []string{
 				"不知道 kn_id 时先 list_knowledge_networks",
-				"网络挂载了函数时，先用 search_capabilities 查有没有与问题相符的已发布函数",
-				"有就按它的 call 调 execute_tool",
-				"不要改用 query_object_instance、run_cypher 或 run_code 取原始数据代替",
-				"回答中的总数只能来自带同一过滤条件的 total_count、聚合结果或函数结果",
+				"回答中的总数只能来自带同一过滤条件的 total_count 或聚合结果",
 				"不带 condition 的 query_object_instance 返回的 total_count 是整个对象类的数量",
 			},
 			compact: []string{
-				"查与问题相符的已发布函数",
-				"有就按其 call 调 execute_tool",
 				"总数只取同一过滤条件的 total_count 或聚合结果",
 			},
 		},
@@ -256,15 +232,10 @@ func TestServerInstructionsFollowDiscoveredFunctionAndScopedTotals(t *testing.T)
 			locale: "en-US",
 			full: []string{
 				"Without a kn_id, call list_knowledge_networks",
-				"When the network mounts functions, first ask search_capabilities whether a published function matches the question",
-				"call execute_tool with its call template, fill the arguments from input_schema",
-				"do not fetch raw rows through query_object_instance, run_cypher or run_code instead",
-				"A total in the answer must come from a total_count, aggregate or function result computed under the same filter",
+				"A total in the answer must come from a total_count or aggregate result computed under the same filter",
 				"the total_count of a query_object_instance call without a condition counts the whole object type",
 			},
 			compact: []string{
-				"for a published function matching the question",
-				"run it with execute_tool from its call template",
 				"A total must come from a total_count or aggregate under the same filter",
 			},
 		},
@@ -374,29 +345,6 @@ func TestShippedCompactInstructionsStayWithinBudget(t *testing.T) {
 				t.Fatalf("compact instructions are %d bytes, over the %d-byte budget", size, compactInstructionsBudget)
 			}
 		})
-	}
-}
-
-// A tool without an output schema must stay without one after translation:
-// wrapping and unwrapping it would otherwise turn the absent schema into the
-// JSON literal null, which tools/list then publishes as "outputSchema": null.
-func TestOverlayKeepsAnAbsentOutputSchemaAbsent(t *testing.T) {
-	bundle := buildMCPLocaleBundle("en-US")
-	input := json.RawMessage(`{"type":"object","properties":{"at_id":{"type":"string","description":"行动类 ID"}}}`)
-	translated, output := bundle.OverlaySchemas(toolKeyGetActionInfo, input, nil)
-	if len(output) != 0 {
-		t.Fatalf("output schema = %s, want none", output)
-	}
-	if strings.Contains(string(translated), "行动类") {
-		t.Fatalf("input schema was not translated: %s", translated)
-	}
-}
-
-func TestPTCMessageParametersRemainLiteral(t *testing.T) {
-	bundle := loadMCPLocaleBundle("en-US")
-	got := bundle.PTCError("unsupported_tool_wrap", "{{ literal }}")
-	if got != "Unsupported PTC tool wrapper: {{ literal }}." {
-		t.Fatalf("rendered PTC error = %q", got)
 	}
 }
 

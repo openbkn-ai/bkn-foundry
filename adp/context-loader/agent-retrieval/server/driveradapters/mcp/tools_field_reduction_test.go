@@ -45,32 +45,6 @@ func (s *stubOntologyQuery) QueryLogicProperties(_ context.Context, _ *interface
 	return nil, nil
 }
 
-func (s *stubOntologyQuery) QueryActions(_ context.Context, _ *interfaces.QueryActionsRequest) (*interfaces.QueryActionsResponse, error) {
-	return nil, nil
-}
-
-func (s *stubOntologyQuery) ExecuteActions(_ context.Context, _ *interfaces.ExecuteActionsRequest) (*interfaces.ExecuteActionsResponse, error) {
-	return nil, nil
-}
-
-func (s *stubOntologyQuery) GetActionExecution(_ context.Context, _ *interfaces.GetActionExecutionRequest) (map[string]any, error) {
-	return nil, nil
-}
-
-func (s *stubOntologyQuery) ListActionExecutions(_ context.Context, _ *interfaces.ListActionExecutionsRequest) (map[string]any, error) {
-	return nil, nil
-}
-
-func (s *stubOntologyQuery) QueryMetricData(_ context.Context, _, _, _ string, _ int,
-	_ *interfaces.ObjectMetricQuery) (*interfaces.MetricQueryDownstreamResp, error) {
-	return nil, nil
-}
-
-func (s *stubOntologyQuery) DrillThroughMetricData(_ context.Context, _, _, _ string, _ int,
-	_ *interfaces.MetricDrillThroughReq) (*interfaces.MetricDrillThroughResp, error) {
-	return nil, nil
-}
-
 func (s *stubOntologyQuery) QueryInstanceSubgraph(_ context.Context, _ *interfaces.QueryInstanceSubgraphReq) (*interfaces.QueryInstanceSubgraphResp, error) {
 	return nil, nil
 }
@@ -110,8 +84,6 @@ func (s *stubMCPKnSearchService) SearchSchema(_ context.Context, req *interfaces
 	return &interfaces.SearchSchemaResp{
 		ObjectTypes:   []any{},
 		RelationTypes: []any{},
-		ActionTypes:   []any{},
-		MetricTypes:   []any{},
 	}, nil
 }
 
@@ -163,7 +135,6 @@ func TestHandleSearchSchema_AllowsAnonymousAccess(t *testing.T) {
 			searchSchemaResp: &interfaces.SearchSchemaResp{
 				ObjectTypes:   []any{map[string]any{"id": "ot_1"}},
 				RelationTypes: []any{},
-				ActionTypes:   []any{},
 			},
 		}
 
@@ -190,7 +161,6 @@ func TestHandleSearchSchema_MaxConceptsPassedThrough(t *testing.T) {
 			searchSchemaResp: &interfaces.SearchSchemaResp{
 				ObjectTypes:   []any{map[string]any{"id": "ot_1"}},
 				RelationTypes: []any{},
-				ActionTypes:   []any{},
 			},
 		}
 
@@ -212,84 +182,11 @@ func TestHandleSearchSchema_MaxConceptsPassedThrough(t *testing.T) {
 	})
 }
 
-func TestHandleSearchSchema_IncludeMetricTypesPassedThrough(t *testing.T) {
-	convey.Convey("handleSearchSchema passes include_metric_types through to SearchSchema", t, func() {
-		stub := &stubMCPKnSearchService{
-			searchSchemaResp: &interfaces.SearchSchemaResp{
-				ObjectTypes:   []any{},
-				RelationTypes: []any{},
-				ActionTypes:   []any{},
-				MetricTypes:   []any{map[string]any{"id": "m_1"}},
-			},
-		}
-
-		handler := handleSearchSchema(stub)
-		req := mcpReq(map[string]any{
-			"query":           "test query",
-			"kn_id":           "kn-001",
-			"response_format": "json",
-			"search_scope": map[string]any{
-				"concept_groups":       []any{"supply_chain"},
-				"include_metric_types": true,
-			},
-		})
-
-		result, err := handler(withAuthCtx(context.Background()), req)
-		convey.So(err, convey.ShouldBeNil)
-		convey.So(result, convey.ShouldNotBeNil)
-		convey.So(result.IsError, convey.ShouldBeFalse)
-		convey.So(stub.searchSchemaReq, convey.ShouldNotBeNil)
-		convey.So(stub.searchSchemaReq.SearchScope, convey.ShouldNotBeNil)
-		convey.So(stub.searchSchemaReq.SearchScope.ConceptGroups, convey.ShouldResemble, []string{"supply_chain"})
-		convey.So(stub.searchSchemaReq.SearchScope.IncludeMetricTypes, convey.ShouldNotBeNil)
-		convey.So(*stub.searchSchemaReq.SearchScope.IncludeMetricTypes, convey.ShouldBeTrue)
-	})
-}
-
-func TestHandleSearchSchema_ReturnsMetricTypes(t *testing.T) {
-	convey.Convey("handleSearchSchema includes metric_types in structured output", t, func() {
-		stub := &stubMCPKnSearchService{
-			searchSchemaResp: &interfaces.SearchSchemaResp{
-				ObjectTypes:   []any{},
-				RelationTypes: []any{},
-				ActionTypes:   []any{},
-				MetricTypes: []any{
-					map[string]any{
-						"id":                  "m_1",
-						"name":                "cpu_usage",
-						"metric_type":         "atomic",
-						"scope_type":          "object_type",
-						"scope_ref":           "pod",
-						"calculation_formula": map[string]any{"op": "avg"},
-					},
-				},
-			},
-		}
-
-		handler := handleSearchSchema(stub)
-		req := mcpReq(map[string]any{
-			"query":           "test query",
-			"kn_id":           "kn-001",
-			"response_format": "json",
-		})
-
-		result, err := handler(withAuthCtx(context.Background()), req)
-		convey.So(err, convey.ShouldBeNil)
-		convey.So(result, convey.ShouldNotBeNil)
-		convey.So(result.IsError, convey.ShouldBeFalse)
-
-		resultMap := resultToMap(t, result)
-		metricTypes, ok := resultMap["metric_types"].([]interface{})
-		convey.So(ok, convey.ShouldBeTrue)
-		convey.So(len(metricTypes), convey.ShouldEqual, 1)
-	})
-}
-
 func TestHandleSearchSchema_DefaultsSchemaBriefTrue(t *testing.T) {
 	convey.Convey("MCP search_schema defaults schema_brief=true when not provided", t, func() {
 		stub := &stubMCPKnSearchService{
 			searchSchemaResp: &interfaces.SearchSchemaResp{
-				ObjectTypes: []any{}, RelationTypes: []any{}, ActionTypes: []any{},
+				ObjectTypes: []any{}, RelationTypes: []any{},
 			},
 		}
 		handler := handleSearchSchema(stub)
@@ -309,7 +206,7 @@ func TestHandleSearchSchema_DefaultsSchemaBriefTrue(t *testing.T) {
 	convey.Convey("explicit schema_brief=false is respected", t, func() {
 		stub := &stubMCPKnSearchService{
 			searchSchemaResp: &interfaces.SearchSchemaResp{
-				ObjectTypes: []any{}, RelationTypes: []any{}, ActionTypes: []any{},
+				ObjectTypes: []any{}, RelationTypes: []any{},
 			},
 		}
 		handler := handleSearchSchema(stub)

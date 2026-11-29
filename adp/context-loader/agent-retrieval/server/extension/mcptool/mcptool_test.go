@@ -174,3 +174,26 @@ func TestPatchIsIdentityWithoutPatchInput(t *testing.T) {
 		t.Fatalf("Patch without PatchInput = %q, want the schema untouched", got)
 	}
 }
+
+func TestInstructionsOverrideFollowsTheLicence(t *testing.T) {
+	ResetForTest(entitlement.FixedGate(licverify.EditionCommunity))
+	t.Cleanup(func() { ResetForTest(entitlement.FixedGate(licverify.EditionCommunity)) })
+	if _, ok := InstructionsOverride(); ok {
+		t.Fatal("a fresh process has an instructions override")
+	}
+	SetInstructions(Instructions{
+		Capability: "example", MinEdition: licverify.EditionProfessional,
+		Full: func(string) string { return "full" },
+	})
+	override, ok := InstructionsOverride()
+	if !ok || override.Full("zh-CN") != "full" {
+		t.Fatal("the registered override is not returned")
+	}
+	if override.Allowed() {
+		t.Fatal("a community licence must not allow a Professional override")
+	}
+	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionProfessional))
+	if !override.Allowed() {
+		t.Fatal("a Professional licence must allow the override")
+	}
+}

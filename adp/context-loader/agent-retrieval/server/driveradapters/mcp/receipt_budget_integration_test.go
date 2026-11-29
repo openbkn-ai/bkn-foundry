@@ -18,11 +18,11 @@ import (
 
 	mcpsdk "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 // longListingBackend lists object and relation types long enough that a page is cut by
@@ -159,7 +159,7 @@ func TestManagedListingStaysWithinTheLimitWithItsReceipt(t *testing.T) {
 	backend := newLongListingBackend(210)
 	srv, _ := newMCPServer(bkntrace.NewLifecycleClient(core.URL, core.Client()))
 	for name, handler := range map[string]func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error){
-		toolKeyGetObjectTypes:   handleGetObjectTypes(backend, knmetrics.NewKnMetricsServiceWith(nil, backend, nil), nil),
+		toolKeyGetObjectTypes:   handleGetObjectTypes(backend, nil),
 		toolKeyGetRelationTypes: handleGetRelationTypes(backend),
 	} {
 		registered := srv.GetTool(name)
@@ -255,7 +255,7 @@ func TestRepeatedCallReceiptNamesOnlyTheLastRun(t *testing.T) {
 		t.Fatalf("assembled MCP server omitted %s", toolKeyGetObjectTypes)
 	}
 	runs := 0
-	srv.AddTool(registered.Tool, withKnVersion(func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+	srv.AddTool(registered.Tool, knversionkit.WithKnVersion(func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		runs++
 		if runs == 1 {
 			bkntrace.EmitSchemaSnapshotEvents(ctx, nil, "object", "kn-001", []string{"ot_first_a", "ot_first_b"}, nil, true)

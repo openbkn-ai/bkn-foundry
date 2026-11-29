@@ -80,9 +80,6 @@ type mockBknBackend struct {
 	relationTypesResp  *interfaces.RelationTypeConcepts
 	relationTypesError error
 	relationTypesReq   *interfaces.QueryConceptsReq
-	actionTypesResp    *interfaces.ActionTypeConcepts
-	actionTypesError   error
-	actionTypesReq     *interfaces.QueryConceptsReq
 }
 
 func (m *mockBknBackend) GetKnowledgeNetworkDetail(ctx context.Context, knID string) (*interfaces.KnowledgeNetworkDetail, error) {
@@ -147,36 +144,12 @@ func (m *mockBknBackend) GetRelationTypeDetail(ctx context.Context, knID string,
 	return nil, nil
 }
 
-func (m *mockBknBackend) SearchActionTypes(ctx context.Context, req *interfaces.QueryConceptsReq) (actionTypes *interfaces.ActionTypeConcepts, err error) {
-	m.actionTypesReq = req
-	if m.actionTypesResp == nil && m.actionTypesError == nil && m.networkDetail != nil {
-		return &interfaces.ActionTypeConcepts{Entries: m.networkDetail.ActionTypes}, nil
-	}
-	return m.actionTypesResp, m.actionTypesError
-}
-
 type allowAllQueryCandidateAuthorizer struct{}
 
 func (allowAllQueryCandidateAuthorizer) FilterObjectTypeIDs(_ context.Context, _ string,
 	candidateIDs []string,
 ) ([]string, error) {
 	return append([]string(nil), candidateIDs...), nil
-}
-
-func (m *mockBknBackend) ListMetricsByObjectTypes(ctx context.Context, knID string, otIDs []string) ([]*interfaces.RelatedMetric, error) {
-	return nil, nil
-}
-
-func (m *mockBknBackend) ListKNCapabilities(ctx context.Context, knID, branch, capabilityType string) ([]*interfaces.CapabilityRef, error) {
-	return nil, nil
-}
-
-func (m *mockBknBackend) SearchMetricTypes(ctx context.Context, query *interfaces.QueryConceptsReq) (*interfaces.MetricTypeConcepts, error) {
-	return nil, nil
-}
-
-func (m *mockBknBackend) GetActionTypeDetail(ctx context.Context, knID string, atIDs []string, includeDetail bool) ([]*interfaces.ActionType, error) {
-	return nil, nil
 }
 
 // mockOntologyQuery simulates the DrivenOntologyQuery interface.
@@ -215,32 +188,6 @@ func (m *mockOntologyQuery) calls() int {
 
 func (m *mockOntologyQuery) QueryLogicProperties(ctx context.Context, req *interfaces.QueryLogicPropertiesReq) (*interfaces.QueryLogicPropertiesResp, error) {
 	return nil, nil
-}
-
-func (m *mockOntologyQuery) QueryActions(ctx context.Context, req *interfaces.QueryActionsRequest) (*interfaces.QueryActionsResponse, error) {
-	return nil, nil
-}
-
-func (m *mockOntologyQuery) ExecuteActions(ctx context.Context, req *interfaces.ExecuteActionsRequest) (*interfaces.ExecuteActionsResponse, error) {
-	return nil, nil
-}
-
-func (m *mockOntologyQuery) GetActionExecution(ctx context.Context, req *interfaces.GetActionExecutionRequest) (map[string]any, error) {
-	return nil, nil
-}
-
-func (m *mockOntologyQuery) ListActionExecutions(ctx context.Context, req *interfaces.ListActionExecutionsRequest) (map[string]any, error) {
-	return nil, nil
-}
-
-func (m *mockOntologyQuery) QueryMetricData(ctx context.Context, knID, branch, metricID string, version int,
-	req *interfaces.ObjectMetricQuery) (*interfaces.MetricQueryDownstreamResp, error) {
-	return &interfaces.MetricQueryDownstreamResp{}, nil
-}
-
-func (m *mockOntologyQuery) DrillThroughMetricData(ctx context.Context, knID, branch, metricID string, version int,
-	req *interfaces.MetricDrillThroughReq) (*interfaces.MetricDrillThroughResp, error) {
-	return &interfaces.MetricDrillThroughResp{}, nil
 }
 
 func (m *mockOntologyQuery) QueryInstanceSubgraph(ctx context.Context, req *interfaces.QueryInstanceSubgraphReq) (resp *interfaces.QueryInstanceSubgraphResp, err error) {
@@ -296,12 +243,11 @@ func (m *mockRerankClient) Chat(ctx context.Context, req *interfaces.LLMChatReq)
 }
 
 // createMockNetworkDetail creates knowledge network details for testing.
-func createMockNetworkDetail(objectCount, relationCount, actionCount int) *interfaces.KnowledgeNetworkDetail {
+func createMockNetworkDetail(objectCount, relationCount, _ int) *interfaces.KnowledgeNetworkDetail {
 	detail := &interfaces.KnowledgeNetworkDetail{
 		ID:            "129",
 		ObjectTypes:   make([]*interfaces.ObjectType, objectCount),
 		RelationTypes: make([]*interfaces.RelationType, relationCount),
-		ActionTypes:   make([]*interfaces.ActionType, actionCount),
 	}
 
 	// Generate object type (at least one attribute supports semantic retrieval for use in semantic instance recall testing)
@@ -330,16 +276,6 @@ func createMockNetworkDetail(objectCount, relationCount, actionCount int) *inter
 			Comment:            fmt.Sprintf("关系注释_%d", i),
 			SourceObjectTypeID: fmt.Sprintf("obj_%d", i%objectCount),
 			TargetObjectTypeID: fmt.Sprintf("obj_%d", (i+1)%objectCount),
-		}
-	}
-
-	// Generate operation type.
-	for i := 0; i < actionCount; i++ {
-		detail.ActionTypes[i] = &interfaces.ActionType{
-			ID:           fmt.Sprintf("action_%d", i),
-			Name:         fmt.Sprintf("操作_%d", i),
-			Comment:      fmt.Sprintf("操作注释_%d", i),
-			ObjectTypeID: fmt.Sprintf("obj_%d", i%objectCount),
 		}
 	}
 

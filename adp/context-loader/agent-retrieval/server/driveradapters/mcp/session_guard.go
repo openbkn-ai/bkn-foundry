@@ -294,11 +294,11 @@ func agentReceiptView(receipt any) any {
 }
 
 // managedToolReceiptView exposes only the stable identifiers that SDK callers
-// need to read an execute_tool receipt back. Other MCP tools keep the bounded
-// agent view introduced by #1417.
+// need to read an opaque extension tool's receipt back. Other MCP tools keep
+// the bounded agent view introduced by #1417.
 func managedToolReceiptView(toolName string, receipt any) any {
 	view := agentReceiptView(receipt)
-	if toolName == toolKeyExecuteTool {
+	if traceIsOpaque(toolName) {
 		payload, ok := structuredContentAsMap(receipt)
 		if !ok {
 			return view
@@ -572,11 +572,12 @@ func receiptPendingToolError(toolName string, receipt any) *mcpsdk.CallToolResul
 	})
 }
 
-// replayReceiptView preserves the established generic replay response. execute_tool
-// is the only managed tool whose replay crosses the function-data boundary, so it
-// receives the compact caller view used by its normal completion response.
+// replayReceiptView preserves the established generic replay response. An
+// opaque extension tool is the only managed tool whose replay crosses the
+// caller-data boundary, so it receives the compact caller view used by its
+// normal completion response.
 func replayReceiptView(toolName string, receipt any) any {
-	if toolName == toolKeyExecuteTool {
+	if traceIsOpaque(toolName) {
 		return managedToolReceiptView(toolName, receipt)
 	}
 	return receipt
@@ -597,11 +598,10 @@ func receiptTerminalToolError(toolName, status string, operation any, receipt an
 		RequiredAction: "read_receipt",
 	}
 	details := map[string]any{"receipt": replayReceiptView(toolName, receipt)}
-	// execute_tool represents an arbitrary managed function. Its operation may
-	// contain redacted identity plus historical terminal data, neither of which
-	// belongs in an MCP replay response. Other managed tool replays retain their
-	// existing response shape.
-	if toolName != toolKeyExecuteTool {
+	// An opaque extension tool's operation may contain redacted identity plus
+	// historical terminal data, neither of which belongs in an MCP replay
+	// response. Other managed tool replays retain their existing response shape.
+	if !traceIsOpaque(toolName) {
 		details["operation"] = operation
 	}
 	return lifecycleToolErrorWithManagedReceipt(toolName, errorValue, details)
@@ -689,12 +689,12 @@ func lifecycleToolError(value lifecycleError) *mcpsdk.CallToolResult {
 }
 
 // lifecycleToolErrorWithManagedReceipt keeps the legacy text error envelope while
-// adding a schema-safe receipt channel for managed execute_tool replays. It is
-// deliberately limited to execute_tool: generic MCP tool errors have no
+// adding a schema-safe receipt channel for opaque extension tool replays. It is
+// deliberately limited to those tools: generic MCP tool errors have no
 // structured error contract today.
 func lifecycleToolErrorWithManagedReceipt(toolName string, value lifecycleError, details map[string]any) *mcpsdk.CallToolResult {
 	result := lifecycleToolErrorWithDetails(value, details)
-	if toolName == toolKeyExecuteTool {
+	if traceIsOpaque(toolName) {
 		if receipt, ok := details["receipt"]; ok {
 			// Error metadata is structured so an SDK can retain the receipt while
 			// still rejecting the replay as a tool error. Only the stable code is
@@ -789,9 +789,9 @@ func executeUntracedBusiness(ctx context.Context, req mcpsdk.CallToolRequest, ne
 	}
 	ctx = bkntrace.ClearManagedTraceContext(ctx)
 	arguments := maps.Clone(req.GetArguments())
-	// PTC uses the validated IDs for its sandbox workspace and for nested MCP
-	// calls. Those child calls still require bkn_context when capture is off.
-	if req.Params.Name != "run_code" && req.Params.Name != "run_shell" {
+	// A tool that forwards the validated IDs to nested calls keeps bkn_context:
+	// those child calls still require it when capture is off.
+	if !traceKeepsBKNContext(req.Params.Name) {
 		delete(arguments, "bkn_context")
 	}
 	req.Params.Arguments = arguments

@@ -43,9 +43,6 @@ func TestCapabilityManifestClassifiesEvidenceBoundaries(t *testing.T) {
 	}{
 		toolKeyRunCypher:           {"semantic_query", "semantic_query_descriptor/v1", "cover_physical_descendants"},
 		toolKeyQueryObjectInstance: {"semantic_query", "ontology_result/v1", "cover_physical_descendants"},
-		toolKeyQueryMetric:         {"semantic_query", "ontology_metric_result/v1", "cover_physical_descendants"},
-		toolKeyExecuteTool:         {"business_function", "execution_only", "managed_children_only"},
-		toolKeyRunCode:             {"orchestrator", "execution_only", "managed_children_only"},
 		toolKeySearchSchema:        {"discovery", "execution_only", "none"},
 		toolKeyGetKnDetail:         {"discovery", "ontology_schema_snapshot/v1", "none"},
 		toolKeyGetObjectTypes:      {"discovery", "ontology_schema_snapshot/v1", "none"},
@@ -60,27 +57,6 @@ func TestCapabilityManifestClassifiesEvidenceBoundaries(t *testing.T) {
 		if profile.ExecutionRole != want.role || profile.EvidenceContract != want.contract || profile.ChildEvidencePolicy != want.children {
 			t.Errorf("%s profile = role %q contract %q children %q", name, profile.ExecutionRole, profile.EvidenceContract, profile.ChildEvidencePolicy)
 		}
-	}
-}
-
-func TestCapabilityManifestRequiresBusinessReferencesForMetricEvidence(t *testing.T) {
-	noExtensions(t)
-	manifest := mustLoadCapabilityManifest()
-	tools := map[string]msdk.Tool{}
-	for _, tool := range assembledTools(t) {
-		tools[tool.Name] = tool
-	}
-
-	profile := resolveCapabilityProfile(manifest, tools[toolKeyQueryMetric])
-	if profile.MapperID != "ontology_metric_result/v1" || profile.MapperVersion != "1.0.0" {
-		t.Fatalf("query_metric mapper = %q@%q", profile.MapperID, profile.MapperVersion)
-	}
-	wantFields := map[string]bool{"business_refs": true, "result_completeness": true}
-	for _, field := range profile.RequiredTraceFields {
-		delete(wantFields, field)
-	}
-	if len(wantFields) != 0 {
-		t.Fatalf("query_metric required fields missing: %v", wantFields)
 	}
 }
 
