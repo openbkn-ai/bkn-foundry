@@ -7,7 +7,6 @@ package cypher
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
 
@@ -30,7 +29,9 @@ func CheckStatement(statement string) ([]string, error) {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	collectParameterNames(tree, seen)
+	if err := collectParameterNames(tree, seen); err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(seen))
 	for name := range seen {
 		names = append(names, name)
@@ -39,13 +40,21 @@ func CheckStatement(statement string) ([]string, error) {
 	return names, nil
 }
 
-// collectParameterNames walks the parse tree and records the name of every $parameter.
-func collectParameterNames(node antlr.Tree, into map[string]bool) {
+// collectParameterNames walks the parse tree and records the name of every $parameter, read the
+// way the statement binds it: a backticked name ($`order-no`) is recorded without its backticks.
+func collectParameterNames(node antlr.Tree, into map[string]bool) error {
 	if parameter, ok := node.(parsing.IOC_ParameterContext); ok {
-		into[strings.TrimPrefix(parameter.GetText(), "$")] = true
-		return
+		name, err := parameterName(parameter)
+		if err != nil {
+			return err
+		}
+		into[name] = true
+		return nil
 	}
 	for _, child := range node.GetChildren() {
-		collectParameterNames(child, into)
+		if err := collectParameterNames(child, into); err != nil {
+			return err
+		}
 	}
+	return nil
 }

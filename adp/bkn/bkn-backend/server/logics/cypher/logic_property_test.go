@@ -20,6 +20,16 @@ func TestCheckStatementReturnsTheParametersItUses(t *testing.T) {
 	assert.Equal(t, []string{"line_no", "order_id", "status"}, names)
 }
 
+// A parameter whose name is not a plain identifier is written backticked, as Studio's default
+// statement does for a primary key like order-no. The statement binds it by the raw name, so the
+// name returned for the parameter table must be the raw one too.
+func TestCheckStatementReturnsBacktickedParametersByTheirRawName(t *testing.T) {
+	names, err := CheckStatement("MATCH (o:order {`order-no`: $`order-no`}) WHERE o.region = $`2nd region` " +
+		"AND o.status = $status RETURN count(o)")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2nd region", "order-no", "status"}, names)
+}
+
 func TestCheckStatementIgnoresDollarInsideStrings(t *testing.T) {
 	names, err := CheckStatement("MATCH (o:order {order_id: $id}) WHERE o.note = 'costs $5' RETURN count(o)")
 	require.NoError(t, err)

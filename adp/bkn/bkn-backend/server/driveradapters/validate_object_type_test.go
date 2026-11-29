@@ -416,6 +416,36 @@ func Test_ValidateObjectType(t *testing.T) {
 				"A parameter on logic property logic1 for object type object1 requires name.")
 		})
 
+		Convey("Success with a backticked parameter name declared by its raw name\n", func() {
+			ot := &interfaces.ObjectType{
+				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+					OTID:   "ot1",
+					OTName: "object1",
+					DataProperties: []*interfaces.DataProperty{
+						{Name: "order-no", Type: "string", DisplayName: "order-no"},
+					},
+					PrimaryKeys: []string{"order-no"},
+					DisplayKey:  "order-no",
+					LogicProperties: []*interfaces.LogicProperty{
+						{
+							Name:        "logic1",
+							Type:        "cypher",
+							DisplayName: "logic1",
+							DataSource: &interfaces.ResourceInfo{
+								Type:      "cypher",
+								Statement: "MATCH (n:object1 {`order-no`: $`order-no`}) RETURN count(n)",
+							},
+							Parameters: []interfaces.Parameter{
+								{Name: "order-no", Type: "string", ValueFrom: "property", Value: "order-no"},
+							},
+						},
+					},
+				},
+			}
+			err := ValidateObjectType(i18n.WithLanguage(ctx, i18n.AmericanEnglish), ot, true)
+			So(err, ShouldBeNil)
+		})
+
 		Convey("Failed with empty logic property type\n", func() {
 			ot := &interfaces.ObjectType{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
