@@ -16,6 +16,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/condition"
+	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces"
 	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces/mock"
 )
@@ -979,23 +980,39 @@ func TestAuthorizeObjectTypeQueryDelegatesResourceCatalogFallbackToVega(t *testi
 	}
 }
 
-func TestAuthorizeObjectTypeQueryFailsClosedWhenPublishedResourceIsMissing(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	models := omock.NewMockOntologyManagerAccess(ctrl)
-	service := &queryAuthorizationService{
-		models:      models,
-		permissions: omock.NewMockPermissionService(ctrl),
+// An object type published without a resource binding can never be queried.
+// That is the model's state, so the caller gets the same 400 the data read
+// would give, not a 503 that asks it to retry; no permission check or read
+// happens either way.
+func TestAuthorizeObjectTypeQueryRejectsObjectTypeWithoutPublishedResource(t *testing.T) {
+	for name, dataSource := range map[string]*interfaces.ResourceInfo{
+		"no binding":           nil,
+		"empty resource id":    {Type: interfaces.DATA_SOURCE_TYPE_RESOURCE},
+		"non-resource binding": {Type: "tool", ID: "some-tool"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			service := &queryAuthorizationService{
+				models:      models,
+				permissions: omock.NewMockPermissionService(ctrl),
+			}
+
+			models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", "orders").Return(
+				interfaces.ObjectType{
+					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "orders", DataSource: dataSource},
+					KNID:                   "kn-a",
+					Branch:                 "main",
+				}, true, nil)
+
+			err := service.AuthorizeObjectTypeQuery(context.Background(), "kn-a", "main", "orders")
+			assertQueryAuthHTTPStatus(t, err, http.StatusBadRequest)
+			var httpErr *httperrors.HTTPError
+			if errors.As(err, &httpErr) && httpErr.ErrorCode != oerrors.OntologyQuery_ObjectType_InvalidParameter {
+				t.Fatalf("error code = %s, want %s", httpErr.ErrorCode, oerrors.OntologyQuery_ObjectType_InvalidParameter)
+			}
+		})
 	}
-
-	models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", "orders").Return(
-		interfaces.ObjectType{
-			ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "orders"},
-			KNID:                   "kn-a",
-			Branch:                 "main",
-		}, true, nil)
-
-	err := service.AuthorizeObjectTypeQuery(context.Background(), "kn-a", "main", "orders")
-	assertQueryAuthHTTPStatus(t, err, http.StatusServiceUnavailable)
 }
 
 func TestAuthorizeSubgraphByObjectsFailsClosedWithoutModelAccess(t *testing.T) {
