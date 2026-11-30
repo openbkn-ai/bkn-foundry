@@ -175,6 +175,14 @@ func TestMariaDBConnectorConvertFilterConditionLte(t *testing.T) {
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionIn(t *testing.T) {
+	t.Run("singleton uses equality with the original integer", func(t *testing.T) {
+		value := json.Number("9007199254740993")
+		condition := mustNewCond(t, "age", "in", []any{value})
+		sql, args := toSQL(t, &MariaDBConnector{}, condition)
+		assert.Equal(t, "(`age` = ?)", sql)
+		assert.Equal(t, []any{value}, args)
+		assert.Equal(t, []any{value}, condition.(*filter_condition.InCond).Value)
+	})
 	t.Run("convert in", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "name", "in", []any{"alice", "bob"})
