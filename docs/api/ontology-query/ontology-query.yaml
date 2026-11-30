@@ -2129,7 +2129,16 @@ paths:
         required: true
       responses:
         "400":
-          $ref: "#/components/responses/BadKnVersion"
+          description: |
+            `kn_version` 参数错误（同 `BadKnVersion`），或逻辑属性因调用方的取值无法计算：
+            `dynamic_params` 缺少必需的 input 参数时为 `OntologyQuery.ObjectType.InvalidParameter.DynamicParams`；
+            bkn-backend 拒绝 Cypher 语句或绑定进去的值时为 `OntologyQuery.ObjectType.InvalidParameter`，
+            `error_details` 是 bkn-backend 给出的原因。多个逻辑属性失败时返回第一个；
+            其中只要有一个是服务内部失败，整个请求返回 500 `OntologyQuery.ObjectType.InternalError.ProcessLogicPropertiesFailed`。
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
         "404":
           $ref: "#/components/responses/KnVersionNotFound"
         "409":

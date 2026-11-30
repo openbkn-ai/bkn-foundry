@@ -182,3 +182,33 @@ func TestDownstreamErrorsDistinguishDenialsAndOperationFailures(t *testing.T) {
 		}
 	}
 }
+
+// bkn-backend answers 400 when it refuses a statement or a value bound into it, which is the
+// caller's error; other failures of a Cypher run stay internal.
+func TestRunCypherNamesABadRequestAsTheCallersError(t *testing.T) {
+	for status, code := range map[int]string{
+		http.StatusBadRequest:          oerrors.OntologyQuery_ObjectType_InvalidParameter,
+		http.StatusInternalServerError: oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed,
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			client := rmock.NewMockHTTPClient(ctrl)
+			access := newTestOntologyManagerAccess(&common.AppSetting{BKNBackendUrl: "http://test-om"}, client)
+			source := httperrors.BaseError{ErrorCode: "BknBackend.Cypher.InvalidQuery", ErrorDetails: "date() cannot parse the value"}
+			body, err := json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(status, body, nil)
+
+			_, err = access.RunCypher(context.Background(), "kn-1", "main", &interfaces.CypherQueryRequest{Query: "RETURN date($since)"})
+			var got *httperrors.HTTPError
+			if !errors.As(err, &got) || got.HTTPCode != status || got.ErrorCode != code {
+				t.Fatalf("error = %#v, want %d %s", err, status, code)
+			}
+			if detail, ok := got.ErrorDetails.(httperrors.BaseError); !ok || detail.ErrorDetails != source.ErrorDetails {
+				t.Fatalf("details = %#v, want bkn-backend's", got.ErrorDetails)
+			}
+		})
+	}
+}

@@ -263,7 +263,12 @@ func (oma *ontologyManagerAccess) RunCypher(ctx context.Context, knID string, br
 			oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal BaseError failed")
 			return nil, fmt.Errorf("run cypher query: status %d", respCode)
 		}
-		httpErr := newOntologyManagerError(ctx, respCode, oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed, baseError)
+		// A 400 is bkn-backend refusing the statement or a value bound into it: the caller's error.
+		code := oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed
+		if respCode == http.StatusBadRequest {
+			code = oerrors.OntologyQuery_ObjectType_InvalidParameter
+		}
+		httpErr := newOntologyManagerError(ctx, respCode, code, baseError)
 		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "HTTP status is not 200")
 		return nil, httpErr
 	}
