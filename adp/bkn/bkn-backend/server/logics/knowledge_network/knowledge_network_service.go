@@ -1349,10 +1349,12 @@ func (kns *knowledgeNetworkService) GetStatByKN(ctx context.Context, kn *interfa
 			berrors.BknBackend_KnowledgeNetwork_InternalError_GetRelationTypesTotalFailed).WithErrorDetails(err.Error())
 	}
 
-	// Action type count.
+	// Action type count, without the recognition actions of event classes: the action type list
+	// leaves them out, and the event classes are counted on their own.
 	atCnt, err := kns.ata.GetActionTypesTotal(ctx, interfaces.ActionTypesQueryParams{
-		KNID:   kn.KNID,
-		Branch: kn.Branch,
+		KNID:                 kn.KNID,
+		Branch:               kn.Branch,
+		ExcludeOperationKind: interfaces.ActionOperationEvent,
 	})
 	if err != nil {
 		logger.Errorf("GetActionTypesTotal in knowledge network[%s] error: %s", kn.KNID, err.Error())
