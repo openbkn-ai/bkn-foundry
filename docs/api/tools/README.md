@@ -20,21 +20,23 @@ runtime effects of `omitempty`.
 ## Usage
 
 ```bash
-# Inspect the tokenless internal surface on the development VM
-make api-contract-diff
+# Inspect the tokenless internal surface of a cluster reachable over ssh
+make api-contract-diff CONTRACT_SSH=<user>@<host>
 
 # Or invoke the tool directly
 python3 docs/api/tools/api_contract_diff.py \
   --spec-dir docs/api --face in \
-  --exec-mode kubectl --ssh parallels@10.211.55.4 \
+  --exec-mode kubectl --ssh <user>@<host> \
   --account-id <admin-uuid> \
   --out report.md --json-out report.json
 ```
 
-Override Makefile variables to select another environment:
+`CONTRACT_SSH` has no default and the target stops with exit code 2 when it is
+unset. Override other Makefile variables the same way, for example a different
+account:
 
 ```bash
-make api-contract-diff CONTRACT_SSH=root@14.103.77.23 CONTRACT_ACCOUNT_ID=<uuid>
+make api-contract-diff CONTRACT_SSH=<user>@<host> CONTRACT_ACCOUNT_ID=<uuid>
 ```
 
 Use a token to inspect the documented external surface:
@@ -42,7 +44,7 @@ Use a token to inspect the documented external surface:
 ```bash
 python3 docs/api/tools/api_contract_diff.py --spec-dir docs/api \
   --face ex --token "$(openbkn auth token)" \
-  --exec-mode kubectl --ssh parallels@10.211.55.4 --out report.md
+  --exec-mode kubectl --ssh <user>@<host> --out report.md
 ```
 
 Exit codes are 0 for no gaps, 1 for gaps, and 2 for execution failure.

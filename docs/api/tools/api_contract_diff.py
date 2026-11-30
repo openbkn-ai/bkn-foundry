@@ -10,7 +10,7 @@ api_contract_diff.py —— 对比"服务实际返回"与"OpenAPI 设计文档",
 ----
   # 走集群内部面(免 token),经 ssh + kubectl exec 发请求
   ./api_contract_diff.py --spec-dir docs/api \
-      --exec-mode kubectl --ssh parallels@10.211.55.4 \
+      --exec-mode kubectl --ssh <user>@<host> \
       --namespace openbkn --exec-pod deploy/bkn-agent \
       --face in --out report.md
 
@@ -707,7 +707,7 @@ def main():
     ap.add_argument("--face", choices=["ex", "in"], default="in",
                     help="ex=外部面(需 token);in=内部面(免 token)")
     ap.add_argument("--exec-mode", choices=["kubectl", "direct"], default="kubectl")
-    ap.add_argument("--ssh", default=None, help="如 parallels@10.211.55.4")
+    ap.add_argument("--ssh", default=None, help="如 <user>@<host>;不给则在本机执行 kubectl")
     ap.add_argument("--namespace", default="openbkn")
     ap.add_argument("--exec-pod", default="deploy/bkn-agent")
     ap.add_argument("--token", default=None)
