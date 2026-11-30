@@ -54,14 +54,20 @@ func ReplyOkWithHeaders(c *gin.Context, statusCode int, body interface{}, header
 	ReplyOK(c, statusCode, body)
 }
 
-// ReplyError writes an error response.
+// ReplyError writes an error response. Use HTTPError for explicitly public details.
 func ReplyError(c *gin.Context, err error) {
 	var httpErr *httperrors.HTTPError
 	if !errors.As(err, &httpErr) || httpErr == nil {
-		// Preserve the original error text in the public internal-error response.
-		logger.Errorf("unhandled response error: %v", err)
 		httpErr = httperrors.NewHTTPError(i18n.GetLanguageCtx(c), http.StatusInternalServerError, httperrors.PublicError_InternalServerError)
-		httpErr = httpErr.WithErrorDetails(err.Error())
+		var baseErr *httperrors.BaseError
+		if errors.As(err, &baseErr) && baseErr != nil {
+			// BaseError.Error is diagnostic text, which may contain internal causes.
+			logger.Errorf("unhandled response error: error_code=%s", baseErr.ErrorCode)
+			httpErr.WithErrorDetails(baseErr.ErrorCode)
+		} else {
+			// Unclassified error text may already contain internal diagnostics.
+			logger.Errorf("unhandled response error: %v", err)
+		}
 	}
 	renderErr := httpErr.Render()
 	if renderErr != nil {
