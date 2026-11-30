@@ -1244,7 +1244,7 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 	// would overload the downstream execution service.
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var processErrors []error
+	var failures []logicPropertyFailure
 	semaphore := make(chan struct{}, maxConcurrentLogicProperties)
 
 	launchProperty := func(i int, prop string, value any, logicProp *interfaces.LogicProperty) {
@@ -1267,7 +1267,9 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 					logger.Errorf("localized message rendering failed: %v", renderErr)
 				}
 				mu.Lock()
-				processErrors = append(processErrors, fmt.Errorf("%s: %w", localizedText, err))
+				failures = append(failures, logicPropertyFailure{
+					index: objIndex, property: propName, err: fmt.Errorf("%s: %w", localizedText, err),
+				})
 				mu.Unlock()
 				return
 			}
@@ -1290,15 +1292,8 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 	// Wait for all logical-property processing to complete.
 	wg.Wait()
 
-	// Check errors.
-	if len(processErrors) > 0 {
-		errors := make([]string, 0, len(processErrors))
-		for _, err := range processErrors {
-			errors = append(errors, err.Error())
-		}
-		return resps, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			oerrors.OntologyQuery_ObjectType_InternalError_ProcessLogicPropertiesFailed).
-			WithErrorDetails(strings.Join(errors, "; "))
+	if len(failures) > 0 {
+		return resps, logicPropertiesError(ctx, failures)
 	}
 
 	resps.Datas = datas
@@ -1315,6 +1310,49 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 }
 
 // processLogicProperty handles a single logical property and wraps the original processing logic.
+// logicPropertyFailure is one logic property of one object that could not be evaluated.
+type logicPropertyFailure struct {
+	index    int
+	property string
+	err      error
+}
+
+// logicPropertiesError answers a read in which some logic properties failed. When every failure
+// is the caller's own (a 4xx such as a parameter value the statement cannot use, a missing
+// dynamic parameter or a refused permission), the first one is answered as it is, with its
+// status and detail; any other failure makes the read an internal error listing all of them.
+func logicPropertiesError(ctx context.Context, failures []logicPropertyFailure) error {
+	sort.Slice(failures, func(i, j int) bool {
+		if failures[i].index != failures[j].index {
+			return failures[i].index < failures[j].index
+		}
+		return failures[i].property < failures[j].property
+	})
+	var first *httperrors.HTTPError
+	callerOnly := true
+	for _, failure := range failures {
+		var httpErr *httperrors.HTTPError
+		if !errors.As(failure.err, &httpErr) ||
+			httpErr.HTTPCode < http.StatusBadRequest || httpErr.HTTPCode >= http.StatusInternalServerError {
+			callerOnly = false
+			break
+		}
+		if first == nil {
+			first = httpErr
+		}
+	}
+	if callerOnly {
+		return first
+	}
+	messages := make([]string, 0, len(failures))
+	for _, failure := range failures {
+		messages = append(messages, failure.err.Error())
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		oerrors.OntologyQuery_ObjectType_InternalError_ProcessLogicPropertiesFailed).
+		WithErrorDetails(strings.Join(messages, "; "))
+}
+
 func (ots *objectTypeService) processLogicProperty(ctx context.Context,
 	knID, branch, _ string,
 	propName string,
