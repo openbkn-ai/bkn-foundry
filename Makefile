@@ -35,8 +35,10 @@ ifneq ($(MODULE_ORPHAN),)
 $(error docs/api 下存在未登记的模块目录：$(MODULE_ORPHAN)。请加入 Makefile 的 MODULES 或 MODULES_UNPUBLISHED)
 endif
 
-# 契约巡检:实际返回 vs 文档。默认打开发 VM 的内部面(免 token)。
-CONTRACT_SSH        ?= parallels@10.211.55.4
+# 契约巡检:实际返回 vs 文档,默认打内部面(免 token)。
+# CONTRACT_SSH is the ssh target that can run kubectl against the cluster under
+# test (user@host). It has no default: pass it on the command line or export it.
+CONTRACT_SSH        ?=
 CONTRACT_NS         ?= openbkn
 CONTRACT_POD        ?= deploy/bkn-agent
 CONTRACT_FACE       ?= in
@@ -69,6 +71,10 @@ api-docs-lint:
 ## 只发 GET，以及文档中显式标注 x-contract-probe.readonly 的只读 POST（context-loader
 ## 这类「查询即 POST」的服务靠它才能覆盖）。退出码非 0 表示存在缺口。变量见文件头 CONTRACT_* 。
 api-contract-diff:
+	@if [ -z "$(CONTRACT_SSH)" ]; then \
+	  echo "api-contract-diff: CONTRACT_SSH is not set; run: make api-contract-diff CONTRACT_SSH=<user>@<host>" >&2; \
+	  exit 2; \
+	fi
 	@python3 $(API_DIR)/tools/api_contract_diff.py \
 	  --spec-dir $(API_DIR) \
 	  --face $(CONTRACT_FACE) \
