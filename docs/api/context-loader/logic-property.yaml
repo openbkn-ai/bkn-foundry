@@ -139,7 +139,6 @@ components:
       required:
         - kn_id
         - ot_id
-        - query
         - _instance_identities
         - properties
       properties:
@@ -156,6 +155,8 @@ components:
           description: |
             用户查询。需要包含时间范围、统计维度、业务上下文，用于生成
             `dynamic_params`。信息不足会导致 400 缺参。
+
+            所请求的逻辑属性有 input 参数时必填；都没有 input 参数时可省略。
         _instance_identities:
           type: array
           items:
