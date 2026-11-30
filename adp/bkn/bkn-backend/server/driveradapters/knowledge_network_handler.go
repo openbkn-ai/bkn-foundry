@@ -26,6 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	attr "go.opentelemetry.io/otel/attribute"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/visitor"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -219,10 +220,10 @@ func (r *restHandler) ListOverviewGraph(c *gin.Context, caller hydra.Visitor) {
 		ConceptGroupID:    conceptGroupID,
 	})
 	if err != nil {
-		httpErr, ok := err.(*httperrors.HTTPError)
-		if !ok {
-			httpErr = httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_KnowledgeNetwork_InternalError).WithErrorDetails(err.Error())
+		var httpErr *httperrors.HTTPError
+		if !errors.As(err, &httpErr) || httpErr == nil {
+			common.LogSafeError(ctx, "List overview graph failed", err)
+			httpErr = httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_KnowledgeNetwork_InternalError)
 		}
 		rest.ReplyError(c, httpErr)
 		return
