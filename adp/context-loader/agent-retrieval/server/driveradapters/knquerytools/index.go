@@ -169,7 +169,7 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 			rest.ReplyError(c, err)
 			return
 		}
-		resp.ObjectTypes, err = objectpermission.FilterObjectTypesBranch(ctx, h.schemaAccess, req.KnID, req.Branch, resp.ObjectTypes)
+		resp.ObjectTypes, err = objectpermission.FilterListedObjectTypesBranch(ctx, h.schemaAccess, req.KnID, req.Branch, resp.ObjectTypes)
 		if err != nil {
 			h.logger.WithContext(ctx).Warnf("[KnQueryToolsHandler#GetKnDetail] object property authorization failed: %v", err)
 			rest.ReplyError(c, err)

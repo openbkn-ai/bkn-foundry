@@ -4,11 +4,15 @@ package drivenadapters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
@@ -109,5 +113,43 @@ func TestObjectQueryLogsDoNotContainRequestOrResponseValues(t *testing.T) {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("protected value %q leaked into logs: %s", secret, logs)
 		}
+	}
+}
+
+// A schema read of an object type ontology-query no longer finds is marked, so a caller reading a
+// whole network can keep its summary (#3496). It is still the same 404 to everyone else, and no
+// other 404 is marked: a missing network or route is not a deleted object type.
+func TestGetObjectTypeSchemaMarksOnlyAnObjectTypeNotFound(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		gone   bool
+	}{
+		{"object type not found", 404, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound","description":"gone"}`, true},
+		{"network not found", 404, `{"error_code":"OntologyQuery.KnowledgeNetwork.NotFound","description":"gone"}`, false},
+		{"no envelope", 404, `404 page not found`, false},
+		{"refused", 403, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound"}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client := &ontologyQueryClient{
+				logger: &mockLogger{}, baseURL: "http://ontology-query",
+				httpClient: &mockHTTPClient{bytesFunc: func(ctx context.Context, _, _ string, _ map[string]string, _ interface{}) (int, []byte, error) {
+					return c.status, nil, &infraErr.DependencyError{
+						Err: infraErr.NewHTTPError(ctx, c.status, infraErr.ErrExtCommonExternalServerError, "downstream"), Body: []byte(c.body),
+					}
+				}},
+			}
+			_, err := client.GetObjectTypeSchema(context.Background(), "kn", "ot")
+			var gone *interfaces.ObjectTypeSchemaGoneError
+			if errors.As(err, &gone) != c.gone {
+				t.Fatalf("marked gone = %v, want %v (err %v)", !c.gone, c.gone, err)
+			}
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != c.status {
+				t.Fatalf("err = %v, want the downstream %d", err, c.status)
+			}
+		})
 	}
 }
