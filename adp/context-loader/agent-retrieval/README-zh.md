@@ -59,7 +59,6 @@ server/
 ├── drivenadapters/     # 后端/数据访问
 │   ├── ontology_query.go
 │   ├── ontology_manager.go
-│   ├── operator_integration.go
 │   ├── data_retrieval.go
 │   ├── agent_app.go
 │   └── ...

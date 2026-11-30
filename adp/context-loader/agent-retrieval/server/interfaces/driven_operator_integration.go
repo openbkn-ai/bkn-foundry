@@ -46,8 +46,9 @@ type ToolMetadata struct {
 	APISpec     map[string]any `json:"api_spec"` // OpenAPI specification
 }
 
-// DrivenOperatorIntegration reads one published tool definition. It exists
-// only for the logic-property tool source, which is being retired.
+// DrivenOperatorIntegration reads one published tool definition from
+// Execution Factory. Only the Professional assembly implements it; this build
+// carries the contract and never calls Execution Factory.
 type DrivenOperatorIntegration interface {
 	GetToolDetail(ctx context.Context, req *GetToolDetailRequest) (*GetToolDetailResponse, error)
 }
