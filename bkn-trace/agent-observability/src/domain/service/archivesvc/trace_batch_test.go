@@ -125,6 +125,9 @@ type selectiveOversizedArchive struct{ id, phase string }
 func (s *selectiveOversizedArchive) Enrich(_ context.Context, c []Candidate) ([]Candidate, error) {
 	out := append([]Candidate(nil), c...)
 	if out[0].ID == s.id {
+		if s.phase == "count" {
+			return nil, &PayloadBudgetError{InteractionID: s.id, Stage: "technical_count", Actual: 15072, Limit: MaxTraceArchiveTechnicalDocuments, Unit: "rows"}
+		}
 		if s.phase == "response" {
 			return nil, &PayloadBudgetError{InteractionID: s.id, Stage: "technical_response", Actual: MaxTraceArchiveResponseBytes + 1, Limit: MaxTraceArchiveResponseBytes, Unit: "bytes", AtLeast: true}
 		}

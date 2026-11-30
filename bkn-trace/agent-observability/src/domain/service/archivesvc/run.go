@@ -60,7 +60,7 @@ const (
 	// Retained pages default to 20 rows and never exceed 100.
 	DefaultRetainedPageSize         = 20
 	MaxRetainedPageSize             = 100
-	traceArchivePolicyVersionFormat = "trace-v1-%d-%d-%d"
+	traceArchivePolicyVersionFormat = "trace-v1-%d-%d-%d-%d"
 )
 
 var (
@@ -73,7 +73,7 @@ var (
 // TraceArchivePolicyVersion changes whenever a Trace budget changes, so
 // interactions retained under an older budget are evaluated again.
 func TraceArchivePolicyVersion() string {
-	return fmt.Sprintf(traceArchivePolicyVersionFormat, MaxTraceArchiveCandidateBytes, MaxTraceArchiveBatchBytes, MaxTraceArchiveResponseBytes)
+	return fmt.Sprintf(traceArchivePolicyVersionFormat, MaxTraceArchiveCandidateBytes, MaxTraceArchiveBatchBytes, MaxTraceArchiveResponseBytes, MaxTraceArchiveTechnicalDocuments)
 }
 
 type Run struct {
@@ -515,6 +515,11 @@ func (service *Service) retainOversized(ctx context.Context, blocked *PayloadBud
 		InteractionID: blocked.InteractionID, RunID: runID, PolicyVersion: TraceArchivePolicyVersion(), Stage: blocked.Stage,
 		Measured: blocked.Actual, AtLeast: blocked.AtLeast, Budget: blocked.Limit, Unit: blocked.Unit, RetainedAt: service.now().UTC(),
 	})
+	if err == nil {
+		slog.WarnContext(ctx, "archive interaction retained", "run_id", runID, "interaction_id", blocked.InteractionID,
+			"stage", blocked.Stage, "cause_code", RunFailureOversizedInteraction, "actual", blocked.Actual,
+			"limit", blocked.Limit, "unit", blocked.Unit, "at_least", blocked.AtLeast)
+	}
 	return err == nil, err
 }
 

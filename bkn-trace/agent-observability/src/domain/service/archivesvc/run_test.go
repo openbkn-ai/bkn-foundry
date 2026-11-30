@@ -66,16 +66,21 @@ func TestBackgroundRunArchivesEveryBatchAndRecordsProgress(t *testing.T) {
 }
 
 func TestBackgroundRunRetainsOversizedInteractionAndContinues(t *testing.T) {
-	for _, phase := range []string{"core", "response"} {
+	for _, phase := range []string{"core", "response", "count", "count-first"} {
 		t.Run(phase, func(t *testing.T) {
 			s := newBatchSourceFixture(t, 4, 4)
 			blockedID := s.rows[1].ID
+			technicalPhase := phase
+			if phase == "count-first" {
+				blockedID = s.rows[0].ID
+				technicalPhase = "count"
+			}
 			if phase == "core" {
 				s.rows[1].Payload = make([]byte, MaxTraceArchiveCandidateBytes+1)
 			}
 			o := &batchObjectFixture{s: s}
 			clock := &runClock{now: time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)}
-			source := TraceBundleSource{Core: s, Technical: &selectiveOversizedArchive{id: blockedID, phase: phase}}
+			source := TraceBundleSource{Core: s, Technical: &selectiveOversizedArchive{id: blockedID, phase: technicalPhase}}
 			svc := runService(source, s, o, clock, Options{})
 			run := mustSubmit(t, svc, observabilityvo.ArchiveKindTrace)
 			svc.processDue(context.Background(), observabilityvo.ArchiveKindTrace)
@@ -84,7 +89,13 @@ func TestBackgroundRunRetainsOversizedInteractionAndContinues(t *testing.T) {
 			if err != nil || pageErr != nil || result.Status != RunCompleted || result.ProcessedCount != 3 || result.RetainedCount != 1 || page.Total != 1 || len(page.Items) != 1 {
 				t.Fatalf("run did not continue past the oversized interaction: %+v %+v %v %v", result, page, err, pageErr)
 			}
+			if result.RetryCount != 0 {
+				t.Fatalf("deterministic limit retried: %+v", result)
+			}
 			kept := page.Items[0]
+			if technicalPhase == "count" && (kept.Stage != "technical_count" || kept.Unit != "rows" || kept.Measured != 15072 || kept.Budget != 10000) {
+				t.Fatalf("count metadata lost: %+v", kept)
+			}
 			if kept.InteractionID != blockedID || kept.RunID != run.ID || kept.PolicyVersion != TraceArchivePolicyVersion() || kept.Budget == 0 || kept.Measured <= kept.Budget {
 				t.Fatalf("retained record incomplete: %+v", kept)
 			}
@@ -426,5 +437,26 @@ func TestRetainedInteractionsArePagedWithTotals(t *testing.T) {
 	}
 	if _, err := svc.RetainedInteractions(context.Background(), "missing", 0, 20); !errors.Is(err, ErrRunNotFound) {
 		t.Fatalf("unknown run: %v", err)
+	}
+}
+
+func TestBackgroundRunIncompleteTechnicalRecordsRemainRetryable(t *testing.T) {
+	s := newBatchSourceFixture(t, 3, 3)
+	technical := &failingTechnicalArchive{id: s.rows[1].ID, err: ErrIncompleteCandidates}
+	objects := &batchObjectFixture{s: s}
+	clock := &runClock{now: time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)}
+	svc := runService(TraceBundleSource{Core: s, Technical: technical}, s, objects, clock, Options{})
+	run := mustSubmit(t, svc, observabilityvo.ArchiveKindTrace)
+	svc.processDue(context.Background(), observabilityvo.ArchiveKindTrace)
+	view := runState(t, svc, run.ID)
+	if view.Status != RunRetryWait || view.LastFailureCode != RunFailureRecordsNotReady || view.RetryCount != 1 || view.RetainedCount != 0 || objects.writes != 0 || s.purges != 0 || len(s.rows) != 3 {
+		t.Fatalf("incomplete records were skipped or committed: %+v", view)
+	}
+	technical.id = "" // The dependency becomes complete before the retry.
+	clock.now = view.NextAttemptAt
+	svc.processDue(context.Background(), observabilityvo.ArchiveKindTrace)
+	view = runState(t, svc, run.ID)
+	if view.Status != RunCompleted || view.ProcessedCount != 3 || view.RetainedCount != 0 || len(s.rows) != 0 {
+		t.Fatalf("recovered records did not archive: %+v", view)
 	}
 }

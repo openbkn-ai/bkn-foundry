@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	MaxTraceArchiveCandidates     = 100
-	MaxTraceArchiveCandidateBytes = 8 << 20
+	MaxTraceArchiveTechnicalDocuments = 10000
+	MaxTraceArchiveCandidates         = 100
+	MaxTraceArchiveCandidateBytes     = 8 << 20
 	// Leave room for base64-encoded checkpoint data under MariaDB's default 16 MiB packet.
 	MaxTraceArchiveBatchBytes    = 10 << 20
 	MaxTraceArchiveResponseBytes = 16 << 20
@@ -23,7 +24,7 @@ const (
 
 var ErrArchivePayloadTooLarge = errors.New("trace archive payload exceeds its byte budget")
 
-// PayloadBudgetError contains only archive identity and bounded size metadata.
+// PayloadBudgetError contains only archive identity and bounded byte or document-count metadata.
 // Actual is a lower bound when AtLeast is true (for a bounded upstream read).
 type PayloadBudgetError struct {
 	InteractionID string `json:"interaction_id"`
