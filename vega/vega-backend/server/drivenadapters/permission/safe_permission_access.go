@@ -178,7 +178,9 @@ func (c *safeClient) do(ctx context.Context, method, path string, body, out any)
 		return fmt.Errorf("read bkn-safe %s %s response: %w", method, path, err)
 	}
 	if out != nil && len(data) > 0 {
-		return jsoncodec.Unmarshal(data, out)
+		if err := jsoncodec.Unmarshal(data, out); err != nil {
+			return interfaces.ErrInvalidSafeResponse
+		}
 	}
 	return nil
 }

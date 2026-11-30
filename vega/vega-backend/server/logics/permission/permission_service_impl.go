@@ -8,9 +8,14 @@ package permission
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"syscall"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
@@ -261,7 +266,9 @@ func (ps *PermissionServiceImpl) filterResources(ctx context.Context, resourceTy
 
 func permissionFailure(ctx context.Context, operation, code string, err error) *httperrors.HTTPError {
 	var statusErr interface{ HTTPStatusCode() int }
-	cause := fmt.Sprintf("dependency error type: %T", err)
+	var dnsErr *net.DNSError
+	var requestErr *url.Error
+	var cause string
 	switch {
 	case errors.As(err, &statusErr):
 		cause = fmt.Sprintf("upstream HTTP %d", statusErr.HTTPStatusCode())
@@ -269,6 +276,20 @@ func permissionFailure(ctx context.Context, operation, code string, err error) *
 		cause = "dependency request timed out"
 	case errors.Is(err, context.Canceled):
 		cause = "dependency request canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		cause = "dependency connection refused"
+	case errors.As(err, &dnsErr):
+		cause = "dependency DNS lookup failed"
+	case errors.As(err, &requestErr):
+		cause = "dependency transport failure"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		cause = "dependency response body truncated"
+	case errors.Is(err, interfaces.ErrInvalidSafeResponse):
+		cause = "invalid bkn-safe response"
+	default:
+		message := err.Error()
+		cause = fmt.Sprintf("dependency error type: %T, error_hash=sha256:%x, error_length=%d",
+			err, sha256.Sum256([]byte(message)), len(message))
 	}
 	httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, code).WithErrorDetails(map[string]any{})
 	otellog.LogError(ctx, operation+" failed", httpErr, attribute.String("cause", cause))

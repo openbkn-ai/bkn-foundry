@@ -36,7 +36,7 @@ func TestNewSafeClientAllowsLongRunningCleanupRequests(t *testing.T) {
 	assert.Equal(t, 30*time.Second, client.http.Timeout)
 }
 
-func TestSafeClientReportsStatusWithoutResponseBody(t *testing.T) {
+func TestSafeClientDo(t *testing.T) {
 	const diagnostic = "synthetic private response body"
 	for _, test := range []struct {
 		name          string
@@ -62,6 +62,18 @@ func TestSafeClientReportsStatusWithoutResponseBody(t *testing.T) {
 			assert.NotContains(t, err.Error(), diagnostic)
 		})
 	}
+
+	t.Run("rejects invalid JSON", func(t *testing.T) {
+		client := newSafeTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(diagnostic))
+		})
+		var result interfaces.PermissionChecksResponse
+
+		err := client.do(t.Context(), http.MethodPost, "/api/safe/v1/authz/checks", nil, &result)
+
+		require.ErrorIs(t, err, interfaces.ErrInvalidSafeResponse)
+		assert.NotContains(t, err.Error(), diagnostic)
+	})
 }
 
 // TestSafeClientReusesConnectionsUnderConcurrency guards #1907: concurrent
