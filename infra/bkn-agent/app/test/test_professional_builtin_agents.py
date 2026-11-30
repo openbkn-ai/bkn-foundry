@@ -2,9 +2,10 @@
 #
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""The Eval assistant and the object metric designer serve Professional
-features. Every edition seeds them; below Professional the public surface
-neither lists nor runs them, and a licence change applies without a restart."""
+"""The Eval assistant, the object metric designer and the graph explorer's two
+Agents serve Professional features. Every edition seeds them; below
+Professional the public surface neither lists nor runs them, and a licence
+change applies without a restart."""
 
 import asyncio
 
@@ -13,7 +14,9 @@ from app.test.test_metric_design import URL as METRIC_URL
 from app.test.test_metric_design import request as metric_request
 from app.test.test_public_execution import AUTH, BODY, URL, environment, parse_sse
 
-PAID = ("eval_assistant", "object_metric_designer")
+PAID = ("eval_assistant", "graph_explorer", "analysis_writer", "object_metric_designer")
+# The paid Agents a client runs through POST /executions.
+RUN_THROUGH_EXECUTIONS = ("eval_assistant", "graph_explorer", "analysis_writer")
 ADMIN = "/api/bkn-agent/v1/admin/agents"
 
 
@@ -40,8 +43,10 @@ async def listed(client):
 async def hidden(client):
     """Every public route answers as if the Agent were not there."""
     assert await listed(client) == ["studio_smart_qa"]
-    eval_run = {**BODY, "agent_id": "eval_assistant"}
-    assert (await client.post(URL, json=eval_run, headers=AUTH)).status_code == 404
+    for agent_id in RUN_THROUGH_EXECUTIONS:
+        run = {**BODY, "agent_id": agent_id, "client_request_id": f"run-{agent_id}"}
+        response = await client.post(URL, json=run, headers=AUTH)
+        assert response.status_code == 404, (agent_id, response.text)
     metric_run = metric_request().model_dump(mode="json")
     assert (await client.post(METRIC_URL, json=metric_run, headers=AUTH)).status_code == 404
     for agent_id in PAID:
@@ -52,10 +57,12 @@ async def hidden(client):
             f"{ADMIN}/{agent_id}", json={"limits": {"max_turns": 3}}, headers=AUTH
         )
         assert update.status_code == 404, update.text
-    me = "/api/bkn-agent/v1/me/agents/eval_assistant"
-    assert (await client.get(f"{me}/setting", headers=AUTH)).status_code == 404
-    config = await client.get(f"{me}/config?kn_id=network-1", headers=AUTH)
-    assert config.status_code == 404
+    for agent_id in RUN_THROUGH_EXECUTIONS:
+        me = f"/api/bkn-agent/v1/me/agents/{agent_id}"
+        setting = await client.get(f"{me}/setting", headers=AUTH)
+        assert setting.status_code == 404, (agent_id, setting.text)
+        config = await client.get(f"{me}/config?kn_id=network-1", headers=AUTH)
+        assert config.status_code == 404, (agent_id, config.text)
 
 
 def test_community_neither_lists_nor_runs_professional_builtins(monkeypatch):
@@ -78,11 +85,12 @@ def test_professional_serves_them_and_a_lapsed_licence_hides_them_again(
             for agent_id in PAID:
                 detail = await client.get(f"{ADMIN}/{agent_id}", headers=AUTH)
                 assert detail.status_code == 200, detail.text
-            eval_run = {**BODY, "agent_id": "eval_assistant"}
-            response = await client.post(URL, json=eval_run, headers=AUTH)
-            assert response.status_code == 200, response.text
-            assert parse_sse(response.text)[-1][1]["status"] == "succeeded"
-            assert [call.agent_id for call in calls] == ["eval_assistant"]
+            for agent_id in RUN_THROUGH_EXECUTIONS:
+                run = {**BODY, "agent_id": agent_id, "client_request_id": f"run-{agent_id}"}
+                response = await client.post(URL, json=run, headers=AUTH)
+                assert response.status_code == 200, (agent_id, response.text)
+                assert parse_sse(response.text)[-1][1]["status"] == "succeeded"
+            assert [call.agent_id for call in calls] == list(RUN_THROUGH_EXECUTIONS)
 
             professional_edition(False)
             calls.clear()
