@@ -216,10 +216,13 @@ EDITION_RESERVED_AGENT_IDS = (
 # list use this; an id that is not seeded in a deployment is skipped.
 BUILTIN_AGENT_IDS = CORE_BUILTIN_AGENT_IDS + EDITION_RESERVED_AGENT_IDS
 
-# Built-in Agents that serve Professional features: Eval and object metric
-# design. Every edition seeds them, so their configuration survives an upgrade
-# or a licence change; below Professional they are neither listed nor run.
-PROFESSIONAL_AGENT_IDS = frozenset({"eval_assistant", "object_metric_designer"})
+# Built-in Agents that serve Professional features: Eval, object metric design
+# and the graph explorer (its AI exploration and its analysis writing). Every
+# edition seeds them, so their configuration survives an upgrade or a licence
+# change; below Professional they are neither listed nor run.
+PROFESSIONAL_AGENT_IDS = frozenset(
+    {"eval_assistant", "object_metric_designer", "graph_explorer", "analysis_writer"}
+)
 
 
 def builtin_served(agent_id: str) -> bool:
