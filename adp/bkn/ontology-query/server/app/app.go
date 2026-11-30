@@ -31,6 +31,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
+	"github.com/openbkn-ai/licverify"
 	_ "go.uber.org/automaxprocs"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
@@ -73,7 +74,7 @@ type Application struct {
 	extensionMu             sync.Mutex
 	extensionsFrozen        bool
 	governanceGateInstalled bool
-	routeExtensions         map[string]func(*gin.Engine)
+	routeExtensions         map[string]routeExtension
 }
 
 // Setting exposes immutable boot configuration to explicitly assembled extensions.
@@ -107,10 +108,27 @@ func (server *Application) newRestHandler(gate interfaces.ActionGovernanceGate) 
 		options.NewActionLogsService(server.appSetting))
 }
 
-// RegisterRoutes adds one explicitly named route extension. Registration is
-// only valid after Boot and before Run; duplicate names are rejected so a paid
-// binary cannot silently replace another capability's surface.
+// RegisterRoutes adds one explicitly named route extension that every licence
+// tier serves. Registration is only valid after Boot and before Run; duplicate
+// names are rejected so a paid binary cannot silently replace another
+// capability's surface.
 func (server *Application) RegisterRoutes(name string, install func(*gin.Engine)) error {
+	return server.registerRoutes(name, licverify.EditionCommunity, install)
+}
+
+// RegisterLicensedRoutes adds one explicitly named route extension that only a
+// licence of minEdition or above serves. Below it the routes are not mounted at
+// all, so every path variant answers like a binary without them. The licence
+// is read per request, so a certificate imported later takes effect without a
+// restart. The same registration rules as RegisterRoutes apply.
+func (server *Application) RegisterLicensedRoutes(name string, minEdition licverify.Edition, install func(*gin.Engine)) error {
+	if !minEdition.AtLeast(licverify.EditionProfessional) {
+		return fmt.Errorf("ontology-query app: route extension %q needs a licensed tier, got %q", name, minEdition)
+	}
+	return server.registerRoutes(name, minEdition, install)
+}
+
+func (server *Application) registerRoutes(name string, minEdition licverify.Edition, install func(*gin.Engine)) error {
 	server.extensionMu.Lock()
 	defer server.extensionMu.Unlock()
 	if server.extensionsFrozen {
@@ -125,11 +143,11 @@ func (server *Application) RegisterRoutes(name string, install func(*gin.Engine)
 	if _, exists := server.routeExtensions[name]; exists {
 		return fmt.Errorf("ontology-query app: route extension %q already registered", name)
 	}
-	server.routeExtensions[name] = install
+	server.routeExtensions[name] = routeExtension{name: name, minEdition: minEdition, install: install}
 	return nil
 }
 
-func (server *Application) freezeRouteExtensions() []func(*gin.Engine) {
+func (server *Application) freezeRouteExtensions() []routeExtension {
 	server.extensionMu.Lock()
 	defer server.extensionMu.Unlock()
 	if server.extensionsFrozen {
@@ -141,11 +159,11 @@ func (server *Application) freezeRouteExtensions() []func(*gin.Engine) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	installers := make([]func(*gin.Engine), 0, len(names))
+	extensions := make([]routeExtension, 0, len(names))
 	for _, name := range names {
-		installers = append(installers, server.routeExtensions[name])
+		extensions = append(extensions, server.routeExtensions[name])
 	}
-	return installers
+	return extensions
 }
 
 // Run freezes the assembled process shape and serves until shutdown.
@@ -169,13 +187,8 @@ func (server *Application) Run() {
 		go server.refresh(server.stop)
 	}
 
-	// Create the Gin engine and register APIs.
-	engine := gin.New()
-
-	server.restHandler.RegisterPublic(engine)
-	for _, install := range routeExtensions {
-		install(engine)
-	}
+	// Create the Gin engines and register APIs.
+	handler := server.newHandler(routeExtensions)
 	logger.Info("Server Register API Success")
 
 	// Listen for interrupt signals (SIGINT and SIGTERM).
@@ -200,7 +213,7 @@ func (server *Application) Run() {
 	// Initialize the HTTP service.
 	s := &http.Server{
 		Addr:           ":" + strconv.Itoa(server.appSetting.ServerSetting.HttpPort),
-		Handler:        engine,
+		Handler:        handler,
 		ReadTimeout:    server.appSetting.ServerSetting.ReadTimeOut * time.Second,
 		WriteTimeout:   server.appSetting.ServerSetting.WriteTimeout * time.Second,
 		MaxHeaderBytes: 1 << 20,
@@ -301,7 +314,7 @@ func Boot(options Options) *Application {
 			retentionOnly:   true,
 			refresh:         refresh,
 			stop:            make(chan struct{}),
-			routeExtensions: make(map[string]func(*gin.Engine)),
+			routeExtensions: make(map[string]routeExtension),
 		}
 	}
 
@@ -320,7 +333,7 @@ func Boot(options Options) *Application {
 		actionOptions:   options,
 		refresh:         refresh,
 		stop:            make(chan struct{}),
-		routeExtensions: make(map[string]func(*gin.Engine)),
+		routeExtensions: make(map[string]routeExtension),
 	}
 	server.restHandler = server.newRestHandler(nil)
 	if publisherRuntime != nil {

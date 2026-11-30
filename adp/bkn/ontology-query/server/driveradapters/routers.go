@@ -39,7 +39,13 @@ import (
 )
 
 type RestHandler interface {
+	// RegisterPublic mounts every route the handler serves.
 	RegisterPublic(engine *gin.Engine)
+	// RegisterWithoutActions mounts the routes of RegisterPublic other than the
+	// action routes, which only a Professional licence or above serves.
+	RegisterWithoutActions(engine *gin.Engine)
+	// HasActions reports whether the paid image supplied the action routes.
+	HasActions() bool
 }
 
 type restHandler struct {
@@ -96,7 +102,13 @@ func (r *restHandler) actionRouteHandlers(handlers ...gin.HandlerFunc) []gin.Han
 	return append([]gin.HandlerFunc{r.requireActionModeling}, handlers...)
 }
 
-func (r *restHandler) RegisterPublic(c *gin.Engine) {
+func (r *restHandler) RegisterPublic(c *gin.Engine) { r.register(c, true) }
+
+func (r *restHandler) RegisterWithoutActions(c *gin.Engine) { r.register(c, false) }
+
+func (r *restHandler) HasActions() bool { return r.ats != nil || r.ass != nil || r.als != nil }
+
+func (r *restHandler) register(c *gin.Engine, actions bool) {
 	c.Use(middleware.TracingMiddleware())
 	c.Use(r.AccessLog())
 	c.Use(r.TraceContextMiddleware())
@@ -116,24 +128,24 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 		// Get an object subgraph by start point, direction, and path length.
 		apiV1.POST("/knowledge-networks/:kn_id/subgraph", r.verifyJsonContentType(), r.GetObjectsSubgraphByEx)
 		apiV1.POST("/knowledge-networks/:kn_id/subgraph/objects", r.verifyJsonContentType(), r.GetObjectsSubgraphByObjectsByEx)
-		if r.ats != nil {
+		if actions && r.ats != nil {
 			apiV1.POST("/knowledge-networks/:kn_id/action-types/:at_id", r.actionRouteHandlers(r.verifyJsonContentType(), r.GetActionsInActionTypeByEx)...)
 		}
 
 		// Action execution APIs.
-		if r.ass != nil {
+		if actions && r.ass != nil {
 			apiV1.POST("/knowledge-networks/:kn_id/action-types/:at_id/execute", r.actionRouteHandlers(r.verifyJsonContentType(), r.ExecuteActionByEx)...)
 			apiV1.GET("/knowledge-networks/:kn_id/action-types/:at_id/governance-digest", r.actionRouteHandlers(r.GetActionGovernanceDigestByEx)...)
 			apiV1.GET("/knowledge-networks/:kn_id/action-executions/:execution_id", r.actionRouteHandlers(r.GetActionExecutionByEx)...)
 			apiV1.POST("/knowledge-networks/:kn_id/action-executions/:execution_id/index-sync/retry", r.actionRouteHandlers(r.RetryActionIndexSyncByEx)...)
 		}
-		if r.als != nil {
+		if actions && r.als != nil {
 			apiV1.GET("/knowledge-networks/:kn_id/action-logs", r.actionRouteHandlers(r.QueryActionLogsByEx)...)
 			apiV1.GET("/knowledge-networks/:kn_id/action-logs/:log_id", r.actionRouteHandlers(r.GetActionLogByEx)...)
 			apiV1.GET("/knowledge-networks/:kn_id/action-logs/:log_id/results", r.actionRouteHandlers(r.QueryActionLogResultsByEx)...)
 			apiV1.POST("/knowledge-networks/:kn_id/action-logs/:log_id/cancel", r.actionRouteHandlers(r.CancelActionLogByEx)...)
 		}
-		if r.ass != nil {
+		if actions && r.ass != nil {
 			// Try a definition without saving or executing it.
 			apiV1.POST("/knowledge-networks/:kn_id/action-trial", r.actionRouteHandlers(r.verifyJsonContentType(), r.TrialActionByEx)...)
 		}
@@ -153,25 +165,25 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 		// Get an object subgraph by start point, direction, and path length.
 		apiInV1.POST("/knowledge-networks/:kn_id/subgraph", r.verifyJsonContentType(), r.GetObjectsSubgraphByIn)
 		apiInV1.POST("/knowledge-networks/:kn_id/subgraph/objects", r.verifyJsonContentType(), r.GetObjectsSubgraphByObjectsByIn)
-		if r.ats != nil {
+		if actions && r.ats != nil {
 			apiInV1.POST("/knowledge-networks/:kn_id/action-types/:at_id", r.actionRouteHandlers(r.verifyJsonContentType(), r.GetActionsInActionTypeByIn)...)
 		}
 
 		// Action execution APIs (internal).
-		if r.ass != nil {
+		if actions && r.ass != nil {
 			apiInV1.POST("/knowledge-networks/:kn_id/action-types/:at_id/execute/check", r.actionRouteHandlers(r.verifyJsonContentType(), r.CheckActionExecutionByIn)...)
 			apiInV1.POST("/knowledge-networks/:kn_id/action-types/:at_id/execute/facts/check", r.actionRouteHandlers(r.verifyJsonContentType(), r.CheckActionFactsByIn)...)
 			apiInV1.POST("/knowledge-networks/:kn_id/action-types/:at_id/execute", r.actionRouteHandlers(r.verifyJsonContentType(), r.ExecuteActionByIn)...)
 			apiInV1.GET("/knowledge-networks/:kn_id/action-executions/:execution_id", r.actionRouteHandlers(r.GetActionExecutionByIn)...)
 			apiInV1.POST("/knowledge-networks/:kn_id/action-executions/:execution_id/index-sync/retry", r.actionRouteHandlers(r.RetryActionIndexSyncByIn)...)
 		}
-		if r.als != nil {
+		if actions && r.als != nil {
 			apiInV1.GET("/knowledge-networks/:kn_id/action-logs", r.actionRouteHandlers(r.QueryActionLogsByIn)...)
 			apiInV1.GET("/knowledge-networks/:kn_id/action-logs/:log_id", r.actionRouteHandlers(r.GetActionLogByIn)...)
 			apiInV1.GET("/knowledge-networks/:kn_id/action-logs/:log_id/results", r.actionRouteHandlers(r.QueryActionLogResultsByIn)...)
 			apiInV1.POST("/knowledge-networks/:kn_id/action-logs/:log_id/cancel", r.actionRouteHandlers(r.CancelActionLogByIn)...)
 		}
-		if r.ass != nil {
+		if actions && r.ass != nil {
 			apiInV1.POST("/knowledge-networks/:kn_id/action-trial", r.actionRouteHandlers(r.verifyJsonContentType(), r.TrialActionByIn)...)
 		}
 

@@ -18,7 +18,7 @@ func (s flushCaptureSender) Send(_ context.Context, record evidencepublisher.Rec
 }
 
 func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
-	application := &Application{routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{routeExtensions: make(map[string]routeExtension)}
 	installed := make([]string, 0, 2)
 	if err := application.RegisterRoutes("zeta", func(*gin.Engine) { installed = append(installed, "zeta") }); err != nil {
 		t.Fatal(err)
@@ -26,8 +26,8 @@ func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
 	if err := application.RegisterRoutes("alpha", func(*gin.Engine) { installed = append(installed, "alpha") }); err != nil {
 		t.Fatal(err)
 	}
-	for _, install := range application.freezeRouteExtensions() {
-		install(nil)
+	for _, extension := range application.freezeRouteExtensions() {
+		extension.install(nil)
 	}
 	if want := []string{"alpha", "zeta"}; !reflect.DeepEqual(installed, want) {
 		t.Fatalf("install order = %v, want %v", installed, want)
@@ -38,7 +38,7 @@ func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
 }
 
 func TestRouteExtensionsRejectInvalidAndDuplicateRegistrations(t *testing.T) {
-	application := &Application{routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{routeExtensions: make(map[string]routeExtension)}
 	if err := application.RegisterRoutes("", func(*gin.Engine) {}); err == nil {
 		t.Fatal("RegisterRoutes accepted an empty name")
 	}
@@ -54,7 +54,7 @@ func TestRouteExtensionsRejectInvalidAndDuplicateRegistrations(t *testing.T) {
 }
 
 func TestWorkerExtensionsFreezeAndStop(t *testing.T) {
-	application := &Application{routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{routeExtensions: make(map[string]routeExtension)}
 	started := make(chan string, 2)
 	worker := func(name string) func(context.Context) error {
 		return func(ctx context.Context) error {
