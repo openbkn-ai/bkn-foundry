@@ -10,7 +10,6 @@ require (
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gin-gonic/gin v1.12.0
-	github.com/go-sql-driver/mysql v1.11.0
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261130070213-bcfeefaebb0f
 	github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server v0.0.0-20261125092756-a47ecfe26db5
@@ -53,6 +52,7 @@ require (
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
 	github.com/go-playground/validator/v10 v10.30.6 // indirect
+	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
