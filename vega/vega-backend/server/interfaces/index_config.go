@@ -81,8 +81,8 @@ type BuildTaskIndexConfig struct {
 }
 
 type BuildTaskFieldIndexFeature struct {
-	Vector   *SmallModel              `json:"vector,omitempty"`
-	Fulltext *BuildTaskFulltextConfig `json:"fulltext,omitempty"`
+	Vector   *SmallModel              `json:"vector,omitzero"`
+	Fulltext *BuildTaskFulltextConfig `json:"fulltext,omitzero"`
 }
 
 type BuildTaskFulltextConfig struct {
