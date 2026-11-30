@@ -121,7 +121,6 @@ server/
 ├── drivenadapters/     # Data/backend clients
 │   ├── ontology_query.go
 │   ├── ontology_manager.go
-│   ├── operator_integration.go
 │   ├── data_retrieval.go
 │   ├── agent_app.go
 │   └── ...
