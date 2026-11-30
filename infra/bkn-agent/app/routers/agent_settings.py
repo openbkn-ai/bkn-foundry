@@ -39,6 +39,7 @@ from app.public_auth import (
     BUILTIN_AGENT_IDS,
     PUBLIC_AGENT_IDS,
     authorize_network_setting,
+    builtin_served,
     can_manage_agents,
     get_public_account,
 )
@@ -52,7 +53,9 @@ KnId = Path(min_length=1, max_length=128, pattern=_ID)
 
 async def _public_agent(session: AsyncSession, agent_id: str) -> AgentOut:
     agent = (
-        await dao.get_agent(session, agent_id) if agent_id in PUBLIC_AGENT_IDS else None
+        await dao.get_agent(session, agent_id)
+        if agent_id in PUBLIC_AGENT_IDS and builtin_served(agent_id)
+        else None
     )
     if agent is None:
         raise not_found("agent", agent_id)
@@ -240,7 +243,9 @@ async def get_agent_config(
 
 async def _builtin_agent(session: AsyncSession, agent_id: str) -> AgentOut:
     agent = (
-        await dao.get_agent(session, agent_id) if agent_id in BUILTIN_AGENT_IDS else None
+        await dao.get_agent(session, agent_id)
+        if agent_id in BUILTIN_AGENT_IDS and builtin_served(agent_id)
+        else None
     )
     if agent is None:
         raise not_found("agent", agent_id)
@@ -395,6 +400,8 @@ async def list_shared_agents(
     await _require_shared_admin(account)
     items = []
     for agent_id in BUILTIN_AGENT_IDS:
+        if not builtin_served(agent_id):
+            continue
         # A deployment may not have every built-in seeded.
         if agent := await dao.get_agent(session, agent_id):
             items.append(await _shared_out(session, agent, True))
