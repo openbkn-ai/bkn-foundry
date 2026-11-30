@@ -19,50 +19,68 @@ import (
 	"github.com/openbkn-ai/licverify"
 )
 
-// coreRoutes stands in for the core REST handler: engine middleware, then one
-// core route behind the same no-cache group middleware the core uses.
-type coreRoutes struct{}
+const (
+	paidPath     = "/api/bkn-backend/v1/knowledge-networks/kn/paid"
+	versionsPath = "/api/bkn-backend/v1/knowledge-networks/kn/versions"
+)
 
-func (coreRoutes) RegisterPublic(engine *gin.Engine) {
+// requireProfessional answers like an unmounted route below Professional, the
+// way the gates of the paid routes do.
+func requireProfessional(c *gin.Context) {
+	if !entitlement.AtLeast(licverify.EditionProfessional) {
+		c.Writer.Header().Del("Cache-Control")
+		c.Abort()
+		c.Data(http.StatusNotFound, gin.MIMEPlain, []byte("404 page not found"))
+		return
+	}
+	c.Next()
+}
+
+// coreRoutes stands in for the core REST handler: engine middleware, one core
+// route, and, when paid is set, one route of a service the paid image supplies.
+type coreRoutes struct{ paid bool }
+
+func (h coreRoutes) RegisterPublic(engine *gin.Engine)    { h.register(engine, h.paid) }
+func (h coreRoutes) RegisterCommunity(engine *gin.Engine) { h.register(engine, false) }
+func (h coreRoutes) HasProfessionalRoutes() bool          { return h.paid }
+
+func (coreRoutes) register(engine *gin.Engine, paid bool) {
 	engine.Use(func(c *gin.Context) { c.Header("X-Core", "1"); c.Next() })
 	api := engine.Group("/api/bkn-backend/v1")
 	api.Use(rest.PrivateNoCacheMiddleware())
 	api.POST("/knowledge-networks/:kn_id/core", func(c *gin.Context) { c.String(http.StatusOK, "core") })
+	if paid {
+		api.POST("/knowledge-networks/:kn_id/versions", requireProfessional, func(c *gin.Context) { c.String(http.StatusOK, "versions") })
+	}
 }
 
 // paidRoutes installs a route the way the paid extensions do: no-cache, then a
 // licence gate that answers like an unmounted route.
 func paidRoutes(engine *gin.Engine) {
 	api := engine.Group("/api/bkn-backend/v1")
-	api.Use(rest.PrivateNoCacheMiddleware(), func(c *gin.Context) {
-		if !entitlement.AtLeast(licverify.EditionProfessional) {
-			c.Writer.Header().Del("Cache-Control")
-			c.Abort()
-			c.Data(http.StatusNotFound, gin.MIMEPlain, []byte("404 page not found"))
-			return
-		}
-		c.Next()
-	})
+	api.Use(rest.PrivateNoCacheMiddleware(), requireProfessional)
 	api.POST("/knowledge-networks/:kn_id/paid", func(c *gin.Context) { c.String(http.StatusOK, "paid") })
 }
 
-func routeTestApplication() *Application {
+func routeTestApplication(paid bool) *Application {
 	gin.SetMode(gin.TestMode)
-	return &Application{restHandler: coreRoutes{}, routeExtensions: make(map[string]routeExtension)}
+	return &Application{restHandler: coreRoutes{paid: paid}, routeExtensions: make(map[string]routeExtension)}
 }
 
-// communityServer serves what a binary without the paid extension serves.
+// communityServer serves what the community binary serves.
 func communityServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	application := routeTestApplication()
+	application := routeTestApplication(false)
 	srv := httptest.NewServer(application.newHandler(application.freezeRouteExtensions()))
 	t.Cleanup(srv.Close)
 	return srv
 }
 
+// licensedServer serves what the paid binary serves: the core routes of the
+// services it supplies and a licensed extension.
 func licensedServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	application := routeTestApplication()
+	application := routeTestApplication(true)
 	if err := application.RegisterLicensedRoutes("paid", licverify.EditionProfessional, paidRoutes); err != nil {
 		t.Fatal(err)
 	}
@@ -98,16 +116,16 @@ func fetch(t *testing.T, srv *httptest.Server, path string) wireReply {
 }
 
 // Without a licence, every variant of a licensed route answers byte for byte
-// what a binary without the route answers, including the trailing-slash
-// variant gin would otherwise redirect; core routes keep their own behaviour.
+// what the community binary answers, including the trailing-slash variant gin
+// would otherwise redirect; core routes keep their own behaviour.
 func TestUnlicensedRoutesAnswerLikeACommunityBinary(t *testing.T) {
 	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionCommunity))
 	t.Cleanup(entitlement.ResetForTest)
 	community, gated := communityServer(t), licensedServer(t)
 
 	for _, path := range []string{
-		"/api/bkn-backend/v1/knowledge-networks/kn/paid",
-		"/api/bkn-backend/v1/knowledge-networks/kn/paid/",
+		paidPath, paidPath + "/",
+		versionsPath, versionsPath + "/",
 		"/api/bkn-backend/v1/knowledge-networks/kn/core",
 		"/api/bkn-backend/v1/knowledge-networks/kn/core/",
 	} {
@@ -116,7 +134,7 @@ func TestUnlicensedRoutesAnswerLikeACommunityBinary(t *testing.T) {
 			t.Errorf("%s differs from a community binary:\n got  %+v\n want %+v", path, got, want)
 		}
 	}
-	if got := fetch(t, community, "/api/bkn-backend/v1/knowledge-networks/kn/paid/"); got.status != http.StatusNotFound {
+	if got := fetch(t, community, paidPath+"/"); got.status != http.StatusNotFound {
 		t.Fatalf("community trailing slash: %d, want 404", got.status)
 	}
 	if got := fetch(t, gated, "/api/bkn-backend/v1/knowledge-networks/kn/core/"); got.status != http.StatusTemporaryRedirect {
@@ -124,8 +142,8 @@ func TestUnlicensedRoutesAnswerLikeACommunityBinary(t *testing.T) {
 	}
 }
 
-// With the licence, the route is served and its trailing-slash variant keeps
-// gin's redirect; the licence is read per request.
+// With the licence, the routes are served and their trailing-slash variants
+// keep gin's redirect; the licence is read per request.
 func TestLicensedRoutesFollowTheLicencePerRequest(t *testing.T) {
 	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionCommunity))
 	t.Cleanup(entitlement.ResetForTest)
@@ -135,36 +153,37 @@ func TestLicensedRoutesFollowTheLicencePerRequest(t *testing.T) {
 		licverify.EditionCommunity, licverify.EditionProfessional, licverify.EditionEnterprise, licverify.EditionCommunity,
 	} {
 		entitlement.SetGateForTest(entitlement.FixedGate(edition))
-		exact := fetch(t, srv, "/api/bkn-backend/v1/knowledge-networks/kn/paid")
-		slash := fetch(t, srv, "/api/bkn-backend/v1/knowledge-networks/kn/paid/")
-		if !edition.AtLeast(licverify.EditionProfessional) {
-			if exact.status != http.StatusNotFound || slash.status != http.StatusNotFound {
-				t.Errorf("%s: exact %d, slash %d, want 404 and 404", edition, exact.status, slash.status)
+		for _, route := range []struct{ path, body string }{{paidPath, "paid"}, {versionsPath, "versions"}} {
+			exact, slash := fetch(t, srv, route.path), fetch(t, srv, route.path+"/")
+			if !edition.AtLeast(licverify.EditionProfessional) {
+				if exact.status != http.StatusNotFound || slash.status != http.StatusNotFound {
+					t.Errorf("%s %s: exact %d, slash %d, want 404 and 404", edition, route.path, exact.status, slash.status)
+				}
+				continue
 			}
-			continue
-		}
-		if exact.status != http.StatusOK || exact.body != "paid" {
-			t.Errorf("%s: exact %+v, want the route served", edition, exact)
-		}
-		if slash.status != http.StatusTemporaryRedirect || slash.header.Get("Location") != "/api/bkn-backend/v1/knowledge-networks/kn/paid" {
-			t.Errorf("%s: slash %+v, want gin's 307 to the route", edition, slash)
+			if exact.status != http.StatusOK || exact.body != route.body {
+				t.Errorf("%s %s: exact %+v, want the route served", edition, route.path, exact)
+			}
+			if slash.status != http.StatusTemporaryRedirect || slash.header.Get("Location") != route.path {
+				t.Errorf("%s %s: slash %+v, want gin's 307 to the route", edition, route.path, slash)
+			}
 		}
 	}
 }
 
-// A binary without licensed routes keeps the single engine it always had.
-func TestHandlerWithoutLicensedRoutesIsTheEngine(t *testing.T) {
-	application := routeTestApplication()
+// The community binary keeps the single engine it always had.
+func TestCommunityHandlerIsTheEngine(t *testing.T) {
+	application := routeTestApplication(false)
 	if err := application.RegisterRoutes("open", func(*gin.Engine) {}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := application.newHandler(application.freezeRouteExtensions()).(*gin.Engine); !ok {
-		t.Fatal("a binary without licensed routes no longer serves its engine directly")
+		t.Fatal("the community binary no longer serves its engine directly")
 	}
 }
 
 func TestRegisterLicensedRoutesNeedsALicensedTier(t *testing.T) {
-	application := routeTestApplication()
+	application := routeTestApplication(false)
 	for _, edition := range []licverify.Edition{"", licverify.EditionCommunity, "unknown"} {
 		if err := application.RegisterLicensedRoutes("paid", edition, paidRoutes); err == nil {
 			t.Errorf("RegisterLicensedRoutes accepted tier %q", edition)

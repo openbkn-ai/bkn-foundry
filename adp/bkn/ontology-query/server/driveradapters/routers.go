@@ -41,11 +41,12 @@ import (
 type RestHandler interface {
 	// RegisterPublic mounts every route the handler serves.
 	RegisterPublic(engine *gin.Engine)
-	// RegisterWithoutActions mounts the routes of RegisterPublic other than the
-	// action routes, which only a Professional licence or above serves.
-	RegisterWithoutActions(engine *gin.Engine)
-	// HasActions reports whether the paid image supplied the action routes.
-	HasActions() bool
+	// RegisterCommunity mounts the routes served below Professional: those of
+	// RegisterPublic other than the action routes, which exist only when the
+	// paid image supplies their services and only Professional or above serves.
+	RegisterCommunity(engine *gin.Engine)
+	// HasProfessionalRoutes reports whether the paid image supplied them.
+	HasProfessionalRoutes() bool
 }
 
 type restHandler struct {
@@ -104,9 +105,11 @@ func (r *restHandler) actionRouteHandlers(handlers ...gin.HandlerFunc) []gin.Han
 
 func (r *restHandler) RegisterPublic(c *gin.Engine) { r.register(c, true) }
 
-func (r *restHandler) RegisterWithoutActions(c *gin.Engine) { r.register(c, false) }
+func (r *restHandler) RegisterCommunity(c *gin.Engine) { r.register(c, false) }
 
-func (r *restHandler) HasActions() bool { return r.ats != nil || r.ass != nil || r.als != nil }
+func (r *restHandler) HasProfessionalRoutes() bool {
+	return r.ats != nil || r.ass != nil || r.als != nil
+}
 
 func (r *restHandler) register(c *gin.Engine, actions bool) {
 	c.Use(middleware.TracingMiddleware())

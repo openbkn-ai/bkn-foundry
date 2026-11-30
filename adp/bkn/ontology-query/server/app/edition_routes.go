@@ -54,9 +54,9 @@ func editionHandler(levels []licverify.Edition, build func(licverify.Edition) ht
 }
 
 // licensedLevels returns the distinct tiers above community that the
-// extensions require, lowest first. actions adds Professional, the tier of the
-// action routes the paid image supplies to the core handler.
-func licensedLevels(extensions []routeExtension, actions bool) []licverify.Edition {
+// extensions require, lowest first. professional adds Professional, the tier
+// of the core routes whose services the paid image supplies.
+func licensedLevels(extensions []routeExtension, professional bool) []licverify.Edition {
 	seen := map[licverify.Edition]bool{}
 	var levels []licverify.Edition
 	add := func(level licverify.Edition) {
@@ -65,7 +65,7 @@ func licensedLevels(extensions []routeExtension, actions bool) []licverify.Editi
 			levels = append(levels, level)
 		}
 	}
-	if actions {
+	if professional {
 		add(licverify.EditionProfessional)
 	}
 	for _, extension := range extensions {
@@ -79,13 +79,13 @@ func licensedLevels(extensions []routeExtension, actions bool) []licverify.Editi
 // from Professional up, then each extension's routes on the routers of the
 // tiers that serve them.
 func (server *Application) newHandler(extensions []routeExtension) http.Handler {
-	actions := server.restHandler.HasActions()
-	return editionHandler(licensedLevels(extensions, actions), func(level licverify.Edition) http.Handler {
+	professional := server.restHandler.HasProfessionalRoutes()
+	return editionHandler(licensedLevels(extensions, professional), func(level licverify.Edition) http.Handler {
 		engine := gin.New()
 		if level.AtLeast(licverify.EditionProfessional) {
 			server.restHandler.RegisterPublic(engine)
 		} else {
-			server.restHandler.RegisterWithoutActions(engine)
+			server.restHandler.RegisterCommunity(engine)
 		}
 		for _, extension := range extensions {
 			if level.AtLeast(extension.minEdition) {

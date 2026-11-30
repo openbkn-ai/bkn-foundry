@@ -54,27 +54,40 @@ func editionHandler(levels []licverify.Edition, build func(licverify.Edition) ht
 }
 
 // licensedLevels returns the distinct tiers above community that the
-// extensions require, lowest first.
-func licensedLevels(extensions []routeExtension) []licverify.Edition {
+// extensions require, lowest first. professional adds Professional, the tier
+// of the core routes whose services the paid image supplies.
+func licensedLevels(extensions []routeExtension, professional bool) []licverify.Edition {
 	seen := map[licverify.Edition]bool{}
 	var levels []licverify.Edition
-	for _, extension := range extensions {
-		if extension.minEdition.AtLeast(licverify.EditionProfessional) && !seen[extension.minEdition] {
-			seen[extension.minEdition] = true
-			levels = append(levels, extension.minEdition)
+	add := func(level licverify.Edition) {
+		if level.AtLeast(licverify.EditionProfessional) && !seen[level] {
+			seen[level] = true
+			levels = append(levels, level)
 		}
+	}
+	if professional {
+		add(licverify.EditionProfessional)
+	}
+	for _, extension := range extensions {
+		add(extension.minEdition)
 	}
 	sort.SliceStable(levels, func(i, j int) bool { return !levels[i].AtLeast(levels[j]) })
 	return levels
 }
 
-// newHandler builds the HTTP handler: the core routes, then each extension's
+// newHandler builds the HTTP handler: the core routes, with the action-type,
+// capability and version routes from Professional up, then each extension's
 // routes on the routers of the tiers that serve them.
 func (server *Application) newHandler(extensions []routeExtension) http.Handler {
-	return editionHandler(licensedLevels(extensions), func(level licverify.Edition) http.Handler {
+	professional := server.restHandler.HasProfessionalRoutes()
+	return editionHandler(licensedLevels(extensions, professional), func(level licverify.Edition) http.Handler {
 		engine := gin.New()
 		engine.GET("/metrics", gin.WrapH(server.auditTelemetry))
-		server.restHandler.RegisterPublic(engine)
+		if level.AtLeast(licverify.EditionProfessional) {
+			server.restHandler.RegisterPublic(engine)
+		} else {
+			server.restHandler.RegisterCommunity(engine)
+		}
 		for _, extension := range extensions {
 			if level.AtLeast(extension.minEdition) {
 				extension.install(engine)
