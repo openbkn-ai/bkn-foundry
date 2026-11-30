@@ -7,7 +7,12 @@ from app.auth import Account, get_account
 from app.db import get_session
 from app.errors import bad_request, err, forbidden, not_found
 from app.models import AgentDeleted, AgentList, AgentOut, AgentSpec, TaskVersionOut
-from app.public_auth import BUILTIN_AGENT_IDS
+from app.public_auth import (
+    BUILTIN_AGENT_IDS,
+    builtin_served,
+    get_served_agent,
+    unserved_agent_ids,
+)
 
 router = APIRouter()
 
@@ -24,7 +29,7 @@ async def _load_owned_agent(session: AsyncSession, agent_id: str, account: Accou
     ownership model (#332). Read paths (list/get) are intentionally NOT gated
     here so existing agents stay visible to their current users.
     """
-    agent = await dao.get_agent(session, agent_id)
+    agent = await get_served_agent(session, agent_id)
     if not agent:
         raise not_found("agent", agent_id)
     owner = (agent.create_user or "").strip()
@@ -59,7 +64,7 @@ async def list_agents(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    items, total = await dao.list_agents(session, page, size)
+    items, total = await dao.list_agents(session, page, size, exclude=unserved_agent_ids())
     return {"items": items, "total": total, "page": page, "size": size}
 
 
@@ -69,7 +74,7 @@ async def get_agent(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    agent = await dao.get_agent(session, agent_id)
+    agent = await get_served_agent(session, agent_id)
     if not agent:
         raise not_found("agent", agent_id)
     return agent
@@ -87,7 +92,7 @@ async def get_task_version(
     or Prompt-body disclosure. Project owners do not need shared-admin access
     merely to pin the published task configuration they are about to invoke.
     """
-    agent = await dao.get_agent(session, agent_id)
+    agent = await get_served_agent(session, agent_id)
     if not agent:
         raise not_found("agent", agent_id)
     if agent.mode != "task" or agent.status != "published":
@@ -130,6 +135,8 @@ async def delete_agent(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
+    if not builtin_served(agent_id):
+        raise not_found("agent", agent_id)
     if agent_id in BUILTIN_AGENT_IDS:
         raise err(403, "BknAgent.Agent.BuiltinUndeletable", agent_id=agent_id)
     await _load_owned_agent(session, agent_id, account)

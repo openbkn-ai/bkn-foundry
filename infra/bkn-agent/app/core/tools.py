@@ -96,12 +96,13 @@ async def _agent_tool(
     from app import dao
     from app.core import runner
     from app.db import SessionLocal
+    from app.public_auth import get_served_agent
 
     agent_id = ref.get("agent_id")
     if not agent_id:
         raise bad_request("BknAgent.ToolRef.AgentIdMissing", ref=str(ref))
     async with SessionLocal() as session:
-        sub_agent = await dao.get_agent(session, agent_id)
+        sub_agent = await get_served_agent(session, agent_id)
     # Same door as /run (mode=task) and /invoke (published): otherwise a draft
     # or chat agent could be executed statelessly through a tool reference,
     # bypassing the semantics every other API entry point enforces.
