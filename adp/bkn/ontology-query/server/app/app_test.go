@@ -24,7 +24,7 @@ func (testActionGate) ClaimActionPermit(context.Context, interfaces.ActionGovern
 }
 
 func TestActionGovernanceGateInstallsBeforeRoutesFreeze(t *testing.T) {
-	application := &Application{appSetting: &common.AppSetting{}, routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{appSetting: &common.AppSetting{}, routeExtensions: make(map[string]routeExtension)}
 	if err := application.InstallActionGovernanceGate(nil); err == nil {
 		t.Fatal("nil governance gate accepted")
 	}
@@ -41,7 +41,7 @@ func TestActionGovernanceGateInstallsBeforeRoutesFreeze(t *testing.T) {
 }
 
 func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
-	application := &Application{routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{routeExtensions: make(map[string]routeExtension)}
 	installed := make([]string, 0, 2)
 	if err := application.RegisterRoutes("zeta", func(*gin.Engine) { installed = append(installed, "zeta") }); err != nil {
 		t.Fatal(err)
@@ -49,8 +49,8 @@ func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
 	if err := application.RegisterRoutes("alpha", func(*gin.Engine) { installed = append(installed, "alpha") }); err != nil {
 		t.Fatal(err)
 	}
-	for _, install := range application.freezeRouteExtensions() {
-		install(nil)
+	for _, extension := range application.freezeRouteExtensions() {
+		extension.install(nil)
 	}
 	if want := []string{"alpha", "zeta"}; !reflect.DeepEqual(installed, want) {
 		t.Fatalf("install order = %v, want %v", installed, want)
@@ -61,7 +61,7 @@ func TestRouteExtensionsFreezeInStableOrder(t *testing.T) {
 }
 
 func TestRouteExtensionsRejectInvalidAndDuplicateRegistrations(t *testing.T) {
-	application := &Application{routeExtensions: make(map[string]func(*gin.Engine))}
+	application := &Application{routeExtensions: make(map[string]routeExtension)}
 	if err := application.RegisterRoutes("", func(*gin.Engine) {}); err == nil {
 		t.Fatal("RegisterRoutes accepted an empty name")
 	}

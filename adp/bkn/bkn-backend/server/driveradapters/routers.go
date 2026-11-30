@@ -43,7 +43,15 @@ import (
 )
 
 type RestHandler interface {
+	// RegisterPublic mounts every route the handler serves.
 	RegisterPublic(engine *gin.Engine)
+	// RegisterCommunity mounts the routes served below Professional: those of
+	// RegisterPublic other than the action-type, capability and version
+	// routes, which exist only when the paid image supplies their services and
+	// only Professional or above serves.
+	RegisterCommunity(engine *gin.Engine)
+	// HasProfessionalRoutes reports whether the paid image supplied them.
+	HasProfessionalRoutes() bool
 }
 
 type restHandler struct {
@@ -134,7 +142,15 @@ func projectionGrantVerifierEnabled() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("BKN_TRACE_PROJECTION_GRANT_ENABLED")), "true")
 }
 
-func (r *restHandler) RegisterPublic(c *gin.Engine) {
+func (r *restHandler) RegisterPublic(c *gin.Engine) { r.register(c, true) }
+
+func (r *restHandler) RegisterCommunity(c *gin.Engine) { r.register(c, false) }
+
+func (r *restHandler) HasProfessionalRoutes() bool {
+	return r.ats != nil || r.cbs != nil || r.kvs != nil
+}
+
+func (r *restHandler) register(c *gin.Engine, professional bool) {
 	// Before anything reads the query.
 	c.Use(defaultBranchAlias())
 	c.Use(r.AccessLog())
@@ -163,7 +179,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 	apiV1.GET("/knowledge-networks", r.ListKNsByEx)
 	apiV1.GET("/knowledge-networks/:kn_id", r.GetKNByEx)
 	apiV1.GET("/knowledge-networks/:kn_id/overview-graph", r.ListOverviewGraphByEx)
-	if r.kvs != nil {
+	if professional && r.kvs != nil {
 		r.registerKNVersionRoutes(apiV1)
 	}
 	apiV1.POST("/knowledge-networks/:kn_id/validation", r.verifyJsonContentType(), r.ValidateKNByEx)
@@ -198,7 +214,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 	apiV1.GET("/knowledge-networks/:kn_id/relation-types/:rt_ids", r.GetRelationTypesByEx)
 
 	// Action types.
-	if r.ats != nil {
+	if professional && r.ats != nil {
 		apiV1.POST("/knowledge-networks/:kn_id/action-types", r.requireDynamicModel, r.verifyJsonContentType(), r.HandleActionTypeGetOverrideByEx)
 		apiV1.POST("/knowledge-networks/:kn_id/action-types/validation", r.requireDynamicModel, r.verifyJsonContentType(), r.ValidateActionTypesByEx)
 		apiV1.DELETE("/knowledge-networks/:kn_id/action-types/:at_ids", r.requireDynamicModel, r.DeleteActionTypes)
@@ -208,7 +224,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 	}
 
 	// Capability bindings: which Skills and ToolBox tools belong to this knowledge network.
-	if r.cbs != nil {
+	if professional && r.cbs != nil {
 		apiV1.POST("/knowledge-networks/:kn_id/capabilities", r.requireDynamicModel, r.verifyJsonContentType(), r.AttachCapabilitiesByEx)
 		apiV1.DELETE("/knowledge-networks/:kn_id/capabilities/:binding_ids", r.requireDynamicModel, r.DetachCapabilitiesByEx)
 		apiV1.GET("/knowledge-networks/:kn_id/capabilities", r.requireDynamicModel, r.ListCapabilitiesByEx)
@@ -260,7 +276,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 	apiInV1.POST("/knowledge-networks/:kn_id/proxy-account/deletion/finalize", r.FinalizeKNProxyDeletion)
 	apiInV1.POST("/proxy-accounts/reconcile", r.ReconcileKNProxies)
 	apiInV1.GET("/authorization-resources", r.ListAuthorizationResources)
-	if r.kvs != nil {
+	if professional && r.kvs != nil {
 		apiInV1.POST("/knowledge-networks/:kn_id/versioning/disable", r.requireKNVersioning, knEventInternal(r.disableKNVersioning))
 		// Background runs still check view_detail after the caller's sign-in has lapsed.
 		apiInV1.GET("/knowledge-networks/:kn_id/versioning", r.requireKNVersioning, knEventInternal(r.getKNVersioning))
@@ -304,7 +320,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 
 	// Action types.
 	apiInV1.POST("/knowledge-networks/:kn_id/action-types", r.verifyJsonContentType(), r.actionTypesForInternalCaller)
-	if r.ats != nil {
+	if professional && r.ats != nil {
 		apiInV1.POST("/knowledge-networks/:kn_id/action-types/validation", r.requireDynamicModel, r.verifyJsonContentType(), r.ValidateActionTypesByIn)
 		apiInV1.PUT("/knowledge-networks/:kn_id/action-types/:at_id", r.requireDynamicModel, r.verifyJsonContentType(), r.UpdateActionTypeByIn)
 		apiInV1.GET("/knowledge-networks/:kn_id/action-types", r.requireDynamicModel, r.ListActionTypesByIn)
@@ -313,7 +329,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 
 	// Context Loader relies on an empty scope when mounts are unavailable.
 	apiInV1.GET("/knowledge-networks/:kn_id/capabilities", r.capabilitiesForInternalCaller)
-	if r.cbs != nil {
+	if professional && r.cbs != nil {
 		apiInV1.POST("/knowledge-networks/:kn_id/capabilities", r.requireDynamicModel, r.verifyJsonContentType(), r.AttachCapabilitiesByIn)
 		apiInV1.DELETE("/knowledge-networks/:kn_id/capabilities/:binding_ids", r.requireDynamicModel, r.DetachCapabilitiesByIn)
 	}
