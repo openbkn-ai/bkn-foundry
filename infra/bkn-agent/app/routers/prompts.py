@@ -18,6 +18,7 @@ from app.models import (
     PromptSpec,
     PromptVersionList,
 )
+from app.public_auth import get_served_agent
 
 router = APIRouter()
 
@@ -108,7 +109,7 @@ async def get_effective_prompt(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    agent = await dao.get_agent(session, agent_id)
+    agent = await get_served_agent(session, agent_id)
     if not agent:
         raise not_found("agent", agent_id)
     override = await dao.get_prompt_override(session, agent_id, account.account_id)
@@ -131,7 +132,7 @@ async def put_override(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    if not await dao.get_agent(session, agent_id):
+    if not await get_served_agent(session, agent_id):
         raise not_found("agent", agent_id)
     await dao.set_prompt_override(session, agent_id, account.account_id, body.content)
     return {"agent_id": agent_id, "account_id": account.account_id, "source": "override"}

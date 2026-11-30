@@ -4,13 +4,13 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import dao
 from app.auth import Account, get_account
 from app.core import llm
 from app.core.graph import stream_chat
 from app.db import get_session
 from app.errors import bad_request, not_found
 from app.models import ChatRequest
+from app.public_auth import get_served_agent
 
 router = APIRouter()
 
@@ -35,7 +35,7 @@ async def chat(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    agent = await dao.get_agent(session, req.agent_id)
+    agent = await get_served_agent(session, req.agent_id)
     if not agent:
         raise not_found("agent", req.agent_id)
     if agent.mode != "chat":

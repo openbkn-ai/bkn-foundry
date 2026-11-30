@@ -11,6 +11,7 @@ from app.core import llm, runner
 from app.db import get_session
 from app.errors import bad_request, not_found
 from app.models import InvokeRequest, RunRequest, TaskOut
+from app.public_auth import get_served_agent
 
 router = APIRouter()
 
@@ -30,7 +31,7 @@ async def invoke(
     turn and no thread is persisted, while the task record is still stored so the
     run stays observable.
     """
-    agent = await dao.get_agent(session, agent_id)
+    agent = await get_served_agent(session, agent_id)
     if not agent or agent.status != "published":
         raise not_found("agent", agent_id)
 
@@ -62,7 +63,7 @@ async def run(
     session: AsyncSession = Depends(get_session),
     idempotency_key: str | None = Header(default=None, min_length=1, max_length=200),
 ):
-    agent = await dao.get_agent(session, req.agent_id)
+    agent = await get_served_agent(session, req.agent_id)
     if not agent:
         raise not_found("agent", req.agent_id)
     if agent.mode == "chat" and agent.status != "published":
