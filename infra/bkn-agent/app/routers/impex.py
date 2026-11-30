@@ -34,6 +34,7 @@ from app.models import (
     ImportResult,
     PromptExport,
 )
+from app.public_auth import builtin_served, get_served_agent
 
 router = APIRouter()
 
@@ -46,7 +47,7 @@ async def export_agents(
 ):
     items: list[AgentExportItem] = []
     for agent_id in dict.fromkeys(req.agent_ids):
-        agent = await dao.get_agent(session, agent_id)
+        agent = await get_served_agent(session, agent_id)
         if not agent:
             raise not_found("agent", agent_id)
         prompt = None
@@ -83,6 +84,10 @@ async def import_agents(
     for item in req.package.items:
         prompt_action = "none"
         try:
+            # A built-in Agent this edition does not serve cannot be imported
+            # over either: it answers as missing, the same as on every route.
+            if not builtin_served(item.agent_id):
+                raise not_found("agent", item.agent_id)
             extension.require_edition_for_save(item.spec.tools, item.spec.skills)
         except HTTPException as e:
             results.append(
@@ -152,7 +157,7 @@ async def import_agents(
         for ref in item.spec.tools:
             if ref.get("type") == "agent":
                 ref_id = ref.get("agent_id") or ""
-                if ref_id not in package_ids and not await dao.get_agent(session, ref_id):
+                if ref_id not in package_ids and not await get_served_agent(session, ref_id):
                     warnings.append(
                         localized_message(
                             "BknAgent.Impex.MissingAgentReference",

@@ -28,7 +28,7 @@ def test_chat_turns_the_models_thinking_off_while_set_up_and_while_streaming(mon
 
         return events()
 
-    monkeypatch.setattr(chat_router.dao, "get_agent", get_agent)
+    monkeypatch.setattr(chat_router, "get_served_agent", get_agent)
     monkeypatch.setattr(chat_router, "stream_chat", stream_chat)
 
     async def run():
@@ -63,7 +63,7 @@ def test_chat_without_the_header_leaves_thinking_to_the_model(monkeypatch):
 
         return events()
 
-    monkeypatch.setattr(chat_router.dao, "get_agent", get_agent)
+    monkeypatch.setattr(chat_router, "get_served_agent", get_agent)
     monkeypatch.setattr(chat_router, "stream_chat", stream_chat)
 
     async def run():

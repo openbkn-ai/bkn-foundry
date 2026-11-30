@@ -209,7 +209,7 @@ async def _execute_impl(
         metric_request and req.agent_id == METRIC_AGENT_ID
     ):
         raise not_found("agent", req.agent_id)
-    # The Eval assistant and the metric designer serve Professional features.
+    # Built-in Agents behind Professional features answer as missing below it.
     if not builtin_served(req.agent_id):
         raise not_found("agent", req.agent_id)
     if req.context.purpose and req.agent_id != "eval_assistant":
