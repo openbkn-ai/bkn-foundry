@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability v0.0.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261126040629-259a33e93641
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261130070213-bcfeefaebb0f
 )
 
 require (
@@ -20,7 +20,7 @@ require (
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
 	github.com/go-playground/validator/v10 v10.30.6 // indirect
-	github.com/go-sql-driver/mysql v1.10.2 // indirect
+	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

@@ -27,6 +27,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/projectiongrant"
 	. "github.com/smartystreets/goconvey/convey"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
@@ -798,9 +799,8 @@ func TestListActionAuthorizationResourcesWithoutActionTypeService(t *testing.T) 
 		"/api/bkn-backend/in/v1/authorization-resources?resource_type=action_type&parent_type=knowledge_network&parent_id=kn-1", nil)
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || w.Body.String() != `{"entries":[],"total":0}` {
-		t.Fatalf("status = %d, response = %s; want an empty action catalog", w.Code, w.Body)
-	}
+	require.Equal(t, http.StatusOK, w.Code, "response: %s", w.Body.String())
+	require.JSONEq(t, `{"entries":[],"total":0}`, w.Body.String())
 }
 
 func Test_KnowledgeNetworkRestHandler_ListAuthorizationResourcesRejectsUnsupportedSort(t *testing.T) {

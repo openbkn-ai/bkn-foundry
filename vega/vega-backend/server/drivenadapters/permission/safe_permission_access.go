@@ -27,7 +27,16 @@ type safeClient struct {
 	http    *http.Client
 }
 
+type safeHTTPStatusError struct{ statusCode int }
+
+func (e *safeHTTPStatusError) Error() string {
+	return fmt.Sprintf("bkn-safe returned HTTP %d", e.statusCode)
+}
+
+func (e *safeHTTPStatusError) HTTPStatusCode() int { return e.statusCode }
+
 const safeHTTPTimeout = 30 * time.Second
+const maxErrorResponseDrainBytes = 64 << 10
 
 // defaultSafeMaxIdleConns keeps the connections to bkn-safe reusable under
 // load. Every resource read is authorized here, so a concurrent caller holds
@@ -157,12 +166,16 @@ func (c *safeClient) do(ctx context.Context, method, path string, body, out any)
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		// 限量丢弃错误响应体以复用连接，读取失败时仍保留响应状态码。
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseDrainBytes))
+		return &safeHTTPStatusError{statusCode: resp.StatusCode}
+	}
+
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("read bkn-safe %s %s response: %w", method, path, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("bkn-safe %s %s: %d: %s", method, path, resp.StatusCode, data)
 	}
 	if out != nil && len(data) > 0 {
 		return jsoncodec.Unmarshal(data, out)

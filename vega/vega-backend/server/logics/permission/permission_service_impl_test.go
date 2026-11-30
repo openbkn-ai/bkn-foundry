@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
@@ -84,7 +85,8 @@ func TestPermissionServiceImplCheckPermission(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		t.Cleanup(ctrl.Finish)
 		access := vmock.NewMockPermissionAccess(ctrl)
-		access.EXPECT().CheckPermissions(gomock.Any(), gomock.Any()).Return(interfaces.PermissionChecksResponse{}, errors.New("safe unavailable"))
+		const diagnostic = "synthetic private dependency failure"
+		access.EXPECT().CheckPermissions(gomock.Any(), gomock.Any()).Return(interfaces.PermissionChecksResponse{}, errors.New(diagnostic))
 		svc := &PermissionServiceImpl{pa: access}
 
 		err := svc.CheckPermission(contextWithAccount("user-1", interfaces.ACCESSOR_TYPE_USER),
@@ -92,6 +94,11 @@ func TestPermissionServiceImplCheckPermission(t *testing.T) {
 			[]string{interfaces.OPERATION_TYPE_DELETE})
 
 		assertHTTPStatus(t, err, http.StatusInternalServerError)
+		var httpErr *httperrors.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, verrors.VegaBackend_InternalError_CheckPermissionFailed, httpErr.ErrorCode)
+		assert.Equal(t, map[string]any{}, httpErr.ErrorDetails)
+		assert.NotContains(t, httpErr.Error(), diagnostic)
 	})
 
 	t.Run("rejects denied result", func(t *testing.T) {
@@ -173,7 +180,11 @@ func TestPermissionServiceImplCreateResources(t *testing.T) {
 			[]string{interfaces.OPERATION_TYPE_CREATE})
 
 		assertHTTPStatus(t, err, http.StatusInternalServerError)
-		assert.ErrorContains(t, err, "create failed")
+		var httpErr *httperrors.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, verrors.VegaBackend_InternalError_CreateResourcesFailed, httpErr.ErrorCode)
+		assert.Equal(t, map[string]any{}, httpErr.ErrorDetails)
+		assert.NotContains(t, httpErr.Error(), "create failed")
 	})
 }
 
