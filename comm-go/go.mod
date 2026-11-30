@@ -6,13 +6,13 @@ require (
 	gitee.com/chunanyong/dm v1.8.23
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/IBM/sarama v1.62.0
-	github.com/agiledragon/gomonkey/v2 v2.14.4
+	github.com/agiledragon/gomonkey/v2 v2.14.5
 	github.com/avast/retry-go v3.0.0+incompatible
 	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/cyberphone/json-canonicalization v0.0.0-20241213102144-19d51d7fe467
 	github.com/emirpasic/gods v1.18.1
 	github.com/gin-gonic/gin v1.12.0
-	github.com/go-sql-driver/mysql v1.10.2
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9
 	github.com/nsqio/go-nsq v1.1.0
 	github.com/openbkn-ai/licverify v0.5.1
