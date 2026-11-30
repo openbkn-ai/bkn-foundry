@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	libdb "github.com/openbkn-ai/bkn-foundry/comm-go/db"
 )
 
 func actionOperationTestDB(t *testing.T) *sql.DB {
@@ -39,10 +39,9 @@ func actionOperationTestDB(t *testing.T) *sql.DB {
 	if user == "" {
 		user = "root"
 	}
-	config := mysql.NewConfig()
-	config.User, config.Passwd = user, os.Getenv("BKN_MIGRATION_TEST_DB_PASSWORD")
-	config.Net, config.Addr = "tcp", net.JoinHostPort(host, port)
-	admin, err := sql.Open("mysql", config.FormatDSN())
+	t.Setenv("DB_TYPE", "MARIADB")
+	dsn := fmt.Sprintf("%s:%s@tcp(%s)/", user, os.Getenv("BKN_MIGRATION_TEST_DB_PASSWORD"), net.JoinHostPort(host, port))
+	admin, err := sql.Open(libdb.DRIVER_NAME, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +64,7 @@ func actionOperationTestDB(t *testing.T) *sql.DB {
 			t.Error(err)
 		}
 	})
-	config.DBName = database
-	db, err := sql.Open("mysql", config.FormatDSN())
+	db, err := sql.Open(libdb.DRIVER_NAME, dsn+database)
 	if err != nil {
 		t.Fatal(err)
 	}
