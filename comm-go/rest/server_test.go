@@ -196,6 +196,8 @@ func TestReplyErrorPreservesBusinessErrorWithLegacyDetails(t *testing.T) {
 		want    string
 	}{
 		{name: "Go error", details: errors.New("private cause"), want: `{}`},
+		{name: "wrapped Go error", details: fmt.Errorf("dependency request: %w", errors.New("private cause")), want: `{}`},
+		{name: "nested Go error", details: map[string]any{"cause": errors.New("private cause")}, want: `{"cause":{}}`},
 		{name: "duration", details: 1500 * time.Millisecond, want: `1500000000`},
 		{name: "invalid UTF-8", details: "bad\xff", want: `"bad�"`},
 	} {
@@ -235,7 +237,7 @@ func TestFallbackErrorResponses(t *testing.T) {
 		reply   func(*gin.Context)
 		details string
 	}{
-		{"ordinary error preserves text", func(c *gin.Context) { ReplyError(c, errors.New("operation failed")) }, "operation failed"},
+		{"ordinary error omits private text", func(c *gin.Context) { ReplyError(c, errors.New("operation failed")) }, ""},
 		{"success response encoding failure", func(c *gin.Context) { ReplyOK(c, 200, make(chan int)) }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,6 +254,39 @@ func TestFallbackErrorResponses(t *testing.T) {
 			}
 			if body.ErrorCode != httperrors.PublicError_InternalServerError || body.ErrorDetails != tc.details || body.Description == "" {
 				t.Fatalf("body=%s", rec.Body)
+			}
+		})
+	}
+}
+
+func TestReplyErrorKeepsBaseErrorDiagnosticsOutOfPublicDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	baseErr := &httperrors.BaseError{
+		ErrorCode:    "Test.DependencyFailed",
+		ErrorDetails: errors.New("synthetic private dependency failure"),
+	}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		details string
+	}{
+		{"direct", baseErr, baseErr.ErrorCode},
+		{"wrapped", fmt.Errorf("wrapped: %w", baseErr), baseErr.ErrorCode},
+		{"formatted", fmt.Errorf("formatted: %v", baseErr), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			ReplyError(ctx, tc.err)
+
+			var body httperrors.BaseError
+			if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &body); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			if recorder.Code != http.StatusInternalServerError || body.ErrorCode != httperrors.PublicError_InternalServerError ||
+				body.ErrorDetails != tc.details || body.Description == "" {
+				t.Fatalf("unexpected public response: status=%d, body=%s", recorder.Code, recorder.Body)
 			}
 		})
 	}

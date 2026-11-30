@@ -8,10 +8,13 @@ package audit
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"uuid"
 
 	"github.com/IBM/sarama"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 )
 
 type recordingProducer struct {
@@ -34,6 +37,32 @@ func TestTransformLogGeneratesUUIDV7(t *testing.T) {
 	}
 	if id[6]>>4 != 7 || id.String() != auditLog.ID {
 		t.Fatalf("audit log ID = %q, want a canonical UUID v7", auditLog.ID)
+	}
+}
+
+func TestNewWarnLogWithErrorPreservesAuditDetails(t *testing.T) {
+	const code = "Test.Dependency"
+	for _, tc := range []struct {
+		name    string
+		details any
+		want    string
+	}{
+		{"structured", map[string]any{"field": "title"}, `{"error_code":"Test.Dependency","description":"request failed","error_details":{"field":"title"}}`},
+		{"internal error", errors.New("synthetic internal-only marker"), code},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &httperrors.BaseError{ErrorCode: code, Description: "request failed", ErrorDetails: tc.details}
+			NewWarnLogWithError("operation", "review", AuditOperator{}, AuditObject{}, err)
+
+			select {
+			case event := <-auditLogChan:
+				if got := event.Detail["detail"]; got != tc.want {
+					t.Fatalf("audit detail = %q, want %q", got, tc.want)
+				}
+			default:
+				t.Fatal("warning audit event was not queued")
+			}
+		})
 	}
 }
 
