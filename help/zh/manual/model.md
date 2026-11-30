@@ -133,7 +133,9 @@ openbkn call /api/mf-model-manager/v1/llm/test -d '{
 
 - **路径**：`POST /api/mf-model-api/v1/chat/completions`
 - **`model`**：填写已在模型管理器中注册的 **`model_name`**（与 **`llm/list`** 中名称一致，通常与上游 `api_model` 相同）
-- **正文**：OpenAI Chat Completions 常见字段，如 **`messages`**（`system` / `user` / `assistant`）、**`stream`**、**`max_tokens`**、**`temperature`**、**`top_p`**、**`top_k`** 等；若模型会输出较长「思考」内容，请把 **`max_tokens`** 设得足够大，否则可能因长度截断而看不到完整回答
+- **正文**：OpenAI Chat Completions 常见字段，如 **`messages`**（`system` / `user` / `assistant`）、**`stream`**、**`max_tokens`**、**`temperature`**、**`top_p`** 等；若模型会输出较长「思考」内容，请把 **`max_tokens`** 设得足够大，否则可能因长度截断而看不到完整回答
+
+通用 Chat Completions 适配器（包括 `others`、`deepseek`、`qwen` 等）不再向上游发送 `top_k`；调用方仍可提交该字段以兼容已有请求，但它对这些模型不生效。百度和 Claude 专用适配器保留原有行为。
 
 单次非流式示例：
 
@@ -145,8 +147,7 @@ openbkn call /api/mf-model-api/v1/chat/completions -X POST \
     "stream": false,
     "max_tokens": 512,
     "temperature": 0.7,
-    "top_p": 0.9,
-    "top_k": 50
+    "top_p": 0.9
   }' --pretty
 ```
 

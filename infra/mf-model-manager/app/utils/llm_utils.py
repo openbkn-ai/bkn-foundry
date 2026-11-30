@@ -1240,8 +1240,7 @@ class OtherClient:
                     "temperature": self.temperature,
                     "frequency_penalty": self.frequency_penalty,
                     "presence_penalty": self.presence_penalty,
-                    "max_tokens": self.max_tokens,
-                    "top_k": self.top_k
+                    "max_tokens": self.max_tokens
                 }
                 if self.response_format != {}:
                     params["response_format"] = self.response_format
@@ -1353,7 +1352,6 @@ class OtherClient:
                     "frequency_penalty": self.frequency_penalty,
                     "presence_penalty": self.presence_penalty,
                     "max_tokens": self.max_tokens,
-                    "top_k": self.top_k,
                     "stream_options": {"include_usage": True}
                 }
                 if self.response_format != {}:
@@ -1614,8 +1612,7 @@ class OtherClient:
                     "temperature": self.temperature,
                     "frequency_penalty": self.frequency_penalty,
                     "presence_penalty": self.presence_penalty,
-                    "max_tokens": self.max_tokens,
-                    "top_k": self.top_k
+                    "max_tokens": self.max_tokens
                 }
                 if self.response_format != {}:
                     params["response_format"] = self.response_format

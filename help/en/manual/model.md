@@ -133,7 +133,9 @@ To talk to a registered LLM **without** going through an agent, call the Model F
 
 - **Endpoint**: `POST /api/mf-model-api/v1/chat/completions`
 - **`model`**: use the registered **`model_name`** from **`llm/list`** (usually the same string as upstream `api_model`)
-- **Body**: common OpenAI Chat Completions fields such as **`messages`** (`system` / `user` / `assistant`), **`stream`**, **`max_tokens`**, **`temperature`**, **`top_p`**, **`top_k`**, etc. If the model emits long “reasoning” text, set **`max_tokens`** high enough or the reply may be cut off
+- **Body**: common OpenAI Chat Completions fields such as **`messages`** (`system` / `user` / `assistant`), **`stream`**, **`max_tokens`**, **`temperature`**, **`top_p`**, etc. If the model emits long “reasoning” text, set **`max_tokens`** high enough or the reply may be cut off
+
+Generic Chat Completions adapters (including `others`, `deepseek`, and `qwen`) no longer send `top_k` upstream. The platform still accepts the field for existing callers, but it has no effect for these adapters. Dedicated Baidu and Claude adapters retain their existing behavior.
 
 Non-streaming example:
 
@@ -145,8 +147,7 @@ openbkn call /api/mf-model-api/v1/chat/completions -X POST \
     "stream": false,
     "max_tokens": 512,
     "temperature": 0.7,
-    "top_p": 0.9,
-    "top_k": 50
+    "top_p": 0.9
   }' --pretty
 ```
 
