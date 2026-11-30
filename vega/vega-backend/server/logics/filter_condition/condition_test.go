@@ -42,6 +42,43 @@ func constCfg(name, op string, value any) *interfaces.FilterCondCfg {
 	}
 }
 
+func TestOptimizeSingleValueIn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		operation string
+		valueFrom string
+		value     any
+		wantEqual bool
+		wantValue any
+	}{
+		{name: "implicit constant", operation: OperationIn, value: []any{false}, wantEqual: true, wantValue: false},
+		{name: "explicit constant", operation: OperationIn, valueFrom: interfaces.ValueFrom_Const,
+			value: []any{json.Number("9007199254740993")}, wantEqual: true, wantValue: json.Number("9007199254740993")},
+		{name: "zero", operation: OperationIn, value: []any{int64(0)}, wantEqual: true, wantValue: int64(0)},
+		{name: "empty string", operation: OperationIn, value: []any{""}, wantEqual: true, wantValue: ""},
+		{name: "no values", operation: OperationIn, value: []any{}},
+		{name: "more than one value", operation: OperationIn, value: []any{1, 1}},
+		{name: "malformed set", operation: OperationIn, value: 1},
+		{name: "nil member", operation: OperationIn, value: []any{nil}},
+		{name: "nested member", operation: OperationIn, value: []any{[]any{1}}},
+		{name: "object member", operation: OperationIn, value: []any{map[string]any{"value": 1}}},
+		{name: "nonconstant source", operation: OperationIn, valueFrom: interfaces.ValueFrom_Field, value: []any{1}},
+		{name: "negated", operation: OperationNotIn, value: []any{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotOperation, gotValue := OptimizeSingleValueIn(tc.operation, tc.valueFrom, tc.value)
+			if tc.wantEqual {
+				assert.Equal(t, OperationEqual, gotOperation)
+				assert.Equal(t, tc.wantValue, gotValue)
+				assert.Equal(t, []any{tc.wantValue}, tc.value)
+			} else {
+				assert.Equal(t, tc.operation, gotOperation)
+				assert.Equal(t, tc.value, gotValue)
+			}
+		})
+	}
+}
+
 func TestNormalizeValueFrom(t *testing.T) {
 	require.NoError(t, NormalizeValueFrom(nil))
 	require.NoError(t, NormalizeValueFrom(&interfaces.FilterCondCfg{}))

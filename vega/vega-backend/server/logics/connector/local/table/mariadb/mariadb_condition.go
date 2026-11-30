@@ -207,6 +207,9 @@ func (c *MariaDBConnector) ConvertFilterConditionIn(condition interfaces.FilterC
 		return nil, fmt.Errorf("condition is not *filter_condition.InCond")
 	}
 
+	if equal := cond.EqualIfSingleton(); equal != nil {
+		return c.ConvertFilterConditionEqual(equal)
+	}
 	return sqlSetCondition(sqlResourceColumn(cond.Lfield), cond.Lfield, cond.Value, false)
 }
 

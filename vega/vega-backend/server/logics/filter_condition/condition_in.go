@@ -58,3 +58,20 @@ func (c *InCond) New(ctx context.Context, cfg *interfaces.FilterCondCfg,
 		Value:  val,
 	}, nil
 }
+
+// EqualIfSingleton 返回单值 IN 的等值条件副本，供支持等价转换的执行路径使用。
+func (c *InCond) EqualIfSingleton() *EqualCond {
+	if c.Cfg == nil {
+		return nil
+	}
+	operation, value := OptimizeSingleValueIn(c.GetOperation(), c.Cfg.ValueFrom, c.Value)
+	if operation == OperationIn {
+		return nil
+	}
+
+	cfg := *c.Cfg
+	cfg.Operation = OperationEqual
+	cfg.ValueFrom = interfaces.ValueFrom_Const
+	cfg.Value = value
+	return &EqualCond{Cfg: &cfg, Lfield: c.Lfield, Value: value}
+}
