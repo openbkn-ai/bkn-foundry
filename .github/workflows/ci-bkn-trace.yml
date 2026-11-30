@@ -126,7 +126,7 @@ jobs:
       - name: Frozen technical Trace archive safety integration test
         env:
           BKN_FROZEN_ARCHIVE_TEST_URL: http://127.0.0.1:9200
-        run: go test -tags=integration ./src/drivenadapter/httpaccess/opensearchtraceaccess -run '^TestArchiveFrozenSafetyRealOpenSearch$' -count=1 -v
+        run: go test -tags=integration ./src/drivenadapter/httpaccess/opensearchtraceaccess -run '^TestArchive(FrozenSafety|CountLimit)RealOpenSearch$' -count=1 -v
       - name: Log archive frozen version and legacy recovery integration test
         env:
           BKN_LOG_ARCHIVE_TEST_OS: http://127.0.0.1:9200
