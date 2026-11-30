@@ -36,6 +36,15 @@ type BranchObjectSchemaAccess interface {
 	GetObjectTypeSchemaBranch(ctx context.Context, knID, branch, otID string) (*ObjectTypeSchemaResp, error)
 }
 
+// ObjectTypeSchemaGoneError is a schema read ontology-query answered 404
+// OntologyQuery.ObjectType.ObjectTypeNotFound: it found no such object type in the
+// network. It wraps the error the read would otherwise return, so a caller that
+// does not ask for it sees the same 404.
+type ObjectTypeSchemaGoneError struct{ Err error }
+
+func (e *ObjectTypeSchemaGoneError) Error() string { return e.Err.Error() }
+func (e *ObjectTypeSchemaGoneError) Unwrap() error { return e.Err }
+
 // KnConceptType Knowledge Network Concept Type
 type KnConceptType string
 

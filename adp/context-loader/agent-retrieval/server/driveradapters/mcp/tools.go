@@ -450,7 +450,7 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			resp.ObjectTypes, err = objectpermission.FilterObjectTypesBranch(ctx, schemaAccess, knID, branch, resp.ObjectTypes)
+			resp.ObjectTypes, err = objectpermission.FilterListedObjectTypesBranch(ctx, schemaAccess, knID, branch, resp.ObjectTypes)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}

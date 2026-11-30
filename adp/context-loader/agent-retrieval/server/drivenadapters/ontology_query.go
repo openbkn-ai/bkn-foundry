@@ -115,7 +115,11 @@ func (o *ontologyQueryClient) GetObjectTypeSchemaBranch(ctx context.Context, knI
 	_, respBody, err := o.httpClient.GetBytes(ctx, target, nil, header)
 	if err != nil {
 		o.logger.WithContext(ctx).Warnf("[OntologyQuery#GetObjectTypeSchema] kn=%s ot=%s failed: %v", knID, otID, err)
-		return nil, classifyQueryError(ctx, err)
+		classified := classifyQueryError(ctx, err)
+		if objectTypeSchemaGone(err) {
+			return nil, &interfaces.ObjectTypeSchemaGoneError{Err: classified}
+		}
+		return nil, classified
 	}
 
 	resp := &interfaces.ObjectTypeSchemaResp{}
@@ -257,6 +261,28 @@ func classifyQueryError(ctx context.Context, err error) error {
 		return infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
 	}
 	return err
+}
+
+// objectTypeSchemaGoneCode is ontology-query's answer to a schema read of an
+// object type it cannot find in the network.
+const objectTypeSchemaGoneCode = "OntologyQuery.ObjectType.ObjectTypeNotFound"
+
+// objectTypeSchemaGone reports a schema read ontology-query answered 404 with
+// objectTypeSchemaGoneCode. Any other 404 -- another code, or no ontology-query
+// envelope at all, as from a missing route -- is not one.
+func objectTypeSchemaGone(err error) bool {
+	var he *httperrors.HTTPError
+	if !errors.As(err, &he) || he.HTTPCode != http.StatusNotFound {
+		return false
+	}
+	var dependency *infraErr.DependencyError
+	if !errors.As(err, &dependency) || len(dependency.Body) == 0 {
+		return false
+	}
+	var envelope struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return jsoncodec.Unmarshal(dependency.Body, &envelope) == nil && envelope.ErrorCode == objectTypeSchemaGoneCode
 }
 
 // downstreamErrorDetails is what a caller needs from a downstream 4xx, as

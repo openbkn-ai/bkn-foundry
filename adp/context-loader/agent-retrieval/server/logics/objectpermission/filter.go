@@ -41,7 +41,7 @@ const schemaFanOut = 8
 // same order rather than the first to arrive.
 func FilterObjectTypes(ctx context.Context, access interfaces.ObjectSchemaAccess, knID string,
 	objectTypes []*interfaces.ObjectType) ([]*interfaces.ObjectType, error) {
-	filtered, _, err := filterObjectTypes(ctx, access, knID, objectTypes, 0, "main")
+	filtered, _, err := filterObjectTypes(ctx, access, knID, objectTypes, 0, "main", false)
 	return filtered, err
 }
 
@@ -49,7 +49,22 @@ func FilterObjectTypes(ctx context.Context, access interfaces.ObjectSchemaAccess
 // the discovered object and metric definitions.
 func FilterObjectTypesBranch(ctx context.Context, access interfaces.ObjectSchemaAccess, knID, branch string,
 	objectTypes []*interfaces.ObjectType) ([]*interfaces.ObjectType, error) {
-	filtered, _, err := filterObjectTypes(ctx, access, knID, objectTypes, 0, branch)
+	filtered, _, err := filterObjectTypes(ctx, access, knID, objectTypes, 0, branch, false)
+	return filtered, err
+}
+
+// FilterListedObjectTypesBranch is FilterObjectTypesBranch for a network's whole
+// listing, read while someone may be editing it. An object type deleted after it
+// was listed reads back 404 ObjectTypeNotFound; it keeps its summary with no
+// properties -- the way an unbound one is kept -- instead of failing the read of
+// every object type still there (#3496). The answer is the listing as it was
+// read, not a fresh one.
+//
+// When every schema read comes back that way, nothing tells a deleted network
+// apart from deleted object types, so the call fails with the first one as before.
+func FilterListedObjectTypesBranch(ctx context.Context, access interfaces.ObjectSchemaAccess, knID, branch string,
+	objectTypes []*interfaces.ObjectType) ([]*interfaces.ObjectType, error) {
+	filtered, _, err := filterObjectTypes(ctx, access, knID, objectTypes, 0, branch, true)
 	return filtered, err
 }
 
@@ -66,13 +81,14 @@ func FilterObjectTypesBranch(ctx context.Context, access interfaces.ObjectSchema
 func FilterObjectTypesDegrading(ctx context.Context, access interfaces.ObjectSchemaAccess, knID string,
 	objectTypes []*interfaces.ObjectType, readTimeout time.Duration,
 ) (filtered []*interfaces.ObjectType, degraded []string, err error) {
-	return filterObjectTypes(ctx, access, knID, objectTypes, readTimeout, "main")
+	return filterObjectTypes(ctx, access, knID, objectTypes, readTimeout, "main", false)
 }
 
 // filterObjectTypes degrades transient read failures only when readTimeout is
-// positive; zero keeps every failure fatal.
+// positive; zero keeps every failure fatal. keepGone keeps an object type whose
+// schema read found it gone, with no properties.
 func filterObjectTypes(ctx context.Context, access interfaces.ObjectSchemaAccess, knID string,
-	objectTypes []*interfaces.ObjectType, readTimeout time.Duration, branch string,
+	objectTypes []*interfaces.ObjectType, readTimeout time.Duration, branch string, keepGone bool,
 ) ([]*interfaces.ObjectType, []string, error) {
 	if access == nil {
 		return objectTypes, nil, nil
@@ -89,6 +105,12 @@ func filterObjectTypes(ctx context.Context, access interfaces.ObjectSchemaAccess
 	failure := struct {
 		index int
 		err   error
+	}{index: -1}
+	// The reads made and, of those, the ones that found their object type gone; the
+	// first of those in caller order is the error when every read did.
+	gone := struct {
+		reads, count, index int
+		err                 error
 	}{index: -1}
 	record := func(i int, err error) {
 		mu.Lock()
@@ -133,6 +155,7 @@ queue:
 			<-tokens
 			break queue
 		}
+		gone.reads++
 		wg.Add(1)
 		go func(i int, objectType *interfaces.ObjectType) {
 			defer wg.Done()
@@ -154,7 +177,17 @@ queue:
 				schema, err = access.GetObjectTypeSchema(readCtx, knID, objectType.ID)
 			}
 			cancelRead()
+			var goneErr *interfaces.ObjectTypeSchemaGoneError
 			switch {
+			case err != nil && keepGone && errors.As(err, &goneErr):
+				filtered[i] = filterObjectType(objectType, nil)
+				mu.Lock()
+				gone.count++
+				if gone.err == nil || i < gone.index {
+					gone.index, gone.err = i, err
+				}
+				mu.Unlock()
+				return
 			case err != nil && readTimeout > 0 && ctx.Err() == nil && transientReadFailure(err):
 				filtered[i] = filterObjectType(objectType, nil)
 				degraded[i] = true
@@ -180,6 +213,9 @@ queue:
 	// silently short a few concepts.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	if gone.count > 0 && gone.count == gone.reads {
+		return nil, nil, gone.err
 	}
 
 	result := make([]*interfaces.ObjectType, 0, len(objectTypes))
