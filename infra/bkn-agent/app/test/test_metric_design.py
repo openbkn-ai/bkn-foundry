@@ -27,6 +27,9 @@ from app.test.test_public_execution import AUTH, environment, parse_sse
 
 URL = "/api/bkn-agent/v1/metric-design/executions"
 
+# Object metrics are Professional; the designer is served only there.
+pytestmark = pytest.mark.usefixtures("professional_edition")
+
 
 def request(**overrides):
     data = {

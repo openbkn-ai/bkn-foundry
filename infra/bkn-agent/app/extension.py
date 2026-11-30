@@ -25,6 +25,9 @@ below Professional:
 * an agent that already carries such a mount still runs, with the paid mount
   skipped and the reason logged, so a Professional agent that falls back to
   Community degrades instead of becoming unusable.
+
+The same answer decides whether the built-in Agents behind Professional
+features are served (``app.public_auth.builtin_served``).
 """
 
 from __future__ import annotations
@@ -129,6 +132,11 @@ def mounts() -> Optional[ProfessionalMounts]:
     except Exception:
         logger.exception("[Extension] licence check failed; treating as Community")
         return None
+
+
+def professional() -> bool:
+    """Whether this deployment runs at Professional or above right now."""
+    return mounts() is not None
 
 
 def paid_ref_types(tool_refs: list) -> list[str]:

@@ -15,6 +15,7 @@ from app.auth import Account, Delegation
 from app.commons import locale
 from app.config import config
 from app.errors import err
+from app.extension import professional
 
 
 async def _post(url: str, **kwargs) -> dict:
@@ -214,6 +215,17 @@ EDITION_RESERVED_AGENT_IDS = (
 # Every built-in Agent id, core first. The protections and the System Admin
 # list use this; an id that is not seeded in a deployment is skipped.
 BUILTIN_AGENT_IDS = CORE_BUILTIN_AGENT_IDS + EDITION_RESERVED_AGENT_IDS
+
+# Built-in Agents that serve Professional features: Eval and object metric
+# design. Every edition seeds them, so their configuration survives an upgrade
+# or a licence change; below Professional they are neither listed nor run.
+PROFESSIONAL_AGENT_IDS = frozenset({"eval_assistant", "object_metric_designer"})
+
+
+def builtin_served(agent_id: str) -> bool:
+    """Whether this deployment serves the built-in Agent now. The licence is
+    asked on every call, so a change takes effect without a restart."""
+    return agent_id not in PROFESSIONAL_AGENT_IDS or professional()
 
 
 async def authorize(account: Account, checks: list[dict]) -> None:

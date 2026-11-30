@@ -65,7 +65,9 @@ def test_execution_scope_accepts_maximum_length_network_id():
         )
 
 
-def test_eval_analysis_disables_all_tools_and_preserves_purpose(monkeypatch):
+def test_eval_analysis_disables_all_tools_and_preserves_purpose(
+    monkeypatch, professional_edition
+):
     async def run():
         async with environment(monkeypatch, stream=False) as (client, factory, _):
             async with factory() as session:
@@ -332,7 +334,9 @@ def test_public_request_rejects_config_and_lifecycle_overrides(monkeypatch, extr
 
 
 @pytest.mark.parametrize("agent_id", ["cypher_generation", "eval_assistant"])
-def test_allowed_agent_runs_on_the_public_surface(monkeypatch, agent_id):
+def test_allowed_agent_runs_on_the_public_surface(
+    monkeypatch, agent_id, professional_edition
+):
     async def run():
         async with environment(monkeypatch) as (client, factory, calls):
             async with factory() as session:
@@ -3082,7 +3086,7 @@ def test_an_execution_credential_runs_for_its_delegator_on_its_network_only(monk
             # Another network or another Agent is refused before anything runs.
             other_network = {**BODY, "context": {**BODY["context"], "kn_id": "kn-other"}}
             assert (await client.post(URL, json=other_network, headers=DELEGATED)).status_code == 403
-            other_agent = {**BODY, "agent_id": "eval_assistant"}
+            other_agent = {**BODY, "agent_id": "cypher_generation"}
             assert (await client.post(URL, json=other_agent, headers=DELEGATED)).status_code == 403
             assert len(calls) == 1
             # A run of the same person on another network is not reached with it,

@@ -45,6 +45,7 @@ from app.public_auth import (
     PUBLIC_AGENT_IDS,
     authorize_execution,
     authorize_network_setting,
+    builtin_served,
     get_execution_account,
 )
 
@@ -207,6 +208,9 @@ async def _execute_impl(
     if req.agent_id not in PUBLIC_AGENT_IDS and not (
         metric_request and req.agent_id == METRIC_AGENT_ID
     ):
+        raise not_found("agent", req.agent_id)
+    # The Eval assistant and the metric designer serve Professional features.
+    if not builtin_served(req.agent_id):
         raise not_found("agent", req.agent_id)
     if req.context.purpose and req.agent_id != "eval_assistant":
         raise err(409, "BknAgent.Execution.Unsupported")
