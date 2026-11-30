@@ -9,6 +9,7 @@ package driveradapters
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -603,6 +604,34 @@ func Test_ObjectTypeRestHandler_ListObjectTypes(t *testing.T) {
 			engine.ServeHTTP(w, req)
 
 			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+		})
+
+		Convey("ListObjectTypes keeps or leaves out the event classes\n", func() {
+			for query, want := range map[string][2]string{
+				"?kind=event":         {interfaces.ObjectTypeKindEvent, ""},
+				"?exclude_kind=event": {"", interfaces.ObjectTypeKindEvent},
+			} {
+				kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+				ots.EXPECT().ListObjectTypeSummaries(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ *sql.Tx, params interfaces.ObjectTypesQueryParams) ([]*interfaces.ObjectType, int, error) {
+						So([2]string{params.Kind, params.ExcludeKind}, ShouldResemble, want)
+						return []*interfaces.ObjectType{}, 0, nil
+					})
+
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url+query, nil))
+				So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+			}
+		})
+
+		Convey("ListObjectTypes refuses a kind no module provides\n", func() {
+			for _, query := range []string{"?kind=metric", "?exclude_kind=metric"} {
+				kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url+query, nil))
+				So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
+			}
 		})
 
 		Convey("KN not found\n", func() {

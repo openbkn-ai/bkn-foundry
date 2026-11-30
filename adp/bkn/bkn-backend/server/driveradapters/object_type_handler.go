@@ -978,6 +978,18 @@ func (r *restHandler) ListObjectTypes(c *gin.Context, visitor hydra.Visitor) {
 		Tag:         tag,
 		Branch:      branch,
 		KNID:        knID,
+		Kind:        c.Query("kind"),
+		ExcludeKind: c.Query("exclude_kind"),
+	}
+	// An object type list is filtered by a kind a module provides: event classes, or the others.
+	for _, filter := range [][2]string{{"kind", parameter.Kind}, {"exclude_kind", parameter.ExcludeKind}} {
+		if filter[1] != "" && filter[1] != interfaces.ObjectTypeKindEvent {
+			httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+				WithErrorDetails(filter[0] + " must be event")
+			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+			rest.ReplyError(c, httpErr)
+			return
+		}
 	}
 	parameter.Sort = pageParam.Sort
 	parameter.Direction = pageParam.Direction

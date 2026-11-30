@@ -764,7 +764,10 @@ func Test_knowledgeNetworkService_GetStatByKN(t *testing.T) {
 
 			ota.EXPECT().GetObjectTypesTotal(gomock.Any(), gomock.Any()).Return(10, nil)
 			rta.EXPECT().GetRelationTypesTotal(gomock.Any(), gomock.Any()).Return(5, nil)
-			ata.EXPECT().GetActionTypesTotal(gomock.Any(), gomock.Any()).Return(3, nil)
+			// The recognition actions of event classes are not counted with the action types.
+			ata.EXPECT().GetActionTypesTotal(gomock.Any(), interfaces.ActionTypesQueryParams{
+				KNID: "kn1", Branch: interfaces.MAIN_BRANCH, ExcludeOperationKind: interfaces.ActionOperationEvent,
+			}).Return(3, nil)
 			cga.EXPECT().GetConceptGroupsTotal(gomock.Any(), gomock.Any()).Return(2, nil)
 			rtA.EXPECT().GetRiskTypesTotal(gomock.Any(), gomock.Any()).Return(4, nil)
 			// The counts come from the service now: it splits function bindings into functions

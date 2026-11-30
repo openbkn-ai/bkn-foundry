@@ -2110,7 +2110,9 @@ components:
           description: Relation type count
           type: integer
         action_types_total:
-          description: Action type count
+          description: >-
+            Action type count, without the recognition actions of event classes
+            (`operation_config.type` `event`), as the action type list leaves them out by default.
           type: integer
         concept_groups_total:
           description: Concept group count
