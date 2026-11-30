@@ -7,6 +7,7 @@
 package logics
 
 import (
+	"reflect"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -658,15 +659,31 @@ func Test_ConvertDeclarationsRoundTrip(t *testing.T) {
 func TestEventClassConvertsBothWays(t *testing.T) {
 	bknClass := &bknsdk.BknObjectType{
 		BknObjectTypeFrontmatter: bknsdk.BknObjectTypeFrontmatter{ID: "late_order", Name: "订单超期", Kinds: []string{"event"}},
-		Event:                    &bknsdk.ObjectTypeEvent{Source: "rule", Subject: "order", Severity: "high", MergeHours: 1.5, HandlingNote: "联系供应商"},
+		Event: &bknsdk.ObjectTypeEvent{Source: "rule", Subject: "order", Severity: "high", MergeHours: 1.5, HandlingNote: "联系供应商",
+			Handlings: []bknsdk.EventHandling{
+				{ActionTypeID: "notify_buyer", Mode: "auto", Parameters: map[string]bknsdk.EventHandlingParameter{
+					"buyer": {ValueFrom: "property", Value: "buyer_id"}}},
+				{ActionTypeID: "open_ticket", Mode: "suggest"},
+			},
+			Escalation: &bknsdk.EventEscalation{AfterHours: 72, Severity: "critical", Action: &bknsdk.EventEscalationAction{
+				ActionTypeID: "page_supervisor", Parameters: map[string]bknsdk.EventHandlingParameter{"level": {ValueFrom: "const", Value: "主管"}}}},
+		},
 	}
 	class := ToADPObjectType("kn-1", interfaces.MAIN_BRANCH, bknClass)
-	want := interfaces.ObjectTypeEvent{Source: "rule", Subject: "order", Severity: "high", MergeHours: 1.5, HandlingNote: "联系供应商"}
-	if !class.HasKind(interfaces.ObjectTypeKindEvent) || class.Event == nil || *class.Event != want {
+	want := &interfaces.ObjectTypeEvent{Source: "rule", Subject: "order", Severity: "high", MergeHours: 1.5, HandlingNote: "联系供应商",
+		Handlings: []interfaces.ObjectTypeEventHandling{
+			{ActionTypeID: "notify_buyer", Mode: "auto", Parameters: map[string]interfaces.ObjectTypeEventHandlingParameter{
+				"buyer": {ValueFrom: "property", Value: "buyer_id"}}},
+			{ActionTypeID: "open_ticket", Mode: "suggest"},
+		},
+		Escalation: &interfaces.ObjectTypeEventEscalation{AfterHours: 72, Severity: "critical", Action: &interfaces.ObjectTypeEventEscalationAction{
+			ActionTypeID: "page_supervisor", Parameters: map[string]interfaces.ObjectTypeEventHandlingParameter{"level": {ValueFrom: "const", Value: "主管"}}}},
+	}
+	if !class.HasKind(interfaces.ObjectTypeKindEvent) || !reflect.DeepEqual(class.Event, want) {
 		t.Fatalf("platform class kinds %v event %+v", class.Kinds, class.Event)
 	}
 	back := ToBKNObjectType(class)
-	if len(back.Kinds) != 1 || back.Kinds[0] != "event" || back.Event == nil || *back.Event != *bknClass.Event {
+	if len(back.Kinds) != 1 || back.Kinds[0] != "event" || !reflect.DeepEqual(back.Event, bknClass.Event) {
 		t.Fatalf("file class kinds %v event %+v", back.Kinds, back.Event)
 	}
 	// Neither side shares the other's lists.

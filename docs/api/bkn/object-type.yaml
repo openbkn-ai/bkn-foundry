@@ -2615,11 +2615,61 @@ components:
           description: What to do about an event of the class.
           type: string
           maxLength: 500
-        handling_action:
-          $ref: "#/components/schemas/ObjectTypeEventHandling"
+        handlings:
+          description: |
+            The action types that handle the events of the class, at most 10, each action type at most once. Auto
+            handlings run independently of each other, in no set order. A request may instead give a single
+            `handling_action` (an ObjectTypeEventHandling), read as the only handling; giving both is refused (400).
+            Responses carry `handlings` only.
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ObjectTypeEventHandling"
+        escalation:
+          $ref: "#/components/schemas/ObjectTypeEventEscalation"
+    ObjectTypeEventEscalation:
+      description: |
+        What the platform does about an event of the class that has not ended (`unverified` or `verified`)
+        `after_hours` after it opened: from the time a rule first found it, or the time it was reported. It changes the
+        event's severity to `severity` and runs `action` on the event's object, once for an event. Only events opened
+        after the escalation is set are escalated, not those of a rule's first-check backlog. Give `severity`,
+        `action`, or both.
+      type: object
+      required: [after_hours]
+      additionalProperties: false
+      properties:
+        after_hours:
+          description: Hours from when the event opened, more than 0 and at most 720.
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 720
+        severity:
+          description: The severity the event gets when it is escalated.
+          type: string
+          maxLength: 16
+        action:
+          $ref: "#/components/schemas/ObjectTypeEventEscalationAction"
+    ObjectTypeEventEscalationAction:
+      description: |
+        The action type an escalation runs by itself on the event's object, with the rules of an `auto` handling: it acts
+        on the subject, does not record events, and has every input given in `parameters`. Only a class whose source is
+        `rule`: a reported event has no identity of its object.
+      type: object
+      required: [action_type_id]
+      additionalProperties: false
+      properties:
+        action_type_id:
+          description: ID of the action type.
+          type: string
+        parameters:
+          description: Values for every input of the action type, by the input's name.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ObjectTypeEventHandlingParameter"
     ObjectTypeEventHandling:
       description: |
-        The action type that handles the events of the class. It acts on the subject and does not record events
+        An action type that handles the events of the class. It acts on the subject and does not record events
         (operation type `event`). With `auto` every input of the action type must be given in `parameters`; an action
         type the network does not have yet is taken, and the platform says why a handling it cannot run did not run.
       type: object
@@ -2646,7 +2696,7 @@ components:
           additionalProperties:
             $ref: "#/components/schemas/ObjectTypeEventHandlingParameter"
     ObjectTypeEventHandlingParameter:
-      description: The value of an input of a handling action.
+      description: The value of an input of an action type that handles or escalates events.
       type: object
       required: [value_from, value]
       additionalProperties: false

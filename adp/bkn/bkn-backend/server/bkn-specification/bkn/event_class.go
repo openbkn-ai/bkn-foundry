@@ -34,7 +34,8 @@ const (
 )
 
 // How an event class handles its events with an action type: auto runs it on the object of each
-// event a check newly finds; suggest only offers it to the person handling an event.
+// event a check newly finds; suggest only offers it to the person handling an event. A class may
+// name several handlings, each its own action type.
 const (
 	EventHandlingAuto    = "auto"
 	EventHandlingSuggest = "suggest"
@@ -49,11 +50,13 @@ const (
 
 // Limits of an event class, the platform's own.
 const (
-	EventClassIDMax        = 64
-	EventSeverityMax       = 16
-	EventHandlingNoteMax   = 500
-	eventSectionTitle      = "Event"
-	eventSubjectRelationID = "_subject"
+	EventClassIDMax         = 64
+	EventSeverityMax        = 16
+	EventHandlingNoteMax    = 500
+	EventHandlingsMax       = 10
+	EventEscalationHoursMax = 720
+	eventSectionTitle       = "Event"
+	eventSubjectRelationID  = "_subject"
 )
 
 // ObjectTypeEvent is the ### Event section of an event class: the configuration of the event kind.
@@ -63,17 +66,74 @@ type ObjectTypeEvent struct {
 	Severity     string  `yaml:"severity,omitempty"`
 	MergeHours   float64 `yaml:"merge_hours,omitempty"`
 	HandlingNote string  `yaml:"handling_note,omitempty"`
-	// HandlingAction is the action type that handles an event of the class, if any.
-	HandlingAction *EventHandlingAction `yaml:"handling_action,omitempty"`
+	// Handlings are the action types that handle an event of the class, each at most once.
+	Handlings []EventHandling `yaml:"handlings,omitempty"`
+	// Escalation is what the platform does about an event still open some hours after it opened.
+	Escalation *EventEscalation `yaml:"escalation,omitempty"`
 }
 
-// EventHandlingAction is the action type that handles the events of a class, and how.
-type EventHandlingAction struct {
+// EventHandling is an action type that handles the events of a class, and how.
+type EventHandling struct {
 	ActionTypeID string `yaml:"action_type_id"`
 	Mode         string `yaml:"mode"`
 	// Parameters gives inputs of the action type a value, by the input's name. Run by itself, the
 	// action needs each of its inputs given here; suggested, these are the values offered.
 	Parameters map[string]EventHandlingParameter `yaml:"parameters,omitempty"`
+}
+
+// EventEscalation is what the platform does about an event of the class that has not ended
+// AfterHours after it opened: it changes the event's severity to Severity, and runs Action on the
+// object the event is about. It does so once for an event, and at least one of the two is given.
+type EventEscalation struct {
+	AfterHours float64                `yaml:"after_hours"`
+	Severity   string                 `yaml:"severity,omitempty"`
+	Action     *EventEscalationAction `yaml:"action,omitempty"`
+}
+
+// EventEscalationAction is the action type an escalation runs by itself, with every input given.
+type EventEscalationAction struct {
+	ActionTypeID string                            `yaml:"action_type_id"`
+	Parameters   map[string]EventHandlingParameter `yaml:"parameters,omitempty"`
+}
+
+// EventActionUse is one use an event class makes of an action type: one of its handlings, or the
+// action of its escalation.
+type EventActionUse struct {
+	// Field is where the class names the action type, such as handlings[1] or escalation.action.
+	Field        string
+	ActionTypeID string
+	Parameters   map[string]EventHandlingParameter
+	// ByItself says the platform runs the action type with nobody there: each input needs a value.
+	ByItself bool
+}
+
+// Via is how a reference from the class to the action type is named: handlings or escalation.
+func (use EventActionUse) Via() string {
+	if strings.HasPrefix(use.Field, "escalation") {
+		return "escalation"
+	}
+	return "handlings"
+}
+
+// ActionUses are the uses the class makes of action types, its handlings first.
+func (event *ObjectTypeEvent) ActionUses() []EventActionUse {
+	if event == nil {
+		return nil
+	}
+	uses := make([]EventActionUse, 0, len(event.Handlings)+1)
+	for i, handling := range event.Handlings {
+		uses = append(uses, EventActionUse{
+			Field: fmt.Sprintf("handlings[%d]", i), ActionTypeID: handling.ActionTypeID,
+			Parameters: handling.Parameters, ByItself: handling.Mode == EventHandlingAuto,
+		})
+	}
+	if event.Escalation != nil && event.Escalation.Action != nil {
+		uses = append(uses, EventActionUse{
+			Field: "escalation.action", ActionTypeID: event.Escalation.Action.ActionTypeID,
+			Parameters: event.Escalation.Action.Parameters, ByItself: true,
+		})
+	}
+	return uses
 }
 
 // EventHandlingParameter is the value of an input of a handling action: a constant (value_from
@@ -150,7 +210,7 @@ func parseEventSection(section string) (*ObjectTypeEvent, error) {
 		return nil, specErrorf("section \"### Event\" holds no yaml code block; write the configuration under event: in a ```yaml block")
 	}
 	var payload struct {
-		Event *ObjectTypeEvent `yaml:"event"`
+		Event *eventSection `yaml:"event"`
 	}
 	decoder := yaml.NewDecoder(strings.NewReader(content.blocks[0].body))
 	decoder.KnownFields(true)
@@ -160,17 +220,44 @@ func parseEventSection(section string) (*ObjectTypeEvent, error) {
 	if payload.Event == nil {
 		return nil, specErrorf("section \"### Event\" must hold the configuration under the single key event:")
 	}
-	event := payload.Event
+	event := &payload.Event.ObjectTypeEvent
+	if legacy := payload.Event.HandlingAction; legacy != nil {
+		if len(event.Handlings) > 0 {
+			return nil, specErrorf("section \"### Event\" writes both handling_action and handlings; write the handlings only")
+		}
+		event.Handlings = []EventHandling{*legacy}
+	}
+	TrimEvent(event)
+	return event, nil
+}
+
+// eventSection is ### Event as written. A package of 0.2.2 before handlings were a list names a
+// single handling_action, which is read as the only handling.
+type eventSection struct {
+	ObjectTypeEvent `yaml:",inline"`
+	HandlingAction  *EventHandling `yaml:"handling_action,omitempty"`
+}
+
+// TrimEvent trims what an event class's configuration names: its source, subject, severity, note,
+// and the action types, modes and bound inputs of its handlings and escalation.
+func TrimEvent(event *ObjectTypeEvent) {
 	event.Source = strings.TrimSpace(event.Source)
 	event.Subject = strings.TrimSpace(event.Subject)
 	event.Severity = strings.TrimSpace(event.Severity)
 	event.HandlingNote = strings.TrimSpace(event.HandlingNote)
-	if event.HandlingAction != nil {
-		event.HandlingAction.ActionTypeID = strings.TrimSpace(event.HandlingAction.ActionTypeID)
-		event.HandlingAction.Mode = strings.TrimSpace(event.HandlingAction.Mode)
-		event.HandlingAction.Parameters = TrimHandlingParameters(event.HandlingAction.Parameters)
+	for i := range event.Handlings {
+		handling := &event.Handlings[i]
+		handling.ActionTypeID = strings.TrimSpace(handling.ActionTypeID)
+		handling.Mode = strings.TrimSpace(handling.Mode)
+		handling.Parameters = TrimHandlingParameters(handling.Parameters)
 	}
-	return event, nil
+	if escalation := event.Escalation; escalation != nil {
+		escalation.Severity = strings.TrimSpace(escalation.Severity)
+		if action := escalation.Action; action != nil {
+			action.ActionTypeID = strings.TrimSpace(action.ActionTypeID)
+			action.Parameters = TrimHandlingParameters(action.Parameters)
+		}
+	}
 }
 
 // ValidateEventClass checks an event class's configuration on its own. The platform checks the
@@ -201,21 +288,63 @@ func ValidateEventClass(ot *BknObjectType) error {
 	case utf8.RuneCountInString(event.HandlingNote) > EventHandlingNoteMax:
 		return specErrorf("event class %s: event.handling_note exceeds %d characters", ot.ID, EventHandlingNoteMax)
 	}
-	if handling := event.HandlingAction; handling != nil {
-		switch {
-		case handling.ActionTypeID == "":
-			return specErrorf("event class %s: event.handling_action.action_type_id is required: the action type that handles its events", ot.ID)
-		case handling.Mode != EventHandlingAuto && handling.Mode != EventHandlingSuggest:
-			return specErrorf("event class %s: event.handling_action.mode must be %s or %s", ot.ID, EventHandlingAuto, EventHandlingSuggest)
-		case handling.Mode == EventHandlingAuto && event.Source != EventSourceRule:
-			return specErrorf("event class %s: only a class whose source is rule runs its handling action by itself; use mode %s",
-				ot.ID, EventHandlingSuggest)
-		}
-		if problem := HandlingParameterProblem(handling.Parameters); problem != "" {
-			return specErrorf("event class %s: event.handling_action.parameters: %s", ot.ID, problem)
-		}
+	if problem := EventActionProblem(event); problem != "" {
+		return specErrorf("event class %s: %s", ot.ID, problem)
 	}
 	return nil
+}
+
+// EventActionProblem says what is wrong with the handlings and the escalation of an event class
+// on their own, or "" when nothing is. Whether each action type can handle the class's events is
+// a matter of the network (EventActionRefusal).
+func EventActionProblem(event *ObjectTypeEvent) string {
+	if len(event.Handlings) > EventHandlingsMax {
+		return fmt.Sprintf("event.handlings has %d entries; a class has at most %d", len(event.Handlings), EventHandlingsMax)
+	}
+	named := make(map[string]int, len(event.Handlings))
+	for i, handling := range event.Handlings {
+		field := fmt.Sprintf("event.handlings[%d]", i)
+		switch {
+		case handling.ActionTypeID == "":
+			return field + ".action_type_id is required: the action type that handles the events"
+		case handling.Mode != EventHandlingAuto && handling.Mode != EventHandlingSuggest:
+			return fmt.Sprintf("%s.mode must be %s or %s", field, EventHandlingAuto, EventHandlingSuggest)
+		case handling.Mode == EventHandlingAuto && event.Source != EventSourceRule:
+			return fmt.Sprintf("%s: only a class whose source is rule runs a handling by itself; use mode %s",
+				field, EventHandlingSuggest)
+		}
+		if first, seen := named[handling.ActionTypeID]; seen {
+			return fmt.Sprintf("%s names action type %q, which event.handlings[%d] names: a class handles its events with an action type once",
+				field, handling.ActionTypeID, first)
+		}
+		named[handling.ActionTypeID] = i
+		if problem := HandlingParameterProblem(handling.Parameters); problem != "" {
+			return field + ".parameters: " + problem
+		}
+	}
+	escalation := event.Escalation
+	if escalation == nil {
+		return ""
+	}
+	switch hours := escalation.AfterHours; {
+	case math.IsNaN(hours) || math.IsInf(hours, 0) || hours <= 0 || hours > EventEscalationHoursMax:
+		return fmt.Sprintf("event.escalation.after_hours must be more than 0 and at most %d", EventEscalationHoursMax)
+	case utf8.RuneCountInString(escalation.Severity) > EventSeverityMax:
+		return fmt.Sprintf("event.escalation.severity exceeds %d characters", EventSeverityMax)
+	case escalation.Severity == "" && escalation.Action == nil:
+		return "event.escalation changes the severity, runs an action type, or both: give severity or action"
+	case escalation.Action == nil:
+		return ""
+	case event.Source != EventSourceRule:
+		return "event.escalation.action: a reported event has no identity of its object to run an action type on; " +
+			"the escalation of a class whose source is report only changes the severity"
+	case escalation.Action.ActionTypeID == "":
+		return "event.escalation.action.action_type_id is required: the action type the escalation runs"
+	}
+	if problem := HandlingParameterProblem(escalation.Action.Parameters); problem != "" {
+		return "event.escalation.action.parameters: " + problem
+	}
+	return ""
 }
 
 // TrimHandlingParameters trims the names of bound inputs, where their values are from and the
@@ -265,57 +394,54 @@ func sortedParameterNames(parameters map[string]EventHandlingParameter) []string
 	return names
 }
 
-// EventHandlingRefusal says why an action type cannot handle the events of a class, or "" when
-// it can. The action type must act on the class's subject and must not record events; one the
-// platform runs by itself takes no input, since nobody is there to give it.
-func EventHandlingRefusal(event *ObjectTypeEvent, boundObject string, recordsEvents bool, inputs []string) string {
-	handling := event.HandlingAction
+// EventActionRefusal says why an action type cannot be used as the class uses it, or "" when it
+// can. The action type must act on the class's subject and must not record events; one the
+// platform runs by itself has each of its inputs given, since nobody is there to give them.
+func EventActionRefusal(subject string, use EventActionUse, boundObject string, recordsEvents bool, inputs []string) string {
 	switch {
 	case recordsEvents:
-		return fmt.Sprintf("action type %q records events; a handling action acts on the subject", handling.ActionTypeID)
-	case boundObject != event.Subject:
-		return fmt.Sprintf("action type %q acts on %q; the events are about %q", handling.ActionTypeID, boundObject, event.Subject)
+		return fmt.Sprintf("%s: action type %q records events; an action type that handles events acts on the subject", use.Field, use.ActionTypeID)
+	case boundObject != subject:
+		return fmt.Sprintf("%s: action type %q acts on %q; the events are about %q", use.Field, use.ActionTypeID, boundObject, subject)
 	}
 	asked := make(map[string]bool, len(inputs))
 	for _, input := range inputs {
 		asked[input] = true
 	}
-	for _, name := range sortedParameterNames(handling.Parameters) {
+	for _, name := range sortedParameterNames(use.Parameters) {
 		if !asked[name] {
-			return fmt.Sprintf("action type %q asks for no input %q; only its inputs take a value here", handling.ActionTypeID, name)
+			return fmt.Sprintf("%s: action type %q asks for no input %q; only its inputs take a value here", use.Field, use.ActionTypeID, name)
 		}
 	}
-	if handling.Mode == EventHandlingAuto {
+	if use.ByItself {
 		var missing []string
 		for _, input := range inputs {
-			if _, ok := handling.Parameters[input]; !ok {
+			if _, ok := use.Parameters[input]; !ok {
 				missing = append(missing, input)
 			}
 		}
 		if len(missing) > 0 {
-			return fmt.Sprintf("action type %q asks for input (%s), which nobody gives when it runs by itself: "+
-				"give each a constant or a property of the object, or use mode %s",
-				handling.ActionTypeID, strings.Join(missing, ", "), EventHandlingSuggest)
+			return fmt.Sprintf("%s: action type %q asks for input (%s), which nobody gives when it runs by itself: "+
+				"give each a constant or a property of the object", use.Field, use.ActionTypeID, strings.Join(missing, ", "))
 		}
 	}
 	return ""
 }
 
-// EventHandlingPropertyRefusal says which bound input takes a property the subject does not have,
-// or "" when none does.
-func EventHandlingPropertyRefusal(event *ObjectTypeEvent, properties []string) string {
+// EventActionPropertyRefusal says which bound input of the use takes a property the subject does
+// not have, or "" when none does.
+func EventActionPropertyRefusal(subject string, use EventActionUse, properties []string) string {
 	have := make(map[string]bool, len(properties))
 	for _, property := range properties {
 		have[property] = true
 	}
-	handling := event.HandlingAction
-	for _, name := range sortedParameterNames(handling.Parameters) {
-		parameter := handling.Parameters[name]
+	for _, name := range sortedParameterNames(use.Parameters) {
+		parameter := use.Parameters[name]
 		if parameter.ValueFrom != EventHandlingFromProperty {
 			continue
 		}
 		if property, _ := parameter.Value.(string); !have[property] {
-			return fmt.Sprintf("input %q takes property %q, which %q does not have", name, property, event.Subject)
+			return fmt.Sprintf("%s: input %q takes property %q, which %q does not have", use.Field, name, property, subject)
 		}
 	}
 	return ""
@@ -361,31 +487,57 @@ func writeEvent(sb *strings.Builder, ot *BknObjectType) {
 	if ot.Event.HandlingNote != "" {
 		add("handling_note", strNode(ot.Event.HandlingNote))
 	}
-	if handling := ot.Event.HandlingAction; handling != nil {
-		node := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
-			strNode("action_type_id"), strNode(handling.ActionTypeID), strNode("mode"), strNode(handling.Mode),
-		}}
-		if len(handling.Parameters) > 0 {
-			parameters := &yaml.Node{Kind: yaml.MappingNode}
-			for _, name := range sortedParameterNames(handling.Parameters) {
-				parameter := handling.Parameters[name]
-				value := &yaml.Node{}
-				if err := value.Encode(parameter.Value); err != nil {
-					value = strNode(fmt.Sprint(parameter.Value))
-				}
-				parameters.Content = append(parameters.Content, strNode(name), &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
-					strNode("value_from"), strNode(parameter.ValueFrom), strNode("value"), value,
-				}})
+	if len(ot.Event.Handlings) > 0 {
+		handlings := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, handling := range ot.Event.Handlings {
+			node := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+				strNode("action_type_id"), strNode(handling.ActionTypeID), strNode("mode"), strNode(handling.Mode),
+			}}
+			if parameters := parametersNode(handling.Parameters); parameters != nil {
+				node.Content = append(node.Content, strNode("parameters"), parameters)
 			}
-			node.Content = append(node.Content, strNode("parameters"), parameters)
+			handlings.Content = append(handlings.Content, node)
 		}
-		add("handling_action", node)
+		add("handlings", handlings)
+	}
+	if escalation := ot.Event.Escalation; escalation != nil {
+		node := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{strNode("after_hours"), hoursNode(escalation.AfterHours)}}
+		if escalation.Severity != "" {
+			node.Content = append(node.Content, strNode("severity"), strNode(escalation.Severity))
+		}
+		if action := escalation.Action; action != nil {
+			actionNode := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{strNode("action_type_id"), strNode(action.ActionTypeID)}}
+			if parameters := parametersNode(action.Parameters); parameters != nil {
+				actionNode.Content = append(actionNode.Content, strNode("parameters"), parameters)
+			}
+			node.Content = append(node.Content, strNode("action"), actionNode)
+		}
+		add("escalation", node)
 	}
 	root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{strNode("event"), config}}
 	_, _ = fmt.Fprintf(sb, "### Event\n\n%s\n", encodeYAMLBlock(root))
 }
 
-// hoursNode writes a merge window as people write it: 24, not 24.0.
+// parametersNode writes the bound inputs of an action type by name, or nothing when it has none.
+func parametersNode(parameters map[string]EventHandlingParameter) *yaml.Node {
+	if len(parameters) == 0 {
+		return nil
+	}
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	for _, name := range sortedParameterNames(parameters) {
+		parameter := parameters[name]
+		value := &yaml.Node{}
+		if err := value.Encode(parameter.Value); err != nil {
+			value = strNode(fmt.Sprint(parameter.Value))
+		}
+		node.Content = append(node.Content, strNode(name), &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			strNode("value_from"), strNode(parameter.ValueFrom), strNode("value"), value,
+		}})
+	}
+	return node
+}
+
+// hoursNode writes hours as people write them: 24, not 24.0.
 func hoursNode(hours float64) *yaml.Node {
 	if hours == math.Trunc(hours) && math.Abs(hours) < 1<<53 {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", int64(hours))}

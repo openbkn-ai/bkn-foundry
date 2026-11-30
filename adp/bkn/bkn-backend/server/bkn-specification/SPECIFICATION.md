@@ -698,6 +698,20 @@ event:
   severity: high
   merge_hours: 24
   handling_note: 联系供应商确认交期。
+  handlings:
+    - action_type_id: notify_buyer
+      mode: auto
+      parameters:
+        buyer:
+          value_from: property
+          value: buyer_id
+    - action_type_id: open_ticket
+      mode: suggest
+  escalation:
+    after_hours: 72
+    severity: critical
+    action:
+      action_type_id: notify_supervisor
 ```
 ````
 
@@ -710,6 +724,26 @@ event:
 | `severity` | 否 | 事件的默认严重程度，最长 16 个字符 |
 | `merge_hours` | 否 | 合并窗口（小时），不小于 0：窗口内关于同一对象的登记记为重复。不写即不合并 |
 | `handling_note` | 否 | 处置说明：发生这类事件时该做什么，最长 500 个字符 |
+| `handlings` | 否 | 处置列表，最多 10 条，每条用一个行动类处置事件，见下表 |
+| `escalation` | 否 | 升级：事件开启后超过指定时长仍未结束时平台采取的措施，见下表 |
+
+`handlings` 的每一条：
+
+| 键 | 必需 | 说明 |
+|----|:----:|------|
+| `action_type_id` | 是 | 处置的行动类 ID：作用于 `subject` 的行动类，不能是记录事件的行动类。同一事件类中不能重复 |
+| `mode` | 是 | `auto`：规则每发现一条新事件，平台对事件关于的对象执行一次，只用于来源为 `rule` 的事件类；`suggest`：只推荐给处理事件的人 |
+| `parameters` | 否 | 行动类输入的取值，按输入名称：`value_from: const` 取 `value` 的固定值，`value_from: property` 取关于对象中名为 `value` 的属性。`auto` 时行动类的每个输入都必须给值 |
+
+`escalation`：
+
+| 键 | 必需 | 说明 |
+|----|:----:|------|
+| `after_hours` | 是 | 从事件开启起算的小时数，大于 0、不超过 720 |
+| `severity` | 否 | 升级后事件的严重程度，最长 16 个字符 |
+| `action` | 否 | 升级时平台自动执行的行动类：`action_type_id` 与 `parameters`，约束与 `mode: auto` 的处置相同；只用于来源为 `rule` 的事件类 |
+
+`severity` 与 `action` 至少写一项。事件到期时仍未结束（没有结束，也没有被驳回或合并）才升级，每个事件最多升级一次；规则首次检查发现的存量事件不升级。
 
 规则：
 
@@ -720,8 +754,10 @@ event:
 - `event` 种类不能在对象类建立后加上或去掉。
 - `kinds` 与 `### Event` 从 2.1 起有效，3.0 写法相同。不声明版本或声明 `2.0` 的包不认识它们：`kinds` 忽略，`### Event` 归入描述。
 - 来源为 `rule` 的事件类由一个记录事件的行动类按计划检查并记录（§8.9）；包中可以同时带上这个行动类。
+- 处置与升级引用的行动类是专业版内容（§8）。包中的行动类在事件类之后读取，校验网络时检查引用。
+- 2.1 包早期写法 `handling_action`（单条处置）读作只有一条的 `handlings`，导出只写 `handlings`；两者同时出现时拒绝。
 
-**拒绝条件**：`kinds` 不是列表、含未知种类或重复；`kinds` 含 `event` 而没有 `### Event`，或有 `### Event` 而 `kinds` 不含 `event`；`### Event` 不是 YAML 块、没有 `event` 键或含未知键；`source` 不是 `rule` / `report`；没有 `subject`、`subject` 是自身或不是网络中的对象类；`severity`、`handling_note`、`id` 超长；`merge_hours` 小于 0；包中写了 `{id}_subject` 关系。
+**拒绝条件**：`kinds` 不是列表、含未知种类或重复；`kinds` 含 `event` 而没有 `### Event`，或有 `### Event` 而 `kinds` 不含 `event`；`### Event` 不是 YAML 块、没有 `event` 键或含未知键；`source` 不是 `rule` / `report`；没有 `subject`、`subject` 是自身或不是网络中的对象类；`severity`、`handling_note`、`id` 超长；`merge_hours` 小于 0；包中写了 `{id}_subject` 关系；`handlings` 超过 10 条、缺 `action_type_id`、`mode` 非法、同一行动类出现两次，或来源为 `report` 的事件类写了 `mode: auto`；`escalation` 的 `after_hours` 不在 (0, 720] 内、`severity` 超长、`severity` 与 `action` 都没写，或来源为 `report` 的事件类写了 `action`；`parameters` 的 `value_from` 不是 `const` / `property` 或缺取值；校验网络时，处置或升级引用的行动类不存在、不作用于 `subject`、是记录事件的行动类、自动执行时有输入未给值，或取值的属性不是 `subject` 的属性。
 
 ---
 

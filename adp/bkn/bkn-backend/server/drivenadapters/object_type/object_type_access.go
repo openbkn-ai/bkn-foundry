@@ -2106,7 +2106,8 @@ func (ota *objectTypeAccess) ListAliasedObjectTypes(ctx context.Context, knID st
 }
 
 // ListHandlingEventClasses lists the ID, name, kinds and event configuration of every object type
-// of the branch whose event configuration names a handling action.
+// of the branch whose event configuration names an action type: in a handling, or the action of
+// its escalation. One stored with a single handling_action is among them.
 func (ota *objectTypeAccess) ListHandlingEventClasses(ctx context.Context, knID string, branch string) ([]*interfaces.ObjectType, error) {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "ListHandlingEventClasses")
 	defer span.End()
@@ -2114,14 +2115,14 @@ func (ota *objectTypeAccess) ListHandlingEventClasses(ctx context.Context, knID 
 	sqlStr, vals, err := sq.Select("f_id", "f_name", "f_kinds", "f_event").From(OT_TABLE_NAME).
 		Where(sq.Eq{"f_kn_id": knID}).
 		Where(sq.Eq{"f_branch": branch}).
-		Where(sq.Like{"f_event": "%handling_action%"}).
+		Where(sq.Like{"f_event": "%action_type_id%"}).
 		ToSql()
 	if err != nil {
 		return nil, err
 	}
 	rows, err := ota.db.Query(sqlStr, vals...)
 	if err != nil {
-		common.LogSafeError(ctx, "Query event classes with a handling action failed", err)
+		common.LogSafeError(ctx, "Query event classes that name action types failed", err)
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -2133,7 +2134,7 @@ func (ota *objectTypeAccess) ListHandlingEventClasses(ctx context.Context, knID 
 			return nil, err
 		}
 		objectType.Kinds, objectType.Event = decodeKinds(kinds, event)
-		if objectType.Event == nil || objectType.Event.HandlingAction == nil {
+		if len(objectType.Event.ActionTypeReferences()) == 0 {
 			continue
 		}
 		result = append(result, objectType)

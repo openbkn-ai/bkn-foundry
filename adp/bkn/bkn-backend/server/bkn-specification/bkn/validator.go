@@ -458,8 +458,8 @@ func validateEventClassInNetwork(result *ValidationResult, table string, ot *Bkn
 	}
 }
 
-// validateEventHandlingActions checks that the handling action of each event class is an action
-// type of the network that can handle its events.
+// validateEventHandlingActions checks that each action type an event class names, in its
+// handlings or its escalation, is an action type of the network that can be used so.
 func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 	actions := make(map[string]*BknActionType, len(doc.ActionTypes))
 	for _, at := range doc.ActionTypes {
@@ -470,23 +470,26 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 		objects[ot.ID] = ot
 	}
 	for _, ot := range doc.ObjectTypes {
-		if !ot.IsEventClass() || ot.Event == nil || ot.Event.HandlingAction == nil || ValidateEventClass(ot) != nil {
+		if !ot.IsEventClass() || ot.Event == nil || ValidateEventClass(ot) != nil {
 			continue
 		}
 		table := tableName("object_type", ot.ID)
-		at, ok := actions[ot.Event.HandlingAction.ActionTypeID]
-		if !ok {
-			appendError(result, table, "event.handling_action.action_type_id", "invalid_handling_action_ref",
-				fmt.Sprintf("handling action %q is not a defined action type id", ot.Event.HandlingAction.ActionTypeID))
-			continue
-		}
-		if refusal := EventHandlingRefusal(ot.Event, strings.TrimSpace(at.BoundObject), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
-			appendError(result, table, "event.handling_action", "invalid_handling_action", refusal)
-			continue
-		}
-		if subject, ok := objects[ot.Event.Subject]; ok {
-			if refusal := EventHandlingPropertyRefusal(ot.Event, dataPropertyNames(subject)); refusal != "" {
-				appendError(result, table, "event.handling_action.parameters", "invalid_handling_action", refusal)
+		for _, use := range ot.Event.ActionUses() {
+			field := "event." + use.Field
+			at, ok := actions[use.ActionTypeID]
+			if !ok {
+				appendError(result, table, field+".action_type_id", "invalid_handling_action_ref",
+					fmt.Sprintf("%s: action type %q is not a defined action type id", use.Field, use.ActionTypeID))
+				continue
+			}
+			if refusal := EventActionRefusal(ot.Event.Subject, use, strings.TrimSpace(at.BoundObject), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
+				appendError(result, table, field, "invalid_handling_action", refusal)
+				continue
+			}
+			if subject, ok := objects[ot.Event.Subject]; ok {
+				if refusal := EventActionPropertyRefusal(ot.Event.Subject, use, dataPropertyNames(subject)); refusal != "" {
+					appendError(result, table, field+".parameters", "invalid_handling_action", refusal)
+				}
 			}
 		}
 	}

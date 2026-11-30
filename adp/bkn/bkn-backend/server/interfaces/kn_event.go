@@ -145,9 +145,12 @@ type KnEvent struct {
 	UpdateTime       int64                       `json:"update_time"`
 	Actions          []string                    `json:"actions"`
 	History          []KnEventTransition         `json:"history,omitempty"`
-	// Handling is how the platform handled the event with its class's handling action, when the
-	// class runs it by itself.
-	Handling *KnEventHandling `json:"handling,omitempty"`
+	// Handlings are how the platform handled the event with each handling its class runs by
+	// itself, by action type.
+	Handlings []KnEventHandling `json:"handlings,omitempty"`
+	// Escalation is how the platform escalates the event, when its class escalated events when
+	// the event opened.
+	Escalation *KnEventEscalation `json:"escalation,omitempty"`
 }
 
 // KnEventFilter narrows the event list. From and To bound the time the
@@ -230,9 +233,9 @@ type KnEventRuleHit struct {
 	Identity json.RawMessage `json:"identity,omitempty"`
 }
 
-// How the platform's handling of an event went, when its class runs its handling action by
-// itself: queued until it is tried, started once the action is executing, needs_person when the
-// action type is governed and only a person can start it, failed when it could not be executed.
+// How the platform's handling of an event went, for each handling its class runs by itself:
+// queued until it is tried, started once the action is executing, needs_person when the action
+// type is governed and only a person can start it, failed when it could not be executed.
 const (
 	KnEventHandlingQueued      = "queued"
 	KnEventHandlingStarted     = "started"
@@ -243,13 +246,40 @@ const (
 	KnEventIdentityMaxBytes = 4 << 10
 )
 
-// KnEventHandling is how the platform handled an event with its class's handling action.
+// KnEventHandling is how the platform handled an event with one handling of its class.
 type KnEventHandling struct {
 	ActionTypeID string `json:"action_type_id"`
 	Status       string `json:"status"`
 	ExecutionID  string `json:"execution_id,omitempty"`
 	Message      string `json:"message,omitempty"`
 	Attempts     int    `json:"attempts"`
+	UpdateTime   int64  `json:"update_time"`
+}
+
+// How the escalation of an event went: queued until it is due; escalated once its severity was
+// changed and its action, if any, started; not_needed when the event had ended by then; cancelled
+// when its class no longer escalates events; needs_person when the action type is governed and
+// only a person can start it; failed when the action could not be executed.
+const (
+	KnEventEscalationQueued      = "queued"
+	KnEventEscalationEscalated   = "escalated"
+	KnEventEscalationNotNeeded   = "not_needed"
+	KnEventEscalationCancelled   = "cancelled"
+	KnEventEscalationNeedsPerson = "needs_person"
+	KnEventEscalationFailed      = "failed"
+)
+
+// KnEventEscalation is how the platform escalates an event still open some hours after it opened.
+type KnEventEscalation struct {
+	// DueAt is when the event is escalated if it has not ended by then.
+	DueAt  int64  `json:"due_at"`
+	Status string `json:"status"`
+	// EscalatedAt is when the event's severity was changed and the escalation recorded, 0 before.
+	EscalatedAt  int64  `json:"escalated_at,omitempty"`
+	ActionTypeID string `json:"action_type_id,omitempty"`
+	ExecutionID  string `json:"execution_id,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Attempts     int    `json:"attempts,omitempty"`
 	UpdateTime   int64  `json:"update_time"`
 }
 

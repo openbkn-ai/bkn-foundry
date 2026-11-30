@@ -2165,20 +2165,28 @@ func Test_objectTypeAccess_ListDeprecatedObjectTypes(t *testing.T) {
 }
 
 func Test_objectTypeAccess_ListHandlingEventClasses(t *testing.T) {
-	Convey("ListHandlingEventClasses reads the event classes that name a handling action\n", t, func() {
+	Convey("ListHandlingEventClasses reads the event classes that name an action type\n", t, func() {
 		ota, smock := MockNewObjectTypeAccess(&common.AppSetting{})
 		smock.ExpectQuery("SELECT f_id, f_name, f_kinds, f_event FROM t_object_type WHERE f_kn_id = ? AND f_branch = ? AND f_event LIKE ?").
-			WithArgs("kn1", "main", "%handling_action%").
+			WithArgs("kn1", "main", "%action_type_id%").
 			WillReturnRows(sqlmock.NewRows([]string{"f_id", "f_name", "f_kinds", "f_event"}).
 				AddRow("late_order", "超期订单", `["event"]`,
-					`{"source":"rule","subject":"order","handling_action":{"action_type_id":"notify_buyer","mode":"suggest"}}`).
-				// The text matched, but no handling action is named: the note mentions it.
-				AddRow("complaint", "投诉", `["event"]`, `{"source":"report","subject":"order","handling_note":"no handling_action yet"}`))
+					`{"source":"rule","subject":"order","handlings":[{"action_type_id":"notify_buyer","mode":"suggest"}],`+
+						`"escalation":{"after_hours":4,"action":{"action_type_id":"page_supervisor"}}}`).
+				// Stored before handlings were a list: its single handling_action is its only handling.
+				AddRow("late_delivery", "超期交付", `["event"]`,
+					`{"source":"rule","subject":"order","handling_action":{"action_type_id":"notify_buyer","mode":"auto"}}`).
+				// The text matched, but no action type is named: the note mentions it.
+				AddRow("complaint", "投诉", `["event"]`, `{"source":"report","subject":"order","handling_note":"no action_type_id yet"}`))
 		list, err := ota.ListHandlingEventClasses(testCtx, "kn1", "main")
 		So(err, ShouldBeNil)
-		So(len(list), ShouldEqual, 1)
+		So(len(list), ShouldEqual, 2)
 		So(list[0].OTID, ShouldEqual, "late_order")
-		So(list[0].Event.HandlingAction.ActionTypeID, ShouldEqual, "notify_buyer")
+		So(list[0].Event.ActionTypeReferences(), ShouldResemble, []interfaces.EventActionReference{
+			{ActionTypeID: "notify_buyer", Via: interfaces.EventActionViaHandlings},
+			{ActionTypeID: "page_supervisor", Via: interfaces.EventActionViaEscalation},
+		})
+		So(list[1].Event.Handlings, ShouldResemble, []interfaces.ObjectTypeEventHandling{{ActionTypeID: "notify_buyer", Mode: "auto"}})
 		So(smock.ExpectationsWereMet(), ShouldBeNil)
 	})
 }
