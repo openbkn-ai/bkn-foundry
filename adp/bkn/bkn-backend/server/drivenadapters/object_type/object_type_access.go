@@ -1921,6 +1921,11 @@ func processQueryCondition(query interfaces.ObjectTypesQueryParams, subBuilder s
 		subBuilder = subBuilder.Where(sq.Expr("instr(ot.f_kinds, ?) > 0", `"`+query.Kind+`"`))
 	}
 
+	if query.ExcludeKind != "" {
+		// An object type without kinds has NULL or an empty value there.
+		subBuilder = subBuilder.Where(sq.Expr("COALESCE(instr(ot.f_kinds, ?), 0) = 0", `"`+query.ExcludeKind+`"`))
+	}
+
 	return subBuilder
 }
 

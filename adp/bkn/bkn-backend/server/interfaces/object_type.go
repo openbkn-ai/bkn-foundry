@@ -478,6 +478,8 @@ type ObjectTypesQueryParams struct {
 	OTIDS       []string // Filter by object type IDs
 	// Kind keeps only the object types whose kinds include it, such as event for event classes.
 	Kind string
+	// ExcludeKind leaves out the object types whose kinds include it.
+	ExcludeKind string
 }
 
 // Object search list.

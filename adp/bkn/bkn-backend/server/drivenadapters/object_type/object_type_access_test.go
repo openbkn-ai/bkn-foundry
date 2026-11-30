@@ -903,6 +903,20 @@ func Test_objectTypeAccess_GetObjectTypesTotal(t *testing.T) {
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
 
+		Convey("GetObjectTypesTotal leaves out one kind, counting object types without kinds\n", func() {
+			kindSQL := fmt.Sprintf("SELECT COUNT(ot.f_id) FROM %s AS ot WHERE ot.f_kn_id = ? "+
+				"AND ot.f_branch = ? AND COALESCE(instr(ot.f_kinds, ?), 0) = 0", OT_TABLE_NAME)
+			smock.ExpectQuery(kindSQL).WithArgs("kn1", "main", `"event"`).
+				WillReturnRows(sqlmock.NewRows([]string{"COUNT(ot.f_id)"}).AddRow(3))
+
+			plainQuery := query
+			plainQuery.ExcludeKind = interfaces.ObjectTypeKindEvent
+			total, err := ota.GetObjectTypesTotal(testCtx, plainQuery)
+			So(err, ShouldBeNil)
+			So(total, ShouldEqual, 3)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
 		Convey("GetObjectTypesTotal Failed  Query error\n", func() {
 			expectedErr := errors.New("Query error")
 			smock.ExpectQuery(sqlStr).WithArgs().WillReturnError(expectedErr)
