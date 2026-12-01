@@ -88,6 +88,11 @@ func ReplyError(c *gin.Context, err error) {
 		c.String(upstream.HTTPCode, string(upstream.Body))
 		return
 	}
+	if downstream, ok := myErr.AsDownstreamError(err); ok {
+		c.Header(ContentTypeKey, ContentTypeJSON)
+		c.String(downstream.HTTPCode, downstream.Error())
+		return
+	}
 	var validationErrors validator.ValidationErrors
 	if errors.As(err, &validationErrors) {
 		ctx := c.Request.Context()
