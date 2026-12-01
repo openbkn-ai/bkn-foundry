@@ -6,6 +6,7 @@ package drivenadapters
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"go.uber.org/mock/gomock"
 
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/mocks"
@@ -128,5 +130,11 @@ func TestClassifyQueryError_DownstreamServerErrorIsUnchanged(t *testing.T) {
 	he := asHTTPError(t, err)
 	if he.HTTPCode != http.StatusInternalServerError || !strings.HasSuffix(he.ErrorCode, ".CommonExternalServerError") {
 		t.Fatalf("error = %d %s, want 500 CommonExternalServerError", he.HTTPCode, he.ErrorCode)
+	}
+	// The permission filter marks an object type degraded, instead of failing the
+	// whole listing, only when it finds the dependency error with its body.
+	var dependency *infraErr.DependencyError
+	if !errors.As(err, &dependency) || dependency.Body == nil {
+		t.Fatalf("error = %#v, want the dependency error with its body underneath", err)
 	}
 }

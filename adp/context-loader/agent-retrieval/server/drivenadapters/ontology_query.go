@@ -265,8 +265,9 @@ func classifyQueryError(ctx context.Context, err error) error {
 		return err
 	}
 	// The error kept for in-process classifiers: a 4xx is the caller's, a 5xx
-	// stays the dependency error the shared client made of it.
-	legacy := he
+	// stays the error the shared client returned, dependency error and body
+	// included, which the permission filter reads to degrade one object type.
+	legacy := err
 	if he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
 		legacy = infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
 	}
@@ -277,10 +278,7 @@ func classifyQueryError(ctx context.Context, err error) error {
 			return downstream
 		}
 	}
-	if legacy != he {
-		return legacy
-	}
-	return err
+	return legacy
 }
 
 // objectTypeSchemaGoneCode is ontology-query's answer to a schema read of an
