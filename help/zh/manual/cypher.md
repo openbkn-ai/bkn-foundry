@@ -491,6 +491,8 @@ RETURN sum(i.amount) AS total
 | 403 | `BknBackend.Cypher.Forbidden` | 数据源拒绝了查询读取的资源，知识网络的代理账号也不可用 |
 | 500 | `BknBackend.Cypher.QueryFailed` | 编译出的语句执行失败 |
 
+Context Loader 原样返回这些错误（HTTP 状态、`error_code`、`description`、`error_details`、`metadata`），REST 与 MCP 一致。只有连不上、超时，或响应不是标准错误体时，才是 `agentRetrieval.<状态>.CommonExternalServerError`。
+
 `error_details` 是编译器给出的说明，带有出错构造所在的行号和列号，通常还附有改写建议。
 
 ---

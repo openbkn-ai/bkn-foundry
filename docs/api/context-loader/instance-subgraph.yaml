@@ -175,7 +175,10 @@ paths:
         '409':
           $ref: '#/components/responses/SubgraphQueryConflict'
         '500':
-          description: 服务内部错误，或下游依赖故障
+          description: |
+            下游 ontology-query 返回标准错误体时，原样返回其 HTTP 状态、`error_code`、`description`、
+            `error_details` 和 `metadata`。只有连不上下游、超时，或下游响应不是标准错误体时，才是
+            `agentRetrieval.<状态>.CommonExternalServerError`（调用依赖服务异常）。
           content:
             application/json:
               schema:
@@ -300,7 +303,10 @@ paths:
         '409':
           $ref: '#/components/responses/SubgraphQueryConflict'
         '500':
-          description: 服务内部错误，或下游依赖故障
+          description: |
+            下游 ontology-query 返回标准错误体时，原样返回其 HTTP 状态、`error_code`、`description`、
+            `error_details` 和 `metadata`。只有连不上下游、超时，或下游响应不是标准错误体时，才是
+            `agentRetrieval.<状态>.CommonExternalServerError`（调用依赖服务异常）。
           content:
             application/json:
               schema:
