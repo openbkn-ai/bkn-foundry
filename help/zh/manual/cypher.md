@@ -483,9 +483,9 @@ RETURN sum(i.amount) AS total
 | --- | --- | --- |
 | 400 | `BknBackend.Cypher.SyntaxError` | 无法解析 |
 | 400 | `BknBackend.Cypher.Unsupported` | 合法的 openCypher，但不在支持的子集内；或模式里有两部分既没连起来、又都没有条件；或在数据集、索引上按不能过滤的属性过滤 |
-| 400 | `BknBackend.Cypher.InvalidQuery` | 与模型不匹配：未知标签或属性、类型不符等 |
+| 400 | `BknBackend.Cypher.InvalidQuery` | 与模型不匹配：未知标签或属性、类型不符等；或查询读到的属性映射的字段已不在数据资源中（`metadata.stale_mappings` 列出这些属性，需在对象类中重新映射） |
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` 超过 10000 |
-| 400 | `BknBackend.Cypher.InvalidParameter` | 查询为空或过长、参数不合法；或数据集、索引的数据源拒绝了查询里的条件 |
+| 400 | `BknBackend.Cypher.InvalidParameter` | 查询为空或过长、参数不合法；或数据集、索引的数据源拒绝了查询里的条件；或数据源拒绝了编译出的语句 |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | `collect` 读取的证据达到 10000 行；或数据集、索引上的查询要读的数据超过上限或超时 |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | 写到了脱敏或仅结构的属性 |
 | 403 | `BknBackend.Cypher.Forbidden` | 数据源拒绝了查询读取的资源，知识网络的代理账号也不可用 |

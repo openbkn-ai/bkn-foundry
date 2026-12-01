@@ -32,5 +32,7 @@ var cypherZhCN = i18n.I18nMessages{
 		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceOptionalLink": "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中。关系类 {{.relation}} 经关联表连接两端，这类数据上它只能写在 MATCH 里，不能写在 OPTIONAL MATCH 里：请改用 MATCH，或分两次查询后合并。",
 		"BknBackend.Cypher.InvalidParameter.Detail.UnfilterableProperty":     "对象类 {{.objectType}} 的属性 {{.property}} 可以返回，但它的数据源不支持按它过滤，不能写在 WHERE 条件里。请改用其他属性（如主键或业务标识）过滤；或者去掉这个条件，返回该属性后再比对取值。",
 		"BknBackend.Cypher.InvalidParameter.Detail.ConditionRejected":        "数据源拒绝了查询里的条件，常见原因是按数据源不支持过滤的属性过滤。请检查 WHERE 里的条件，改用其他属性过滤。",
+		"BknBackend.Cypher.InvalidParameter.Detail.StatementRejected":        "数据源拒绝了这条查询，常见原因是查询用到的属性所映射的列在数据源中已不存在（被改名或删除）。重试不会成功：请检查查询中属性的映射；如果数据源的表结构改过，先重新扫描数据资源再重新映射。",
+		"BknBackend.Cypher.InvalidQuery.Detail.StaleMapping":                 "以下属性映射的字段已不在其数据资源的字段中，可能是数据源改了列名，或重新扫描后字段名变了（包括大小写）：{{.properties}}。请在对象类中重新映射这些属性。",
 	},
 }
