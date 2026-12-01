@@ -65,6 +65,10 @@ on:
       - 'migrations/**'
       - 'tools/**'
       - 'vega/**'
+      # Workshop backend (Go). Missing from this list since the directory was
+      # added, so workshop-only PRs (#3331, #3427) got reviewed only by a manual
+      # `/review`.
+      - 'workshop/**'
       - '!**/*.md'
   issue_comment:
     types: [created]
