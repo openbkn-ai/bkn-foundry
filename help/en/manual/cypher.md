@@ -483,13 +483,15 @@ RETURN sum(i.amount) AS total
 | --- | --- | --- |
 | 400 | `BknBackend.Cypher.SyntaxError` | Could not be parsed |
 | 400 | `BknBackend.Cypher.Unsupported` | Valid openCypher outside the supported subset, two parts of the pattern neither connected nor narrowed by any condition, or a condition on a property a dataset or index cannot filter on |
-| 400 | `BknBackend.Cypher.InvalidQuery` | Does not match the model: an unknown label or property, a type mismatch, ... |
+| 400 | `BknBackend.Cypher.InvalidQuery` | Does not match the model: an unknown label or property, a type mismatch, ...; or a property the query reads maps to a field its data resource no longer has (`metadata.stale_mappings` lists them; map them again in the object type) |
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` above 10000 |
-| 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, or a condition the data source of a dataset or index rejected |
+| 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, a condition the data source of a dataset or index rejected, or a compiled statement the data source rejected |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | The evidence a `collect` reads reaches 10000 rows, or a query on datasets or indexes reads more than the limit or runs out of time |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | Names a masked or structure-only property |
 | 403 | `BknBackend.Cypher.Forbidden` | The data source refused a resource the query reads, and the network's proxy account could not be used |
 | 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run |
+
+Context Loader returns these errors as bkn-backend sent them (HTTP status, `error_code`, `description`, `error_details`, `metadata`), for REST and MCP alike. Only a failed connection, a timeout, or a response that is not a standard error is reported as `agentRetrieval.<status>.CommonExternalServerError`.
 
 `error_details` carries the compiler's message, with the line and column of the construct and usually a suggested rewrite.
 

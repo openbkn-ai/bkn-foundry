@@ -12,6 +12,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
@@ -42,8 +43,12 @@ func toolErrorWithPermissionGuidanceValue(err error, guidance any) *mcp.CallTool
 	if guidance == nil || !errors.As(err, &httpErr) {
 		return mcp.NewToolResultError(err.Error())
 	}
+	envelopeText := httpErr.Error()
+	if downstream, ok := infraErr.AsDownstreamError(err); ok {
+		envelopeText = downstream.Error()
+	}
 	envelope := map[string]any{}
-	if jsoncodec.Unmarshal([]byte(httpErr.Error()), &envelope) != nil {
+	if jsoncodec.Unmarshal([]byte(envelopeText), &envelope) != nil {
 		return mcp.NewToolResultError(err.Error())
 	}
 	envelope[permissionGuidanceKey] = guidance

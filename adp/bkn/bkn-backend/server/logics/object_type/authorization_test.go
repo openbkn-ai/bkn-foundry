@@ -91,7 +91,7 @@ func TestUpdateDataPropertiesRequiresCanonicalObjectTypeModify(t *testing.T) {
 		ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot-1"},
 		KNID:                   "kn-1",
 		Branch:                 interfaces.MAIN_BRANCH,
-	}, nil)
+	}, nil, true)
 	if !errors.Is(err, denied) {
 		t.Fatalf("UpdateDataProperties() error = %v, want %v", err, denied)
 	}

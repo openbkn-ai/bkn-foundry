@@ -26,6 +26,7 @@ func TestGetResourceSchemaForDependencyChecksExactOperation(t *testing.T) {
 	resources := vmock.NewMockResourceService(ctrl)
 	resources.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
 		ID:               "resource-1",
+		Category:         "table",
 		SchemaDefinition: []*interfaces.Property{{Name: "order_id", Type: "integer"}},
 	}, nil)
 	resources.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).
@@ -48,6 +49,7 @@ func TestGetResourceSchemaForDependencyChecksExactOperation(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `"schema_definition"`)
 	assert.Contains(t, w.Body.String(), `"order_id"`)
+	assert.Contains(t, w.Body.String(), `"category":"table"`)
 }
 
 func TestGetResourceSchemaForDependencyRejectsUnknownOperation(t *testing.T) {

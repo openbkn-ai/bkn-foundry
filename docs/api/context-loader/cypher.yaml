@@ -214,7 +214,11 @@ paths:
               schema:
                 $ref: '../_shared/errors.yaml#/components/schemas/ErrorAgentRetrieval'
         '500':
-          description: 服务内部错误，或下游依赖故障
+          description: |
+            下游 bkn-backend 返回标准错误体时（如 `BknBackend.Cypher.QueryFailed`、`BknBackend.Cypher.InternalError`），
+            原样返回其 HTTP 状态、`error_code`、`description`、`error_details` 和 `metadata`，不再包成「调用依赖服务异常」。
+            只有连不上下游、超时，或下游响应不是标准错误体时，才是
+            `agentRetrieval.<状态>.CommonExternalServerError`。
           content:
             application/json:
               schema:

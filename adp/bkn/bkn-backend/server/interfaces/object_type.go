@@ -217,6 +217,11 @@ type DataProperty struct {
 	// (logics.VegaPropertyRefusesConditions). It is not accepted from or written to the
 	// object type definition, and is absent when the resource metadata was not read.
 	Filterable *bool `json:"filterable,omitempty" mapstructure:"-"`
+	// MappedFieldMissing says the bound resource's own schema no longer has the mapped
+	// field, so the property cannot be read until it is mapped again (#3516). It is set
+	// while responding, only when the resource's fields can tell (logics.MappingFields),
+	// and is not accepted from or written to the object type definition.
+	MappedFieldMissing bool `json:"mapped_field_missing,omitzero" mapstructure:"-"`
 
 	// The BKN spec 3.0 property declarations (SPECIFICATION.md §6.8). They describe what the data
 	// should be, for understanding and display; nothing checks the source data against them. A

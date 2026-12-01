@@ -287,29 +287,37 @@ func (b *bknBackendAccess) RunCypherQuery(ctx context.Context, req *interfaces.C
 	respCode, respBody, err := b.httpClient.PostNoUnmarshal(ctx, src, header, req)
 	if err != nil {
 		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err))
+		return nil, infraErr.NewHTTPError(ctx, http.StatusInternalServerError,
+			infraErr.ErrExtCommonExternalServerError, fmt.Sprintf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err))
 	}
 
 	if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-		// A refusal from the compiler names the construct and its position,
-		// and that is the whole value of it to a caller writing a query, so it
-		// is carried through rather than flattened into a generic failure.
+		// bkn-backend's own error code, description and details reach the
+		// caller as they are: a refusal from the compiler names the construct
+		// and its position, and a failed query names its cause. Only a failure
+		// that is not bkn-backend's standard error envelope is reported as a
+		// dependency fault (bkn-foundry issues 3283, 3517).
 		var baseError httperrors.BaseError
 		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
 			b.logger.Errorf("[BknBackendAccess] RunCypherQuery unmarshal BaseError failed: %v\n", err)
+		}
+		// Kept as the error underneath, so in-process classifiers still see the
+		// status and the source envelope in its details.
+		var legacy *httperrors.HTTPError
+		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
+			legacy = infraErr.DefaultHTTPError(ctx, respCode, baseError)
+		} else {
+			legacy = infraErr.NewHTTPError(ctx, respCode, infraErr.ErrExtCommonExternalServerError, baseError)
+		}
+		if downstream := infraErr.NewDownstreamError(respCode, respBody, legacy); downstream != nil {
+			return nil, downstream
+		}
+		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
 			return nil, infraErr.DefaultHTTPError(ctx, respCode,
 				fmt.Sprintf("[BknBackendAccess] RunCypherQuery failed, [%s]", src))
 		}
-		// A 4xx is the query's or the caller's, not a dependency fault:
-		// labelled "dependency service error" it read as an outage, and the
-		// model kept rewriting a query that could not run (bkn-foundry issue
-		// 3283). Only a 5xx stays one.
-		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
-			return nil, infraErr.DefaultHTTPError(ctx, respCode, baseError)
-		}
-		return nil, infraErr.NewHTTPError(ctx, respCode,
-			infraErr.ErrExtCommonExternalServerError, baseError)
+		return nil, infraErr.NewHTTPError(ctx, respCode, infraErr.ErrExtCommonExternalServerError,
+			fmt.Sprintf("[BknBackendAccess] RunCypherQuery failed, [%s]", src))
 	}
 
 	resp := &interfaces.CypherQueryResp{}

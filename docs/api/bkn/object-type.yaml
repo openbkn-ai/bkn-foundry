@@ -21,6 +21,14 @@ info:
     never copied into the public response. Cypher logical properties use the same 400/502/503
     dependency classification.
 
+    Strict mode also refuses, with 400 `BknBackend.ObjectType.InvalidParameter`, a data property
+    whose `mapped_field.name` is not one of the resource's fields, listing each as
+    `property (field)`. Names match exactly, case included, as a SQL statement binds them. Only
+    resources read through SQL (a table or a logical view) are checked: a dataset or an index may
+    serve a mapped field that is not a top-level field of its schema. Creating, updating and
+    importing (BKN upload, knowledge network import) are checked over all data properties; the
+    data property update endpoint checks only the properties it submits.
+
     ### Event classes
 
     From 0.2.2 event classes (`kinds` containing `event`, configured by `event`) are part of the Professional
@@ -1501,7 +1509,7 @@ paths:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}:
     put:
-      description: Requires effective `modify` on `object_type:{kn_id}/{ob_id}`. Before the write, `strict_mode` controls request validation for vector-index embedding-model dependencies; it never bypasses authorization.
+      description: Requires effective `modify` on `object_type:{kn_id}/{ob_id}`. Before the write, `strict_mode` controls request validation for vector-index embedding-model dependencies and submitted mapped fields; it never bypasses authorization.
       parameters:
         - name: branch
           description: Branch. Uses main when omitted.
@@ -1509,7 +1517,7 @@ paths:
             type: string
           in: query
         - name: strict_mode
-          description: Whether to strictly validate the embedding model dependency for vector indexes. Defaults to true. When true and submitted data properties enable vector indexes, verifies that the model exists, has the embedding type, and has valid dimensions and parameters. When false, skips the model-service call. Request JSON index configuration validation still applies.
+          description: Whether to strictly validate the embedding model dependency for vector indexes and the submitted mapped fields. Defaults to true. When true and submitted data properties enable vector indexes, verifies that the model exists, has the embedding type, and has valid dimensions and parameters. When true, a submitted property whose mapped field the bound SQL resource does not have is refused with 400; a resource that cannot be read leaves that check out. When false, skips the model-service call and the mapped-field check. Request JSON index configuration validation still applies.
           schema:
             type: boolean
             default: true
@@ -1771,6 +1779,17 @@ components:
             condition_operations lists them without match. On a table the field's own switch decides. Read-only: it is not accepted in requests or stored with the
             definition. Returned by the detail and search endpoints; omitted when the property has no mapped
             field or the resource schema was not read.
+          type: boolean
+          readOnly: true
+        mapped_field_missing:
+          description: |
+            true when the bound resource's own fields no longer include `mapped_field.name`, matched exactly
+            with case, so reading the property fails until it is mapped again: the field was renamed at the
+            source, or the resource was scanned again and the name changed. Projected from the resource schema
+            while responding, only for resources read through SQL (a table or a logical view). Read-only: it
+            is not accepted in requests or stored with the definition. Returned by the detail and search
+            endpoints; omitted when the mapping holds, the property has no mapped field, or the resource
+            schema was not read or cannot tell.
           type: boolean
           readOnly: true
     ObjectTypeIndexStatus:

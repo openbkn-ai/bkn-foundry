@@ -363,6 +363,7 @@ func (vba *vegaBackendAccess) GetResourceSchema(ctx context.Context, id, operati
 	var payload struct {
 		ID               string                  `json:"id"`
 		Name             string                  `json:"name"`
+		Category         string                  `json:"category"`
 		SchemaDefinition *[]*interfaces.Property `json:"schema_definition"`
 	}
 	if err := jsoncodec.Unmarshal(respData, &payload); err != nil || payload.ID != id ||
@@ -378,7 +379,7 @@ func (vba *vegaBackendAccess) GetResourceSchema(ctx context.Context, id, operati
 	}
 	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &interfaces.VegaResource{
-		ID: payload.ID, Name: payload.Name, SchemaDefinition: *payload.SchemaDefinition,
+		ID: payload.ID, Name: payload.Name, Category: payload.Category, SchemaDefinition: *payload.SchemaDefinition,
 	}, nil
 }
 

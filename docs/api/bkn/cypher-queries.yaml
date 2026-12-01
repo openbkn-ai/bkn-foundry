@@ -98,10 +98,14 @@ paths:
             BknBackend.Cypher.SyntaxError (could not be parsed),
             BknBackend.Cypher.Unsupported (valid openCypher outside the supported subset, or a
             condition on a property a dataset or index can return but not filter on),
-            BknBackend.Cypher.InvalidQuery (does not match the knowledge network model),
+            BknBackend.Cypher.InvalidQuery (does not match the knowledge network model, or a
+            failed read named a property whose mapped field its data resource no longer has;
+            metadata.stale_mappings then lists each as {object_type_id, property}, to be mapped
+            again in its object type),
             BknBackend.Cypher.LimitExceeded (LIMIT above the ceiling),
-            BknBackend.Cypher.InvalidParameter (missing or oversized query, or a condition the
-            data source of a dataset or index rejected; its message is not passed through),
+            BknBackend.Cypher.InvalidParameter (missing or oversized query, a condition the
+            data source of a dataset or index rejected, or a compiled statement the data source
+            rejected as a bad request; its message is not passed through, and retrying does not help),
             BknBackend.Cypher.ReadBudgetExceeded (the evidence a collect(...) query reads
             reaches 10000 rows; add conditions or lower LIMIT).
             error_details carries the compiler's message, with a line and column where the
