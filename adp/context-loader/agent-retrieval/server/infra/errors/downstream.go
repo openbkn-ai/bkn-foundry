@@ -15,19 +15,19 @@ import (
 // the caller as-is: the downstream status, error_code, description, error_details
 // and metadata. Both REST and MCP render Envelope, so a tool error has one shape.
 //
-// Unwrap returns Legacy, the wrapped *httperrors.HTTPError this service used to
-// return for the same failure, so in-process classifiers that match on it
-// (permission guidance, run_cypher failure stages, status checks) keep working.
+// Unwrap returns Legacy, the error this service used to return for the same
+// failure, so in-process classifiers that match on it (permission guidance and
+// its degraded reads, run_cypher failure stages, status checks) keep working.
 type DownstreamError struct {
 	HTTPCode int
 	Envelope httperrors.BaseError
-	Legacy   *httperrors.HTTPError
+	Legacy   error
 }
 
 // NewDownstreamError returns the downstream failure when body is the standard
 // error envelope (non-empty error_code). Otherwise it returns nil and the caller
 // keeps its generic dependency error.
-func NewDownstreamError(httpCode int, body []byte, legacy *httperrors.HTTPError) *DownstreamError {
+func NewDownstreamError(httpCode int, body []byte, legacy error) *DownstreamError {
 	var envelope httperrors.BaseError
 	if len(body) == 0 || jsoncodec.Unmarshal(body, &envelope) != nil || envelope.ErrorCode == "" {
 		return nil
