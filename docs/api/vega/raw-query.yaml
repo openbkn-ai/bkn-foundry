@@ -255,8 +255,11 @@ components:
         - `VegaBackend.InvalidParameter.RequestBody`：body schema 不合法
         - `VegaBackend.Query.InvalidParameter`：`query_format` 或 paging 参数非法，
           SQL 引用不存在或大小写不符的公开字段、歧义字段、重复来源别名、越界位置引用，函数参数或分组用法非法，
-          或 SQL 违反只读策略。公开字段绑定识别到未知字段，或连接器依据驱动错误码明确识别字段不存在时，
-          `error_details` 固定为 `query references an unknown column`，其他连接器明确归类的
+          或 SQL 违反只读策略。公开字段绑定识别到未知字段时，`error_details` 为
+          `query references an unknown column "<SQL 中写的列名>"`（如 `"t0.projectname"`）；
+          连接器依据驱动错误码明确识别字段不存在时（资源记录的字段已与源库不一致），驱动报出的物理列名
+          能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
+          （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）；其他连接器明确归类的
           参数错误固定为 `invalid source query parameter`，均不包含数据库驱动原文；
           Doris 查询执行阶段的 MySQL 错误码 `1105` 临时按通用参数错误返回 400，
           `error_details` 固定为 `invalid source query parameter`，即使源端原因是字段不存在也不解析文案细分；
