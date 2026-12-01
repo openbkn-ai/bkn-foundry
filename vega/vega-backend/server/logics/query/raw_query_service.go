@@ -54,12 +54,25 @@ type preparedSQLQuery struct {
 	resourceVersions map[string]int64
 	warnings         []string
 	sourceValidator  interfaces.SQLQueryCursorValidator
+	// publicColumns maps a physical column name to its public field name; ambiguous names map to "".
+	publicColumns map[string]string
+}
+
+// nameUnknownColumn fills the public name of an unknown column reported by the source driver.
+// The physical name is only echoed through a public field name; unmapped names are omitted.
+func nameUnknownColumn(err error, publicColumns map[string]string) {
+	var invalid *interfaces.SourceQueryInvalidParameterError
+	if errors.As(err, &invalid) && invalid.Column == "" && invalid.DriverColumn != "" {
+		invalid.Column = publicColumns[invalid.DriverColumn]
+	}
 }
 
 type rawSQLBuildOptions struct {
 	offset int
 	limit  int
 	count  bool
+	// publicColumns maps physical column names to public field names for unknown-column errors.
+	publicColumns map[string]string
 }
 
 func connectorInitializationError(ctx context.Context, err error) error {
@@ -160,7 +173,7 @@ func (rqs *rawQueryService) executeInitialSQLQuery(ctx context.Context, req *int
 	if req.NeedTotal {
 		var counted *interfaces.RawQueryResponse
 		counted, err = rqs.executeSQLBuilder(ctx, prepared.catalog,
-			prepared.builder, &rawSQLBuildOptions{count: true}, req.QueryTimeoutSec)
+			prepared.builder, &rawSQLBuildOptions{count: true, publicColumns: prepared.publicColumns}, req.QueryTimeoutSec)
 		if err == nil {
 			totalCount, err = rawQueryTotalCount(counted)
 		}
@@ -168,7 +181,7 @@ func (rqs *rawQueryService) executeInitialSQLQuery(ctx context.Context, req *int
 			return nil, err
 		}
 	}
-	options := &rawSQLBuildOptions{offset: req.Paging.Offset, limit: req.Paging.Limit}
+	options := &rawSQLBuildOptions{offset: req.Paging.Offset, limit: req.Paging.Limit, publicColumns: prepared.publicColumns}
 	result, err := rqs.executeSQLBuilder(ctx, prepared.catalog, prepared.builder, options, req.QueryTimeoutSec)
 	if err != nil {
 		return nil, err
@@ -965,7 +978,25 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 
-	return &preparedSQLQuery{catalog: catalog, resourceIDs: ids, warnings: warnings, builder: query, resourceVersions: versions}, nil
+	publicColumns := make(map[string]string)
+	for _, resource := range resources {
+		for _, field := range resource.SchemaDefinition {
+			if field == nil || field.Name == "" {
+				continue
+			}
+			physical := field.Name
+			if field.OriginalName != "" {
+				physical = field.OriginalName
+			}
+			if existing, ok := publicColumns[physical]; ok && existing != field.Name {
+				publicColumns[physical] = ""
+				continue
+			}
+			publicColumns[physical] = field.Name
+		}
+	}
+	return &preparedSQLQuery{catalog: catalog, resourceIDs: ids, warnings: warnings, builder: query,
+		resourceVersions: versions, publicColumns: publicColumns}, nil
 }
 
 // prepareExtendedSQLBuilder 将业务来源准备交给可选扩展，执行器只绑定其声明的物理来源。
@@ -1118,6 +1149,9 @@ func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *inte
 	}
 	result, err := table.ExecuteSQLBuilder(context.WithoutCancel(ctx), executor, read, time.Duration(timeoutSec)*time.Second)
 	if err != nil {
+		if options != nil {
+			nameUnknownColumn(err, options.publicColumns)
+		}
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 	return result, nil

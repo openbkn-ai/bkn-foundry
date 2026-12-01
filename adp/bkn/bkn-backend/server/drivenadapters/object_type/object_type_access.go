@@ -387,22 +387,23 @@ func (ota *objectTypeAccess) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
 }
 
 // storedDataProperties is the data property list as a definition stores it: without
-// filterable, which a response projects from the bound resource's schema. A client that
-// saves back the detail it read would otherwise store a copy that goes stale when the
-// resource changes, and the views that read the stored definition would repeat it. The
-// caller's properties are not changed.
+// filterable and mapped_field_missing, which a response projects from the bound
+// resource's schema. A client that saves back the detail it read would otherwise store a
+// copy that goes stale when the resource changes, and the views that read the stored
+// definition would repeat it. The caller's properties are not changed.
 func storedDataProperties(properties []*interfaces.DataProperty) []*interfaces.DataProperty {
 	if properties == nil {
 		return nil
 	}
 	stored := make([]*interfaces.DataProperty, len(properties))
 	for i, property := range properties {
-		if property == nil || property.Filterable == nil {
+		if property == nil || (property.Filterable == nil && !property.MappedFieldMissing) {
 			stored[i] = property
 			continue
 		}
 		copied := *property
 		copied.Filterable = nil
+		copied.MappedFieldMissing = false
 		stored[i] = &copied
 	}
 	return stored

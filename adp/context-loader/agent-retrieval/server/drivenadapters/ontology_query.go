@@ -242,6 +242,10 @@ func ontologyQueryIdentity(target string, body any) string {
 // — as a dependency outage, so the caller cannot tell "my query is wrong" from
 // "the service is down".
 //
+// When the downstream body is its standard error envelope (non-empty error_code),
+// the caller gets that envelope as it is (infraErr.DownstreamError); the rest of
+// this comment describes what is returned when it is not.
+//
 // A 4xx is the caller's, so re-map it away from the dependency-error class while
 // PRESERVING the downstream status code: a 400 stays a BadRequest, a 404 stays a
 // NotFound (e.g. an unknown kn_id/ot_id), a 403 a Forbidden — collapsing them all
@@ -257,10 +261,24 @@ func ontologyQueryIdentity(target string, body any) string {
 // fix is to surface it clearly rather than guess here.
 func classifyQueryError(ctx context.Context, err error) error {
 	var he *httperrors.HTTPError
-	if errors.As(err, &he) && he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
-		return infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
+	if !errors.As(err, &he) {
+		return err
 	}
-	return err
+	// The error kept for in-process classifiers: a 4xx is the caller's, a 5xx
+	// stays the error the shared client returned, dependency error and body
+	// included, which the permission filter reads to degrade one object type.
+	legacy := err
+	if he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
+		legacy = infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
+	}
+	// A downstream standard error envelope reaches the caller as it is.
+	var dependency *infraErr.DependencyError
+	if errors.As(err, &dependency) {
+		if downstream := infraErr.NewDownstreamError(he.HTTPCode, dependency.Body, legacy); downstream != nil {
+			return downstream
+		}
+	}
+	return legacy
 }
 
 // objectTypeSchemaGoneCode is ontology-query's answer to a schema read of an
