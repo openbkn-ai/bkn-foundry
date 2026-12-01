@@ -164,6 +164,10 @@ func TestRequestSideQueryError(t *testing.T) {
 	if reason, ok := RequestSideQueryError(unknownColumn); !ok || reason != "query references an unknown column" {
 		t.Errorf("unknown source column was not classified safely: %q, %t", reason, ok)
 	}
+	named := fmt.Errorf("execute query: %w", NewUnknownColumnError("t0.projectname", nil))
+	if reason, ok := RequestSideQueryError(named); !ok || reason != `query references an unknown column "t0.projectname"` {
+		t.Errorf("unknown column the caller wrote was not named: %q, %t", reason, ok)
+	}
 	otherSourceFailure := NewSourceQueryInvalidParameterError("type_mismatch", errors.New("private driver type details"))
 	if reason, ok := RequestSideQueryError(otherSourceFailure); !ok || reason != "invalid source query parameter" {
 		t.Errorf("source query parameter failure was not classified safely: %q, %t", reason, ok)
@@ -215,20 +219,5 @@ func TestOutputFieldError(t *testing.T) {
 				t.Fatal("stored configuration failure became a request error")
 			}
 		})
-	}
-}
-
-func TestUnknownColumnDetail(t *testing.T) {
-	named := fmt.Errorf("execute: %w", NewUnknownColumnError("t0.projectname", nil))
-	if reason, ok := RequestSideQueryError(named); !ok || reason != `query references an unknown column "t0.projectname"` {
-		t.Errorf("named unknown column = %q, %t", reason, ok)
-	}
-	hidden := NewDriverUnknownColumnError("native_name", errors.New("private driver detail"))
-	if reason, _ := RequestSideQueryError(hidden); reason != "query references an unknown column" {
-		t.Errorf("driver column leaked: %q", reason)
-	}
-	hidden.Column = "name"
-	if reason, _ := RequestSideQueryError(hidden); reason != `query references an unknown column "name"` || strings.Contains(reason, "private") {
-		t.Errorf("mapped driver column = %q", reason)
 	}
 }

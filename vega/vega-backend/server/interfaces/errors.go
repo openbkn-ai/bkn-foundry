@@ -9,8 +9,6 @@ package interfaces
 import (
 	"errors"
 	"fmt"
-	"regexp"
-	"strings"
 )
 
 // DecimalIndexError 表示托管索引无法按字段的小数定义安全编码，不包含原始业务值。
@@ -83,12 +81,9 @@ const (
 type SourceQueryInvalidParameterError struct {
 	Reason SourceQueryInvalidParameterReason
 	Cause  error
-	// Column is the caller-visible column name (as written in the SQL or a public field name).
-	// It is the only column name rendered to clients.
+	// Column is the unknown column as the caller wrote it in the SQL, the only column
+	// name rendered to clients. It is empty for failures the source driver reports.
 	Column string
-	// DriverColumn is the physical column name reported by the source driver. It is never
-	// rendered; callers may map it to a public field name and set Column.
-	DriverColumn string
 }
 
 // NewSourceQueryInvalidParameterError preserves the failure and its reason.
@@ -99,39 +94,6 @@ func NewSourceQueryInvalidParameterError(reason SourceQueryInvalidParameterReaso
 // NewUnknownColumnError reports an unknown column the caller wrote in the query.
 func NewUnknownColumnError(column string, cause error) *SourceQueryInvalidParameterError {
 	return &SourceQueryInvalidParameterError{Reason: SourceQueryInvalidParameterUnknownColumn, Cause: cause, Column: column}
-}
-
-// NewDriverUnknownColumnError reports an unknown column detected by the source driver.
-// driverColumn is the physical name and stays hidden until mapped to a public name.
-func NewDriverUnknownColumnError(driverColumn string, cause error) *SourceQueryInvalidParameterError {
-	return &SourceQueryInvalidParameterError{
-		Reason: SourceQueryInvalidParameterUnknownColumn, Cause: cause, DriverColumn: driverColumn,
-	}
-}
-
-var (
-	mysqlUnknownColumnPattern    = regexp.MustCompile(`^Unknown column '([^']+)' in '[^']*'$`)
-	postgresUnknownColumnPattern = regexp.MustCompile(`^column (?:"([^"]+)"|([^\s"]+)) does not exist$`)
-)
-
-// MySQLUnknownColumn extracts the bare column name from a MariaDB/MySQL 1054 message.
-func MySQLUnknownColumn(message string) string {
-	return bareColumnName(mysqlUnknownColumnPattern.FindStringSubmatch(message))
-}
-
-// PostgresUnknownColumn extracts the bare column name from a PostgreSQL 42703 message.
-func PostgresUnknownColumn(message string) string {
-	return bareColumnName(postgresUnknownColumnPattern.FindStringSubmatch(message))
-}
-
-// bareColumnName drops the table qualifier (an internal alias after binding) from a driver-reported name.
-func bareColumnName(match []string) string {
-	for _, name := range match[min(1, len(match)):] {
-		if name != "" {
-			return name[strings.LastIndex(name, ".")+1:]
-		}
-	}
-	return ""
 }
 
 func (e *SourceQueryInvalidParameterError) Error() string {

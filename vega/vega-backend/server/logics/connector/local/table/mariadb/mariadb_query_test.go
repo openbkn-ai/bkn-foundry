@@ -1503,19 +1503,3 @@ func TestMariaDBConnectorOpenSQLBuilder(t *testing.T) {
 		assert.ErrorAs(t, err, &invalid)
 	})
 }
-
-func TestClassifyQueryErrorUnknownColumnName(t *testing.T) {
-	for message, want := range map[string]string{
-		"Unknown column 't0.native_name' in 'field list'": "native_name",
-		"Unknown column 'native_name' in 'where clause'":  "native_name",
-		"private source column details":                   "",
-	} {
-		err := (&MariaDBConnector{}).ClassifyQueryError(&mysql.MySQLError{Number: 1054, Message: message})
-		var invalid *interfaces.SourceQueryInvalidParameterError
-		require.ErrorAs(t, err, &invalid)
-		assert.Equal(t, want, invalid.DriverColumn, message)
-		// The physical name is never rendered until it is mapped to a public name.
-		detail, _ := interfaces.RequestSideQueryError(err)
-		assert.Equal(t, "query references an unknown column", detail)
-	}
-}

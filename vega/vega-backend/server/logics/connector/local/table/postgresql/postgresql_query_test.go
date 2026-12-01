@@ -838,18 +838,3 @@ func TestPostgresqlConnectorOpenSQLBuilder(t *testing.T) {
 		require.ErrorAs(t, err, &invalid)
 	})
 }
-
-func TestClassifyQueryErrorUnknownColumnName(t *testing.T) {
-	for message, want := range map[string]string{
-		`column "native_name" does not exist`:  "native_name",
-		`column t0.native_name does not exist`: "native_name",
-		"private source column details":        "",
-	} {
-		err := (&PostgresqlConnector{}).ClassifyQueryError(&pq.Error{Code: "42703", Message: message})
-		var invalid *interfaces.SourceQueryInvalidParameterError
-		require.ErrorAs(t, err, &invalid)
-		assert.Equal(t, want, invalid.DriverColumn, message)
-		detail, _ := interfaces.RequestSideQueryError(err)
-		assert.Equal(t, "query references an unknown column", detail)
-	}
-}
