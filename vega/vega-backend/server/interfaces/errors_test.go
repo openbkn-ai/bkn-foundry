@@ -217,3 +217,18 @@ func TestOutputFieldError(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownColumnDetail(t *testing.T) {
+	named := fmt.Errorf("execute: %w", NewUnknownColumnError("t0.projectname", nil))
+	if reason, ok := RequestSideQueryError(named); !ok || reason != `query references an unknown column "t0.projectname"` {
+		t.Errorf("named unknown column = %q, %t", reason, ok)
+	}
+	hidden := NewDriverUnknownColumnError("native_name", errors.New("private driver detail"))
+	if reason, _ := RequestSideQueryError(hidden); reason != "query references an unknown column" {
+		t.Errorf("driver column leaked: %q", reason)
+	}
+	hidden.Column = "name"
+	if reason, _ := RequestSideQueryError(hidden); reason != `query references an unknown column "name"` || strings.Contains(reason, "private") {
+		t.Errorf("mapped driver column = %q", reason)
+	}
+}
