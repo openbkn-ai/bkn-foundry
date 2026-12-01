@@ -6,6 +6,7 @@ package binding
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -127,7 +128,7 @@ func TestBindColumns(t *testing.T) {
 			assert.Equal(t, interfaces.SourceQueryInvalidParameterUnknownColumn, failure.Reason)
 			detail, invalid := interfaces.RequestSideQueryError(err)
 			assert.True(t, invalid)
-			assert.Equal(t, "query references an unknown column", detail)
+			assert.True(t, strings.HasPrefix(detail, "query references an unknown column"), detail)
 			assert.Nil(t, failure.Cause)
 		})
 	}
@@ -268,6 +269,26 @@ func TestBindColumns(t *testing.T) {
 			assert.Equal(t, test.want, text)
 		}
 	})
+}
+
+func TestBindColumnsNamesUnknownColumn(t *testing.T) {
+	for sql, want := range map[string]string{
+		"SELECT missing FROM {{a}}":         `query references an unknown column "missing"`,
+		"SELECT a.projectname FROM {{a}} a": `query references an unknown column "a.projectname"`,
+		"SELECT x.* FROM {{a}} a":           `query references an unknown column "x.*"`,
+		"SELECT 1 FROM {{a}} WHERE ID=1":    `query references an unknown column "ID"`,
+	} {
+		detail, invalid := interfaces.RequestSideQueryError(BindColumns(mustParse(t, sql), columnTestResources()))
+		assert.True(t, invalid, sql)
+		assert.Equal(t, want, detail, sql)
+	}
+}
+
+func mustParse(t *testing.T, sql string) *sb.SelectBuilder {
+	t.Helper()
+	query, err := compiler.ParseSQL(sql)
+	require.NoError(t, err)
+	return query
 }
 
 func columnTestResources() map[string]*interfaces.Resource {
