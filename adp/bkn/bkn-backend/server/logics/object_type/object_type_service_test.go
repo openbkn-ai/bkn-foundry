@@ -1960,7 +1960,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
 
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldBeNil)
 		})
 
@@ -1976,7 +1976,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(common.ErrRowNotFound)
 			smock.ExpectRollback()
 
-			err := service.UpdateDataProperties(ctx, objectType, []*interfaces.DataProperty{{Name: "prop1"}})
+			err := service.UpdateDataProperties(ctx, objectType, []*interfaces.DataProperty{{Name: "prop1"}}, false)
 			httpErr := err.(*httperrors.HTTPError)
 			So(httpErr.HTTPCode, ShouldEqual, http.StatusNotFound)
 			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_ObjectType_ObjectTypeNotFound)
@@ -2008,7 +2008,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
 
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldBeNil)
 		})
 
@@ -2025,7 +2025,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 403, berrors.BknBackend_InternalError_CheckPermissionFailed))
 
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldNotBeNil)
 		})
 
@@ -2054,7 +2054,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectCommit()
 
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldNotBeNil)
 		})
 
@@ -2084,7 +2084,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectCommit()
 
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldNotBeNil)
 		})
 
@@ -2113,7 +2113,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
-			err := service.UpdateDataProperties(ctx, objectType, dataProperties)
+			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldBeNil)
 			So(len(objectType.DataProperties), ShouldEqual, 2)
 		})

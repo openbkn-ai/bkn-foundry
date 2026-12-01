@@ -30,7 +30,7 @@ paths:
         Cluster-internal endpoint used by bkn-backend after it derives a binding target from the
         candidate model. The caller identity is the effective delegator returned by bkn-safe
         preflight. Vega rechecks exactly the requested `view_detail` or `query_data` operation and
-        returns only the resource identity, name, and schema. It does not expose the unrestricted
+        returns only the resource identity, name, category, and schema. It does not expose the unrestricted
         internal resource detail API.
       parameters:
         - $ref: "#/components/parameters/ResourceID"
@@ -342,6 +342,12 @@ components:
           type: string
         name:
           type: string
+        category:
+          type: string
+          description: |
+            The resource category, such as `table` or `dataset`. bkn-backend checks a
+            property's mapped field against `schema_definition` only for resources read
+            through SQL, whose statements bind to exactly these field names.
         schema_definition:
           type: array
           items:

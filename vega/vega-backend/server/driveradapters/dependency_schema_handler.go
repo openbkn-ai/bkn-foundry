@@ -19,7 +19,8 @@ import (
 )
 
 // GetResourceSchemaForDependency returns only the schema needed for strict
-// model validation. It checks the exact operation declared by the binding
+// model validation, with the category that says whether the schema's field
+// names are the ones a SQL statement binds to. It checks the exact operation declared by the binding
 // source and never exposes the unrestricted internal resource read.
 func (r *restHandler) GetResourceSchemaForDependency(c *gin.Context) {
 	ctx, span := oteltrace.StartServerSpan(c)
@@ -64,6 +65,6 @@ func (r *restHandler) GetResourceSchemaForDependency(c *gin.Context) {
 	}
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
 	rest.ReplyOK(c, http.StatusOK, map[string]any{
-		"id": resource.ID, "name": resource.Name, "schema_definition": schema,
+		"id": resource.ID, "name": resource.Name, "category": resource.Category, "schema_definition": schema,
 	})
 }

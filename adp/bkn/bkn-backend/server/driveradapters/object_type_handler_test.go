@@ -502,7 +502,7 @@ func Test_ObjectTypeRestHandler_UpdateDataProperties(t *testing.T) {
 					OTName: "object1",
 				},
 			}, nil)
-			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(nil)
 
 			reqParamByte, _ := jsoncodec.Marshal(requestData)
 			req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(reqParamByte))
@@ -521,7 +521,7 @@ func Test_ObjectTypeRestHandler_UpdateDataProperties(t *testing.T) {
 					OTName: "object1",
 				},
 			}, nil)
-			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any(), false).Return(nil)
 
 			reqParamByte, _ := jsoncodec.Marshal(requestData)
 			req := httptest.NewRequest(http.MethodPut, url+"?strict_mode=false", bytes.NewReader(reqParamByte))

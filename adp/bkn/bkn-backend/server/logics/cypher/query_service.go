@@ -1102,12 +1102,6 @@ type resourceSource struct {
 	catalog  string
 }
 
-// nonSQLCategories are the resource categories vega-backend cannot read as
-// SQL; a table or a logical view is read through a SQL connector.
-var nonSQLCategories = map[string]bool{
-	"dataset": true, "index": true, "file": true, "fileset": true, "api": true, "metric": true, "topic": true,
-}
-
 // outsideSQL reports a plan whose resources are known not to be readable as
 // one SQL statement: one of them is not in a SQL data source, or they are in
 // more than one. Where a resource lives is read from vega-backend once and
@@ -1141,7 +1135,7 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 			continue
 		}
 		source := value.(resourceSource)
-		if nonSQLCategories[source.category] {
+		if logics.NonSQLResourceCategories[source.category] {
 			return true
 		}
 		catalogs[source.catalog] = true

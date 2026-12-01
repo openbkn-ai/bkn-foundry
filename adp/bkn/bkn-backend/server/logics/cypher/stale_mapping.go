@@ -17,6 +17,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
 // A property can keep a mapping to a field its resource no longer has: the column was
@@ -28,8 +29,9 @@ import (
 //
 // A read that failed at its data source is therefore checked against the resources' own
 // fields, and a property whose mapped field is not among them is named. Only a failed
-// read pays for the lookup. Only resources in a SQL data source are checked: a dataset or
-// an index may serve a mapped field that is not a top-level field of its schema.
+// read pays for the lookup. Only resources in a SQL data source are checked, as
+// logics.MappingFields judges them; saving a definition refuses such a mapping by the
+// same judgement (#3516), so what is found here went stale after it was saved.
 
 // explainSourceFailure names the properties whose mappings no longer match their
 // resources when a run failed or was refused without a reason the caller can act on.
@@ -117,14 +119,9 @@ func (s *cypherQueryService) staleMappings(ctx context.Context, compiled *compil
 	}
 	var stale []StaleMapping
 	for _, resource := range resources {
-		if resource == nil || len(resource.SchemaDefinition) == 0 || nonSQLCategories[resource.Category] {
+		fields := logics.MappingFields(resource)
+		if fields == nil {
 			continue
-		}
-		fields := make(map[string]bool, len(resource.SchemaDefinition))
-		for _, field := range resource.SchemaDefinition {
-			if field != nil {
-				fields[field.Name] = true
-			}
 		}
 		for _, mapped := range byResource[resource.ID] {
 			if !fields[mapped.field] {

@@ -48,3 +48,33 @@ func TestObjectTypeInsertValuesDropsFilterable(t *testing.T) {
 		t.Error("an absent property list became an empty one")
 	}
 }
+
+// mapped_field_missing is projected from the bound resource's schema while
+// responding (#3516); a detail saved back must not store it.
+func TestObjectTypeInsertValuesDropsMappedFieldMissing(t *testing.T) {
+	objectType := &interfaces.ObjectType{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+		DataProperties: []*interfaces.DataProperty{
+			{Name: "project", Type: "string", MappedField: &interfaces.Field{Name: "projectname"}, MappedFieldMissing: true},
+		},
+	}}
+
+	values, err := objectTypeInsertValues(objectType)
+	if err != nil {
+		t.Fatalf("objectTypeInsertValues: %v", err)
+	}
+	var stored string
+	for _, value := range values {
+		if bytes, ok := value.([]byte); ok && strings.Contains(string(bytes), "projectname") {
+			stored = string(bytes)
+		}
+	}
+	if stored == "" {
+		t.Fatalf("no stored data properties among %v", values)
+	}
+	if strings.Contains(stored, "mapped_field_missing") {
+		t.Errorf("stored data properties = %s, want no mapped_field_missing", stored)
+	}
+	if !objectType.DataProperties[0].MappedFieldMissing {
+		t.Error("the caller's property lost its mapped_field_missing")
+	}
+}
