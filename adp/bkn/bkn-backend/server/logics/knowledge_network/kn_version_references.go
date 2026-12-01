@@ -87,6 +87,12 @@ func brokenReferences(kn *interfaces.KN, members []interfaces.ConceptGroupRelati
 		}
 	}
 	for _, s := range schedules {
+		// The platform's schedule of a record-event action type follows the action type: it is
+		// removed after the publish or the switch that drops the action type, and nobody can
+		// delete it before, so it never blocks one.
+		if s.PlatformKept() {
+			continue
+		}
 		if !actions[s.ActionTypeID] {
 			broken(interfaces.MODULE_TYPE_ACTION_SCHEDULE, s.ID, "action type %s does not exist", s.ActionTypeID)
 		}
