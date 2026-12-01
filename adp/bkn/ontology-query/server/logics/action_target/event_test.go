@@ -19,6 +19,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/condition"
+	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces"
 	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces/mock"
 )
@@ -609,5 +610,33 @@ func TestDependencyReasonKeepsMetricPermissionDetailAsText(t *testing.T) {
 	want := "Public.Forbidden: " + detail + " (HTTP 403)"
 	if got := DependencyReason(err); got != want {
 		t.Fatalf("dependency reason = %q, want %q", got, want)
+	}
+}
+
+func TestASelectionWaitingForADependencyIsNotTheRulesFault(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		unavailable bool
+	}{
+		{"the proxy still catches up", httperrors.NewHTTPError(context.Background(), http.StatusServiceUnavailable,
+			oerrors.OntologyQuery_Proxy_SyncPending).WithErrorDetails("knowledge network proxy synchronization is pending"), true},
+		{"the query refuses the condition", httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
+			oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter), false},
+		{"the caller may not read", httperrors.NewHTTPError(context.Background(), http.StatusForbidden,
+			httperrors.PublicError_Forbidden), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector, m := newSelector(t, 10)
+			m.objects.EXPECT().ScanObjectsByObjectTypeID(gomock.Any(), gomock.Any(), 10).Return(interfaces.Objects{}, tc.err)
+			_, err := selector.Select(context.Background(), "kn", "main", eventAction(), CheckClock{At: checkAt, Location: shanghai})
+			var refused *SelectionError
+			if !errors.As(err, &refused) || refused.Unavailable != tc.unavailable {
+				t.Fatalf("got %#v, want a selection error with Unavailable %v", err, tc.unavailable)
+			}
+			if !strings.HasPrefix(refused.Reason, "query purchase_order by the condition: ") {
+				t.Errorf("reason %q keeps what the selection did and what the dependency said", refused.Reason)
+			}
+		})
 	}
 }
