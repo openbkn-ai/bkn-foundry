@@ -269,26 +269,21 @@ func TestBindColumns(t *testing.T) {
 			assert.Equal(t, test.want, text)
 		}
 	})
-}
 
-func TestBindColumnsNamesUnknownColumn(t *testing.T) {
-	for sql, want := range map[string]string{
-		"SELECT missing FROM {{a}}":         `query references an unknown column "missing"`,
-		"SELECT a.projectname FROM {{a}} a": `query references an unknown column "a.projectname"`,
-		"SELECT x.* FROM {{a}} a":           `query references an unknown column "x.*"`,
-		"SELECT 1 FROM {{a}} WHERE ID=1":    `query references an unknown column "ID"`,
-	} {
-		detail, invalid := interfaces.RequestSideQueryError(BindColumns(mustParse(t, sql), columnTestResources()))
-		assert.True(t, invalid, sql)
-		assert.Equal(t, want, detail, sql)
-	}
-}
-
-func mustParse(t *testing.T, sql string) *sb.SelectBuilder {
-	t.Helper()
-	query, err := compiler.ParseSQL(sql)
-	require.NoError(t, err)
-	return query
+	t.Run("an unknown column is named as the caller wrote it", func(t *testing.T) {
+		for sql, want := range map[string]string{
+			"SELECT missing FROM {{a}}":         `query references an unknown column "missing"`,
+			"SELECT a.projectname FROM {{a}} a": `query references an unknown column "a.projectname"`,
+			"SELECT x.* FROM {{a}} a":           `query references an unknown column "x.*"`,
+			"SELECT 1 FROM {{a}} WHERE ID=1":    `query references an unknown column "ID"`,
+		} {
+			query, err := compiler.ParseSQL(sql)
+			require.NoError(t, err)
+			detail, invalid := interfaces.RequestSideQueryError(BindColumns(query, columnTestResources()))
+			assert.True(t, invalid, sql)
+			assert.Equal(t, want, detail, sql)
+		}
+	})
 }
 
 func columnTestResources() map[string]*interfaces.Resource {

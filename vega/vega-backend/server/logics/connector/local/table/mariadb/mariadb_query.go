@@ -85,7 +85,7 @@ func (*MariaDBConnector) ClassifyQueryError(err error) error {
 	if errors.As(err, &driverErr) {
 		switch driverErr.Number {
 		case 1054: // ER_BAD_FIELD_ERROR
-			return interfaces.NewDriverUnknownColumnError(interfaces.MySQLUnknownColumn(driverErr.Message), err)
+			return interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterUnknownColumn, err)
 		case 1052, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221,
 			1222, 1241, 1271, 1473, 1582, 1583, 1584, 3028, 3029, 3065:
 			// 歧义/重复列、语法、分组、集合列数/嵌套/字符排序规则、函数参数和排序错误；不将连接或资源失效归为输入错误。
