@@ -79,6 +79,7 @@ var objectTypeZhCN = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.BoundByActionTypes":                     "对象类被以下行动类绑定，无法删除：{{.actionTypeNames}}。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.ResourceLookupFailed":                   "获取对象类 {{.objectType}} 的资源 {{.resource}} 失败。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.ResourceNotFound":                       "对象类 {{.objectType}} 的资源 {{.resource}} 不存在。",
+		"BknBackend.ObjectType.InvalidParameter.Detail.MappedFieldsMissing":                    "对象类 {{.objectType}} 的以下属性映射的字段不在数据资源 {{.resource}} 的字段中（字段名区分大小写）：{{.properties}}。请从数据资源的字段中重新选择；如果数据源的表结构改过，先重新扫描数据资源。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.IndexStatusUpdateFailed":                "更新对象类索引状态失败。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.OldDataPropertiesMarshalFailed":         "序列化旧数据属性失败。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.OldDataPropertiesUnmarshalFailed":       "反序列化旧数据属性失败。",

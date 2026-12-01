@@ -79,6 +79,7 @@ var objectTypeEnUS = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.BoundByActionTypes":                     "The object type is bound by the following action types and cannot be deleted: {{.actionTypeNames}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.ResourceLookupFailed":                   "Failed to retrieve resource {{.resource}} for object type {{.objectType}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.ResourceNotFound":                       "Resource {{.resource}} for object type {{.objectType}} does not exist.",
+		"BknBackend.ObjectType.InvalidParameter.Detail.MappedFieldsMissing":                    "These properties of object type {{.objectType}} are mapped to fields that data resource {{.resource}} does not have (field names are case-sensitive): {{.properties}}. Choose them again from the resource's fields; if the data source's table changed, scan the resource again first.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.IndexStatusUpdateFailed":                "Failed to update the object type index status.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.OldDataPropertiesMarshalFailed":         "Failed to serialize the existing data properties.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.OldDataPropertiesUnmarshalFailed":       "Failed to deserialize the existing data properties.",

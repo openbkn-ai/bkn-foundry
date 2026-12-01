@@ -71,7 +71,7 @@ func TestGetResourceSchemaUsesResolvedDelegatorAndOperation(t *testing.T) {
 		DoAndReturn(func(_ context.Context, _ string, params url.Values, headers map[string]string) (int, []byte, error) {
 			gotHeaders = headers
 			assert.Equal(t, interfaces.OPERATION_TYPE_QUERY_DATA, params.Get("operation"))
-			return http.StatusOK, []byte(`{"id":"resource-1","name":"orders","schema_definition":[{"name":"order_id","type":"integer"}]}`), nil
+			return http.StatusOK, []byte(`{"id":"resource-1","name":"orders","category":"table","schema_definition":[{"name":"order_id","type":"integer"}]}`), nil
 		})
 
 	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
@@ -91,6 +91,7 @@ func TestGetResourceSchemaUsesResolvedDelegatorAndOperation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resource)
 	assert.Equal(t, "orders", resource.Name)
+	assert.Equal(t, "table", resource.Category)
 	assert.Equal(t, "historical-grantor", gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_ID])
 	assert.Equal(t, interfaces.ACCESSOR_TYPE_USER, gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
 }

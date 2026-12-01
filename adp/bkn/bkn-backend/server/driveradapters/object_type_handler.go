@@ -648,7 +648,7 @@ func (r *restHandler) UpdateDataProperties(c *gin.Context) {
 	}
 
 	// Update the resource by ID.
-	err = r.ots.UpdateDataProperties(ctx, objectType, requestData.Entries)
+	err = r.ots.UpdateDataProperties(ctx, objectType, requestData.Entries, strictMode)
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 

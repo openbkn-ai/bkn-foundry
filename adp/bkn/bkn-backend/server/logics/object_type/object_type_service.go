@@ -139,6 +139,9 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 				}
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
 			}
+			if err := missingMappedFieldsError(ctx, objectType, res, objectType.DataProperties); err != nil {
+				return err
+			}
 		default:
 			return logics.UnsupportedObjectTypeDataSourceError(ctx, objectType.OTID, objectType.DataSource.Type)
 		}
@@ -197,6 +200,31 @@ func (ots *objectTypeService) CheckObjectTypeExistByName(ctx context.Context,
 
 	span.SetStatus(codes.Ok, "")
 	return otID, exist, nil
+}
+
+// missingMappedFieldsError refuses properties mapped to a field the resource does not have,
+// listing each as property (field): a misspelt name or one whose case differs saves, then
+// every read of the property fails at the data source (#3516). A resource whose fields
+// cannot tell (logics.MappingFields) refuses nothing.
+func missingMappedFieldsError(ctx context.Context, objectType *interfaces.ObjectType,
+	resource *interfaces.VegaResource, properties []*interfaces.DataProperty) error {
+	missing := logics.MissingMappedFields(properties, logics.MappingFields(resource))
+	if len(missing) == 0 {
+		return nil
+	}
+	names := make([]string, len(missing))
+	for i, property := range missing {
+		names[i] = fmt.Sprintf("%s (%s)", property.Name, property.MappedField.Name)
+	}
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+		"BknBackend.ObjectType.InvalidParameter.Detail.MappedFieldsMissing", map[string]any{
+			"objectType": objectType.OTName, "resource": resource.Name, "properties": strings.Join(names, ", "),
+		})
+	if renderErr != nil {
+		logger.Errorf("localized message rendering failed: %v", renderErr)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+		WithErrorDetails(localizedText)
 }
 
 func (ots *objectTypeService) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
@@ -1368,7 +1396,7 @@ func (ots *objectTypeService) updateObjectType(ctx context.Context, tx *sql.Tx,
 
 // Update object type data properties.
 func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
-	objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty) error {
+	objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty, strictMode bool) error {
 
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update object type")
 	defer span.End()
@@ -1414,6 +1442,11 @@ func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
 	}
 	if err := ots.checkNetworkDeclarations(ctx, objectType); err != nil {
 		return err
+	}
+	if strictMode {
+		if err := ots.checkUpdatedMappedFields(ctx, objectType, dataProperties); err != nil {
+			return err
+		}
 	}
 
 	bknObj := logics.ToBKNObjectType(objectType)
@@ -1476,6 +1509,28 @@ func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
 
 	span.SetStatus(codes.Ok, "")
 	return nil
+}
+
+// checkUpdatedMappedFields refuses the updated properties mapped to a field the bound
+// resource does not have. Only those are checked: another property whose mapping went
+// stale is the detail's to show, and must not block this update. The resource is read as
+// strict validation reads it; a failed read leaves the check out, as the update does not
+// depend on it otherwise.
+func (ots *objectTypeService) checkUpdatedMappedFields(ctx context.Context, objectType *interfaces.ObjectType,
+	updated []*interfaces.DataProperty) error {
+	if objectType.DataSource == nil || objectType.DataSource.ID == "" ||
+		objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE || logics.KeepsResource(objectType) {
+		return nil
+	}
+	lookupCtx := interfaces.WithDependencyBindingScope(ctx, objectType.KNID,
+		interfaces.MODULE_TYPE_OBJECT_TYPE, objectType.OTID)
+	resource, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	if err != nil || resource == nil {
+		otellog.LogWarn(ctx, fmt.Sprintf("Object type [%s]'s mapped fields were not checked: its resource %s could not be read",
+			objectType.OTID, objectType.DataSource.ID))
+		return nil
+	}
+	return missingMappedFieldsError(ctx, objectType, resource, updated)
 }
 
 func (ots *objectTypeService) DeleteObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) (err error) {
@@ -2585,6 +2640,7 @@ func (ots *objectTypeService) processObjectTypeDetails(ctx context.Context, obje
 			// The persisted definition has no response-time index feature projection.
 			prop.IndexFeatures = nil
 			prop.Filterable = nil
+			prop.MappedFieldMissing = false
 		}
 	}
 	resource, metadataUnavailable := ots.projectObjectTypeIndexStatus(ctx, objectType, resources)
@@ -2594,6 +2650,11 @@ func (ots *objectTypeService) processObjectTypeDetails(ctx context.Context, obje
 	if objectType.DataSource != nil && objectType.DataSource.ID != "" {
 		if resource != nil {
 			objectType.DataSource.Name = resource.Name
+			// A mapping saved before it was checked, or one the resource's fields changed
+			// under since, is marked so the editor and agents can say to map it again.
+			for _, prop := range logics.MissingMappedFields(objectType.DataProperties, logics.MappingFields(resource)) {
+				prop.MappedFieldMissing = true
+			}
 			propertiesMap := logics.VegaResourceSchemaToPropertiesMap(resource)
 			indexCaps := logics.VegaResourceIndexCaps(resource)
 			featuresByField := configuredIndexFeatures(resource, objectType.IndexStatus.State)
