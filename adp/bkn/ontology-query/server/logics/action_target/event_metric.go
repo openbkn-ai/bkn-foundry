@@ -35,12 +35,12 @@ func (s *Selector) byMetric(ctx context.Context, knID, branch string, metric *in
 	}
 	if s.Queries != nil {
 		if err := s.Queries.AuthorizeObjectMetricQuery(ctx, knID, branch, metric.MetricID); err != nil {
-			return nil, selectionFailed("read metric %s: %s", metric.MetricID, DependencyReason(err))
+			return nil, dependencyFailed(err, "read metric %s", metric.MetricID)
 		}
 	}
 	execution, err := s.Models.GetObjectMetricExecutionContext(ctx, knID, branch, metric.MetricID, metric.Version)
 	if err != nil {
-		return nil, selectionFailed("read metric %s version %d: %s", metric.MetricID, metric.Version, DependencyReason(err))
+		return nil, dependencyFailed(err, "read metric %s version %d", metric.MetricID, metric.Version)
 	}
 	definition := execution.Root.Definition
 	grain := definition.ResultSemantics.StatisticalGrain
@@ -59,7 +59,7 @@ func (s *Selector) byMetric(ctx context.Context, knID, branch string, metric *in
 	}
 	data, err := s.Metrics.QueryObjectMetricDataV1(ctx, knID, branch, metric.MetricID, metric.Version, request)
 	if err != nil {
-		return nil, selectionFailed("query metric %s version %d: %s", metric.MetricID, metric.Version, DependencyReason(err))
+		return nil, dependencyFailed(err, "query metric %s version %d", metric.MetricID, metric.Version)
 	}
 	if data.Status == metricStatusUnavailable {
 		return nil, selectionFailed("metric %s version %d is unavailable", metric.MetricID, metric.Version)
@@ -218,7 +218,7 @@ func (s *Selector) checkMetricSubject(ctx context.Context, knID, branch string, 
 		TargetObjectTypeIDs: []string{dimension.ObjectTypeID, subject.OTID},
 	})
 	if err != nil {
-		return selectionFailed("read the relations of %s: %s", dimension.ObjectTypeID, DependencyReason(err))
+		return dependencyFailed(err, "read the relations of %s", dimension.ObjectTypeID)
 	}
 	matches := 0
 	for _, relation := range relations {
