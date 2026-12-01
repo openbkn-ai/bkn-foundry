@@ -2309,6 +2309,36 @@ func TestRawQueryServiceExecuteSQLBuilder(t *testing.T) {
 		})
 	}
 
+	for _, test := range []struct {
+		name         string
+		driverColumn string
+		columns      map[string]string
+		detail       string
+	}{
+		{name: "physical name mapped to public name", driverColumn: "native_name", columns: map[string]string{"native_name": "projectname"}, detail: `query references an unknown column "projectname"`},
+		{name: "unmapped physical name is omitted", driverColumn: "native_name", columns: map[string]string{}, detail: "query references an unknown column"},
+		{name: "ambiguous physical name is omitted", driverColumn: "native_name", columns: map[string]string{"native_name": ""}, detail: "query references an unknown column"},
+	} {
+		t.Run("driver unknown column: "+test.name, func(t *testing.T) {
+			svc, _, _, cf := mysqlRawServices(t)
+			connector := vmock.NewMockTableConnector(gomock.NewController(t))
+			connector.EXPECT().Close(gomock.Any()).Return(nil)
+			query := sb.Select(&sb.Column{Name: "id"})
+			failure := interfaces.NewDriverUnknownColumnError(test.driverColumn, errors.New("private source detail"))
+			executor := &builderConnector{TableConnector: connector, run: func(context.Context, *sb.SelectBuilder) (*interfaces.RawQueryResponse, error) {
+				return nil, failure
+			}}
+			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "custom-sql", gomock.Any()).Return(executor, nil)
+			_, err := svc.executeSQLBuilder(compileTestContext(), &interfaces.Catalog{ConnectorType: "custom-sql"}, query,
+				&rawSQLBuildOptions{publicColumns: test.columns}, 0)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, test.detail, httpErr.ErrorDetails)
+			assert.NotContains(t, err.Error(), "private source detail")
+		})
+	}
+
 	t.Run("invalid windows fail before connector creation", func(t *testing.T) {
 		svc, _, _, _ := mysqlRawServices(t)
 		query := sb.Select(&sb.Param{Value: 1})
