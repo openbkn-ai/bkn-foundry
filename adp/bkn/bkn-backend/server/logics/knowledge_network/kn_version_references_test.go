@@ -26,7 +26,13 @@ func TestBrokenReferences(t *testing.T) {
 		},
 	}
 	members := []interfaces.ConceptGroupRelation{{CGID: "cg", ConceptID: "a"}, {CGID: "cg", ConceptID: "gone"}}
-	schedules := []*interfaces.ActionSchedule{{ID: "s1", ActionTypeID: "free"}, {ID: "s2", ActionTypeID: "gone"}}
+	schedules := []*interfaces.ActionSchedule{
+		{ID: "s1", ActionTypeID: "free"},
+		{ID: "s2", ActionTypeID: "gone"},
+		// The platform's schedule of a deleted record-event action type: removed after the
+		// publish, and nobody can delete it before, so it is no problem.
+		{ID: "kept", ActionTypeID: "gone_recognition", Source: interfaces.ActionScheduleSourceActionType},
+	}
 	bindings := []*interfaces.CapabilityBinding{
 		{ID: "b1", Status: interfaces.CAPABILITY_STATUS_MISSING, CapabilityType: "skill", CapabilityID: "sk"},
 		{ID: "b2"}, // unknown status, for example the execution factory was unreachable

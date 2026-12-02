@@ -48,7 +48,7 @@ func (s *Selector) byCypher(ctx context.Context, knID, branch string, cypher *in
 	}
 	result, err := s.Rules.QueryCypher(ctx, knID, branch, &interfaces.CypherQueryRequest{Query: cypher.Query, Parameters: parameters})
 	if err != nil {
-		return nil, selectionFailed("the Cypher query failed: %s", DependencyReason(err))
+		return nil, dependencyFailed(err, "the Cypher query failed")
 	}
 	rowFilter := false
 	for _, impact := range result.PermissionImpacts {
@@ -185,7 +185,7 @@ func (s *Selector) byFunction(ctx context.Context, function *interfaces.ActionFu
 		Body: arguments, Timeout: eventFunctionTimeoutSeconds,
 	})
 	if err != nil {
-		return nil, selectionFailed("the function %s failed: %s", function.ToolID, DependencyReason(err))
+		return nil, dependencyFailed(err, "the function %s failed", function.ToolID)
 	}
 	table, err := tableOf(result)
 	if err != nil {

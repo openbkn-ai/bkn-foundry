@@ -12,7 +12,7 @@ info:
       [discover-schedule.yaml](discover-schedule.yaml).
     - Resource refresh: `POST /resources/{id}/discover`; see [resource.yaml](resource.yaml).
 
-    Single-resource `count_only` supports table, index, and logical_view categories.
+    Single-resource `count_only` supports table and index categories.
     Dataset counts are computed during reads; unsupported single-resource categories
     return 400 before task creation. Catalog-level count tasks skip Dataset resources
     and include them in `skipped_count`.
@@ -216,7 +216,7 @@ paths:
         catalog rather than creation of a top-level task.
 
         Metadata discovery requires `type=physical`. Logical catalogs accept only `count_only`,
-        which counts their logic views with the registered view service and skips unsupported categories.
+        which skips unsupported categories.
       requestBody:
         required: false
         content:

@@ -755,6 +755,8 @@ components:
 
             所以字段缺席只有一个含义：**对你没有受限属性**。两种来源（未绑资源、全 `full`）
             靠旁边的 `data_properties` 区分——未绑资源的对象类不下发任何属性。
+        lifecycle:
+          $ref: '#/components/schemas/Lifecycle'
         data_source_metadata_unavailable:
           type: boolean
           description: |
@@ -855,6 +857,8 @@ components:
           description: 是否由系统自动生成。
         comment:
           type: string
+        default:
+          description: 调用方没给该 input 参数时代入的默认值；没有默认值时不返回。
 
     RelationType:
       type: object
@@ -894,6 +898,29 @@ components:
           description: |
             关系映射规则。`type: direct` 时是一组起点属性到终点属性的映射。
             summary 级别不返回，用 `get_relation_types` 取。
+        importance:
+          type: string
+          enum: [primary, secondary]
+          description: 关系的重要程度；`secondary` 的关系常是主关系的备用路径，见 `fallback_for`。未声明时不返回。
+        fallback_for:
+          type: string
+          description: 本关系作为哪条关系的备用路径（该关系类的 ID）。未声明时不返回。
+        lifecycle:
+          $ref: '#/components/schemas/Lifecycle'
+
+    Lifecycle:
+      type: object
+      description: 概念的生命周期声明（BKN 规范 3.0）。没有声明时不返回。
+      properties:
+        status:
+          type: string
+          enum: [active, deprecated]
+        reason:
+          type: string
+          description: 弃用原因。
+        replaced_by:
+          type: string
+          description: 替代它的概念 ID。
 
     ObjectTypeBrief:
       type: object

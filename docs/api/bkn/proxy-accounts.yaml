@@ -5,9 +5,8 @@ info:
   description: |
     OAuth-protected governance APIs and cluster-internal runtime APIs for environment-local knowledge-network proxy mappings.
 
-    From 0.2.2 these capabilities are part of the Professional edition: in the Community edition a mapping covers
-    the data bindings of object types and relation types only. The execution targets (tool boxes, functions, MCP
-    servers, Skills) and the action, metric and event bindings are described in the Professional edition documentation, which is provided separately.
+    In the Community edition a mapping covers the data bindings of object types and relation types only:
+    resources read through `view_detail` and `query_data`.
 paths:
   /api/bkn-backend/v1/proxy-accounts:
     get:
@@ -221,7 +220,7 @@ components:
         kn_id: { type: string }
         proxy_account_id: { type: string, readOnly: true }
         proxy_account_type: { type: string, enum: [app], readOnly: true }
-        lifecycle_status: { type: string, enum: [active, disabling, archived] }
+        lifecycle_status: { type: string, enum: [active, disabling, deleting, archived] }
         version: { type: integer, format: int64 }
         sync_status: { type: string, enum: [pending, ready, failed] }
         published_model_version: { type: string }
@@ -248,7 +247,7 @@ components:
         kn_id: { type: string }
         proxy_account_id: { type: string, readOnly: true }
         proxy_account_type: { type: string, enum: [app], readOnly: true }
-        lifecycle_status: { type: string, enum: [active, disabling, archived] }
+        lifecycle_status: { type: string, enum: [active, disabling, deleting, archived] }
         last_error_code: { type: string, enum: [PROXY_SYNC_FAILED], description: Stable public summary; raw internal synchronization errors are omitted. }
         version: { type: integer, format: int64 }
         sync_status: { type: string, enum: [pending, ready, failed] }
@@ -314,11 +313,11 @@ components:
             type: object
             required: [resource_type, resource_id, operation, source_type, source_id, kn_id, binding_type, binding_id]
             properties:
-              resource_type: { type: string }
+              resource_type: { type: string, enum: [resource] }
               resource_id: { type: string }
-              operation: { type: string }
+              operation: { type: string, enum: [view_detail, query_data] }
               source_type: { type: string, enum: [kn_proxy_binding] }
               source_id: { type: string }
               kn_id: { type: string }
-              binding_type: { type: string }
+              binding_type: { type: string, enum: [object_type, relation_type] }
               binding_id: { type: string }

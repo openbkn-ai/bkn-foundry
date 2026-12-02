@@ -30,28 +30,11 @@ info:
 
     ## Knowledge-network versions
 
-    The data, schema and subgraph queries accept `kn_version` (`running`,
-    `draft` or a version number of a versioned knowledge network) and, with `kn_version=draft`,
-    `draft_revision`. Without them the running version is read. The first read of a query from
-    bkn-backend fixes the version, and every later bkn-backend call of the same query asks for
-    exactly that version, so a publish or a draft edit during a query cannot mix two versions;
-    if bkn-backend nevertheless answers from another version, the query fails with 409
-    `OntologyQuery.KNVersion.Changed`. A cursor is bound to the version it was read from: continue it
-    with the same `kn_version` (and `draft_revision`), otherwise the cursor is refused as invalid.
-    Paging never switches to the version of the cursor. The legacy `branch` parameter still accepts only
-    `main`, which means the running version.
-
-    Bkn-backend refuses a request about a version in its own words and the refusal is returned
-    unchanged, with its error code, also on endpoints that report a missing definition as 404: 404
-    `BknBackend.KNVersion.VersionNotFound`, 410 `BknBackend.KNVersion.VersionPurged`, 409
-    `BknBackend.KNVersion.DraftRevisionMismatch`, 400 `BknBackend.KNVersion.NotVersioned` or
-    `BknBackend.KNVersion.InvalidVersion`, 403 `BknBackend.KNVersion.EditionRestricted` and 409
-    `BknBackend.KNVersion.VersioningDisabling`. A malformed `kn_version` or `draft_revision`, or
-    `draft_revision` without `kn_version=draft`, is 400 `OntologyQuery.KNVersion.InvalidParameter`.
-
-    The managed proxy's grants cover the running version. A query that reads the draft or a version that is
-    not running reads data with the caller's own identity, so Vega checks the caller's own permissions on
-    the data resources instead of the proxy's.
+    The Community edition always reads the running knowledge-network model. From 0.2.2 knowledge-network
+    drafts and versions belong to the Professional edition. A legacy `kn_version` of `running`, `draft`
+    or `1` still reads the running model; any other version number is 400
+    `BknBackend.KNVersion.NotVersioned`, `draft_revision` is 403 `BknBackend.KNVersion.EditionRestricted`,
+    and a malformed `kn_version` or `draft_revision` is 400 `OntologyQuery.KNVersion.InvalidParameter`.
 security:
   - OAuth2: []
 paths:
@@ -92,8 +75,6 @@ paths:
         Proxy identities and resource IDs supplied by the client are ignored.
       operationId: getObjectTypeResourceSchema
       parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
         - name: kn_id
           in: path
           required: true
@@ -106,12 +87,6 @@ paths:
           in: query
           schema: { type: string, enum: [main], default: main }
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         '200':
           description: The schema definition only; physical resource metadata is not exposed.
           content:
@@ -138,8 +113,6 @@ paths:
         Reads a single page using limit and offset.
       operationId: getObjectTypeSampleDataViaProxy
       parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
         - name: kn_id
           in: path
           required: true
@@ -161,12 +134,6 @@ paths:
           in: query
           schema: { type: boolean, default: true }
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         '200':
           description: Object-type columns and sample entries.
           content:
@@ -193,6 +160,8 @@ paths:
                     description: 已取得的总条数。已确认零命中时返回 0，未请求或未取得时省略。
                   paging:
                     $ref: '#/components/schemas/ObjectPagingResponse'
+                  effective_permissions:
+                    $ref: '#/components/schemas/EffectivePermissions'
         '403': { description: "Caller query_data is denied, or the managed proxy lacks resource query_data (`OntologyQuery.Proxy.PermissionDenied`)." }
         '404': { description: The published object type or proxy mapping does not exist (`OntologyQuery.Proxy.MappingNotFound` for the latter). }
         '503': { description: "Proxy binding is invalid, disabled, pending, failed, or unavailable; see the stable `OntologyQuery.Proxy.*` error code." }
@@ -242,8 +211,6 @@ paths:
                   limit: 10
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -273,12 +240,12 @@ paths:
           type: boolean
         in: query
       - name: exclude_system_properties
-        description: 需要排除的系统字段列表。可选值：_instance_id（实例ID）、_instance_identity（实例唯一标识）、_display（显示值）、_score（相关性分数）。如果指定了某个字段，则在返回的对象数据中不包含该字段。可以传递多个值，例如：?exclude_system_properties=_instance_id&exclude_system_properties=_display
+        description: 需要排除的系统字段列表。可选值：_instance_id（实例ID）、_instance_identity（实例唯一标识）、_display（显示值）；其他值返回 400。如果指定了某个字段，则在返回的对象数据中不包含该字段。可以传递多个值，例如：?exclude_system_properties=_instance_id&exclude_system_properties=_display
         schema:
           type: array
           items:
             type: string
-            enum: ["_instance_id", "_instance_identity", "_display", "_score"]
+            enum: ["_instance_id", "_instance_identity", "_display"]
         style: form
         explode: true
         in: query
@@ -299,11 +266,9 @@ paths:
         required: true
       responses:
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/CursorQueryConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         "200":
           content:
             application/json:
@@ -314,8 +279,8 @@ paths:
                   value:
                     is_sorted: false
                     object_type:
-                      id: pod_has_metric_and_tool
-                      name: pod_has_metric_and_tool
+                      id: pod_with_metric_count
+                      name: pod_with_metric_count
                       tags: []
                       comment: ""
                       icon: icon-dip-suanziguanli
@@ -475,20 +440,18 @@ paths:
                         - name: pod_ip
                           value_from: property
                           value: pod_ip
-                      - name: a_action
-                        display_name: _action
-                        type: varchar
-                        comment: ""
-                        data_source:
-                          type: ""
-                          id: ""
                       primary_keys: []
                       display_key: ""
-                      creator: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                      creator:
+                        id: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                        type: user
+                        name: admin
                       create_time: 1761717480956
-                      updater: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                      updater:
+                        id: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                        type: user
+                        name: admin
                       update_time: 1761882424382
-                      IfNameModify: false
                       module_type: object_type
                     datas:
                     - pod_cluster_id: ""
@@ -513,8 +476,8 @@ paths:
                   value:
                     is_sorted: false
                     object_type:
-                      id: pod_has_metric_and_tool
-                      name: pod_has_metric_and_tool
+                      id: pod_with_metric_count
+                      name: pod_with_metric_count
                       tags: []
                       comment: ""
                       icon: icon-dip-suanziguanli
@@ -674,20 +637,18 @@ paths:
                         - name: pod_ip
                           value_from: property
                           value: pod_ip
-                      - name: a_action
-                        display_name: _action
-                        type: varchar
-                        comment: ""
-                        data_source:
-                          type: ""
-                          id: ""
                       primary_keys: []
                       display_key: ""
-                      creator: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                      creator:
+                        id: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                        type: user
+                        name: admin
                       create_time: 1761717480956
-                      updater: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                      updater:
+                        id: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                        type: user
+                        name: admin
                       update_time: 1761882424382
-                      IfNameModify: false
                       module_type: object_type
                     datas:
                     - pod_cluster_id: ""
@@ -811,8 +772,6 @@ paths:
                       target_object_type_id: comment
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         in: path
@@ -865,14 +824,8 @@ paths:
         in: header
         required: true
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
         "404":
           $ref: "#/components/responses/SubgraphNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         "200":
           content:
             application/json:
@@ -885,12 +838,12 @@ paths:
                   value:
                     objects:
                       person-870:
-                        id: person-870
-                        _instance_identities:
+                        _instance_id: person-870
+                        _instance_identity:
                           p_personid: 870
                         object_type_id: person
                         object_type_name: person
-                        display: male
+                        _display: male
                         properties:
                           p_creationdate: 2010-02-22 00:14:54.000
                           p_locationip: 91.216.206.97
@@ -901,24 +854,24 @@ paths:
                           p_gender: male
                           p_birthday: 1987-05-23
                       place-78:
-                        id: place-78
-                        _instance_identities:
+                        _instance_id: place-78
+                        _instance_identity:
                           p_placeid: 78
                         object_type_id: place
                         object_type_name: place
-                        display: Greece
+                        _display: Greece
                         properties:
                           p_placeid: 78
                           p_name: Greece
                           p_url: http://dbpedia.org/resource/Greece
                           p_type: country
                       post-4.81036361318e+11:
-                        id: post-4.81036361318e+11
-                        _instance_identities:
+                        _instance_id: post-4.81036361318e+11
+                        _instance_identity:
                           ps_postid: 481036361318
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_creationdate: 2011-04-27 04:12:24.000
                           ps_locationip: 31.216.154.26
@@ -929,12 +882,12 @@ paths:
                           ps_postid: 481036361318
                           ps_imagefile: photo481036361318.jpg
                       post-4.12316884425e+11:
-                        id: post-4.12316884425e+11
-                        _instance_identities:
+                        _instance_id: post-4.12316884425e+11
+                        _instance_identity:
                           ps_postid: 412316884425
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_content: ""
                           ps_length: 0
@@ -945,12 +898,12 @@ paths:
                           ps_browserused: Chrome
                           ps_language: ""
                       comment-2.06158448803e+11:
-                        id: comment-2.06158448803e+11
-                        _instance_identities:
+                        _instance_id: comment-2.06158448803e+11
+                        _instance_identity:
                           c_commentid: 206158448803
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Titian, stic manner cAbout Leona Lewis, tively.\
+                        _display: "About Titian, stic manner cAbout Leona Lewis, tively.\
                           \ A mulAbout Walt Disney, fornia, constAbout Sarah Palin,\
                           \ i"
                         properties:
@@ -963,12 +916,12 @@ paths:
                             \ Palin, i"
                           c_length: 111
                       comment-7.55914262659e+11:
-                        id: comment-7.55914262659e+11
-                        _instance_identities:
+                        _instance_id: comment-7.55914262659e+11
+                        _instance_identity:
                           c_commentid: 755914262659
                         object_type_id: comment
                         object_type_name: comment
-                        display: "Original of the Species is a song by rock band U2\
+                        _display: "Original of the Species is a song by rock band U2\
                           \ and the tenth track from their 2004 album, How to Dismantle\
                           \ an Atomic Bomb.About Original of the Spec"
                         properties:
@@ -981,12 +934,12 @@ paths:
                             \ U2 and the tenth track from their 2004 album, How to\
                             \ Dismantle an Atomic Bomb.About Original of the Spec"
                       comment-1.030792168521e+12:
-                        id: comment-1.030792168521e+12
-                        _instance_identities:
+                        _instance_id: comment-1.030792168521e+12
+                        _instance_identity:
                           c_commentid: 1030792168521
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Polish–Lithuanian Commonwealth, 1573; however,\
+                        _display: "About Polish–Lithuanian Commonwealth, 1573; however,\
                           \ the degree of religious freedom var"
                         properties:
                           c_commentid: 1030792168521
@@ -997,12 +950,12 @@ paths:
                             \ however, the degree of religious freedom var"
                           c_length: 88
                       comment-32485:
-                        id: comment-32485
-                        _instance_identities:
+                        _instance_id: comment-32485
+                        _instance_identity:
                           c_commentid: 32485
                         object_type_id: comment
                         object_type_name: comment
-                        display: great
+                        _display: great
                         properties:
                           c_locationip: 62.217.119.183
                           c_browserused: Firefox
@@ -1011,12 +964,12 @@ paths:
                           c_commentid: 32485
                           c_creationdate: 2010-01-23 06:20:25.000
                       post-32484:
-                        id: post-32484
-                        _instance_identities:
+                        _instance_id: post-32484
+                        _instance_identity:
                           ps_postid: 32484
                         object_type_id: post
                         object_type_name: post
-                        display: "About Augustine of Hippo,  also considered a saint,\
+                        _display: "About Augustine of Hippo,  also considered a saint,\
                           \ his feast day being celebrated on 15 June.. He carries\
                           \ the additional"
                         properties:
@@ -1031,12 +984,12 @@ paths:
                           ps_length: 121
                           ps_postid: 32484
                       person-555:
-                        id: person-555
-                        _instance_identities:
+                        _instance_id: person-555
+                        _instance_identity:
                           p_personid: 555
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_birthday: 1981-11-08
                           p_creationdate: 2010-01-08 06:41:35.000
@@ -1047,35 +1000,35 @@ paths:
                           p_lastname: Yang
                           p_gender: female
                       place-1456:
-                        id: place-1456
-                        _instance_identities:
+                        _instance_id: place-1456
+                        _instance_identity:
                           p_placeid: 1456
                         object_type_id: place
                         object_type_name: place
-                        display: Europe
+                        _display: Europe
                         properties:
                           p_name: Europe
                           p_url: http://dbpedia.org/resource/Europe
                           p_type: continent
                           p_placeid: 1456
                       tag-1672:
-                        id: tag-1672
-                        _instance_identities:
+                        _instance_id: tag-1672
+                        _instance_identity:
                           t_tagid: 1672
                         object_type_id: tag
                         object_type_name: tag
-                        display: Nicholas_II_of_Russia
+                        _display: Nicholas_II_of_Russia
                         properties:
                           t_tagid: 1672
                           t_name: Nicholas_II_of_Russia
                           t_url: http://dbpedia.org/resource/Nicholas_II_of_Russia
                       post-3.43597402501e+11:
-                        id: post-3.43597402501e+11
-                        _instance_identities:
+                        _instance_id: post-3.43597402501e+11
+                        _instance_identity:
                           ps_postid: 343597402501
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_creationdate: 2011-01-02 19:20:12.000
                           ps_locationip: 31.177.57.251
@@ -1086,12 +1039,12 @@ paths:
                           ps_postid: 343597402501
                           ps_imagefile: photo343597402501.jpg
                       comment-32486:
-                        id: comment-32486
-                        _instance_identities:
+                        _instance_id: comment-32486
+                        _instance_identity:
                           c_commentid: 32486
                         object_type_id: comment
                         object_type_name: comment
-                        display: ok
+                        _display: ok
                         properties:
                           c_length: 2
                           c_commentid: 32486
@@ -1100,23 +1053,23 @@ paths:
                           c_browserused: Firefox
                           c_content: ok
                       tag-6:
-                        id: tag-6
-                        _instance_identities:
+                        _instance_id: tag-6
+                        _instance_identity:
                           t_tagid: 6
                         object_type_id: tag
                         object_type_name: tag
-                        display: Augustine_of_Hippo
+                        _display: Augustine_of_Hippo
                         properties:
                           t_name: Augustine_of_Hippo
                           t_url: http://dbpedia.org/resource/Augustine_of_Hippo
                           t_tagid: 6
                       person-143:
-                        id: person-143
-                        _instance_identities:
+                        _instance_id: person-143
+                        _instance_identity:
                           p_personid: 143
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_locationip: 62.217.119.183
                           p_browserused: Firefox
@@ -1127,12 +1080,12 @@ paths:
                           p_birthday: 1983-01-06
                           p_creationdate: 2010-01-06 07:19:10.000
                       person-345:
-                        id: person-345
-                        _instance_identities:
+                        _instance_id: person-345
+                        _instance_identity:
                           p_personid: 345
                         object_type_id: person
                         object_type_name: person
-                        display: male
+                        _display: male
                         properties:
                           p_lastname: Herzigová
                           p_gender: male
@@ -1143,45 +1096,45 @@ paths:
                           p_personid: 345
                           p_firstname: David
                       tag-273:
-                        id: tag-273
-                        _instance_identities:
+                        _instance_id: tag-273
+                        _instance_identity:
                           t_tagid: 273
                         object_type_id: tag
                         object_type_name: tag
-                        display: Aung_San_Suu_Kyi
+                        _display: Aung_San_Suu_Kyi
                         properties:
                           t_name: Aung_San_Suu_Kyi
                           t_url: http://dbpedia.org/resource/Aung_San_Suu_Kyi
                           t_tagid: 273
                       tag-779:
-                        id: tag-779
-                        _instance_identities:
+                        _instance_id: tag-779
+                        _instance_identity:
                           t_tagid: 779
                         object_type_id: tag
                         object_type_name: tag
-                        display: George_Frideric_Handel
+                        _display: George_Frideric_Handel
                         properties:
                           t_url: http://dbpedia.org/resource/George_Frideric_Handel
                           t_tagid: 779
                           t_name: George_Frideric_Handel
                       tag-1024:
-                        id: tag-1024
-                        _instance_identities:
+                        _instance_id: tag-1024
+                        _instance_identity:
                           t_tagid: 1024
                         object_type_id: tag
                         object_type_name: tag
-                        display: George_Orwell
+                        _display: George_Orwell
                         properties:
                           t_tagid: 1024
                           t_name: George_Orwell
                           t_url: http://dbpedia.org/resource/George_Orwell
                       post-6.87194784952e+11:
-                        id: post-6.87194784952e+11
-                        _instance_identities:
+                        _instance_id: post-6.87194784952e+11
+                        _instance_identity:
                           ps_postid: 687194784952
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_content: ""
                           ps_length: 0
@@ -1192,12 +1145,12 @@ paths:
                           ps_browserused: Firefox
                           ps_language: ""
                       comment-3.43597407147e+11:
-                        id: comment-3.43597407147e+11
-                        _instance_identities:
+                        _instance_id: comment-3.43597407147e+11
+                        _instance_identity:
                           c_commentid: 343597407147
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Stevie Wonder,  also include Talking Book,\
+                        _display: "About Stevie Wonder,  also include Talking Book,\
                           \ Innervisions and Songs in the Key of Life"
                         properties:
                           c_browserused: Firefox
@@ -1208,12 +1161,12 @@ paths:
                           c_creationdate: 2010-12-19 21:58:28.000
                           c_locationip: 41.138.42.48
                       person-318:
-                        id: person-318
-                        _instance_identities:
+                        _instance_id: person-318
+                        _instance_identity:
                           p_personid: 318
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_browserused: Internet Explorer
                           p_personid: 318
@@ -1224,36 +1177,36 @@ paths:
                           p_creationdate: 2010-01-30 23:52:35.000
                           p_locationip: 41.188.54.178
                       organisation-2941:
-                        id: organisation-2941
-                        _instance_identities:
+                        _instance_id: organisation-2941
+                        _instance_identity:
                           o_organisationid: 2941
                         object_type_id: organisation
                         object_type_name: organisation
-                        display: National_and_Kapodistrian_University_of_Athens
+                        _display: National_and_Kapodistrian_University_of_Athens
                         properties:
                           o_organisationid: 2941
                           o_type: university
                           o_name: National_and_Kapodistrian_University_of_Athens
                           o_url: http://dbpedia.org/resource/National_and_Kapodistrian_University_of_Athens
                       place-1142:
-                        id: place-1142
-                        _instance_identities:
+                        _instance_id: place-1142
+                        _instance_identity:
                           p_placeid: 1142
                         object_type_id: place
                         object_type_name: place
-                        display: Athens
+                        _display: Athens
                         properties:
                           p_url: http://dbpedia.org/resource/Athens
                           p_type: city
                           p_placeid: 1142
                           p_name: Athens
                       place-1:
-                        id: place-1
-                        _instance_identities:
+                        _instance_id: place-1
+                        _instance_identity:
                           p_placeid: 1
                         object_type_id: place
                         object_type_name: place
-                        display: China
+                        _display: China
                         properties:
                           p_type: country
                           p_placeid: 1
@@ -1708,12 +1661,12 @@ paths:
                     entries:
                     - objects:
                         comment-32487:
-                          id: comment-32487
-                          _instance_identities:
+                          _instance_id: comment-32487
+                          _instance_identity:
                             c_commentid: 32487
                           object_type_id: comment
                           object_type_name: comment
-                          display: thanks
+                          _display: thanks
                           properties:
                             c_creationdate: 2010-01-23 07:15:07.000
                             c_locationip: 62.217.119.183
@@ -1722,12 +1675,12 @@ paths:
                             c_length: 6
                             c_commentid: 32487
                         comment-32489:
-                          id: comment-32489
-                          _instance_identities:
+                          _instance_id: comment-32489
+                          _instance_identity:
                             c_commentid: 32489
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Johnny Depp, . Depp has gained acclaim for\
+                          _display: "About Johnny Depp, . Depp has gained acclaim for\
                             \ his portrayals of people such as Ed Woo"
                           properties:
                             c_commentid: 32489
@@ -1738,12 +1691,12 @@ paths:
                               \ for his portrayals of people such as Ed Woo"
                             c_length: 88
                         comment-32490:
-                          id: comment-32490
-                          _instance_identities:
+                          _instance_id: comment-32490
+                          _instance_identity:
                             c_commentid: 32490
                           object_type_id: comment
                           object_type_name: comment
-                          display: right
+                          _display: right
                           properties:
                             c_browserused: Firefox
                             c_content: right
@@ -1752,12 +1705,12 @@ paths:
                             c_creationdate: 2010-01-23 17:39:22.000
                             c_locationip: 62.217.119.183
                         comment-32492:
-                          id: comment-32492
-                          _instance_identities:
+                          _instance_id: comment-32492
+                          _instance_identity:
                             c_commentid: 32492
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Gold Cobra, which featured the single Shotgun\
+                          _display: "About Gold Cobra, which featured the single Shotgun\
                             \ and received mixed to p"
                           properties:
                             c_commentid: 32492
@@ -1768,12 +1721,12 @@ paths:
                               \ Shotgun and received mixed to p"
                             c_length: 75
                         comment-32486:
-                          id: comment-32486
-                          _instance_identities:
+                          _instance_id: comment-32486
+                          _instance_identity:
                             c_commentid: 32486
                           object_type_id: comment
                           object_type_name: comment
-                          display: ok
+                          _display: ok
                           properties:
                             c_commentid: 32486
                             c_creationdate: 2010-01-23 08:14:18.000
@@ -1782,12 +1735,12 @@ paths:
                             c_content: ok
                             c_length: 2
                         comment-32485:
-                          id: comment-32485
-                          _instance_identities:
+                          _instance_id: comment-32485
+                          _instance_identity:
                             c_commentid: 32485
                           object_type_id: comment
                           object_type_name: comment
-                          display: great
+                          _display: great
                           properties:
                             c_commentid: 32485
                             c_creationdate: 2010-01-23 06:20:25.000
@@ -1796,12 +1749,12 @@ paths:
                             c_content: great
                             c_length: 5
                         comment-32488:
-                          id: comment-32488
-                          _instance_identities:
+                          _instance_id: comment-32488
+                          _instance_identity:
                             c_commentid: 32488
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Charlton Heston,  later supported conservative\
+                          _display: "About Charlton Heston,  later supported conservative\
                             \ Republican policies and w"
                           properties:
                             c_content: "About Charlton Heston,  later supported conservative\
@@ -1812,12 +1765,12 @@ paths:
                             c_locationip: 62.217.119.183
                             c_browserused: Firefox
                         comment-32491:
-                          id: comment-32491
-                          _instance_identities:
+                          _instance_id: comment-32491
+                          _instance_identity:
                             c_commentid: 32491
                           object_type_id: comment
                           object_type_name: comment
-                          display: great
+                          _display: great
                           properties:
                             c_content: great
                             c_length: 5
@@ -1826,12 +1779,12 @@ paths:
                             c_locationip: 175.103.89.192
                             c_browserused: Firefox
                         comment-32494:
-                          id: comment-32494
-                          _instance_identities:
+                          _instance_id: comment-32494
+                          _instance_identity:
                             c_commentid: 32494
                           object_type_id: comment
                           object_type_name: comment
-                          display: right
+                          _display: right
                           properties:
                             c_browserused: Firefox
                             c_content: right
@@ -1840,12 +1793,12 @@ paths:
                             c_creationdate: 2010-01-23 07:06:10.000
                             c_locationip: 62.217.119.183
                         comment-32493:
-                          id: comment-32493
-                          _instance_identities:
+                          _instance_id: comment-32493
+                          _instance_identity:
                             c_commentid: 32493
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Gold Cobra,  full original lineup since\
+                          _display: "About Gold Cobra,  full original lineup since\
                             \ 2000's Chocolate StarfisAbout 12 X 5, ure R&B covers;\
                             \ how"
                           properties:
@@ -1934,8 +1887,6 @@ paths:
                       ps_postid: 481036361318
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -1978,14 +1929,8 @@ paths:
         in: query
         required: false
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/NotFound"
         "200":
           description: 成功返回关系子图
           content:
@@ -2066,7 +2011,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PropertyQueryBody'
             examples:
-              含指标、工具的属性值查询:
+              含 Cypher 逻辑属性的属性值查询:
                 value:
                   _instance_identities:
                   - id: 1479
@@ -2076,14 +2021,9 @@ paths:
                   properties:
                   - pod_name
                   - pod_status
-                  - a_action
-                  dynamic_params:
-                    a_action:
-                      Authorization: aasssdffgg
+                  - pod_metric_count
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -2130,7 +2070,7 @@ paths:
       responses:
         "400":
           description: |
-            `kn_version` 参数错误（同 `BadKnVersion`），或逻辑属性因调用方的取值无法计算：
+            逻辑属性因调用方的取值无法计算：
             `dynamic_params` 缺少必需的 input 参数时为 `OntologyQuery.ObjectType.InvalidParameter.DynamicParams`；
             bkn-backend 拒绝 Cypher 语句或绑定进去的值时为 `OntologyQuery.ObjectType.InvalidParameter`，
             `error_details` 是 bkn-backend 给出的原因。多个逻辑属性失败时返回第一个；
@@ -2140,18 +2080,14 @@ paths:
               schema:
                 $ref: '../_shared/errors.yaml#/components/schemas/Error'
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/NotFound"
         "200":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObjectPropertiesValuesResponse'
               examples:
-                请求工具属性:
+                请求 Cypher 逻辑属性:
                   value:
                     is_sorted: false
                     datas:
@@ -2159,12 +2095,12 @@ paths:
                       pod_status: Succeeded
                       pod_name: communication-config-679xd
                       pod_ip: 192.169.37.60
-                      a_action: {}
+                      pod_metric_count: 3
                     - id: 1480
                       pod_name: content-data-lake-dm-pre-verify-gr2gj
                       pod_ip: 192.169.37.72
                       pod_status: Succeeded
-                      a_action: {}
+                      pod_metric_count: 0
                     overall_ms: 2588
           description: ok
         "401":
@@ -2179,53 +2115,10 @@ components:
   securitySchemes:
     OAuth2:
       $ref: '../_shared/auth.yaml#/components/securitySchemes/OAuth2'
-  parameters:
-    KnVersion:
-      name: kn_version
-      in: query
-      required: false
-      description: |
-        The knowledge-network version to read: `running` (default), `draft`, or a version number.
-        Reading the draft needs `modify` on the network, any other version `view_detail`. On a network
-        without versioning only `running` is accepted. Do not combine it with `branch`.
-      schema:
-        type: string
-        example: draft
-    DraftRevision:
-      name: draft_revision
-      in: query
-      required: false
-      description: |
-        With `kn_version=draft`, the draft revision the query expects. A different current revision is
-        409 `BknBackend.KNVersion.DraftRevisionMismatch`. Without it the query reads the draft as it is
-        when the query starts and keeps that revision.
-      schema:
-        type: integer
-        format: int64
-        minimum: 0
   responses:
-    BadKnVersion:
+    NotFound:
       description: |
-        `OntologyQuery.KNVersion.InvalidParameter` (malformed `kn_version` or `draft_revision`, or
-        `draft_revision` without `kn_version=draft`), or a refusal of bkn-backend about the version
-        (`BknBackend.KNVersion.NotVersioned`, `BknBackend.KNVersion.InvalidVersion`), returned unchanged.
-      content:
-        application/json:
-          schema:
-            $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionNotFound:
-      description: |
-        The knowledge network, the definition or the requested version does not exist. A missing version
-        is bkn-backend's `BknBackend.KNVersion.VersionNotFound`, returned unchanged.
-      content:
-        application/json:
-          schema:
-            $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionConflict:
-      description: |
-        `BknBackend.KNVersion.DraftRevisionMismatch` (the draft is not at `draft_revision`, or changed
-        during the read), `BknBackend.KNVersion.VersioningDisabling`, or `OntologyQuery.KNVersion.Changed`
-        (two reads of the query were served from different versions).
+        The knowledge network or the definition does not exist.
       content:
         application/json:
           schema:
@@ -2238,21 +2131,13 @@ components:
         A null cursor ends the query. Retry the original cursor only if the other request fails
         and the cursor remains valid. If the original cursor is invalid and the successful
         response is unavailable, restart from the first page.
-        This status also covers knowledge network version conflicts.
       content:
         application/json:
           schema:
             $ref: '../_shared/errors.yaml#/components/schemas/Error'
     SubgraphNotFound:
       description: |
-        A knowledge network, its definition or version, or a relation type in the requested path does not exist.
-      content:
-        application/json:
-          schema:
-            $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionPurged:
-      description: |
-        `BknBackend.KNVersion.VersionPurged`. The requested version was purged and its content is gone.
+        A knowledge network, its definition, or a relation type in the requested path does not exist.
       content:
         application/json:
           schema:
@@ -2315,25 +2200,6 @@ components:
           - desc
           - asc
           type: string
-    ObjectQueryBaseOnObjectType:
-      description: 对象实例查询请求体
-      required:
-      - sort
-      - limit
-      type: object
-      properties:
-        condition:
-          $ref: '#/components/schemas/Condition'
-          description: 过滤条件
-        sort:
-          $ref: '#/components/schemas/Sort'
-          description: 排序字段，默认使用 @timestamp排序，排序方向为 desc
-        limit:
-          description: 返回的数量，默认值 10。范围 1-10000
-          type: integer
-        need_total:
-          description: 为 true 时尝试获取总数。默认 false。
-          type: boolean
     FirstObjectQuery:
       description: 单页查询或游标查询的第一次请求
       required:
@@ -2359,8 +2225,10 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 返回的数量，默认值 10。范围 1-10000
+          description: 返回的数量，必填，范围 1-10000，缺省或超出范围返回 400
           type: integer
+          minimum: 1
+          maximum: 10000
         offset:
           description: 首屏偏移量，默认为 0。
           type: integer
@@ -2416,18 +2284,14 @@ components:
       - comment
       - tags
       - kn_id
-      - groups
       - data_source
-      - data_properties
       - primary_keys
       - display_key
-      - type
       - module_type
       - branch
       - color
       - icon
-      - logic_properties
-      - concept_groups
+      - detail
       - creator
       - update_time
       - updater
@@ -2460,21 +2324,19 @@ components:
         kn_id:
           description: 业务知识网络id
           type: string
-        concept_groups:
-          description: 概念分组id
-          type: array
-          items:
-            $ref: '#/components/schemas/ConceptGroup'
+        detail:
+          description: 详细描述
+          type: string
         data_source:
           $ref: '#/components/schemas/DataSource'
           description: 数据来源
         data_properties:
-          description: 数据属性
+          description: 数据属性。无数据属性时省略
           type: array
           items:
             $ref: '#/components/schemas/DataProperty'
         logic_properties:
-          description: 逻辑属性
+          description: 逻辑属性。无逻辑属性时省略
           type: array
           items:
             $ref: '#/components/schemas/LogicProperty'
@@ -2502,19 +2364,6 @@ components:
           description: 模块类型
           enum:
           - object_type
-          type: string
-    ConceptGroup:
-      description: 概念分组
-      required:
-      - id
-      - name
-      type: object
-      properties:
-        id:
-          description: 概念分组ID
-          type: string
-        name:
-          description: 概念分组名称
           type: string
     DataProperty:
       description: 数据属性
@@ -2656,8 +2505,10 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 返回的数量，默认值 10。范围 1-10000
+          description: 返回的数量，必填，范围 1-10000，缺省或超出范围返回 400
           type: integer
+          minimum: 1
+          maximum: 10000
         offset:
           description: 沿用首页的偏移量，默认为 0。
           type: integer
@@ -2730,8 +2581,11 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: "对象类获取对象数量的限制,默认10"
+          description: "对象类获取对象数量的限制，默认 1000，范围 1-10000"
           type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1000
         offset:
           description: 跳过的起点对象数，仅用于路径首个节点。
           type: integer
@@ -2781,12 +2635,14 @@ components:
           description: |
             路径的边集合，沿着路径顺序出现的边。边上引用的关系类类型可为 direct、data_view 或 filtered_cross_join（分侧过滤全连接，FCJ）；
             FCJ 边在子图查询中按该关系类在知识网络中的 `mapping_rules`（`source_condition` / `target_condition`）与引擎策略展开。
+            每条路径最多 10 条边，超过返回 400。
           type: array
           items:
             $ref: '#/components/schemas/TypeEdge'
         limit:
-          description: 当前路径返回的路径数量的限制。默认10
+          description: 当前路径返回的路径数量的限制。默认 2000
           type: integer
+          default: 2000
     ObjectSubGraphResponse:
       description: 对象子图
       required:
@@ -2820,6 +2676,13 @@ components:
           type: array
           items:
             type: string
+        current_path_number:
+          description: 本次返回的对象关系路径数量
+          type: integer
+        overall_ms:
+          description: 本次请求的总耗时，毫秒。基于路径的子图（relation_path）在 entries 的每一项里恒为 0
+          type: integer
+          format: int64
     ObjectSubGraphWithTypePathsResponse:
       description: 基于路径获取对象子图的返回体
       type: array
@@ -2848,12 +2711,12 @@ components:
           items:
             $ref: '#/components/schemas/RelationTypePath'
     ObjectDataResponse:
-      description: 节点（对象类）信息
+      description: 对象实例查询结果
       required:
-      - groups
-      - type
       - datas
       - is_sorted
+      - paging
+      - overall_ms
       type: object
       properties:
         query_source:
@@ -2888,6 +2751,20 @@ components:
         row_filter_applied:
           description: 为 true 表示调用者生效的行访问范围收窄了本次查询，结果可能不包含全部数据；不返回具体过滤条件。未受行范围限制时省略该字段。
           type: boolean
+        overall_ms:
+          description: 本次请求的总耗时，毫秒
+          type: integer
+          format: int64
+        effective_permissions:
+          $ref: '#/components/schemas/EffectivePermissions'
+    EffectivePermissions:
+      description: |
+        当前调用者对该对象类各属性的有效访问级别，键为属性名：`full` 可取原值并可作过滤条件，`masked` 取到脱敏值，
+        `schema` 只能看到字段定义、取不到值，`none` 的属性不会出现在响应里。调用者没有受限属性时可能省略。
+      type: object
+      additionalProperties:
+        type: string
+        enum: [none, schema, masked, full]
     ObjectPagingResponse:
       description: 对象查询分页状态。末页时两个字段均为 null。
       type: object
@@ -2907,14 +2784,17 @@ components:
           format: int64
           description: cursor 的 Unix 到期时间戳（秒），取 ontology-query 与下游分页租约中较早者。
     ObjectPropertiesValuesResponse:
-      description: 节点（对象类）信息
+      description: 对象属性值查询结果
       required:
-      - groups
-      - type
       - datas
       - is_sorted
+      - paging
+      - overall_ms
       type: object
       properties:
+        object_type:
+          $ref: '#/components/schemas/ObjectTypeDetail'
+          description: 对象类信息。该接口总是返回，不受 include_type_info 影响
         datas:
           description: 对象实例数据。数据属性为原值；逻辑属性为其 Cypher 语句的结果（单个标量），无结果时为 null
           type: array
@@ -2928,6 +2808,12 @@ components:
         cursor:
           description: 兼容字段；值等同于 paging.next_cursor。新调用方应使用 paging.next_cursor。
           type: string
+        overall_ms:
+          description: 本次请求的总耗时，毫秒
+          type: integer
+          format: int64
+        effective_permissions:
+          $ref: '#/components/schemas/EffectivePermissions'
     ObjectInfo:
       description: 对象信息
       type: object
@@ -2935,7 +2821,7 @@ components:
         _score:
           description: |
             match、knn 等打分查询由索引返回的真实相关性分数，不受视图字段别名映射影响。
-            普通读取、底层未返回分数，或 exclude_system_properties 排除 _score 时不返回。
+            普通读取或底层未返回分数时不返回。
           type: number
         _instance_id:
           description: 实例id。默认返回，当 exclude_system_properties 排除时，不返回。
@@ -3057,8 +2943,9 @@ components:
           - bidirectional
           type: string
         path_length:
-          description: 探索子图的路径的最大长度
+          description: 探索子图的路径的最大长度，最大为 3，超过返回 400
           type: integer
+          maximum: 3
         include_incomplete_path:
           description: 是否包含不完整的路径。默认是false，不包含，只返回完整的路径
           type: boolean
@@ -3069,8 +2956,11 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 对起点类的对象数量的限制。默认是10
+          description: 对起点类的对象数量的限制。默认 1000，范围 1-10000
           type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1000
         need_total:
           description: 为 true 时尝试获取起点对象总数。默认 false。
           type: boolean

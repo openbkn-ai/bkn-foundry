@@ -177,8 +177,7 @@ class ContextLoaderToolRef(_ToolRefBase):
 
     Deliberately carries no url: the endpoint comes from CONTEXT_LOADER_MCP_URL,
     so an agent definition can be exported and imported across environments
-    without embedding an environment address, which a type=mcp reference with a
-    hard-coded url cannot do.
+    without embedding an environment address.
     """
 
     type: Literal["context_loader"]
@@ -198,8 +197,8 @@ class ContextLoaderToolRef(_ToolRefBase):
 
 class BuiltinToolRef(_ToolRefBase):
     """Tools implemented inside bkn-agent (app/core/builtin_tools.py), built per
-    execution from its request context. Independent of MCP and the execution
-    factory; the provider is registered in code, not addressed by url."""
+    execution from its request context. The provider is registered in code, not
+    addressed by url."""
 
     type: Literal["builtin"]
     provider: str = Field(min_length=1, max_length=100)
@@ -326,7 +325,13 @@ class AgentSpec(BaseModel):
     prompt_vars_schema: Optional[dict[str, Any]] = None
     model: str = ""
     tools: list[ToolRef] = Field(default_factory=list)
-    skills: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Skill mounts. They need the Professional edition: without it, saving or importing "
+            "an agent with a non-empty list is refused with 403 BknAgent.Edition.SkillRequired."
+        ),
+    )
     limits: Optional[AgentLimits] = None
     status: Literal["draft", "published"] = "draft"
 

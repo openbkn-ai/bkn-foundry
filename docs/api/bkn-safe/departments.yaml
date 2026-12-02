@@ -3,7 +3,7 @@ info:
   title: BKN Safe department writes
   version: 0.1.0
   description: |
-    Administrator department creation and updates. Parent validation and the
+    Administrator department creation, updates, deletion and membership writes. Parent validation and the
     hierarchy mutation share a database transaction and locks across replicas.
     A rejected request leaves the department unchanged and creates no business
     audit event. Legacy cyclic data is not automatically repaired; department
@@ -103,11 +103,117 @@ paths:
                 $ref: '../_shared/errors.yaml#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteSafeDepartment
+      summary: Delete an empty department
+      description: Requires admin-dept delete permission. A department that still has child departments or member users is refused with 409.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Department deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The department does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
+        '409':
+          description: The department still has child departments or member users.
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /departments/{id}/members:
+    post:
+      operationId: addSafeDepartmentMembers
+      summary: Assign users to a department
+      description: Requires admin-dept members permission. Idempotent. If any user ID is unknown the request is refused and nothing is written.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentMembers'
+      responses:
+        '204':
+          description: Users assigned.
+        '400':
+          $ref: '#/components/responses/InvalidDepartment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The department does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: removeSafeDepartmentMembers
+      summary: Remove users from a department
+      description: Requires admin-dept members permission. Idempotent.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepartmentMembers'
+      responses:
+        '204':
+          description: Users removed.
+        '400':
+          $ref: '#/components/responses/InvalidDepartment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The department does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     OAuth2:
       $ref: '../_shared/auth.yaml#/components/securitySchemes/OAuth2'
   schemas:
+    DepartmentMembers:
+      type: object
+      required: [user_ids]
+      properties:
+        user_ids:
+          type: array
+          items:
+            type: string
     DepartmentFields:
       type: object
       properties:
