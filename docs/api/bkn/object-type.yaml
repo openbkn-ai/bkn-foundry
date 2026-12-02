@@ -1424,15 +1424,6 @@ paths:
           in: query
           schema:
             type: string
-        - name: kn_version
-          in: query
-          schema:
-            type: string
-        - name: draft_revision
-          in: query
-          schema:
-            type: integer
-            format: int64
       responses:
         '200':
           description: The saved resource ID and its mapping fields.

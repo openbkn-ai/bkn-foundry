@@ -905,13 +905,15 @@ func (ots *objectTypeService) GetObjectTypeMappingSchema(ctx context.Context, kn
 		return nil, err
 	}
 	resource, err := ots.vbs.GetResourceSchema(ctx, bound.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	userScoped := true
 	if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden {
 		resource, err = ots.readMappingSchemaByProxy(ctx, bound)
+		userScoped = false
 	}
 	notFound := httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound).
 		WithErrorDetails("bound resource schema not found")
 	if err != nil {
-		return nil, logics.MapDependencyError(ctx, err, true, notFound, berrors.BknBackend_ObjectType_InternalError)
+		return nil, logics.MapDependencyError(ctx, err, userScoped, notFound, berrors.BknBackend_ObjectType_InternalError)
 	}
 	if resource == nil {
 		return nil, notFound
@@ -970,6 +972,11 @@ func (ots *objectTypeService) readMappingSchemaByProxy(ctx context.Context, boun
 	}
 	mapping, resolved, err := ots.knProxyResolver().ResolveKNProxyBindings(ctx, bound.KNID, []interfaces.KNProxyBinding{binding})
 	if err != nil {
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) && (httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyMappingNotFound ||
+			httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyDisabled) {
+			return nil, denied
+		}
 		return nil, err
 	}
 	if mapping == nil || mapping.KNID != bound.KNID || strings.TrimSpace(mapping.ProxyAccountID) == "" ||
