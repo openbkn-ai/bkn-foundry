@@ -28,17 +28,50 @@ servers:
 security:
   - BearerAuth: []
 paths:
+  /admin/policies:
+    get:
+      operationId: listAdminResourcePolicies
+      summary: List the direct grants on one resource instance
+      description: |
+        Token-gated twin of the internal `GET /api/safe/v1/authz/policies`. Returns one
+        entry per accessor holding a direct grant on the instance; role subjects appear
+        under the role's ID and are not expanded into members, and type-wide grants are
+        absent. Model resource types (`small_model`, `large_model`) answer 404.
+      parameters:
+        - {name: resource_type, in: query, required: true, description: 'Alias `obj_type`.', schema: {type: string}}
+        - {name: resource_id, in: query, description: 'Alias `obj_id`.', schema: {type: string}}
+      responses:
+        '200':
+          description: Direct grants on the resource
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items: {$ref: '#/components/schemas/ObjectGrantSet'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {description: Missing or invalid bearer token}
+        '403': {description: Caller lacks `admin-authz:view`}
+        '404': {description: The resource type is a model type}
+        '500': {$ref: '#/components/responses/InternalError'}
   /admin/object-grants:
     get:
       operationId: listObjectGrants
       summary: List direct Core object grants
+      description: |
+        Role subjects, the public accessor, managed proxy accounts and model resource
+        types are excluded, as are type-wide grants. When `limit` is omitted every match
+        is returned; when present it defaults to 50 (a value of 0 or less) and is capped at 500.
       parameters:
         - {name: accessor_id, in: query, schema: {type: string}}
-        - {name: resource_type, in: query, schema: {type: string}}
-        - {name: resource_id, in: query, schema: {type: string}}
+        - {name: resource_type, in: query, description: 'Alias `obj_type`.', schema: {type: string}}
+        - {name: resource_id, in: query, description: 'Alias `obj_id`.', schema: {type: string}}
         - {name: search, in: query, schema: {type: string}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0}}
-        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500}}
+        - {name: limit, in: query, schema: {type: integer, maximum: 500}}
         - {name: group_by, in: query, schema: {type: string, enum: [object, grantee]}}
         - {name: include_summary, in: query, schema: {type: boolean, default: false}}
       responses:
@@ -165,47 +198,6 @@ paths:
         '401': {description: Missing or invalid bearer token}
         '403': {description: Caller lacks `admin-authz:view`}
         '500': {$ref: '#/components/responses/InternalError'}
-  /admin/enterprise-object-grants:
-    get:
-      operationId: inventoryEnterpriseObjectGrants
-      summary: Inventory classified historical Enterprise object rules
-      responses:
-        '200':
-          description: Active, dormant/experimental, and invalid entries
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [entries, total]
-                properties:
-                  entries:
-                    type: array
-                    items: {$ref: '#/components/schemas/EnterpriseInventoryEntry'}
-                  total: {type: integer, minimum: 0}
-        '401': {description: Missing or invalid bearer token}
-        '403': {description: Caller lacks `admin-authz:view`}
-        '404': {description: Enterprise management provider is absent or unavailable}
-        '500': {$ref: '#/components/responses/InternalError'}
-    delete:
-      operationId: revokeEnterpriseObjectGrant
-      summary: Revoke exactly one Enterprise Rule.ID/grant_id
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [grant_id, reason]
-              properties:
-                grant_id: {type: string, minLength: 1}
-                reason: {type: string, minLength: 1, maxLength: 512}
-      responses:
-        '204': {description: Selected Enterprise rule was revoked}
-        '400': {$ref: '#/components/responses/BadRequest'}
-        '401': {description: Missing or invalid bearer token}
-        '403': {description: Caller lacks `admin-authz:revoke`}
-        '404': {description: Enterprise management provider is absent or unavailable}
-        '500': {$ref: '#/components/responses/InternalError'}
   /me/object-grants:
     get:
       operationId: listDelegatedObjectGrants
@@ -214,10 +206,12 @@ paths:
         - name: resource_type
           in: query
           required: true
+          description: Alias `obj_type`.
           schema: {type: string, minLength: 1}
         - name: resource_id
           in: query
           required: true
+          description: Alias `obj_id`.
           schema: {type: string, minLength: 1}
       responses:
         '200':
@@ -301,10 +295,12 @@ paths:
         - name: resource_type
           in: query
           required: true
+          description: Alias `obj_type`.
           schema: {type: string, minLength: 1}
         - name: resource_id
           in: query
           required: true
+          description: Alias `obj_id`.
           schema: {type: string, minLength: 1}
         - name: search
           in: query
@@ -344,10 +340,12 @@ paths:
         - name: resource_type
           in: query
           required: true
+          description: Alias `obj_type`.
           schema: {type: string, minLength: 1}
         - name: resource_id
           in: query
           required: true
+          description: Alias `obj_id`.
           schema: {type: string, minLength: 1}
         - name: search
           in: query
@@ -494,38 +492,6 @@ components:
           properties:
             resource: {$ref: '#/components/schemas/ResourceRef'}
             operation: {type: string}
-    EnterpriseInventoryEntry:
-      type: object
-      required:
-        - grant_id
-        - rule_id
-        - accessor_id
-        - subject_type
-        - resource_type
-        - resource_id
-        - operation
-        - effect
-        - classification
-        - activation_state
-        - runtime_eligible
-      properties:
-        grant_id: {type: string}
-        rule_id: {type: string}
-        accessor_id: {type: string}
-        subject_type: {type: string, enum: [user, role, department, unknown]}
-        resource_type: {type: string}
-        resource_id: {type: string}
-        operation: {type: string}
-        effect: {type: string, enum: [allow, deny]}
-        expires_at: {type: string, format: date-time}
-        classification: {type: string}
-        activation_state:
-          type: string
-          description: Persisted lifecycle state, for example inactive, active, or revoked.
-        runtime_eligible:
-          type: boolean
-          description: True only after row and authoritative subject classification checks both pass.
-        inactive_reason: {type: string}
   responses:
     BadRequest:
       description: Invalid JSON, target, operation, bundle, or grant identity

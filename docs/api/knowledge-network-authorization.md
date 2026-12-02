@@ -7,14 +7,13 @@ Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 # Knowledge-network authorization contract
 
 This document contains only the authorization invariants shared by bkn-safe,
-bkn-backend, ontology-query, context-loader, and execution-factory. It is not an
-API reference or a design document.
+bkn-backend, ontology-query, and context-loader. It is not an API reference or
+a design document.
 
 Concrete paths, methods, fields, status codes, and error envelopes are defined
 by the service OpenAPI files:
 
 - [bkn-safe authorization](bkn-safe/authorization.yaml)
-- [bkn-safe row-filter policy management](bkn-safe-admin/row-filter-policies.yaml)
 - [BKN](bkn/)
 - [ontology-query](ontology-query/ontology-query.yaml)
 
@@ -23,7 +22,7 @@ Detailed design background and decision history belong in
 
 ## Resource references
 
-Authorization decisions use seven resource types. A knowledge network uses its
+Authorization decisions use five resource types. A knowledge network uses its
 business ID directly; every child uses the owning knowledge-network ID and its
 business ID joined by `/`.
 
@@ -33,7 +32,6 @@ business ID joined by `/`.
 | Concept group | `concept_group` | `supply_chain/core_concepts` |
 | Object type | `object_type` | `supply_chain/purchase_order` |
 | Relation type | `relation_type` | `supply_chain/order_supplier` |
-| Metric | `metric` | `supply_chain/on_time_rate` |
 | Risk type | `risk_type` | `supply_chain/delivery_delay` |
 
 The two parts of a child ID are business IDs. Do not substitute a database row
@@ -51,8 +49,6 @@ applies the following one-hop parent operation mapping:
 | `query_data` | `query_data` |
 | `modify` | `modify` |
 | `delete` | `modify` |
-| `authorize` | `authorize` |
-| `task_manage` | `task_manage` |
 
 ## Cross-service enforcement
 
@@ -63,17 +59,16 @@ applies the following one-hop parent operation mapping:
 | Create knowledge network | `knowledge_network:*:create` |
 | Modify child | `modify` on the canonical child |
 | Delete child | `delete` on every target; a batch is all-or-nothing |
-| Query object, relation, or metric data | `query_data` on every dependency resolved from the published model |
+| Query object or relation data | `query_data` on every dependency resolved from the published model |
 
 For an object-instance query, a successful base `query_data` decision is
 necessary but not sufficient when row-filter policies apply. The querying
 service resolves the authenticated caller's effective fixed-condition predicate
 through bkn-safe's cluster-internal row-filter decision endpoint and pushes that
-predicate into the data query before total calculation and pagination. The
-management API may create, replace, delete, or explain policies for a concrete
-user or role; public callers must not invoke or emulate the internal decision
-endpoint. A missing policy means no additional row restriction, never an
-additional `query_data` grant.
+predicate into the data query before total calculation and pagination. Public
+callers must not invoke or emulate the internal decision endpoint. A missing
+policy means no additional row restriction, never an additional `query_data`
+grant.
 
 ## Collection and batch consistency
 
@@ -101,12 +96,11 @@ authorization dependency is unavailable.
 Public services derive the subject from their authenticated request. Trusted
 internal calls propagate that subject through their service-to-service identity
 context. Caller-controlled payload fields never replace it. Missing, disabled,
-unknown, or unsupported subjects are denied before data access or external
-execution.
+unknown, or unsupported subjects are denied before data access.
 
 Authorization is fail-closed across service boundaries. A timeout, transport
 failure, malformed response, incomplete dependency set, or indeterminate
-decision produces no data and invokes no external target. Each service reports
+decision produces no data. Each service reports
 that failure using its own OpenAPI error contract.
 
 ## Upgrade prerequisites

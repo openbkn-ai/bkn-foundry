@@ -7,8 +7,8 @@ info:
 
     本端点执行经服务端校验和资源绑定的 SQL 或 DSL 原生查询：
 
-    - SQL 引擎（MariaDB/MySQL / PostgreSQL / SQL Server / Oracle / HANA / Doris）→ `query` 字段为 SQL 字符串
-    - 索引引擎（opensearch / elasticsearch）→ `query` 字段为 DSL JSON 对象
+    - SQL 引擎（MariaDB/MySQL / PostgreSQL）→ `query` 字段为 SQL 字符串
+    - 索引引擎（opensearch）→ `query` 字段为 DSL JSON 对象
 
     与 `POST /resources/{id}/data`（[resource-data.yaml](resource-data.yaml)）的分工：
 
@@ -29,7 +29,7 @@ info:
     JOIN（含括号连接组）、UNION / UNION ALL、DISTINCT、分组、排序和 LIMIT/OFFSET，
     并由 Resource/Catalog 对应的目标连接器生成源端 SQL 及绑定参数。
 
-    Table 和 View 统一以 `Resource.schema_definition[].name` 为唯一公开字段名称，字段、来源别名和输出别名
+    Table 统一以 `Resource.schema_definition[].name` 为唯一公开字段名称，字段、来源别名和输出别名
     精确区分大小写；不接受隐藏物理名称或源端大小写兼容。未知字段和大小写不符在访问连接器前返回安全 400。
     投影 `*` / `alias.*` 按公开 Schema 顺序展开，`COUNT(*)` 保持函数语义；空或缺失 Schema 不回退源端解析，
     但常量投影及 `COUNT(*)` 不需要字段。Table 的公开名称匹配后映射到物理列，结果仍保留公开名称。
@@ -42,39 +42,13 @@ info:
     组合查询也可作为 FROM 子查询；API 分页在组合结果上执行，need_total 统计去重及逻辑 LIMIT 后、API 分页前的行数。
     不支持 INTERSECT、EXCEPT 或跨物理 Catalog 组合。
 
-    安装 EE 并启用派生 View 能力后，`{{view_id}}` 可引用底层来源为受支持 SQL Table 的
-    `category=logical_view, logical_type=derived` 资源。View 仅发布其 schema_definition 字段，
-    `SELECT *` 按公开字段展开，固定过滤在 View 内部生效；外部查询不能引用未发布的源字段。
-    Table/View 可混合参与 JOIN、UNION 及子查询，全部展开后的物理资源须属于同一 Catalog，
-    View 自身可归属逻辑 Catalog。授权沿用既有 View/source 查询策略；不要求调用方额外取得源表直接查询权限。
-    SQL 始终由 Table 来源执行，不切换到本地索引。Index/OpenSearch 来源、复合及嵌套 View 不支持。
-    保存的 View 定义仍仅引用单一物理资源，不接收任意 SELECT、UNION 或 DSL。
-    所有查询统一保留 View 子查询，包含简单 SELECT、JOIN 与 UNION；Vega 不自行合并 SELECT 层次。
-    派生表合并、条件下推及物化由源数据库决定，不保证生成的 SELECT 层数等于实际执行计划层数。
-
-    MariaDB/MySQL、PostgreSQL、HANA、Doris、Oracle 和 SQL Server 使用明确的只读内置函数名单，涵盖常用聚合、数值、
+    MariaDB/MySQL 和 PostgreSQL 使用明确的只读内置函数名单，涵盖常用聚合、数值、
     字符串和日期函数，并在访问连接器前校验参数数量及 DISTINCT / * 的组合。
     OCTET_LENGTH 与 LENGTH 同义，返回字节长度；CHAR_LENGTH 返回字符长度。
     PostgreSQL 将 IFNULL、LENGTH、日期取值和格式等映射为 PG 表达式；
     DATE_FORMAT/STR_TO_DATE 的格式使用字面量，支持 %Y/%y/%m/%d/%H/%h/%i/%s/%S/%f/%p/%x/%v/%%。
-    HANA 支持常用数值、字符串、日期函数和 HAVING 别名映射，CHAR 接受 ASCII 整数字面量
-    （0–127）及 NULL；DATE_FORMAT/STR_TO_DATE 的字面量格式支持
-    %Y/%y/%m/%d/%H/%h/%i/%s/%S/%f/%p/%% 和常用分隔符。
-    HANA 的 CHAR_LENGTH/SUBSTRING 使用 CESU-8 字符计数，LENGTH/OCTET_LENGTH 先编码为 UTF-8，再统计二进制字节。
-    PostgreSQL 和 HANA 的 SECOND 返回去除小数部分的整数秒。
-    Doris 使用原生函数映射及 BIGINT、LARGEINT、STRING/VARCHAR、DECIMAL 等目标类型；精确 DECIMAL 支持到 38 位。
-    Oracle 19c 使用命名参数和原生 NUMBER 绑定（最多 38 位有效数字），分页使用 OFFSET/FETCH。
-    空字符串按 Oracle 规则返回 null；LENGTH/OCTET_LENGTH 使用 LENGTHB，字节数取决于源库字符集。
-    CHAR 接受 0–127 的 ASCII 整数字面量及 NULL；DATE_FORMAT/STR_TO_DATE 支持
-    %Y/%m/%d/%H/%h/%i/%s/%S/%f/%p/%%；STR_TO_DATE 格式包含完整年月日，12 小时制配合 %p。
-    日期函数支持 ISO 日期/日期时间字符串字面量（空格或 T 分隔，最多六位小数秒），动态文本使用 STR_TO_DATE 显式转换。
-    NOW/CURRENT_TIMESTAMP 支持精度 0–6。
-    SQL Server 使用 @pN 命名参数，精确 DECIMAL 最多 38 位，LIMIT 0 生成 TOP (0)，其他分页使用 TOP 或 OFFSET/FETCH。
-    SQL 通道要求兼容级别至少 110；UTF-8 字节长度使用 SQL Server 2019+ 的 UTF-8 collation。
-    CHAR_LENGTH 保留尾随空格并按 Unicode 码点计数，CONCAT 保持 NULL 传播，除法/取模的零除数返回 NULL。
-    CHAR 接受 ASCII 整数字面量及 NULL；COUNT DISTINCT 只接受一个表达式。日期格式范围见 SQL Server 验收 README。
+    PostgreSQL 的 SECOND 返回去除小数部分的整数秒。
     字段类型、隐式类型转换和分组合法性由目标数据库检查。
-    HANA 在只有 OFFSET、未设置 SQL LIMIT 时由方言生成器补充 LIMIT 2147384648；Doris 补充 LIMIT 9223372036854775807。
 
     语法、函数调用或参数校验失败返回 HTTP 400 `VegaBackend.Query.InvalidParameter`。
     通过 `error_details` 返回公共 Parser 的解析错误或目标连接器的能力错误。
@@ -82,17 +56,16 @@ info:
     Builder 通道对没有显式别名的计算表达式固定输出名称，避免参数占位符改变列名及子查询引用；
     例如 SELECT 1,2 的输出列名为 `1`、`2`。重复输出名称仍需使用不同的显式别名。
 
-    MariaDB/MySQL、PG、HANA、Doris、Oracle 和 SQL Server 的 API 分页在不修改基础 Builder 的前提下组合 SQL 自带的 LIMIT/OFFSET；
+    MariaDB/MySQL 和 PG 的 API 分页在不修改基础 Builder 的前提下组合 SQL 自带的 LIMIT/OFFSET；
     total_count 统计原始逻辑查询的结果行数。Builder cursor 要求目标表连接器支持读会话，只执行一次数据查询，在服务端保留
     同一个 Rows 和连接，续页继续扫描，不重复执行 OFFSET 查询；额外预读一行判断是否有下一页。
-    每次续页重新校验资源权限和源端元数据版本；View 查询同时复核所有分支的 View 定义及物理来源依赖。
+    每次续页重新校验资源权限和源端元数据版本。
     权限撤销或版本改变会关闭 cursor，版本改变返回
     HTTP 409。源端读取超时或结果集读取失败会终止 cursor，调用方应重新发起查询；读取前的
     临时元数据服务错误可重试。首次 HTTP 请求结束不会关闭空闲 Rows，末页、显式关闭或空闲租约
-    到期会释放结果集、事务与连接。PostgreSQL、MySQL/MariaDB 的 InnoDB 数据和 HANA 使用显式只读
-    REPEATABLE READ，Oracle 使用 READ ONLY（要求非 SYS 账号），SQL Server 使用 SNAPSHOT（源数据库须启用 `ALLOW_SNAPSHOT_ISOLATION`）。开启 need_total 时，
-    支持显式读事务的连接器先在同一事务内执行 COUNT，再打开数据结果集。Doris 的 COUNT 和数据查询分别执行，
-    数据分页仍复用同一条 SELECT 的结果集。单页查询独立执行 COUNT。
+    到期会释放结果集、事务与连接。PostgreSQL、MySQL/MariaDB 的 InnoDB 数据使用显式只读
+    REPEATABLE READ。开启 need_total 时，
+    支持显式读事务的连接器先在同一事务内执行 COUNT，再打开数据结果集。单页查询独立执行 COUNT。
 
     每个未读完的 Builder cursor 持有一个源端结果集和连接，应用的 keep_alive_sec
     仅控制会话回收，不保证源库连接在租约内持续可用。大结果集在客户端暂停读取时可能使源端写入
@@ -145,7 +118,6 @@ paths:
 
         实际执行数据源由 Resource/Catalog 确定。
         SQL 输入统一按 MySQL 语法解析，由目标连接器生成源端方言及绑定参数。
-        SQL Server 使用命名参数与原生 TOP、OFFSET/FETCH 分页，SQL Builder 通道要求数据库兼容级别至少为 110。
         投影名称必须唯一；多表 JOIN 可使用限定通配符或显式列别名。
 
         **SQL 查询能力**：单条只读 SELECT 或 UNION 查询，支持同一 Catalog 内的 `JOIN`（含括号连接组）、`WHERE`、
@@ -154,8 +126,6 @@ paths:
 
         UNION / UNION ALL 按位置组合各分支，使用首分支列名；整体排序及分页作用于组合结果。
         分支局部排序与 LIMIT 使用括号限定；UNION DISTINCT 与 UNION 同义。全部分支必须通过资源权限与同物理 Catalog 校验。
-        EE 派生 View 能力可用时支持 SQL Table 来源的 derived View，只能访问其公开字段，并始终保留固定过滤。
-        Index 来源、复合及嵌套 View 不支持。
 
         **PostgreSQL money 来源的字段范围**：资源 schema 含 `money` 列时，来源会按已探查字段投影，
         并将 money 转换为 numeric；`SELECT *`、限定通配符和显式字段引用均只能访问资源
@@ -184,19 +154,6 @@ paths:
             schema:
               $ref: "#/components/schemas/RawQueryRequest"
             examples:
-              derivedViewUnion:
-                summary: 同一物理 Catalog 下组合派生 View 的公开字段
-                value:
-                  query_format: sql
-                  query: >-
-                    SELECT customer_id, amount FROM {{current_orders_view}}
-                    UNION ALL
-                    SELECT customer_id, amount FROM {{archived_orders_view}}
-                    ORDER BY customer_id LIMIT 100
-                  need_total: true
-                  paging:
-                    mode: single
-                    limit: 20
               unionAll:
                 summary: 合并当前与归档数据，整体排序分页并获取总数
                 value:
@@ -261,10 +218,6 @@ components:
           能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
           （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）；其他连接器明确归类的
           参数错误固定为 `invalid source query parameter`，均不包含数据库驱动原文；
-          Doris 查询执行阶段的 MySQL 错误码 `1105` 临时按通用参数错误返回 400，
-          `error_details` 固定为 `invalid source query parameter`，即使源端原因是字段不存在也不解析文案细分；
-          已识别的内存分配失败和内存超限保持原分类并优先处理。该临时策略可能将 Doris 内部故障也报告为 400，
-          不改变连接建立和非查询元数据错误的分类；
           违反只读策略时固定为 `raw query rejected by read-only policy`
         - `VegaBackend.Query.InvalidParameter.QueryTimeout`：`query_timeout_sec` 超出 [1, 3600]
       content:
@@ -348,7 +301,7 @@ components:
           description: |
             查询语句。类型依赖 `query_format`：
             - SQL 引擎用字符串
-            - 索引引擎（OpenSearch/Elasticsearch）用 JSON 对象
+            - 索引引擎（OpenSearch）用 JSON 对象
           oneOf:
             - type: string
               description: |
@@ -356,7 +309,7 @@ components:
                 GROUP BY/HAVING、ORDER BY、LIMIT 和常用聚合。UNION 使用首分支列名；子查询及内置函数的具体能力
                 由公共 Parser 和目标连接器共同决定。
             - type: object
-              description: DSL JSON 对象（OpenSearch / Elasticsearch）
+              description: DSL JSON 对象（OpenSearch）
               additionalProperties: true
         query_format:
           description: 输入载体类型。
