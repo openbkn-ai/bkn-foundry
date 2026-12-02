@@ -666,6 +666,32 @@ func Test_ObjectTypeRestHandler_ListObjectTypes(t *testing.T) {
 	})
 }
 
+func TestObjectTypeMappingSchemaRoute(t *testing.T) {
+	restore := setGinMode()
+	defer restore()
+	ctrl := gomock.NewController(t)
+	as := bmock.NewMockAuthService(ctrl)
+	ots := bmock.NewMockObjectTypeService(ctrl)
+	engine := gin.New()
+	handler := MockNewObjectTypeRestHandler(&common.AppSetting{}, as, ots, nil, nil, nil)
+	handler.RegisterPublic(engine)
+	as.EXPECT().VerifyToken(gomock.Any(), gomock.Any()).
+		Return(hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User}, nil)
+	ots.EXPECT().GetObjectTypeMappingSchema(gomock.Cond(func(ctx context.Context) bool {
+		return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == (interfaces.AccountInfo{ID: "editor", Type: string(hydra.VisitorType_User)})
+	}), "kn1", interfaces.DRAFT_BRANCH, "ot1").Return(&interfaces.ObjectTypeMappingSchema{
+		ResourceID: "bound", Fields: []interfaces.ObjectTypeMappingField{{Name: "order_id", Type: "string"}},
+	}, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/bkn-backend/v1/knowledge-networks/kn1/object-types/ot1/mapping-schema?branch=draft&resource_id=other", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	var result interfaces.ObjectTypeMappingSchema
+	if w.Code != http.StatusOK || jsoncodec.Unmarshal(w.Body.Bytes(), &result) != nil ||
+		result.ResourceID != "bound" || len(result.Fields) != 1 || result.Fields[0].Name != "order_id" {
+		t.Fatalf("unexpected response %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func Test_ObjectTypeRestHandler_GetObjectTypes(t *testing.T) {
 	Convey("Test ObjectTypeHandler GetObjectTypes\n", t, func() {
 		test := setGinMode()
