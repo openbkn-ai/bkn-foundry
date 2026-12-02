@@ -6,7 +6,10 @@
 
 package interfaces
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 const (
 	PARAMETER_HEADER = "header"
@@ -23,6 +26,11 @@ type ToolExecutionRequest struct {
 	Path    map[string]any `json:"path,omitempty"`
 	Timeout int64          `json:"timeout,omitempty"` // Timeout in seconds.
 }
+
+// ErrDependencyUnavailable is under a failed tool or MCP call that says nothing about the call
+// itself: the execution factory or the tool could not be reached, timed out, or answered 502, 503
+// or 504. The same call may succeed a moment later.
+var ErrDependencyUnavailable = errors.New("dependency unavailable for now")
 
 //go:generate mockgen -source ../interfaces/agent_operator_access.go -destination ../interfaces/mock/mock_agent_operator_access.go
 type AgentOperatorAccess interface {
