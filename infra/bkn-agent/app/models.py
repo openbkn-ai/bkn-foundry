@@ -322,7 +322,13 @@ class AgentSpec(BaseModel):
     prompt_vars_schema: Optional[dict[str, Any]] = None
     model: str = ""
     tools: list[ToolRef] = Field(default_factory=list)
-    skills: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Skill mounts. They need the Professional edition: without it, saving or importing "
+            "an agent with a non-empty list is refused with 403 BknAgent.Edition.SkillRequired."
+        ),
+    )
     limits: Optional[AgentLimits] = None
     status: Literal["draft", "published"] = "draft"
 

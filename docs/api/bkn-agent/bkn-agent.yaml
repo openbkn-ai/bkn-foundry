@@ -1872,6 +1872,14 @@ components:
           items: {}
           type: array
           title: Tools
+        skills:
+          items:
+            type: string
+          type: array
+          title: Skills
+          description: 'Skill mounts. They need the Professional edition: without
+            it, saving or importing an agent with a non-empty list is refused with
+            403 BknAgent.Edition.SkillRequired.'
         limits:
           anyOf:
           - $ref: '#/components/schemas/AgentLimits'
@@ -2009,6 +2017,14 @@ components:
                 context_loader: '#/components/schemas/ContextLoaderToolRef'
           type: array
           title: Tools
+        skills:
+          items:
+            type: string
+          type: array
+          title: Skills
+          description: 'Skill mounts. They need the Professional edition: without
+            it, saving or importing an agent with a non-empty list is refused with
+            403 BknAgent.Edition.SkillRequired.'
         limits:
           anyOf:
           - $ref: '#/components/schemas/AgentLimits'
