@@ -16,10 +16,17 @@ from typing import Any
 
 PAID_SCHEMAS = frozenset({"McpToolRef", "ToolboxToolRef"})
 PAID_PATHS = frozenset({"/api/bkn-agent/v1/metric-design/executions"})
-# Skill mounts on agent specs and run requests.
-PAID_PROPERTIES = frozenset({"skills"})
-# ExecutionScope.purpose takes only eval_root_cause, which serves the Eval assistant.
-PAID_SCHEMA_PROPERTIES = {"ExecutionScope": frozenset({"purpose"})}
+_SKILLS = frozenset({"skills"})
+PAID_SCHEMA_PROPERTIES = {
+    # Skill mounts: Community refuses them on save and ignores them on a run.
+    # AgentOut keeps skills, since the service always returns it.
+    "AgentSpec": _SKILLS,
+    "ChatRequest": _SKILLS,
+    "InvokeRequest": _SKILLS,
+    "RunRequest": _SKILLS,
+    # purpose takes only eval_root_cause, which serves the Eval assistant.
+    "ExecutionScope": frozenset({"purpose"}),
+}
 
 _SCHEMA_REF = "#/components/schemas/"
 
@@ -54,7 +61,6 @@ def _strip(node: Any) -> None:
     if isinstance(mapping, dict):
         for tag in [tag for tag, ref in mapping.items() if _paid_ref(ref)]:
             del mapping[tag]
-    _drop_properties(node, PAID_PROPERTIES)
     for value in node.values():
         _strip(value)
 

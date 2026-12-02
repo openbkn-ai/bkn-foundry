@@ -1872,6 +1872,11 @@ components:
           items: {}
           type: array
           title: Tools
+        skills:
+          items:
+            type: string
+          type: array
+          title: Skills
         limits:
           anyOf:
           - $ref: '#/components/schemas/AgentLimits'

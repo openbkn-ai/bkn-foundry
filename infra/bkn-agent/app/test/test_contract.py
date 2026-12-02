@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from app.contract_spec import PAID_PATHS, PAID_PROPERTIES, PAID_SCHEMAS, community_openapi
+from app.contract_spec import PAID_PATHS, PAID_SCHEMA_PROPERTIES, PAID_SCHEMAS, community_openapi
 from app.main import app
 
 SPEC_PATH = (
@@ -27,34 +27,25 @@ def test_spec_is_openapi_31():
     assert frozen["info"]["title"] == "bkn-agent"
 
 
-def _property_names(node, found):
-    if isinstance(node, list):
-        for item in node:
-            _property_names(item, found)
-    elif isinstance(node, dict):
-        if isinstance(node.get("properties"), dict):
-            found.update(node["properties"])
-        for value in node.values():
-            _property_names(value, found)
-
-
 def test_community_contract_leaves_out_professional_surface():
     """Each name the filter drops must still exist in the app, or the filter has gone stale."""
     live = json.loads(json.dumps(app.openapi()))
     published = community_openapi(app)
-    assert PAID_SCHEMAS <= live["components"]["schemas"].keys()
+    live_schemas = live["components"]["schemas"]
+    published_schemas = published["components"]["schemas"]
+    assert PAID_SCHEMAS <= live_schemas.keys()
     assert PAID_PATHS <= live["paths"].keys()
-    live_properties = set()
-    _property_names(live, live_properties)
-    assert PAID_PROPERTIES <= live_properties
-    assert "purpose" in live["components"]["schemas"]["ExecutionScope"]["properties"]
-
-    assert not PAID_SCHEMAS & published["components"]["schemas"].keys()
+    assert not PAID_SCHEMAS & published_schemas.keys()
     assert not PAID_PATHS & published["paths"].keys()
-    published_properties = set()
-    _property_names(published, published_properties)
-    assert not PAID_PROPERTIES & published_properties
-    assert "purpose" not in published["components"]["schemas"]["ExecutionScope"]["properties"]
+    for schema, names in PAID_SCHEMA_PROPERTIES.items():
+        assert names <= live_schemas[schema]["properties"].keys(), schema
+        assert not names & published_schemas[schema]["properties"].keys(), schema
     text = json.dumps(published)
     for name in PAID_SCHEMAS:
         assert name not in text
+
+
+def test_community_contract_keeps_what_the_service_returns():
+    """The service always returns an agent's skills, so the response keeps the field."""
+    published = community_openapi(app)
+    assert "skills" in published["components"]["schemas"]["AgentOut"]["properties"]
