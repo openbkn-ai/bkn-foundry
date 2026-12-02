@@ -38,6 +38,9 @@ type toolBuilder struct {
 	// patched holds the decorated variant of a core tool, advertised only
 	// while the licence covers the decorator.
 	patched map[string]mcp.Tool
+	// unversioned holds a core tool without kn_version and draft_revision,
+	// advertised while the licence does not cover knowledge-network versions.
+	unversioned map[string]mcp.Tool
 	// gated maps an enterprise tool's advertised name to its declaration, for
 	// the visibility filter.
 	gated map[string]mcptool.ExtraTool
@@ -51,11 +54,12 @@ type pendingTool struct {
 
 func newToolBuilder(locale *mcpLocaleBundle) *toolBuilder {
 	return &toolBuilder{
-		locale:  locale,
-		names:   map[string]string{},
-		keys:    map[string]string{},
-		patched: map[string]mcp.Tool{},
-		gated:   map[string]mcptool.ExtraTool{},
+		locale:      locale,
+		names:       map[string]string{},
+		keys:        map[string]string{},
+		patched:     map[string]mcp.Tool{},
+		unversioned: map[string]mcp.Tool{},
+		gated:       map[string]mcptool.ExtraTool{},
 	}
 }
 
@@ -83,6 +87,9 @@ func (b *toolBuilder) addWith(key string, meta ToolMeta, in, out json.RawMessage
 		patchedMeta, patchedIn, patchedOut := decoratedVariant(b.locale.locale, key, meta, in, out)
 		b.patched[meta.Name] = newToolWithSchemas(patchedMeta, patchedIn, patchedOut)
 		h = d.Wrap(h)
+	}
+	if knversionkit.HasKnVersionProperty(in) {
+		b.unversioned[meta.Name] = newToolWithSchemas(meta, knversionkit.WithoutKnVersion(in), out)
 	}
 	b.pending = append(b.pending, pendingTool{key, newToolWithSchemas(meta, in, out), h})
 }
@@ -265,15 +272,17 @@ func (b *toolBuilder) claimLifecycleNames() {
 // filter is mcp-go's ToolFilterFunc: it decides what tools/list shows, per
 // request, against the licence in force at that moment.
 //
-// Two jobs. Enterprise tools the licence does not cover are dropped, so the
+// Three jobs. Enterprise tools the licence does not cover are dropped, so the
 // catalogue matches what a community binary would show. Decorated core tools
 // are swapped for their patched variant only while the decorator is covered,
 // so the paid parameter appears and disappears with the licence instead of
-// being baked in at boot.
+// being baked in at boot. Core tools lose kn_version and draft_revision while
+// the licence does not cover knowledge-network versions.
 //
 // This is also what makes a licence installed later take effect without a
 // restart: the registry is frozen, the answer is not.
 func (b *toolBuilder) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
+	versions := knversionkit.Offered()
 	out := make([]mcp.Tool, 0, len(tools))
 	for _, t := range tools {
 		if extra, isExtra := b.gated[t.Name]; isExtra {
@@ -282,11 +291,17 @@ func (b *toolBuilder) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 			}
 			continue
 		}
+		// The patched variant keeps kn_version: decorators are paid, so a
+		// licence that covers one covers knowledge-network versions too.
 		if patched, hasPatch := b.patched[t.Name]; hasPatch {
 			if d, ok := mcptool.DecoratorFor(b.names[t.Name]); ok && d.Allowed() {
 				out = append(out, patched)
 				continue
 			}
+		}
+		if unversioned, ok := b.unversioned[t.Name]; ok && !versions {
+			out = append(out, unversioned)
+			continue
 		}
 		out = append(out, t)
 	}
