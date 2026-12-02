@@ -23,6 +23,7 @@ from app.routers import (
     prompts,
     tasks,
     threads,
+    whatif,
 )
 
 logger = logging.getLogger("bkn-agent")
@@ -88,6 +89,7 @@ app.include_router(tasks.router, prefix=API_PREFIX, tags=["BknAgent"], responses
 app.include_router(prompts.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(threads.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(impex.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
+app.include_router(whatif.router, prefix=API_PREFIX, tags=["BknAgentWhatif"], responses=_ERRORS)
 app.include_router(
     authorization_resources.router,
     prefix="/api/bkn-agent/in/v1",

@@ -82,6 +82,10 @@ spec:
             {{- end }}
             - name: CONTEXT_LOADER_MCP_URL
               value: {{ .Values.runtime.contextLoaderMcpUrl | quote }}
+            - name: AGENT_RETRIEVAL_PRIVATE_BASE
+              value: {{ .Values.runtime.agentRetrievalPrivateBase | quote }}
+            - name: WHATIF_SANDBOX_URL
+              value: {{ .Values.runtime.whatifSandboxUrl | quote }}
             - name: BKN_AGENT_DEFAULT_MODEL
               value: {{ .Values.runtime.defaultModel | quote }}
             - name: CHECKPOINTER_BACKEND

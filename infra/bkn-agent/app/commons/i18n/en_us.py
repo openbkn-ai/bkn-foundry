@@ -48,6 +48,20 @@ error_messages = {
         "detail": "The caller has no access to this knowledge network.",
         "solution": "Request access to the knowledge network.",
     },
+    "BknAgent.Whatif.Invalid": {
+        "code": "BknAgent.Whatif.Invalid",
+        "description": "The what-if request is not valid.",
+        "detail_template": "{reason}",
+        "detail": "The what-if request is not valid.",
+        "solution": "Fix the request and send it again.",
+    },
+    "BknAgent.Whatif.Compute": {
+        "code": "BknAgent.Whatif.Compute",
+        "description": "The what-if model could not be worked out.",
+        "detail_template": "{reason}",
+        "detail": "The what-if model could not be worked out.",
+        "solution": "Check the model's queries and script, or ask an administrator about the sandbox.",
+    },
     "BknAgent.Execution.Unsupported": {
         "code": "BknAgent.Execution.Unsupported",
         "description": "This agent requires capabilities not supported by the public execution scope.",
@@ -376,6 +390,7 @@ error_messages = {
 resource_names = {
     "agent": "agent",
     "task": "task",
+    "run": "run",
     "prompt": "prompt",
     "thread": "thread",
     "agent_default_prompt": "agent default prompt",

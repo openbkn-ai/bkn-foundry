@@ -82,6 +82,17 @@ class Config:
     # connections (60 or 180 seconds) does not cut a run that is still thinking or calling a tool.
     SSE_HEARTBEAT_S = float(_env("BKN_AGENT_SSE_HEARTBEAT_S", "15"))
 
+    # What-if generation (the sandbox of the analysis canvas). Its data is read
+    # through the internal Cypher route of agent-retrieval as the account that
+    # started the run, since a model reads up to tens of thousands of rows and a
+    # build outlasts the request that started it. Its script runs in Execution
+    # Factory, which ships with the Professional edition: without the URL the
+    # what-if answers that the sandbox is unavailable.
+    AGENT_RETRIEVAL_PRIVATE_BASE = _env(
+        "AGENT_RETRIEVAL_PRIVATE_BASE", "http://agent-retrieval:30779/api/agent-retrieval/in/v1"
+    )
+    WHATIF_SANDBOX_URL = os.getenv("WHATIF_SANDBOX_URL", "")
+
     @property
     def db_url(self) -> str:
         return (

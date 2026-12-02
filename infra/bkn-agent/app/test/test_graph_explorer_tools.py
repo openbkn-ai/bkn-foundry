@@ -949,11 +949,11 @@ def test_table_only_queries_and_other_tools_send_no_query_result():
     assert "cypher" not in provider.progress(run)
 
 
-def _analysis_run(cards):
+def _analysis_run(cards, **context):
     run = builtin_tools.Run(
         provider=builtin_tools.get("graph_explorer"),
         kn_id="network-1",
-        context=graph.CanvasContext(canvas_id="c1", revision=0, analysis_cards=cards),
+        context=graph.CanvasContext(canvas_id="c1", revision=0, analysis_cards=cards, **context),
         account_id="user-1",
         account_type="user",
     )
@@ -1030,6 +1030,76 @@ def test_card_edits_name_listed_cards_only():
         asyncio.run(tools["edit_analysis_cards"].ainvoke({"remove": [7]}))
     with pytest.raises(ToolException, match="Nothing"):
         asyncio.run(tools["edit_analysis_cards"].ainvoke({}))
+
+
+def test_whatifs_start_and_change_only_in_an_analysis():
+    _, tools, _ = _run()
+    with pytest.raises(ToolException, match="not asked in an analysis"):
+        asyncio.run(tools["start_whatif"].ainvoke({"question": "取消订单"}))
+    with pytest.raises(ToolException, match="not asked in an analysis"):
+        asyncio.run(tools["revise_whatif"].ainvoke({"card": 1, "change": "先扣库存"}))
+
+
+def test_a_whatif_starts_once_an_answer_with_the_question_as_asked():
+    run, tools = _analysis_run([{"no": 1, "kind": "select"}])
+    started = _invoke(tools["start_whatif"], question=" 取消三个型号的订单，能少买多少 ")
+    assert started == {"started": {"question": "取消三个型号的订单，能少买多少"}}
+    # Nothing is planned for the canvas: the page makes the card from the step.
+    assert not run.state.get("actions")
+    with pytest.raises(ToolException, match="already started"):
+        asyncio.run(tools["start_whatif"].ainvoke({"question": "再推演一个"}))
+    with pytest.raises(ToolException, match="Say the change"):
+        asyncio.run(_analysis_run([])[1]["start_whatif"].ainvoke({"question": "  "}))
+
+
+def test_a_whatif_path_is_changed_by_its_number():
+    _, tools = _analysis_run([{"no": 3, "kind": "select"}, {"no": 5, "title": "推演", "kind": "whatif"}])
+    assert _invoke(tools["revise_whatif"], card=5, change=" 先扣库存 ") == {"revising": {"card": 5, "change": "先扣库存"}}
+    # A card that is not a what-if is refused with the what-ifs there are, or how to start one.
+    with pytest.raises(ToolException, match="#3 is not a what-if of this analysis; its what-ifs are #5"):
+        asyncio.run(tools["revise_whatif"].ainvoke({"card": 3, "change": "先扣库存"}))
+    _, none = _analysis_run([{"no": 3, "kind": "select"}])
+    with pytest.raises(ToolException, match="start_whatif starts one"):
+        asyncio.run(none["revise_whatif"].ainvoke({"card": 3, "change": "先扣库存"}))
+
+
+def test_card_instructions_carry_the_open_whatif_and_the_latest():
+    cards = [
+        *({"no": no, "title": f"推演{no}", "kind": "whatif", "summary": f"问题 {no}\n结论 {no}"} for no in range(1, 6)),
+        {"no": 6, "kind": "chart", "summary": "不是推演"},
+    ]
+    run, _ = _analysis_run(cards, analysis_open=2)
+    text = "\n".join(graph._card_instructions(run))
+    assert "call start_whatif" in text and "call revise_whatif" in text
+    # How the sides answer a scenario is played from the what-if, not by a tool; a question about how
+    # it went is answered from its summary.
+    assert "do not call revise_whatif for it" in text and "press 调整假设重新推演" in text
+    assert "answered from its summary, with no tool" in text
+    assert "The user has what-if #2 open" in text
+    # The one open, then the latest, each with its lines as the page wrote them.
+    assert text.index("### #2 推演2") < text.index("### #5 推演5") < text.index("### #4 推演4")
+    assert "问题 5\n结论 5" in text
+    assert "### #3" not in text and "### #1" not in text and "不是推演" not in text
+    assert "Other what-ifs are listed with the cards only" in text
+
+
+def test_whatif_summaries_are_cut_and_an_open_card_is_a_listed_one():
+    run, _ = _analysis_run([{"no": 1, "kind": "whatif", "summary": "数" * 5000}], analysis_open=9)
+    assert run.context.analysis_open is None
+    text = "\n".join(graph._card_instructions(run))
+    assert "数" * 3999 + "…" in text and "数" * 4000 not in text
+    assert "has what-if" not in text
+    # The one open keeps more of its summary: its scenarios may each carry how the sides answered.
+    run, _ = _analysis_run(
+        [{"no": 1, "kind": "whatif", "summary": "数" * 5000}, {"no": 2, "kind": "whatif", "summary": "算" * 13_000}],
+        analysis_open=2,
+    )
+    text = "\n".join(graph._card_instructions(run))
+    assert "数" * 3999 + "…" in text
+    assert "算" * 11_999 + "…" in text and "算" * 12_000 not in text
+    # An analysis without what-ifs still says how to start one, and lists no summaries.
+    plain = "\n".join(graph._card_instructions(_analysis_run([{"no": 1, "kind": "select"}])[0]))
+    assert "call start_whatif" in plain and "What-ifs as the page worked them out" not in plain
 
 
 def test_html_is_shown_only_in_an_analysis():
