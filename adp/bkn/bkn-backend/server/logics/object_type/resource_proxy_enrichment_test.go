@@ -110,12 +110,17 @@ func TestObjectTypeMappingSchemaResolvesOnlySavedBinding(t *testing.T) {
 		name, branch string
 		allowed      bool
 		published    bool
+		resolverCode string
+		proxyDenied  bool
+		wantStatus   int
 	}{
 		{name: "published", branch: interfaces.MAIN_BRANCH, allowed: true, published: true},
 		{name: "unchanged draft binding", branch: interfaces.DRAFT_BRANCH, allowed: true, published: true},
-		{name: "draft resource without the exact published binding", branch: interfaces.DRAFT_BRANCH, allowed: true},
-		{name: "object type access denied", branch: interfaces.MAIN_BRANCH},
-		{name: "historical version", branch: "v1", allowed: true},
+		{name: "draft resource without the exact published binding", branch: interfaces.DRAFT_BRANCH, allowed: true, wantStatus: http.StatusForbidden},
+		{name: "object type access denied", branch: interfaces.MAIN_BRANCH, wantStatus: http.StatusForbidden},
+		{name: "historical version", branch: "v1", allowed: true, wantStatus: http.StatusForbidden},
+		{name: "proxy mapping missing", branch: interfaces.MAIN_BRANCH, allowed: true, resolverCode: berrors.BknBackend_KnowledgeNetwork_ProxyMappingNotFound, wantStatus: http.StatusForbidden},
+		{name: "proxy account denied by Vega", branch: interfaces.MAIN_BRANCH, allowed: true, published: true, proxyDenied: true, wantStatus: http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, vbs, resolver := newProxyEnrichmentService(t)
@@ -139,7 +144,17 @@ func TestObjectTypeMappingSchemaResolvesOnlySavedBinding(t *testing.T) {
 				if tc.published {
 					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
 						Return(readyProxy(), []interfaces.KNProxyBinding{binding}, nil)
-					expectProxyMappingSchema(t, vbs)
+					if tc.proxyDenied {
+						vbs.EXPECT().GetResourceSchema(gomock.Cond(func(ctx context.Context) bool {
+							return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == proxyAccount
+						}), "r1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+							Return(nil, interfaces.NewDependencyError("vega", "get_resource_schema", interfaces.DependencyForbidden, http.StatusForbidden))
+					} else {
+						expectProxyMappingSchema(t, vbs)
+					}
+				} else if tc.resolverCode != "" {
+					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
+						Return(nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, tc.resolverCode))
 				} else if tc.branch == interfaces.DRAFT_BRANCH {
 					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
 						Return(readyProxy(), []interfaces.KNProxyBinding{schemaBinding("ot2", "r1")}, nil)
@@ -147,9 +162,9 @@ func TestObjectTypeMappingSchemaResolvesOnlySavedBinding(t *testing.T) {
 			}
 
 			result, err := service.GetObjectTypeMappingSchema(ctx, "kn1", tc.branch, "ot1")
-			if !tc.published {
+			if tc.wantStatus != 0 {
 				var httpErr *httperrors.HTTPError
-				if result != nil || !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusForbidden {
+				if result != nil || !errors.As(err, &httpErr) || httpErr.HTTPCode != tc.wantStatus {
 					t.Fatalf("expected refusal, got result=%#v error=%v", result, err)
 				}
 				return
