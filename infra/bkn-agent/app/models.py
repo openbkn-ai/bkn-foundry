@@ -174,8 +174,7 @@ class ContextLoaderToolRef(_ToolRefBase):
 
     Deliberately carries no url: the endpoint comes from CONTEXT_LOADER_MCP_URL,
     so an agent definition can be exported and imported across environments
-    without embedding an environment address, which a type=mcp reference with a
-    hard-coded url cannot do.
+    without embedding an environment address.
     """
 
     type: Literal["context_loader"]
@@ -195,8 +194,8 @@ class ContextLoaderToolRef(_ToolRefBase):
 
 class BuiltinToolRef(_ToolRefBase):
     """Tools implemented inside bkn-agent (app/core/builtin_tools.py), built per
-    execution from its request context. Independent of MCP and the execution
-    factory; the provider is registered in code, not addressed by url."""
+    execution from its request context. The provider is registered in code, not
+    addressed by url."""
 
     type: Literal["builtin"]
     provider: str = Field(min_length=1, max_length=100)

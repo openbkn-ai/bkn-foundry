@@ -114,7 +114,7 @@ paths:
                     type: string
                   entries:
                     type: array
-                    description: Empty; explicit grant editing uses the existing property-grants endpoint.
+                    description: Always empty.
                     items:
                       type: object
                   decisions:

@@ -63,9 +63,8 @@ returns no IDs; the agent must retry start before making an MCP business call.
 **The REST surface admits both.** A `/kn/` request with no `bkn_context` runs ad
 hoc and never touches Trace Core. A request that names one is managed and is
 recorded like any other. This is why `bkn_context` is optional in the request
-schemas of every file indexed above. (One internal route, outside the scope of
-this documentation, keeps the managed context mandatory; see
-[TRACE.md](../../../adp/context-loader/agent-retrieval/TRACE.md) §2.1.)
+schemas of every file indexed above. See
+[TRACE.md](../../../adp/context-loader/agent-retrieval/TRACE.md) §2.1.
 
 Note that only two shapes count as ad hoc: no `bkn_context` at all, and an empty
 one. A `bkn_context` holding one id and not the other, or only
@@ -75,8 +74,8 @@ getting it wrong, and is rejected rather than quietly downgraded.
 ### Which one to use
 
 Use a managed call when the answer has to enter the evidence chain: an agent turn
-someone may audit afterwards, anything that executes an action, and any reading a
-later decision will be justified by. The cost is a dependency on Trace Core and
+someone may audit afterwards, and any reading a later decision will be
+justified by. The cost is a dependency on Trace Core and
 the round trips that go with it.
 
 An ad-hoc call is the right choice for everything else, and the callers of the
@@ -102,7 +101,7 @@ Two things follow that are worth stating, because both have been got wrong:
 - **Managed execution:** When capture is disabled, the MCP start tool still creates a Conversation and Interaction and returns their IDs with `capture_enabled=false`, `trace_recorded=false` and `code=capture_disabled`. MCP business tools require those IDs but execute without recording Operations, receipts or evidence. REST operations such as `search_schema` allow missing or empty `bkn_context` without a Trace Core probe. Explicit nonempty context remains validated by the managed guard. Read operations, including `run_cypher`, may run ad hoc without a context; providing one enables managed execution when available.
 - **Response format:** Every operation accepts `?response_format=toon` and returns `application/toon`, which represents homogeneous arrays as tables to reduce token usage. The default is `json`.
 - **Error envelope:** Local failures use `comm-go/httperrors.BaseError` with `error_code`, `description`, `error_details`, and optional `metadata`, as defined by [`ErrorAgentRetrieval`](../_shared/errors.yaml), an alias of the shared `Error` schema. `run_cypher`, `query_object_instance` and the other ontology-query reads return a downstream service's standard error envelope (non-empty `error_code`) as it is, whether 4xx or 5xx: the downstream HTTP status, `error_code`, `description`, `error_details` and `metadata`, in REST and as the MCP tool error text alike. Only a failed connection, a timeout, or a response that is not the standard envelope is reported as `agentRetrieval.<status>.CommonExternalServerError`. Other reads of BKN Backend (for example schema reads) still wrap the source envelope in a local error code, with the source envelope in `error_details`. Locally generated codes start with `Public.*` or `agentRetrieval.*`.
-- **Internal APIs:** Most operations have a corresponding `/api/agent-retrieval/in/v1/...` route with the same request and response structure. Internal routes derive the visitor from trusted `X-Account-ID` and `X-Account-Type` headers. A request with neither a bearer token nor a trusted caller identity returns 401. This documentation covers only external APIs; `driveradapters/rest_private_handler.go` is authoritative for internal routing.
+- **Internal APIs:** Every `/kn/` operation has a corresponding `/api/agent-retrieval/in/v1/...` route (the MCP endpoints have none) with the same request and response structure. Internal routes derive the visitor from trusted `X-Account-ID` and `X-Account-Type` headers. A request with neither a bearer token nor a trusted caller identity returns 401. This documentation covers only external APIs; `driveradapters/rest_private_handler.go` is authoritative for internal routing.
 - **Do not construct instance identities:** Values required by `_instance_identities` must come from `_instance_identity` in `query_object_instance` or `query_instance_subgraph` results.
 - **Object types define allowed operators:** Use the object type's `condition_operations`, returned by `get_object_types`. The client supplies this declaration when modeling the network and it is stored without server-side validation; ontology-query makes the final decision.
 

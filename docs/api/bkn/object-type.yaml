@@ -53,7 +53,7 @@ info:
     ```
 
     Each issue has `rule` (the stable code below), the ID of the definition it concerns (`object_type_id`,
-    `relation_type_id` or `action_type_id`), `property` for a rule of one data property, `params` (the values the
+    or `relation_type_id`), `property` for a rule of one data property, `params` (the values the
     message is built from), `involved` (every definition a rule that spans definitions concerns, as `{kind, id}`;
     the first is the definition that refers first and the one named by the ID field) and `message` (the English
     text). A rule within one definition lists the first problem it finds. A rule that spans definitions
@@ -147,20 +147,6 @@ paths:
           schema:
             type: string
           in: query
-        - name: kind
-          description: Keeps only the object types of this kind, such as `event` for event classes. Empty by default.
-          schema:
-            enum:
-              - event
-            type: string
-          in: query
-        - name: exclude_kind
-          description: Leaves out the object types of this kind; `event` lists the object types that are not event classes. Empty by default.
-          schema:
-            enum:
-              - event
-            type: string
-          in: query
         - name: branch
           description: Branch. Defaults to main.
           schema:
@@ -175,7 +161,7 @@ paths:
                 $ref: "#/components/schemas/ListObjectTypes"
           description: ok
         "400":
-          description: A query parameter is not valid, such as a `kind` or `exclude_kind` other than `event` (BknBackend.ObjectType.InvalidParameter)
+          description: A query parameter is not valid (BknBackend.ObjectType.InvalidParameter)
           content:
             application/json:
               schema:
@@ -207,6 +193,7 @@ paths:
                           - 10
               create object type:
                 value:
+                  entries:
                   - id: pod_with_logic_property
                     name: pod_with_logic_property
                     tags:
@@ -628,14 +615,13 @@ paths:
           in: path
           required: true
         - name: x-http-method-override
-          description: Override request headers
+          description: Override request header. Omitted or `POST` creates object types; `GET` searches them. Any other value is refused with 400.
           schema:
             enum:
               - POST
               - GET
             type: string
           in: header
-          required: true
         - name: branch
           description: Branch. Defaults to main.
           schema:
@@ -662,7 +648,7 @@ paths:
             default: normal
           in: query
         - name: strict_mode
-          description: Whether to validate dependency existence. Defaults to true. When unset, falls back to the deprecated validate_dependency.
+          description: Whether to validate dependency existence. Defaults to true.
           schema:
             type: boolean
             default: true
@@ -1351,7 +1337,7 @@ paths:
           in: path
           required: true
         - name: ob_ids
-          description: Object type ID
+          description: Object type IDs, separated by commas
           schema:
             type: array
             items:
@@ -1359,7 +1345,7 @@ paths:
           in: path
           required: true
         - name: force_delete
-          description: Whether to force deletion. Defaults to false. When false, returns an error if a relation type binds the object type; when true, deletes it without that validation.
+          description: Whether to force deletion. Defaults to false. When false, returns a 400 error if a relation type binds the object type; when true, deletes it without that validation.
           schema:
             type: boolean
             default: false
@@ -1373,17 +1359,24 @@ paths:
       responses:
         "204":
           description: ok
+        "400":
+          description: |
+            BknBackend.ObjectType.ObjectTypeBoundByRelationType: without `force_delete=true`, a relation type is still bound to an object type to delete; `error_details` names the relation types. An invalid `force_delete` value answers BknBackend.ObjectType.InvalidParameter.
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "404":
+          description: A knowledge network or an object type to delete does not exist (BknBackend.KnowledgeNetwork.NotFound, BknBackend.ObjectType.ObjectTypeNotFound)
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
         "409":
           description: |
             BknBackend.ObjectType.StillReferenced: an object type to delete is still the lifecycle replaced_by of a deprecated object type
             that this request does not delete. `error_details.references` lists each reference; change or remove them
             first, or delete the referring definitions in the same request.
-
-            BknBackend.KnEvent.EventTypeInUse: an event class to delete has events; `error_details` is its ID.
-
-            On a versioned network the request also answers 409 `BknBackend.KNVersion.DefinitionModified` when `If-Match`
-            is stale, `BknBackend.KNVersion.DraftRevisionMismatch` when `expected_draft_revision` is stale, and
-            `BknBackend.KNVersion.VersioningDisabling` while versioning is being turned off.
           content:
             application/json:
               schema:
@@ -1436,7 +1429,7 @@ paths:
             default: main
           in: query
         - name: limit
-          description: Number of returned entries. Defaults to 20.
+          description: Number of returned entries. Defaults to 20; a value of 0 or less is read as 20 and a value above 100 as 100.
           schema:
             type: integer
             default: 20
@@ -1454,7 +1447,7 @@ paths:
             default: true
           in: query
         - name: search_after
-          description: Deep-pagination cursor, separated by commas. When provided, offset is ignored.
+          description: Deep-pagination cursor, a JSON array such as `[1,"a"]`; a value that is not a JSON array is refused with 400. When provided, offset is ignored.
           schema:
             type: string
           in: query
@@ -1565,7 +1558,7 @@ paths:
         When strict_mode is true, validates dependencies such as data views, vector-index embedding models, and concept groups.
 
         For same-batch references, such as a relation type referencing an object type that has not been persisted, single-type validation recognizes only persisted resources in strict mode when the request cannot include the referenced definition.
-        In that case, use full knowledge-network validation with the same structure as the create API, or concept-group validation with nested object_types, relation_types, and action_types. The server derives BatchIDIndex from the submitted JSON, making entries visible within the same create transaction.
+        In that case, use full knowledge-network validation with the same structure as the create API, or concept-group validation with nested object_types and relation_types. The server derives BatchIDIndex from the submitted JSON, making entries visible within the same create transaction.
         Relation-mapping validation requires object type data properties. If a batch declares only object type IDs without property definitions, existence validation may pass while mapping-rule validation is reduced.
 
         Response: HTTP 200 with valid set to true indicates success. Ordinary model validation failures use valid=false and detail. Strict dependency failures return the documented 400/403/502/503 error envelope, whose error_details includes a safe dependency_kind.
@@ -1982,8 +1975,7 @@ components:
       required:
         - name
         - display_name
-        - data_source
-        - parameters
+        - type
       type: object
       properties:
         name:
@@ -2002,9 +1994,9 @@ components:
           type: string
         data_source:
           $ref: "#/components/schemas/LogicSource"
-          description: Logical source
+          description: Logical source. Required when `strict_mode` is true; with `strict_mode=false` it may be left out, but a data source that is given must be complete.
         parameters:
-          description: Parameters required by the logic
+          description: Parameters required by the logic. Every `$name` of the statement needs one, and every parameter must be used by the statement
           type: array
           items:
             $ref: "#/components/schemas/Parameter"
@@ -2094,7 +2086,6 @@ components:
     ReqObjectType:
       description: Object type creation information
       required:
-        - branch
         - name
         - primary_keys
         - display_key
@@ -2131,16 +2122,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: |
-            Platform behaviours of the object type, each configured by the field of the same name. The one kind is
-            `event`: the object type is an event class (see "Event classes" above). Fixed once the object type exists.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags used for business identification
           type: array
@@ -2191,7 +2172,6 @@ components:
         - primary_keys
         - display_key
         - data_properties
-        - branch
       type: object
       properties:
         name:
@@ -2219,16 +2199,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: |
-            Platform behaviours of the object type, each configured by the field of the same name. The one kind is
-            `event`: the object type is an event class (see "Event classes" above). Fixed once the object type exists.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags used for business identification
           type: array
@@ -2372,14 +2342,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: Platform behaviours of the object type; left out for a plain object type. `event` is an event class.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags. May be empty.
           type: array
@@ -2453,7 +2415,6 @@ components:
         - data_source
         - primary_keys
         - display_key
-        - type
         - module_type
         - branch
         - color
@@ -2494,14 +2455,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: Platform behaviours of the object type; left out for a plain object type. `event` is an event class.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags. May be empty.
           type: array
@@ -2627,127 +2580,6 @@ components:
               description: Index status update time
               type: integer
               format: int64
-    ObjectTypeEvent:
-      description: |
-        Configuration of the event kind: the object type is an event class. Required when `kinds` lists `event`, refused
-        otherwise.
-      type: object
-      required: [source, subject]
-      additionalProperties: false
-      properties:
-        source:
-          description: "`rule`: a rule finds the events; `report`: people and applications report them. Fixed once the class exists."
-          type: string
-          enum: [rule, report]
-        subject:
-          description: ID of the object type the events are about, with exactly one primary key; not the class itself.
-          type: string
-        severity:
-          description: Default severity of the class's events.
-          type: string
-          maxLength: 16
-        merge_hours:
-          description: Window, in hours, in which a report about the same object is a duplicate. 0 or absent merges nothing.
-          type: number
-          minimum: 0
-        handling_note:
-          description: What to do about an event of the class.
-          type: string
-          maxLength: 500
-        handlings:
-          description: |
-            The action types that handle the events of the class, at most 10, each action type at most once. Auto
-            handlings run independently of each other, in no set order. A request may instead give a single
-            `handling_action` (an ObjectTypeEventHandling), read as the only handling; giving both is refused (400).
-            Responses carry `handlings` only.
-          type: array
-          maxItems: 10
-          items:
-            $ref: "#/components/schemas/ObjectTypeEventHandling"
-        escalation:
-          $ref: "#/components/schemas/ObjectTypeEventEscalation"
-    ObjectTypeEventEscalation:
-      description: |
-        What the platform does about an event of the class that has not ended (`unverified` or `verified`)
-        `after_hours` after it opened: from the time a rule first found it, or the time it was reported. It changes the
-        event's severity to `severity` and runs `action` on the event's object, once for an event. Only events opened
-        after the escalation is set are escalated, not those of a rule's first-check backlog. Give `severity`,
-        `action`, or both.
-      type: object
-      required: [after_hours]
-      additionalProperties: false
-      properties:
-        after_hours:
-          description: Hours from when the event opened, more than 0 and at most 720.
-          type: number
-          minimum: 0
-          exclusiveMinimum: true
-          maximum: 720
-        severity:
-          description: The severity the event gets when it is escalated.
-          type: string
-          maxLength: 16
-        action:
-          $ref: "#/components/schemas/ObjectTypeEventEscalationAction"
-    ObjectTypeEventEscalationAction:
-      description: |
-        The action type an escalation runs by itself on the event's object, with the rules of an `auto` handling: it acts
-        on the subject, does not record events, and has every input given in `parameters`. Only a class whose source is
-        `rule`: a reported event has no identity of its object.
-      type: object
-      required: [action_type_id]
-      additionalProperties: false
-      properties:
-        action_type_id:
-          description: ID of the action type.
-          type: string
-        parameters:
-          description: Values for every input of the action type, by the input's name.
-          type: object
-          additionalProperties:
-            $ref: "#/components/schemas/ObjectTypeEventHandlingParameter"
-    ObjectTypeEventHandling:
-      description: |
-        An action type that handles the events of the class. It acts on the subject and does not record events
-        (operation type `event`). With `auto` every input of the action type must be given in `parameters`; an action
-        type the network does not have yet is taken, and the platform says why a handling it cannot run did not run.
-      type: object
-      required: [action_type_id, mode]
-      additionalProperties: false
-      properties:
-        action_type_id:
-          description: ID of the action type.
-          type: string
-        mode:
-          description: |
-            `auto`: for each event a check newly finds (not one of a backlog), the platform executes the action type on
-            the event's object as the class's execution subject, with trigger type `event`; only a class whose source is
-            `rule`. A governed action type is not started by the platform: the event's handling is `needs_person`.
-            `suggest`: the action type is offered to the person handling an event; nothing runs by itself.
-          type: string
-          enum: [auto, suggest]
-        parameters:
-          description: |
-            Values for inputs of the action type, by the input's name. With `auto` each input must have one; with
-            `suggest` these are the values offered. A name that is not an input of the action type, or a property the
-            subject does not have, is refused (400). The values an event is handled with are the ones when it was found.
-          type: object
-          additionalProperties:
-            $ref: "#/components/schemas/ObjectTypeEventHandlingParameter"
-    ObjectTypeEventHandlingParameter:
-      description: The value of an input of an action type that handles or escalates events.
-      type: object
-      required: [value_from, value]
-      additionalProperties: false
-      properties:
-        value_from:
-          description: |
-            `const`: `value` is the value. `property`: `value` names a data property of the subject, and the action
-            gets that property of the event's object.
-          type: string
-          enum: [const, property]
-        value:
-          description: The constant, or the name of the subject's property.
     ConceptGroup:
       description: Concept groups
       required:
@@ -2825,7 +2657,6 @@ components:
     ObjectTypeSearchResponse:
       description: Object type search result
       required:
-        - type
         - entries
       type: object
       properties:
@@ -2840,6 +2671,10 @@ components:
         next_cursor:
           description: Opaque continuation cursor. Return it as cursor on the next page.
           type: string
+        overall_ms:
+          description: Always 0; the server does not fill it.
+          type: integer
+          format: int64
     Parameter4Operator:
       description: Logical parameters
       required:
@@ -2861,10 +2696,10 @@ components:
           enum:
             - property
             - input
+            - const
           type: string
         value:
-          description: Parameter value. When value_from is property, provide the object type data property name; when it is input, omit this field.
-          type: string
+          description: Parameter value. When value_from is property, provide the object type data property name; when it is const, the constant (required, not null); when it is input, omit this field.
     Parameter:
       allOf:
         - $ref: "#/components/schemas/Parameter4Operator"

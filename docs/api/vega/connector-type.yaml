@@ -13,6 +13,8 @@ info:
     current process; runtime field definitions for remote connectors are not yet
     implemented. `mode` distinguishes in-process `local` connectors from `remote`
     connectors invoked over HTTP. `category` identifies the data-source category.
+    Registered types whose implementation is not bundled in the running binary are still
+    listed, with `available=false`.
     `field_config` is not a standard JSON Schema: its field-level boolean `required`,
     display `name`, and `encrypted` members need conversion or separate handling
     before the metadata can be used with a standard JSON Schema validator.

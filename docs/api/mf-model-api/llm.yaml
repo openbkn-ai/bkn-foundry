@@ -206,6 +206,7 @@ components:
           type: integer
           minimum: 10.0
           title: Max Completion Tokens
+          description: When set, takes precedence over max_tokens.
         messages:
           items:
             $ref: '#/components/schemas/Message'
@@ -261,8 +262,11 @@ components:
           pattern: ^(user|assistant|system|tool)$
           title: Role
         content:
+          description: May be null (for example on assistant messages that carry tool_calls); null is
+            treated as an empty string.
           anyOf:
           - type: string
+          - type: 'null'
           - items:
               additionalProperties:
                 anyOf:

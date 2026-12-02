@@ -21,12 +21,12 @@ The real caller is carried separately for audit only:
 x-bkn-caller-id: <real caller id>
 x-bkn-caller-type: <real caller type>
 x-bkn-kn-id: <knowledge network id>
-x-bkn-child-type: object_type | relation_type | metric | logic_property
+x-bkn-child-type: object_type | relation_type
 x-bkn-child-id: <published child id>
 x-bkn-proxy-version: <positive mapping version>
-x-bkn-target-type: resource | tool_box | mcp
+x-bkn-target-type: resource
 x-bkn-target-id: <published target id>
-x-bkn-operation: view_detail | query_data | execute
+x-bkn-operation: view_detail | query_data
 traceparent: <W3C trace context>
 ```
 
@@ -35,21 +35,23 @@ The allowed combinations are:
 | Child | Target | Operation |
 | --- | --- | --- |
 | `object_type` | `resource` | `view_detail` or `query_data` |
-| `relation_type`, `metric` | `resource` | `query_data` |
-| `logic_property` | `tool_box` | `execute` (retired: logic properties are Cypher statements and read through the Cypher route, which uses the resource proxy) |
+| `relation_type` | `resource` | `query_data` |
+
+Logic properties are Cypher statements and need no proxy target of their own; they are read through the
+Cypher route below.
 
 ## Internal dependencies
 
 - Proxy and current-binding resolution: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/proxy-account/resolve`
 - Vega schema read: `GET /api/vega-backend/in/v1/proxy/resources/{resource_id}/schema`
 - Vega data read: `POST /api/vega-backend/in/v1/proxy/resources/{resource_id}/data`
-- Cypher logic property: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/cypher-queries`, sent with the caller's identity after the knowledge-network checks on the instance read. bkn-backend applies the knowledge-network checks on the statement's concepts and properties and, when Vega refuses the caller on a resource, re-runs it under the network's managed proxy account (the same path as run_cypher). No Execution Factory call
+- Cypher logic property: `POST /api/bkn-backend/in/v1/knowledge-networks/{kn_id}/cypher-queries`, sent with the caller's identity after the knowledge-network checks on the instance read. bkn-backend applies the knowledge-network checks on the statement's concepts and properties and, when Vega refuses the caller on a resource, re-runs it under the network's managed proxy account (the same path as run_cypher).
 
 The BKN resolver rebuilds the current published binding set and returns a
 mapping only when that exact model version is synchronized. It must be available
 to trusted ontology-query traffic after the caller's business PEP and must not
 require the ordinary business caller to hold knowledge-network `authorize`.
-Vega and the execution integration remain the final PEPs for the proxy app's
+Vega remains the final PEP for the proxy app's
 current account state and target operation.
 
 Missing or incomplete caller context, missing/disabled proxy mappings, non-ready
