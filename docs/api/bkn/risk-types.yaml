@@ -5,7 +5,7 @@ info:
   version: 0.1.0
   description: |-
     Risk Type management. A risk type is a lightweight concept with only a name, tags, comment, and display metadata
-    (icon and color). It is not bound to action types or thresholds. All APIs are exposed under /api/bkn-backend/v1,
+    (icon and color). All APIs are exposed under /api/bkn-backend/v1,
     require OAuth2 authentication, and default the branch query parameter to main.
     Risk types use `risk_type:{kn_id}/{risk_type_id}`. Reads and lists require
     `view_detail`; updates and deletes use `modify` and `delete`. See
@@ -126,12 +126,12 @@ paths:
             default: main
         - name: name_pattern
           in: query
-          description: Fuzzy match by name or ID. Defaults to empty.
+          description: Substring match on the name or ID. Defaults to empty.
           schema:
             type: string
         - name: tag
           in: query
-          description: Fuzzy match by tag. Defaults to empty.
+          description: Exact match by tag. Defaults to empty.
           schema:
             type: string
         - name: offset
@@ -452,6 +452,7 @@ components:
         overall_ms:
           type: integer
           format: int64
+          description: Always 0; the server does not fill it.
     ConceptsQuery:
       type: object
       description: Concept search query body for POST with x-http-method-override set to GET

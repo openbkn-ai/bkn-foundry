@@ -3,7 +3,8 @@ info:
   title: 身份与授权 · 用户自助授权 API
   version: 0.1.3
   description: |
-    Allows an authenticated subject to read its own direct knowledge-network
+    Allows an authenticated subject to read its own identity, roles and effective
+    permissions, update its own profile, read its own direct knowledge-network
     instance grants and the authorization registry used by the authorization
     management UI. BKN Trace uses this API to recover the exact set of
     knowledge networks managed by a network_builder.
@@ -17,6 +18,143 @@ servers:
 security:
   - BearerAuth: []
 paths:
+  /me:
+    get:
+      tags: [Self service]
+      operationId: getMyProfile
+      summary: Get the signed-in subject's identity and roles
+      parameters:
+        - $ref: '#/components/parameters/AcceptLanguage'
+      description: |
+        `roles` holds role names (a binding whose role row no longer exists falls
+        back to the raw role ID); `role_ids` holds the IDs.
+      responses:
+        '200':
+          description: The caller's account, department IDs and roles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The account no longer exists.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Self service]
+      operationId: updateMyProfile
+      summary: Update the signed-in subject's own profile
+      description: |
+        The target is always the token subject. Only keys present in the body are
+        changed; at least one is required. An empty `email` clears it. Account
+        type, enabled state, departments, account and password are not writable here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 255
+                  description: Must not be blank.
+                email:
+                  type: string
+                  description: A single bare address, or empty to clear.
+                telephone:
+                  type: string
+                  maxLength: 64
+      responses:
+        '204':
+          description: Profile updated.
+        '400':
+          description: No field supplied, or a field is invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BknSafeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The account no longer exists.
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/permissions:
+    get:
+      tags: [Self service]
+      operationId: getMyPermissions
+      summary: Get the signed-in subject's effective permissions
+      parameters:
+        - name: resource_type
+          in: query
+          required: false
+          description: Narrow the result to one resource type.
+          schema: {type: string}
+        - name: resource_id
+          in: query
+          required: false
+          description: Comma-separated instance IDs that narrow the instance rows; the type-wide row is kept. Requires `resource_type`.
+          schema: {type: string}
+        - name: scope
+          in: query
+          required: false
+          description: '`type` returns only type-wide rows (no instance rows). Cannot be combined with `resource_id`.'
+          schema: {type: string, enum: [type]}
+      description: |
+        Returns the collapsed effective authorization, not one row per instance. A holder
+        of the global wildcard gets a single `*` row. Otherwise each type has one `id: "*"`
+        row for its type-wide operations plus an instance row only where that instance
+        holds operations beyond the type-wide set (carrying just the surplus).
+        `instance_operations` on a type row lists operations held on at least one instance
+        but not type-wide; it does not say which instance.
+      responses:
+        '200':
+          description: Effective permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [is_admin, permissions]
+                properties:
+                  is_admin:
+                    type: boolean
+                  permissions:
+                    type: array
+                    items:
+                      type: object
+                      required: [resource, operations]
+                      properties:
+                        resource:
+                          type: object
+                          required: [type, id]
+                          properties:
+                            type: {type: string}
+                            id: {type: string}
+                        operations:
+                          type: array
+                          items: {type: string}
+                        instance_operations:
+                          type: array
+                          items: {type: string}
+                        denied_operations:
+                          type: array
+                          items: {type: string}
+        '400':
+          description: '`scope` is not `type`, `scope=type` was combined with `resource_id`, or `resource_id` was given without `resource_type`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BknSafeError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /me/logout:
     post:
       tags: [Self service]
@@ -210,6 +348,27 @@ components:
               type: string
               deprecated: true
               description: Human-readable error alias for legacy clients; identical to `description`.
+    MyProfile:
+      type: object
+      properties:
+        id: {type: string}
+        account: {type: string}
+        name: {type: string}
+        email: {type: string}
+        telephone: {type: string}
+        account_type: {type: string}
+        enabled: {type: boolean}
+        departments:
+          type: array
+          items: {type: string}
+          description: Department IDs.
+        roles:
+          type: array
+          items: {type: string}
+        role_ids:
+          type: array
+          items: {type: string}
+        updated_at: {type: string, format: date-time}
     AuthorizationRegistryResponse:
       type: object
       required: [resource_types]

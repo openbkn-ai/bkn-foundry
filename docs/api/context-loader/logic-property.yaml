@@ -8,6 +8,8 @@ info:
     逻辑属性不直接存在于数据源里，需要带参数计算，而参数往往藏在用户的自然语言里
     （「最近一年」→ 时间窗、「按省份」→ 分析维度）。本接口先用大模型把 `query`
     翻译成各属性的 `dynamic_params`，再批量取值，省掉调用方自己拼参数的工作。
+    调用方也可以在请求里直接给出 `dynamic_params`：给了的值原样使用，只有缺的才由
+    大模型生成。
 
     对象类有哪些逻辑属性、各自需要什么参数，看
     [kn-explore.yaml](kn-explore.yaml) 的 `get_object_types` 返回的
@@ -177,6 +179,17 @@ components:
           items:
             type: string
           description: 要求值的逻辑属性名列表（`cypher`）。
+        dynamic_params:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: true
+          description: |
+            调用方自己给出的参数值，按逻辑属性名再按参数名分组，形如
+            `{"属性名": {"参数名": 值}}`。要填哪些参数看 `get_object_types` 返回的
+            `logic_properties[].parameters` 中 `value_from=input` 的项。给了的值原样使用，
+            只有缺的才由服务端生成；某属性的 input 参数全部给齐时不再调用大模型，
+            同一问题因此可复现。
         additional_context:
           type: string
           description: |
@@ -219,6 +232,28 @@ components:
           description: |
             与 `_instance_identities` 顺序一一对应，每项含主键与本次请求的
             `properties` 取值。
+        effective_permissions:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [none, schema, masked, full]
+          description: |
+            当前调用者对该对象类各属性的有效访问级别，键是属性名；与
+            [object-instance.yaml](object-instance.yaml) 的同名字段含义相同。
+            没有可报告的权限信息时省略。
+        dynamic_params:
+          type: object
+          additionalProperties: true
+          description: 本次各逻辑属性实际使用的参数，按逻辑属性名分组。
+        dynamic_params_source:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [caller, generated, merged, none]
+          description: |
+            每个逻辑属性的参数来源：`caller`（全部由调用方给出）、`generated`
+            （全部由服务端生成）、`merged`（调用方给一部分，其余生成）、`none`
+            （属性没有 input 参数，无需生成）。
         debug:
           $ref: '#/components/schemas/ResolveDebugInfo'
 

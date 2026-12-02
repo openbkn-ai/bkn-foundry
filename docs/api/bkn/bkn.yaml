@@ -54,8 +54,10 @@ paths:
       description: |
         Upload a BKN tar archive and import it as a business knowledge network. For the archive format, see
         docs/design/bkn/features/bkn_docs/SPECIFICATION.md. From 0.2.2 action types, event classes, object metrics
-        and capability mounts are part of the Professional edition: the Community edition rejects an archive that
-        contains them.
+        and capability mounts are part of the Professional edition: the Community edition refuses an archive that
+        contains action types (403), event classes (400, unsupported object type kind) or object metrics (501),
+        and imports an archive that declares capability mounts without them, reporting this as a single
+        `capabilities.skipped` entry with reason `edition_restricted`.
       operationId: uploadBKN
       security:
         - OAuth2: []
@@ -84,8 +86,8 @@ paths:
           in: query
           description: |
             Controls how environment-local bindings in the archive are imported.
-            preserve keeps resource, Tool Box, and MCP identifiers and subjects them to proxy permission checks.
-            detach removes those identifiers, including indirect-relation backing resources, while preserving the knowledge model topology so targets can be bound later through incremental APIs.
+            preserve keeps resource identifiers, including indirect-relation backing resources, and subjects them to proxy permission checks.
+            detach removes those identifiers while preserving the knowledge model topology so resources can be bound later through incremental APIs.
           schema:
             type: string
             enum: [preserve, detach]
@@ -155,6 +157,23 @@ paths:
                   kn_id:
                     type: string
                     description: ID of the created knowledge network
+                  capabilities:
+                    type: object
+                    nullable: true
+                    description: Import report of the archive's capability mounts. `null` when the archive declares none.
+                    properties:
+                      bound:
+                        type: integer
+                      skipped:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            reason:
+                              type: string
+                              description: "`edition_restricted` in the Community edition."
+                            detail:
+                              type: string
         '400':
           description: Invalid request parameters
         '401':
@@ -256,7 +275,7 @@ paths:
     post:
       tags:
         - BKN Import/Export
-      summary: Compare two knowledge network branches or versions
+      summary: Compare two knowledge network branches
       description: |
         Report what differs between two knowledge network branches, definition by definition and
         field by field. Both networks are named in the body: neither is the resource being
@@ -477,6 +496,7 @@ paths:
           description: Sort field. Defaults to name.
           schema:
             type: string
+            enum: [name, update_time]
             default: name
           in: query
         - name: direction

@@ -263,7 +263,7 @@ components:
     SearchSchemaScope:
       type: object
       description: |
-        Schema 探索范围。不传时四类概念全开。四个开关不能同时为 `false`，否则返回 400。
+        Schema 探索范围。不传时对象类与关系类全开。两个开关不能同时为 `false`，否则返回 400。
 
         `search_scope` 只约束**响应输出**，不阻断系统内部用相关线索辅助召回。
       properties:

@@ -94,7 +94,7 @@ queries as POST without an override header. Declare safe probe behavior through
 
 Rules for annotations:
 
-1. Never annotate side-effecting operations such as `execute_action`; no annotation means the tool never sends the request.
+1. Never annotate side-effecting operations such as creates, updates, or deletes; no annotation means the tool never sends the request.
 2. Prefix discovered parameter names with the module, such as `cl_kn_id`, to avoid collisions with generic discovery names such as `kn_id`, `ot_id`, and `id`.
 3. Keep the annotation beside the endpoint so interface changes and probe changes are reviewed together.
 4. Annotate GET only when batching is required to provide an ID to a later operation or to supply fixed query parameters. Ordinary GET requests already run concurrently and cannot consume another request's result from the same batch.
