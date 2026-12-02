@@ -46,6 +46,10 @@ def test_community_contract_leaves_out_professional_surface():
 
 
 def test_community_contract_keeps_what_the_service_returns():
-    """The service always returns an agent's skills, so the response keeps the field."""
+    """The agent responses and the export package always carry skills, so the contract keeps it."""
     published = community_openapi(app)
-    assert "skills" in published["components"]["schemas"]["AgentOut"]["properties"]
+    schemas = published["components"]["schemas"]
+    assert "skills" in schemas["AgentOut"]["properties"]
+    # POST /export answers ExportPackage, whose items carry an AgentSpec.
+    assert schemas["AgentExportItem"]["properties"]["spec"]["$ref"] == "#/components/schemas/AgentSpec"
+    assert "BknAgent.Edition.SkillRequired" in schemas["AgentSpec"]["properties"]["skills"]["description"]
