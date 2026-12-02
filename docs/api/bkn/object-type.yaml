@@ -1397,6 +1397,66 @@ paths:
             type: string
         in: path
         required: true
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/mapping-schema:
+    get:
+      tags:
+        - ObjectType
+      summary: Read the bound resource fields for mapping
+      operationId: getObjectTypeMappingSchema
+      description: |
+        Requires view_detail and modify on the object type. Reads the resource saved on that
+        object type in the selected branch. If Vega denies the caller, the current published
+        binding can be read via the network proxy. A draft can reuse that grant only for the
+        same object and resource. Returns field metadata only.
+      parameters:
+        - name: kn_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: ot_ids
+          in: path
+          required: true
+          description: A single object type ID.
+          schema:
+            type: string
+        - name: branch
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The saved resource ID and its mapping fields.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resource_id, schema_definition]
+                properties:
+                  resource_id:
+                    type: string
+                  schema_definition:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, type, display_name, description]
+                      properties:
+                        name:
+                          type: string
+                        type:
+                          type: string
+                        display_name:
+                          type: string
+                        description:
+                          type: string
+        '403':
+          description: Object type access or resource schema access denied.
+        '404':
+          description: No saved object type or bound resource schema was found.
+        '502':
+          description: Resource schema dependency failed.
+        '503':
+          description: Proxy or resource schema dependency unavailable.
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/sample-data:
     get:
       tags:
