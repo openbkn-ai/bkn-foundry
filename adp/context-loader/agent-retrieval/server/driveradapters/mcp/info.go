@@ -79,7 +79,8 @@ func (m MCPInfo) MarshalJSON() ([]byte, error) {
 }
 
 // tryLoadToolSchemas has the same origin as loadToolSchemas, but returns nil instead of panic when it cannot be read or fails to parse.
-// For use by info endpoint fault tolerance. After getting it, stack it one layer according to locale, and have the same answer as tools/list.
+// For use by info endpoint fault tolerance. After getting it, stack it one layer according to locale, and have the same answer as tools/list:
+// kn_version and draft_revision are left out while the licence does not cover knowledge-network versions.
 func tryLoadToolSchemas(locale *mcpLocaleBundle, toolKey string) (input, output json.RawMessage) {
 	if input, output, ok := lifecycleToolSchemas(toolKey); ok {
 		return locale.OverlaySchemas(toolKey, input, output)
@@ -96,7 +97,11 @@ func tryLoadToolSchemas(locale *mcpLocaleBundle, toolKey string) (input, output 
 		wrapper.InputSchema = offerBKNContext(wrapper.InputSchema)
 	}
 	wrapper.InputSchema = knversionkit.OfferKnVersion(wrapper.InputSchema)
-	return locale.OverlaySchemas(toolKey, wrapper.InputSchema, wrapper.OutputSchema)
+	input, output = locale.OverlaySchemas(toolKey, wrapper.InputSchema, wrapper.OutputSchema)
+	if !knversionkit.Offered() {
+		input = knversionkit.WithoutKnVersion(input)
+	}
+	return input, output
 }
 
 // BuildMCPInfo builds the MCP self-description in the baseline locale.

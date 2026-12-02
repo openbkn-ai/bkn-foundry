@@ -18,12 +18,25 @@ import (
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/licverify"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/knversion"
 )
+
+// MinEdition is the lowest tier whose knowledge networks have drafts and
+// numbered versions, the same tier bkn-backend requires for them.
+const MinEdition = licverify.EditionProfessional
+
+// Offered reports whether the licence in force lets the tools advertise
+// kn_version and draft_revision. Below MinEdition a network has no versions to
+// choose between, so the arguments are left out of every schema a client sees.
+// It is asked per request, so installing a licence takes effect without a
+// restart.
+func Offered() bool { return entitlement.AtLeast(MinEdition) }
 
 // OfferKnVersion adds kn_version and draft_revision to the input schema of a
 // tool that addresses a knowledge network (one that has kn_id). Other schemas
@@ -45,6 +58,27 @@ func OfferKnVersion(input json.RawMessage) json.RawMessage {
 		"type":        "integer",
 		"description": "Draft revision to pin; only with kn_version=draft.",
 	}
+	raw, err := jsoncodec.Marshal(schema, jsonv2.Deterministic(true))
+	if err != nil {
+		return input
+	}
+	return raw
+}
+
+// WithoutKnVersion removes kn_version and draft_revision from an input schema,
+// undoing OfferKnVersion. A schema that does not offer them is returned
+// unchanged.
+func WithoutKnVersion(input json.RawMessage) json.RawMessage {
+	if !HasKnVersionProperty(input) {
+		return input
+	}
+	var schema map[string]any
+	if err := jsoncodec.Unmarshal(input, &schema); err != nil {
+		return input
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	delete(properties, knversion.QueryVersion)
+	delete(properties, knversion.QueryDraftRevision)
 	raw, err := jsoncodec.Marshal(schema, jsonv2.Deterministic(true))
 	if err != nil {
 		return input

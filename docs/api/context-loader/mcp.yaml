@@ -99,10 +99,12 @@ info:
     `permission_request.path_template` / `permission_request.disabled` 决定，
     社区版没有申请流程时应关闭。空结果或空值本身不代表权限不足。
 
-    **Knowledge-network versions**: the input schema of every tool that takes `kn_id` also lists the optional
-    arguments `kn_version` and `draft_revision` (and the connection headers `X-Kn-Version` and
-    `X-Kn-Draft-Revision` supply their defaults), but the Community edition has no knowledge-network version
-    management. On a network without versions, `kn_version` set to `running` (or `draft` or `1`) reads the
+    **Knowledge-network versions**: knowledge-network drafts and versions are Professional. While the licence
+    covers them, the input schema of every tool that takes `kn_id` also lists the optional arguments
+    `kn_version` and `draft_revision` (and the connection headers `X-Kn-Version` and `X-Kn-Draft-Revision`
+    supply their defaults). Below Professional the schemas leave both out, and `/mcp-compact/` refuses them
+    like any other undeclared argument. A call to `/mcp/` that still sends them, or the headers, is answered
+    as before: on a network without versions, `kn_version` set to `running` (or `draft` or `1`) reads the
     network as it is; any other number is refused with `BknBackend.KNVersion.NotVersioned`, and `draft_revision`
     is refused with `BknBackend.KNVersion.EditionRestricted` (403). Errors from the knowledge-network
     services are returned as the usual `Public.*` error with the downstream code in `error_details`.
