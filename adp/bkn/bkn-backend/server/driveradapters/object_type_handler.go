@@ -1135,6 +1135,29 @@ func (r *restHandler) GetObjectTypes(c *gin.Context, visitor hydra.Visitor, filt
 	rest.ReplyOK(c, http.StatusOK, httpResult)
 }
 
+func (r *restHandler) GetObjectTypeMappingSchema(c *gin.Context) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+	visitor, err := r.verifyOAuth(ctx, c)
+	if err != nil {
+		return
+	}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)})
+	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
+	knID := c.Param("kn_id")
+	branch, ok := r.readBranch(&ctx, c, knID)
+	if !ok {
+		return
+	}
+	schema, err := r.ots.GetObjectTypeMappingSchema(ctx, knID, branch, c.Param("ot_ids"))
+	if err != nil {
+		replyKNVersionError(c, err)
+		return
+	}
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, schema)
+}
+
 func (r *restHandler) GetObjectTypeSampleDataByIn(c *gin.Context) {
 	logger.Debug("Handler GetObjectTypeSampleDataByIn Start")
 	visitor := visitor.GenerateVisitor(c)
