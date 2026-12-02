@@ -3,8 +3,8 @@
 The request models also serve the Professional distribution, which plugs into
 this service through the ``openbkn.ee`` entry point group (app/extension.py), so
 they keep what only Professional serves: the ``toolbox`` and ``mcp`` tool
-references and Skill mounts, which Community refuses on save, the object metric
-designer, and the Eval root-cause purpose of an execution. The published
+references, which Community refuses on save, Skill mounts on a run, the object
+metric designer, and the Eval root-cause purpose of an execution. The published
 contract describes the Community service and leaves those out; the running
 service's own schema is not changed.
 """
@@ -16,10 +16,17 @@ from typing import Any
 
 PAID_SCHEMAS = frozenset({"McpToolRef", "ToolboxToolRef"})
 PAID_PATHS = frozenset({"/api/bkn-agent/v1/metric-design/executions"})
-# Skill mounts on agent specs and run requests.
-PAID_PROPERTIES = frozenset({"skills"})
-# ExecutionScope.purpose takes only eval_root_cause, which serves the Eval assistant.
-PAID_SCHEMA_PROPERTIES = {"ExecutionScope": frozenset({"purpose"})}
+_SKILLS = frozenset({"skills"})
+PAID_SCHEMA_PROPERTIES = {
+    # Skill mounts on a run, which Community ignores. AgentSpec and AgentOut keep
+    # skills: the agent responses and the export package always carry it, and
+    # its description states the edition check on save and import.
+    "ChatRequest": _SKILLS,
+    "InvokeRequest": _SKILLS,
+    "RunRequest": _SKILLS,
+    # purpose takes only eval_root_cause, which serves the Eval assistant.
+    "ExecutionScope": frozenset({"purpose"}),
+}
 
 _SCHEMA_REF = "#/components/schemas/"
 
@@ -54,7 +61,6 @@ def _strip(node: Any) -> None:
     if isinstance(mapping, dict):
         for tag in [tag for tag, ref in mapping.items() if _paid_ref(ref)]:
             del mapping[tag]
-    _drop_properties(node, PAID_PROPERTIES)
     for value in node.values():
         _strip(value)
 
