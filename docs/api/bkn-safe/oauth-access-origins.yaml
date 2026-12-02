@@ -49,7 +49,7 @@ paths:
                 origin:
                   type: string
                   format: uri
-                  example: http://10.0.0.8:30080
+                  example: https://bkn.example.com
                   description: HTTP(S) origin only; path, query, fragment, credentials, and wildcards are rejected.
       responses:
         '201':
@@ -71,7 +71,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: The normalized origin already exists or the runtime-origin limit was reached.
+          description: The normalized origin already exists (the error details carry `existing_id`) or the runtime-origin limit was reached.
           content:
             application/json:
               schema:

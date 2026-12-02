@@ -91,12 +91,12 @@ paths:
         - $ref: "#/components/parameters/Branch"
         - name: name_pattern
           in: query
-          description: Fuzzy match by name or ID. Defaults to empty.
+          description: Substring match on the name or ID. Defaults to empty.
           schema:
             type: string
         - name: tag
           in: query
-          description: Fuzzy match by tag. Defaults to empty.
+          description: Exact match by tag. Defaults to empty.
           schema:
             type: string
         - name: offset
@@ -279,10 +279,6 @@ components:
       description: |-
         BknBackend.ValueType.Referenced. Data properties name the value type; error_details is
         `{"reason": "...", "references": [ValueTypeReference]}`.
-
-        On a versioned network an update or delete also answers 409 `BknBackend.KNVersion.DefinitionModified`
-        when `If-Match` is stale, `BknBackend.KNVersion.DraftRevisionMismatch` when `expected_draft_revision`
-        is stale, and `BknBackend.KNVersion.VersioningDisabling` while versioning is being turned off.
       content:
         application/json:
           schema:

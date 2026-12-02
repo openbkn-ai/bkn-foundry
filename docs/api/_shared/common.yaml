@@ -33,21 +33,22 @@ components:
       additionalProperties: false
       description: |
         BKN Trace business-provenance context identifying the business
-        conversation and interaction to which this call belongs. Required on
-        MCP business tools and REST execution APIs while capture is enabled
-        and Trace Core is available;
-        optional on REST reads and `/mcp/proxy/.../call`. A verified disabled
-        capture policy admits business calls without this context because no
-        Conversation or Interaction IDs are issued. A verified Trace Core
-        infrastructure outage also admits unrecorded REST execution after
-        a bounded, read-only availability probe.
+        conversation and interaction to which this call belongs.
+
+        - MCP business tools require it: a call without it is refused with
+          `conversation_required` or `interaction_required`. This holds even
+          when the verified capture policy is disabled; `bkn_start_interaction`
+          still issues both IDs then (answering `code: capture_disabled`), and
+          the business call runs without being recorded.
+        - The Context Loader REST routes under `/kn/` take it as optional.
 
         Naming it makes the call managed: the service records an Operation under
         that interaction and attempts to return a receipt and capture evidence.
-        Omitting it entirely, or sending an empty object, makes an eligible REST
-        read or proxy call ad hoc. Only those two shapes are ad hoc — one id
-        without the other, or a misspelt field, is refused rather than quietly
-        downgraded.
+        When capture is disabled or Trace Core is unavailable, a managed REST
+        call still runs, unrecorded. Omitting it entirely, or sending an empty
+        object, makes a REST call ad hoc. Only those two shapes are ad hoc — one
+        id without the other, or a misspelt field, is refused rather than
+        quietly downgraded.
 
         Both required child fields are server-issued handles and must not be
         invented by the caller:

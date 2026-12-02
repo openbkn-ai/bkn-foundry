@@ -76,6 +76,7 @@ paths:
               properties:
                 token: {type: string, description: 'bex_<grant id>_<secret>'}
       responses:
+        '400': {description: The body is not valid JSON or `token` is missing}
         '200':
           description: Verification result
           content:

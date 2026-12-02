@@ -129,6 +129,8 @@ paths:
         `default=true` marks the model as the default model and clears the
         previous default. `default=false` clears the default flag from the
         specified model. The response includes the resulting default state.
+        Requires modify permission on all large models (the `*` resource).
+        `default=true` on the model that is already the default returns `400`.
       parameters:
         - $ref: '#/components/parameters/AcceptLanguage'
       requestBody:
@@ -222,6 +224,11 @@ paths:
         The aggregate result only includes records whose `f_model_id` still
         exists in `t_llm_model`, so non-current or stale model operation records
         are excluded from the overview.
+
+        Non-administrator callers need `display` permission on the selected
+        `model_id`; without `model_id` they need it on at least one large model
+        (an empty model inventory is not refused). Otherwise the service
+        returns `403`.
       parameters:
         - $ref: '#/components/parameters/AcceptLanguage'
         - name: start_time
@@ -329,6 +336,17 @@ paths:
                 $ref: '#/components/schemas/FastApiError'
         '401':
           description: Authentication failed
+          headers:
+            Content-Language:
+              $ref: '#/components/headers/ContentLanguage'
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoCache'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FastApiError'
+        '403':
+          description: The caller lacks display permission on the selected large model.
           headers:
             Content-Language:
               $ref: '#/components/headers/ContentLanguage'

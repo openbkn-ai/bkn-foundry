@@ -24,7 +24,7 @@ Published business APIs require authentication through `Authorization: Bearer <t
 
 Obtain an OAuth access token through **CLI login** (`openbkn auth login`, which stores the token in `~/.bkn/` and sends and refreshes it automatically), or the **device authorization flow** (`POST /oauth2/device/auth`) for applications acting on behalf of users. For a management request from curl or another integration, use the token returned by `openbkn auth token`.
 
-For Context Loader retrieval/MCP automation, issue an AppKey through `POST /api/safe/v1/me/api-keys` using an OAuth token, or use `openbkn appkey create`. An AppKey being active in Safe establishes its validity and owner, not acceptance by every service. BKN management APIs can therefore return HTTP 401 / `Public.Unauthorized` for an active AppKey. Use OAuth for those requests rather than changing resource grants. MCP initialization success alone does not establish permission to execute tools. The authentication section on the generated documentation home page contains complete examples. The existing authentication guide limits AppKeys to read-only use; execution-operation support must be confirmed separately before relying on it.
+For Context Loader retrieval/MCP automation, issue an AppKey through `POST /api/safe/v1/me/api-keys` using an OAuth token, or use `openbkn appkey create`. An AppKey being active in Safe establishes its validity and owner, not acceptance by every service. BKN management APIs can therefore return HTTP 401 / `Public.Unauthorized` for an active AppKey. Use OAuth for those requests rather than changing resource grants. MCP initialization success alone does not establish permission to call tools. The authentication section on the generated documentation home page contains complete examples.
 
 ## 🗂️ Modules
 
@@ -33,7 +33,6 @@ The order below matches the card groups on the documentation home page. It is co
 | Module | Directory | Coverage |
 |---|---|---|
 | 🟦 bkn-backend | [`bkn/`](bkn/) | Business knowledge networks: object types, relation types, concept groups, import/export, and Cypher queries. |
-| 🛡️ bkn-safe admin | [`bkn-safe-admin/`](bkn-safe-admin/) | Gateway-exposed, bearer-token-protected Enterprise security-policy management APIs. Internal decision endpoints remain under `bkn-safe/` and are not published. |
 | 🔐 bkn-safe | [`bkn-safe/`](bkn-safe/) | Only [MCP client registration and connected clients](bkn-safe/oauth-clients.yaml) is published: RFC 7591 self-registration, listing and disconnecting your connected clients, and admin cleanup. The other files are linted but stay unpublished (see below). |
 | 🟫 context-loader | [`context-loader/`](context-loader/) | Agent context entry points: schema retrieval, instance and subgraph queries, logical properties, Cypher queries, and MCP. **Complete external surface**; internal `/in/v1` APIs are excluded |
 | 🟩 ontology-query | [`ontology-query/`](ontology-query/) | Ontology queries and semantic retrieval. |

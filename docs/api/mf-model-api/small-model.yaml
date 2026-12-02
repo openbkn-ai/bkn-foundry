@@ -205,7 +205,8 @@ components:
           items: {}
           type: array
           title: Input
-          description: Content to embed
+          minItems: 1
+          description: Content to embed; must not be empty
         model_id:
           type: string
           title: Model Id
@@ -224,12 +225,13 @@ components:
         query:
           type: string
           title: Query
-          description: Query to rank against
+          description: Query to rank against; must not be blank
         documents:
           items: {}
           type: array
           title: Documents
-          description: Documents to rank
+          minItems: 1
+          description: Documents to rank; must not be empty
         model_id:
           type: string
           title: Model Id
