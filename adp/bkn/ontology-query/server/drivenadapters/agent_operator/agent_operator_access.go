@@ -63,6 +63,34 @@ func withPlatformErrorCode(err error, body any) error {
 	return err
 }
 
+// callFailure is a failed tool or MCP call. It keeps the short text callers already show, and
+// under it the failure it came from and whether the dependency could not answer for now
+// (interfaces.ErrDependencyUnavailable), for callers that ask with errors.Is or errors.As.
+type callFailure struct {
+	text        string
+	cause       error
+	unavailable bool
+}
+
+func (e *callFailure) Error() string { return e.text }
+
+func (e *callFailure) Unwrap() []error {
+	var errs []error
+	if e.cause != nil {
+		errs = append(errs, e.cause)
+	}
+	if e.unavailable {
+		errs = append(errs, interfaces.ErrDependencyUnavailable)
+	}
+	return errs
+}
+
+// unavailableStatus reports whether a status says the callee could not answer for now.
+func unavailableStatus(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable ||
+		status == http.StatusGatewayTimeout
+}
+
 type executionResult struct {
 	StatusCode int            `json:"status_code"`
 	Headers    map[string]any `json:"headers"`
@@ -232,7 +260,8 @@ func (aoa *agentOperatorAccess) executeTool(ctx context.Context, boxID string,
 
 	if err != nil {
 		logger.Errorf("Tool execution request failed for [%s/%s]", boxID, toolID)
-		return toolResult, fmt.Errorf("tool execution request failed")
+		// Nothing answered: the call never reached the tool.
+		return toolResult, &callFailure{text: "tool execution request failed", cause: err, unavailable: true}
 	}
 
 	if respCode != http.StatusOK {
@@ -251,8 +280,10 @@ func (aoa *agentOperatorAccess) executeTool(ctx context.Context, boxID string,
 			boxID, toolID, httpErr.HTTPCode, httpErr.ErrorCode)
 		var body any
 		_ = jsoncodec.Unmarshal(result, &body)
-		return toolResult, withPlatformErrorCode(
-			fmt.Errorf("proxy tool execution returned status %d", httpErr.HTTPCode), body)
+		return toolResult, withPlatformErrorCode(&callFailure{
+			text:        fmt.Sprintf("proxy tool execution returned status %d", httpErr.HTTPCode),
+			unavailable: unavailableStatus(httpErr.HTTPCode),
+		}, body)
 	}
 
 	if result == nil {
@@ -269,8 +300,10 @@ func (aoa *agentOperatorAccess) executeTool(ctx context.Context, boxID string,
 		toolResult.StatusCode < http.StatusMultipleChoices {
 		return toolResult.Body, nil
 	} else {
-		return nil, withPlatformErrorCode(
-			fmt.Errorf("execute tool failed with status %d", toolResult.StatusCode), toolResult.Body)
+		return nil, withPlatformErrorCode(&callFailure{
+			text:        fmt.Sprintf("execute tool failed with status %d", toolResult.StatusCode),
+			unavailable: unavailableStatus(toolResult.StatusCode),
+		}, toolResult.Body)
 	}
 }
 
@@ -312,7 +345,7 @@ func (aoa *agentOperatorAccess) executeMCP(ctx context.Context, mcpID string,
 
 	if err != nil {
 		logger.Errorf("MCP execution request failed for [%s/%s]", mcpID, toolName)
-		return mcpResult, fmt.Errorf("MCP execution request failed")
+		return mcpResult, &callFailure{text: "MCP execution request failed", cause: err, unavailable: true}
 	}
 
 	if respCode != http.StatusOK {
@@ -329,7 +362,10 @@ func (aoa *agentOperatorAccess) executeMCP(ctx context.Context, mcpID string,
 			}}
 		logger.Errorf("MCP execution [%s/%s] failed with status [%d] and code [%s]",
 			mcpID, toolName, httpErr.HTTPCode, httpErr.ErrorCode)
-		return mcpResult, fmt.Errorf("proxy MCP execution returned status %d", httpErr.HTTPCode)
+		return mcpResult, &callFailure{
+			text:        fmt.Sprintf("proxy MCP execution returned status %d", httpErr.HTTPCode),
+			unavailable: unavailableStatus(httpErr.HTTPCode),
+		}
 	}
 
 	if result == nil {
