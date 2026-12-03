@@ -126,8 +126,10 @@ func TestFunctionToolCarriesLifecycleWithoutRecordedParent(t *testing.T) {
 	}
 }
 
-// An OpenAPI Tool is a third party: the caller's credential never leaves for it.
-func TestOpenAPIToolNeverCarriesCallerCredential(t *testing.T) {
+// An OpenAPI toolbox may be a business relay, which acts as the caller: the
+// credential goes to Execution Factory, which forwards it only to a registered
+// relay address (#2972).
+func TestOpenAPIToolCarriesCallerCredentialToExecutionFactory(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
 	access := &agentOperatorAccess{httpClient: httpClient, appSetting: &commonSettingForProxyTest}
@@ -136,8 +138,8 @@ func TestOpenAPIToolNeverCarriesCallerCredential(t *testing.T) {
 		interfaces.CallerRuntimeCredential{Authorization: "Bearer caller-token"})
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://operator/tool-box/box-1/proxy/tool-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if _, ok := headers["Authorization"]; ok {
-				t.Fatalf("OpenAPI tool received the caller credential: %#v", headers)
+			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" {
+				t.Fatalf("OpenAPI tool proxy headers = %#v", headers)
 			}
 			return http.StatusOK, []byte(`{"status_code":200,"body":{"ok":true}}`), nil
 		})
@@ -189,12 +191,16 @@ func TestExecuteMCPUsesProxyAsEffectivePrincipal(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
 	access := &agentOperatorAccess{httpClient: httpClient, appSetting: &commonSettingForProxyTest}
-	ctx := actionProxyContext(interfaces.ProxyTargetTypeMCP, "mcp-1")
+	ctx := interfaces.WithCallerRuntimeCredential(actionProxyContext(interfaces.ProxyTargetTypeMCP, "mcp-1"),
+		interfaces.CallerRuntimeCredential{Authorization: "Bearer caller-token"})
 
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(),
 		"http://operator/mcp/proxy/mcp-1/tool/call", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
 			assertActionProxyHeaders(t, headers, "mcp-1")
+			if _, ok := headers["Authorization"]; ok {
+				t.Fatalf("MCP received the caller credential: %#v", headers)
+			}
 			return http.StatusOK, []byte(`{"content":[{"type":"text","text":"ok"}],"is_error":false}`), nil
 		})
 
