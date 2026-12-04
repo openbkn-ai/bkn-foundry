@@ -37,6 +37,7 @@ from app.core import builtin_tools, context_loader
 from app.core import graph_explorer_data as data
 from app.core import graph_explorer_metrics as gm
 from app.core.graph_explorer_data import text
+from app.commons.i18n import whatif as wi
 
 PROVIDER_NAME = "graph_explorer"
 logger = logging.getLogger("bkn-agent.graph-explorer")
@@ -59,6 +60,14 @@ VALUE_CAP = 120
 CARD_TITLE_CAP = 60
 # Cards the instructions list, the latest ones; edit_analysis_cards takes any card.
 CARD_LIST = 100
+# What-ifs whose summaries the instructions carry (the one open first, then the latest), and
+# characters of each.
+WHATIF_SUMMARIES = 3
+WHATIF_SUMMARY_CHARS = 4000
+# The one the user has open, whose scenarios may each carry how the sides answered them, more.
+WHATIF_OPEN_SUMMARY_CHARS = 12_000
+# A what-if's question, or what to change in its path, as the model gives it.
+WHATIF_TEXT_MAX = 2000
 # view_state's answer in characters; past it its lists and maps keep their first SAMPLE entries.
 VIEW_CHARS = 20_000
 # Identities per query_object_instance request, paths per query_instance_subgraph.
@@ -176,6 +185,9 @@ class AnalysisCard(BaseModel):
     # time_grain when it is read by period: a later question goes on from it. One that is
     # not valid is left out, not the card.
     metric: Optional[dict[str, Any]] = None
+    # What a what-if card holds, as the page writes it: its question, its analysis path and,
+    # once its model is built, how each scenario is set and what it comes to.
+    summary: str = ""
 
     @model_validator(mode="before")
     @classmethod
@@ -239,6 +251,9 @@ class CanvasContext(BaseModel):
     analysis_cards: Optional[list[AnalysisCard]] = None
     # The card the user asks this question from, when they asked from one.
     analysis_from: Optional[int] = None
+    # The what-if the user has open as they ask, when they have one open: a question follows
+    # no what-if, so this says which one "the path" or "step 3" is about.
+    analysis_open: Optional[int] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -267,13 +282,10 @@ class CanvasContext(BaseModel):
         # Absent means the question is not asked in an analysis; an analysis stays one.
         if value.get("analysis_cards") is not None:
             value["analysis_cards"], _ = _valid(AnalysisCard, value["analysis_cards"], MAX_CARDS)
-        asked_from = value.get("analysis_from")
         cards = value.get("analysis_cards") or []
-        value["analysis_from"] = (
-            asked_from
-            if isinstance(asked_from, int) and any(card.no == asked_from for card in cards)
-            else None
-        )
+        for name in ("analysis_from", "analysis_open"):
+            no = value.get(name)
+            value[name] = no if isinstance(no, int) and any(card.no == no for card in cards) else None
         return value
 
 
@@ -1732,6 +1744,70 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
             out["renamed"] = [{"no": item["no"], "title": item["title"].strip()} for item in rename]
         return _dump(out)
 
+    async def start_whatif(
+        question: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=WHATIF_TEXT_MAX,
+                description="The user's question as they asked it, word for word, with nothing of your own added.",
+            ),
+        ],
+    ) -> str:
+        """Start a what-if (沙盘推演) in the user's analysis: a new what-if card
+        that works out what a business change would do, step by step along an
+        analysis path to a figure. The page lays out the path from the question;
+        the user checks it in the card and has the model built there. Only for a
+        question asked in an analysis, once per answer. Query nothing for the
+        question and work out no figure: the what-if does. Answer in a sentence
+        or two that the path is being laid out in the new what-if, to check there,
+        that what to change in it is said here, and that it is built there."""
+        if _canvas(run).analysis_cards is None:
+            raise ToolException("This question is not asked in an analysis; a what-if is a card of one.")
+        if run.state.get("whatif_started"):
+            raise ToolException("A what-if is already started in this answer.")
+        asked = question.strip()
+        if not asked:
+            raise ToolException("Say the change to work out.")
+        run.state["whatif_started"] = True
+        return _dump({"started": {"question": asked}})
+
+    async def revise_whatif(
+        card: Annotated[int, Field(ge=1, description="The what-if card's number, without the #.")],
+        change: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=WHATIF_TEXT_MAX,
+                description=(
+                    "What the user wants changed in the what-if's path, in their words: a step to add, drop or"
+                    " count another way."
+                ),
+            ),
+        ],
+    ) -> str:
+        """Have a what-if's analysis path laid out again with what the user wants
+        changed in it. The page lays it out again in the card, and the user
+        checks it there and builds the model on it. A model built on the old
+        path stays until the new one is built. Say in the answer that the path is
+        being laid out again in the what-if. How each side answers a scenario is
+        played from the what-if itself, not with this tool."""
+        listed = _canvas(run).analysis_cards
+        if listed is None:
+            raise ToolException("This question is not asked in an analysis; there is no what-if to change.")
+        found = next((item for item in listed if item.no == card), None)
+        if found is None or found.kind != "whatif":
+            whatifs = [f"#{item.no}" for item in listed if item.kind == "whatif"]
+            raise ToolException(
+                f"#{card} is not a what-if of this analysis; its what-ifs are {', '.join(whatifs)}."
+                if whatifs
+                else f"#{card} is not a what-if, and this analysis has none; start_whatif starts one."
+            )
+        wanted = change.strip()
+        if not wanted:
+            raise ToolException("Say what to change in the path.")
+        return _dump({"revising": {"card": card, "change": wanted}})
+
     async def show_html(
         title: Annotated[str, Field(min_length=1, max_length=60, description="The card's title, a few words.")],
         html: Annotated[
@@ -1941,6 +2017,8 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
             manual_group,
             edit_analysis_cards,
             show_html,
+            start_whatif,
+            revise_whatif,
             query_metric,
             show_metric_participants,
         )
@@ -2107,7 +2185,44 @@ def _card_instructions(run: builtin_tools.Run) -> list[str]:
         " it again.",
         "Cards of the analysis (number, title, kind):",
         *(listed or ["(none)"]),
+        *_whatif_instructions(canvas, cards),
     ]
+
+
+def _clip(value: str, cap: int) -> str:
+    """A text kept to cap characters, its lines as they are."""
+    value = value.strip()
+    return value if len(value) <= cap else value[: cap - 1] + "…"
+
+
+def _whatif_instructions(canvas: CanvasContext, cards: list[AnalysisCard]) -> list[str]:
+    """What a what-if is and when to start or change one, with the summaries of
+    the one the user has open and the latest, as the page wrote them."""
+    whatifs = [card for card in cards if card.kind == "whatif"]
+    out = [
+        "",
+        wi.text("graph.whatif_instructions.1"),
+        wi.text("graph.whatif_instructions.2"),
+        "Answer a question about a what-if's figures from its summary below. A figure it has not worked out"
+        " (no model yet, or a setting no scenario has) is worked out in the what-if itself: say how there"
+        " (build the model, or add a scenario with that setting); do not work it out another way.",
+    ]
+    open_no = canvas.analysis_open if any(card.no == canvas.analysis_open for card in whatifs) else None
+    if open_no is not None:
+        out.append(
+            f'The user has what-if #{open_no} open: "the path", "step 3" and the like, without a number, are about it.'
+        )
+    # The one open first, then the latest; only those the page wrote a summary of.
+    ordered = sorted(whatifs, key=lambda card: (card.no != open_no, -card.no))
+    shown = [card for card in ordered if card.summary.strip()][:WHATIF_SUMMARIES]
+    if shown:
+        out.append("What-ifs as the page worked them out:")
+        for card in shown:
+            cap = WHATIF_OPEN_SUMMARY_CHARS if card.no == open_no else WHATIF_SUMMARY_CHARS
+            out += [f"### #{card.no} {_brief(card.title or card.kind, CARD_TITLE_CAP)}", _clip(card.summary, cap)]
+    if len(whatifs) > len(shown):
+        out.append("(Other what-ifs are listed with the cards only; the user opens one to see its figures.)")
+    return out
 
 
 def _keep_cypher_result(run: builtin_tools.Run, query: str, graph: data.CypherGraph, limited: bool) -> None:
@@ -2228,6 +2343,8 @@ TOOL_NAMES = frozenset(
         "manual_group",
         "edit_analysis_cards",
         "show_html",
+        "start_whatif",
+        "revise_whatif",
         "query_metric",
         "show_metric_participants",
     }

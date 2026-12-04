@@ -131,6 +131,9 @@ class TaskRow(Base):
     f_account_id: Mapped[str] = mapped_column(String(50))
     f_create_time: Mapped[int] = mapped_column(BigInteger)
     f_update_time: Mapped[int] = mapped_column(BigInteger)
+    # What a long run has got to, as its page shows it (a what-if stage): kept
+    # apart from the output, which only a finished run has.
+    f_progress: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 # ---- API schemas ----

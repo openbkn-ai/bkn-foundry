@@ -56,6 +56,20 @@ error_messages = {
         "detail": "当前账号没有该知识网络的权限。",
         "solution": "请申请该知识网络的权限。",
     },
+    "BknAgent.Whatif.Invalid": {
+        "code": "BknAgent.Whatif.Invalid",
+        "description": "推演请求不合法。",
+        "detail_template": "{reason}",
+        "detail": "推演请求不合法。",
+        "solution": "按说明改好请求后重试。",
+    },
+    "BknAgent.Whatif.Compute": {
+        "code": "BknAgent.Whatif.Compute",
+        "description": "推演模型没能算出结果。",
+        "detail_template": "{reason}",
+        "detail": "推演模型没能算出结果。",
+        "solution": "检查模型的查询和脚本，或请管理员确认沙箱可用。",
+    },
     "BknAgent.Execution.Unsupported": {
         "code": "BknAgent.Execution.Unsupported",
         "description": "此 Agent 使用了公共执行范围尚不支持的能力。",
@@ -384,6 +398,7 @@ error_messages = {
 resource_names = {
     "agent": "agent",
     "task": "task",
+    "run": "run",
     "prompt": "prompt",
     "thread": "thread",
     "agent_default_prompt": "agent 默认提示词",

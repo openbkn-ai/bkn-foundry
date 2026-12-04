@@ -12,7 +12,7 @@ default_rendered="$(helm template bkn-agent "${chart_dir}")"
 no_admin_rendered="$(helm template bkn-agent "${chart_dir}" \
     --set publicIngress.adminAgentsEnabled=false)"
 
-expected_paths=$'/api/bkn-agent/v1/metric-design/executions\n/api/bkn-agent/v1/executions\n/api/bkn-agent/v1/me/agents\n/api/bkn-agent/v1/networks'
+expected_paths=$'/api/bkn-agent/v1/metric-design/executions\n/api/bkn-agent/v1/executions\n/api/bkn-agent/v1/me/agents\n/api/bkn-agent/v1/whatif\n/api/bkn-agent/v1/networks'
 admin_path='/api/bkn-agent/v1/admin/agents'
 
 rendered_paths() {
@@ -28,7 +28,7 @@ if [[ "$(rendered_paths "${default_rendered}")" != "${expected_paths}"$'\n'"${ad
     exit 1
 fi
 if [[ "$(rendered_paths "${no_admin_rendered}")" != "${expected_paths}" ]]; then
-    echo 'Disabling the admin route must leave only the Studio execution and setting routes' >&2
+    echo 'Disabling the admin route must leave only the Studio execution, what-if and setting routes' >&2
     exit 1
 fi
 

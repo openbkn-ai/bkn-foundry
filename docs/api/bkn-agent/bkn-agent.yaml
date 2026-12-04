@@ -1566,6 +1566,209 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/whatif/runs:
+    post:
+      tags:
+      - BknAgentWhatif
+      summary: Start Run
+      description: 'Starts a stage. The body: stage (plan, build, game), kn (the network''s
+
+        structure), question, card (the what-if card it is for), model_id (the
+
+        model picked, optional) and the stage''s input: previous and feedback for
+
+        plan, path for build, game {model, values, base, today, record} for game.'
+      operationId: start_run_api_bkn_agent_v1_whatif_runs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              type: object
+              title: Body
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/whatif/runs/{run_id}:
+    get:
+      tags:
+      - BknAgentWhatif
+      summary: Get Run
+      operationId: get_run_api_bkn_agent_v1_whatif_runs__run_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/whatif/runs/{run_id}/cancel:
+    post:
+      tags:
+      - BknAgentWhatif
+      summary: Cancel Run
+      operationId: cancel_run_api_bkn_agent_v1_whatif_runs__run_id__cancel_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/whatif/runs/{run_id}/events:
+    get:
+      tags:
+      - BknAgentWhatif
+      summary: Follow Run
+      description: 'Server-sent events: `snapshot` with the run as it is, first at
+        once and
+
+        then whenever it changes, and `terminal` with the run as it ended. A
+
+        comment line goes out when it is quiet, for a proxy not to cut it.'
+      operationId: follow_run_api_bkn_agent_v1_whatif_runs__run_id__events_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/whatif/read:
+    post:
+      tags:
+      - BknAgentWhatif
+      summary: Read
+      description: 'Reads queries as a model reads them, with the same limits: {kn_id,
+        queries: {name:
+
+        cypher}} gives {rows: {name: count}, data: {name: [row]}}. For the rows a
+        figure comes from,
+
+        and a query the AI only looked with, run again.'
+      operationId: read_api_bkn_agent_v1_whatif_read_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              type: object
+              title: Body
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
+  /api/bkn-agent/v1/whatif/compute:
+    post:
+      tags:
+      - BknAgentWhatif
+      summary: Compute
+      description: 'Works a model out for each set of values: {kn_id, model: {queries,
+        code,
+
+        params}, scenarios: [values]} gives {rows, results: [{output, result, ms}
+
+        or {error, kind}]}.'
+      operationId: compute_api_bkn_agent_v1_whatif_compute_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: true
+              type: object
+              title: Body
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+      security:
+      - HTTPBearer: []
   /api/bkn-agent/in/v1/authorization-resources:
     get:
       tags:
