@@ -522,3 +522,12 @@ def test_read_gives_the_rows_of_the_queries_as_a_model_reads_them(monkeypatch, p
             assert missing.status_code == 400
 
     asyncio.run(run())
+
+
+def test_the_thinking_shown_is_the_end_of_what_the_model_thought():
+    from app.core.whatif.stage import THOUGHT_KEPT, Progress
+
+    progress = Progress()
+    progress.think("先看数据。")
+    progress.think("x" * THOUGHT_KEPT)
+    assert progress.state["thought"] == "x" * THOUGHT_KEPT

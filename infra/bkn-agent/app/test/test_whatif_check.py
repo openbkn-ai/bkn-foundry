@@ -51,8 +51,24 @@ PARAMS = [
 ]
 
 
-def check(params, path, base, run):
-    return asyncio.run(check_problems(params, path, base, run))
+def check(params, path, base, run, told=()):
+    return asyncio.run(check_problems(params, path, base, run, told))
+
+
+SWITCH_INERT = (
+    "开关「展开到全部层级」停用后，结论与各步骤数值均未变化。请核对脚本是否实现了该开关的含义，未实现则补上。"
+    "若已实现而数据本身没有差别可供区分（如各条记录在该项上的取值全部相同），保持开关不变，"
+    "并在该步骤的 note 中用业务用语写明启用后为何没有变化（如“全部来源的可信度相同，启用后结果不变”），此项不会再次提示。"
+)
+
+
+def test_a_switch_that_changes_nothing_is_said_once_and_a_way_on_an_object_every_time():
+    async def run(values):
+        return run_of(36_000) if values["use_stock"] is True else run_of(86_000)
+
+    # The data may give a switch nothing to tell apart; a way left out of the script is a fault each time.
+    problems = check(PARAMS, PATH, run_of(86_000), run, told={SWITCH_INERT})
+    assert len(problems) == 2 and all("哪些物料保留不减" in problem for problem in problems)
 
 
 def test_names_the_ways_that_change_nothing_and_leaves_those_that_move_a_figure():
@@ -70,7 +86,7 @@ def test_names_the_ways_that_change_nothing_and_leaves_those_that_move_a_figure(
 
     problems = check(PARAMS, PATH, run_of(86_000), run)
     assert problems == [
-        "开关「展开到全部层级」停用后，结论与各步骤数值均未变化：请在脚本中实现该参数的含义，或删除该参数。",
+        SWITCH_INERT,
         "「哪些物料保留不减」将 406电机 设为「减一半」后，结论与各步骤数值均未变化：请在脚本中实现该参数的含义，或删除该参数。",
     ]
     assert len(calls) == 4
@@ -167,3 +183,140 @@ def test_an_optional_step_that_is_zero_is_never_reported():
 
     problems = check(ZERO_PARAMS[:1], ZERO_PATH, zero_run(0), run)
     assert not any("s3" in p for p in problems)
+
+
+# A switch whose filter, turned, leaves steps with nothing: the case of a source filter that named
+# a prefix the data's sources did not have.
+SIFT_PATH = {
+    "steps": [
+        step("s1", "涨幅"),
+        step("s2", "一跳受冲击环节"),
+        step("s3", "按来源过筛", optional=True),
+        step("s4", "冲击最大的环节"),
+    ]
+}
+SIFT_PARAMS = [
+    {"name": "inst_only", "label": "只保留机构来源", "type": "boolean", "default": False, "at": "s3"},
+    {"name": "keep", "label": "哪些环节不计", "type": "per_object", "default": {}, "options": ["计入", "不计"], "at": "s2"},
+]
+
+
+def sift_run(segments, claims, top):
+    return {
+        "output": "",
+        "result": {
+            "headline": {"label": "冲击最大的环节", "value": top, "unit": "%"},
+            "figures": [],
+            "factors": {"label": "冲击", "rows": []},
+            "steps": {
+                "s1": {"value": 70, "unit": "%"},
+                "s2": {"value": segments, "unit": "个", "items": [{"name": "火电", "key": "seg_power", "value": 280}]},
+                "s3": {"value": claims, "unit": "条"},
+                "s4": {"value": top, "unit": "%"},
+            },
+        },
+    }
+
+
+def test_a_switch_that_leaves_steps_with_nothing_names_them_and_asks_to_check_the_filter_against_the_data():
+    async def run(values):
+        if values["inst_only"] is True:
+            return sift_run(0, 0, 0)
+        # Not counting the top segment leaves nothing either: that is what it asks for.
+        return sift_run(0, 12, 0)
+
+    problems = check(SIFT_PARAMS, SIFT_PATH, sift_run(3, 12, 280), run)
+    assert problems == [
+        "开关「只保留机构来源」启用后，步骤 s2「一跳受冲击环节」由 3个 变为 0，步骤 s4「冲击最大的环节」由 280% 变为 0："
+        "该开关的筛选条件把这些步骤的数据全部筛除了。请核对脚本中的筛选条件与读取到的数据是否一致：按查询结果中实际出现的取值筛选"
+        "（所需字段在查询中一并返回），不要根据编号的格式或前缀推测类别。若核对后数据中确实没有符合条件的记录，保持不变即可，此项不会再次提示。"
+    ]
+    # The person reads only what is wrong, by the steps' numbers on the page.
+    assert [problem.said for problem in problems] == [
+        "开关「只保留机构来源」启用后，第 02 步「一跳受冲击环节」由 3个 变为 0，第 04 步「冲击最大的环节」由 280% 变为 0，"
+        "该开关可能把这些步骤的数据全部筛除了"
+    ]
+
+
+def yes_no_run(changed, lost):
+    return {
+        "output": "",
+        "result": {
+            "headline": {"label": "阿根廷无法夺冠", "value": lost},
+            "figures": [],
+            "factors": {"label": "改写的场次", "rows": []},
+            "steps": {"s1": {"value": 5, "unit": "粒"}, "s2": {"value": changed, "unit": "场"}, "s3": {"value": lost}},
+        },
+    }
+
+
+def test_a_no_is_not_a_step_sifted_out_and_a_yes_or_no_is_said_as_one():
+    path = {"steps": [step("s1", "梅西少进的球数"), step("s2", "被改写的场次"), step("s3", "阿根廷无法夺冠", kind="boolean")]}
+    params = [{"name": "penalties", "label": "点球计入梅西的进球", "type": "boolean", "default": True, "at": "s1"}]
+
+    async def run(values):
+        return yes_no_run(1, True) if values["penalties"] else yes_no_run(0, False)
+
+    # Turned off, the count of matches comes to 0 and the yes becomes a no: only the count is said.
+    problems = check(params, path, yes_no_run(1, True), run)
+    assert len(problems) == 1
+    assert "第 02 步「被改写的场次」由 1场 变为 0" in problems[0].said
+    assert "阿根廷无法夺冠" not in problems[0]
+
+    async def flips(values):
+        return yes_no_run(1, True) if values["penalties"] else yes_no_run(1, False)
+
+    # Only the yes turning to no: the switch moves the conclusion, nothing is wrong.
+    assert check(params, path, yes_no_run(1, True), flips) == []
+
+
+def test_a_switch_the_ai_was_told_of_is_not_raised_again_and_one_that_leaves_a_figure_never_is():
+    async def run(values):
+        return sift_run(0, 0, 0) if values["inst_only"] is True else sift_run(3, 12, 140)
+
+    first = check(SIFT_PARAMS[:1], SIFT_PATH, sift_run(3, 12, 280), run)
+    assert len(first) == 1
+    assert check(SIFT_PARAMS[:1], SIFT_PATH, sift_run(3, 12, 280), run, told=set(first)) == []
+
+    async def narrower(values):
+        return sift_run(1, 6, 140) if values["inst_only"] is True else sift_run(3, 12, 280)
+
+    assert check(SIFT_PARAMS[:1], SIFT_PATH, sift_run(3, 12, 280), narrower) == []
+
+
+def test_with_nothing_changed_the_conclusion_must_be_what_the_data_records_it_was():
+    path = {"steps": [step("s1", "梅西少进的球数"), step("s2", "阿根廷仍能夺冠", kind="boolean")]}
+    params = [{"name": "cut", "label": "梅西少进的球数", "type": "number", "default": 5, "at": "s1"}]
+    actual = {"values": {"cut": 0}, "value": True, "source": "赛事记录中阿根廷为冠军"}
+    seen = []
+
+    def won(value):
+        return {"output": "", "result": {"headline": {"label": "阿根廷仍能夺冠", "value": value}, "steps": {"s2": {"value": value}}}}
+
+    async def every_match_won(values):
+        # Decided as winning every match: the group-stage loss makes it no even with nothing changed.
+        seen.append(values)
+        return won(False)
+
+    problems = asyncio.run(check_problems(params, path, won(False), every_match_won, actual=actual))
+    assert {"cut": 0} in seen
+    assert len(problems) == 1
+    assert "结论为 否，与数据记录的实际结论 是（赛事记录中阿根廷为冠军）不一致" in problems[0]
+    assert problems[0].said == "参数不变时结论为 否，与实际结果 是 不一致（赛事记录中阿根廷为冠军），判定口径可能有误"
+
+    async def as_it_was(values):
+        return won(values["cut"] == 0)
+
+    assert asyncio.run(check_problems(params, path, won(False), as_it_was, actual=actual)) == []
+
+
+def test_a_recorded_figure_may_be_rounded_but_not_otherwise_different():
+    params = [{"name": "share", "label": "取消比例", "type": "number", "default": 1, "at": "s1"}]
+
+    async def run(values):
+        return run_of(59_100)
+
+    near = {"values": {"share": 0}, "value": 59_000, "source": "财务台账"}
+    far = {"values": {"share": 0}, "value": 50_000, "source": "财务台账"}
+    assert asyncio.run(check_problems(params, PATH, run_of(59_100), run, actual=near)) == []
+    assert "实际结论 50,000 元" in asyncio.run(check_problems(params, PATH, run_of(59_100), run, actual=far))[0]

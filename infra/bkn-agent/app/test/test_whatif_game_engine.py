@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from app.core.whatif.compute import Caller, SandboxError
-from app.core.whatif.game import engine
+from app.core.whatif.game import engine, rules
 from app.core.whatif.game.engine import play_game
 from app.core.whatif.loop import LoopResult, LoopStopped, Refused
 from app.core.whatif.stage import Progress, Stage, StageFailed
@@ -123,6 +123,31 @@ def test_a_whole_game_is_played_and_worked_out_card_by_card(monkeypatch, sandbox
     assert "# 推演的模型" in user and "问题：取消三个型号的订单" in user
     assert "出发的方案 {\"ratio\":100,\"use_stock\":false,\"keep\":{}} 的结果：" in user
     assert user.endswith("取消订单会怎样")
+
+
+def test_rounds_set_out_by_the_question_are_asked_for_by_theme_and_end_the_game(monkeypatch, sandbox):
+    seen = []
+    calls = [
+        ("set_roles", {**ROLES, "rounds": ["小组赛", "淘汰赛"]}),
+        ("submit_round", round_args(1, "root", "2026-12-02", "2026-12-14", [new_card("a", 0.6), new_card("b", 0.4)])),
+        ("submit_round", round_args(2, "a", "2026-12-15", "2026-12-31", [new_card("c", 0.5), new_card("d", 0.5)])),
+    ]
+    answers = []
+    real = scripted([calls], seen)
+
+    async def fake(**kwargs):
+        loop_result = await real(**kwargs)
+        answers.extend(loop_result.text.split("\n"))
+        return loop_result
+
+    monkeypatch.setattr(engine, "run_loop", fake)
+    record = play(None, seen)
+    assert record["status"] == "done"
+    assert record["roles"]["rounds"] == ["小组赛", "淘汰赛"]
+    assert [r["round"] for r in record["rounds"]] == [1, 2]
+    text = "\n".join(answers)
+    assert "第 1 轮的主题为「小组赛」" in text and "第 2 轮的主题为「淘汰赛」" in text
+    assert "2 轮推完了" in text
 
 
 def test_a_round_is_worked_out_with_the_changes_and_the_next_round_follows_the_likeliest(monkeypatch, sandbox):
@@ -274,6 +299,39 @@ def test_a_game_with_nothing_to_play_with_fails_before_the_model_is_asked(monkey
     with pytest.raises(StageFailed):
         play(None, seen, base=empty)
     assert seen == []
+
+
+def test_a_conclusion_that_is_a_yes_or_no_is_played_and_a_card_says_whether_it_turns_it_over(monkeypatch, sandbox):
+    async def run_script(caller, code, data, values):
+        worked = result(50_000 * values["ratio"] / 100, 9_240)
+        return {"output": "", "result": {**worked, "headline": {"label": "仍能夺冠", "value": values["ratio"] >= 100}}}
+
+    monkeypatch.setattr(engine, "run_script", run_script)
+    base = {"output": "", "result": {**result(50_000, 9_240), "headline": {"label": "仍能夺冠", "value": True}}}
+    cut = new_card("b", 0.4)
+    cut["moves"] = [{"role": "me", "text": "砍一半"}]
+    cut["changes"] = {"ratio": 50}
+    calls = [
+        ("set_roles", ROLES),
+        ("submit_round", round_args(1, "root", "2026-12-02", "2026-12-14", [new_card("a", 0.6), cut])),
+    ]
+    seen, answers = [], []
+    real = scripted([calls, [], []], seen)
+
+    async def fake(**kwargs):
+        loop_result = await real(**kwargs)
+        answers.extend(loop_result.text.split("\n"))
+        return loop_result
+
+    monkeypatch.setattr(engine, "run_loop", fake)
+    record = play(None, seen, base=base)
+    assert "本推演的结论为是否判断" in seen[0]["user"]
+    assert record["cards"]["a"]["value"] is True and record["cards"]["b"]["value"] is False
+    text = "\n".join(answers)
+    assert "仍能夺冠 是 （同出发的方案）" in text
+    assert "仍能夺冠 否 （与出发的方案相反，出发的方案为是）" in text
+    # Nothing paid is taken off a yes or no.
+    assert rules.net_of(record, "b") is False
 
 
 def test_a_record_is_carried_on_from_where_it_got_to(monkeypatch, sandbox):

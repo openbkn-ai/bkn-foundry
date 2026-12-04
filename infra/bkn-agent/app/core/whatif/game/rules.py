@@ -20,7 +20,11 @@ from typing import Any, NamedTuple
 from app.commons.i18n import whatif as wi
 from app.commons.i18n.whatif import _MONEY
 
+# Rounds played when the question does not say how to divide the time; at most ROUNDS_MAX when the
+# AI sets them out by the question (each named by what it covers, such as the group stage).
 ROUNDS = 3
+ROUNDS_MAX = 6
+THEME_CHARS = 20
 PARTIES_MAX = 4
 CARDS_MIN = 2
 CARDS_MAX = 4
@@ -214,6 +218,26 @@ def _why_problems(setup: GameSetup, where: str, why: Any) -> list[str]:
     return out
 
 
+def rounds_of(record: dict) -> int:
+    """How many rounds the game plays: those set out with the roles, else ROUNDS."""
+    planned = (record.get("roles") or {}).get("rounds")
+    return len(planned) if isinstance(planned, list) and planned else ROUNDS
+
+
+def planned_theme(record: dict, round_no: int) -> str | None:
+    """What a round was set out to cover, when the rounds were set out."""
+    planned = (record.get("roles") or {}).get("rounds")
+    return planned[round_no - 1] if isinstance(planned, list) and 0 < round_no <= len(planned) else None
+
+
+def _rounds_problems(rounds: Any) -> list[str]:
+    if not isinstance(rounds, list) or not 1 <= len(rounds) <= ROUNDS_MAX:
+        return [wi.text("rules.rounds_problems.1", ROUNDS_MAX=ROUNDS_MAX)]
+    if not all(isinstance(theme, str) and 0 < len(theme.strip()) <= THEME_CHARS for theme in rounds):
+        return [wi.text("rules.rounds_problems.2", THEME_CHARS=THEME_CHARS)]
+    return []
+
+
 def roles_problems(setup: GameSetup, input: dict) -> list[str]:
     """Problems in the roles the AI hands in, or an empty list."""
     roles = input.get("roles")
@@ -272,6 +296,11 @@ def roles_problems(setup: GameSetup, input: dict) -> list[str]:
             problems.extend(_why_problems(setup, wi.text("rules.roles_problems.15", rid=rid), role["why"]))
     if "limits" in input:
         problems.extend(_limits_problems(input["limits"]))
+        yes_no = isinstance(setup.base["headline"]["value"], bool)
+        if yes_no and any(isinstance(limit, dict) and limit.get("of") == "figure" for limit in input["limits"] or []):
+            problems.append(wi.text("rules.limits_problems.yes_no"))
+    if input.get("rounds") is not None:
+        problems.extend(_rounds_problems(input["rounds"]))
     return problems
 
 
@@ -529,7 +558,9 @@ def fees_at(record: dict, cid: str) -> dict:
             fees.append({**fee, "base": base, "amount": base * fee["rate"] / 100})
     total = sum(fee["amount"] for fee in fees)
     value = card.get("value")
-    return {"fees": fees, "total": total, "net": None if value is None else value - total}
+    # A yes or no is not paid out of: it stays what it is.
+    net = value if value is None or isinstance(value, bool) else value - total
+    return {"fees": fees, "total": total, "net": net}
 
 
 def limits_at(record: dict, cid: str) -> list[dict]:
@@ -542,7 +573,7 @@ def limits_at(record: dict, cid: str) -> list[dict]:
     out = []
     for limit in limits:
         value = max([0, *(fee["rate"] for fee in at["fees"])]) if limit["of"] == "fee" else at["net"]
-        if value is None:
+        if value is None or isinstance(value, bool):
             continue
         above = math.inf if limit.get("min") is None else value - limit["min"]
         below = math.inf if limit.get("max") is None else limit["max"] - value

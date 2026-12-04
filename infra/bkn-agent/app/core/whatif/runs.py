@@ -176,6 +176,7 @@ async def _execute(task_id: str, agent: AgentOut, req: StageInput, caller: Calle
             or STAGE_MAX_OUTPUT[req.stage],
             caller=caller,
             progress=progress,
+            timeout_s=timeout_s,
         )
         async with asyncio.timeout(timeout_s):
             output = await _stage_output(stage, req)

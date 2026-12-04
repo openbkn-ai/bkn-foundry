@@ -14,12 +14,13 @@ import json
 import time
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import Account
 from app.config import config
+from app.core import llm
 from app.core.whatif import runs
 from app.core.whatif.compute import SandboxError, current_caller
 from app.db import SessionLocal, get_session
@@ -55,6 +56,7 @@ async def _read_again(session: AsyncSession, run_id: str, account: Account) -> T
 
 @router.post("/whatif/runs")
 async def start_run(
+    head_request: Request,
     body: dict[str, Any] = Body(...),
     account: Account = Depends(get_public_account),
     session: AsyncSession = Depends(get_session),
@@ -72,7 +74,12 @@ async def start_run(
     await authorize_execution(account, req.kn["id"])
     model_id = body.get("model_id")
     model_name = (await resolve_authorized_model(model_id)).model_name if isinstance(model_id, str) and model_id else ""
-    run_id = await runs.start(agent, req, body, current_caller(account.account_id, account.account_type), model_name)
+    # x-bkn-agent-thinking-mode turns the model's reasoning on or off for the run, as for tasks.
+    thinking_token = llm.set_thinking_mode(head_request.headers.get("x-bkn-agent-thinking-mode", ""))
+    try:
+        run_id = await runs.start(agent, req, body, current_caller(account.account_id, account.account_type), model_name)
+    finally:
+        llm.reset_thinking_mode(thinking_token)
     return runs.view(await _read_again(session, run_id, account))
 
 

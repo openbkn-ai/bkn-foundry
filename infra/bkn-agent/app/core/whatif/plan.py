@@ -22,6 +22,7 @@ def _step_schema() -> dict:
             "id": {"type": "string"},
             "label": {"type": "string"},
             "does": {"type": "string"},
+            "kind": {"type": "string", "enum": list(spec.RESULT_KINDS), "description": wi.text("plan.STEP_SCHEMA.3")},
             "types": {"type": "array", "items": {"type": "string"}},
             "relations": {"type": "array", "items": {"type": "string"}},
             "after": {"type": "array", "items": {"type": "string"}},
@@ -32,7 +33,7 @@ def _step_schema() -> dict:
                 "description": wi.text("plan.STEP_SCHEMA.2"),
             },
         },
-        "required": ["id", "label", "does", "types", "relations", "after"],
+        "required": ["id", "label", "does", "kind", "types", "relations", "after"],
     }
 
 
@@ -63,7 +64,7 @@ async def plan_path(
         return wi.text("plan.plan_path.2")
 
     stage.progress.set(phase="planning")
-    hooks = Hooks(on_tokens=lambda total: stage.progress.set(tokens=total))
+    hooks = Hooks(on_tokens=lambda total: stage.progress.set(tokens=total), on_thought=stage.progress.think)
     tool = Tool(
         name="propose_path",
         description=wi.text("plan.plan_path.3"),

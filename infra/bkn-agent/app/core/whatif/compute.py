@@ -27,11 +27,48 @@ _DECIMAL_TEXT = re.compile(r"^-?\d+\.\d+$")
 _NUMBER_TYPES = re.compile(r"^(decimal|float|double|number|numeric|integer|int|long|short|byte)", re.IGNORECASE)
 
 # Runs in the sandbox as the handler: the script, the rows and the values arrive in the event.
+# What the script asks of a row that its query does not return comes back as "absent", by query:
+# it reads as empty, and so whatever the script decides by it comes to nothing.
 RUNNER = '''
 import json
 import linecache
 import os
 import traceback
+
+
+class _Row(dict):
+    __slots__ = ("_name", "_columns", "_absent")
+
+    def _note(self, key):
+        if key not in self and key not in self._columns:
+            self._absent.setdefault(self._name, set()).add(str(key))
+
+    def get(self, key, default=None):
+        self._note(key)
+        return dict.get(self, key, default)
+
+    def __getitem__(self, key):
+        self._note(key)
+        return dict.__getitem__(self, key)
+
+
+def _rows(data, absent):
+    for name, rows in list(data.items()):
+        if not isinstance(rows, list):
+            continue
+        # A query's columns are those of any of its rows: a row may leave out an empty one.
+        columns = set()
+        for row in rows:
+            if isinstance(row, dict):
+                columns.update(row)
+        kept = []
+        for row in rows:
+            if isinstance(row, dict):
+                row = _Row(row)
+                row._name, row._columns, row._absent = name, columns, absent
+            kept.append(row)
+        data[name] = kept
+    return data
 
 
 def handler(event):
@@ -40,7 +77,9 @@ def handler(event):
         return {"refused": "credential"}
     code = event.get("code") or ""
     linecache.cache["<model>"] = (len(code), None, code.splitlines(True), "<model>")
-    scope = {"__name__": "__model__", "data": event.get("data") or {}, "params": event.get("params") or {}}
+    absent = {}
+    data = _rows(event.get("data") or {}, absent)
+    scope = {"__name__": "__model__", "data": data, "params": event.get("params") or {}}
     try:
         exec(compile(code, "<model>", "exec"), scope)
     except BaseException as exc:
@@ -52,7 +91,7 @@ def handler(event):
         result = json.loads(json.dumps(result, default=str, ensure_ascii=False, allow_nan=False))
     except (TypeError, ValueError) as exc:
         return {"error": "result cannot be kept (NaN or infinity are not allowed): %s" % exc}
-    return {"result": result}
+    return {"result": result, "absent": {name: sorted(keys) for name, keys in absent.items()}}
 '''
 
 
@@ -222,7 +261,8 @@ async def read_data(caller: Caller, kn_id: str, queries: dict[str, str]) -> dict
 
 async def run_script(caller: Caller, code: str, data: dict, values: dict) -> dict:
     """Runs the script on the rows and the values in the sandbox, with no
-    credential. Returns {"output": printed text, "result": the checked result}."""
+    credential. Returns {"output": printed text, "result": the checked result,
+    "absent": the columns it read that its queries do not return, by query}."""
     if not config.WHATIF_SANDBOX_URL:
         raise SandboxError(wi.text("compute.run_script.1"), "sandbox")
     if not caller.token:
@@ -270,4 +310,13 @@ async def run_script(caller: Caller, code: str, data: dict, values: dict) -> dic
     result = spec.result_of(outcome.get("result"))
     if isinstance(result, str):
         raise SandboxError(result, "result")
-    return {"output": output, "result": result}
+    absent = outcome.get("absent") if isinstance(outcome.get("absent"), dict) else {}
+    return {
+        "output": output,
+        "result": result,
+        "absent": {
+            name: [key for key in keys if isinstance(key, str)]
+            for name, keys in absent.items()
+            if isinstance(name, str) and isinstance(keys, list) and keys
+        },
+    }

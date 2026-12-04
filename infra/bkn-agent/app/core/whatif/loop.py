@@ -41,6 +41,10 @@ def cut_call() -> str:
     return wi.text("loop.CUT_CALL.1")
 
 
+def cut_thought() -> str:
+    return wi.text("loop.CUT_THOUGHT.1")
+
+
 class Refused(Exception):
     """What a tool says back when it does not take what was handed in: sent to
     the model as the tool's answer, for it to fix and call again."""
@@ -68,6 +72,8 @@ class Hooks:
     # The output tokens of the replies so far, across every loop run with these hooks.
     on_tokens: Callable[[int], None] = lambda total: None
     on_text: Callable[[str], None] = lambda text: None
+    # The model's thinking as it comes, when it thinks before it answers.
+    on_thought: Callable[[str], None] = lambda text: None
     on_call: Callable[[str], None] = lambda name: None
     tokens: int = 0
 
@@ -105,6 +111,7 @@ async def _stream(model, messages, tools: dict[str, Tool], hooks: Hooks, acted: 
             streamed += 1
             hooks.on_tokens(hooks.tokens + max(counted, streamed))
         if isinstance(reasoning, str) and reasoning:
+            hooks.on_thought(reasoning)
             if time.monotonic() - acted[0] > THINK_LIMIT_S:
                 raise LoopStopped(overthought())
             continue
@@ -148,15 +155,24 @@ async def run_loop(
             tool_calls=reply.tool_calls,
             id=reply.id,
         )
-        messages.append(message)
         if isinstance(reply.content, str):
             result.text += reply.content
         if not reply.tool_calls:
             if reply.invalid_tool_calls:
                 # A call whose input did not parse, a long script cut short most often.
+                messages.append(message)
                 messages.append(HumanMessage(content=cut_call()))
                 continue
+            if (reply.response_metadata or {}).get("finish_reason") == "length":
+                # Out of output before any call: all of it thought away, most often. The
+                # reply said nothing to keep, so only what to do next goes on.
+                if reply.content:
+                    messages.append(message)
+                messages.append(HumanMessage(content=cut_thought()))
+                continue
+            messages.append(message)
             break
+        messages.append(message)
         for call in reply.tool_calls:
             tool = by_name.get(call["name"])
             hooks.on_call(call["name"])

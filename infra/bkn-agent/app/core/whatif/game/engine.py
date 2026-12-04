@@ -24,7 +24,6 @@ from app.core.whatif.compute import SandboxError, cypher, run_script
 from app.core.whatif.game import rules
 from app.core.whatif.game.rules import (
     NEED_TYPES,
-    ROUNDS,
     Expect,
     GameSetup,
     js_json,
@@ -43,9 +42,17 @@ REJECTS_MAX = 12
 RESTARTS_MAX = 2
 
 
+def _theme_text(record: dict, round_no: int) -> str:
+    """What the round to hand in was set out to cover, said with the ask for it."""
+    theme = rules.planned_theme(record, round_no)
+    return wi.text("game.round_theme", round=round_no, theme=theme) if theme else ""
+
+
 def num(value: Any) -> str:
-    """A number as the page shows it: thousands grouped, at most two decimals."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    """A number as the page shows it: thousands grouped, at most two decimals; a yes or no as such."""
+    if isinstance(value, bool):
+        return spec.value_text(value, None)
+    if isinstance(value, (int, float)):
         text = f"{value:,.2f}"
         if "." in text:
             text = text.rstrip("0").rstrip(".")
@@ -97,7 +104,8 @@ def model_text(setup: GameSetup, kn: dict) -> str:
     """The dynamic part of the message: the model, the starting scenario and what it came to, and the network."""
     model = setup.model
     steps = (model.get("path") or {}).get("steps") or []
-    return wi.text("game.model_text.2", question=model.get('question'), joined=chr(10).join(_param_text(setup, p) for p in model['params']), joined2=chr(10).join(wi.text("game.model_text.1", id=s['id'], label=s['label'], does=s['does'], value=wi.text("spec.describe_path.4") if s.get('optional') else '') for s in steps), joined3=chr(10).join(f'- {item}' for item in model.get('assumptions') or []), js_json=js_json(setup.values), _result_text=_result_text(setup.base), describe_kn=spec.describe_kn(kn))
+    yes_no = wi.text("game.model_text.yes_no") if isinstance(setup.base["headline"]["value"], bool) else ""
+    return yes_no + wi.text("game.model_text.2", question=model.get('question'), joined=chr(10).join(_param_text(setup, p) for p in model['params']), joined2=chr(10).join(wi.text("game.model_text.1", id=s['id'], label=s['label'], does=s['does'], value=wi.text("spec.describe_path.4") if s.get('optional') else '') for s in steps), joined3=chr(10).join(f'- {item}' for item in model.get('assumptions') or []), js_json=js_json(setup.values), _result_text=_result_text(setup.base), describe_kn=spec.describe_kn(kn))
 
 
 def _figs_text(record: dict) -> str:
@@ -160,7 +168,10 @@ def state_text(setup: GameSetup, record: dict, expect: Expect | None) -> str:
         )
     if expect:
         titles = " → ".join(text_of(record["cards"].get(cid, {}).get("title")) for cid in rules.path_to(record["cards"], expect.parent))
-        lines.append(wi.text("game.state_text.8", round=expect.round, parent=expect.parent, titles=titles, after=expect.after))
+        lines.append(
+            wi.text("game.state_text.8", round=expect.round, parent=expect.parent, titles=titles, after=expect.after)
+            + _theme_text(record, expect.round)
+        )
     return "\n".join(lines)
 
 
@@ -279,6 +290,11 @@ def _roles_schema() -> dict:
                 },
             },
             "rest": {"type": "string"},
+            "rounds": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": wi.text("game.ROLES_SCHEMA.rounds", ROUNDS=rules.ROUNDS, ROUNDS_MAX=rules.ROUNDS_MAX),
+            },
             "limits": {
                 "type": "array",
                 "description": wi.text("game.ROLES_SCHEMA.4"),
@@ -379,7 +395,9 @@ async def play_game(
     grow: str | None = None,
 ) -> dict:
     """Plays the game, or goes on with `record`, or plays one round on from its card `grow`; the
-    record as it ends. StageFailed when there is no one to play, or no round after `grow`."""
+    record as it ends. StageFailed when there is no one to play, or no round after `grow`. A
+    conclusion that is a yes or no is played as well: a card tells whether it turns it over, and
+    nothing paid is taken off it."""
     setup = rules.setup_of(model, spec.values_for(model["params"], values), base["result"], data)
     if record is None:
         if not setup.base_objects:
@@ -424,7 +442,7 @@ async def play_game(
 
     if grow:
         card = record["cards"].get(grow) if record.get("roles") else None
-        if not card or card["round"] >= ROUNDS:
+        if not card or card["round"] >= rules.rounds_of(record):
             raise StageFailed(wi.text("game.grow.last_round"))
         wait(Expect(card["round"] + 1, grow, last_to(grow)))
     elif record.get("roles"):
@@ -433,7 +451,7 @@ async def play_game(
         card = record["cards"].get(path[-1]) if path else None
         if not card:
             wait(Expect(1, "root", record["today"]))
-        elif card["round"] < ROUNDS:
+        elif card["round"] < rules.rounds_of(record):
             wait(Expect(card["round"] + 1, card["id"], last_to(card["id"])))
         else:
             wait(None)
@@ -505,8 +523,12 @@ async def play_game(
             if card.get("value") is None:
                 line = wi.text("game.play_game.4", id=card['id'], title=card['title'], v=card.get('error') or '')
             else:
-                delta = card["value"] - head["value"]
-                change = wi.text("game.play_game.5") if abs(delta) < 1e-9 else wi.text("game.play_game.8", value=wi.text("game.play_game.6") if delta > 0 else wi.text("game.play_game.7"), num=num(abs(delta)))
+                if isinstance(card["value"], bool) or isinstance(head["value"], bool):
+                    same = card["value"] is head["value"]
+                    change = wi.text("game.play_game.5") if same else wi.text("game.play_game.flip", was=num(head["value"]))
+                else:
+                    delta = card["value"] - head["value"]
+                    change = wi.text("game.play_game.5") if abs(delta) < 1e-9 else wi.text("game.play_game.8", value=wi.text("game.play_game.6") if delta > 0 else wi.text("game.play_game.7"), num=num(abs(delta)))
                 line = wi.text("game.play_game.9", id=card['id'], title=card['title'], label=head['label'], num=num(card['value']), v=head.get('unit') or '', change=change)
                 if card.get("changed"):
                     shown = wi.text("spec.describe_kn.1").join(
@@ -519,14 +541,14 @@ async def play_game(
             if card["needs"]:
                 line += wi.text("game.play_game.12") + wi.text("spec.describe_path.5").join(wi.text("game.play_game.13", name=n['name'], label=n['label']) for n in card["needs"])
             lines.append(line)
-        if grow or args["round"] >= ROUNDS:
+        if grow or args["round"] >= rules.rounds_of(record):
             wait(None)
             finished = True
-            lines.append(wi.text("game.grow.done") if grow else wi.text("game.play_game.14", ROUNDS=ROUNDS))
+            lines.append(wi.text("game.grow.done") if grow else wi.text("game.play_game.14", ROUNDS=rules.rounds_of(record)))
             return "\n".join(lines)
         best = rules.likeliest(record["cards"], rnd["cards"])
         wait(Expect(args["round"] + 1, best, args["to"]))  # type: ignore[arg-type]
-        lines.append(wi.text("game.play_game.15", best=best, v=args['round'] + 1, to=args['to']))
+        lines.append(wi.text("game.play_game.15", best=best, v=args['round'] + 1, to=args['to']) + _theme_text(record, args["round"] + 1))
         return "\n".join(lines)
 
     def send_back(tool: str, problems: list[str], rnd: int | None = None) -> Refused:
@@ -567,17 +589,19 @@ async def play_game(
         if problems:
             raise send_back("set_roles", problems)
         limits = args.get("limits")
+        rounds = args.get("rounds")
         roles = {
             "basis": args["basis"],
             "roles": args["roles"],
             **({"rest": args["rest"]} if args.get("rest") else {}),
+            **({"rounds": [theme.strip() for theme in rounds]} if rounds else {}),
             **({"limits": [{**limit, "label": limit["label"].strip()} for limit in limits]} if limits else {}),
         }
         role_at = rules.role_at_of(setup, roles["roles"])
         put(roles=roles, roleAt=role_at, baseFigs=rules.figs_of(role_at, setup.base_objects))
         log({"kind": "roles", "ok": True, "count": len(roles["roles"])})
         wait(Expect(1, "root", record["today"]))
-        return wi.text("game.play_game.24", _figs_text=_figs_text(record))
+        return wi.text("game.play_game.24", _figs_text=_figs_text(record)) + _theme_text(record, 1)
 
     async def submit_round(args: dict) -> str:
         if not record.get("roles"):
@@ -612,7 +636,7 @@ async def play_game(
         Tool(name="set_roles", description=wi.text("game.play_game.29"), parameters=_roles_schema(), run=set_roles),
         Tool(name="submit_round", description=wi.text("game.play_game.30"), parameters=_round_schema(), run=submit_round),
     ]
-    hooks = Hooks(on_tokens=lambda total: progress.set(tokens=total), on_call=on_call)
+    hooks = Hooks(on_tokens=lambda total: progress.set(tokens=total), on_call=on_call, on_thought=progress.think)
 
     failure: str | None = None
     system_message = wi.text("game.play_game.31", today=record['today'], model_text=model_text(setup, kn))

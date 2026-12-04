@@ -69,7 +69,7 @@ def add_legacy_smart_qa(db):
 
 def official_database(*, legacy_initial=False):
     db = seeds.database()
-    seeds.apply(db, seeds.MIGRATIONS / "0.2.2/init.sql")
+    seeds.apply(db, seeds.MIGRATIONS / "0.3.0/init.sql")
     if legacy_initial:
         add_legacy_smart_qa(db)
         seeds.apply(db, seeds.BUILTIN_LOCALES)

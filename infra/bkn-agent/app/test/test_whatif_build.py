@@ -57,6 +57,8 @@ class Env:
         self.read_calls = []
         self.script_calls = []
         self.check_calls = []
+        self.check_told = []
+        self.check_actual = []
         self.cypher_answer = lambda query: ([{"n": 1}], False)
         self.read_answer = {"rows": {"so": 1}, "data": {"so": []}}
         self.script_answers = [RESULT]
@@ -90,8 +92,10 @@ def env(monkeypatch):
             raise answer
         return answer
 
-    async def check_problems(params, path, run, run_with):
+    async def check_problems(params, path, run, run_with, told=(), actual=None):
         e.check_calls.append((params, path, run, run_with))
+        e.check_told.append(set(told))
+        e.check_actual.append(actual)
         answers = e.check_answers
         return answers[min(len(e.check_calls), len(answers)) - 1]
 
@@ -389,7 +393,7 @@ def test_each_query_is_a_card_under_its_step_and_what_the_ai_made_of_the_data_un
             ]
         )
         # A finding naming no step is the step of the last query; one naming a step is that step's;
-        # the same again is not said twice.
+        # a step's findings said again replace what was said of it before.
         await turn.read([SO], [{"text": "未交付 39 行"}])
         await turn.read(
             [{"name": "price", "step": "s2", "purpose": "标准价", "query": "MATCH (p:price) RETURN 1"}],
@@ -415,10 +419,11 @@ def test_each_query_is_a_card_under_its_step_and_what_the_ai_made_of_the_data_un
     # A query sent again takes its card's place.
     assert seen[-1] == "s1:done,s1:done,s2:done"
     assert [(f["step"], f["text"]) for f in env.states[-1]["findings"]] == [
-        ("s1", "未交付 39 行"),
         ("s2", "外购件都有标准价"),
         ("s1", "订单都在执行中"),
     ]
+    # s1 said by the first read, again by the second, again by the try: one line, the last.
+    assert any({"step": "s1", "text": "未交付 39 行"} in s.get("findings", []) for s in env.states)
     assert env.states[-1]["tried"]["result"]["steps"]["s1"]["value"] == 39
     # Each kept with its name and the query as last sent, to see again what it reads.
     assert built["model"]["evidence"] == [
@@ -427,7 +432,6 @@ def test_each_query_is_a_card_under_its_step_and_what_the_ai_made_of_the_data_un
         {"step": "s2", "purpose": "标准价", "rows": 1, "name": "price", "query": "MATCH (p:price) RETURN 1"},
     ]
     assert built["model"]["findings"] == [
-        {"step": "s1", "text": "未交付 39 行"},
         {"step": "s2", "text": "外购件都有标准价"},
         {"step": "s1", "text": "订单都在执行中"},
     ]
@@ -491,6 +495,19 @@ def test_it_sends_the_model_back_with_what_the_checks_found_and_keeps_it_once_th
     assert notes == ["read_data:True", "try_model:True", "check:False", "try_model:True", "check:True"]
 
 
+def test_the_checks_hear_what_went_back_before_so_what_is_said_once_is_not_said_again(monkeypatch, env):
+    emptied = "开关「只保留机构来源」启用后，步骤 s2「可减金额」由 86000元 变为 0：……"
+    env.check_answers = [[emptied], []]
+
+    async def script(turn):
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+        await turn.try_model(INPUT)
+
+    build_with(monkeypatch, env, script)
+    assert env.check_told == [set(), {emptied}]
+
+
 def test_the_checks_try_the_parameters_on_the_rows_the_model_read_against_its_run_with_the_defaults(monkeypatch, env):
     async def script(turn):
         await turn.read([SO])
@@ -501,6 +518,20 @@ def test_the_checks_try_the_parameters_on_the_rows_the_model_read_against_its_ru
     assert params == INPUT["params"] and path == PATH and run == RESULT
     asyncio.run(run_with({"share": 0.5}))
     assert env.script_calls[-1] == ("result = {} # fixed", {"so": []}, {"share": 0.5})
+
+
+def test_what_actually_happened_goes_to_the_checks_and_one_that_names_no_setting_goes_back(monkeypatch, env):
+    actual = {"values": {"share": 0}, "value": 0, "source": "订单台账"}
+    answers = []
+
+    async def script(turn):
+        await turn.read([SO])
+        answers.append(await turn.try_model({**INPUT, "actual": {**actual, "values": {"ratio": 0}}}))
+        await turn.try_model({**INPUT, "actual": actual})
+
+    build_with(monkeypatch, env, script)
+    assert "actual.values 中的 ratio 不是模型的参数" in answers[0]
+    assert env.check_actual == [actual]
 
 
 def test_the_model_is_kept_with_what_the_checks_still_find_after_the_check_rounds(monkeypatch, env):
@@ -526,7 +557,7 @@ def test_it_keeps_the_last_model_that_ran_with_what_it_lacks_when_the_ai_gets_no
         await turn.try_model(INPUT)
 
     built = build_with(monkeypatch, env, script)
-    assert built["model"]["checks"] == ["步骤 s2 无结果"]
+    assert built["model"]["checks"] == ["第 02 步「可减金额」没有结果"]
     # Not checked until it is whole.
     assert env.check_calls == []
 
@@ -587,7 +618,8 @@ def test_the_objects_to_set_one_by_one_are_wanted_in_the_headlines_unit_the_larg
     built = build_with(monkeypatch, env, script, path=ADJUST_PATH)
     assert "须使用结论的单位（元），当前为件" in answers[0]["adjustable"]
     assert answers[1]["adjustable"] == "步骤 s2 的 items 须按对结论的影响由大到小排序"
-    assert built["model"]["checks"] == ["步骤 s2 的 items 须按对结论的影响由大到小排序"]
+    # The AI is told what to change; the person reads only what is wrong.
+    assert built["model"]["checks"] == ["第 02 步可逐项调整的对象未按影响大小排列"]
     assert env.check_calls == []
 
 
@@ -602,6 +634,26 @@ def test_a_model_with_no_assumptions_is_sent_back(monkeypatch, env):
     assert "缺少口径" in reports[0]["assumptions"]
     assert len(built["model"]["checks"]) == 1 and "缺少口径" in built["model"]["checks"][0]
     assert env.check_calls == []
+
+
+def test_a_column_the_script_read_that_its_query_does_not_return_is_sent_back_with_the_columns_there(monkeypatch, env):
+    # The rows carry the claim and where it goes; the type was filtered for in the query, not returned.
+    env.read_answer = {"rows": {"so": 2}, "data": {"so": [{"cid": "c1", "dst": "火电"}, {"cid": "c2", "dst": None}]}}
+    env.script_answers = [{**RESULT, "absent": {"so": ["itype"]}}, RESULT]
+    reports = []
+
+    async def script(turn):
+        await turn.read([SO])
+        reports.append(json.loads(await turn.try_model(INPUT)))
+        reports.append(json.loads(await turn.try_model(INPUT)))
+
+    built = build_with(monkeypatch, env, script)
+    told = "脚本读取了查询 so 未返回的列 itype（该查询返回的列：cid、dst），读到的都是空值"
+    assert reports[0]["absent"].startswith(told)
+    assert "absent" not in reports[1]
+    assert "checks" not in built["model"]
+    # Not checked until it reads what is there.
+    assert len(env.check_calls) == 1
 
 
 def test_a_model_without_a_summary_is_sent_back_and_the_report_says_so(monkeypatch, env):
@@ -656,7 +708,51 @@ def test_a_model_that_ran_and_then_went_silent_is_kept_with_what_it_lacked_and_t
         raise LoopStopped("模型 5 分钟没有响应，已停止。")
 
     built = build_with(monkeypatch, env, script)
-    assert built["model"]["checks"] == ["步骤 s2 无结果", "模型 5 分钟没有响应，已停止。"]
+    assert built["model"]["checks"] == ["第 02 步「可减金额」没有结果", "模型 5 分钟没有响应，已停止。"]
+
+
+def timed(env, seconds=0.1):
+    stage = make_stage(env)
+    stage.timeout_s = seconds
+    return stage
+
+
+def test_out_of_time_the_model_last_tried_is_kept_and_said_to_be_unfinished(monkeypatch, env):
+    env.check_answers = [["开关「先用库存抵减」启用后，结论与各步骤数值均未变化"]]
+
+    async def script(turn):
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+        await asyncio.sleep(5)
+
+    built = build_with(monkeypatch, env, script, stage=timed(env))
+    assert built["model"]["code"] == INPUT["code"]
+    assert built["model"]["checks"][0].startswith("开关「先用库存抵减」")
+    assert built["model"]["checks"][-1].startswith("构建未在 1 分钟内完成，现保留的是最后一次试算成功的模型")
+
+
+def test_out_of_time_while_it_is_checked_the_model_is_kept_as_unchecked(monkeypatch, env):
+    async def slow(params, path, run, run_with, told=(), actual=None):
+        await asyncio.sleep(5)
+
+    async def script(turn):
+        await turn.read([SO])
+        monkeypatch.setattr(build, "check_problems", slow)
+        await turn.try_model(INPUT)
+
+    built = build_with(monkeypatch, env, script, stage=timed(env))
+    assert built["model"]["checks"] == [
+        "构建未在 1 分钟内完成，现保留的是最后一次试算成功的模型，自动校验尚未全部完成或通过，请核对后使用，或重新构建。"
+    ]
+
+
+def test_out_of_time_before_any_run_the_stage_fails_for_the_time(monkeypatch, env):
+    async def script(turn):
+        await asyncio.sleep(5)
+
+    with pytest.raises(StageFailed) as raised:
+        build_with(monkeypatch, env, script, stage=timed(env))
+    assert str(raised.value) == "超过 1 分钟未完成，已停止，请重试。"
 
 
 def test_a_model_that_went_silent_before_any_run_stops_the_stage(monkeypatch, env):
@@ -688,3 +784,5 @@ def test_the_models_words_are_kept_with_the_built_model(monkeypatch, env):
 
     built = build_with(monkeypatch, env, script)
     assert built["note"] == "已按口径建好"
+    # Not shown as it goes: the AI says it in whatever language it picks.
+    assert not any("text" in state for state in env.states)

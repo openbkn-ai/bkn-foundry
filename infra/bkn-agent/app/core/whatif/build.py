@@ -36,6 +36,8 @@ READ_ROUNDS = 4
 # A column with at most this many values comes with how many rows have each.
 VALUES_MAX = 12
 STEPS_KEPT = 30
+# How long before the stage's time runs out the AI is stopped, so the model last tried is kept rather than lost.
+KEEP_MARGIN_S = 20
 
 
 def no_assumptions() -> str:
@@ -77,28 +79,36 @@ def named_in(code: str) -> set[str]:
     return set(_NAMED.findall(code))
 
 
-def adjust_problems(params: list[dict], result: dict) -> list[str]:
+def adjust_problems(params: list[dict], result: dict, path: dict | None = None) -> list[str]:
     """What the list of a step a per-object parameter acts on lacks: each object
     has its code, in the headline's unit, the largest first."""
     unit = result["headline"].get("unit")
     at = list(dict.fromkeys(p["at"] for p in params if p.get("type") == "per_object" and p.get("at")))
     problems: list[str] = []
     for sid in at:
+        no = spec.step_no(path, sid) if path else sid
         step = (result.get("steps") or {}).get(sid) or {}
         items = step.get("items") or []
         if not any(item.get("key") for item in items):
-            problems.append(wi.text("build.adjust_problems.1", sid=sid))
+            problems.append(spec.Problem(wi.text("build.adjust_problems.1", sid=sid), wi.text("build.adjust_problems.said1", no=no)))
             continue
         units = list(dict.fromkeys(item.get("unit") or step.get("unit") or "" for item in items))
         if unit and any(other != unit for other in units):
             problems.append(
-                wi.text("build.adjust_problems.2", sid=sid, unit=unit)
-                + wi.text("spec.describe_path.5").join(other or wi.text("build.adjust_problems.3") for other in units)
+                spec.Problem(
+                    wi.text("build.adjust_problems.2", sid=sid, unit=unit)
+                    + wi.text("spec.describe_path.5").join(other or wi.text("build.adjust_problems.3") for other in units),
+                    wi.text("build.adjust_problems.said2", no=no),
+                )
             )
         sizes = [abs(item.get("value") or 0) for item in items]
         if any(i > 0 and size > sizes[i - 1] for i, size in enumerate(sizes)):
-            problems.append(wi.text("build.adjust_problems.4", sid=sid))
+            problems.append(spec.Problem(wi.text("build.adjust_problems.4", sid=sid), wi.text("build.adjust_problems.said4", no=no)))
     return problems
+
+
+def _label(path: dict, sid: str) -> str:
+    return next((step["label"] for step in path["steps"] if step["id"] == sid), sid)
 
 
 def place_problems(path: dict, params: Any) -> list[str]:
@@ -125,12 +135,33 @@ def place_problems(path: dict, params: Any) -> list[str]:
     return problems
 
 
-def try_report(rows: dict, run: dict, path: dict, params: list[dict], assumptions: list[str]) -> str:
+def absent_problems(run: dict, data: dict) -> list[str]:
+    """The columns the script read that its queries do not return, by query, with
+    those the query does return: they read as empty, and what is decided by them
+    comes to nothing without an error."""
+    problems = []
+    for name, keys in sorted((run.get("absent") or {}).items()):
+        columns = sorted({key for row in data.get(name) or [] if isinstance(row, dict) for key in row})
+        sep = wi.text("spec.describe_path.5")
+        problems.append(
+            spec.Problem(
+                wi.text("build.absent_problems.1", name=name, keys=sep.join(keys), columns=sep.join(columns)),
+                wi.text("build.absent_problems.said"),
+            )
+        )
+    return problems
+
+
+def try_report(
+    rows: dict, run: dict, path: dict, params: list[dict], assumptions: list[str], absent: list[str] | None = None
+) -> str:
     """What the model reads of a try: the rows read, the output and the figures,
-    and which steps of the path it has no figure for."""
+    which steps of the path it has no figure for, and the columns it read that
+    are not there."""
     result = run["result"]
     missing = spec.steps_missing(path, result.get("steps"))
     lists = adjust_problems(params, result)
+    kinds = spec.kind_problems(path, result)
     output = run["output"]
     report: dict[str, Any] = {
         "rows": rows,
@@ -145,8 +176,12 @@ def try_report(rows: dict, run: dict, path: dict, params: list[dict], assumption
         report["missing"] = wi.text("build.try_report.2", joined=wi.text("spec.describe_path.5").join(missing))
     if lists:
         report["adjustable"] = wi.text("spec.describe_kn.1").join(lists)
+    if kinds:
+        report["kinds"] = "\n".join(kinds)
     if not assumptions:
         report["assumptions"] = no_assumptions()
+    if absent:
+        report["absent"] = "\n".join(absent)
     return spec.dumps(report)
 
 
@@ -165,7 +200,9 @@ class _Built:
     rows: dict
 
     def with_checks(self, checks: list[str]) -> "_Built":
-        return _Built({**self.model, "checks": checks}, self.run, self.rows) if checks else self
+        """The model with what is still wrong with it, as the person reads it."""
+        said = list(dict.fromkeys(spec.said_of(check) for check in checks))
+        return _Built({**self.model, "checks": said}, self.run, self.rows) if said else self
 
 
 @dataclass
@@ -177,6 +214,8 @@ class _State:
     built: _Built | None = None
     draft: _Built | None = None
     sent_back: int = 0
+    # What the checks sent back, so a switch's emptied steps go back only once.
+    told: set[str] = field(default_factory=set)
     read_rounds: int = 0
     last_problem: str = ""
     lines: int = 0
@@ -217,17 +256,23 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
         progress.set(probes=[dict(probe) for probe in state.probes])
 
     def note_findings(said: Any) -> None:
-        added = False
+        """What the AI says it made of the data: a step's findings said again replace those it said
+        of the step before, so each try's restatement is not one more line saying the same."""
+        fresh: list[dict] = []
         for item in said if isinstance(said, list) else []:
             if not isinstance(item, dict):
                 continue
             text = item.get("text").strip()[:200] if isinstance(item.get("text"), str) else ""
             step = item.get("step") if item.get("step") in ids else (state.probes[-1]["step"] if state.probes else None)
-            if not text or not step or any(f["step"] == step and f["text"] == text for f in state.findings):
+            if not text or not step or any(f["step"] == step and f["text"] == text for f in fresh):
                 continue
-            state.findings.append({"step": step, "text": text})
-            added = True
-        if added:
+            fresh.append({"step": step, "text": text})
+        if not fresh:
+            return
+        steps = {f["step"] for f in fresh}
+        findings = [f for f in state.findings if f["step"] not in steps] + fresh
+        if findings != state.findings:
+            state.findings = findings
             progress.set(findings=[dict(f) for f in state.findings])
 
     say(phase="reading")
@@ -338,6 +383,7 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
             ),
             *spec.param_problems(params),
             *place_problems(path, params),
+            *spec.actual_problems(params, args.get("actual")),
         ]
         if problems:
             state.last_problem = "\n".join(problems)
@@ -371,26 +417,43 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
             rows=read["rows"],
         )
         headline = run["result"]["headline"]
-        note_step("try_model", True, f"{headline['label']} {headline['value']}")
+        note_step("try_model", True, f"{headline['label']} {spec.value_text(headline['value'], headline.get('unit'))}")
         progress.set(tried=run)
-        report = try_report(read["rows"], run, path, params, assumptions)
+        absent = absent_problems(run, read["data"])
+        report = try_report(read["rows"], run, path, params, assumptions, absent)
         lacking = [
+            *absent,
             *([] if run["result"].get("summary") else [wi.text("build.build_model.13")]),
-            *(wi.text("build.build_model.14", sid=sid) for sid in spec.steps_missing(path, run["result"].get("steps"))),
-            *adjust_problems(params, run["result"]),
+            *(
+                spec.Problem(
+                    wi.text("build.build_model.14", sid=sid),
+                    wi.text("build.build_model.said14", no=spec.step_no(path, sid), label=_label(path, sid)),
+                )
+                for sid in spec.steps_missing(path, run["result"].get("steps"))
+            ),
+            *spec.kind_problems(path, run["result"]),
+            *adjust_problems(params, run["result"], path),
             *([] if assumptions else [no_assumptions()]),
         ]
         if lacking:
             state.draft = candidate.with_checks(lacking)
             return report
         # Before it is kept: every way of changing it moves a figure, and the defaults leave each step a figure.
+        # Out of time during the checks, it is kept as it is, said to be unchecked.
+        state.draft = candidate
         say(phase="checking", round=state.sent_back + 1)
         found = await check_problems(
-            params, path, run, lambda values: run_script(stage.caller, code, read["data"], values)
+            params,
+            path,
+            run,
+            lambda values: run_script(stage.caller, code, read["data"], values),
+            told=state.told,
+            actual=args.get("actual"),
         )
         note_step("check", not found, found[0] if found else wi.text("build.build_model.15"))
         if found and state.sent_back < CHECK_ROUNDS:
             state.sent_back += 1
+            state.told.update(found)
             state.draft = candidate.with_checks(found)
             return spec.dumps(
                 {
@@ -472,6 +535,16 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
                     "params": params_schema,
                     "assumptions": {"type": "array", "items": {"type": "string"}},
                     "code": {"type": "string"},
+                    "actual": {
+                        "type": "object",
+                        "description": wi.text("build.TRY_SCHEMA.actual"),
+                        "properties": {
+                            "values": {"type": "object", "description": wi.text("build.TRY_SCHEMA.actual_values")},
+                            "value": {"type": ["number", "boolean"], "description": wi.text("build.TRY_SCHEMA.actual_value")},
+                            "source": {"type": "string", "description": wi.text("build.TRY_SCHEMA.actual_source")},
+                        },
+                        "required": ["values", "value", "source"],
+                    },
                 },
                 "required": ["params", "assumptions", "code"],
             },
@@ -483,15 +556,15 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
     text = ""
 
     def on_text(delta: str) -> None:
+        # Kept with the model, not shown as it goes: the AI says it in whatever language it picks.
         nonlocal text
         text += delta
-        progress.set(text=text[-2000:])
 
     stalled = None
     user = (
         wi.text("build.build_model.23", describe_kn=spec.describe_kn(kn), describe_path=spec.describe_path(path, kn), question=question)
     )
-    try:
+    async def _loop() -> None:
         await run_loop(
             model_name=stage.model_name,
             system=stage.system,
@@ -500,11 +573,19 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
             max_steps=stage.max_steps,
             max_output_tokens=stage.max_output_tokens,
             done=lambda: state.built is not None,
-            hooks=Hooks(on_tokens=lambda total: progress.set(tokens=total), on_text=on_text),
+            hooks=Hooks(on_tokens=lambda total: progress.set(tokens=total), on_text=on_text, on_thought=progress.think),
         )
+
+    try:
+        async with asyncio.timeout(max(stage.timeout_s - KEEP_MARGIN_S, stage.timeout_s / 2) if stage.timeout_s else None):
+            await _loop()
+    except TimeoutError:
+        minutes = int(stage.timeout_s // 60) or 1
+        # With a model tried, it is kept and said to be unfinished; with none, the run failed for the time.
+        stalled = wi.text("build.build_model.26", v=minutes) if state.draft else wi.text("run.execute.1", v=minutes)
     except LoopStopped as error:
         stalled = str(error)
-    # A model gone silent after a run keeps that run, with what it still lacked.
+    # A model gone silent, or out of time, after a run keeps that run, with what it still lacked.
     done = state.built or (
         state.draft.with_checks([*(state.draft.model.get("checks") or []), stalled])
         if state.draft and stalled

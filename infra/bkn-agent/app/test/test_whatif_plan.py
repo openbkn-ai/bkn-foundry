@@ -20,8 +20,8 @@ KN = {
 }
 
 STEPS = [
-    {"id": "s1", "label": "取消的订单行", "does": "找出未交付的订单行", "types": ["so"], "relations": [], "after": []},
-    {"id": "s2", "label": "少掉的物料需求", "does": "沿订单物料展开", "types": ["mat"], "relations": ["so_mat"], "after": ["s1"]},
+    {"id": "s1", "label": "取消的订单行", "does": "找出未交付的订单行", "kind": "count", "types": ["so"], "relations": [], "after": []},
+    {"id": "s2", "label": "少掉的物料需求", "does": "沿订单物料展开", "kind": "count", "types": ["mat"], "relations": ["so_mat"], "after": ["s1"]},
 ]
 
 

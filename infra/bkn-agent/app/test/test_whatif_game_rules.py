@@ -17,8 +17,10 @@ from app.core.whatif.game.rules import (
     net_of,
     objects_of,
     role_at_of,
+    planned_theme,
     roles_problems,
     round_problems,
+    rounds_of,
     scenario_fees_at,
     setup_of,
     stack_values,
@@ -182,6 +184,18 @@ def test_roles_refuse_a_way_of_counting_an_unread_object_and_covers_outside_the_
     assert "SUP-NOPE」未读取过" in text
     assert re.search(r"covers .* 不在方案结果", text)
     assert "口径开关" in text
+
+
+def test_rounds_set_out_by_the_question_are_played_and_held_to_their_limits():
+    assert roles_problems(setup(), {**ROLES, "rounds": ["小组赛", "16 强", "1/4 决赛", "半决赛"]}) == []
+    record = {"roles": {**ROLES, "rounds": ["小组赛", "淘汰赛"]}}
+    assert rounds_of(record) == 2
+    assert planned_theme(record, 2) == "淘汰赛" and planned_theme(record, 3) is None
+    # Not set out: the default number of rounds, with no theme asked for.
+    assert rounds_of({"roles": ROLES}) == 3 and planned_theme({"roles": ROLES}, 1) is None
+    assert problems_text(roles_problems(setup(), {**ROLES, "rounds": ["第 1 阶段"] * 7})) == "rounds 须为 1 到 6 个主题"
+    assert problems_text(roles_problems(setup(), {**ROLES, "rounds": []})) == "rounds 须为 1 到 6 个主题"
+    assert "不超过 20 个字" in problems_text(roles_problems(setup(), {**ROLES, "rounds": ["小组赛", " "]}))
 
 
 def test_limits_on_the_figure_or_a_fee_pass_and_unusable_ones_are_sent_back():

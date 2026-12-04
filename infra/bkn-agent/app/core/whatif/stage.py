@@ -9,6 +9,10 @@ from typing import Any, Callable
 from app.core.whatif.compute import Caller
 
 
+# Characters of the model's thinking kept for the page: the end of it, as it goes.
+THOUGHT_KEPT = 2000
+
+
 class StageFailed(Exception):
     """A stage that ended without what it was for, worded for the person."""
 
@@ -25,6 +29,10 @@ class Progress:
         self.state.update(fields)
         self.publish(self.state)
 
+    def think(self, text: str) -> None:
+        """Adds to the model's thinking shown while it thinks: the end of it, for the page to follow."""
+        self.set(thought=(self.state.get("thought", "") + text)[-THOUGHT_KEPT:])
+
 
 @dataclass
 class Stage:
@@ -34,3 +42,5 @@ class Stage:
     max_output_tokens: int
     caller: Caller
     progress: Progress = field(default_factory=Progress)
+    # How long the stage may take in all, for one that keeps what it has before the time runs out.
+    timeout_s: float | None = None

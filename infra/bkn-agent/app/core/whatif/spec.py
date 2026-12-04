@@ -47,6 +47,9 @@ def steps_shape() -> str:
     return wi.text("spec.STEPS_SHAPE.1")
 
 PARAM_TYPES = ("number", "boolean", "choice", "text", "per_object")
+# What a step's figure is: a yes or no, or a number that is an amount of money, a count, a ratio
+# or a length of time. The path says it for each step; the last step's is the conclusion's.
+RESULT_KINDS = ("boolean", "amount", "count", "ratio", "duration")
 
 
 # ---- small readers ------------------------------------------------------------
@@ -171,6 +174,7 @@ def path_of(value: Any) -> dict | str | None:
             and _texts(item.get("after") or [])
             and (item.get("optional") is None or isinstance(item.get("optional"), bool))
             and (item.get("adjust") is None or _texts(item.get("adjust")))
+            and (item.get("kind") is None or item.get("kind") in RESULT_KINDS)
         )
 
     steps = value["steps"]
@@ -185,6 +189,7 @@ def path_of(value: Any) -> dict | str | None:
                 "types": _unique(item.get("types") or []),
                 "relations": _unique(item.get("relations") or []),
                 "after": _unique(item.get("after") or []),
+                **({"kind": item["kind"]} if item.get("kind") else {}),
                 **({"optional": True} if item.get("optional") is True else {}),
                 **_adjust_of(item.get("adjust")),
             }
@@ -210,6 +215,8 @@ def path_problems(path: dict, kn: dict) -> list[str]:
             problems.append(wi.text("spec.path_problems.4", sid=sid))
         if not step["does"]:
             problems.append(wi.text("spec.path_problems.5", sid=sid))
+        if not step.get("kind"):
+            problems.append(wi.text("spec.path_problems.13", sid=sid))
         if index == 0 and step["after"]:
             problems.append(wi.text("spec.path_problems.6", sid=sid))
         if step.get("optional") and (index == 0 or index == len(steps) - 1):
@@ -251,6 +258,8 @@ def describe_path(path: dict, kn: dict) -> str:
     lines = []
     for step in path["steps"]:
         line = wi.text("spec.describe_path.3", id=step['id'], label=step['label'])
+        if step.get("kind"):
+            line += wi.text("spec.describe_path.11", kind=kind_name(step["kind"]))
         if step.get("optional"):
             line += wi.text("spec.describe_path.4")
         if step.get("adjust"):
@@ -341,6 +350,20 @@ def query_problems(queries: dict[str, Any]) -> list[str]:
 # ---- parameters -------------------------------------------------------------------
 
 
+def actual_problems(params: Any, actual: Any) -> list[str]:
+    """Problems in what the AI gives as how the conclusion actually turned out: the settings under
+    which nothing changes, the conclusion the data records, and where it records it."""
+    if actual is None:
+        return []
+    names = {p.get("name") for p in params if is_record(p)} if isinstance(params, list) else set()
+    if not is_record(actual) or not is_record(actual.get("values")) or not is_value(actual.get("value")):
+        return [wi.text("spec.actual_problems.1")]
+    problems = [wi.text("spec.actual_problems.2", name=name) for name in actual["values"] if name not in names]
+    if not isinstance(actual.get("source"), str) or not actual["source"].strip():
+        problems.append(wi.text("spec.actual_problems.3"))
+    return problems
+
+
 def param_problems(params: Any) -> list[str]:
     """Problems in the parameters, or an empty list."""
     if not isinstance(params, list):
@@ -411,6 +434,79 @@ def _is_figure(value: Any) -> bool:
     return is_record(value) and isinstance(value.get("label"), str) and is_number(value.get("value"))
 
 
+def is_value(value: Any) -> bool:
+    """What a step or the conclusion may come to: a number, or a yes or no."""
+    return isinstance(value, bool) or is_number(value)
+
+
+def kind_name(kind: str) -> str:
+    """A kind of figure as the reader calls it."""
+    names = {
+        "boolean": lambda: wi.text("spec.kind.boolean"),
+        "amount": lambda: wi.text("spec.kind.amount"),
+        "count": lambda: wi.text("spec.kind.count"),
+        "ratio": lambda: wi.text("spec.kind.ratio"),
+        "duration": lambda: wi.text("spec.kind.duration"),
+    }
+    return names[kind]() if kind in names else kind
+
+
+def value_text(value: Any, unit: str | None = None) -> str:
+    """A figure as it reads in a sentence: yes or no, or the number with its unit."""
+    if isinstance(value, bool):
+        return wi.text("spec.value_text.yes") if value else wi.text("spec.value_text.no")
+    if value is None:
+        return ""
+    text = f"{value:,.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else f"{value:,}"
+    return f"{text} {unit}" if unit else text
+
+
+class Problem(str):
+    """A problem as the AI that wrote the model is told it, which says what to change; `said` is
+    how the person reading the model sees it, which says only what is wrong, in their words."""
+
+    said: str
+
+    def __new__(cls, told: str, said: str) -> "Problem":
+        problem = super().__new__(cls, told)
+        problem.said = said
+        return problem
+
+
+def said_of(problem: str) -> str:
+    """How the person reads a problem: its own words when it has them, else as the AI is told."""
+    return getattr(problem, "said", problem)
+
+
+def step_no(path: dict, sid: str) -> str:
+    """A step's number as the page shows it, 01 for the first; the id when it is not on the path."""
+    ids = [step["id"] for step in path["steps"]]
+    return f"{ids.index(sid) + 1:02d}" if sid in ids else sid
+
+
+def kind_problems(path: dict, result: dict) -> list[str]:
+    """Where a figure is not of the kind the path says: a yes or no for a number, or the other way;
+    a yes-or-no step whose objects carry numbers; the conclusion not of its last step's kind."""
+    problems: list[str] = []
+    steps = result.get("steps") or {}
+    for index, step in enumerate(path["steps"]):
+        kind = step.get("kind")
+        if not kind:
+            continue
+        sid, label, name = step["id"], step["label"], kind_name(kind)
+        said = wi.text("spec.kind_problems.said", no=step_no(path, sid), label=label, kind=name)
+        value = (steps.get(sid) or {}).get("value")
+        if kind == "boolean" and value is not None and not isinstance(value, bool):
+            problems.append(Problem(wi.text("spec.kind_problems.1", sid=sid, label=label), said))
+        elif kind != "boolean" and isinstance(value, bool):
+            problems.append(Problem(wi.text("spec.kind_problems.2", sid=sid, label=label, kind=name), said))
+        if kind == "boolean" and any("value" in item for item in (steps.get(sid) or {}).get("items") or []):
+            problems.append(Problem(wi.text("spec.kind_problems.3", sid=sid), said))
+        if index == len(path["steps"]) - 1 and isinstance(result["headline"]["value"], bool) != (kind == "boolean"):
+            problems.append(Problem(wi.text("spec.kind_problems.4", sid=sid, kind=name), said))
+    return problems
+
+
 def source_of(value: Any) -> dict | None:
     """The rows an object says it comes from, what is not a query and columns
     with values left out: a wrong one shows no rows, and does not stop the
@@ -442,7 +538,8 @@ def step_results_of(value: Any) -> dict | str | None:
         return steps_shape()
     results: dict[str, dict] = {}
     for sid, raw in value.items():
-        if not is_record(raw) or not _optional_number(raw.get("value")) or not _optional_text(raw.get("unit")) \
+        if not is_record(raw) or not (raw.get("value") is None or is_value(raw.get("value"))) \
+                or not _optional_text(raw.get("unit")) \
                 or not _optional_text(raw.get("note")):
             return steps_shape()
         items = raw.get("items") if raw.get("items") is not None else []
@@ -457,7 +554,7 @@ def step_results_of(value: Any) -> dict | str | None:
         ):
             return steps_shape()
         result: dict[str, Any] = {}
-        if is_number(raw.get("value")):
+        if is_value(raw.get("value")):
             result["value"] = raw["value"]
         if isinstance(raw.get("unit"), str) and raw["unit"]:
             result["unit"] = raw["unit"]
@@ -486,7 +583,8 @@ def result_of(value: Any) -> dict | str:
     """The script's `result` checked; a string says what is wrong."""
     if not is_record(value):
         return wi.text("spec.result_of.1")
-    if not _is_figure(value.get("headline")):
+    head = value.get("headline")
+    if not (is_record(head) and isinstance(head.get("label"), str) and is_value(head.get("value"))):
         return wi.text("spec.result_of.2")
     figures = value.get("figures") if isinstance(value.get("figures"), list) else []
     if not all(_is_figure(f) for f in figures):

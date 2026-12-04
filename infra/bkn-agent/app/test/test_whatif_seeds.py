@@ -16,7 +16,7 @@ from app.test import test_shared_agent_seeds as seeds
 @pytest.fixture(scope="module")
 def seeded():
     db = seeds.database()
-    seeds.apply(db, seeds.MIGRATIONS / "0.2.2/init.sql")
+    seeds.apply(db, seeds.MIGRATIONS / "0.3.0/init.sql")
     yield db
     db.close()
 
@@ -62,6 +62,9 @@ def test_the_path_prompt_holds_the_path_limit(seeded):
     assert f"at most {spec.PATH_STEPS_MAX}." in en
     for text in (zh, en):
         assert "propose_path" in text
+    # A change shared out over objects, where which ones matters, is decided object by object.
+    assert "即使用户未要求，也在这些对象所在的步骤中填写 adjust" in zh
+    assert "write adjust on the step of those objects even if the user did not ask" in en
 
 
 def test_the_model_prompt_holds_the_read_and_model_limits(seeded):
@@ -71,6 +74,9 @@ def test_the_model_prompt_holds_the_read_and_model_limits(seeded):
         f"前 {build.SAMPLE_ROWS} 行",
         f"每条最多修改 {build.QUERY_FIXES} 次",
         f"共计最多提交 {build.READ_ROUNDS} 次",
+        "与实际核对",
+        "不再另设总数参数",
+        "在 try_model 的 actual 中给出",
         f"总计最多 {spec.QUERIES_MAX + build.LOOKS_MAX} 条，其中供脚本读取（进入模型）的最多 {spec.QUERIES_MAX} 条",
         f"自动最多读取 {spec.ROW_CAP} 行",
         f"1 到 {spec.PARAMS_MAX} 个",
@@ -83,6 +89,9 @@ def test_the_model_prompt_holds_the_read_and_model_limits(seeded):
         f"its first {build.SAMPLE_ROWS} rows",
         f"at most {build.QUERY_FIXES} fixes each",
         f"at most {build.READ_ROUNDS} hand-ins",
+        "Checking against what happened",
+        "with no separate total parameter",
+        "in the actual of try_model",
         f"At most {spec.QUERIES_MAX + build.LOOKS_MAX} in all, of which those the script reads (that go into the model) at most {spec.QUERIES_MAX}",
         f"at most {spec.ROW_CAP} rows",
         f"1 to {spec.PARAMS_MAX} parameters",
@@ -94,9 +103,9 @@ def test_the_model_prompt_holds_the_read_and_model_limits(seeded):
 
 def test_the_game_prompt_holds_the_round_and_read_limits(seeded):
     zh, en = prompts(seeded, "game")
-    assert f"共 {rules.ROUNDS} 轮" in zh
+    assert f"默认共 {rules.ROUNDS} 轮" in zh and f"最多 {rules.ROUNDS_MAX} 轮" in zh
     assert f"每次最多返回 {engine.READ_ROWS} 行，全程最多 {engine.READS_MAX} 次" in zh
-    assert f"{rules.ROUNDS} rounds in all" in en
+    assert f"{rules.ROUNDS} rounds by default" in en and f"at most {rules.ROUNDS_MAX})" in en
     assert f"at most {engine.READ_ROWS} rows each time, at most {engine.READS_MAX} times in all" in en
     # The model, the scenario and the business day come in the message; the rules say where.
     assert "业务日期见消息开头" in zh and "The business date is at the start of the message" in en
@@ -114,7 +123,7 @@ def test_the_prompts_carry_no_run_of_their_own(seeded, stage):
 
 
 def test_a_fresh_install_has_the_progress_column_and_an_upgrade_adds_it():
-    init = (seeds.MIGRATIONS / "0.2.2/init.sql").read_text()
+    init = (seeds.MIGRATIONS / "0.3.0/init.sql").read_text()
     table = init[init.index("create table if not exists t_agent_task"):]
     assert "f_progress         json         null," in table[: table.index(") engine")]
     assert "alter table t_agent_task\n    add column if not exists f_progress json null after f_output;" in (

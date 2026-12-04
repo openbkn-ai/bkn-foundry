@@ -37,7 +37,7 @@ KN = {
 
 
 def step(sid, after, types, relations=()):
-    return {"id": sid, "label": f"步骤 {sid}", "does": f"算 {sid}", "types": list(types), "relations": list(relations), "after": list(after)}
+    return {"id": sid, "label": f"步骤 {sid}", "does": f"算 {sid}", "kind": "count", "types": list(types), "relations": list(relations), "after": list(after)}
 
 
 PATH = {
@@ -131,7 +131,7 @@ def test_a_step_id_must_be_short_and_unique():
 
 def test_describe_path_names_each_step_with_what_it_rests_on():
     text = spec.describe_path(PATH, KN)
-    assert "- s2「步骤 s2」：算 s2；来自 s1；读 BOM（bom）、物料（mat）；经过关系 订单用到（so_bom）、BOM 物料（bom_mat）" in text
+    assert "- s2「步骤 s2」（数量）：算 s2；来自 s1；读 BOM（bom）、物料（mat）；经过关系 订单用到（so_bom）、BOM 物料（bom_mat）" in text
     marked = spec.describe_path({"steps": [{**step("s1", [], []), "optional": True, "adjust": ["不改", "减半"]}]}, KN)
     assert "（可选口径）（可逐个调：不改、减半）" in marked
 
@@ -383,3 +383,65 @@ def test_the_network_is_described_with_types_properties_and_relations():
 @pytest.mark.parametrize("bad", [{"id": "s1"}, [], "x"])
 def test_a_path_that_is_not_a_record_with_steps_is_a_wrong_shape(bad):
     assert "path 须为" in spec.path_of(bad)
+
+
+# ---- the kind of a result -------------------------------------------------------
+
+
+def test_a_step_keeps_its_kind_and_a_kind_not_known_is_the_wrong_shape():
+    read = spec.path_of({"steps": [{**step("s1", [], ["so"]), "kind": "boolean"}]})
+    assert read["steps"][0]["kind"] == "boolean"
+    assert "path 须为" in spec.path_of({"steps": [{**step("s1", [], ["so"]), "kind": "yes"}]})
+    # A path kept before kinds were asked for is still read.
+    old = {k: v for k, v in step("s1", [], ["so"]).items() if k != "kind"}
+    assert "kind" not in spec.path_of({"steps": [old]})["steps"][0]
+
+
+def test_a_path_laid_out_without_kinds_is_asked_for_them():
+    without = {"steps": [{k: v for k, v in s.items() if k != "kind"} for s in PATH["steps"]]}
+    problems = spec.path_problems(without, KN)
+    assert problems[0].startswith("步骤 s1 须用 kind 写明结果的类型")
+
+
+def test_a_yes_or_no_is_a_result_and_reads_as_yes_or_no():
+    kept = spec.result_of({**RESULT, "headline": {"label": "阿根廷无法夺冠", "value": True}, "steps": {"s1": {"value": False}}})
+    assert kept["headline"]["value"] is True and kept["steps"]["s1"]["value"] is False
+    assert spec.value_text(True) == "是" and spec.value_text(False) == "否"
+    assert spec.value_text(86000, "元") == "86,000 元" and spec.value_text(0.5, "%") == "0.5 %"
+
+
+def test_a_figure_not_of_its_steps_kind_is_sent_back_and_the_person_reads_the_steps_number():
+    path = {
+        "steps": [
+            {**step("s1", [], ["so"]), "label": "梅西少进的球数"},
+            {**step("s2", ["s1"], []), "label": "阿根廷无法夺冠", "kind": "boolean"},
+        ]
+    }
+    # The conclusion a yes or no put as 1 of a count, its objects with 0 each.
+    result = {
+        "headline": {"label": "阿根廷无法夺冠", "value": 1, "unit": "个"},
+        "steps": {"s1": {"value": True}, "s2": {"value": 1, "unit": "个", "items": [{"name": "决赛", "value": 0}]}},
+    }
+    problems = spec.kind_problems(path, result)
+    assert [p.split("，")[0] for p in problems] == [
+        "步骤 s1「梅西少进的球数」在路径中为数量",
+        "步骤 s2「阿根廷无法夺冠」在路径中为是否判断",
+        "步骤 s2 为是否判断",
+        "headline 即最后一步 s2 的结果",
+    ]
+    assert problems[1].said == "第 02 步「阿根廷无法夺冠」的结果不是路径约定的是否"
+    right = {"headline": {"label": "阿根廷无法夺冠", "value": True}, "steps": {"s1": {"value": 5}, "s2": {"value": True, "items": [{"name": "决赛"}]}}}
+    assert spec.kind_problems(path, right) == []
+
+
+def test_what_actually_happened_names_the_models_settings_and_where_it_is_recorded():
+    params = [{"name": "cut", "label": "梅西少进的球数", "type": "number", "default": 5, "at": "s1"}]
+    assert spec.actual_problems(params, None) == []
+    assert spec.actual_problems(params, {"values": {"cut": 0}, "value": True, "source": "赛事记录"}) == []
+    assert spec.actual_problems(params, {"values": {"cut": 0}, "value": "是", "source": "x"}) == [
+        "actual 须包含 values（对象）、value（数字或 true/false）和 source"
+    ]
+    assert spec.actual_problems(params, {"values": {"goals": 0}, "value": 1, "source": " "}) == [
+        "actual.values 中的 goals 不是模型的参数",
+        "actual.source 须用业务用语写明数据中记录实际结论的依据",
+    ]
