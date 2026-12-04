@@ -137,7 +137,9 @@ type callerRuntimeCredentialKey struct{}
 // when the caller is inside one, its managed Conversation and the registered
 // operation that made this call. It is handed only to
 // this deployment's Function runtime, so a Function backing a logic property
-// reads BKN as the caller who asked for it. It never authorizes the proxied
+// reads BKN as the caller who asked for it, and to a registered business relay
+// reached through an OpenAPI toolbox, which acts in business systems as that
+// caller. It never authorizes the proxied
 // execution itself: that still runs as the knowledge network's proxy account.
 type CallerRuntimeCredential struct {
 	Authorization          string

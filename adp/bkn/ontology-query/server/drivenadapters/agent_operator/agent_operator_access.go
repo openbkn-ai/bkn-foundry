@@ -144,23 +144,25 @@ func (aoa *agentOperatorAccess) proxyHeaders(
 		headers[interfaces.HTTPHeaderBKNExecutionID] = proxy.ExecutionID
 	}
 	headers = common.MergeTraceHeadersForChildOperation(ctx, headers, "action.proxy.execute", 1)
-	addFunctionRuntimeCredential(ctx, headers, binding.TargetType)
+	addCallerRuntimeCredential(ctx, headers, binding.TargetType)
 	return headers, nil
 }
 
-// addFunctionRuntimeCredential lets a Function reached through the proxy read
-// BKN as the caller who invoked it. Execution Factory authorizes the execution
-// as the proxy account, keeps this credential off every third-party Tool, and
-// hands it only to its own Function runtime. It is sent for Function targets
-// only, so an OpenAPI Tool or MCP route never receives it at all.
+// addCallerRuntimeCredential hands Execution Factory the caller's own
+// credential beside the proxy identity, for the two targets that act as the
+// caller: a Function (it reads BKN as the caller who invoked it) and an OpenAPI
+// toolbox, whose tools Execution Factory forwards the credential to only when
+// they resolve to a registered business relay (#2972). Execution Factory
+// authorizes the execution as the proxy account and keeps the credential off
+// every other third-party Tool. An MCP route never receives it at all.
 //
-// The Conversation travels only beside an Interaction, so the Function's reads
+// The Conversation travels only beside an Interaction, so the target's reads
 // join the Interaction that asked for them. Their parent is the operation the
 // caller already registered with the trace core (Context Loader's tool call):
 // ontology-query's own child operation ids are never registered, and a read
 // declaring one as its parent is rejected as parent_operation_not_found.
-func addFunctionRuntimeCredential(ctx context.Context, headers map[string]string, targetType string) {
-	if targetType != interfaces.ProxyTargetTypeFunction {
+func addCallerRuntimeCredential(ctx context.Context, headers map[string]string, targetType string) {
+	if targetType != interfaces.ProxyTargetTypeFunction && targetType != interfaces.ProxyTargetTypeToolBox {
 		return
 	}
 	credential, ok := interfaces.CallerRuntimeCredentialFromContext(ctx)
