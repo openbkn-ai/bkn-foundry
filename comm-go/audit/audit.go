@@ -185,20 +185,12 @@ func NewWarnLog(logType string, op string, operator AuditOperator, obj AuditObje
 
 // NewWarnLogWithError creates a warning audit log from an HTTP error.
 func NewWarnLogWithError(logType string, op string, operator AuditOperator, obj AuditObject, err *httperrors.BaseError) {
-	auditLog := AuditLog{
-		Type:      logType,
-		Level:     WARN,
-		Operation: op,
-		OpTime:    time.Now().UnixNano(),
-		Operator:  operator,
-		Object:    obj,
-		Status:    FAILED,
-		Detail: map[string]string{
-			"detail": err.Error(),
-		},
+	// Use the error's JSON representation for audit data.
+	detail, encodeErr := jsoncodec.MarshalString(err)
+	if encodeErr != nil {
+		detail = err.ErrorCode
 	}
-
-	auditLogChan <- &auditLog
+	NewWarnLog(logType, op, operator, obj, FAILED, detail)
 }
 
 // initAuditLogHandler processes audit logs.

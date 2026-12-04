@@ -70,7 +70,6 @@ func TestTheSlimmedShapeSurvivesTheResponseConversion(t *testing.T) {
 
 	resp := FilterSearchSchemaResp(
 		&interfaces.KnSearchResp{ObjectTypes: objectTypes},
-		nil,
 		SearchSchemaScope{IncludeObjectTypes: true},
 		10,
 	)

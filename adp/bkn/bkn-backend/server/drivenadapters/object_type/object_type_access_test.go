@@ -903,6 +903,20 @@ func Test_objectTypeAccess_GetObjectTypesTotal(t *testing.T) {
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
 
+		Convey("GetObjectTypesTotal leaves out one kind, counting object types without kinds\n", func() {
+			kindSQL := fmt.Sprintf("SELECT COUNT(ot.f_id) FROM %s AS ot WHERE ot.f_kn_id = ? "+
+				"AND ot.f_branch = ? AND COALESCE(instr(ot.f_kinds, ?), 0) = 0", OT_TABLE_NAME)
+			smock.ExpectQuery(kindSQL).WithArgs("kn1", "main", `"event"`).
+				WillReturnRows(sqlmock.NewRows([]string{"COUNT(ot.f_id)"}).AddRow(3))
+
+			plainQuery := query
+			plainQuery.ExcludeKind = interfaces.ObjectTypeKindEvent
+			total, err := ota.GetObjectTypesTotal(testCtx, plainQuery)
+			So(err, ShouldBeNil)
+			So(total, ShouldEqual, 3)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
 		Convey("GetObjectTypesTotal Failed  Query error\n", func() {
 			expectedErr := errors.New("Query error")
 			smock.ExpectQuery(sqlStr).WithArgs().WillReturnError(expectedErr)
@@ -2160,6 +2174,33 @@ func Test_objectTypeAccess_ListDeprecatedObjectTypes(t *testing.T) {
 		So(len(list), ShouldEqual, 1)
 		So(list[0].OTID, ShouldEqual, "old_order")
 		So(list[0].Lifecycle, ShouldResemble, &interfaces.Lifecycle{Status: "deprecated", Reason: "merged", ReplacedBy: "order"})
+		So(smock.ExpectationsWereMet(), ShouldBeNil)
+	})
+}
+
+func Test_objectTypeAccess_ListHandlingEventClasses(t *testing.T) {
+	Convey("ListHandlingEventClasses reads the event classes that name an action type\n", t, func() {
+		ota, smock := MockNewObjectTypeAccess(&common.AppSetting{})
+		smock.ExpectQuery("SELECT f_id, f_name, f_kinds, f_event FROM t_object_type WHERE f_kn_id = ? AND f_branch = ? AND f_event LIKE ?").
+			WithArgs("kn1", "main", "%action_type_id%").
+			WillReturnRows(sqlmock.NewRows([]string{"f_id", "f_name", "f_kinds", "f_event"}).
+				AddRow("late_order", "超期订单", `["event"]`,
+					`{"source":"rule","subject":"order","handlings":[{"action_type_id":"notify_buyer","mode":"suggest"}],`+
+						`"escalation":{"after_hours":4,"action":{"action_type_id":"page_supervisor"}}}`).
+				// Stored before handlings were a list: its single handling_action is its only handling.
+				AddRow("late_delivery", "超期交付", `["event"]`,
+					`{"source":"rule","subject":"order","handling_action":{"action_type_id":"notify_buyer","mode":"auto"}}`).
+				// The text matched, but no action type is named: the note mentions it.
+				AddRow("complaint", "投诉", `["event"]`, `{"source":"report","subject":"order","handling_note":"no action_type_id yet"}`))
+		list, err := ota.ListHandlingEventClasses(testCtx, "kn1", "main")
+		So(err, ShouldBeNil)
+		So(len(list), ShouldEqual, 2)
+		So(list[0].OTID, ShouldEqual, "late_order")
+		So(list[0].Event.ActionTypeReferences(), ShouldResemble, []interfaces.EventActionReference{
+			{ActionTypeID: "notify_buyer", Via: interfaces.EventActionViaHandlings},
+			{ActionTypeID: "page_supervisor", Via: interfaces.EventActionViaEscalation},
+		})
+		So(list[1].Event.Handlings, ShouldResemble, []interfaces.ObjectTypeEventHandling{{ActionTypeID: "notify_buyer", Mode: "auto"}})
 		So(smock.ExpectationsWereMet(), ShouldBeNil)
 	})
 }

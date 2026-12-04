@@ -40,7 +40,7 @@ info:
     ```
 
     Each issue has `rule` (the stable code below), the ID of the definition it concerns (`object_type_id`,
-    `relation_type_id` or `action_type_id`), `property` for a rule of one data property, `params` (the values the
+    or `relation_type_id`), `property` for a rule of one data property, `params` (the values the
     message is built from), `involved` (every definition a rule that spans definitions concerns, as `{kind, id}`;
     the first is the definition that refers first and the one named by the ID field) and `message` (the English
     text). A rule within one definition lists the first problem it finds. A rule that spans definitions
@@ -133,14 +133,18 @@ paths:
             type: string
           in: query
         - name: source_object_type_id
-          description: Source object type ID
+          description: Source object type ID. Multiple values are supported; a relation type matches when its source is any of them.
           schema:
-            type: string
+            type: array
+            items:
+              type: string
           in: query
         - name: target_object_type_id
-          description: Target object type ID
+          description: Target object type ID. Multiple values are supported; a relation type matches when its target is any of them.
           schema:
-            type: string
+            type: array
+            items:
+              type: string
           in: query
         - name: bound_object_type_id
           description: Bound object type ID. Finds relation types whose source or target equals this object type. Multiple values are supported.
@@ -155,26 +159,13 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ListRelationTypes"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: List relation types
     post:
       requestBody:
@@ -185,6 +176,7 @@ paths:
             examples:
               create relation type:
                 value:
+                  entries:
                   - id: service_2_pod
                     name: contains
                     tags:
@@ -263,14 +255,13 @@ paths:
           in: path
           required: true
         - name: x-http-method-override
-          description: Override request headers
+          description: Override request header. Omitted or `POST` creates relation types; `GET` searches them. Any other value is refused with 400.
           schema:
             enum:
               - POST
               - GET
             type: string
           in: header
-          required: true
         - name: branch
           description: Branch. Defaults to main.
           schema:
@@ -396,9 +387,6 @@ paths:
                     next_cursor: cursor-relation-types-2
           description: Override GET to search relation types
         "201":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -446,12 +434,8 @@ paths:
             type: boolean
             default: true
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
         "400":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadRequest"
@@ -467,10 +451,6 @@ paths:
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadGateway"
         "503":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyUnavailable"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Update a relation type
     parameters:
       - name: kn_id
@@ -508,28 +488,13 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
-            ETag:
-              $ref: "../_shared/kn-version.yaml#/components/headers/ETag"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/RelationTypeDetails"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: Get relation type details
     delete:
       parameters:
@@ -553,29 +518,18 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
         "409":
           description: |
             BknBackend.RelationType.StillReferenced: a relation type to delete is still the lifecycle replaced_by of a deprecated relation type, or the fallback_for of a relation type
             that this request does not delete. `error_details.references` lists each reference; change or remove them
             first, or delete the referring definitions in the same request.
-
-            On a versioned network the request also answers 409 `BknBackend.KNVersion.DefinitionModified` when `If-Match`
-            is stale, `BknBackend.KNVersion.DraftRevisionMismatch` when `expected_draft_revision` is stale, and
-            `BknBackend.KNVersion.VersioningDisabling` while versioning is being turned off.
           content:
             application/json:
               schema:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
       summary: Delete relation types
     parameters:
       - name: kn_id
@@ -626,17 +580,8 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -644,6 +589,7 @@ paths:
               examples:
                 example:
                   value:
+                    entries:
                     - object_types:
                         - id: comment
                           name: comment
@@ -991,10 +937,6 @@ paths:
                           direction: backward
                       length: 1
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: Explore concept paths from a source
       description: Explore concept paths from a source
     parameters:
@@ -1280,10 +1222,10 @@ components:
       properties:
         target_property:
           $ref: "#/components/schemas/SimpleProperty"
-          description: Source property
+          description: Target property
         source_property:
           $ref: "#/components/schemas/SimpleProperty"
-          description: Target property
+          description: Source property
     SimpleProperty:
       description: Basic property information
       required:
@@ -1322,8 +1264,7 @@ components:
           description: >-
             Owning branch. Always present, but no producer fills it today: every response carries
             it as an empty string. Take the branch from the concept, not from this reference: the
-            relation type or action type that carries it, or the `branch` query parameter of the
-            request (a nested `affect.object_type` is two levels down — go up to the action type).
+            relation type that carries it, or the `branch` query parameter of the request.
           type: string
     Path:
       description: Path
@@ -1463,6 +1404,11 @@ components:
         mapped_field:
           $ref: "#/components/schemas/ViewField"
           description: Field name mapped to the data source
+        condition_operations:
+          description: Filter operations supported by the property. Returned when retrieving details; may be empty.
+          type: array
+          items:
+            type: string
     ViewField:
       description: View field information
       required:
@@ -1482,8 +1428,7 @@ components:
       description: Logical properties
       required:
         - name
-        - data_source
-        - parameters
+        - type
       type: object
       properties:
         name:
@@ -1493,8 +1438,9 @@ components:
           description: Property display name
           type: string
         type:
-          description: Logic property type. Only tool is supported.
+          description: Logic property type. Only cypher is supported.
           type: string
+          enum: [cypher]
         comment:
           description: Property description
           type: string
@@ -1506,35 +1452,27 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Parameter"
+        analysis_dimensions:
+          description: Optional analysis dimensions exposed by the property.
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewField"
     LogicSource:
-      description: Data source
+      description: Cypher source of a logic property.
       required:
         - type
-        - box_id
-        - tool_id
+        - statement
       type: object
       properties:
         type:
           description: Data source type
-          enum: [tool]
+          enum: [cypher]
           type: string
-        id:
-          description: Optional external source ID.
-          type: string
-        box_id:
-          description: Toolbox ID. Required when type is tool.
-          type: string
-        tool_id:
-          description: Tool ID. Required when type is tool.
-          type: string
-        result_path:
-          description: Optional JSONPath for the tool response. Configurable when type is tool; the full response is returned when omitted.
-          type: string
-        name:
-          description: Name. Returned when retrieving details.
+        statement:
+          description: One read-only Cypher statement.
           type: string
     Parameter:
-      description: Logical parameters
+      description: Logical parameters, bound to `$<name>` in the Cypher statement.
       required:
         - name
         - value_from
@@ -1548,10 +1486,10 @@ components:
           enum:
             - property
             - input
+            - const
           type: string
         value:
-          description: Parameter value. When value_from is property, provide the object type data property name; when it is input, omit this field.
-          type: string
+          description: Parameter value. When value_from is property, the object type data property name; when it is const, the constant; when it is input, omit this field.
     override:
       oneOf:
         - type: object
@@ -1592,10 +1530,9 @@ components:
       items:
         $ref: "#/components/schemas/Mapping"
     ReqRelationType:
-      description: Relation type creation information
+      description: Relation type creation information. With `strict_mode=true` (the default), `source_object_type_id`, `target_object_type_id` and `mapping_rules` are required, and `mapping_rules` needs `type`.
       required:
         - name
-        - branch
       type: object
       properties:
         id:
@@ -1682,9 +1619,6 @@ components:
         replaces it whole.
       required:
         - name
-        - branch
-        - source_object_type
-        - target_object_type
       type: object
       properties:
         name:
@@ -2027,7 +1961,6 @@ components:
     RelationTypeSearchResponse:
       description: Relation type search result
       required:
-        - type
         - entries
       type: object
       properties:
@@ -2037,11 +1970,15 @@ components:
           items:
             $ref: "#/components/schemas/RelationTypeDetail"
         total_count:
-          description: Total count
+          description: Total count when available. A known zero is returned as 0.
           type: integer
         next_cursor:
           description: Opaque continuation cursor. Return it as cursor on the next page.
           type: string
+        overall_ms:
+          description: Always 0; the server does not fill it.
+          type: integer
+          format: int64
     RelationTypePath:
       description: Concept path
       required:
@@ -2068,7 +2005,6 @@ components:
         - id
         - name
         - data_source
-        - data_properties
         - primary_keys
         - display_key
       type: object
@@ -2099,6 +2035,9 @@ components:
             type: string
         display_key:
           description: Display property name of the object type
+          type: string
+        incremental_key:
+          description: Property name used for incremental synchronization. May be empty.
           type: string
     RelationTypeWithKeyField:
       description: Key relation type information
@@ -2221,7 +2160,7 @@ components:
           description: Number of returned entries. Defaults to 10. Range is 1 to 10000.
           type: integer
         need_total:
-          description: Whether a total count is needed. Defaults to false.
+          description: Whether to attempt to get the total count. Defaults to false.
           type: boolean
         exclude_deprecated:
           description: |-
@@ -2253,7 +2192,7 @@ components:
           description: Number of returned entries. Defaults to 10. Range is 1 to 10000.
           type: integer
         need_total:
-          description: Whether a total count is needed. Defaults to false.
+          description: Whether to attempt to get the total count. Defaults to false.
           type: boolean
         exclude_deprecated:
           description: |-
@@ -2280,7 +2219,7 @@ components:
           description: Source object type ID
           type: string
         path_length:
-          description: "Path length. Must not exceed 3."
+          description: "Path length, 1 to 3."
           type: integer
         direction:
           description: "Direction: forward, backward, or bidirectional."

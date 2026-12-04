@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"reflect"
 	"testing"
 
 	"go.uber.org/mock/gomock"
@@ -39,7 +40,8 @@ func (subjectKind) OwnedRelationTypes(objectType *interfaces.ObjectType) []*inte
 func (subjectKind) PlatformResource(string, string, string) bool { return false }
 
 func eventClassKN() *interfaces.KN {
-	event := &interfaces.ObjectTypeEvent{Source: "report", Subject: "order", Severity: "high", MergeHours: 24, HandlingNote: "联系供应商"}
+	event := &interfaces.ObjectTypeEvent{Source: "report", Subject: "order", Severity: "high", MergeHours: 24, HandlingNote: "联系供应商",
+		Escalation: &interfaces.ObjectTypeEventEscalation{AfterHours: 72, Severity: "critical"}}
 	return &interfaces.KN{
 		KNID: "kn-1", KNName: "kn-1", Branch: interfaces.MAIN_BRANCH,
 		ObjectTypes: []*interfaces.ObjectType{
@@ -94,7 +96,8 @@ func TestExportLeavesOutTheRelationsTheKindsKeep(t *testing.T) {
 // it is exported as before.
 func TestExportWritesEventClassesAs21(t *testing.T) {
 	registerSubjectKind(t)
-	want := bknsdk.ObjectTypeEvent{Source: "report", Subject: "order", Severity: "high", MergeHours: 24, HandlingNote: "联系供应商"}
+	want := &bknsdk.ObjectTypeEvent{Source: "report", Subject: "order", Severity: "high", MergeHours: 24, HandlingNote: "联系供应商",
+		Escalation: &bknsdk.EventEscalation{AfterHours: 72, Severity: "critical"}}
 	for _, c := range []struct {
 		ask, spec string
 		carried   bool
@@ -118,7 +121,7 @@ func TestExportWritesEventClassesAs21(t *testing.T) {
 		switch {
 		case network.BknSpec != c.spec:
 			t.Fatalf("export as %q is %q, want %q", c.ask, network.BknSpec, c.spec)
-		case c.carried && (!class.IsEventClass() || class.Event == nil || *class.Event != want):
+		case c.carried && (!class.IsEventClass() || !reflect.DeepEqual(class.Event, want)):
 			t.Fatalf("export as %q carries kinds %v event %+v", c.ask, class.Kinds, class.Event)
 		case !c.carried && (class.IsEventClass() || class.Event != nil):
 			t.Fatalf("export as %q carries kinds %v event %+v", c.ask, class.Kinds, class.Event)

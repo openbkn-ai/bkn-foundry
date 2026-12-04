@@ -8,15 +8,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"go.uber.org/mock/gomock"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common/condition"
+	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces"
 	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/interfaces/mock"
 )
@@ -428,6 +436,34 @@ func TestFunctionTablesAreTheTargets(t *testing.T) {
 	}
 }
 
+// A rule function that cannot be called for now leaves the rule unjudged, not wrong: the execution
+// factory marks such a failure with ErrDependencyUnavailable (bkn-foundry#3527 review).
+func TestAFunctionThatCannotBeCalledForNowIsNotTheRulesFault(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		unavailable bool
+	}{
+		{"the execution factory is down", fmt.Errorf("tool execution request failed: %w", interfaces.ErrDependencyUnavailable), true},
+		{"the call timed out", &url.Error{Op: "Post", URL: "http://operator", Err: context.DeadlineExceeded}, true},
+		{"the function refused its arguments", errors.New("execute tool failed with status 400"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector, m := newSelector(t, 100)
+			action := eventAction()
+			action.Condition = nil
+			action.OperationConfig.Targets = &interfaces.ActionEventTargets{Function: &interfaces.ActionFunctionTargets{
+				BoxID: "box", ToolID: "late_orders"}}
+			m.tools.EXPECT().ExecuteTool(gomock.Any(), "box", "late_orders", gomock.Any()).Return(nil, tc.err)
+			_, err := selector.Select(context.Background(), "kn", "main", action, CheckClock{At: checkAt, Location: shanghai})
+			var refused *SelectionError
+			if !errors.As(err, &refused) || refused.Unavailable != tc.unavailable {
+				t.Fatalf("got %#v, want a selection error with Unavailable %v", err, tc.unavailable)
+			}
+		})
+	}
+}
+
 func metricAction(targets interfaces.ActionMetricTargets) *interfaces.ActionType {
 	action := eventAction()
 	action.Condition = nil
@@ -597,5 +633,50 @@ func TestHitsAreClippedToTheLedger(t *testing.T) {
 		if len(attribute.Key) != interfaces.EventAttributeKeyMax {
 			t.Fatalf("attribute key %d", len(attribute.Key))
 		}
+	}
+}
+
+func TestDependencyReasonKeepsMetricPermissionDetailAsText(t *testing.T) {
+	const detail = "query_data with full property access was not granted for every object metric input"
+	err := httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
+	want := "Public.Forbidden: " + detail + " (HTTP 403)"
+	if got := DependencyReason(err); got != want {
+		t.Fatalf("dependency reason = %q, want %q", got, want)
+	}
+}
+
+func TestASelectionWaitingForADependencyIsNotTheRulesFault(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		unavailable bool
+	}{
+		{"the proxy still catches up", httperrors.NewHTTPError(context.Background(), http.StatusServiceUnavailable,
+			oerrors.OntologyQuery_Proxy_SyncPending).WithErrorDetails("knowledge network proxy synchronization is pending"), true},
+		{"the query refuses the condition", httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
+			oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter), false},
+		{"the caller may not read", httperrors.NewHTTPError(context.Background(), http.StatusForbidden,
+			httperrors.PublicError_Forbidden), false},
+		// Errors as the REST client returns them, wrapped by the adapter that made the call.
+		{"the query cannot be reached", fmt.Errorf("scan: %w", &url.Error{Op: "Post", URL: "http://ontology-query",
+			Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}), true},
+		{"the query does not answer in time", fmt.Errorf("scan: %w", context.DeadlineExceeded), true},
+		{"the answer breaks off", fmt.Errorf("scan: read the response: %w", io.ErrUnexpectedEOF), true},
+		{"the call says the dependency cannot answer", fmt.Errorf("call failed: %w", interfaces.ErrDependencyUnavailable), true},
+		{"anything else is the rule's", errors.New("the condition names no property"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selector, m := newSelector(t, 10)
+			m.objects.EXPECT().ScanObjectsByObjectTypeID(gomock.Any(), gomock.Any(), 10).Return(interfaces.Objects{}, tc.err)
+			_, err := selector.Select(context.Background(), "kn", "main", eventAction(), CheckClock{At: checkAt, Location: shanghai})
+			var refused *SelectionError
+			if !errors.As(err, &refused) || refused.Unavailable != tc.unavailable {
+				t.Fatalf("got %#v, want a selection error with Unavailable %v", err, tc.unavailable)
+			}
+			if !strings.HasPrefix(refused.Reason, "query purchase_order by the condition: ") {
+				t.Errorf("reason %q keeps what the selection did and what the dependency said", refused.Reason)
+			}
+		})
 	}
 }

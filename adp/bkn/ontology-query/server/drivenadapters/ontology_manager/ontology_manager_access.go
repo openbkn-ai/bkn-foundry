@@ -8,6 +8,7 @@ package ontology_manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -223,6 +224,61 @@ func (oma *ontologyManagerAccess) GetObjectMetricExecutionContext(ctx context.Co
 	}
 	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &executionContext, nil
+}
+
+// RunCypher runs a read-only Cypher statement as the account in ctx.
+// API: POST /in/v1/knowledge-networks/{kn_id}/cypher-queries
+func (oma *ontologyManagerAccess) RunCypher(ctx context.Context, knID string, branch string,
+	query *interfaces.CypherQueryRequest) (*interfaces.CypherQueryResult, error) {
+
+	httpURL := fmt.Sprintf("%s/%s/cypher-queries?branch=%s", oma.ontologyManagerUrl, knID, branch) + versionQuery(ctx)
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "Run a Cypher query in bkn-backend")
+	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
+		HttpUrl: httpURL, HttpMethod: http.MethodPost, HttpContentType: rest.ContentTypeJson,
+	})
+	defer span.End()
+
+	accountInfo := interfaces.AccountInfo{}
+	if ctx.Value(interfaces.ACCOUNT_INFO_KEY) != nil {
+		accountInfo = ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	}
+	headers := map[string]string{
+		interfaces.CONTENT_TYPE_NAME:        interfaces.CONTENT_TYPE_JSON,
+		interfaces.HTTP_HEADER_ACCOUNT_ID:   accountInfo.ID,
+		interfaces.HTTP_HEADER_ACCOUNT_TYPE: accountInfo.Type,
+	}
+	// Encoded here so that json.Number values go as they were written.
+	body, err := json.Marshal(query)
+	if err != nil {
+		return nil, fmt.Errorf("run cypher query: encode the request: %w", err)
+	}
+	respCode, result, err := oma.httpClient.PostNoUnmarshal(ctx, httpURL, headers, body)
+	if err != nil {
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "HTTP POST failed")
+		return nil, fmt.Errorf("run cypher query: %w", err)
+	}
+	if respCode != http.StatusOK {
+		var baseError httperrors.BaseError
+		if err := jsoncodec.Unmarshal(result, &baseError); err != nil {
+			oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal BaseError failed")
+			return nil, fmt.Errorf("run cypher query: status %d", respCode)
+		}
+		// A 400 is bkn-backend refusing the statement or a value bound into it: the caller's error.
+		code := oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed
+		if respCode == http.StatusBadRequest {
+			code = oerrors.OntologyQuery_ObjectType_InvalidParameter
+		}
+		httpErr := newOntologyManagerError(ctx, respCode, code, baseError)
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "HTTP status is not 200")
+		return nil, httpErr
+	}
+	var response interfaces.CypherQueryResult
+	if err := jsoncodec.Unmarshal(result, &response); err != nil {
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal cypher result failed")
+		return nil, fmt.Errorf("run cypher query: decode result: %w", err)
+	}
+	oteltrace.AddHttpAttrs4Ok(span, respCode)
+	return &response, nil
 }
 
 func (oma *ontologyManagerAccess) GetRelationTypePathsBaseOnSource(ctx context.Context, knID string,

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/PaesslerAG/jsonpath"
-
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 )
 
@@ -107,12 +105,13 @@ var validIncrementalKeyTypes = map[string]bool{
 	"integer": true, "datetime": true, "timestamp": true,
 }
 
+// A logic property is one read-only Cypher statement. The tool source is retired.
 var validLogicPropertyTypes = map[string]bool{
-	"tool": true,
+	"cypher": true,
 }
 
 var validLogicSourceTypes = map[string]bool{
-	"tool": true,
+	"cypher": true,
 }
 
 var validActionKinds = map[string]bool{
@@ -307,6 +306,7 @@ func ValidateNetwork(doc *BknNetwork) *ValidationResult {
 		objectTypes[ot.ID] = ot
 	}
 	recorded := map[string]string{}
+	validateEventHandlingActions(result, doc)
 	for _, at := range doc.ActionTypes {
 		t := tableName("action_type", at.ID)
 		validateDefFrontmatter(result, t, at.Type, at.ID, at.Name)
@@ -458,6 +458,62 @@ func validateEventClassInNetwork(result *ValidationResult, table string, ot *Bkn
 	}
 }
 
+// validateEventHandlingActions checks that each action type an event class names, in its
+// handlings or its escalation, is an action type of the network that can be used so.
+func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
+	actions := make(map[string]*BknActionType, len(doc.ActionTypes))
+	for _, at := range doc.ActionTypes {
+		actions[at.ID] = at
+	}
+	objects := make(map[string]*BknObjectType, len(doc.ObjectTypes))
+	for _, ot := range doc.ObjectTypes {
+		objects[ot.ID] = ot
+	}
+	for _, ot := range doc.ObjectTypes {
+		if !ot.IsEventClass() || ot.Event == nil || ValidateEventClass(ot) != nil {
+			continue
+		}
+		table := tableName("object_type", ot.ID)
+		for _, use := range ot.Event.ActionUses() {
+			field := "event." + use.Field
+			at, ok := actions[use.ActionTypeID]
+			if !ok {
+				appendError(result, table, field+".action_type_id", "invalid_handling_action_ref",
+					fmt.Sprintf("%s: action type %q is not a defined action type id", use.Field, use.ActionTypeID))
+				continue
+			}
+			if refusal := EventActionRefusal(ot.Event.Subject, use, strings.TrimSpace(at.BoundObject), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
+				appendError(result, table, field, "invalid_handling_action", refusal)
+				continue
+			}
+			if subject, ok := objects[ot.Event.Subject]; ok {
+				if refusal := EventActionPropertyRefusal(ot.Event.Subject, use, dataPropertyNames(subject)); refusal != "" {
+					appendError(result, table, field+".parameters", "invalid_handling_action", refusal)
+				}
+			}
+		}
+	}
+}
+
+func dataPropertyNames(ot *BknObjectType) []string {
+	names := make([]string, 0, len(ot.DataProperties))
+	for _, property := range ot.DataProperties {
+		names = append(names, property.Name)
+	}
+	return names
+}
+
+// inputParameters names the parameters of an action type that its caller gives.
+func inputParameters(at *BknActionType) []string {
+	var names []string
+	for _, parameter := range at.Parameters {
+		if strings.EqualFold(strings.TrimSpace(parameter.ValueFrom), "input") {
+			names = append(names, parameter.Name)
+		}
+	}
+	return names
+}
+
 func validateObjectTypeDeep(result *ValidationResult, table string, ot *BknObjectType) {
 	if ot.DataSource != nil && strings.TrimSpace(ot.DataSource.Type) != "" {
 		if !validDataSourceTypes[normType(ot.DataSource.Type)] {
@@ -536,37 +592,35 @@ func validateObjectTypeDeep(result *ValidationResult, table string, ot *BknObjec
 		}
 		if strings.TrimSpace(lp.Type) != "" {
 			nt := normType(lp.Type)
-			if !validLogicPropertyTypes[nt] {
+			if nt == "tool" {
 				appendError(result, table, "logic_properties", "invalid_object_type",
-					fmt.Sprintf("logic property %q type must be tool", lp.Name))
+					fmt.Sprintf("logic property %q: the tool source is retired; write the logic property as a cypher statement", lp.Name))
+			} else if !validLogicPropertyTypes[nt] {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q type must be cypher", lp.Name))
 			}
 		}
 		if lp.DataSource != nil {
 			dst := normType(lp.DataSource.Type)
-			if !validLogicSourceTypes[dst] {
+			if dst == "tool" {
 				appendError(result, table, "logic_properties", "invalid_object_type",
-					fmt.Sprintf("logic property %q data_source.type must be tool", lp.Name))
+					fmt.Sprintf("logic property %q: the tool data_source is retired; write the logic property as a cypher statement", lp.Name))
+			} else if !validLogicSourceTypes[dst] {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q data_source.type must be cypher", lp.Name))
 			}
 			if strings.TrimSpace(lp.Type) != "" && normType(lp.Type) != dst {
 				appendError(result, table, "logic_properties", "invalid_object_type",
 					fmt.Sprintf("logic property %q type must match data_source.type", lp.Name))
 			}
-			// Mirror the backend contract so an incomplete tool source is caught offline
-			// instead of coming back as an HTTP 400 from push.
-			if dst == "tool" {
-				if strings.TrimSpace(lp.DataSource.BoxID) == "" || strings.TrimSpace(lp.DataSource.ToolID) == "" {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q with a tool data_source requires both box_id and tool_id", lp.Name))
-				}
+			if dst == "cypher" && strings.TrimSpace(lp.DataSource.Statement) == "" {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q with a cypher data_source requires a statement", lp.Name))
 			}
-			if strings.TrimSpace(lp.DataSource.ResultPath) != "" {
-				if dst != "tool" {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q result_path is only valid for a tool data_source", lp.Name))
-				} else if _, err := jsonpath.New(lp.DataSource.ResultPath); err != nil {
-					appendError(result, table, "logic_properties", "invalid_object_type",
-						fmt.Sprintf("logic property %q result_path is not a valid jsonpath: %v", lp.Name, err))
-				}
+			if dst != "tool" && (strings.TrimSpace(lp.DataSource.BoxID) != "" ||
+				strings.TrimSpace(lp.DataSource.ToolID) != "" || strings.TrimSpace(lp.DataSource.ResultPath) != "") {
+				appendError(result, table, "logic_properties", "invalid_object_type",
+					fmt.Sprintf("logic property %q: box_id, tool_id and result_path are not used by a cypher data_source", lp.Name))
 			}
 		}
 		for _, p := range lp.Parameters {

@@ -95,10 +95,23 @@ type AuthConfig struct {
 	Password string
 }
 
+// New returns a client with its own connection pool. http.DefaultTransport is shared by the
+// whole process, and anything that closes its idle connections (httptest.Server.Close always
+// does) breaks a request that is just reusing one of them with "http: CloseIdleConnections
+// called".
 func New(baseURL string, auth AuthConfig, timeout time.Duration) *Client {
 	return NewWithHTTPClient(baseURL, auth, &http.Client{
-		Timeout: timeout,
+		Timeout:   timeout,
+		Transport: ownTransport(),
 	})
+}
+
+// ownTransport clones the default transport, keeping its proxy, dial and TLS settings.
+func ownTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return nil
 }
 
 func NewWithHTTPClient(baseURL string, auth AuthConfig, httpClient *http.Client) *Client {

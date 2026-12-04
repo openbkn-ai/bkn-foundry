@@ -648,7 +648,7 @@ func (r *restHandler) UpdateDataProperties(c *gin.Context) {
 	}
 
 	// Update the resource by ID.
-	err = r.ots.UpdateDataProperties(ctx, objectType, requestData.Entries)
+	err = r.ots.UpdateDataProperties(ctx, objectType, requestData.Entries, strictMode)
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 
@@ -814,7 +814,9 @@ func (r *restHandler) DeleteObjectTypes(c *gin.Context) {
 			rest.ReplyError(c, httpErr)
 			return
 		}
+	}
 
+	if !forceDelete && r.ats != nil && r.dynamicModelAvailable() {
 		// Verify that no action type references the object type.
 		actionTypes, _, err := r.ats.ListActionTypes(ctx, interfaces.ActionTypesQueryParams{
 			KNID:          knID,
@@ -976,6 +978,18 @@ func (r *restHandler) ListObjectTypes(c *gin.Context, visitor hydra.Visitor) {
 		Tag:         tag,
 		Branch:      branch,
 		KNID:        knID,
+		Kind:        c.Query("kind"),
+		ExcludeKind: c.Query("exclude_kind"),
+	}
+	// An object type list is filtered by a kind a module provides: event classes, or the others.
+	for _, filter := range [][2]string{{"kind", parameter.Kind}, {"exclude_kind", parameter.ExcludeKind}} {
+		if filter[1] != "" && filter[1] != interfaces.ObjectTypeKindEvent {
+			httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+				WithErrorDetails(filter[0] + " must be event")
+			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+			rest.ReplyError(c, httpErr)
+			return
+		}
 	}
 	parameter.Sort = pageParam.Sort
 	parameter.Direction = pageParam.Direction
@@ -1119,6 +1133,29 @@ func (r *restHandler) GetObjectTypes(c *gin.Context, visitor hydra.Visitor, filt
 	logger.Debug("Handler GetObjectTypes Success")
 	emitObjectTypeSchemaRead(ctx, c, visitor, "bkn.schema.object_type.get", knID, branch, otIDs, result, int64(len(result)))
 	rest.ReplyOK(c, http.StatusOK, httpResult)
+}
+
+func (r *restHandler) GetObjectTypeMappingSchema(c *gin.Context) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+	visitor, err := r.verifyOAuth(ctx, c)
+	if err != nil {
+		return
+	}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)})
+	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
+	knID := c.Param("kn_id")
+	branch, ok := r.readBranch(&ctx, c, knID)
+	if !ok {
+		return
+	}
+	schema, err := r.ots.GetObjectTypeMappingSchema(ctx, knID, branch, c.Param("ot_ids"))
+	if err != nil {
+		replyKNVersionError(c, err)
+		return
+	}
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, schema)
 }
 
 func (r *restHandler) GetObjectTypeSampleDataByIn(c *gin.Context) {

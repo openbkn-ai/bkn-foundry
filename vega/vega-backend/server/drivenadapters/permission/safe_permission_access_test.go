@@ -36,6 +36,46 @@ func TestNewSafeClientAllowsLongRunningCleanupRequests(t *testing.T) {
 	assert.Equal(t, 30*time.Second, client.http.Timeout)
 }
 
+func TestSafeClientDo(t *testing.T) {
+	const diagnostic = "synthetic private response body"
+	for _, test := range []struct {
+		name          string
+		contentLength string
+	}{
+		{name: "complete body"},
+		{name: "truncated body", contentLength: "128"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := newSafeTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				if test.contentLength != "" {
+					w.Header().Set("Content-Length", test.contentLength)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(diagnostic))
+			})
+
+			err := client.do(t.Context(), http.MethodPost, "/api/safe/v1/authz/checks", nil, nil)
+
+			var statusErr interface{ HTTPStatusCode() int }
+			require.ErrorAs(t, err, &statusErr)
+			assert.Equal(t, http.StatusServiceUnavailable, statusErr.HTTPStatusCode())
+			assert.NotContains(t, err.Error(), diagnostic)
+		})
+	}
+
+	t.Run("rejects invalid JSON", func(t *testing.T) {
+		client := newSafeTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(diagnostic))
+		})
+		var result interfaces.PermissionChecksResponse
+
+		err := client.do(t.Context(), http.MethodPost, "/api/safe/v1/authz/checks", nil, &result)
+
+		require.ErrorIs(t, err, interfaces.ErrInvalidSafeResponse)
+		assert.NotContains(t, err.Error(), diagnostic)
+	})
+}
+
 // TestSafeClientReusesConnectionsUnderConcurrency guards #1907: concurrent
 // authorization calls must return their connections to the pool instead of
 // opening a new one per request.

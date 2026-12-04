@@ -96,6 +96,10 @@ func DeclarationRefusal(ctx context.Context, code, message string, issues ...Dec
 const (
 	ReferenceViaReplacedBy  = "replaced_by"
 	ReferenceViaFallbackFor = "fallback_for"
+	// ReferenceViaHandlings: an event class handles its events with the action type.
+	ReferenceViaHandlings = interfaces.EventActionViaHandlings
+	// ReferenceViaEscalation: an event class runs the action type when it escalates an event.
+	ReferenceViaEscalation = interfaces.EventActionViaEscalation
 )
 
 // Reference is a definition that still refers to one a delete removes. Kind and ID name what is

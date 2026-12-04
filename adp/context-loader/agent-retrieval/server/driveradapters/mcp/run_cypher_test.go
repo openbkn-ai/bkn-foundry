@@ -229,3 +229,22 @@ func TestRunCypherToolExplainsSuccessfulRowFiltering(t *testing.T) {
 		t.Fatalf("guidance = %+v", body.Guidance)
 	}
 }
+
+// The tool error of a downstream failure is the downstream envelope itself, the
+// same body REST replies, with no dependency-error wrapper around it.
+func TestRunCypherToolPassesDownstreamEnvelopeThrough(t *testing.T) {
+	body := `{"error_code":"BknBackend.Cypher.QueryFailed","description":"query failed","error_details":"why"}`
+	downstream := infraErr.NewDownstreamError(http.StatusInternalServerError, []byte(body), nil)
+	handler := handleRunCypher(refusingCypher{err: downstream}, nil)
+
+	result, err := handler(context.Background(), newCallToolRequest(map[string]any{
+		"kn_id": "kn-1", "query": "MATCH (u:user) RETURN u", "response_format": "json",
+	}))
+	if err != nil || !result.IsError || len(result.Content) != 1 {
+		t.Fatalf("result = %+v, err = %v, want one error content", result, err)
+	}
+	text, ok := mcp.AsTextContent(result.Content[0])
+	if !ok || text.Text != body {
+		t.Fatalf("content = %+v, want %s", result.Content[0], body)
+	}
+}

@@ -18,6 +18,9 @@ from app.models import AgentRow, Base, PromptRow, PromptVersionRow
 from app.routers.agent_settings import _shared_prompt
 from app.routers.prompts import get_effective_prompt
 
+# Business provenance is served only from Professional up.
+pytestmark = pytest.mark.usefixtures("professional_edition")
+
 AGENT = "business_provenance_claim_attribution"
 PROMPT = "business_provenance_claim_attribution_prompt"
 ZH = "官方中文提示词"

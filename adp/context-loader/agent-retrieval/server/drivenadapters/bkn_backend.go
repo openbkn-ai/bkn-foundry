@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
@@ -152,7 +151,7 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetail(ctx context.Context, knID s
 	return b.GetKnowledgeNetworkDetailBranch(ctx, knID, "main")
 }
 
-func setMetricDiscoveryBranch(query url.Values, branch string) {
+func setDiscoveryBranch(query url.Values, branch string) {
 	if normalized := metricBranch(branch); normalized != "main" {
 		query.Set("branch", normalized)
 	}
@@ -163,7 +162,7 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 
 	network := &interfaces.KnowledgeNetworkDetail{ID: knID}
 	networkQuery := url.Values{}
-	setMetricDiscoveryBranch(networkQuery, branch)
+	setDiscoveryBranch(networkQuery, branch)
 	if err := b.getKnowledgeNetworkJSON(ctx, src, "bkn.knowledge_network.get", networkQuery, network); err != nil {
 		return &interfaces.KnowledgeNetworkDetail{ID: knID}, err
 	}
@@ -171,7 +170,6 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 	conceptGroups := &knListEnvelope[*interfaces.ConceptGroup]{}
 	objectTypes := &knListEnvelope[*interfaces.ObjectType]{}
 	relationTypes := &knListEnvelope[*interfaces.RelationType]{}
-	actionTypes := &knListEnvelope[*interfaces.ActionType]{}
 	lists := []struct {
 		path      string
 		operation string
@@ -180,7 +178,6 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 		{"concept-groups", "bkn.concept_group.list", conceptGroups},
 		{"object-types", "bkn.object_type.list", objectTypes},
 		{"relation-types", "bkn.relation_type.list", relationTypes},
-		{"action-types", "bkn.action_type.list", actionTypes},
 	}
 
 	errs := make([]error, len(lists))
@@ -195,7 +192,7 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 			// it is given.
 			query := url.Values{}
 			query.Set("limit", "-1")
-			setMetricDiscoveryBranch(query, branch)
+			setDiscoveryBranch(query, branch)
 			query.Set("sort", "name")
 			query.Set("direction", "asc")
 			errs[i] = b.getKnowledgeNetworkJSON(ctx, src+"/"+path, operation, query, out)
@@ -215,7 +212,6 @@ func (b *bknBackendAccess) GetKnowledgeNetworkDetailBranch(ctx context.Context, 
 		ConceptGroups: conceptGroups.Entries,
 		ObjectTypes:   objectTypes.Entries,
 		RelationTypes: relationTypes.Entries,
-		ActionTypes:   actionTypes.Entries,
 	}, nil
 }
 
@@ -291,29 +287,37 @@ func (b *bknBackendAccess) RunCypherQuery(ctx context.Context, req *interfaces.C
 	respCode, respBody, err := b.httpClient.PostNoUnmarshal(ctx, src, header, req)
 	if err != nil {
 		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err))
+		return nil, infraErr.NewHTTPError(ctx, http.StatusInternalServerError,
+			infraErr.ErrExtCommonExternalServerError, fmt.Sprintf("[BknBackendAccess] RunCypherQuery request failed, err: %v", err))
 	}
 
 	if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-		// A refusal from the compiler names the construct and its position,
-		// and that is the whole value of it to a caller writing a query, so it
-		// is carried through rather than flattened into a generic failure.
+		// bkn-backend's own error code, description and details reach the
+		// caller as they are: a refusal from the compiler names the construct
+		// and its position, and a failed query names its cause. Only a failure
+		// that is not bkn-backend's standard error envelope is reported as a
+		// dependency fault (bkn-foundry issues 3283, 3517).
 		var baseError httperrors.BaseError
 		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
 			b.logger.Errorf("[BknBackendAccess] RunCypherQuery unmarshal BaseError failed: %v\n", err)
+		}
+		// Kept as the error underneath, so in-process classifiers still see the
+		// status and the source envelope in its details.
+		var legacy *httperrors.HTTPError
+		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
+			legacy = infraErr.DefaultHTTPError(ctx, respCode, baseError)
+		} else {
+			legacy = infraErr.NewHTTPError(ctx, respCode, infraErr.ErrExtCommonExternalServerError, baseError)
+		}
+		if downstream := infraErr.NewDownstreamError(respCode, respBody, legacy); downstream != nil {
+			return nil, downstream
+		}
+		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
 			return nil, infraErr.DefaultHTTPError(ctx, respCode,
 				fmt.Sprintf("[BknBackendAccess] RunCypherQuery failed, [%s]", src))
 		}
-		// A 4xx is the query's or the caller's, not a dependency fault:
-		// labelled "dependency service error" it read as an outage, and the
-		// model kept rewriting a query that could not run (bkn-foundry issue
-		// 3283). Only a 5xx stays one.
-		if respCode >= http.StatusBadRequest && respCode < http.StatusInternalServerError {
-			return nil, infraErr.DefaultHTTPError(ctx, respCode, baseError)
-		}
-		return nil, infraErr.NewHTTPError(ctx, respCode,
-			infraErr.ErrExtCommonExternalServerError, baseError)
+		return nil, infraErr.NewHTTPError(ctx, respCode, infraErr.ErrExtCommonExternalServerError,
+			fmt.Sprintf("[BknBackendAccess] RunCypherQuery failed, [%s]", src))
 	}
 
 	resp := &interfaces.CypherQueryResp{}
@@ -430,7 +434,7 @@ func (b *bknBackendAccess) ListObjectTypes(ctx context.Context, knID string, off
 func (b *bknBackendAccess) ListObjectTypesBranch(ctx context.Context, knID, branch string, offset, limit int) (*interfaces.ObjectTypePage, error) {
 	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/object-types", b.baseURL, url.PathEscape(knID))
 	query := url.Values{}
-	setMetricDiscoveryBranch(query, branch)
+	setDiscoveryBranch(query, branch)
 	query.Set("offset", strconv.Itoa(offset))
 	query.Set("limit", strconv.Itoa(limit))
 	query.Set("sort", "name")
@@ -471,7 +475,7 @@ func (b *bknBackendAccess) GetObjectTypeDetailBranch(ctx context.Context, knID, 
 	header[rest.ContentTypeKey] = rest.ContentTypeJSON
 	header["x-http-method-override"] = "GET"
 	queryValues := url.Values{}
-	setMetricDiscoveryBranch(queryValues, branch)
+	setDiscoveryBranch(queryValues, branch)
 	queryValues.Set("include_detail", strconv.FormatBool(includeDetail))
 
 	respCode, respBody, err := b.httpClient.GetNoUnmarshal(ctx, src, queryValues, header)
@@ -580,7 +584,7 @@ func (b *bknBackendAccess) ListRelationTypesBranch(ctx context.Context, knID, br
 	offset, limit int) (*interfaces.RelationTypePage, error) {
 	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/relation-types", b.baseURL, url.PathEscape(knID))
 	query := url.Values{}
-	setMetricDiscoveryBranch(query, branch)
+	setDiscoveryBranch(query, branch)
 	for _, id := range objectTypeIDs {
 		query.Add("bound_object_type_id", id)
 	}
@@ -604,7 +608,7 @@ func (b *bknBackendAccess) GetRelationTypeDetailBranch(ctx context.Context, knID
 	header[rest.ContentTypeKey] = rest.ContentTypeJSON
 	header["x-http-method-override"] = "GET"
 	queryValues := url.Values{}
-	setMetricDiscoveryBranch(queryValues, branch)
+	setDiscoveryBranch(queryValues, branch)
 	queryValues.Set("include_detail", strconv.FormatBool(includeDetail))
 
 	respCode, respBody, err := b.httpClient.GetNoUnmarshal(ctx, src, queryValues, header)
@@ -648,503 +652,6 @@ func (b *bknBackendAccess) GetRelationTypeDetailBranch(ctx context.Context, knID
 		return emptyRelationTypes, err
 	}
 
-	return response.Entries, nil
-}
-
-// SearchActionTypes searches action types.
-func (b *bknBackendAccess) SearchActionTypes(ctx context.Context, query *interfaces.QueryConceptsReq) (actionTypes *interfaces.ActionTypeConcepts, err error) {
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/action-types", b.baseURL, url.PathEscape(query.KnID))
-	header := common.GetHeaderForChildOperation(ctx, "bkn.action_type.search", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	header["x-http-method-override"] = "GET"
-	respCode, respBody, err := b.httpClient.PostNoUnmarshal(ctx, src, header, query)
-	if err != nil {
-		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] SearchActionTypes request failed, err: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] SearchActionTypes request failed, err: %v", err))
-	}
-
-	if respCode == http.StatusNotFound && len(respBody) == 0 {
-		b.logger.WithContext(ctx).Warnf("[BknBackendAccess] request not found, [%s]", src)
-		return nil, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] request not found, [%s]", src))
-	}
-
-	if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-		b.logger.Errorf("[BknBackendAccess] SearchActionTypes get resp failed, [%s], %v\n", src, respBody)
-
-		var baseError httperrors.BaseError
-		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
-			b.logger.Errorf("unmalshal BaseError failed: %v\n", err)
-			return nil, err
-		}
-
-		return nil, infraErr.NewHTTPError(ctx, respCode,
-			infraErr.ErrExtCommonExternalServerError, baseError)
-	}
-
-	actionTypes = &interfaces.ActionTypeConcepts{}
-	if len(respBody) == 0 {
-		return actionTypes, nil
-	}
-
-	// Handle the returned result.
-	if err := jsoncodec.Unmarshal(respBody, actionTypes); err != nil {
-		b.logger.Errorf("[BknBackendAccess]SearchActionTypes unmalshal actionTypes failed: %v\n", err)
-		return nil, err
-	}
-
-	return actionTypes, nil
-}
-
-// SearchMetricTypes searches published object-metric definitions. The old
-// concept-index endpoint was retired with legacy metrics, so recall uses the
-// versioned registry's caller-filtered catalogue.
-func (b *bknBackendAccess) SearchMetricTypes(ctx context.Context, query *interfaces.QueryConceptsReq) (metricTypes *interfaces.MetricTypeConcepts, err error) {
-	metricTypes = &interfaces.MetricTypeConcepts{Entries: []*interfaces.MetricType{}}
-	if query == nil || strings.TrimSpace(query.KnID) == "" {
-		return metricTypes, nil
-	}
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/object-metrics", b.baseURL, url.PathEscape(query.KnID))
-	header := common.GetHeaderForChildOperation(ctx, "bkn.object_metric.list", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	entries, err := b.listMetricsPage(ctx, src, header, query.KnID)
-	if err != nil {
-		return nil, err
-	}
-	var groupObjectIDs map[string]struct{}
-	if len(query.ConceptGroups) > 0 {
-		groupObjectIDs, err = b.metricGroupObjectIDs(ctx, query.KnID, query.ConceptGroups)
-		if err != nil {
-			return nil, err
-		}
-	}
-	term, scopeRefs := metricSearchCriteria(query.Cond)
-	term = strings.TrimSpace(term)
-	for _, entry := range entries {
-		definition := entry.Definition
-		if definition.Lifecycle.Status != "published" || definition.Version < 1 {
-			continue
-		}
-		if groupObjectIDs != nil {
-			if _, ok := groupObjectIDs[definition.OwnerObjectTypeID]; !ok {
-				continue
-			}
-		}
-		if len(scopeRefs) > 0 {
-			if _, ok := scopeRefs[definition.OwnerObjectTypeID]; !ok {
-				continue
-			}
-		} else if term != "" && !metricTextMatches(definition.Name+" "+definition.Description+" "+definition.Code+" "+definition.ID, term) {
-			continue
-		}
-		metric := &interfaces.MetricType{
-			ID: definition.ID, Version: definition.Version, Name: definition.Name,
-			Comment: definition.Description, MetricType: definition.MetricType,
-			ScopeType: "object_type", ScopeRef: definition.OwnerObjectTypeID,
-		}
-		if unit := definition.ResultSemantics.Value.Unit; unit != nil {
-			metric.Unit, metric.UnitType = unit.Code, unit.QuantityKind
-		}
-		metricTypes.Entries = append(metricTypes.Entries, metric)
-	}
-	metricTypes.TotalCount = int64(len(metricTypes.Entries))
-	if query.Limit > 0 && len(metricTypes.Entries) > query.Limit {
-		metricTypes.Entries = metricTypes.Entries[:query.Limit]
-	}
-	return metricTypes, nil
-}
-
-func metricTextMatches(text, query string) bool {
-	normalize := strings.NewReplacer("_", " ", "-", " ")
-	text = strings.ToLower(normalize.Replace(text))
-	query = strings.ToLower(normalize.Replace(query))
-	for _, term := range strings.Fields(query) {
-		if !strings.Contains(text, term) && !hasHanPhraseContainedByQuery(text, term) {
-			return false
-		}
-	}
-	return true
-}
-
-func hasHanPhraseContainedByQuery(text, query string) bool {
-	var phrase []rune
-	for _, char := range text + " " {
-		if unicode.Is(unicode.Han, char) {
-			phrase = append(phrase, char)
-			continue
-		}
-		if len(phrase) >= 2 && strings.Contains(query, string(phrase)) {
-			return true
-		}
-		phrase = phrase[:0]
-	}
-	return false
-}
-
-func (b *bknBackendAccess) metricGroupObjectIDs(ctx context.Context, knID string, requested []string) (map[string]struct{}, error) {
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/concept-groups", b.baseURL, url.PathEscape(knID))
-	query := url.Values{}
-	query.Set("limit", "-1")
-	groups := &knListEnvelope[*interfaces.ConceptGroup]{}
-	if err := b.getKnowledgeNetworkJSON(ctx, src, "bkn.concept_group.list", query, groups); err != nil {
-		return nil, err
-	}
-	wanted := make(map[string]struct{}, len(requested))
-	for _, id := range requested {
-		wanted[id] = struct{}{}
-	}
-	objectIDs := make(map[string]struct{})
-	for _, group := range groups.Entries {
-		if group == nil {
-			continue
-		}
-		if _, ok := wanted[group.ID]; !ok {
-			continue
-		}
-		for _, id := range group.ObjectTypeIDs {
-			objectIDs[id] = struct{}{}
-		}
-	}
-	return objectIDs, nil
-}
-
-func metricSearchCriteria(condition *interfaces.KnCondition) (string, map[string]struct{}) {
-	refs := make(map[string]struct{})
-	var term string
-	var walk func(*interfaces.KnCondition)
-	walk = func(cond *interfaces.KnCondition) {
-		if cond == nil {
-			return
-		}
-		if cond.Field == "scope_ref" && cond.Operation == interfaces.KnOperationTypeIn {
-			if ids, ok := cond.Value.([]string); ok {
-				for _, id := range ids {
-					refs[id] = struct{}{}
-				}
-			}
-		} else if term == "" && cond.Field == "*" {
-			if value, ok := cond.Value.(string); ok {
-				term = value
-			}
-		}
-		for _, child := range cond.SubConditions {
-			walk(child)
-		}
-	}
-	walk(condition)
-	return term, refs
-}
-
-// GetActionTypeDetail gets action type details.
-func (b *bknBackendAccess) GetActionTypeDetail(ctx context.Context, knID string, atIDs []string, includeDetail bool) ([]*interfaces.ActionType, error) {
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/action-types/%s", b.baseURL, url.PathEscape(knID), pathIDList(atIDs))
-	header := common.GetHeaderForChildOperation(ctx, "bkn.action_type.get", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	header["x-http-method-override"] = "GET"
-	queryValues := url.Values{}
-	queryValues.Set("include_detail", strconv.FormatBool(includeDetail))
-
-	respCode, respBody, err := b.httpClient.GetNoUnmarshal(ctx, src, queryValues, header)
-
-	var emptyActionTypes []*interfaces.ActionType
-	if err != nil {
-		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] GetActionTypeDetail request failed, err: %v", err)
-		return emptyActionTypes, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] GetActionTypeDetail request failed, err: %v", err))
-	}
-
-	if respCode == http.StatusNotFound && len(respBody) == 0 {
-		b.logger.WithContext(ctx).Warnf("[BknBackendAccess] request not found, [%s]", src)
-		return emptyActionTypes, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] request not found, [%s]", src))
-	}
-
-	if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-		b.logger.Errorf("[BknBackendAccess] GetActionTypeDetail get resp failed, [%s], %v\n", src, respBody)
-
-		var baseError httperrors.BaseError
-		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
-			b.logger.Errorf("unmalshal BaseError failed: %v\n", err)
-			return emptyActionTypes, err
-		}
-
-		return emptyActionTypes, infraErr.NewHTTPError(ctx, respCode,
-			infraErr.ErrExtCommonExternalServerError, baseError)
-	}
-
-	if len(respBody) == 0 {
-		return emptyActionTypes, nil
-	}
-
-	// bkn-backend wraps the list as {"entries": []}, as it does for object and relation types.
-	var response struct {
-		Entries []*interfaces.ActionType `json:"entries"`
-	}
-	if err := jsoncodec.Unmarshal(respBody, &response); err != nil {
-		b.logger.Errorf("[BknBackendAccess]GetActionTypeDetail unmalshal actionTypes failed: %v\n", err)
-		return emptyActionTypes, err
-	}
-
-	return response.Entries, nil
-}
-
-// metricsListEntry is one entry of the bkn-backend Object Metrics V1 list.
-type metricsListEntry struct {
-	Definition struct {
-		ID                string `json:"id"`
-		Code              string `json:"code"`
-		Version           int    `json:"version"`
-		Name              string `json:"name"`
-		Description       string `json:"description"`
-		MetricType        string `json:"metric_type"`
-		OwnerObjectTypeID string `json:"owner_object_type_id"`
-		ResultSemantics   struct {
-			Value struct {
-				Unit *struct {
-					Code         string `json:"code"`
-					QuantityKind string `json:"quantity_kind"`
-				} `json:"unit"`
-			} `json:"value"`
-		} `json:"result_semantics"`
-		QueryCapabilities struct {
-			AnalysisDimensions []struct {
-				ObjectTypeID      string `json:"object_type_id"`
-				PropertyName      string `json:"property_name"`
-				RelationPathAlias string `json:"relation_path_alias"`
-			} `json:"analysis_dimensions"`
-			TimeDimensions []struct {
-				ObjectTypeID      string `json:"object_type_id"`
-				PropertyName      string `json:"property_name"`
-				RelationPathAlias string `json:"relation_path_alias"`
-			} `json:"time_dimensions"`
-		} `json:"query_capabilities"`
-		Lifecycle struct {
-			Status string `json:"status"`
-		} `json:"lifecycle"`
-	} `json:"definition"`
-}
-
-// metricsListResp is the bkn-backend GET .../object-metrics response.
-type metricsListResp struct {
-	Entries    []metricsListEntry `json:"entries"`
-	TotalCount int64              `json:"total_count"`
-}
-
-const (
-	// metricsPageSize is one request's worth of metrics; bkn-backend's own MAX_LIMIT.
-	metricsPageSize = 500
-	// maxScopedMetrics bounds the paged walk of one batch. It is a runaway guard for
-	// a knowledge network with an absurd metric count, not the expected ceiling.
-	maxScopedMetrics = 10000
-)
-
-// ListMetricsPage fetches one batch of metrics for object types, paginates until all are fetched.
-//
-// Paging instead of truncation: The truncated answer is exactly the same as "This object type has no pointer" in the eyes of the caller.
-// And that is what pushes the Agent to re-derive the metric in a query of its own - the reason for this link's existence is to prevent it.
-func (b *bknBackendAccess) listMetricsPage(ctx context.Context, src string, header map[string]string,
-	knID string, branch ...string) ([]metricsListEntry, error) {
-	entries := make([]metricsListEntry, 0, metricsPageSize)
-	var total int64
-	for offset := 0; offset < maxScopedMetrics; offset += metricsPageSize {
-		queryValues := url.Values{}
-		queryValues.Set("status", "published")
-		if len(branch) > 0 {
-			setMetricDiscoveryBranch(queryValues, branch[0])
-		}
-		queryValues.Set("limit", strconv.Itoa(metricsPageSize))
-		queryValues.Set("offset", strconv.Itoa(offset))
-
-		respCode, respBody, err := b.httpClient.GetNoUnmarshal(ctx, src, queryValues, header)
-		if err != nil {
-			b.logger.WithContext(ctx).Warnf("[BknBackendAccess] ListMetricsByObjectTypes request failed, err: %v", err)
-			return nil, infraErr.DefaultHTTPError(ctx, respCode,
-				fmt.Sprintf("[BknBackendAccess] ListMetricsByObjectTypes request failed, err: %v", err))
-		}
-		// Object Metrics is an optional Enterprise capability. Community
-		// bkn-backend instances do not register this route, and an entitlement
-		// middleware may hide it with the same status. In either case the
-		// caller still needs the rest of the knowledge-network schema.
-		if respCode == http.StatusNotFound {
-			return entries, nil
-		}
-
-		if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-			b.logger.WithContext(ctx).Warnf("[BknBackendAccess] ListMetricsByObjectTypes failed, [%s], code %d", src, respCode)
-
-			var baseError httperrors.BaseError
-			if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
-				return nil, infraErr.DefaultHTTPError(ctx, respCode,
-					fmt.Sprintf("[BknBackendAccess] ListMetricsByObjectTypes failed, code %d", respCode))
-			}
-			return nil, infraErr.NewHTTPError(ctx, respCode,
-				infraErr.ErrExtCommonExternalServerError, baseError)
-		}
-
-		if len(respBody) == 0 {
-			break
-		}
-
-		parsed := &metricsListResp{}
-		if err := jsoncodec.Unmarshal(respBody, parsed); err != nil {
-			b.logger.WithContext(ctx).Errorf("[BknBackendAccess] ListMetricsByObjectTypes unmarshal failed: %v", err)
-			return nil, err
-		}
-		total = parsed.TotalCount
-		entries = append(entries, parsed.Entries...)
-		if len(parsed.Entries) < metricsPageSize || int64(len(entries)) >= parsed.TotalCount {
-			break
-		}
-	}
-
-	// A partial catalogue would hide metrics from callers. Fail instead of
-	// advertising an incomplete set as if it were authoritative.
-	if total > int64(len(entries)) {
-		return nil, fmt.Errorf("object metric catalogue incomplete for kn=%s: fetched %d of %d", knID, len(entries), total)
-	}
-	return entries, nil
-}
-
-// ListMetricsByObjectTypes enumerates published V1 object metrics visible to the
-// caller and returns only definitions owned by the requested object types.
-func (b *bknBackendAccess) ListMetricsByObjectTypes(ctx context.Context, knID string, otIDs []string) ([]*interfaces.RelatedMetric, error) {
-	return b.ListMetricsByObjectTypesBranch(ctx, knID, "main", otIDs)
-}
-
-func (b *bknBackendAccess) ListMetricsByObjectTypesBranch(ctx context.Context, knID, branch string, otIDs []string) ([]*interfaces.RelatedMetric, error) {
-	scopeRefs := make([]string, 0, len(otIDs))
-	seen := make(map[string]struct{}, len(otIDs))
-	for _, id := range otIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		scopeRefs = append(scopeRefs, id)
-	}
-	if strings.TrimSpace(knID) == "" || len(scopeRefs) == 0 {
-		return nil, nil
-	}
-
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/object-metrics", b.baseURL, url.PathEscape(knID))
-	header := common.GetHeaderForChildOperation(ctx, "bkn.object_metric.list", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-
-	entries, err := b.listMetricsPage(ctx, src, header, knID, branch)
-	if err != nil {
-		return nil, err
-	}
-
-	metrics := make([]*interfaces.RelatedMetric, 0, len(entries))
-	for _, e := range entries {
-		definition := e.Definition
-		if definition.Lifecycle.Status != "published" || definition.Version < 1 {
-			continue
-		}
-		if _, ok := seen[definition.OwnerObjectTypeID]; !ok {
-			continue
-		}
-		metric := &interfaces.RelatedMetric{
-			ID:                definition.ID,
-			Version:           definition.Version,
-			Name:              definition.Name,
-			Comment:           definition.Description,
-			MetricType:        definition.MetricType,
-			OwnerObjectTypeID: definition.OwnerObjectTypeID,
-		}
-		if unit := definition.ResultSemantics.Value.Unit; unit != nil {
-			metric.Unit = unit.Code
-			metric.UnitType = unit.QuantityKind
-		}
-		for _, d := range definition.QueryCapabilities.AnalysisDimensions {
-			if d.ObjectTypeID != "" && d.PropertyName != "" {
-				metric.AnalysisDimensions = append(metric.AnalysisDimensions, interfaces.ObjectMetricPropertyRef{ObjectTypeID: d.ObjectTypeID, PropertyName: d.PropertyName, RelationPathAlias: d.RelationPathAlias})
-			}
-		}
-		for _, d := range definition.QueryCapabilities.TimeDimensions {
-			if d.ObjectTypeID != "" && d.PropertyName != "" {
-				metric.TimeDimensions = append(metric.TimeDimensions, interfaces.ObjectMetricPropertyRef{ObjectTypeID: d.ObjectTypeID, PropertyName: d.PropertyName, RelationPathAlias: d.RelationPathAlias})
-			}
-		}
-		metrics = append(metrics, metric)
-	}
-	return metrics, nil
-}
-
-// capabilityListNoLimit disables paging on bkn-backend's capability listing. The binding list is
-// a scope, and a scope cannot be a page.
-const capabilityListNoLimit = "-1"
-
-// ListKNCapabilities reads the capability bindings of one knowledge network branch from the
-// internal face, which answers with bare references rather than backfilled metadata.
-//
-// A branch that has bound nothing comes back as an empty slice and no error. Callers must not
-// widen that into "everything": an unconfigured network having no scope is the intended answer.
-func (b *bknBackendAccess) ListKNCapabilities(ctx context.Context, knID, branch,
-	capabilityType string) ([]*interfaces.CapabilityRef, error) {
-	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/capabilities", b.baseURL, url.PathEscape(knID))
-	header := common.GetHeaderForChildOperation(ctx, "bkn.capability.list", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-
-	queryValues := url.Values{}
-	if branch != "" {
-		queryValues.Set("branch", branch)
-	}
-	if capabilityType != "" {
-		queryValues.Set("type", capabilityType)
-	}
-	// The whole list, not a page of it. bkn-backend defaults this endpoint to ten rows, and a
-	// page of the bindings is not a scope: the eleventh mounted tool would be invisible to
-	// search_capabilities and refused by execute_tool as "not mounted on this network", with the
-	// truncation showing up nowhere in the answer. "-1" is that endpoint's disable-paging value.
-	queryValues.Set("limit", capabilityListNoLimit)
-
-	respCode, respBody, err := b.httpClient.GetNoUnmarshal(ctx, src, queryValues, header)
-	if err != nil {
-		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] ListKNCapabilities request failed, err: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, respCode,
-			fmt.Sprintf("[BknBackendAccess] ListKNCapabilities request failed, err: %v", err))
-	}
-
-	if (respCode < http.StatusOK) || (respCode >= http.StatusMultipleChoices) {
-		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] ListKNCapabilities get resp failed, [%s], %v", src, respBody)
-
-		var baseError httperrors.BaseError
-		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
-			b.logger.Errorf("unmalshal BaseError failed: %v\n", err)
-			return nil, err
-		}
-		return nil, infraErr.NewHTTPError(ctx, respCode,
-			infraErr.ErrExtCommonExternalServerError, baseError)
-	}
-
-	if len(respBody) == 0 {
-		return []*interfaces.CapabilityRef{}, nil
-	}
-
-	var response struct {
-		Entries    []*interfaces.CapabilityRef `json:"entries"`
-		TotalCount int                         `json:"total_count"`
-	}
-	if err := jsoncodec.Unmarshal(respBody, &response); err != nil {
-		b.logger.Errorf("[BknBackendAccess] ListKNCapabilities unmarshal failed: %v\n", err)
-		return nil, err
-	}
-	if response.Entries == nil {
-		return []*interfaces.CapabilityRef{}, nil
-	}
-	// A short answer means the scope is not what the caller thinks it is, and every symptom of
-	// that appears far from here — a tool missing from search, or refused by execute as unmounted.
-	// Say so at the boundary where it is still explainable.
-	if response.TotalCount > 0 && len(response.Entries) < response.TotalCount {
-		b.logger.WithContext(ctx).Warnf(
-			"[BknBackendAccess] ListKNCapabilities returned %d of %d bindings for kn_id=%s: scope is incomplete",
-			len(response.Entries), response.TotalCount, knID)
-	}
 	return response.Entries, nil
 }
 

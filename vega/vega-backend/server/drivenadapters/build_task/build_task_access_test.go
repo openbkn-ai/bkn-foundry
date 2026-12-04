@@ -177,6 +177,50 @@ func TestBuildTaskAccessCreate(t *testing.T) {
 		require.NoError(t, access.Create(t.Context(), task))
 	})
 
+	t.Run("preserves empty fulltext config across Create and GetByID", func(t *testing.T) {
+		db, mock, access := newBuildTaskAccessMock(t)
+		defer func() { _ = db.Close() }()
+		task := sampleBuildTask()
+		task.IndexConfig = &interfaces.BuildTaskIndexConfig{
+			IndexConfigContract: interfaces.IndexConfigContract{
+				PrimaryKeyFields:  []string{"id"},
+				IncrementalFields: []string{"id"},
+				Fields:            []interfaces.IndexConfigFieldContract{},
+			},
+			Features: map[string]interfaces.BuildTaskFieldIndexFeature{
+				"material_name": {
+					Fulltext: &interfaces.BuildTaskFulltextConfig{},
+				},
+			},
+		}
+
+		var persistedIndexConfig string
+		args := make([]driver.Value, len(buildTaskColumns()))
+		copy(args, buildTaskInsertArgs(task))
+		args[8] = captureStringArg{target: &persistedIndexConfig}
+
+		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO t_build_task")).
+			WithArgs(args...).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		require.NoError(t, access.Create(t.Context(), task))
+		assert.Contains(t, persistedIndexConfig, `"material_name":{"fulltext":{}}`)
+
+		rowValues := buildTaskRowValues(task)
+		rowValues[8] = persistedIndexConfig
+		rows := sqlmock.NewRows(buildTaskColumns()).AddRow(rowValues...)
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT " + joinBuildTaskColumns() + " FROM t_build_task WHERE f_id = ?")).
+			WithArgs(task.ID).
+			WillReturnRows(rows)
+
+		got, err := access.GetByID(t.Context(), task.ID)
+		require.NoError(t, err)
+		require.NotNil(t, got.IndexConfig)
+		require.Contains(t, got.IndexConfig.Features, "material_name")
+		assert.Equal(t, &interfaces.BuildTaskFulltextConfig{}, got.IndexConfig.Features["material_name"].Fulltext)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("creates build task", func(t *testing.T) {
 		db, mock, access := newBuildTaskAccessMock(t)
 		defer func() { _ = db.Close() }()
@@ -1014,6 +1058,23 @@ func mustMarshalJSON(v any) string {
 		panic(err)
 	}
 	return string(bs)
+}
+
+type captureStringArg struct {
+	target *string
+}
+
+func (c captureStringArg) Match(v driver.Value) bool {
+	switch s := v.(type) {
+	case string:
+		*c.target = s
+		return true
+	case []byte:
+		*c.target = string(s)
+		return true
+	default:
+		return false
+	}
 }
 
 func joinBuildTaskColumns() string {

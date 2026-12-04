@@ -144,12 +144,12 @@ func completeOperationAdapter(client *bkntrace.LifecycleClient) completeOperatio
 	}
 }
 
-// terminalPayloadForTool keeps function execution data out of the Trace
+// terminalPayloadForTool keeps opaque extension tool data out of the Trace
 // payload. The original terminal value is hashed for correlation, while the
 // stored value carries only status and a non-sensitive error classification.
 func terminalPayloadForTool(toolName string, payload any, failed bool) ([]byte, error) {
 	raw, err := jsoncodec.Marshal(payload)
-	if err != nil || toolName != toolKeyExecuteTool {
+	if err != nil || !traceIsOpaque(toolName) {
 		return raw, err
 	}
 	status := "completed"
@@ -186,15 +186,15 @@ func normalizedBusinessInput(input map[string]any) json.RawMessage {
 }
 
 func normalizedBusinessInputForTool(toolName, knowledgeNetworkID string, input map[string]any) json.RawMessage {
-	if toolName == toolKeyExecuteTool {
-		// execute_tool dispatches an arbitrary function. Its nested arguments and
-		// any unrecognized top-level extensions may contain business data or
-		// credentials, so Trace persists only the opaque function identity.
+	if traceIsOpaque(toolName) {
+		// An opaque tool's nested arguments and any unrecognized top-level
+		// extensions may contain business data or credentials, so Trace persists
+		// only the identity keys its declaration names.
 		normalized := make(map[string]any, 3)
 		if knowledgeNetworkID != "" {
 			normalized["kn_id"] = knowledgeNetworkID
 		}
-		for _, key := range []string{"toolbox_id", "tool_id"} {
+		for _, key := range traceIdentityKeys(toolName) {
 			if value, ok := input[key]; ok {
 				normalized[key] = value
 			}

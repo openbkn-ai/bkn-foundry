@@ -77,6 +77,8 @@ func NewCypherQueryService(appSetting *common.AppSetting) interfaces.CypherQuery
 			proxies: proxies,
 			vba:     logics.VBA,
 		}
+		// The object type service runs a logic property's statement with explain when it saves it.
+		object_type.RegisterCypherQueryService(cypherQueryServiceInst)
 	})
 	return cypherQueryServiceInst
 }
@@ -172,7 +174,7 @@ func (s *cypherQueryService) Query(ctx context.Context, query interfaces.CypherQ
 	}
 	result, err := s.run(ctx, query, compiled)
 	if err != nil {
-		return nil, err
+		return nil, s.explainSourceFailure(ctx, compiled, err)
 	}
 	// A query that wrote no LIMIT and filled the default may have more rows;
 	// saying so keeps a caller from taking the page for the whole answer.
@@ -1094,21 +1096,10 @@ func proxyErrorCode(err error) string {
 	return "proxy resolution failed"
 }
 
-// executionError turns a failed run into what the caller sees. The statement
-// names physical tables and columns and the dependency's message may quote it,
-// so only a code travels back: forbidden when vega-backend refused a resource
-// the statement reads, so a missing grant reads as one, and a query failure
-// for anything else.
 // resourceSource is where one resource lives: its category and its catalog.
 type resourceSource struct {
 	category string
 	catalog  string
-}
-
-// nonSQLCategories are the resource categories vega-backend cannot read as
-// SQL; a table or a logical view is read through a SQL connector.
-var nonSQLCategories = map[string]bool{
-	"dataset": true, "index": true, "file": true, "fileset": true, "api": true, "metric": true, "topic": true,
 }
 
 // outsideSQL reports a plan whose resources are known not to be readable as
@@ -1144,7 +1135,7 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 			continue
 		}
 		source := value.(resourceSource)
-		if nonSQLCategories[source.category] {
+		if logics.NonSQLResourceCategories[source.category] {
 			return true
 		}
 		catalogs[source.catalog] = true
@@ -1249,6 +1240,12 @@ func graphOutsideSQL(read *graphRead) bool {
 	return read == nil || (!read.evidence && read.flat != nil && !read.flat.SQLOnly)
 }
 
+// executionError turns a failed run into what the caller sees. The statement
+// names physical tables and columns and the dependency's message may quote it,
+// so only a code travels back: forbidden when vega-backend refused a resource
+// the statement reads, so a missing grant reads as one; a parameter error when
+// the data source refused the read as a bad request, since running it again
+// cannot succeed; and a query failure for anything else.
 func executionError(ctx context.Context, err error) error {
 	if vegaRefused(err) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_Cypher_Forbidden)
@@ -1279,6 +1276,19 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
 			WithErrorDetails(localizedText)
 	}
+	if statementRejected(err) {
+		// The compiled statement only names what the model maps, so the data
+		// source refusing it as a bad request -- a column it does not have is
+		// the usual cause -- says the model and the source no longer agree.
+		// Retrying cannot help; the mapping or the resource's fields must change.
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.InvalidParameter.Detail.StatementRejected", nil)
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+			WithErrorDetails(localizedText)
+	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed)
 }
 
@@ -1288,6 +1298,16 @@ func conditionRejected(err error) bool {
 	var dependencyErr *interfaces.DependencyError
 	return errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
 		dependencyErr.Operation == "resource_data" && dependencyErr.HTTPStatus == http.StatusBadRequest
+}
+
+// statementRejected reports vega-backend refusing a compiled SQL statement as
+// a bad request. A statement it cannot run as SQL because of where its
+// resources live is answered elsewhere before a failure is reported.
+func statementRejected(err error) bool {
+	var dependencyErr *interfaces.DependencyError
+	return errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
+		dependencyErr.Operation == "raw_query" && dependencyErr.HTTPStatus == http.StatusBadRequest &&
+		dependencyErr.Kind != interfaces.DependencyUnsupportedSource
 }
 
 // pageSize is how many rows to ask vega-backend for. The statement's own LIMIT

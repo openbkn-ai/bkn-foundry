@@ -271,7 +271,7 @@ type RetrievalConfig struct {
 
 // KnSearchScope is the scope block kn_search accepts.
 //
-// Only concept_groups: the include_object_types / include_relation_types / include_action_types
+// Only concept_groups: the include_object_types / include_relation_types
 // switches that SearchScopeConfig also carries were accepted here and then dropped on the floor --
 // kn_search never filtered its response by category. Taking them out of the contract keeps the
 // request struct honest; search_schema keeps its own SearchSchemaScope, where those switches work.
@@ -320,9 +320,10 @@ type KnSearchResp struct {
 	// Corresponds to the complete response structure of data-retrieval interface
 	ObjectTypes   any     `json:"object_types,omitempty"`
 	RelationTypes any     `json:"relation_types,omitempty"`
-	ActionTypes   any     `json:"action_types,omitempty"`
 	Nodes         any     `json:"nodes,omitempty"`
 	Message       *string `json:"message,omitempty"`
+	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
+	Extra ExtraConcepts `json:"-"`
 }
 
 // LLMMessage LLM conversation message.

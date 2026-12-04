@@ -252,8 +252,8 @@ func TestValidateNetwork_RejectsRemovedMetricLogicProperty(t *testing.T) {
 	}
 	res := ValidateNetwork(net)
 	assert.False(t, res.OK())
-	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "type must be tool")
-	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "data_source.type must be tool")
+	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "type must be cypher")
+	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "data_source.type must be cypher")
 }
 
 // networkWithLogicSource builds a minimal valid network whose only logic property carries src.
@@ -284,27 +284,35 @@ func networkWithLogicSource(propType string, src *ResourceInfo) *BknNetwork {
 	}
 }
 
-func TestValidateNetwork_LogicPropertyToolSourceOK(t *testing.T) {
+func TestValidateNetwork_LogicPropertyCypherSourceOK(t *testing.T) {
+	res := ValidateNetwork(networkWithLogicSource("cypher", &ResourceInfo{
+		Type: "cypher", Statement: "MATCH (n:x {k: $id}) RETURN count(n)",
+	}))
+	assert.True(t, res.OK(), "expected valid cypher logic property, errors: %+v", res.Errors)
+}
+
+func TestValidateNetwork_LogicPropertyCypherNeedsStatement(t *testing.T) {
+	res := ValidateNetwork(networkWithLogicSource("cypher", &ResourceInfo{Type: "cypher", Statement: "  "}))
+	assert.False(t, res.OK())
+	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "requires a statement")
+}
+
+func TestValidateNetwork_LogicPropertyCypherRejectsToolFields(t *testing.T) {
+	res := ValidateNetwork(networkWithLogicSource("cypher", &ResourceInfo{
+		Type: "cypher", Statement: "RETURN 1", BoxID: "box-1",
+	}))
+	assert.False(t, res.OK())
+	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "are not used by a cypher data_source")
+}
+
+// The tool source is retired: a package that still carries one is refused with a message that
+// says what to write instead.
+func TestValidateNetwork_LogicPropertyToolSourceRetired(t *testing.T) {
 	res := ValidateNetwork(networkWithLogicSource("tool", &ResourceInfo{
 		Type: "tool", Name: "coupon_stats", BoxID: "box-1", ToolID: "tool-1", ResultPath: "$.result.rate_pct",
 	}))
-	assert.True(t, res.OK(), "expected valid tool logic property, errors: %+v", res.Errors)
-}
-
-func TestValidateNetwork_LogicPropertyToolSourceMissingIDs(t *testing.T) {
-	res := ValidateNetwork(networkWithLogicSource("tool", &ResourceInfo{
-		Type: "tool", ID: "coupon_stats", Name: "coupon_stats",
-	}))
 	assert.False(t, res.OK())
-	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "requires both box_id and tool_id")
-}
-
-func TestValidateNetwork_LogicPropertyResultPathMustParse(t *testing.T) {
-	res := ValidateNetwork(networkWithLogicSource("tool", &ResourceInfo{
-		Type: "tool", Name: "coupon_stats", BoxID: "box-1", ToolID: "tool-1", ResultPath: "$..[",
-	}))
-	assert.False(t, res.OK())
-	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "not a valid jsonpath")
+	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "the tool source is retired")
 }
 
 // The backend rejects the curly quotes ‘’“” in a tag; offline validation has to reject them too,

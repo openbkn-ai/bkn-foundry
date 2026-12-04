@@ -8,10 +8,14 @@ package permission
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
@@ -20,6 +24,7 @@ import (
 	mqclient "github.com/openbkn-ai/bkn-foundry/comm-go/mq"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
@@ -94,10 +99,8 @@ func (ps *PermissionServiceImpl) RequirePermissions(ctx context.Context,
 		Checks:     requirements,
 	})
 	if err != nil {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_CheckPermissionFailed).WithErrorDetails(err)
-		otellog.LogError(ctx, "CheckPermission failed", httpErr)
-		return httpErr
+		return permissionInternalError(ctx, "CheckPermission failed",
+			berrors.BknBackend_InternalError_CheckPermissionFailed, permissionFailureCause(err))
 	}
 	if !response.Allowed {
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Validation.Detail.PermissionDenied", nil)
@@ -208,11 +211,12 @@ func (ps *PermissionServiceImpl) ResolveRowFilters(ctx context.Context,
 		AccessorID:     account.ID,
 		ObjectTypeRefs: refs,
 	})
-	if err != nil {
-		return nil, ps.propertyAccessInternalError(ctx, err)
+	if err == nil {
+		err = validateRowFilterResponse(refs, response.Entries)
 	}
-	if err := validateRowFilterResponse(refs, response.Entries); err != nil {
-		return nil, ps.propertyAccessInternalError(ctx, err)
+	if err != nil {
+		return nil, permissionInternalError(ctx, "ResolveRowFilters failed",
+			berrors.BknBackend_InternalError_CheckPermissionFailed, permissionFailureCause(err))
 	}
 	return response.Entries, nil
 }
@@ -353,23 +357,17 @@ func (ps *PermissionServiceImpl) filterPropertyAccess(ctx context.Context, objec
 				Properties:    requested,
 			}},
 		})
-		if err != nil {
-			return nil, ps.propertyAccessInternalError(ctx, err)
+		var batch []string
+		if err == nil {
+			batch, err = filter(objectTypeRef, requested, response.Entries)
 		}
-		batch, err := filter(objectTypeRef, requested, response.Entries)
 		if err != nil {
-			return nil, ps.propertyAccessInternalError(ctx, err)
+			return nil, permissionInternalError(ctx, "ResolvePropertyLevels failed",
+				berrors.BknBackend_InternalError_CheckPermissionFailed, permissionFailureCause(err))
 		}
 		full = append(full, batch...)
 	}
 	return full, nil
-}
-
-func (ps *PermissionServiceImpl) propertyAccessInternalError(ctx context.Context, err error) error {
-	httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-		berrors.BknBackend_InternalError_CheckPermissionFailed).WithErrorDetails(err)
-	otellog.LogError(ctx, "RequireFullPropertyAccess failed", httpErr)
-	return httpErr
 }
 
 func filterFullPropertyLevelResponse(objectTypeRef string, requested []string,
@@ -483,10 +481,8 @@ func (ps *PermissionServiceImpl) CreateResources(ctx context.Context, resources 
 		end := min(start+safeMutationBatchSize, len(policies))
 		TrackCreatedPolicies(ctx, resources[start:end])
 		if err := ps.pa.CreateResources(ctx, policies[start:end]); err != nil {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_InternalError_CreateResourcesFailed).WithErrorDetails(err.Error())
-			otellog.LogError(ctx, "CreateResources failed", httpErr)
-			return httpErr
+			return permissionInternalError(ctx, "CreateResources failed",
+				berrors.BknBackend_InternalError_CreateResourcesFailed, permissionFailureCause(err))
 		}
 	}
 	span.SetStatus(codes.Ok, "")
@@ -515,10 +511,8 @@ func (ps *PermissionServiceImpl) DeleteResources(ctx context.Context, resourceTy
 	for start := 0; start < len(resources); start += safeMutationBatchSize {
 		end := min(start+safeMutationBatchSize, len(resources))
 		if err := ps.pa.DeleteResources(ctx, resources[start:end]); err != nil {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_InternalError_DeleteResourcesFailed).WithErrorDetails(err)
-			otellog.LogError(ctx, "DeleteResources failed", httpErr)
-			return httpErr
+			return permissionInternalError(ctx, "DeleteResources failed",
+				berrors.BknBackend_InternalError_DeleteResourcesFailed, permissionFailureCause(err))
 		}
 	}
 	span.SetStatus(codes.Ok, "")
@@ -542,10 +536,8 @@ func (ps *PermissionServiceImpl) UpsertResourceParents(ctx context.Context, reso
 		// ambiguous after Safe has accepted part of the request.
 		TrackResourceParents(ctx, resourceType, parentType, batch)
 		if err := ps.pa.UpsertResourceParents(ctx, resourceType, parentType, batch); err != nil {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_InternalError_CreateResourcesFailed).WithErrorDetails(err)
-			otellog.LogError(ctx, "UpsertResourceParents failed", httpErr)
-			return httpErr
+			return permissionInternalError(ctx, "UpsertResourceParents failed",
+				berrors.BknBackend_InternalError_CreateResourcesFailed, permissionFailureCause(err))
 		}
 	}
 	span.SetStatus(codes.Ok, "")
@@ -565,10 +557,8 @@ func (ps *PermissionServiceImpl) DeleteResourceParents(ctx context.Context, reso
 	for start := 0; start < len(resourceIDs); start += safeMutationBatchSize {
 		end := min(start+safeMutationBatchSize, len(resourceIDs))
 		if err := ps.pa.DeleteResourceParents(ctx, resourceType, resourceIDs[start:end]); err != nil {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_InternalError_DeleteResourcesFailed).WithErrorDetails(err)
-			otellog.LogError(ctx, "DeleteResourceParents failed", httpErr)
-			return httpErr
+			return permissionInternalError(ctx, "DeleteResourceParents failed",
+				berrors.BknBackend_InternalError_DeleteResourcesFailed, permissionFailureCause(err))
 		}
 	}
 	span.SetStatus(codes.Ok, "")
@@ -605,8 +595,8 @@ func (ps *PermissionServiceImpl) ListAccessibleResources(ctx context.Context, re
 		ID: accountInfo.ID, Type: accountInfo.Type,
 	}, resourceType, operation)
 	if err != nil {
-		return interfaces.PermissionResourceScope{}, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_FilterResourcesFailed).WithErrorDetails(err)
+		return interfaces.PermissionResourceScope{}, permissionInternalError(ctx, "ListAccessibleResources failed",
+			berrors.BknBackend_InternalError_FilterResourcesFailed, permissionFailureCause(err))
 	}
 	return scope, nil
 }
@@ -626,10 +616,37 @@ func (ps *PermissionServiceImpl) ListAccessibleResourcesWithAnyOperation(ctx con
 		ID: accountInfo.ID, Type: accountInfo.Type,
 	}, resourceType)
 	if err != nil {
-		return interfaces.PermissionResourceScope{}, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_FilterResourcesFailed).WithErrorDetails(err)
+		return interfaces.PermissionResourceScope{}, permissionInternalError(ctx, "ListAccessibleResourcesWithAnyOperation failed",
+			berrors.BknBackend_InternalError_FilterResourcesFailed, permissionFailureCause(err))
 	}
 	return scope, nil
+}
+
+func permissionInternalError(ctx context.Context, message, code, cause string) *httperrors.HTTPError {
+	httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, code).WithErrorDetails(map[string]any{})
+	otellog.LogError(ctx, message, httpErr, attribute.String("cause", cause))
+	return httpErr
+}
+
+func permissionFailureCause(err error) string {
+	var statusErr interface{ HTTPStatusCode() int }
+	var requestErr *url.Error
+	switch {
+	case errors.As(err, &statusErr):
+		return fmt.Sprintf("bkn-safe returned HTTP %d", statusErr.HTTPStatusCode())
+	case errors.Is(err, context.Canceled):
+		return "bkn-safe request canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "bkn-safe connection refused"
+	case interfaces.DependencyTransportKind(err) == interfaces.DependencyTimeout:
+		return "bkn-safe transport failure: timeout"
+	case errors.As(err, &requestErr):
+		return "bkn-safe transport failure: unavailable"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "bkn-safe response body truncated"
+	default:
+		return common.SafeErrorSummary(err)
+	}
 }
 
 func (ps *PermissionServiceImpl) filterResources(ctx context.Context, resourceType string, ids []string,
@@ -670,10 +687,8 @@ func (ps *PermissionServiceImpl) filterResources(ctx context.Context, resourceTy
 		IncludeOperations: includeOperations,
 	})
 	if err != nil {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_FilterResourcesFailed).WithErrorDetails(err)
-		otellog.LogError(ctx, "FilterResources failed", httpErr)
-		return nil, httpErr
+		return nil, permissionInternalError(ctx, "FilterResources failed",
+			berrors.BknBackend_InternalError_FilterResourcesFailed, permissionFailureCause(err))
 	}
 
 	// Convert resource IDs to a lookup map.
@@ -704,18 +719,14 @@ func (ps *PermissionServiceImpl) UpdateResource(ctx context.Context, resource in
 
 	bytes, err := jsoncodec.Marshal(resource)
 	if err != nil {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_MarshalDataFailed).WithErrorDetails(err)
-		otellog.LogError(ctx, "UpdateResource marshal failed", httpErr)
-		return httpErr
+		return permissionInternalError(ctx, "UpdateResource marshal failed",
+			berrors.BknBackend_InternalError_MarshalDataFailed, common.SafeErrorSummary(err))
 	}
 
 	err = ps.mqClient.Pub(interfaces.AUTHORIZATION_RESOURCE_NAME_MODIFY, bytes)
 	if err != nil {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_InternalError_UpdateResourceFailed).WithErrorDetails(err)
-		otellog.LogError(ctx, "UpdateResource publish failed", httpErr)
-		return httpErr
+		return permissionInternalError(ctx, "UpdateResource publish failed",
+			berrors.BknBackend_InternalError_UpdateResourceFailed, common.SafeErrorSummary(err))
 	}
 
 	span.SetStatus(codes.Ok, "")

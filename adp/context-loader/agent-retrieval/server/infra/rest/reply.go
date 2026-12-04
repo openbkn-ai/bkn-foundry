@@ -23,6 +23,7 @@ import (
 	i18nlogger "github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/restroute"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	myErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/logger"
@@ -36,6 +37,17 @@ const (
 
 // ReplyOK response is successful; output JSON or TOON depending on response_format in context.
 func ReplyOK(c *gin.Context, statusCode int, body interface{}) {
+	if statusCode == http.StatusOK {
+		// Reply rewrites an extension registered for this route; none in a Community binary.
+		rewritten, applied, err := restroute.RewriteReply(c, body)
+		if err != nil {
+			ReplyError(c, err)
+			return
+		}
+		if applied {
+			body = rewritten
+		}
+	}
 	format := FormatJSON
 	if v, ok := common.GetResponseFormatFromCtx(c.Request.Context()); ok {
 		if f, ok := v.(ResponseFormat); ok {
@@ -74,6 +86,11 @@ func ReplyError(c *gin.Context, err error) {
 	if errors.As(err, &upstream) && upstream != nil {
 		c.Header(ContentTypeKey, ContentTypeJSON)
 		c.String(upstream.HTTPCode, string(upstream.Body))
+		return
+	}
+	if downstream, ok := myErr.AsDownstreamError(err); ok {
+		c.Header(ContentTypeKey, ContentTypeJSON)
+		c.String(downstream.HTTPCode, downstream.Error())
 		return
 	}
 	var validationErrors validator.ValidationErrors

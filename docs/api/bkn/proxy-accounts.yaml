@@ -5,11 +5,8 @@ info:
   description: |
     OAuth-protected governance APIs and cluster-internal runtime APIs for environment-local knowledge-network proxy mappings.
 
-    The model version covers data and execution bindings only. A Skill mounted on the network contributes a
-    `skill`/`execute` grant source that resolve accepts and synchronization materializes, but it is excluded from
-    the version and is best effort: when the delegator lacks execute on the Skill, or bkn-safe rejects Skill
-    sources, synchronization leaves that grant out, logs it, and the mapping still becomes ready. Mounting a new
-    Skill still requires the mounter to hold execute on it, as for a tool.
+    In the Community edition a mapping covers the data bindings of object types and relation types only:
+    resources read through `view_detail` and `query_data`.
 paths:
   /api/bkn-backend/v1/proxy-accounts:
     get:
@@ -115,8 +112,7 @@ paths:
       description: |
         Cluster-internal endpoint for ontology-query after caller authorization.
         BKN reads the synchronized grant snapshot and returns the managed proxy
-        together with the resolved binding. For action and logic-property lookups,
-        target_type is omitted and is returned from the snapshot.
+        together with the resolved binding.
       parameters:
         - $ref: '#/components/parameters/KnowledgeNetworkID'
       requestBody:
@@ -212,11 +208,11 @@ components:
       additionalProperties: false
       required: [child_type, child_id, target_id, operation]
       properties:
-        child_type: { type: string, enum: [object_type, relation_type, metric, action_type, logic_property] }
+        child_type: { type: string, enum: [object_type, relation_type] }
         child_id: { type: string }
-        target_type: { type: string, enum: [resource, tool_box, function, mcp] }
+        target_type: { type: string, enum: [resource] }
         target_id: { type: string }
-        operation: { type: string, enum: [view_detail, query_data, execute] }
+        operation: { type: string, enum: [view_detail, query_data] }
     KnowledgeNetworkProxyAccount:
       type: object
       required: [kn_id, proxy_account_id, proxy_account_type, lifecycle_status, version, sync_status, published_model_version, synced_model_version, created_at, updated_at]
@@ -224,7 +220,7 @@ components:
         kn_id: { type: string }
         proxy_account_id: { type: string, readOnly: true }
         proxy_account_type: { type: string, enum: [app], readOnly: true }
-        lifecycle_status: { type: string, enum: [active, disabling, archived] }
+        lifecycle_status: { type: string, enum: [active, disabling, deleting, archived] }
         version: { type: integer, format: int64 }
         sync_status: { type: string, enum: [pending, ready, failed] }
         published_model_version: { type: string }
@@ -238,11 +234,11 @@ components:
       type: object
       required: [child_type, child_id, target_type, target_id, operation]
       properties:
-        child_type: { type: string, enum: [object_type, relation_type, metric, action_type, logic_property] }
+        child_type: { type: string, enum: [object_type, relation_type] }
         child_id: { type: string }
-        target_type: { type: string, enum: [resource, tool_box, function, mcp, skill] }
+        target_type: { type: string, enum: [resource] }
         target_id: { type: string }
-        operation: { type: string, enum: [view_detail, query_data, execute] }
+        operation: { type: string, enum: [view_detail, query_data] }
     KnowledgeNetworkProxyGovernanceView:
       type: object
       description: OAuth governance projection. Internal last-error, grantor, and lock details are omitted.
@@ -251,7 +247,7 @@ components:
         kn_id: { type: string }
         proxy_account_id: { type: string, readOnly: true }
         proxy_account_type: { type: string, enum: [app], readOnly: true }
-        lifecycle_status: { type: string, enum: [active, disabling, archived] }
+        lifecycle_status: { type: string, enum: [active, disabling, deleting, archived] }
         last_error_code: { type: string, enum: [PROXY_SYNC_FAILED], description: Stable public summary; raw internal synchronization errors are omitted. }
         version: { type: integer, format: int64 }
         sync_status: { type: string, enum: [pending, ready, failed] }
@@ -317,11 +313,11 @@ components:
             type: object
             required: [resource_type, resource_id, operation, source_type, source_id, kn_id, binding_type, binding_id]
             properties:
-              resource_type: { type: string }
+              resource_type: { type: string, enum: [resource] }
               resource_id: { type: string }
-              operation: { type: string }
+              operation: { type: string, enum: [view_detail, query_data] }
               source_type: { type: string, enum: [kn_proxy_binding] }
               source_id: { type: string }
               kn_id: { type: string }
-              binding_type: { type: string }
+              binding_type: { type: string, enum: [object_type, relation_type] }
               binding_id: { type: string }

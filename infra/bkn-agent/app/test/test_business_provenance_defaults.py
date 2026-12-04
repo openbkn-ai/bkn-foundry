@@ -14,6 +14,9 @@ from app.main import app
 from app.models import AgentRow, Base, PromptRow
 from app.test.test_shared_agent_seeds import seed_package
 
+# Business provenance is served only from Professional up.
+pytestmark = pytest.mark.usefixtures("professional_edition")
+
 OWNER_ID = "internal-import-test-owner"
 
 

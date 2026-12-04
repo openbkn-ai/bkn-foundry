@@ -75,6 +75,11 @@ const (
 	// KnEventClassIDMax is the longest ID of an event class, the column the
 	// ledger keeps it in.
 	KnEventClassIDMax = 64
+	// KnEventHandlingAuto and KnEventHandlingSuggest are how a class handles its events with
+	// its handling action.
+	KnEventHandlingAuto    = "auto"
+	KnEventHandlingSuggest = "suggest"
+
 	// KnEventHandlingNoteMax is the longest handling note of an event class.
 	KnEventHandlingNoteMax = 500
 	// KnEventStatsDefaultSpan is the span of the occurrence counts when no
@@ -140,6 +145,12 @@ type KnEvent struct {
 	UpdateTime       int64                       `json:"update_time"`
 	Actions          []string                    `json:"actions"`
 	History          []KnEventTransition         `json:"history,omitempty"`
+	// Handlings are how the platform handled the event with each handling its class runs by
+	// itself, by action type.
+	Handlings []KnEventHandling `json:"handlings,omitempty"`
+	// Escalation is how the platform escalates the event, when its class escalated events when
+	// the event opened.
+	Escalation *KnEventEscalation `json:"escalation,omitempty"`
 }
 
 // KnEventFilter narrows the event list. From and To bound the time the
@@ -217,6 +228,59 @@ type KnEventRuleHit struct {
 	// Detail is what the rule found about the object, such as the value of a metric. It is
 	// written to the event the check opens; a later check does not change it.
 	Detail json.RawMessage `json:"detail,omitempty"`
+	// Identity is the object's identity, its primary keys and their values, which an action
+	// type is executed on. A class whose handling action runs by itself needs it.
+	Identity json.RawMessage `json:"identity,omitempty"`
+}
+
+// How the platform's handling of an event went, for each handling its class runs by itself:
+// queued until it is tried, started once the action is executing, needs_person when the action
+// type is governed and only a person can start it, failed when it could not be executed.
+const (
+	KnEventHandlingQueued      = "queued"
+	KnEventHandlingStarted     = "started"
+	KnEventHandlingNeedsPerson = "needs_person"
+	KnEventHandlingFailed      = "failed"
+
+	// KnEventIdentityMaxBytes bounds the identity of a hit.
+	KnEventIdentityMaxBytes = 4 << 10
+)
+
+// KnEventHandling is how the platform handled an event with one handling of its class.
+type KnEventHandling struct {
+	ActionTypeID string `json:"action_type_id"`
+	Status       string `json:"status"`
+	ExecutionID  string `json:"execution_id,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Attempts     int    `json:"attempts"`
+	UpdateTime   int64  `json:"update_time"`
+}
+
+// How the escalation of an event went: queued until it is due; escalated once its severity was
+// changed and its action, if any, started; not_needed when the event had ended by then; cancelled
+// when its class no longer escalates events; needs_person when the action type is governed and
+// only a person can start it; failed when the action could not be executed.
+const (
+	KnEventEscalationQueued      = "queued"
+	KnEventEscalationEscalated   = "escalated"
+	KnEventEscalationNotNeeded   = "not_needed"
+	KnEventEscalationCancelled   = "cancelled"
+	KnEventEscalationNeedsPerson = "needs_person"
+	KnEventEscalationFailed      = "failed"
+)
+
+// KnEventEscalation is how the platform escalates an event still open some hours after it opened.
+type KnEventEscalation struct {
+	// DueAt is when the event is escalated if it has not ended by then.
+	DueAt  int64  `json:"due_at"`
+	Status string `json:"status"`
+	// EscalatedAt is when the event's severity was changed and the escalation recorded, 0 before.
+	EscalatedAt  int64  `json:"escalated_at,omitempty"`
+	ActionTypeID string `json:"action_type_id,omitempty"`
+	ExecutionID  string `json:"execution_id,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Attempts     int    `json:"attempts,omitempty"`
+	UpdateTime   int64  `json:"update_time"`
 }
 
 // KnEventRuleCheckInput is one check of a rule event class.

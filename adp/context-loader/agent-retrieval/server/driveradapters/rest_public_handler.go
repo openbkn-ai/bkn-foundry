@@ -7,6 +7,7 @@
 package driveradapters
 
 import (
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/restroute"
 	"net/http"
 	"strings"
 
@@ -14,21 +15,17 @@ import (
 	sharedrest "github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/drivenadapters"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knactionrecall"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knlogicpropertyresolver"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knqueryobjectinstance"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knquerysubgraph"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knquerytools"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knsearch"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/knskills"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/kntools"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/driveradapters/mcp"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	infraerrors "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	infrarest "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	logicsSkills "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knskills"
 )
 
 type restPublicHandler struct {
@@ -36,13 +33,10 @@ type restPublicHandler struct {
 	AppKeys                        interfaces.AppKeyVerifier
 	MCPHandler                     http.Handler
 	KnLogicPropertyResolverHandler knlogicpropertyresolver.KnLogicPropertyResolverHandler
-	KnActionRecallHandler          knactionrecall.KnActionRecallHandler
 	KnQueryObjectInstanceHandler   knqueryobjectinstance.KnQueryObjectInstanceHandler
 	KnQuerySubgraphHandler         knquerysubgraph.KnQuerySubgraphHandler
 	KnSearchHandler                knsearch.KnSearchHandler
 	KnQueryToolsHandler            knquerytools.KnQueryToolsHandler
-	KnSkillsHandler                knskills.KnSkillsHandler
-	KnToolsHandler                 kntools.KnToolsHandler
 	Logger                         interfaces.Logger
 	LifecycleClient                *bkntrace.LifecycleClient
 	// CompactMCPHandler serves /mcp-compact.
@@ -55,37 +49,80 @@ var (
 )
 
 // NewRestPublicHandler createrestHandlerinstance.
-// sandboxPort is used to derive the sandbox return address; the sandbox is within the cluster and cannot reach the gateway address on the browser side.
-func NewRestPublicHandler(logger interfaces.Logger, sandboxPort int) interfaces.HTTPRouterInterface {
+func NewRestPublicHandler(logger interfaces.Logger) interfaces.HTTPRouterInterface {
 	return &restPublicHandler{
 		Hydra:                          drivenadapters.NewHydra(),
 		AppKeys:                        drivenadapters.NewAppKeyVerifier(),
-		MCPHandler:                     mcp.NewMCPHandlerForSandboxPort(sandboxPort),
+		MCPHandler:                     mcp.NewMCPHandler(),
 		CompactMCPHandler:              mcp.NewCompactMCPHandler(),
 		KnLogicPropertyResolverHandler: knlogicpropertyresolver.NewKnLogicPropertyResolverHandler(),
-		KnActionRecallHandler:          knactionrecall.NewKnActionRecallHandler(),
 		KnQueryObjectInstanceHandler:   knqueryobjectinstance.NewKnQueryObjectInstanceHandler(),
 		KnQuerySubgraphHandler:         knquerysubgraph.NewKnQuerySubgraphHandler(),
 		KnSearchHandler:                knsearch.NewKnSearchHandler(),
 		KnQueryToolsHandler:            knquerytools.NewKnQueryToolsHandler(),
-		KnSkillsHandler:                knskills.NewKnSkillsHandler(),
-		KnToolsHandler:                 kntools.NewKnToolsHandler(),
 		Logger:                         logger,
 		LifecycleClient:                bkntrace.NewLifecycleClientFromEnv(),
 	}
 }
 
+// NewMCPOnlyHandler serves the MCP endpoints (/mcp and /mcp-compact, with their
+// /info) of the public API and nothing else: no /kn REST route, no edition
+// route and no /in router. It carries the same authentication, execution
+// credential and lifecycle middleware as the public router, so a caller is
+// authenticated exactly as on the main port.
+//
+// It is meant for an extra listener (see extension/listener) that untrusted
+// workloads may reach: routes that are not registered here answer 404 there.
+func NewMCPOnlyHandler(logger interfaces.Logger) http.Handler {
+	gin.SetMode(gin.ReleaseMode)
+	r := &restPublicHandler{
+		Hydra:             drivenadapters.NewHydra(),
+		AppKeys:           drivenadapters.NewAppKeyVerifier(),
+		MCPHandler:        mcp.NewMCPHandler(),
+		CompactMCPHandler: mcp.NewCompactMCPHandler(),
+		Logger:            logger,
+		LifecycleClient:   bkntrace.NewLifecycleClientFromEnv(),
+	}
+	return r.mcpOnlyEngine()
+}
+
+func (r *restPublicHandler) mcpOnlyEngine() *gin.Engine {
+	engine := gin.New()
+	engine.Use(gin.Recovery())
+	engine.UseRawPath = true
+	NewHTTPHealthHandler().RegisterRouter(engine.Group("/health"))
+	group := engine.Group("/api/agent-retrieval/v1")
+	group.Use(gin.Recovery())
+	r.useMiddleware(group)
+	r.registerMCPRoutes(group)
+	return engine
+}
+
+func (r *restPublicHandler) useMiddleware(engine *gin.RouterGroup) {
+	engine.Use(PublicRouteMiddleware(r.Logger, r.Hydra, r.AppKeys, r.LifecycleClient, engine.BasePath())...)
+}
+
+// PublicRouteMiddleware is the middleware chain of the public router, in order:
+// licence gate, request log, trace, language, no-cache, token introspection (or
+// AppKey verification), response format and the lifecycle guard. RegisterRouter
+// installs exactly this chain; it is exported so that an edition can drive the
+// routes it contributed through the real guard in its own tests.
+func PublicRouteMiddleware(
+	logger interfaces.Logger, hydra interfaces.Hydra, appKeys interfaces.AppKeyVerifier,
+	lifecycle *bkntrace.LifecycleClient, basePath string,
+) []gin.HandlerFunc {
+	return []gin.HandlerFunc{
+		restroute.Gate(restroute.Public, basePath), middlewareRequestLog(logger), middlewareTrace,
+		sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(),
+		middlewareIntrospectVerify(hydra, appKeys), middlewareResponseFormat(), middlewareLifecycle(lifecycle),
+	}
+}
+
 // RegisterRouter registers public routes.
 func (r *restPublicHandler) RegisterRouter(engine *gin.RouterGroup) {
-	mws := []gin.HandlerFunc{}
-	mws = append(mws, middlewareRequestLog(r.Logger), middlewareTrace, sharedrest.LanguageMiddleware(), sharedrest.PrivateNoCacheMiddleware(), middlewareIntrospectVerify(r.Hydra, r.AppKeys), middlewareResponseFormat(), middlewareLifecycle(r.LifecycleClient))
-	engine.Use(mws...)
+	r.useMiddleware(engine)
 
 	engine.POST("/kn/logic-property-resolver", r.KnLogicPropertyResolverHandler.ResolveLogicProperties)
-	engine.POST("/kn/get_action_info", r.KnActionRecallHandler.GetActionInfo)
-	engine.POST("/kn/execute_action", r.KnActionRecallHandler.ExecuteAction)
-	engine.POST("/kn/get_action_execution", r.KnActionRecallHandler.GetActionExecution)
-	engine.POST("/kn/list_action_executions", r.KnActionRecallHandler.ListActionExecutions)
 	engine.POST("/kn/query_object_instance", r.KnQueryObjectInstanceHandler.QueryObjectInstance)
 	engine.POST("/kn/query_instance_subgraph", r.KnQuerySubgraphHandler.QueryInstanceSubgraph)
 	engine.POST("/kn/explore_subgraph", r.KnQuerySubgraphHandler.ExploreSubgraph)
@@ -93,30 +130,20 @@ func (r *restPublicHandler) RegisterRouter(engine *gin.RouterGroup) {
 	engine.POST("/kn/search_instance", r.KnSearchHandler.SearchInstance)
 	engine.POST("/kn/kn_search", r.KnSearchHandler.KnSearch)
 
-	// These are available both as MCP tools and through the operator-integration
-	// toolbox (OpenAPI HTTP) entry point.
+	// Also served as MCP tools.
 	engine.POST("/kn/run_cypher", r.KnQueryToolsHandler.RunCypher)
 	engine.POST("/kn/list_knowledge_networks", r.KnQueryToolsHandler.ListKnowledgeNetworks)
 	engine.POST("/kn/get_kn_detail", r.KnQueryToolsHandler.GetKnDetail)
 	engine.POST("/kn/get_object_types", r.KnQueryToolsHandler.GetObjectTypes)
 	engine.POST("/kn/get_relation_types", r.KnQueryToolsHandler.GetRelationTypes)
-	engine.POST("/kn/query_metric", r.KnQueryToolsHandler.QueryMetric)
 
-	// Skill surface: list, read, and execute after search_capabilities discovery.
-	engine.POST("/kn/list_skills", r.KnSkillsHandler.ListSkills)
-	engine.POST("/kn/get_skill_content", r.KnSkillsHandler.GetSkillContent)
-	engine.POST("/kn/read_skill_file", r.KnSkillsHandler.ReadSkillFile)
-	// Use the same gate as the MCP tool surface. When disabled, do not register
-	// the route instead of registering it and rejecting requests later.
-	if logicsSkills.ExecuteEnabled() {
-		engine.POST("/kn/execute_skill", r.KnSkillsHandler.ExecuteSkill)
-	}
+	// Routes the enterprise code line contributed; empty in a community binary.
+	restroute.Install(engine, restroute.Public)
 
-	// One entry over every kind the network mounted, then run what it found. find_skills and
-	// search_tools were this call with types pinned and were removed once callers moved (#1401).
-	engine.POST("/kn/search_capabilities", r.KnToolsHandler.SearchCapabilities)
-	engine.POST("/kn/execute_tool", r.KnToolsHandler.ExecuteTool)
+	r.registerMCPRoutes(engine)
+}
 
+func (r *restPublicHandler) registerMCPRoutes(engine *gin.RouterGroup) {
 	// MCP Server (Bearer token auth, supports Cursor/Claude Desktop)
 	// GET /mcp/info returns the self-description (tool catalog and connection
 	// details). All other
@@ -138,16 +165,8 @@ func (r *restPublicHandler) RegisterRouter(engine *gin.RouterGroup) {
 //
 // Path layout:
 //
-//	/mcp                 MCP with business tools and run_code / run_shell
+//	/mcp                 MCP with the business tools
 //	/mcp/info            Self-description for /mcp
-//
-// There used to be a second server at /mcp/ptc exposing only run_code and
-// run_shell, plus a GET /mcp/ptc/toolkit serving the assets a client needed to
-// implement that flow itself. Both are gone: the execution tools are on /mcp
-// through registerInlinePTCTools, so a host that wants them no longer has to
-// choose an endpoint, and the assets are generated into the sandbox image at
-// build time by cmd/ptc-stub rather than fetched. The rendering they shared is
-// untouched - only the two HTTP surfaces are.
 func (r *restPublicHandler) handleMCP(c *gin.Context) {
 	r.serveMCP(c, r.MCPHandler, buildMCPInfo)
 }

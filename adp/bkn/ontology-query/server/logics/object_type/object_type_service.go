@@ -8,8 +8,6 @@ package object_type
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/PaesslerAG/jsonpath"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
-	"github.com/tidwall/sjson"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
@@ -46,7 +41,6 @@ var (
 
 type objectTypeService struct {
 	appSetting     *common.AppSetting
-	aoAccess       interfaces.AgentOperatorAccess
 	mfa            interfaces.ModelFactoryAccess
 	omAccess       interfaces.OntologyManagerAccess
 	vba            interfaces.VegaBackendAccess
@@ -68,7 +62,6 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 	otServiceOnce.Do(func() {
 		otService = &objectTypeService{
 			appSetting:     appSetting,
-			aoAccess:       logics.AOA,
 			mfa:            logics.MFA,
 			omAccess:       logics.OMA,
 			vba:            logics.VBA,
@@ -160,6 +153,7 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 	if query.Offset < 0 {
 		query.Offset = 0
 	}
+	query.PagingMode = new(interfaces.ResourceDataPagingModeSingle)
 	query.IncludeTypeInfo = true
 	query.IncludeLogicParams = false
 	query.ExcludeSystemProperties = []string{
@@ -180,9 +174,7 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 		Entries:              objects.Datas,
 		Name:                 objects.ObjectType.OTName,
 		TotalCount:           objects.TotalCount,
-		SearchAfter:          objects.SearchAfter,
 		Paging:               objects.Paging,
-		Cursor:               objects.Cursor,
 		EffectivePermissions: objects.EffectivePermissions,
 	}
 	for _, property := range objects.ObjectType.DataProperties {
@@ -201,17 +193,37 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 	return result, nil
 }
 
-func (ots *objectTypeService) GetObjectsByObjectTypeID(ctx context.Context,
-	query *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
-	return ots.getObjectsByObjectTypeID(ctx, query, false, nil, nil)
+type objectReadMode uint8
+
+const (
+	objectReadPage objectReadMode = iota
+	objectReadFullScan
+)
+
+type objectScan struct {
+	consume     func(interfaces.Objects) error
+	closeCursor func()
 }
 
-// GetObjectsByObjectTypeIDForScan keeps a Vega cursor from the first page for
-// callers that will consume the entire result. Ordinary one-shot object queries
-// continue to use stateless first pages so they do not exhaust cursor sessions.
-func (ots *objectTypeService) GetObjectsByObjectTypeIDForScan(ctx context.Context,
+func (ots *objectTypeService) GetObjectsByObjectTypeID(ctx context.Context,
 	query *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
-	return ots.getObjectsByObjectTypeID(ctx, query, true, nil, nil)
+	if query != nil {
+		mode := interfaces.ResourceDataPagingModeSingle
+		if query.PagingMode != nil {
+			mode = *query.PagingMode
+		}
+		if mode != interfaces.ResourceDataPagingModeSingle && mode != interfaces.ResourceDataPagingModeCursor {
+			return interfaces.Objects{}, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
+				oerrors.OntologyQuery_ObjectType_InvalidParameter).
+				WithErrorDetails("paging_mode must be single or cursor")
+		}
+		if query.Cursor != "" && mode != interfaces.ResourceDataPagingModeCursor {
+			return interfaces.Objects{}, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
+				oerrors.OntologyQuery_ObjectType_InvalidParameter).
+				WithErrorDetails("paging_mode cursor is required when a cursor is supplied")
+		}
+	}
+	return ots.getObjectsByObjectTypeID(ctx, query, objectReadPage, nil, nil)
 }
 
 // StreamObjectsByObjectTypeID maps and authorizes each Vega-managed batch
@@ -222,7 +234,7 @@ func (ots *objectTypeService) StreamObjectsByObjectTypeID(ctx context.Context,
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 			oerrors.OntologyQuery_ObjectType_InvalidParameter).WithErrorDetails("object stream consumer is required")
 	}
-	_, err := ots.getObjectsByObjectTypeID(ctx, query, true, nil, consume)
+	_, err := ots.getObjectsByObjectTypeID(ctx, query, objectReadFullScan, nil, &objectScan{consume: consume})
 	return err
 }
 
@@ -241,14 +253,19 @@ func (ots *objectTypeService) ScanObjectsByObjectTypeID(ctx context.Context,
 	}
 	var result interfaces.Objects
 	cursor := ""
+	scan := &objectScan{}
+	defer func() {
+		if scan.closeCursor != nil {
+			scan.closeCursor()
+		}
+	}()
 	for {
 		// Every page is read from a fresh copy: a read rewrites its query (row
 		// filter, default sort), and the continuation is bound to the original.
 		page := *query
 		page.Limit = interfaces.MAX_LIMIT
-		page.NeedTotal = true
 		page.Cursor = cursor
-		objects, err := ots.GetObjectsByObjectTypeIDForScan(ctx, &page)
+		objects, err := ots.getObjectsByObjectTypeID(ctx, &page, objectReadFullScan, nil, scan)
 		if err != nil {
 			return interfaces.Objects{}, err
 		}
@@ -261,19 +278,18 @@ func (ots *objectTypeService) ScanObjectsByObjectTypeID(ctx context.Context,
 			result.Datas = result.Datas[:maxObjects+1]
 			break
 		}
-		if objects.Paging != nil && objects.Paging.NextCursor != nil && len(objects.Datas) > 0 {
+		result.Incomplete = objects.Incomplete
+		if objects.Paging != nil && objects.Paging.NextCursor != nil {
+			if len(objects.Datas) == 0 {
+				result.Incomplete = true
+				break
+			}
 			cursor = *objects.Paging.NextCursor
 			continue
 		}
-		// A full page without a continuation comes from an object type whose
-		// sort cannot be made total (see appendResourceSortTieBreakers). Its
-		// remaining rows cannot be addressed, so the result is flagged rather
-		// than passed off as complete.
-		result.Incomplete = len(objects.Datas) >= page.Limit && (result.TotalCount == nil || *result.TotalCount > int64(len(result.Datas)))
 		break
 	}
-	result.SearchAfter, result.ResourceCursor, result.ResourceCursorExpiry = nil, "", nil
-	result.ResourceNextOffset, result.Cursor = 0, ""
+	result.ResourceCursor, result.ResourceCursorExpiry, result.Cursor = "", nil, ""
 	result.Paging = &interfaces.ObjectPagingResponse{}
 	return result, nil
 }
@@ -309,10 +325,9 @@ func (ots *objectTypeService) AggregateObjectsByObjectTypeID(ctx context.Context
 	}
 	queryCopy.Cursor = ""
 	queryCopy.ResourceCursor = ""
-	queryCopy.ResourceOffset = 0
 	queryCopy.Offset = 0
 	queryCopy.Sort = nil
-	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, false, &objectAggregateSpec{
+	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, objectReadPage, &objectAggregateSpec{
 		measureProperty: measureProperty, operation: operation, groupBy: append([]string(nil), groupBy...),
 	}, nil)
 }
@@ -352,10 +367,9 @@ func (ots *objectTypeService) AggregateObjectMetricByObjectTypeID(ctx context.Co
 	queryCopy.ExcludeSystemProperties = nil
 	queryCopy.Cursor = ""
 	queryCopy.ResourceCursor = ""
-	queryCopy.ResourceOffset = 0
 	queryCopy.Offset = 0
 	queryCopy.Sort = nil
-	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, false, &objectAggregateSpec{
+	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, objectReadPage, &objectAggregateSpec{
 		measureProperty: aggregate.MeasureProperty,
 		operation:       aggregate.Operation,
 		groupBy:         append([]string(nil), aggregate.GroupBy...),
@@ -381,17 +395,16 @@ func (ots *objectTypeService) AggregatePropertyByObjectTypeID(ctx context.Contex
 	queryCopy.ExcludeSystemProperties = nil
 	queryCopy.Cursor = ""
 	queryCopy.ResourceCursor = ""
-	queryCopy.ResourceOffset = 0
 	queryCopy.Offset = 0
 	queryCopy.Sort = nil
-	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, false, &objectAggregateSpec{
+	return ots.getObjectsByObjectTypeID(ctx, &queryCopy, objectReadPage, &objectAggregateSpec{
 		measureProperty: measureProperty, operation: operation, propertyValue: true,
 	}, nil)
 }
 
 func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
-	query *interfaces.ObjectQueryBaseOnObjectType, continuousScan bool, aggregate *objectAggregateSpec,
-	streamConsumer func(interfaces.Objects) error) (interfaces.Objects, error) {
+	query *interfaces.ObjectQueryBaseOnObjectType, mode objectReadMode, aggregate *objectAggregateSpec,
+	scan *objectScan) (interfaces.Objects, error) {
 
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "查询对象类的对象数据")
 	defer span.End()
@@ -523,27 +536,32 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 		if ots.cursor == nil {
 			return resps, invalidQueryCursorError(ctx)
 		}
-		if dataSourceType == interfaces.DATA_SOURCE_TYPE_RESOURCE {
-			resourceCursor, resourceOffset, err := ots.cursor.decodeResource(ctx, query, versionToken, query.Cursor)
-			if err != nil {
-				return resps, invalidQueryCursorError(ctx)
-			}
-			query.ResourceCursor, query.ResourceOffset = resourceCursor, resourceOffset
-		} else {
-			searchAfter, err := ots.cursor.decode(ctx, query, versionToken, query.Cursor)
-			if err != nil {
-				return resps, invalidQueryCursorError(ctx)
-			}
-			query.SearchAfter = searchAfter
+		resourceCursor, err := ots.cursor.decodeResource(ctx, query, versionToken, query.Cursor)
+		if err != nil {
+			return resps, invalidQueryCursorError(ctx)
 		}
+		query.ResourceCursor = resourceCursor
 	}
 
 	// FALSE is a decision made before any resource read. It is safe to return
 	// an empty set directly; this is not post-query filtering.
 	if !query.RowFilterNoResults {
 		// 3. Request Vega Resource to get data.
+		var streamConsumer func(interfaces.Objects) error
+		if scan != nil {
+			streamConsumer = scan.consume
+		}
 		err = ots.getObjectsFromResource(ctx, query, objectType, &resps, viewFieldPropMap, plan,
-			continuousScan, aggregate, streamConsumer)
+			mode, aggregate, streamConsumer)
+		if scan != nil && (err == nil || resps.ResourceCursor != "") {
+			scan.closeCursor = nil
+			if cursor := resps.ResourceCursor; cursor != "" {
+				// Capture the query's proxy binding along with the new cursor.
+				scan.closeCursor = func() {
+					logics.CloseResourceDataCursor(ctx, ots.vba, objectType.DataSource.ID, cursor)
+				}
+			}
+		}
 		if err != nil {
 			return resps, err
 		}
@@ -574,22 +592,6 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 		if err != nil {
 			return interfaces.Objects{}, propertyDecisionUnavailable(ctx, err)
 		}
-	} else if resps.ResourceNextOffset > 0 {
-		if ots.cursor == nil {
-			return interfaces.Objects{}, propertyDecisionUnavailable(ctx, fmt.Errorf("query cursor codec is not configured"))
-		}
-		resps.Cursor, err = ots.cursor.encodeResourceOffset(ctx, query, versionToken, resps.ResourceNextOffset)
-		if err != nil {
-			return interfaces.Objects{}, propertyDecisionUnavailable(ctx, err)
-		}
-	} else if len(resps.SearchAfter) > 0 {
-		if ots.cursor == nil {
-			return interfaces.Objects{}, propertyDecisionUnavailable(ctx, fmt.Errorf("query cursor codec is not configured"))
-		}
-		resps.Cursor, err = ots.cursor.encode(ctx, query, versionToken, resps.SearchAfter)
-		if err != nil {
-			return interfaces.Objects{}, propertyDecisionUnavailable(ctx, err)
-		}
 	}
 	resps.Paging = &interfaces.ObjectPagingResponse{}
 	if resps.Cursor != "" {
@@ -614,65 +616,26 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 func (*objectTypeService) addLogicProperties(ctx context.Context, object map[string]any,
 	logicProperties []*interfaces.LogicProperty) error {
 
-	var err error
-
 	for _, logicProp := range logicProperties {
 		switch logicProp.Type {
-		case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-			paramsJson := "{}"
-			dynamicParamsJson := "{}"
+		case interfaces.LOGIC_PROPERTY_TYPE_CYPHER:
+			known := map[string]any{}
+			var inputs []interfaces.Parameter
 			for _, param := range logicProp.Parameters {
 				switch param.ValueFrom {
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_PROP:
-					value := object[param.Value.(string)]
-					paramsJson, err = sjson.Set(paramsJson, param.Name, value)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
-
+					propertyName, _ := param.Value.(string)
+					known[param.Name] = object[propertyName]
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_CONST:
-					paramsJson, err = sjson.Set(paramsJson, param.Name, param.Value)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
+					known[param.Name] = param.Value
 				case interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT:
-					dynamicParamsJson, err = sjson.Set(dynamicParamsJson, param.Name, param)
-					if err != nil {
-						return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-							WithErrorDetails(fmt.Sprintf("Error setting logic property[%s]'s dynamic parameter path %s: %v",
-								logicProp.Name, param.Name, err.Error()))
-					}
+					inputs = append(inputs, param)
 				}
 			}
-			params := map[string]any{}
-			err = jsoncodec.Unmarshal([]byte(paramsJson), &params)
-			if err != nil {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-					WithErrorDetails(fmt.Sprintf("failed to Unmarshal logic property[%s]'s paramtersJson to map, %s",
-						logicProp.Name, err.Error()))
-			}
-
-			dynamicParams := map[string]any{}
-			err = jsoncodec.Unmarshal([]byte(dynamicParamsJson), &dynamicParams)
-			if err != nil {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_InternalError_UnMarshalDataFailed).
-					WithErrorDetails(fmt.Sprintf("failed to Unmarshal logic property[%s]'s dynamicParamsJson to map, %s",
-						logicProp.Name, err.Error()))
-			}
-
-			toolProp := interfaces.ToolProperty{
-				PropertyType:  logicProp.Type,
-				Parameters:    params,
-				DynamicParams: dynamicParams,
-			}
-			object[logicProp.Name] = toolProp
+			object[logicProp.Name] = interfaces.CypherProperty{Parameters: known, Inputs: inputs}
 
 		default:
-			logger.Warnf("系统支持的逻辑属性类型有[metric, tool],当前请求的逻辑属性类型为[%s]，请求将不返回逻辑属性的计算参数", logicProp.Type)
+			logger.Warnf("The supported logic property type is cypher; the requested type is [%s], so the request returns no value for it", logicProp.Type)
 		}
 	}
 	return nil
@@ -732,10 +695,10 @@ func proxyDownstreamErrorCode(statusCode int) string {
 func resourceQueryClientError(ctx context.Context, downstream *interfaces.VegaDownstreamError, properties []cond.DataProperty) *httperrors.HTTPError {
 	mapped := *downstream
 	metadata := downstream.ClientMetadata()
-	if metadata != nil {
+	if field, ok := metadata["field"].(string); ok {
 		name, matches := "", 0
 		for _, property := range properties {
-			if property.MappedField.Name == metadata["field"] {
+			if property.MappedField.Name == field {
 				name = property.Name
 				matches++
 			}
@@ -754,7 +717,7 @@ func resourceQueryClientError(ctx context.Context, downstream *interfaces.VegaDo
 
 func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query *interfaces.ObjectQueryBaseOnObjectType,
 	objectType interfaces.ObjectType, resps *interfaces.Objects, fieldPropMap map[string]string,
-	plan *propertyAccessPlan, continuousScan bool, aggregate *objectAggregateSpec,
+	plan *propertyAccessPlan, mode objectReadMode, aggregate *objectAggregateSpec,
 	streamConsumer func(interfaces.Objects) error) error {
 
 	resourceSort, err := logics.MapSortFieldsForDataView(ctx, query.Sort, objectType)
@@ -762,20 +725,13 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ObjectType_InvalidParameter).
 			WithErrorDetails(err.Error())
 	}
-	// A legacy object type may expose a schema-only primary key without a
-	// physical resource mapping. Its sort cannot be made total, so it keeps the
-	// historical single-page behavior and never returns a continuation.
+	// A schema-only primary key cannot supply a total order for internal scans.
+	// An explicit Vega cursor can still use its resource's native paging.
 	stable := true
 	if query.ResourceCursor == "" && aggregate == nil {
 		resourceSort, stable = appendResourceSortTieBreakers(resourceSort, objectType)
 	}
-	viewQuery := interfaces.ViewQuery{
-		NeedTotal:         query.NeedTotal,
-		Limit:             query.Limit,
-		UseSearchAfter:    interfaces.USE_SEARCH_AFTER_TRUE,
-		Sort:              resourceSort,
-		SearchAfterParams: query.SearchAfterParams,
-	}
+	var filterCondition map[string]any
 	if query.ActualCondition != nil {
 		rewriteCondition, err := cond.RewriteCondition(ctx, query.ActualCondition,
 			logics.TransferPropsToPropMap(objectType.DataProperties),
@@ -787,7 +743,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 				oerrors.OntologyQuery_InvalidParameter_Condition).
 				WithErrorDetails(fmt.Sprintf("failed to rewrite ontology condition for resource, %s", err.Error()))
 		}
-		viewQuery.Filters = rewriteCondition
+		filterCondition = logics.CondCfgToFilterMap(rewriteCondition)
 	}
 	if objectType.DataSource == nil || objectType.DataSource.ID == "" {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
@@ -806,8 +762,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 	params := &interfaces.ResourceDataQueryParams{
 		NeedTotal:       query.NeedTotal,
 		Sort:            resourceSort,
-		SearchAfter:     query.SearchAfter,
-		FilterCondition: logics.CondCfgToFilterMap(viewQuery.Filters),
+		FilterCondition: filterCondition,
 		OutputFields:    outputFields,
 	}
 	if streamConsumer != nil {
@@ -821,7 +776,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 			page.IgnoreLocalIndex = &query.IgnoreLocalIndex
 		}
 		page.Paging = interfaces.ResourceDataPagingRequest{
-			Mode: interfaces.ResourceDataPagingModeCursor, Limit: interfaces.MAX_LIMIT,
+			Mode:         interfaces.ResourceDataPagingModeCursor,
 			KeepAliveSec: int(continuousScanCursorTTL / time.Second),
 		}
 		activeCursor := ""
@@ -892,12 +847,16 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		}
 	}
 	var resp *interfaces.DatasetQueryResponse
-	var nextOffset int
+	var nativePaging bool
+	pagingMode := interfaces.ResourceDataPagingModeSingle
+	if mode == objectReadPage && query.PagingMode != nil {
+		pagingMode = *query.PagingMode
+	}
 	if aggregate == nil {
 		// Preserve the established object-query source preference. Aggregate
 		// execution deliberately leaves physical source selection to Vega.
 		params.IgnoreLocalIndex = &query.IgnoreLocalIndex
-		resp, nextOffset, err = ots.queryResourcePage(ctx, objectType.DataSource.ID, query, params, stable, continuousScan)
+		resp, nativePaging, err = ots.queryResourcePage(ctx, objectType.DataSource.ID, query, params, pagingMode, stable, mode)
 	} else if aggregate.operation == "count_rows" && len(aggregate.groupBy) == 0 {
 		// Vega's existing need_total contract counts the authorized filtered
 		// resource rows. Only one detail row is requested and never returned to
@@ -960,7 +919,11 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		// Upgrading everything to 500 makes self-correctable problems such as unsupported operators or resources without built indexes look
 		// like service failures, preventing callers from self-correcting and sending manual investigation in the wrong direction.
 		if downstream, ok := interfaces.AsVegaDownstreamError(err); ok && downstream.IsClientError() {
-			return resourceQueryClientError(ctx, downstream, objectType.DataProperties)
+			clientErr := resourceQueryClientError(ctx, downstream, objectType.DataProperties)
+			if nativePaging && query.ResourceCursor != "" && downstream.StatusCode == http.StatusNotFound {
+				return clientErr.WithErrorDetails("Resource or cursor is unavailable. Restart the query without a cursor.")
+			}
+			return clientErr
 		}
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 			oerrors.OntologyQuery_ObjectType_InternalError_GetViewDataByIDFailed).
@@ -970,6 +933,8 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 			oerrors.OntologyQuery_ObjectType_InternalError_GetViewDataByIDFailed).WithErrorDetails("vega resource query returned nil")
 	}
+	resps.Warnings = resp.Warnings
+	resps.IsSorted = resp.IsSorted
 	if aggregate != nil {
 		if resp.IsApproximate != nil {
 			resps.IsApproximate = *resp.IsApproximate
@@ -1025,22 +990,32 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		return nil
 	}
 
+	if nativePaging {
+		if resp.Paging == nil && mode == objectReadFullScan {
+			return ots.objectResourceQueryError(ctx, fmt.Errorf("vega resource cursor returned no paging envelope"), objectType)
+		}
+		if resp.Paging != nil && resp.Paging.NextCursor != nil && *resp.Paging.NextCursor != "" {
+			resps.ResourceCursor = *resp.Paging.NextCursor
+			resps.ResourceCursorExpiry = resp.Paging.ExpiresAtSec
+		}
+	}
 	objects, err := ots.projectResourceObjectEntries(ctx, query, objectType, fieldPropMap, plan, resp.Entries)
 	if err != nil {
 		return err
 	}
 	resps.QuerySource = resp.QuerySource
 	resps.TotalCount = resp.TotalCount
-	resps.ResourceNextOffset = nextOffset
-	if resp.Paging != nil {
-		if resp.Paging.NextCursor != nil {
-			resps.ResourceCursor = *resp.Paging.NextCursor
-			resps.ResourceCursorExpiry = resp.Paging.ExpiresAtSec
-		}
-	} else {
-		resps.SearchAfter = resp.SearchAfter
-	}
 	resps.Datas = objects
+	if !nativePaging && mode == objectReadFullScan {
+		// A bounded single read can prove completeness with a known total or
+		// a short page. A full page without a total may hide more matches.
+		if query.NeedTotal && resp.TotalCount != nil {
+			offset := int64(query.Offset)
+			resps.Incomplete = *resp.TotalCount > offset && int64(len(resp.Entries)) < *resp.TotalCount-offset
+		} else {
+			resps.Incomplete = len(resp.Entries) >= query.Limit
+		}
+	}
 	return nil
 }
 
@@ -1091,110 +1066,47 @@ func (ots *objectTypeService) objectResourceQueryError(ctx context.Context, err 
 		WithErrorDetails("object resource query failed")
 }
 
-// vegaIndexResultWindow is Vega's bound on offset+limit for index-backed reads.
-const vegaIndexResultWindow = 10000
-
 // Metric-style scans consume cursor pages immediately. A short idle lifetime
 // bounds sessions left behind if a scan stops early at its row limit or fails.
 const continuousScanCursorTTL = 2 * time.Minute
 
-// queryResourcePage reads one page and returns the stateless next-row offset,
-// if any.
-//
-// A first page never opens a Vega cursor session. Sessions are held until the
-// final page or expiry and share one global limit, so one-shot callers (such as
-// MCP tool calls) that never continue would exhaust it and every later cursor
-// request would be rejected with 429. The session is opened only when a caller
-// actually asks for the next page, where search_after keeps deep index paging
-// beyond the offset window working.
+// queryResourcePage reads one page and reports whether it issued a Vega cursor request.
 func (ots *objectTypeService) queryResourcePage(ctx context.Context, resourceID string,
 	query *interfaces.ObjectQueryBaseOnObjectType, params *interfaces.ResourceDataQueryParams,
-	stable, continuousScan bool) (*interfaces.DatasetQueryResponse, int, error) {
-	if query.ResourceCursor != "" {
+	pagingMode interfaces.ResourceDataPagingMode, stable bool, mode objectReadMode) (*interfaces.DatasetQueryResponse, bool, error) {
+	cursorMode := pagingMode == interfaces.ResourceDataPagingModeCursor
+	if query.ResourceCursor != "" && (cursorMode || mode != objectReadPage) {
 		resp, err := ots.vba.QueryResourceData(ctx, resourceID, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.ResourceDataPagingRequest{Cursor: query.ResourceCursor},
 		})
-		return resp, 0, err
+		return resp, true, err
 	}
-	if query.ResourceOffset <= 0 {
-		if continuousScan && stable {
-			cursorParams := *params
-			cursorParams.Paging = interfaces.ResourceDataPagingRequest{
-				Mode: interfaces.ResourceDataPagingModeCursor, Limit: query.Limit,
-				Offset: query.Offset, KeepAliveSec: int(continuousScanCursorTTL / time.Second),
-			}
-			resp, err := ots.vba.QueryResourceData(ctx, resourceID, &cursorParams)
-			if err == nil || !isCursorPagingUnsupported(err) {
-				return resp, 0, err
-			}
+	if cursorMode || mode != objectReadPage && stable {
+		keepAlive := continuousScanCursorTTL
+		if cursorMode {
+			keepAlive = queryCursorTTL
 		}
-		return ots.querySingleResourcePage(ctx, resourceID, query, params, query.Offset, stable)
+		limit := 0 // Vega chooses the page size for a full scan.
+		if cursorMode {
+			limit = query.Limit
+		}
+		cursorParams := *params
+		cursorParams.Paging = interfaces.ResourceDataPagingRequest{
+			Mode: interfaces.ResourceDataPagingModeCursor, Limit: limit,
+			Offset: query.Offset, KeepAliveSec: int(keepAlive / time.Second),
+		}
+		resp, err := ots.vba.QueryResourceData(ctx, resourceID, &cursorParams)
+		if cursorMode || err == nil || !isCursorPagingUnsupported(err) {
+			return resp, true, err
+		}
 	}
 
-	// Past Vega's index window the page cannot be addressed by offset. Reopen
-	// the cursor at the first page's offset and continue past it, which yields
-	// the same rows the first page's session would have.
-	replay := query.ResourceOffset+query.Limit > vegaIndexResultWindow
-	start := query.ResourceOffset
-	if replay {
-		start = query.Offset
-	}
-	cursorParams := *params
-	cursorParams.Paging = interfaces.ResourceDataPagingRequest{
-		Mode:         interfaces.ResourceDataPagingModeCursor,
-		Limit:        query.Limit,
-		Offset:       start,
-		KeepAliveSec: int(queryCursorTTL / time.Second),
-	}
-	resp, err := ots.vba.QueryResourceData(ctx, resourceID, &cursorParams)
-	// Object-type bindings identify a Vega resource by ID but do not carry its
-	// category, and cursor paging is unavailable for some categories. Those
-	// keep paging by offset without any Vega state.
-	if err != nil && isCursorPagingUnsupported(err) {
-		return ots.querySingleResourcePage(ctx, resourceID, query, params, query.ResourceOffset, stable)
-	}
-	if err != nil || !replay || resp == nil {
-		return resp, 0, err
-	}
-	if resp.Paging == nil || resp.Paging.NextCursor == nil {
-		// The data shrank below the requested offset since the first page.
-		return &interfaces.DatasetQueryResponse{TotalCount: resp.TotalCount, QuerySource: resp.QuerySource,
-			Paging: &interfaces.ResourceDataPagingResponse{}}, 0, nil
-	}
-	resp, err = ots.vba.QueryResourceData(ctx, resourceID, &interfaces.ResourceDataQueryParams{
-		Paging: interfaces.ResourceDataPagingRequest{Cursor: *resp.Paging.NextCursor},
-	})
-	return resp, 0, err
-}
-
-func (ots *objectTypeService) querySingleResourcePage(ctx context.Context, resourceID string,
-	query *interfaces.ObjectQueryBaseOnObjectType, params *interfaces.ResourceDataQueryParams,
-	offset int, stable bool) (*interfaces.DatasetQueryResponse, int, error) {
 	singleParams := *params
 	singleParams.Paging = interfaces.ResourceDataPagingRequest{
-		Mode:   interfaces.ResourceDataPagingModeSingle,
-		Limit:  query.Limit,
-		Offset: offset,
+		Mode: interfaces.ResourceDataPagingModeSingle, Limit: query.Limit, Offset: query.Offset,
 	}
 	resp, err := ots.vba.QueryResourceData(ctx, resourceID, &singleParams)
-	if err != nil || resp == nil || !stable {
-		return resp, 0, err
-	}
-	return resp, nextResourceOffset(offset, query.Limit, query.NeedTotal, resp), nil
-}
-
-// nextResourceOffset reports whether a single page may have a successor. A full
-// page is treated as having one unless the total proves otherwise, so the last
-// continuation can be empty; that costs one read and holds no state.
-func nextResourceOffset(offset, limit int, needTotal bool, resp *interfaces.DatasetQueryResponse) int {
-	if limit <= 0 || len(resp.Entries) < limit {
-		return 0
-	}
-	next := offset + len(resp.Entries)
-	if needTotal && resp.TotalCount != nil && int64(next) >= *resp.TotalCount {
-		return 0
-	}
-	return next
+	return resp, false, err
 }
 
 func isCursorPagingUnsupported(err error) bool {
@@ -1332,7 +1244,7 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 	// would overload the downstream execution service.
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var processErrors []error
+	var failures []logicPropertyFailure
 	semaphore := make(chan struct{}, maxConcurrentLogicProperties)
 
 	launchProperty := func(i int, prop string, value any, logicProp *interfaces.LogicProperty) {
@@ -1355,7 +1267,9 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 					logger.Errorf("localized message rendering failed: %v", renderErr)
 				}
 				mu.Lock()
-				processErrors = append(processErrors, fmt.Errorf("%s: %w", localizedText, err))
+				failures = append(failures, logicPropertyFailure{
+					index: objIndex, property: propName, err: fmt.Errorf("%s: %w", localizedText, err),
+				})
 				mu.Unlock()
 				return
 			}
@@ -1378,23 +1292,16 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 	// Wait for all logical-property processing to complete.
 	wg.Wait()
 
-	// Check errors.
-	if len(processErrors) > 0 {
-		errors := make([]string, 0, len(processErrors))
-		for _, err := range processErrors {
-			errors = append(errors, err.Error())
-		}
-		return resps, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			oerrors.OntologyQuery_ObjectType_InternalError_ProcessLogicPropertiesFailed).
-			WithErrorDetails(strings.Join(errors, "; "))
+	if len(failures) > 0 {
+		return resps, logicPropertiesError(ctx, failures)
 	}
 
 	resps.Datas = datas
 	resps.ObjectType = objects.ObjectType
 	resps.TotalCount = objects.TotalCount
 	resps.QuerySource = objects.QuerySource
+	resps.IsSorted = objects.IsSorted
 	resps.RowFilterApplied = objects.RowFilterApplied
-	resps.SearchAfter = objects.SearchAfter
 	resps.Paging = objects.Paging
 	resps.Cursor = objects.Cursor
 	resps.EffectivePermissions = objects.EffectivePermissions
@@ -1403,34 +1310,114 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 }
 
 // processLogicProperty handles a single logical property and wraps the original processing logic.
+// logicPropertyFailure is one logic property of one object that could not be evaluated.
+type logicPropertyFailure struct {
+	index    int
+	property string
+	err      error
+}
+
+// logicPropertiesError answers a read in which some logic properties failed. When every failure
+// is the caller's own (a 4xx such as a parameter value the statement cannot use, a missing
+// dynamic parameter or a refused permission), the first one is answered as it is, with its
+// status and detail; any other failure makes the read an internal error listing all of them.
+func logicPropertiesError(ctx context.Context, failures []logicPropertyFailure) error {
+	sort.Slice(failures, func(i, j int) bool {
+		if failures[i].index != failures[j].index {
+			return failures[i].index < failures[j].index
+		}
+		return failures[i].property < failures[j].property
+	})
+	var first *httperrors.HTTPError
+	callerOnly := true
+	for _, failure := range failures {
+		var httpErr *httperrors.HTTPError
+		if !errors.As(failure.err, &httpErr) ||
+			httpErr.HTTPCode < http.StatusBadRequest || httpErr.HTTPCode >= http.StatusInternalServerError {
+			callerOnly = false
+			break
+		}
+		if first == nil {
+			first = httpErr
+		}
+	}
+	if callerOnly {
+		return first
+	}
+	messages := make([]string, 0, len(failures))
+	for _, failure := range failures {
+		messages = append(messages, failure.err.Error())
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		oerrors.OntologyQuery_ObjectType_InternalError_ProcessLogicPropertiesFailed).
+		WithErrorDetails(strings.Join(messages, "; "))
+}
+
 func (ots *objectTypeService) processLogicProperty(ctx context.Context,
-	knID, _, otID string,
+	knID, branch, _ string,
 	propName string,
 	propValue any,
 	logicProp *interfaces.LogicProperty,
 	dynamicParams map[string]map[string]any) (any, error) {
 
 	switch logicProp.Type {
-	case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-		return ots.handleToolProperty(ctx, knID, otID, propName, propValue, logicProp, dynamicParams)
+	case interfaces.LOGIC_PROPERTY_TYPE_CYPHER:
+		return ots.handleCypherProperty(ctx, knID, branch, propName, propValue, logicProp, dynamicParams)
 	default:
-		logger.Warnf("不支持的逻辑属性类型: %s", logicProp.Type)
+		logger.Warnf("Unsupported logic property type: %s", logicProp.Type)
 		return nil, nil
 	}
 }
 
-// handleToolProperty handles logic properties backed by ToolBox tools.
-func (ots *objectTypeService) handleToolProperty(ctx context.Context,
+// logicPropertyTimeout bounds one evaluation of a logic property.
+const logicPropertyTimeout = 300 * time.Second
+
+// handleCypherProperty evaluates a Cypher logic property of one instance: the statement runs in
+// bkn-backend as the caller, with the instance's values bound to its parameters. The result is
+// one scalar: no row is null, more than one row is an error.
+func (ots *objectTypeService) handleCypherProperty(ctx context.Context,
 	knID string,
-	objectTypeID string,
+	branch string,
 	propName string,
 	propValue any,
 	logicProp *interfaces.LogicProperty,
 	dynamicParams map[string]map[string]any) (any, error) {
 
-	toolValue := propValue.(interfaces.ToolProperty)
-	if _, dynamicParamExist := dynamicParams[propName]; !dynamicParamExist && len(toolValue.DynamicParams) > 0 {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired", map[string]any{"property": propName, "parameters": toolValue.DynamicParams})
+	cypherValue := propValue.(interfaces.CypherProperty)
+	if logicProp.DataSource == nil || strings.TrimSpace(logicProp.DataSource.Statement) == "" {
+		return nil, logicPropertyEvaluationError(ctx, propName, "the logic property has no statement")
+	}
+
+	arguments := make(map[string]any, len(cypherValue.Parameters)+len(cypherValue.Inputs))
+	for name, value := range cypherValue.Parameters {
+		if value == nil {
+			// The Cypher interface takes no null: an instance without the value has no result.
+			return nil, nil
+		}
+		argument, err := cypherArgument(value)
+		if err != nil {
+			return nil, logicPropertyEvaluationError(ctx, propName, fmt.Sprintf("parameter %s %v", name, err))
+		}
+		arguments[name] = argument
+	}
+	var missing []string
+	for _, input := range cypherValue.Inputs {
+		value, provided := dynamicParams[propName][input.Name]
+		if !provided || value == nil {
+			value = input.Default
+		}
+		if value == nil {
+			missing = append(missing, input.Name)
+			continue
+		}
+		argument, err := cypherArgument(value)
+		if err != nil {
+			return nil, logicPropertyEvaluationError(ctx, propName, fmt.Sprintf("parameter %s %v", input.Name, err))
+		}
+		arguments[input.Name] = argument
+	}
+	if len(missing) > 0 {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyDynamicParamsRequired", map[string]any{"property": propName, "parameters": missing})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
@@ -1439,170 +1426,77 @@ func (ots *objectTypeService) handleToolProperty(ctx context.Context,
 			WithErrorDetails(localizedText)
 	}
 
-	toolRequest := generateToolExecutionRequest(logicProp.Parameters, toolValue.Parameters, dynamicParams[propName])
-	request := interfaces.ToolExecutionRequest{
-		Header:  toolRequest.Header,
-		Query:   toolRequest.Query,
-		Body:    toolRequest.Body,
-		Path:    toolRequest.Path,
-		Timeout: 300,
-	}
-	if ots.proxy == nil {
+	if ots.omAccess == nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable,
 			oerrors.OntologyQuery_InternalError_CheckPermissionFailed).
-			WithErrorDetails("knowledge network proxy resolver is not configured")
+			WithErrorDetails("the knowledge network model service is not configured")
 	}
-	proxyContext, err := logics.ResolveDataProxy(ctx, ots.proxy, interfaces.TrustedProxyBinding{
-		KNID:      knID,
-		ChildType: interfaces.PermissionResourceTypeLogicProperty,
-		ChildID:   logicPropertyBindingID(knID, objectTypeID, propName),
-		TargetID:  logicProp.DataSource.BoxID,
-		Operation: interfaces.PermissionOperationExecute,
+	runCtx, cancel := context.WithTimeout(ctx, logicPropertyTimeout)
+	defer cancel()
+	result, err := ots.omAccess.RunCypher(runCtx, knID, branch, &interfaces.CypherQueryRequest{
+		Query: logicProp.DataSource.Statement, Parameters: arguments,
 	})
 	if err != nil {
-		return nil, err
+		// A refusal of the caller (permission, a version that is gone) keeps its status; the
+		// statement's own failure is reported with the reason bkn-backend gave.
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) {
+			return nil, httpErr
+		}
+		logger.Warnf("Evaluating logic property %s failed: %v", propName, err)
+		return nil, logicPropertyEvaluationError(ctx, propName, "the Cypher query failed")
 	}
-	var toolResult any
-	if proxyContext == nil {
-		// The draft or a history version: the tool runs with the caller's own permissions.
-		toolResult, err = ots.aoAccess.ExecuteTool(ctx, logicProp.DataSource.BoxID, logicProp.DataSource.ToolID, request)
-	} else {
-		toolResult, err = ots.aoAccess.ExecuteToolAsProxy(interfaces.WithTrustedProxyContext(ctx, proxyContext),
-			logicProp.DataSource.BoxID, logicProp.DataSource.ToolID, request)
-	}
-	if err != nil {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.ToolExecutionFailed", map[string]any{
-			"property": propName, "toolbox": logicProp.DataSource.BoxID, "tool": logicProp.DataSource.ToolID,
-			"error": "tool execution failed",
-		})
+	return scalarFromCypherResult(ctx, propName, result)
+}
+
+// scalarFromCypherResult reads the value of a logic property out of the rows its statement returned.
+func scalarFromCypherResult(ctx context.Context, propName string, result *interfaces.CypherQueryResult) (any, error) {
+	invalid := func(reason string) error {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyResultInvalid", map[string]any{"property": propName, "reason": reason})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, oerrors.OntologyQuery_ObjectType_InternalError_ExecuteToolFailed).WithErrorDetails(localizedText)
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+			oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed).WithErrorDetails(localizedText)
 	}
-
-	if logicProp.DataSource.ResultPath != "" {
-		toolResult, err = jsonpath.Get(logicProp.DataSource.ResultPath, toolResult)
-		if err != nil {
-			logger.Warnf("extract tool result with path %q failed for logic property %s",
-				logicProp.DataSource.ResultPath, propName)
-			return nil, nil
-		}
+	if result == nil || len(result.Columns) != 1 {
+		return nil, invalid("the statement must return one column")
 	}
-
-	return toolResult, nil
+	switch len(result.Entries) {
+	case 0:
+		return nil, nil
+	case 1:
+	default:
+		return nil, invalid(fmt.Sprintf("the statement returned %d rows; aggregate it to one row", len(result.Entries)))
+	}
+	value := result.Entries[0][result.Columns[0].Name]
+	switch value.(type) {
+	case map[string]any, []any:
+		return nil, invalid("the column holds an object or a list")
+	}
+	return value, nil
 }
 
-// logicPropertyBindingID mirrors BKN's published-model projection key. The
-// opaque value keeps the object type/property tuple safe for an HTTP header.
-func logicPropertyBindingID(knID, objectTypeID, propertyName string) string {
-	propertyKey := strings.Join([]string{objectTypeID, propertyName}, "\x00")
-	digest := sha256.Sum256([]byte(strings.Join([]string{
-		knID, interfaces.PermissionResourceTypeLogicProperty, propertyKey,
-	}, "\x00")))
-	return hex.EncodeToString(digest[:])
+func logicPropertyEvaluationError(ctx context.Context, propName, reason string) error {
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.LogicPropertyEvaluationFailed", map[string]any{"property": propName, "error": reason})
+	if renderErr != nil {
+		logger.Errorf("localized message rendering failed: %v", renderErr)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		oerrors.OntologyQuery_ObjectType_InternalError_EvaluateLogicPropertyFailed).WithErrorDetails(localizedText)
 }
 
-func generateToolExecutionRequest(configParams []interfaces.Parameter, parameters map[string]any,
-	dynamicParams map[string]any) interfaces.ToolExecutionRequest {
-
-	toolExecRequest := interfaces.ToolExecutionRequest{
-		Header: map[string]any{},
-		Query:  map[string]any{},
-		Body:   map[string]any{},
-		Path:   map[string]any{},
-	}
-
-	// First process all parameters and build the base structure.
-	for _, param := range configParams {
-		var value any
-
-		if param.ValueFrom == interfaces.VALUE_FROM_INPUT {
-			// Dynamic input parameters are obtained from dynamicParameterMap.
-			value = getNestedValue(dynamicParams, param.Name)
-		} else {
-			// Fixed-value parameters are obtained from parameterMap.
-			value = getNestedValue(parameters, param.Name)
-		}
-
-		// Assign to different groups by source.
-		switch strings.ToLower(param.Source) {
-		case interfaces.PARAMETER_HEADER:
-			setNestedValue(toolExecRequest.Header, param.Name, value)
-		case interfaces.PARAMETER_QUERY:
-			setNestedValue(toolExecRequest.Query, param.Name, value)
-		case interfaces.PARAMETER_BODY:
-			setNestedValue(toolExecRequest.Body, param.Name, value)
-		case interfaces.PARAMETER_PATH:
-			setNestedValue(toolExecRequest.Path, param.Name, value)
-		}
-	}
-	return toolExecRequest
-}
-
-// getNestedValue gets the value of a nested field from a map.
-func getNestedValue(data map[string]any, key string) any {
-	if data == nil {
-		return nil
-	}
-
-	// If the key contains dots, it represents a nested field.
-	if strings.Contains(key, ".") {
-		parts := strings.Split(key, ".")
-		current := data
-
-		for i, part := range parts {
-			if i == len(parts)-1 {
-				// Last part; return the value.
-				return current[part]
-			}
-
-			// Middle part; continue descending.
-			if next, ok := current[part].(map[string]any); ok {
-				current = next
-			} else {
-				return nil
-			}
-		}
-	}
-
-	return data[key]
-}
-
-// setNestedValue sets a nested field value in a map.
-func setNestedValue(target map[string]any, key string, value any) {
-	if value == nil {
-		return
-	}
-
-	// If the key contains dots, a nested field needs to be set.
-	if strings.Contains(key, ".") {
-		parts := strings.Split(key, ".")
-		current := target
-
-		for i, part := range parts {
-			if i == len(parts)-1 {
-				// Last part; set the value.
-				current[part] = value
-				return
-			}
-
-			// Middle part; ensure the map exists.
-			if _, exists := current[part]; !exists {
-				current[part] = make(map[string]any)
-			}
-
-			// Type assert and continue descending.
-			if next, ok := current[part].(map[string]any); ok {
-				current = next
-			} else {
-				// If the type does not match, overwrite it with a new map.
-				current[part] = make(map[string]any)
-				current = current[part].(map[string]any)
-			}
-		}
-	} else {
-		// Set simple fields directly.
-		target[key] = value
+// cypherArgument turns a value read from an instance or sent by a caller into something the
+// Cypher interface binds: a string, a number or a boolean.
+func cypherArgument(value any) (any, error) {
+	switch typed := value.(type) {
+	case string, bool, json.Number, int, int32, int64, uint, uint32, uint64, float32, float64:
+		return typed, nil
+	case time.Time:
+		return typed.Format(time.RFC3339Nano), nil
+	case []byte:
+		return string(typed), nil
+	default:
+		return nil, fmt.Errorf("is %T; a parameter must be a string, a number or a boolean", value)
 	}
 }

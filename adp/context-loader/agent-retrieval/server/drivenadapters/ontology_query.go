@@ -48,30 +48,13 @@ const (
 	// into this format string: the set is no longer fixed (exclude_system_properties
 	// repeats, ignore_local_index is conditional), and ot_id reaches us straight
 	// from an agent, so an unescaped "?" or "&" in it would smuggle parameters into
-	// the downstream request — the same hazard queryMetricDataURI documents below.
+	// the downstream request — so it is escaped at call time.
 	queryObjectInstancesURI  = "/in/v1/knowledge-networks/%s/object-types/%s"
 	queryObjectTypeSchemaURI = "/in/v1/knowledge-networks/%s/object-types/%s/schema"
 	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/object-types/:ot_id/properties
 	queryLogicPropertiesURI = "/in/v1/knowledge-networks/%s/object-types/%s/properties"
-	// https://{host}:{port}/api/ontology-query/v1/knowledge-networks/:kn_id/action-types/:at_id
-	queryActionsURI = "/in/v1/knowledge-networks/%s/action-types/%s"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-types/:at_id/execute
-	executeActionsURI = "/in/v1/knowledge-networks/%s/action-types/%s/execute"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-executions/:execution_id
-	getActionExecutionURI = "/in/v1/knowledge-networks/%s/action-executions/%s"
-	getActionLogURI       = "/in/v1/knowledge-networks/%s/action-logs/%s"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/action-logs
-	listActionExecutionsURI = "/in/v1/knowledge-networks/%s/action-logs"
 	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/subgraph
 	queryInstanceSubgraphURI = "/in/v1/knowledge-networks/%s/subgraph"
-	// https://{host}:{port}/api/ontology-query/in/v1/knowledge-networks/:kn_id/object-metrics/:metric_id/data
-	//
-	// Both ids are escaped at call time: metric_id arrives straight from an agent
-	// (the tool schema constrains it to a string and nothing more), and an
-	// unescaped one carrying "?" or "&" would smuggle query parameters — branch
-	// and fill_null among them — into the downstream request.
-	queryMetricDataURI        = "/in/v1/knowledge-networks/%s/object-metrics/%s/data"
-	drillThroughMetricDataURI = "/in/v1/knowledge-networks/%s/object-metrics/%s/data/drill-through"
 )
 
 func metricBranch(branch string) string {
@@ -132,7 +115,11 @@ func (o *ontologyQueryClient) GetObjectTypeSchemaBranch(ctx context.Context, knI
 	_, respBody, err := o.httpClient.GetBytes(ctx, target, nil, header)
 	if err != nil {
 		o.logger.WithContext(ctx).Warnf("[OntologyQuery#GetObjectTypeSchema] kn=%s ot=%s failed: %v", knID, otID, err)
-		return nil, classifyQueryError(ctx, err)
+		classified := classifyQueryError(ctx, err)
+		if objectTypeSchemaGone(err) {
+			return nil, &interfaces.ObjectTypeSchemaGoneError{Err: classified}
+		}
+		return nil, classified
 	}
 
 	resp := &interfaces.ObjectTypeSchemaResp{}
@@ -202,9 +189,7 @@ func (o *ontologyQueryClient) QueryObjectInstances(ctx context.Context, req *int
 	// Expand the flat `filters` sugar into a nested condition before forwarding.
 	expandFilters(req)
 
-	// need_total is a body field, not a query parameter, and it is not optional here:
-	// without it ontology-query omits total_count, leaving the caller able to tell
-	// "is there a next page" but not "how many matched at all".
+	// Ask for a total when the resource can provide one.
 	req.NeedTotal = true
 
 	uri := fmt.Sprintf(queryObjectInstancesURI, url.PathEscape(req.KnID), url.PathEscape(req.OtID))
@@ -235,7 +220,6 @@ func (o *ontologyQueryClient) QueryObjectInstances(ctx context.Context, req *int
 		err = infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, err.Error())
 		return
 	}
-	resolveTotalCount(req, resp)
 	return
 }
 
@@ -250,34 +234,6 @@ func ontologyQueryIdentity(target string, body any) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
 }
 
-// resolveTotalCount recovers the "zero hits" case that the wire format cannot carry.
-//
-// ontology-query's Objects.TotalCount is `json:"total_count,omitempty"`, so a real
-// total of 0 is dropped before it ever reaches us — indistinguishable, in the body
-// alone, from the total not having been computed. The request tells them apart:
-// need_total is forced on for every call, and the only thing downstream does with it
-// is turn it off when the cursor carries a downstream search position. So
-// with no cursor in the request, an absent total means the count ran and came back 0;
-// with a cursor, it means no count ran and the caller must not read it as 0.
-func resolveTotalCount(req *interfaces.QueryObjectInstancesReq, resp *interfaces.QueryObjectInstancesResp) {
-	if resp == nil {
-		return
-	}
-	hasCursor := req != nil && req.Cursor != ""
-	resp.TotalCount = resolveAbsentTotal(hasCursor, resp.TotalCount)
-}
-
-// ResolveAbsentTotal is the reusable form of the inference above: subgraph exploration uses the same downstream path.
-// (The starting point object type also passes BuildDslQuery). The three-state semantics must be exactly the same as the object query, otherwise the same.
-// The same "missing" state must not have different meanings in the two tools; that would be worse than not handling it.
-func resolveAbsentTotal(hasCursor bool, total *int64) *int64 {
-	if total != nil || hasCursor {
-		return total
-	}
-	zero := int64(0)
-	return &zero
-}
-
 // classifyQueryError re-classifies a downstream client error (4xx) from
 // ontology-query. The shared HTTP client flattens every non-2xx into
 // CommonExternalServerError ("dependency service error"), which mislabels a caller mistake
@@ -285,6 +241,10 @@ func resolveAbsentTotal(hasCursor bool, total *int64) *int64 {
 // ("OntologyQuery.InvalidParameter.Condition: left field is not a vector field")
 // — as a dependency outage, so the caller cannot tell "my query is wrong" from
 // "the service is down".
+//
+// When the downstream body is its standard error envelope (non-empty error_code),
+// the caller gets that envelope as it is (infraErr.DownstreamError); the rest of
+// this comment describes what is returned when it is not.
 //
 // A 4xx is the caller's, so re-map it away from the dependency-error class while
 // PRESERVING the downstream status code: a 400 stays a BadRequest, a 404 stays a
@@ -301,10 +261,46 @@ func resolveAbsentTotal(hasCursor bool, total *int64) *int64 {
 // fix is to surface it clearly rather than guess here.
 func classifyQueryError(ctx context.Context, err error) error {
 	var he *httperrors.HTTPError
-	if errors.As(err, &he) && he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
-		return infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
+	if !errors.As(err, &he) {
+		return err
 	}
-	return err
+	// The error kept for in-process classifiers: a 4xx is the caller's, a 5xx
+	// stays the error the shared client returned, dependency error and body
+	// included, which the permission filter reads to degrade one object type.
+	legacy := err
+	if he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
+		legacy = infraErr.DefaultHTTPError(ctx, he.HTTPCode, downstreamErrorDetails(err))
+	}
+	// A downstream standard error envelope reaches the caller as it is.
+	var dependency *infraErr.DependencyError
+	if errors.As(err, &dependency) {
+		if downstream := infraErr.NewDownstreamError(he.HTTPCode, dependency.Body, legacy); downstream != nil {
+			return downstream
+		}
+	}
+	return legacy
+}
+
+// objectTypeSchemaGoneCode is ontology-query's answer to a schema read of an
+// object type it cannot find in the network.
+const objectTypeSchemaGoneCode = "OntologyQuery.ObjectType.ObjectTypeNotFound"
+
+// objectTypeSchemaGone reports a schema read ontology-query answered 404 with
+// objectTypeSchemaGoneCode. Any other 404 -- another code, or no ontology-query
+// envelope at all, as from a missing route -- is not one.
+func objectTypeSchemaGone(err error) bool {
+	var he *httperrors.HTTPError
+	if !errors.As(err, &he) || he.HTTPCode != http.StatusNotFound {
+		return false
+	}
+	var dependency *infraErr.DependencyError
+	if !errors.As(err, &dependency) || len(dependency.Body) == 0 {
+		return false
+	}
+	var envelope struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return jsoncodec.Unmarshal(dependency.Body, &envelope) == nil && envelope.ErrorCode == objectTypeSchemaGoneCode
 }
 
 // downstreamErrorDetails is what a caller needs from a downstream 4xx, as
@@ -345,29 +341,6 @@ func downstreamErrorDetails(err error) any {
 		return he.ErrorDetails
 	}
 	return he.Error()
-}
-
-// classifyActionError maps a downstream ontology-query failure on the action
-// endpoints, which carry an operation-specific "dependency unavailable" detail.
-//
-// A 4xx is the caller's or the model's fault, so classifyQueryError surfaces it
-// verbatim; only a 5xx or a transport error is a real dependency fault and keeps
-// the localized fallback detail.
-//
-// Without the split, a modelling error reached the caller as an outage: an action
-// type bound to an object type with no data source makes ontology-query answer 400
-// "对象类 X 未绑定数据源", and get_action_info reported that as 502 "依赖服务不可用",
-// pointing triage at pod health instead of at the knowledge network. See #1225.
-func classifyActionError(ctx context.Context, err error, fallbackDetailKey string) error {
-	var he *httperrors.HTTPError
-	if errors.As(err, &he) && he.HTTPCode >= http.StatusBadRequest && he.HTTPCode < http.StatusInternalServerError {
-		return classifyQueryError(ctx, err)
-	}
-	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail."+fallbackDetailKey, map[string]any{})
-	if renderErr != nil {
-		logger.Errorf("localized message rendering failed: %v", renderErr)
-	}
-	return infraErr.DefaultHTTPError(ctx, http.StatusBadGateway, localizedText)
 }
 
 // withFunctionRuntimeCredential forwards the caller's own credential, so a
@@ -418,232 +391,6 @@ func (o *ontologyQueryClient) QueryLogicProperties(ctx context.Context, req *int
 	return resp, nil
 }
 
-// QueryActions queries actions.
-func (o *ontologyQueryClient) QueryActions(ctx context.Context, req *interfaces.QueryActionsRequest) (resp *interfaces.QueryActionsResponse, err error) {
-	uri := fmt.Sprintf(queryActionsURI, url.PathEscape(req.KnID), url.PathEscape(req.AtID))
-	url := fmt.Sprintf("%s%s", o.baseURL, uri)
-	if req.IncludeTypeInfo {
-		url += "?include_type_info=true"
-	}
-
-	// Build the request body.
-	body := map[string]any{
-		"_instance_identities": req.InstanceIdentities,
-	}
-	if req.RelationTarget != nil {
-		body["relation_target"] = req.RelationTarget
-	}
-	if len(req.ObjectInput) > 0 {
-		body["object_input"] = req.ObjectInput
-	}
-
-	// Log the request.
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#QueryActions] URL: %s, explicit_target_count: %d", url, len(req.InstanceIdentities))
-
-	header := common.GetHeaderForChildOperation(ctx, "ontology.action.query", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	header["x-http-method-override"] = "GET"
-
-	_, respBody, err := o.httpClient.PostBytes(ctx, url, header, body)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#QueryActions] Request failed, err: %v", err)
-		return nil, classifyActionError(ctx, err, "ActionQueryRequestFailed")
-	}
-
-	resp = &interfaces.QueryActionsResponse{}
-	err = jsoncodec.Unmarshal(respBody, resp)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#QueryActions] Unmarshal failed, body: %s, err: %v", string(respBody), err)
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ActionQueryResponseInvalid", map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		err = infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, localizedText)
-		return nil, err
-	}
-
-	// Log the response.
-	respJSON, _ := jsoncodec.Marshal(resp)
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#QueryActions] Response: %s", string(respJSON))
-
-	return resp, nil
-}
-
-// ExecuteActions executes actions asynchronously and returns execution_id.
-func (o *ontologyQueryClient) ExecuteActions(ctx context.Context, req *interfaces.ExecuteActionsRequest) (resp *interfaces.ExecuteActionsResponse, err error) {
-	uri := fmt.Sprintf(executeActionsURI, url.PathEscape(req.KnID), url.PathEscape(req.AtID))
-	url := fmt.Sprintf("%s%s", o.baseURL, uri)
-
-	// Buildrequest body (real execution, carries dynamic parameters; does not set method-override, so it is a real POST)
-	// Every execution the Context Loader starts is started by an Agent: ontology-query records
-	// it as such, so the execution history and audit tell it from one a person started.
-	body := map[string]any{
-		"_instance_identities": req.InstanceIdentities,
-		"trigger_type":         interfaces.ActionTriggerTypeAgent,
-	}
-	if req.RelationTarget != nil {
-		body["relation_target"] = req.RelationTarget
-	}
-	if len(req.ObjectInput) > 0 {
-		body["object_input"] = req.ObjectInput
-	}
-	if len(req.DynamicParams) > 0 {
-		body["dynamic_params"] = req.DynamicParams
-	}
-	if req.GovernanceRequestID != "" {
-		body["governance_request_id"] = req.GovernanceRequestID
-	}
-	if req.GovernancePermitID != "" {
-		body["governance_permit_id"] = req.GovernancePermitID
-	}
-	if req.GovernancePlanDigest != "" {
-		body["governance_plan_digest"] = req.GovernancePlanDigest
-	}
-
-	// Record request logs (desensitization: dynamic_params is any tool input and may contain sensitive values such as tokens/passwords.
-	// Only the parameter name and instance number are recorded, and parameter values are not output. See PR #379 review P1)
-	dynamicParamKeys := make([]string, 0, len(req.DynamicParams))
-	for k := range req.DynamicParams {
-		dynamicParamKeys = append(dynamicParamKeys, k)
-	}
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#ExecuteActions] URL: %s, instances: %d, dynamic_param_keys: %v",
-		url, len(req.InstanceIdentities), dynamicParamKeys)
-
-	header := common.GetHeaderForChildOperation(ctx, "ontology.action.execute", 1)
-	header = withVerifiedApplicationPrincipal(ctx, header)
-	withFunctionRuntimeCredential(ctx, header)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-
-	_, respBody, err := o.httpClient.PostBytes(ctx, url, header, body)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#ExecuteActions] Request failed, err: %v", err)
-		// Preserve 4xx (e.g. 409 DuplicateExecution) so Agents see "duplicate rejected"
-		// rather than a generic bad-gateway / silent empty success.
-		return nil, classifyQueryError(ctx, err)
-	}
-
-	resp = &interfaces.ExecuteActionsResponse{}
-	err = jsoncodec.Unmarshal(respBody, resp)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#ExecuteActions] Unmarshal failed, body: %s, err: %v", string(respBody), err)
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ActionExecutionResponseInvalid", map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		err = infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, localizedText)
-		return nil, err
-	}
-
-	// Log the response.
-	respJSON, _ := jsoncodec.Marshal(resp)
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#ExecuteActions] Response: %s", string(respJSON))
-
-	return resp, nil
-}
-
-// GetActionExecution queries the status and result of a single action execution.
-func (o *ontologyQueryClient) GetActionExecution(ctx context.Context, req *interfaces.GetActionExecutionRequest) (map[string]any, error) {
-	uri := fmt.Sprintf(getActionExecutionURI, url.PathEscape(req.KnID), url.PathEscape(req.ExecutionID))
-	if req.ResultsLimit != nil || req.ResultsOffset != nil {
-		uri = fmt.Sprintf(getActionLogURI, url.PathEscape(req.KnID), url.PathEscape(req.ExecutionID))
-		query := url.Values{}
-		if req.ResultsLimit != nil {
-			query.Set("results_limit", strconv.Itoa(*req.ResultsLimit))
-		}
-		if req.ResultsOffset != nil {
-			query.Set("results_offset", strconv.Itoa(*req.ResultsOffset))
-		}
-		uri += "?" + query.Encode()
-	}
-	reqURL := fmt.Sprintf("%s%s", o.baseURL, uri)
-
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#GetActionExecution] URL: %s", reqURL)
-
-	header := common.GetHeaderForChildOperation(ctx, "ontology.action_execution.get", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-
-	_, respBody, err := o.httpClient.GetBytes(ctx, reqURL, nil, header)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#GetActionExecution] Request failed, err: %v", err)
-		return nil, classifyActionError(ctx, err, "ActionExecutionLookupFailed")
-	}
-
-	result := map[string]any{}
-	if err = jsoncodec.Unmarshal(respBody, &result); err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#GetActionExecution] Unmarshal failed, body: %s, err: %v", string(respBody), err)
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ActionExecutionLookupResponseInvalid", map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		return nil, infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, localizedText)
-	}
-
-	return result, nil
-}
-
-// ListActionExecutions lists action execution history with filters and pagination.
-func (o *ontologyQueryClient) ListActionExecutions(ctx context.Context, req *interfaces.ListActionExecutionsRequest) (map[string]any, error) {
-	uri := fmt.Sprintf(listActionExecutionsURI, url.PathEscape(req.KnID))
-	reqURL := fmt.Sprintf("%s%s", o.baseURL, uri)
-
-	query := url.Values{}
-	if req.ActionTypeID != "" {
-		query.Set("action_type_id", req.ActionTypeID)
-	}
-	if req.Status != "" {
-		query.Set("status", req.Status)
-	}
-	if req.TriggerType != "" {
-		query.Set("trigger_type", req.TriggerType)
-	}
-	if req.StartTimeFrom > 0 {
-		query.Set("start_time_from", strconv.FormatInt(req.StartTimeFrom, 10))
-	}
-	if req.StartTimeTo > 0 {
-		query.Set("start_time_to", strconv.FormatInt(req.StartTimeTo, 10))
-	}
-	if req.Offset > 0 {
-		query.Set("offset", strconv.Itoa(req.Offset))
-	}
-	if req.Limit > 0 {
-		query.Set("limit", strconv.Itoa(req.Limit))
-	}
-	// Cursor pagination: downstream action-logs receives a comma-separated string search_after (GET query),.
-	// Therefore, the search_after array returned from the previous page is separated by commas and forwarded.
-	if len(req.SearchAfter) > 0 {
-		parts := make([]string, 0, len(req.SearchAfter))
-		for _, v := range req.SearchAfter {
-			parts = append(parts, fmt.Sprintf("%v", v))
-		}
-		query.Set("search_after", strings.Join(parts, ","))
-	}
-	// Return the total count by default to support pagination.
-	query.Set("need_total", "true")
-
-	o.logger.WithContext(ctx).Debugf("[OntologyQuery#ListActionExecutions] URL: %s?%s", reqURL, query.Encode())
-
-	header := common.GetHeaderForChildOperation(ctx, "ontology.action_execution.list", 1)
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-
-	_, respBody, err := o.httpClient.GetBytes(ctx, reqURL, query, header)
-	if err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#ListActionExecutions] Request failed, err: %v", err)
-		return nil, classifyActionError(ctx, err, "ActionExecutionHistoryRequestFailed")
-	}
-
-	result := map[string]any{}
-	if err = jsoncodec.Unmarshal(respBody, &result); err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#ListActionExecutions] Unmarshal failed, body: %s, err: %v", string(respBody), err)
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.ActionExecutionHistoryResponseInvalid", map[string]any{})
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		return nil, infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, localizedText)
-	}
-
-	return result, nil
-}
-
 // ExploreSubgraph source-based exploratory subgraph query.
 //
 // It uses the same downstream endpoint as QueryInstanceSubgraph. The only difference is query_type:
@@ -656,7 +403,7 @@ func (o *ontologyQueryClient) ExploreSubgraph(ctx context.Context, req *interfac
 		return nil, err
 	}
 
-	// Same as object query: need_total is not an option for the caller. Without it, the total number of starting object types cannot be obtained.
+	// Ask for the total of the starting objects when the resource can provide it.
 	req.NeedTotal = true
 
 	uri := fmt.Sprintf(queryInstanceSubgraphURI, url.PathEscape(req.KnID))
@@ -695,8 +442,6 @@ func (o *ontologyQueryClient) ExploreSubgraph(ctx context.Context, req *interfac
 		}
 		return nil, infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, localizedText)
 	}
-	resp.TotalCount = resolveAbsentTotal(len(req.SearchAfter) > 0, resp.TotalCount)
-
 	return resp, nil
 }
 
@@ -753,73 +498,5 @@ func (o *ontologyQueryClient) QueryInstanceSubgraph(ctx context.Context, req *in
 		return nil, err
 	}
 
-	return resp, nil
-}
-
-// QueryMetricData calculates the number based on the metric's own semantics (step 3 of the OT-first path).
-//
-// Take the ontology-query internal route, the same posture as QueryLogicProperties: account information comes with the header.
-// Pass through, authorization is determined downstream.
-func (o *ontologyQueryClient) QueryMetricData(ctx context.Context, knID, branch, metricID string, version int,
-	req *interfaces.ObjectMetricQuery) (resp *interfaces.MetricQueryDownstreamResp, err error) {
-	if version < 1 {
-		return nil, fmt.Errorf("object metric version must be positive")
-	}
-	uri := fmt.Sprintf(queryMetricDataURI, url.PathEscape(knID), url.PathEscape(metricID))
-	query := url.Values{}
-	query.Set("branch", metricBranch(branch))
-	query.Set("version", strconv.Itoa(version))
-	target := fmt.Sprintf("%s%s?%s", o.baseURL, uri, query.Encode())
-
-	if req == nil {
-		req = &interfaces.ObjectMetricQuery{}
-	}
-	header := withVerifiedApplicationPrincipal(ctx, common.GetHeaderForChildOperationIdentity(ctx, "ontology.metric.query", ontologyQueryIdentity(uri+"?"+query.Encode(), req)))
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	_, respBody, err := o.httpClient.PostBytes(ctx, target, header, req)
-	if err != nil {
-		o.logger.WithContext(ctx).Warnf("[OntologyQuery#QueryMetricData] kn=%s metric=%s failed: %v", knID, metricID, err)
-		// The metric does not exist/the parameters are invalid. It is the caller's fault. Don't mix dependency faults into it.
-		return nil, classifyQueryError(ctx, err)
-	}
-
-	resp = &interfaces.MetricQueryDownstreamResp{}
-	if err = jsoncodec.Unmarshal(respBody, resp); err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#QueryMetricData] invalid response: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, err.Error())
-	}
-	return resp, nil
-}
-
-// DrillThroughMetricData resolves a server-issued bucket to authorized source objects.
-func (o *ontologyQueryClient) DrillThroughMetricData(ctx context.Context, knID, branch, metricID string, version int,
-	req *interfaces.MetricDrillThroughReq) (resp *interfaces.MetricDrillThroughResp, err error) {
-	if version < 1 || req == nil {
-		return nil, fmt.Errorf("a published metric version and drill-through request are required")
-	}
-	uri := fmt.Sprintf(drillThroughMetricDataURI, url.PathEscape(knID), url.PathEscape(metricID))
-	query := url.Values{}
-	query.Set("branch", metricBranch(branch))
-	query.Set("version", strconv.Itoa(version))
-	target := fmt.Sprintf("%s%s?%s", o.baseURL, uri, query.Encode())
-	body := struct {
-		Query     interfaces.ObjectMetricQuery `json:"query"`
-		BucketKey string                       `json:"bucket_key"`
-		PageSize  int                          `json:"page_size,omitempty"`
-		Cursor    string                       `json:"cursor,omitempty"`
-	}{Query: req.Query, BucketKey: req.BucketKey, PageSize: req.PageSize, Cursor: req.Cursor}
-	header := withVerifiedApplicationPrincipal(ctx, common.GetHeaderForChildOperationIdentity(ctx,
-		"ontology.metric.drill-through", ontologyQueryIdentity(uri+"?"+query.Encode(), body)))
-	header[rest.ContentTypeKey] = rest.ContentTypeJSON
-	_, respBody, err := o.httpClient.PostBytes(ctx, target, header, body)
-	if err != nil {
-		o.logger.WithContext(ctx).Warnf("[OntologyQuery#DrillThroughMetricData] kn=%s metric=%s failed: %v", knID, metricID, err)
-		return nil, classifyQueryError(ctx, err)
-	}
-	resp = &interfaces.MetricDrillThroughResp{}
-	if err = jsoncodec.Unmarshal(respBody, resp); err != nil {
-		o.logger.WithContext(ctx).Errorf("[OntologyQuery#DrillThroughMetricData] invalid response: %v", err)
-		return nil, infraErr.DefaultHTTPError(ctx, http.StatusInternalServerError, err.Error())
-	}
 	return resp, nil
 }

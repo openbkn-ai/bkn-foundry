@@ -156,6 +156,8 @@ paths:
                 $ref: '#/components/schemas/FastApiError'
       description: Current route signature. Successful results are returned by the controller without
         a FastAPI response_model; no fixed response object is enforced at this route.
+        `output_tokens` must be non-zero when `billing_type` is 1 and zero when `billing_type` is 0;
+        otherwise the service returns 400.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /model-quota/{conf_id}:
     get:

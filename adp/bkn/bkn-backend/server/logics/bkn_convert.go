@@ -70,15 +70,7 @@ func ToADPObjectType(knID string, branch string, bknObj *bknsdk.BknObjectType) *
 		KNID:      knID,
 		Branch:    branch,
 	}
-	if bknObj.Event != nil {
-		adpObj.Event = &interfaces.ObjectTypeEvent{
-			Source:       bknObj.Event.Source,
-			Subject:      bknObj.Event.Subject,
-			Severity:     bknObj.Event.Severity,
-			MergeHours:   bknObj.Event.MergeHours,
-			HandlingNote: bknObj.Event.HandlingNote,
-		}
-	}
+	adpObj.Event = ToADPEvent(bknObj.Event)
 
 	// Convert DataSource.
 	if bknObj.DataSource != nil {
@@ -109,6 +101,7 @@ func ToADPObjectType(knID string, branch string, bknObj *bknsdk.BknObjectType) *
 				BoxID:      lp.DataSource.BoxID,
 				ToolID:     lp.DataSource.ToolID,
 				ResultPath: lp.DataSource.ResultPath,
+				Statement:  lp.DataSource.Statement,
 			}
 		}
 
@@ -157,15 +150,7 @@ func ToBKNObjectType(adpObj *interfaces.ObjectType) *bknsdk.BknObjectType {
 		DisplayKey:     adpObj.DisplayKey,
 		IncrementalKey: adpObj.IncrementalKey,
 	}
-	if adpObj.Event != nil {
-		bknObj.Event = &bknsdk.ObjectTypeEvent{
-			Source:       adpObj.Event.Source,
-			Subject:      adpObj.Event.Subject,
-			Severity:     adpObj.Event.Severity,
-			MergeHours:   adpObj.Event.MergeHours,
-			HandlingNote: adpObj.Event.HandlingNote,
-		}
-	}
+	bknObj.Event = ToBKNEvent(adpObj.Event)
 
 	// Convert DataSource.
 	if adpObj.DataSource != nil {
@@ -196,6 +181,7 @@ func ToBKNObjectType(adpObj *interfaces.ObjectType) *bknsdk.BknObjectType {
 				BoxID:      adpLP.DataSource.BoxID,
 				ToolID:     adpLP.DataSource.ToolID,
 				ResultPath: adpLP.DataSource.ResultPath,
+				Statement:  adpLP.DataSource.Statement,
 			}
 		}
 
@@ -1015,4 +1001,83 @@ func ValueTypeReferences(objectTypes []*interfaces.ObjectType, vtID string) []in
 		}
 	}
 	return refs
+}
+
+// ToBKNEvent is the event configuration of an event class as the specification has it, which its
+// checks read; nil for nil.
+func ToBKNEvent(event *interfaces.ObjectTypeEvent) *bknsdk.ObjectTypeEvent {
+	if event == nil {
+		return nil
+	}
+	spec := &bknsdk.ObjectTypeEvent{
+		Source:       event.Source,
+		Subject:      event.Subject,
+		Severity:     event.Severity,
+		MergeHours:   event.MergeHours,
+		HandlingNote: event.HandlingNote,
+	}
+	for _, handling := range event.Handlings {
+		spec.Handlings = append(spec.Handlings, bknsdk.EventHandling{
+			ActionTypeID: handling.ActionTypeID, Mode: handling.Mode, Parameters: toBKNHandlingParameters(handling.Parameters),
+		})
+	}
+	if escalation := event.Escalation; escalation != nil {
+		spec.Escalation = &bknsdk.EventEscalation{AfterHours: escalation.AfterHours, Severity: escalation.Severity}
+		if action := escalation.Action; action != nil {
+			spec.Escalation.Action = &bknsdk.EventEscalationAction{
+				ActionTypeID: action.ActionTypeID, Parameters: toBKNHandlingParameters(action.Parameters),
+			}
+		}
+	}
+	return spec
+}
+
+// ToADPEvent is the event configuration of an event class as the platform keeps it; nil for nil.
+func ToADPEvent(spec *bknsdk.ObjectTypeEvent) *interfaces.ObjectTypeEvent {
+	if spec == nil {
+		return nil
+	}
+	event := &interfaces.ObjectTypeEvent{
+		Source:       spec.Source,
+		Subject:      spec.Subject,
+		Severity:     spec.Severity,
+		MergeHours:   spec.MergeHours,
+		HandlingNote: spec.HandlingNote,
+	}
+	for _, handling := range spec.Handlings {
+		event.Handlings = append(event.Handlings, interfaces.ObjectTypeEventHandling{
+			ActionTypeID: handling.ActionTypeID, Mode: handling.Mode, Parameters: toADPHandlingParameters(handling.Parameters),
+		})
+	}
+	if escalation := spec.Escalation; escalation != nil {
+		event.Escalation = &interfaces.ObjectTypeEventEscalation{AfterHours: escalation.AfterHours, Severity: escalation.Severity}
+		if action := escalation.Action; action != nil {
+			event.Escalation.Action = &interfaces.ObjectTypeEventEscalationAction{
+				ActionTypeID: action.ActionTypeID, Parameters: toADPHandlingParameters(action.Parameters),
+			}
+		}
+	}
+	return event
+}
+
+func toBKNHandlingParameters(parameters map[string]interfaces.ObjectTypeEventHandlingParameter) map[string]bknsdk.EventHandlingParameter {
+	if len(parameters) == 0 {
+		return nil
+	}
+	converted := make(map[string]bknsdk.EventHandlingParameter, len(parameters))
+	for name, parameter := range parameters {
+		converted[name] = bknsdk.EventHandlingParameter{ValueFrom: parameter.ValueFrom, Value: parameter.Value}
+	}
+	return converted
+}
+
+func toADPHandlingParameters(parameters map[string]bknsdk.EventHandlingParameter) map[string]interfaces.ObjectTypeEventHandlingParameter {
+	if len(parameters) == 0 {
+		return nil
+	}
+	converted := make(map[string]interfaces.ObjectTypeEventHandlingParameter, len(parameters))
+	for name, parameter := range parameters {
+		converted[name] = interfaces.ObjectTypeEventHandlingParameter{ValueFrom: parameter.ValueFrom, Value: parameter.Value}
+	}
+	return converted
 }

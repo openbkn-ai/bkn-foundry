@@ -87,14 +87,13 @@ paths:
           in: query
           description: |
             With overwrite, a file that does not carry the BKN spec 3.0 declarations of an existing object type
-            (aliases, lifecycle and property declarations), relation type or action type (aliases, lifecycle, and
-            for a relation type its other declarations), such as a 2.x package or an old JSON export, would clear
+            (aliases, lifecycle and property declarations) or relation type (aliases, lifecycle, and its other
+            declarations), such as a 2.x package or an old JSON export, would clear
             them. Without this parameter the request is refused with 409. Its `error_details.cleared` lists the
-            declarations of all three kinds of definition at once, each entry naming `object_type_id`,
-            `relation_type_id` or `action_type_id`; the error code is that of the first kind listed
+            declarations of both kinds of definition at once, each entry naming `object_type_id` or
+            `relation_type_id`; the error code is that of the first kind listed
             (BknBackend.ObjectType.DeclarationsWouldBeCleared, then
-            BknBackend.RelationType.DeclarationsWouldBeCleared, then
-            BknBackend.ActionType.DeclarationsWouldBeCleared). Pass true to clear them.
+            BknBackend.RelationType.DeclarationsWouldBeCleared). Pass true to clear them.
 
             If the network the overwrite would produce also breaks a rule that spans definitions (for example a
             kept relation type whose `fallback_for` names a relation type the file overwrites without a cardinality),
@@ -120,8 +119,8 @@ paths:
           in: query
         - name: binding_policy
           description: |
-            Controls environment-local bindings in the imported model. preserve keeps resource,
-            Tool Box, MCP, and indirect-relation backing resource identifiers and applies proxy
+            Controls environment-local bindings in the imported model. preserve keeps resource
+            and indirect-relation backing resource identifiers and applies proxy
             permission checks. detach removes those identifiers while preserving model topology
             for later incremental binding. The request is structurally validated before detachment;
             persistence then skips dependency lookups for the removed environment-local bindings.
@@ -173,7 +172,7 @@ paths:
     get:
       parameters:
         - name: mode
-          description: Query mode. Currently supports export. By default, returns only knowledge network details and not the child types, in which case detail_level has nothing to act on.
+          description: Query mode. Currently supports export; any other non-empty value is refused with 400. By default, returns only knowledge network details and not the child types, in which case detail_level has nothing to act on.
           schema:
             enum:
               - ""
@@ -207,7 +206,7 @@ paths:
             logic property loses data_source, parameters and analysis_dimensions, and a relation type
             loses mapping_rules.
 
-            Action types, metrics and risk types come back in full at either level, as do the concept
+            Risk types and value types come back in full at either level, as do the concept
             groups, which on this path carry object_type_ids and statistics rather than nested concept
             copies.
 
@@ -219,17 +218,8 @@ paths:
             enum: [full, summary]
             default: full
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -237,40 +227,48 @@ paths:
               examples:
                 contain detail:
                   value:
-                    id: kn_system_incident_event_network
-                    name: DIP system fault event network
+                    id: example-knowledge-network-id
+                    name: Example network
                     tags:
-                      - event
-                      - fault
-                    comment: DIP system fault event network
+                      - example
+                      - demo
+                    comment: Example network
                     icon: ""
                     color: ""
                     branch: main
-                    creator: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                    creator:
+                      id: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                      type: user
+                      name: admin
                     create_time: 1757583140948
-                    updater: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                    updater:
+                      id: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                      type: user
+                      name: admin
                     update_time: 1757583140948
                     detail: Markdown text
                 not_contain_detail:
                   value:
-                    id: kn_system_incident_event_network
-                    name: DIP system fault event network
+                    id: example-knowledge-network-id
+                    name: Example network
                     tags:
-                      - event
-                      - fault
-                    comment: DIP system fault event network
+                      - example
+                      - demo
+                    comment: Example network
                     icon: ""
                     color: ""
                     branch: main
-                    creator: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                    creator:
+                      id: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                      type: user
+                      name: admin
                     create_time: 1757583140948
-                    updater: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                    updater:
+                      id: a0f02238-6cec-11f0-82bb-fa1c4529a151
+                      type: user
+                      name: admin
                     update_time: 1757583140948
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: Get business knowledge network details
       description: Gets ontology model details and includes specification content when requested.
     put:
@@ -281,41 +279,11 @@ paths:
             type: string
           in: query
         - name: strict_mode
-          description: Whether to strictly validate dependencies. Defaults to true. When true, validates dependencies for nested object types, relation types, action types, and concept groups in the request. When false, skips validation.
+          description: Whether to strictly validate dependencies. Defaults to true. When false, skips validation.
           schema:
             type: boolean
             default: true
           in: query
-        - name: confirm_clear_declarations
-          in: query
-          description: |
-            With overwrite, a file that does not carry the BKN spec 3.0 declarations of an existing object type
-            (aliases, lifecycle and property declarations), relation type or action type (aliases, lifecycle, and
-            for a relation type its other declarations), such as a 2.x package or an old JSON export, would clear
-            them. Without this parameter the request is refused with 409. Its `error_details.cleared` lists the
-            declarations of all three kinds of definition at once, each entry naming `object_type_id`,
-            `relation_type_id` or `action_type_id`; the error code is that of the first kind listed
-            (BknBackend.ObjectType.DeclarationsWouldBeCleared, then
-            BknBackend.RelationType.DeclarationsWouldBeCleared, then
-            BknBackend.ActionType.DeclarationsWouldBeCleared). Pass true to clear them.
-
-            If the network the overwrite would produce also breaks a rule that spans definitions (for example a
-            kept relation type whose `fallback_for` names a relation type the file overwrites without a cardinality),
-            `error_details.blocking` lists those problems as text: confirming does not make the import succeed
-            until they are resolved, so resolve them before confirming.
-          schema:
-            type: boolean
-            default: false
-        - name: import_mode
-          description: |
-            Import mode. normal reports an error for duplicate concept names; overwrite replaces them;
-            ignore skips them. Defaults to normal.
-          schema:
-            type: string
-            enum: [normal, overwrite, ignore]
-            default: normal
-          in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
       requestBody:
         content:
           application/json:
@@ -324,9 +292,6 @@ paths:
         required: true
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: Update succeeded
         "404":
           description: The network does not exist on the requested branch (BknBackend.KnowledgeNetwork.NotFound)
@@ -334,10 +299,6 @@ paths:
             application/json:
               schema:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Update a business knowledge network
     delete:
       parameters:
@@ -359,7 +320,7 @@ paths:
         "400":
           description: A branch other than main was requested while the network has a main branch
       summary: Delete a business knowledge network
-      description: Deletes a business knowledge network on every branch it has, with all of its object types, relation types, action types, concept groups, capability bindings, and action schedules.
+      description: Deletes a business knowledge network on every branch it has, with all of its object types, relation types, risk types, value types, and concept groups.
     parameters:
       - name: kn_id
         description: Business knowledge network ID
@@ -414,12 +375,12 @@ paths:
         - name: resource_type
           description: |
             Resource type to list. Empty or knowledge_network lists knowledge networks. The child types
-            object_type, relation_type, action_type, concept_group and metric list the children of the
+            object_type, relation_type and concept_group list the children of the
             knowledge network given by parent_id; any other value is rejected with 400. Child entry ids
             have the form "{parent_id}/{child_id}".
           schema:
             type: string
-            enum: [knowledge_network, object_type, relation_type, action_type, concept_group, metric]
+            enum: [knowledge_network, object_type, relation_type, concept_group]
           in: query
         - name: parent_type
           description: Required for child resource types and must be knowledge_network. Ignored when listing knowledge networks.
@@ -493,8 +454,12 @@ paths:
           description: Business knowledge network ID
           schema:
             type: string
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
+        - name: branch
+          in: query
+          description: Branch. Defaults to main.
+          schema:
+            type: string
+            default: main
         - name: node_limit
           in: query
           description: Maximum returned nodes per page. Defaults to 60; maximum 500.
@@ -548,8 +513,8 @@ paths:
     post:
       summary: Validate a business knowledge network
       description: |
-        Validates only knowledge network dependency existence and does not persist data. It validates all dependencies including object types, relation types, action types, and concept groups.
-        The server builds one BatchIDIndex from the four top-level request buckets and nested concept_groups buckets, allowing references to types present only in nested groups.
+        Validates only knowledge network dependency existence and does not persist data. It validates all dependencies including object types, relation types, and concept groups.
+        The server builds one BatchIDIndex from the top-level request buckets and nested concept_groups buckets, allowing references to types present only in nested groups.
 
         Response: HTTP 200 uses valid and detail for ordinary model validation. Nested strict dependency failures return the documented 400/403/502/503 error envelope, whose error_details includes a safe dependency_kind.
 
@@ -576,14 +541,13 @@ paths:
           in: query
           description: |
             With overwrite, a file that does not carry the BKN spec 3.0 declarations of an existing object type
-            (aliases, lifecycle and property declarations), relation type or action type (aliases, lifecycle, and
-            for a relation type its other declarations), such as a 2.x package or an old JSON export, would clear
+            (aliases, lifecycle and property declarations) or relation type (aliases, lifecycle, and its other
+            declarations), such as a 2.x package or an old JSON export, would clear
             them. Without this parameter the request is refused with 409. Its `error_details.cleared` lists the
-            declarations of all three kinds of definition at once, each entry naming `object_type_id`,
-            `relation_type_id` or `action_type_id`; the error code is that of the first kind listed
+            declarations of both kinds of definition at once, each entry naming `object_type_id` or
+            `relation_type_id`; the error code is that of the first kind listed
             (BknBackend.ObjectType.DeclarationsWouldBeCleared, then
-            BknBackend.RelationType.DeclarationsWouldBeCleared, then
-            BknBackend.ActionType.DeclarationsWouldBeCleared). Pass true to clear them.
+            BknBackend.RelationType.DeclarationsWouldBeCleared). Pass true to clear them.
 
             If the network the overwrite would produce also breaks a rule that spans definitions (for example a
             kept relation type whose `fallback_for` names a relation type the file overwrites without a cardinality),
@@ -754,424 +718,16 @@ components:
           type: string
     ValidateKNRequestBody:
       type: object
-      description: Knowledge network structure including child concepts such as object_types, relation_types, action_types, and concept_groups
+      description: Knowledge network structure including child concepts such as object_types, relation_types, and concept_groups
       properties:
         object_types:
           type: array
         relation_types:
           type: array
-        action_types:
-          type: array
         concept_groups:
           type: array
         value_types:
           type: array
-    BasicInfo:
-      description: Basic resource information containing ID and name
-      required:
-        - id
-        - name
-      type: object
-      properties:
-        id:
-          description: Resource ID
-          type: string
-        name:
-          description: Resource name
-          type: string
-    ConceptCondition:
-      description: Concept query condition. Filterable fields include type name, property name, and description.
-      required:
-        - operation
-      type: object
-      properties:
-        field:
-          description: Field name
-          enum:
-            - id
-            - name
-            - property_name
-            - property_display_name
-            - comment
-            - "*"
-          type: string
-        operation:
-          description: |-
-            Operators.
-
-            knn: Vector filter without vectorizing the original text. The value is an array whose first item is the filter content and whose second item is the number of neighbors to return.
-
-            knn_vector: Vector filter for already-vectorized text. The value is an array whose first item is the vector and whose second item is the number of neighbors to return.
-          enum:
-            - and
-            - or
-            - ==
-            - "!="
-            - in
-            - not_in
-            - like
-            - not_like
-            - regex
-            - match
-            - match_phrase
-            - knn
-            - knn_vector
-          type: string
-        sub_conditions:
-          description: Nested filter conditions
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptCondition"
-        value:
-          description: Field value
-        value_from:
-          description: Field value source. Currently supports const only.
-          enum:
-            - const
-          type: string
-    ConceptTypeQueryBody:
-      description: Query request body for object types, relation types, and action types
-      required:
-        - condition
-      type: object
-      properties:
-        concept_groups:
-          description: Optional concept group ID array
-          type: array
-          items:
-            type: string
-        concept_type:
-          description: Optional concept type. Selects object types, relation types, or action types; empty queries all.
-          enum:
-            - object_type
-            - relation_type
-            - action_type
-          type: string
-        condition:
-          $ref: "#/components/schemas/ConceptCondition"
-          description: Filter condition
-    ConceptTypeResponse:
-      description: Query response structure for object types, relation types, and action types
-      required:
-        - id
-        - name
-        - tags
-      type: object
-      properties:
-        id:
-          description: Concept ID
-          type: string
-        name:
-          description: Concept name
-          type: string
-        tags:
-          description: Tags
-          type: array
-          items:
-            type: string
-        groups:
-          description: Owning concept group ID
-          type: array
-          items:
-            type: string
-    Path:
-      description: Path
-      required:
-        - nodes
-        - edges
-        - length
-      type: object
-      properties:
-        nodes:
-          description: Ordered node list in the path
-          type: array
-          items:
-            $ref: "#/components/schemas/ObjectTypeDetail"
-        edges:
-          description: Ordered edge list in the path
-          type: array
-          items:
-            $ref: "#/components/schemas/RelationTypeDetail"
-        length:
-          description: Path length, measured by edge count
-          type: integer
-    ConceptGroup:
-      description: Concept group
-      required:
-        - id
-        - name
-      type: object
-      properties:
-        id:
-          description: Concept groupID
-          type: string
-        name:
-          description: Concept group name
-          type: string
-    DataSource:
-      description: Data source
-      required:
-        - type
-        - id
-      type: object
-      properties:
-        type:
-          description: Data source type
-          enum:
-            - resource
-          type: string
-        id:
-          description: Data sourceID
-          type: string
-        name:
-          description: Name. Returned when viewing details.
-          type: string
-    DataProperty:
-      description: Data properties
-      required:
-        - name
-        - display_name
-        - type
-        - comment
-        - mapped_field
-      type: object
-      properties:
-        name:
-          description: Property name. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-        display_name:
-          description: Property display name
-          type: string
-        type:
-          description: Property data type, matching the type of the mapped view field.
-          type: string
-        comment:
-          description: Property description
-          type: string
-        mapped_field:
-          description: Field name mapped to the data source
-          type: string
-    LogicProperty:
-      description: Logic properties
-      required:
-        - name
-        - data_source
-        - parameters
-      type: object
-      properties:
-        name:
-          description: Property name. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-        display_name:
-          description: Property display name
-          type: string
-        type:
-          description: Logic property type. Only tool is supported.
-          type: string
-        comment:
-          description: Property description
-          type: string
-        data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Logic source
-        parameters:
-          description: Parameters required by the logic
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-    Object:
-      description: JSON object with variable fields
-      type: object
-    Parameter:
-      description: Logic parameters
-      required:
-        - name
-        - value_from
-      type: object
-      properties:
-        name:
-          description: Parameter name
-          type: string
-        value_from:
-          description: Value source
-          enum:
-            - property
-            - input
-            - source_identity
-            - target_identity
-          type: string
-        value:
-          description: Literal constant, or an object property name for property. Omit for input
-            and endpoint identity sources.
-    FilteredCrossJoinMappingRule:
-      description: |
-        Matching rules for filtered_cross_join (FCJ). It does not use data views or key mappings.
-        source_condition and target_condition are optional instance filters with the same structure as object instance query Condition.
-        Either side may be omitted, or mapping_rules can be an empty object when neither side has extra filters.
-      type: object
-      properties:
-        source_condition:
-          description: Source-side instance filter. Omit it for no source-side constraint.
-          type: object
-        target_condition:
-          description: Target-side instance filter. Omit it for no target-side constraint.
-          type: object
-    ActionCondition:
-      type: object
-      required:
-      - operation
-      properties:
-        object_type_id:
-          type: string
-        field:
-          type: string
-        operation:
-          type: string
-          enum:
-          - and
-          - or
-          - ==
-          - '!='
-          - '>'
-          - '>='
-          - <
-          - <=
-          - in
-          - not_in
-          - empty
-          - not_empty
-          - 'true'
-          - 'false'
-          - range
-          - out_range
-          - before
-          - between
-          - exist
-          - not_exist
-          - like
-          - not_like
-          - prefix
-          - not_prefix
-          - 'null'
-          - not_null
-          - regex
-          - contain
-          - not_contain
-          - current
-        sub_conditions:
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionCondition'
-        value_from:
-          type: string
-          enum:
-          - const
-          - property
-          - input
-          default: const
-        value:
-          description: Literal value for const; same-endpoint property name for property; runtime parameter name for
-            input. Applicability does not supply target identities.
-    ExpectedImpactOperation:
-      description: Consistent with action_intent and action_type. impact_contracts[].expected_operation is required; affect.expected_operation must be valid when present.
-      type: string
-      enum:
-        - add
-        - modify
-        - delete
-    ImpactContractItem:
-      description: |
-        One action impact contract item, consistent with action-type.yaml and f_impact_contracts. See design section 7.
-      type: object
-      properties:
-        object_type_id:
-          type: string
-        expected_operation:
-          $ref: "#/components/schemas/ExpectedImpactOperation"
-        description:
-          type: string
-        affected_fields:
-          type: array
-          items:
-            type: string
-    Affect:
-      deprecated: true
-      description: |
-        Deprecated. Use impact_contracts instead. See design section 5.9.
-      required:
-        - comment
-      type: object
-      properties:
-        object_type:
-          description: Affected object type ID
-          type: string
-        comment:
-          description: Impact description
-          type: string
-        expected_operation:
-          allOf:
-            - $ref: "#/components/schemas/ExpectedImpactOperation"
-          description: When present, must be add, modify, or delete, consistent with action_intent. May be omitted.
-        affected_fields:
-          description: Expected involved data property name list
-          type: array
-          items:
-            type: string
-    Schedule:
-      description: Execution frequency configuration
-      required:
-        - time_type
-        - frequency
-        - expression
-        - type
-      type: object
-      properties:
-        type:
-          description: Execution type. Supports a fixed frequency (FIX_RATE) or a cron expression (CRON).
-          enum:
-            - FIX_RATE
-            - CRON
-          type: string
-        expression:
-          description: |-
-            Execution expression.
-
-            1. Fixed frequency persists execution at a fixed interval. Set frequency=<time_durations> as a number followed by a unit: m for minutes, h for hours, or d for days.
-          type: string
-    RelationPathReqeustBody:
-      description: Path query request body
-      required:
-        - start_object_type
-        - end_object_type
-        - path_max_length
-        - direction
-        - source_object_type
-      type: object
-      properties:
-        concept_groups:
-          description: Concept groupid
-          type: array
-          items:
-            type: string
-        source_object_type:
-          description: Source object type ID
-          type: string
-        target_object_type:
-          description: Target object type ID. When present, finds paths between the source and target types. When empty, finds all nodes connected from the source type within the path length.
-          type: string
-        path_max_length:
-          description: "Maximum path length, not greater than 5."
-          type: integer
-        direction:
-          description: "Direction: forward, backward, or bidirectional"
-          enum:
-            - forward
-            - backward
-            - bidirectional
-          type: string
-        path_select_policy:
-          description: Path selection strategy. Defines a condition or rule for choosing paths when multiple paths exist. When omitted, returns all relations. Strategy support is future work.
-          type: string
     ID:
       description: id
       required:
@@ -1180,235 +736,6 @@ components:
       properties:
         id:
           description: id
-          type: string
-    ReqConceptGroup:
-      description: Concept group creation information
-      required:
-        - name
-        - branch
-      type: object
-      properties:
-        id:
-          description: ID. Immutable after creation. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-          maxLength: 128
-          pattern: "^$|^[a-z0-9][a-z0-9_-]{0,127}$"
-        name:
-          description: Name.
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        object_type_ids:
-          description: Object type list included in the concept group
-          type: array
-          items:
-            type: string
-        relation_type_ids:
-          description: Relation type list included in the concept group
-          type: array
-          items:
-            type: string
-        action_type_ids:
-          description: Action type list included in the concept group
-          type: array
-          items:
-            type: string
-    UpdateConceptGroup:
-      description: Concept group update information
-      required:
-        - branch
-      type: object
-      properties:
-        name:
-          description: Name.
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        object_type_ids:
-          description: Object type list included in the concept group
-          type: array
-          items:
-            type: string
-        relation_type_ids:
-          description: Relation type list included in the concept group
-          type: array
-          items:
-            type: string
-        action_type_ids:
-          description: Action type list included in the concept group
-          type: array
-          items:
-            type: string
-    ListObjectTypes:
-      description: Object type list
-      required:
-        - entries
-        - total_count
-      type: object
-      properties:
-        entries:
-          description: Entry list
-          type: array
-          items:
-            $ref: "#/components/schemas/ObjectTypeDetail"
-        total_count:
-          description: Total count
-          type: integer
-    ListRelationTypes:
-      description: Relation type list
-      required:
-        - entries
-        - total_count
-      type: object
-      properties:
-        entries:
-          description: Entry list
-          type: array
-          items:
-            $ref: "#/components/schemas/RelationTypeDetail"
-        total_count:
-          description: Total count
-          type: integer
-    ListActionTypes:
-      description: Action type list
-      required:
-        - entries
-        - total_count
-      type: object
-      properties:
-        entries:
-          description: Entry list
-          type: array
-          items:
-            $ref: "#/components/schemas/ActionTypeDetail"
-        total_count:
-          description: Total count
-          type: integer
-    Mapping:
-      description: Mapping rules
-      required:
-        - target_property
-        - source_property
-      type: object
-      properties:
-        target_property:
-          description: Source property
-          type: string
-        source_property:
-          description: Target property
-          type: string
-    DirectMappings:
-      description: Direct mapping
-      type: object
-    m:
-      description: m
-      type: object
-      properties:
-        mapping_rules:
-          description: ""
-          type: array
-          items:
-            $ref: "#/components/schemas/Mapping"
-    IndirectMappingRule:
-      description: 关系类型为 indirect 时的匹配规则
-      required:
-        - backing_data_source
-        - source_mapping_rules
-        - target_mapping_rules
-      type: object
-      properties:
-        backing_data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: 数据来源资源
-        source_mapping_rules:
-          type: array
-          items:
-            $ref: "#/components/schemas/Mapping"
-        target_mapping_rules:
-          type: array
-          items:
-            $ref: "#/components/schemas/Mapping"
-    ReqObjectType:
-      description: Object type creation information
-      required:
-        - branch
-        - name
-        - primary_keys
-        - display_key
-        - data_properties
-      type: object
-      properties:
-        id:
-          description: ID. Immutable after creation. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-          maxLength: 128
-          pattern: "^$|^[a-z0-9][a-z0-9_-]{0,127}$"
-        name:
-          description: Name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept group
-          type: array
-          items:
-            type: string
-        data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Data source
-        data_properties:
-          description: Data properties
-          type: array
-          items:
-            $ref: "#/components/schemas/DataProperty"
-        logic_properties:
-          description: Logic properties
-          type: array
-          items:
-            $ref: "#/components/schemas/LogicProperty"
-        primary_keys:
-          description: Primary key, unique identifier
-          type: array
-          items:
-            type: string
-        display_key:
-          description: Display property for objects
           type: string
     ReqKnowledgeNetwork:
       description: Business knowledge network creation request body
@@ -1443,24 +770,40 @@ components:
         branch:
           description: Branch ID
           type: string
-        versioning:
-          description: >-
-            Set true to create the network with versioning from the start: what the request defines
-            is stored in its draft, and no version is running until the first one is published
-            (`POST /knowledge-networks/{kn_id}/versions`), so reads of the running version return
-            nothing meanwhile. `branch` must then be `main` or `draft`. Omit or false creates an
-            unversioned network; versioning can also be enabled later with
-            `POST /knowledge-networks/{kn_id}/versioning`. The version operations are described in
-            the knowledge-network versions API (`kn-versions.yaml`).
-          type: boolean
-          default: false
+        skill_content:
+          description: The network's SKILL.md body. Optional.
+          type: string
+        concept_groups:
+          description: Concept groups to create with the network, each in the structure of the concept group creation request. Optional.
+          type: array
+          items:
+            type: object
+        object_types:
+          description: Object types to create with the network, each in the structure of the object type creation request. Optional.
+          type: array
+          items:
+            type: object
+        relation_types:
+          description: Relation types to create with the network, each in the structure of the relation type creation request. Optional.
+          type: array
+          items:
+            type: object
+        risk_types:
+          description: Risk types to create with the network. Optional.
+          type: array
+          items:
+            type: object
+        value_types:
+          description: Value types to create with the network. Optional.
+          type: array
+          items:
+            type: object
     UpdateKnowledgeNetwork:
       description: >-
         Business knowledge network update request body. Name, tags, comment, icon and color belong to
         the network and apply to every branch. skill_content applies to the branch named by the
         `branch` query parameter only.
       required:
-        - branch
         - name
       type: object
       properties:
@@ -1474,7 +817,7 @@ components:
           items:
             type: string
         comment:
-          description: Metric model comment
+          description: Comment
           type: string
         icon:
           description: Icon
@@ -1483,468 +826,13 @@ components:
           description: Color
           type: string
         branch:
-          description: Branch ID
+          description: Ignored. The branch is taken from the `branch` query parameter (main when omitted).
           type: string
         skill_content:
           description: >-
             The network's SKILL.md body on this branch. Leave it out to keep the stored value; send an
-            empty string to remove it. On a versioned network it is written to the draft and the
-            request must carry `expected_draft_revision` (428 without it); updating only the name,
-            tags, comment, icon and color needs no precondition.
+            empty string to remove it.
           type: string
-    UpdateObjectType:
-      description: Object type update
-      required:
-        - name
-        - primary_keys
-        - display_key
-        - data_properties
-        - branch
-      type: object
-      properties:
-        name:
-          description: Name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept group
-          type: array
-          items:
-            type: string
-        data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Data source
-        data_properties:
-          description: Data properties
-          type: array
-          items:
-            $ref: "#/components/schemas/DataProperty"
-        logic_properties:
-          description: Logic properties
-          type: array
-          items:
-            $ref: "#/components/schemas/LogicProperty"
-        primary_keys:
-          description: Primary key, unique identifier
-          type: array
-          items:
-            type: string
-        display_key:
-          description: Display property for objects
-          type: string
-    ReqRelationType:
-      description: Relation type creation information
-      required:
-        - name
-        - branch
-        - type
-      type: object
-      properties:
-        id:
-          description: ID. Immutable after creation. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-          maxLength: 128
-          pattern: "^$|^[a-z0-9][a-z0-9_-]{0,127}$"
-        name:
-          description: Name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept group
-          type: array
-          items:
-            type: string
-        source_object_type_id:
-          description: Source object type ID
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        target_object_type_id:
-          description: Target object type ID
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        type:
-          description: Relation type
-          enum:
-            - direct
-            - indirect
-            - filtered_cross_join
-          type: string
-        mapping_rules:
-          oneOf:
-            - $ref: "#/components/schemas/m"
-              type: array
-            - $ref: "#/components/schemas/IndirectMappingRule"
-            - $ref: "#/components/schemas/FilteredCrossJoinMappingRule"
-          description: "Matching rules for the relation. direct uses key mapping; indirect uses IndirectMappingRule backed by a resource; filtered_cross_join (FCJ) uses FilteredCrossJoinMappingRule with side-specific conditions."
-    UpdateRelationType:
-      description: Relation type update information
-      required:
-        - name
-        - branch
-        - source_object_type
-        - target_object_type
-      type: object
-      properties:
-        name:
-          description: Name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags used for business identification
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept group
-          type: array
-          items:
-            type: string
-        source_object_type_id:
-          description: Source object type ID
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        target_object_type_id:
-          description: Target object type ID
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        type:
-          description: Relation type
-          enum:
-            - direct
-            - indirect
-            - filtered_cross_join
-          type: string
-        mapping_rules:
-          oneOf:
-            - $ref: "#/components/schemas/Object"
-            - $ref: "#/components/schemas/IndirectMappingRule"
-            - $ref: "#/components/schemas/FilteredCrossJoinMappingRule"
-          description: "Matching rules for the relation. direct uses key mapping; indirect uses IndirectMappingRule backed by a resource; filtered_cross_join (FCJ) uses FilteredCrossJoinMappingRule."
-    ReqActionType:
-      description: |
-        Action type creation information. object_type_id and object_type are not required for
-        independent tool actions (operation_config.type=tool). Object and relation operations
-        require object_type_id; object_type is a display projection resolved by the server.
-      required:
-        - operation_config
-        - action_type
-        - groups
-        - kn_id
-        - name
-        - concept_type
-        - branch
-      type: object
-      properties:
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        id:
-          description: Action type ID
-          type: string
-          maxLength: 128
-          pattern: "^$|^[a-z0-9][a-z0-9_-]{0,127}$"
-        name:
-          description: Action type name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags。
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept groupid
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptGroup"
-        action_type:
-          deprecated: true
-          description: |
-            Deprecated. Prefer action_intent with add, modify, or delete; dual writes must agree.
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        action_intent:
-          description: Recommended action intent enum for writes.
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        object_type_id:
-          description: Required for object and relation operations; omit for independent tool actions.
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        condition:
-          $ref: "#/components/schemas/ActionCondition"
-          description: Action condition
-        affect:
-          deprecated: true
-          description: "Deprecated. Use impact_contracts."
-          allOf:
-            - $ref: "#/components/schemas/Affect"
-        impact_contracts:
-          type: array
-          items:
-            $ref: "#/components/schemas/ImpactContractItem"
-        action_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Resource bound to the action
-        parameters:
-          description: Action resource parameters
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-        schedule:
-          $ref: "#/components/schemas/Schedule"
-          description: Action listener parameter configuration
-    UpdateActionType:
-      description: |
-        Action type update information. object_type_id and object_type are not required for
-        independent tool actions (operation_config.type=tool). Object and relation operations
-        require object_type_id; object_type is a display projection resolved by the server.
-      required:
-        - operation_config
-        - action_type
-        - groups
-        - kn_id
-        - name
-        - concept_type
-        - branch
-      type: object
-      properties:
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        name:
-          description: Action type name
-          type: string
-          maxLength: 128
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        concept_groups:
-          description: Concept groupid
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptGroup"
-        action_type:
-          deprecated: true
-          description: "Deprecated. Prefer action_intent."
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        action_intent:
-          description: Server-persisted field f_action_intent.
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        object_type_id:
-          description: Required for object and relation operations; omit for independent tool actions.
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        condition:
-          $ref: "#/components/schemas/ActionCondition"
-          description: Action condition
-        affect:
-          deprecated: true
-          description: "Deprecated. Use impact_contracts."
-          allOf:
-            - $ref: "#/components/schemas/Affect"
-        impact_contracts:
-          type: array
-          items:
-            $ref: "#/components/schemas/ImpactContractItem"
-        action_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Resource bound to the action
-        parameters:
-          description: Action resource parameters
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-        schedule:
-          $ref: "#/components/schemas/Schedule"
-          description: Action listener parameter configuration
-    ActionTypeDetail:
-      description: Action type
-      required:
-        - operation_config
-        - action_type
-        - comment
-        - id
-        - kn_id
-        - name
-        - tags
-        - affect
-        - action_source
-        - parameters
-        - schedule
-        - branch
-        - color
-        - icon
-        - object_type_id
-        - object_type_name
-      type: object
-      properties:
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        id:
-          description: Action type ID
-          type: string
-        name:
-          description: Action type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        concept_groups:
-          description: Concept groupid
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptGroup"
-        action_type:
-          deprecated: true
-          description: "Deprecated. Equivalent to action_intent."
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        action_intent:
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        object_type_id:
-          description: Bound object type ID; empty for an independent tool action.
-          type: string
-        object_type_name:
-          description: Bound object type name; empty for an independent tool action.
-          type: string
-        condition:
-          $ref: "#/components/schemas/ActionCondition"
-          description: Action condition
-        affect:
-          deprecated: true
-          allOf:
-            - $ref: "#/components/schemas/Affect"
-          description: "Deprecated. Single-line impact; see impact_contracts."
-        impact_contracts:
-          type: array
-          items:
-            $ref: "#/components/schemas/ImpactContractItem"
-        action_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Resource bound to the action
-        parameters:
-          description: Action resource parameters
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-        schedule:
-          $ref: "#/components/schemas/Schedule"
-          description: Action listener parameter configuration
     ListKN:
       description: Business knowledge network list
       required:
@@ -1961,180 +849,25 @@ components:
           description: Total count
           type: integer
     ObjectTypeDetail:
-      description: Node (object type) information
-      required:
-        - id
-        - name
-        - comment
-        - tags
-        - kn_id
-        - data_source
-        - data_properties
-        - primary_keys
-        - display_key
-        - type
-        - branch
-        - color
-        - icon
-      type: object
-      properties:
-        id:
-          description: Object type ID
-          type: string
-        name:
-          description: Object type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        concept_groups:
-          description: Concept groupid
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptGroup"
-        data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Data source
-        data_properties:
-          description: Data properties
-          type: array
-          items:
-            $ref: "#/components/schemas/DataProperty"
-        logic_properties:
-          description: Logic properties
-          type: array
-          items:
-            $ref: "#/components/schemas/LogicProperty"
-        primary_keys:
-          description: Primary keys
-          type: array
-          items:
-            type: string
-        display_key:
-          description: Display property for object instances
-          type: string
-        creator:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        create_time:
-          format: int64
-          description: Creation time
-          type: integer
-        updater:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        update_time:
-          format: int64
-          description: Most recent update time
-          type: integer
+      $ref: "./object-type.yaml#/components/schemas/ObjectTypeDetail"
     RelationTypeDetail:
-      description: Relation type
-      required:
-        - type
-        - comment
-        - id
-        - kn_id
-        - name
-        - tags
-        - branch
-        - color
-        - icon
-        - mapping_rules
-        - source_object_type_id
-        - source_object_type_name
-        - target_object_type_id
-        - target_object_type_name
-      type: object
-      properties:
-        id:
-          description: Relation typeID
-          type: string
-        name:
-          description: Relation type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        concept_groups:
-          description: Concept group
-          type: array
-          items:
-            $ref: "#/components/schemas/ConceptGroup"
-        source_object_type_id:
-          description: Source object type ID
-          type: string
-        source_object_type_name:
-          description: Source object type name
-          type: string
-        target_object_type_id:
-          description: Target object type ID
-          type: string
-        target_object_type_name:
-          description: Target object type name
-          type: string
-        type:
-          description: Relation type
-          enum:
-            - direct
-            - indirect
-            - filtered_cross_join
-          type: string
-        mapping_rules:
-          oneOf:
-            - $ref: "#/components/schemas/Object"
-            - $ref: "#/components/schemas/IndirectMappingRule"
-            - $ref: "#/components/schemas/FilteredCrossJoinMappingRule"
-          description: "Matching rules for the relation. direct uses key mapping; indirect uses IndirectMappingRule backed by a resource; filtered_cross_join (FCJ) uses FilteredCrossJoinMappingRule."
-        creator:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        create_time:
-          format: int64
-          description: Creation time
-          type: integer
-        updater:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        update_time:
-          format: int64
-          description: Most recent update time
-          type: integer
+      $ref: "./relation-type.yaml#/components/schemas/RelationTypeDetail"
     Statistics:
-      description: Concept statistics
+      description: >-
+        Concept statistics. The counters of resources that the Community edition does not provide
+        (action_types_total, metrics_total, skills_total, functions_total, apis_total, mcp_tools_total)
+        are always serialized, as `0`.
       required:
-        - object_type_totals
-        - relation_type_totals
-        - action_type_totals
+        - concept_groups_total
+        - object_types_total
+        - relation_types_total
+        - action_types_total
+        - risk_types_total
+        - metrics_total
+        - skills_total
+        - functions_total
+        - apis_total
+        - mcp_tools_total
       type: object
       properties:
         object_types_total:
@@ -2144,7 +877,7 @@ components:
           description: Relation type count
           type: integer
         action_types_total:
-          description: Action type count
+          description: Always `0`.
           type: integer
         concept_groups_total:
           description: Concept group count
@@ -2153,36 +886,22 @@ components:
           description: Risk type count
           type: integer
         metrics_total:
-          description: Metric count
+          description: Always `0`.
           type: integer
         skills_total:
-          description: >-
-            Bound Skill count. Counts rows of the capability binding table for this branch;
-            it carries no dangling judgement, so a Skill deleted in the execution factory is
-            still counted until the binding is released.
+          description: Always `0`.
           type: integer
         functions_total:
-          description: >-
-            Bound function count, on the same terms as skills_total: bindings to tool boxes of
-            kind `function`. A whole-box mount is expanded into one binding per tool at write
-            time, so this is the number of tools, not of boxes. Bindings to `openapi` boxes are
-            counted by apis_total instead — add the two for every tool-box binding.
+          description: Always `0`.
           type: integer
         apis_total:
-          description: >-
-            Bound API count: bindings to tool boxes of kind `openapi`, on the same terms as
-            functions_total.
+          description: Always `0`.
           type: integer
         mcp_tools_total:
-          description: >-
-            Bound MCP Server tool count. An MCP tool is addressed by (mcp_id, tool_name) and runs
-            through the MCP proxy, so it is counted separately rather than inside functions_total.
+          description: Always `0`.
           type: integer
         event_classes_total:
-          description: >-
-            Event class count: object types whose `kinds` include `event`. They are counted in
-            object_types_total as well. Absent when the caller sees the network only for
-            navigation.
+          description: Always `0`. Absent when the caller sees the network only for navigation.
           type: integer
     ConceptGroupInfo:
       description: Concept group information
@@ -2226,6 +945,27 @@ components:
           format: int64
           description: Most recent update time
           type: integer
+        module_type:
+          description: Module type of the concept
+          type: string
+        object_type_ids:
+          description: IDs of the object types in the group that the caller may see. Returned in export mode.
+          type: array
+          items:
+            type: string
+        statistics:
+          description: Counts over the group's visible members. Returned in export mode.
+          type: object
+          properties:
+            object_types_total:
+              type: integer
+            relation_types_total:
+              type: integer
+        operations:
+          description: Operation code list that the current caller can execute on this concept group.
+          type: array
+          items:
+            type: string
     KnowledgeNetworkDetail:
       description: Business knowledge network details
       required:
@@ -2286,8 +1026,6 @@ components:
           format: int64
           description: Most recent update time
           type: integer
-        versioning:
-          $ref: "../_shared/kn-version.yaml#/components/schemas/KnVersioning"
         statistics:
           $ref: "#/components/schemas/Statistics"
           description: Concept statistics. Calculated only when include_statistics is true.
@@ -2306,11 +1044,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RelationTypeDetail"
-        action_types:
-          description: Action type
+        risk_types:
+          description: Risk types. Returned in export mode.
           type: array
           items:
-            $ref: "#/components/schemas/ActionTypeDetail"
+            $ref: "./risk-types.yaml#/components/schemas/RiskType"
         value_types:
           description: |
             BKN spec 3.0 value types of the network (value-types.yaml). Returned in export mode and accepted
@@ -2328,42 +1066,3 @@ components:
           type: array
           items:
             type: string
-    ActionOperationConfig:
-      type: object
-      required:
-      - type
-      additionalProperties: false
-      description: Single-operation definition. Required by the new action runtime; migrate stored definitions before
-        switching services.
-      oneOf:
-        - properties:
-            type:
-              enum: [object, tool]
-          additionalProperties: false
-        - required: [relation_type_id, relation_operation]
-          properties:
-            type:
-              enum: [relation]
-      properties:
-        type:
-          type: string
-          enum:
-          - object
-          - relation
-          - tool
-        relation_type_id:
-          type: string
-          description: Required for relation operations; must connect the selected object type.
-        relation_operation:
-          type: string
-          enum:
-          - create
-          - delete
-        anchor_role:
-          type: string
-          enum:
-          - source
-          - target
-          description: Role of object_type_id in the relation. Self relations require an explicit role.
-        other_object_condition:
-          $ref: '#/components/schemas/ActionCondition'

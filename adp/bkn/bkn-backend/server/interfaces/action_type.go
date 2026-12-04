@@ -189,15 +189,18 @@ type Schedule struct {
 // Object type pagination query.
 type ActionTypesQueryParams struct {
 	PaginationQueryParameters
-	NamePattern       string
-	Tag               string
-	Branch            string
-	KNID              string
-	ObjectTypeIDs     []string
-	ATIDs             []string
-	ActionType        string
-	OperationKind     string
-	RelationOperation string
+	NamePattern   string
+	Tag           string
+	Branch        string
+	KNID          string
+	ObjectTypeIDs []string
+	ATIDs         []string
+	ActionType    string
+	OperationKind string
+	// ExcludeOperationKind leaves out the action types of the operation kind. Those stored without
+	// an operation type are kept.
+	ExcludeOperationKind string
+	RelationOperation    string
 	// EventClass keeps the record-event action types of the event class.
 	EventClass string
 	// ValidAuthorizationIDsOnly excludes stored IDs that cannot be represented
@@ -208,7 +211,7 @@ type ActionTypesQueryParams struct {
 // Action type search list.
 type ActionTypes struct {
 	Entries    []*ActionType `json:"entries"`
-	TotalCount int64         `json:"total_count,omitzero"`
+	TotalCount *int64        `json:"total_count,omitempty"`
 	NextCursor *string       `json:"next_cursor,omitzero"`
 	OverallMs  int64         `json:"overall_ms"`
 }

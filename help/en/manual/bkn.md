@@ -2,7 +2,7 @@
 
 ## 📖 Overview
 
-The **Business Knowledge Network (BKN)** is the semantic layer of BKN Foundry. It models your domain with **object types**, **relation types**, and **action types**, stores **instances** and **relations**, and powers agents and analytics.
+The **Business Knowledge Network (BKN)** is the semantic layer of BKN Foundry. It models your domain with **object types** and **relation types**, stores **instances** and **relations**, and powers agents and analytics.
 
 **Related modules:** [VEGA Engine](vega.md) (data behind views), [Context Loader](context-loader.md) (context from ontology).
 
@@ -23,7 +23,7 @@ The **Business Knowledge Network (BKN)** is the semantic layer of BKN Foundry. I
 | **knowledge_network** | Top-level container for a business knowledge network |
 | **object_type** | Business object type (e.g. Pod, Customer, Order) with properties and data source |
 | **relation_type** | Link between two object types (e.g. "Pod belongs to Node", "Customer places Order") |
-| **action_type** | Operation on an object, bindable to a tool or MCP |
+| **action_type** | Operation on an object (Professional edition; a Community import rejects it) |
 | **risk_type** | Structured risk modeling for actions and objects |
 | **concept_group** | Logical grouping of related object types |
 
@@ -301,22 +301,6 @@ openbkn bkn search <kn_id> "overdue invoices in Q1"
 openbkn bkn search <kn_id> "high-value customers" --limit 20
 ```
 
-### Action Types and Execution
-
-```bash
-openbkn bkn action-type list <kn_id>
-openbkn bkn action-type query <kn_id> <action_id>
-openbkn bkn action-type execute <kn_id> <action_id> \
-  --body '{"_instance_identities":[{"customer_id":"C-1001"}],"dynamic_params":{}}'
-
-openbkn bkn action-log list <kn_id> --limit 20
-openbkn bkn action-log get <kn_id> <log_id>
-openbkn bkn action-log cancel <kn_id> <log_id>
-openbkn bkn action-execution <kn_id> <execution_id>
-```
-
-`--body` is the execution request. Name the target the way the action type's operation needs it; an action never scans its condition for targets. A modify or delete passes `_instance_identities` (as above); a create passes `object_input` with the new instance's referenced property values; a relation create or delete passes one `relation_target` (`source_identity` and `target_identity`); a standalone tool call passes only `dynamic_params`.
-
 ### End-to-End Example
 
 ```bash
@@ -371,8 +355,6 @@ for (const rt of relationTypes) {
   console.log(`${rt.source_object_type?.name} —[${rt.name}]→ ${rt.target_object_type?.name}`);
 }
 
-const actionTypes = await bkn.kn.actionTypes(knId);
-
 // Query object instances
 const otId = objectTypes[0].id;
 const instances = await bkn.kn.objectTypeQuery(knId, otId, {
@@ -397,11 +379,6 @@ const subgraph = await bkn.kn.subgraph(knId, {
 // Semantic search
 const result = await bkn.kn.search(knId, 'overdue invoices');
 console.log(result);
-
-// Action types + logs
-const atId = actionTypes[0].id;
-const actionDetail = await bkn.kn.actionTypeQuery(knId, atId, {});
-const logs = await bkn.kn.actionLogs(knId, { limit: 5 });
 
 // Build a KN's index by submitting a Vega BuildTask and waiting for completion
 const buildTask = await bkn.vega.build(
@@ -477,16 +454,6 @@ curl -sk -X POST "https://<access-address>/api/ontology-query/v1/knowledge-netwo
 
 # List relation types
 curl -sk "https://<access-address>/api/bkn-backend/v1/knowledge-networks/kn-001/relation-types" \
-  -H "Authorization: Bearer $(openbkn token)"
-
-# Execute an action type
-curl -sk -X POST "https://<access-address>/api/ontology-query/v1/knowledge-networks/kn-001/action-types/act-risk/execute" \
-  -H "Authorization: Bearer $(openbkn token)" \
-  -H "Content-Type: application/json" \
-  -d '{"_instance_identities": [{"customer_id": "C-1001"}], "dynamic_params": {}}'
-
-# Get action execution result
-curl -sk "https://<access-address>/api/ontology-query/v1/knowledge-networks/kn-001/action-executions/exec-001" \
   -H "Authorization: Bearer $(openbkn token)"
 
 # Build / rebuild network indexes

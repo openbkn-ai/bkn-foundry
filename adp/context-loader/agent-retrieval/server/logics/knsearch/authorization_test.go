@@ -65,7 +65,6 @@ func TestConceptRetrieval_AuthorizationUsesTypedBKNEndpointsWithoutExportFallbac
 		networkDetail:     &interfaces.KnowledgeNetworkDetail{ObjectTypes: []*interfaces.ObjectType{{ID: "export-only"}}},
 		objectTypesResp:   &interfaces.ObjectTypeConcepts{Entries: []*interfaces.ObjectType{{ID: "allowed", Name: "Allowed"}}},
 		relationTypesResp: &interfaces.RelationTypeConcepts{},
-		actionTypesResp:   &interfaces.ActionTypeConcepts{},
 	}
 	svc := authorizedSearch(&stubQueryCandidateAuthorizer{}, nil)
 	svc.bknBackend = backend
@@ -76,9 +75,9 @@ func TestConceptRetrieval_AuthorizationUsesTypedBKNEndpointsWithoutExportFallbac
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if backend.networkCalls != 0 || backend.objectTypesReq == nil || backend.relationTypesReq == nil || backend.actionTypesReq == nil {
-		t.Fatalf("unexpected BKN calls: export=%d object=%v relation=%v action=%v",
-			backend.networkCalls, backend.objectTypesReq, backend.relationTypesReq, backend.actionTypesReq)
+	if backend.networkCalls != 0 || backend.objectTypesReq == nil || backend.relationTypesReq == nil {
+		t.Fatalf("unexpected BKN calls: export=%d object=%v relation=%v",
+			backend.networkCalls, backend.objectTypesReq, backend.relationTypesReq)
 	}
 	if len(result.ObjectTypes) != 1 || result.ObjectTypes[0].ConceptID != "allowed" {
 		t.Fatalf("typed candidate result not used: %+v", result.ObjectTypes)
@@ -89,7 +88,6 @@ func TestConceptRetrieval_AuthorizationRejectsIncompleteTypedResponse(t *testing
 	backend := &mockBknBackend{
 		objectTypesResp:   &interfaces.ObjectTypeConcepts{},
 		relationTypesResp: nil,
-		actionTypesResp:   &interfaces.ActionTypeConcepts{},
 	}
 	svc := authorizedSearch(&stubQueryCandidateAuthorizer{}, nil)
 	svc.bknBackend = backend

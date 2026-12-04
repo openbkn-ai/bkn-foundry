@@ -66,7 +66,7 @@ func TestResourceQueryPreservesScoreMetadata(t *testing.T) {
 			}
 			vega := &vegaStubForOTQuery{resp: &interfaces.DatasetQueryResponse{Entries: []map[string]any{row}}}
 			var result interfaces.Objects
-			if err := (&objectTypeService{vba: vega}).getObjectsFromResource(context.Background(), query, objectType, &result, plan.fieldPropertyMap(), plan, false, nil, nil); err != nil {
+			if err := (&objectTypeService{vba: vega}).getObjectsFromResource(context.Background(), query, objectType, &result, plan.fieldPropertyMap(), plan, objectReadPage, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			if len(result.Datas) != 1 {
@@ -142,7 +142,7 @@ func TestScoreIsOnlyReturnedForExplicitFullPropertySearch(t *testing.T) {
 func TestLogicPropertyRequiresEveryPropertyInputToBeFull(t *testing.T) {
 	objectType := accessPlanObjectType()
 	objectType.LogicProperties = []*interfaces.LogicProperty{{
-		Name: "risk_label", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+		Name: "risk_label", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 		Parameters: []interfaces.Parameter{{
 			Name: "mobile", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_PROP, Value: "mobile",
 		}},

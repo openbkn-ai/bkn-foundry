@@ -1,0 +1,192 @@
+// Copyright openbkn.ai
+//
+// Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
+
+package cypher
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+
+	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+)
+
+// staleVega fails every statement with err and answers resource lookups with
+// one table resource holding the given fields.
+type staleVega struct {
+	recordingVega
+	fields    []string
+	lookupErr error
+}
+
+func (v *staleVega) GetResourcesByIDs(context.Context, []string) ([]*interfaces.VegaResource, error) {
+	if v.lookupErr != nil {
+		return nil, v.lookupErr
+	}
+	schema := make([]*interfaces.Property, len(v.fields))
+	for i, name := range v.fields {
+		schema[i] = &interfaces.Property{Name: name, Type: "string"}
+	}
+	return []*interfaces.VegaResource{
+		{ID: "res_order", CatalogID: "cat_1", Category: "table", SchemaDefinition: schema},
+	}, nil
+}
+
+func staleService(vega *staleVega) *cypherQueryService {
+	order := objectType("ot_order", "Order", resource("res_order", "orders"),
+		dataProperty("id", "f_id"),
+		dataProperty("amount", "f_total"),
+	)
+	return &cypherQueryService{
+		ps:     &stubPermission{},
+		schema: &fakeSchemaSource{objectTypes: []*interfaces.ObjectType{order}},
+		vba:    vega,
+	}
+}
+
+func runStale(vega *staleVega, query string) error {
+	_, err := staleService(vega).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: query,
+	})
+	return err
+}
+
+// #3515: a property mapped to a field its resource no longer has -- here only its
+// case changed after a new scan -- failed as "the compiled query failed, retry
+// later", whether vega-backend refused the statement or the data source failed it.
+// The property is named now, as text and as data, and nothing of the statement is.
+func TestQueryNamesThePropertyWhoseMappedFieldIsGone(t *testing.T) {
+	for name, failure := range map[string]error{
+		"refused as a bad request": interfaces.NewDependencyError("vega", "raw_query",
+			interfaces.DependencyDownstreamError, http.StatusBadRequest),
+		"failed at the data source": interfaces.NewDependencyError("vega", "raw_query",
+			interfaces.DependencyDownstreamError, http.StatusInternalServerError),
+	} {
+		t.Run(name, func(t *testing.T) {
+			vega := &staleVega{recordingVega: recordingVega{err: failure}, fields: []string{"f_id", "F_TOTAL"}}
+			err := runStale(vega, "MATCH (o:Order) RETURN o.id AS id, o.amount AS amount")
+
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidQuery {
+				t.Fatalf("err = %v, want a 400 %s", err, berrors.BknBackend_Cypher_InvalidQuery)
+			}
+			details, _ := httpErr.ErrorDetails.(string)
+			if !strings.Contains(details, "ot_order.amount") || strings.Contains(details, "ot_order.id") {
+				t.Errorf("details = %q, want ot_order.amount alone", details)
+			}
+			if strings.Contains(err.Error(), "f_total") || strings.Contains(err.Error(), "F_TOTAL") ||
+				strings.Contains(err.Error(), "orders") {
+				t.Errorf("error leaked the statement's columns or table: %v", err)
+			}
+			want := []StaleMapping{{ObjectTypeID: "ot_order", Property: "amount"}}
+			if got := httpErr.Metadata["stale_mappings"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("metadata stale_mappings = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// Properties the query does not name are not blamed, even when their mapping is
+// stale too: the statement never read them.
+func TestQueryBlamesOnlyThePropertiesItNames(t *testing.T) {
+	vega := &staleVega{
+		recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query",
+			interfaces.DependencyDownstreamError, http.StatusInternalServerError)},
+		fields: []string{"F_ID", "F_TOTAL"},
+	}
+	err := runStale(vega, "MATCH (o:Order) RETURN o.amount AS amount")
+	if details := errorDetailsOf(t, err); !strings.Contains(details, "ot_order.amount") ||
+		strings.Contains(details, "ot_order.id") {
+		t.Fatalf("details = %q, want ot_order.amount alone", details)
+	}
+}
+
+// With every mapping intact the failure is reported as before, except that a
+// statement the data source refused as a bad request is no longer a 500 that
+// invites a retry.
+func TestQueryKeepsItsFailureWhenTheMappingsHold(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{
+			name: "refused as a bad request",
+			err: interfaces.NewDependencyError("vega", "raw_query",
+				interfaces.DependencyDownstreamError, http.StatusBadRequest),
+			status: http.StatusBadRequest,
+			code:   berrors.BknBackend_Cypher_InvalidParameter,
+		},
+		{
+			name: "failed at the data source",
+			err: interfaces.NewDependencyError("vega", "raw_query",
+				interfaces.DependencyDownstreamError, http.StatusInternalServerError),
+			status: http.StatusInternalServerError,
+			code:   berrors.BknBackend_Cypher_QueryFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &staleVega{recordingVega: recordingVega{err: tc.err}, fields: []string{"f_id", "f_total"}}
+			err := runStale(vega, "MATCH (o:Order) RETURN o.amount AS amount")
+			if got := statusOf(t, err); got != tc.status {
+				t.Fatalf("status = %d, want %d", got, tc.status)
+			}
+			if got := errorCodeOf(t, err); got != tc.code {
+				t.Fatalf("code = %s, want %s", got, tc.code)
+			}
+		})
+	}
+}
+
+// A refusal and a timeout keep their own answers: the mapping check only explains
+// a failure the data source gave no reason for. A failure whose schemas cannot be
+// read, or that come without fields, is reported as it is.
+func TestQueryDoesNotBlameMappingsItCannotCheck(t *testing.T) {
+	stale := []string{"f_id", "F_TOTAL"}
+	failed := interfaces.NewDependencyError("vega", "raw_query",
+		interfaces.DependencyDownstreamError, http.StatusInternalServerError)
+	for _, tc := range []struct {
+		name string
+		vega *staleVega
+		code string
+	}{
+		{
+			name: "refused resource",
+			vega: &staleVega{recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query",
+				interfaces.DependencyForbidden, http.StatusForbidden)}, fields: stale},
+			code: berrors.BknBackend_Cypher_Forbidden,
+		},
+		{
+			name: "timed out",
+			vega: &staleVega{recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query",
+				interfaces.DependencyTimeout, http.StatusInternalServerError)}, fields: stale},
+			code: berrors.BknBackend_Cypher_QueryTimeout,
+		},
+		{
+			name: "schemas unavailable",
+			vega: &staleVega{recordingVega: recordingVega{err: failed}, lookupErr: errors.New("vega-backend unavailable")},
+			code: berrors.BknBackend_Cypher_QueryFailed,
+		},
+		{
+			name: "resource without fields",
+			vega: &staleVega{recordingVega: recordingVega{err: failed}},
+			code: berrors.BknBackend_Cypher_QueryFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runStale(tc.vega, "MATCH (o:Order) RETURN o.amount AS amount")
+			if got := errorCodeOf(t, err); got != tc.code {
+				t.Fatalf("code = %s, want %s", got, tc.code)
+			}
+		})
+	}
+}

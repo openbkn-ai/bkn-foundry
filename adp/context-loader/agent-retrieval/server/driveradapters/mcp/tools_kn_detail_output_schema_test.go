@@ -10,14 +10,12 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 func networkAtConceptCounts(objectTypes, relationTypes int) *interfaces.KnowledgeNetworkDetail {
 	detail := &interfaces.KnowledgeNetworkDetail{
-		ID:          "kn-contract",
-		Name:        "contract network",
-		ActionTypes: []*interfaces.ActionType{{ID: "at-1", Name: "act"}},
+		ID:   "kn-contract",
+		Name: "contract network",
 		ConceptGroups: []*interfaces.ConceptGroup{
 			{ID: "cg-1", Name: "group", Comment: "contract fixture"},
 		},
@@ -71,9 +69,7 @@ func TestGetKnDetailOutputSchemaAcceptsBothShapesAtTheBoundaries(t *testing.T) {
 				bkn := &stubMetricBknBackend{detail: networkAtConceptCounts(tt.objectTypes, tt.relationTypes)}
 				handler := handleGetKnDetail(
 					bkn,
-					knmetrics.NewKnMetricsServiceWith(nil, bkn, nil),
 					access,
-					stubKnAuthz{},
 				)
 				result, err := handler(context.Background(), mcpReq(map[string]any{
 					"kn_id": "kn-contract", "response_format": "json", "detail_level": level,
@@ -86,7 +82,7 @@ func TestGetKnDetailOutputSchemaAcceptsBothShapesAtTheBoundaries(t *testing.T) {
 					t.Fatalf("structuredContent does not match advertised output schema: %v", err)
 				}
 
-				for _, field := range []string{"object_types", "relation_types", "action_types"} {
+				for _, field := range []string{"object_types", "relation_types"} {
 					value, present := structured[field]
 					if !present {
 						t.Errorf("%s is absent", field)
@@ -102,10 +98,10 @@ func TestGetKnDetailOutputSchemaAcceptsBothShapesAtTheBoundaries(t *testing.T) {
 					}
 				}
 				if tt.wantShell {
-					if structured["notice"] == nil || structured["object_type_count"] == nil || structured["relation_type_count"] == nil || structured["action_type_count"] == nil {
+					if structured["notice"] == nil || structured["object_type_count"] == nil || structured["relation_type_count"] == nil {
 						t.Errorf("navigation shell lacks counts or notice: %v", structured)
 					}
-				} else if structured["notice"] != nil || structured["object_type_count"] != nil || structured["relation_type_count"] != nil || structured["action_type_count"] != nil {
+				} else if structured["notice"] != nil || structured["object_type_count"] != nil || structured["relation_type_count"] != nil {
 					t.Errorf("ordinary response unexpectedly carries navigation-shell fields: %v", structured)
 				}
 			})

@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/knversionkit"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 )
 
@@ -36,23 +38,28 @@ type toolBuilder struct {
 	// patched holds the decorated variant of a core tool, advertised only
 	// while the licence covers the decorator.
 	patched map[string]mcp.Tool
+	// unversioned holds a core tool without kn_version and draft_revision,
+	// advertised while the licence does not cover knowledge-network versions.
+	unversioned map[string]mcp.Tool
 	// gated maps an enterprise tool's advertised name to its declaration, for
 	// the visibility filter.
 	gated map[string]mcptool.ExtraTool
 }
 
 type pendingTool struct {
+	key     string
 	tool    mcp.Tool
 	handler mcptool.Handler
 }
 
 func newToolBuilder(locale *mcpLocaleBundle) *toolBuilder {
 	return &toolBuilder{
-		locale:  locale,
-		names:   map[string]string{},
-		keys:    map[string]string{},
-		patched: map[string]mcp.Tool{},
-		gated:   map[string]mcptool.ExtraTool{},
+		locale:      locale,
+		names:       map[string]string{},
+		keys:        map[string]string{},
+		patched:     map[string]mcp.Tool{},
+		unversioned: map[string]mcp.Tool{},
+		gated:       map[string]mcptool.ExtraTool{},
 	}
 }
 
@@ -60,8 +67,8 @@ func newToolBuilder(locale *mcpLocaleBundle) *toolBuilder {
 // bundle.
 func (b *toolBuilder) add(key string, h mcptool.Handler) {
 	in, out := b.locale.ToolSchemas(key)
-	if hasKnVersionProperty(in) {
-		h = withKnVersion(h)
+	if knversionkit.HasKnVersionProperty(in) {
+		h = knversionkit.WithKnVersion(h)
 	}
 	b.addWith(key, b.locale.ToolMeta(key), in, out, h)
 }
@@ -77,27 +84,136 @@ func (b *toolBuilder) add(key string, h mcptool.Handler) {
 func (b *toolBuilder) addWith(key string, meta ToolMeta, in, out json.RawMessage, h mcptool.Handler) {
 	b.claimName(meta.Name, key)
 	if d, ok := mcptool.DecoratorFor(key); ok {
-		b.patched[meta.Name] = newToolWithSchemas(meta, d.Patch(in), out)
+		patchedMeta, patchedIn, patchedOut := decoratedVariant(b.locale.locale, key, meta, in, out)
+		b.patched[meta.Name] = newToolWithSchemas(patchedMeta, patchedIn, patchedOut)
 		h = d.Wrap(h)
 	}
-	b.pending = append(b.pending, pendingTool{newToolWithSchemas(meta, in, out), h})
+	if knversionkit.HasKnVersionProperty(in) {
+		b.unversioned[meta.Name] = newToolWithSchemas(meta, knversionkit.WithoutKnVersion(in), out)
+	}
+	b.pending = append(b.pending, pendingTool{key, newToolWithSchemas(meta, in, out), h})
+}
+
+// decoratedVariant is what a licensed caller sees of a decorated tool: core's
+// wording and schemas, replaced by the decorator's variant and patched input.
+func decoratedVariant(locale, key string, meta ToolMeta, in, out json.RawMessage) (ToolMeta, json.RawMessage, json.RawMessage) {
+	d, ok := mcptool.DecoratorFor(key)
+	if !ok {
+		return meta, in, out
+	}
+	if d.Variant != nil {
+		v := d.Variant(mcptool.Env{Locale: locale}, mcptool.Variant{
+			Title: meta.Title, GroupTitle: meta.GroupTitle, Description: meta.Description,
+			Input: in, Output: out, Gateway: meta.Gateway,
+		})
+		if v.Title != "" {
+			meta.Title = v.Title
+		}
+		if v.GroupTitle != "" {
+			meta.GroupTitle = v.GroupTitle
+		}
+		if v.Description != "" {
+			meta.Description = v.Description
+		}
+		if len(v.Input) > 0 {
+			in = v.Input
+		}
+		if len(v.Output) > 0 {
+			out = v.Output
+		}
+		if v.Gateway != nil {
+			meta.Gateway = v.Gateway
+		}
+	}
+	return meta, d.Patch(in), out
+}
+
+// extraVariant renders an extension tool for one locale; late-bound tools see
+// the definitions of the tools assembled before them.
+func extraVariant(t mcptool.ExtraTool, env mcptool.Env) mcptool.Variant {
+	v := mcptool.Variant{Title: t.Title, GroupTitle: t.GroupTitle, Description: t.Desc, Input: t.Input, Output: t.Output}
+	if t.Localize != nil {
+		l := t.Localize(env)
+		if l.Title != "" {
+			v.Title = l.Title
+		}
+		if l.GroupTitle != "" {
+			v.GroupTitle = l.GroupTitle
+		}
+		if l.Description != "" {
+			v.Description = l.Description
+		}
+		if len(l.Input) > 0 {
+			v.Input = l.Input
+		}
+		if len(l.Output) > 0 {
+			v.Output = l.Output
+		}
+		v.Gateway = l.Gateway
+	}
+	return v
+}
+
+// extraSchemas is the input (with bkn_context offered for business tools) and
+// output schema an extension tool advertises in the locale.
+func extraSchemas(t mcptool.ExtraTool, locale string) (json.RawMessage, json.RawMessage) {
+	v := extraVariant(t, mcptool.Env{Locale: locale})
+	t.Input = v.Input
+	return extraInputSchema(t), v.Output
 }
 
 // addExtras appends the enterprise-only tools. In a community binary the
 // registry is empty and this is a no-op loop: the tools are absent from the
 // catalogue rather than present-and-refusing.
 func (b *toolBuilder) addExtras() {
+	var late []mcptool.ExtraTool
 	for _, t := range mcptool.Extras() {
-		b.claimName(t.Name, t.Key)
-		b.gated[t.Name] = t
-		// Business extensions use the same lifecycle context as core tools.
-		// Control-plane extensions bootstrap or manage work and authorize
-		// their own resources, so they keep the provider's input schema.
-		b.pending = append(b.pending, pendingTool{
-			newToolWithSchemas(extraToolMeta(t), extraInputSchema(t), t.Output),
-			mcptool.Gated(t),
+		if t.Localize != nil || t.HandleFor != nil {
+			late = append(late, t)
+			continue
+		}
+		b.addExtra(t, mcptool.Env{Locale: b.locale.locale})
+	}
+	// Late-bound tools are rendered from the tools assembled so far.
+	env := mcptool.Env{Locale: b.locale.locale, Tools: b.definitions()}
+	for _, t := range late {
+		b.addExtra(t, env)
+	}
+}
+
+func (b *toolBuilder) addExtra(t mcptool.ExtraTool, env mcptool.Env) {
+	b.claimName(t.Name, t.Key)
+	b.gated[t.Name] = t
+	v := extraVariant(t, env)
+	meta := ToolMeta{Name: t.Name, Title: v.Title, Group: t.Group, GroupTitle: v.GroupTitle, Order: t.Order, Description: v.Description, Gateway: v.Gateway}
+	t.Input = v.Input
+	tool := newToolWithSchemas(meta, extraInputSchema(t), v.Output)
+	if t.Annotations != nil {
+		tool.Annotations = *t.Annotations
+		tool.Annotations.Title = meta.Title
+	}
+	handler := t.Handle
+	if t.HandleFor != nil {
+		handler = t.HandleFor(env)
+	}
+	t.Handle = handler
+	// Business extensions use the same lifecycle context as core tools.
+	// Control-plane extensions bootstrap or manage work and authorize their own
+	// resources, so they keep the provider's input schema.
+	b.pending = append(b.pending, pendingTool{t.Key, tool, mcptool.Gated(t)})
+}
+
+// definitions lists what the builder has assembled, in tool-key order.
+func (b *toolBuilder) definitions() []mcptool.Definition {
+	out := make([]mcptool.Definition, 0, len(b.pending))
+	for _, p := range b.pending {
+		out = append(out, mcptool.Definition{
+			Key: p.key, Name: p.tool.Name, Title: p.tool.Title, Description: p.tool.Description,
+			Input: p.tool.RawInputSchema, Output: p.tool.RawOutputSchema,
 		})
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
 }
 
 // verifyDecoratorsLanded fails assembly if some decorator was registered
@@ -153,37 +269,20 @@ func (b *toolBuilder) claimLifecycleNames() {
 	}
 }
 
-// extraToolMeta reads an enterprise tool's presentation hints off its
-// declaration.
-//
-// They are optional there and stay optional here: an ee build that declares
-// none gets a tool with no title and no group, which is what every tool looked
-// like before this existed. Core does not invent a group for it — inventing one
-// would put a paid tool under a heading core made up, and core cannot see the
-// capability well enough to name it.
-func extraToolMeta(t mcptool.ExtraTool) ToolMeta {
-	return ToolMeta{
-		Name:        t.Name,
-		Title:       t.Title,
-		Group:       t.Group,
-		GroupTitle:  t.GroupTitle,
-		Order:       t.Order,
-		Description: t.Desc,
-	}
-}
-
 // filter is mcp-go's ToolFilterFunc: it decides what tools/list shows, per
 // request, against the licence in force at that moment.
 //
-// Two jobs. Enterprise tools the licence does not cover are dropped, so the
+// Three jobs. Enterprise tools the licence does not cover are dropped, so the
 // catalogue matches what a community binary would show. Decorated core tools
 // are swapped for their patched variant only while the decorator is covered,
 // so the paid parameter appears and disappears with the licence instead of
-// being baked in at boot.
+// being baked in at boot. Core tools lose kn_version and draft_revision while
+// the licence does not cover knowledge-network versions.
 //
 // This is also what makes a licence installed later take effect without a
 // restart: the registry is frozen, the answer is not.
 func (b *toolBuilder) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
+	versions := knversionkit.Offered()
 	out := make([]mcp.Tool, 0, len(tools))
 	for _, t := range tools {
 		if extra, isExtra := b.gated[t.Name]; isExtra {
@@ -192,11 +291,17 @@ func (b *toolBuilder) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 			}
 			continue
 		}
+		// The patched variant keeps kn_version: decorators are paid, so a
+		// licence that covers one covers knowledge-network versions too.
 		if patched, hasPatch := b.patched[t.Name]; hasPatch {
 			if d, ok := mcptool.DecoratorFor(b.names[t.Name]); ok && d.Allowed() {
 				out = append(out, patched)
 				continue
 			}
+		}
+		if unversioned, ok := b.unversioned[t.Name]; ok && !versions {
+			out = append(out, unversioned)
+			continue
 		}
 		out = append(out, t)
 	}
@@ -208,4 +313,32 @@ func (b *toolBuilder) attach(srv *server.MCPServer) {
 	for _, p := range b.pending {
 		srv.AddTool(p.tool, p.handler)
 	}
+}
+
+// extraByName finds the enterprise declaration advertised as name or keyed by it.
+func extraByName(name string) (mcptool.ExtraTool, bool) {
+	for _, t := range mcptool.Extras() {
+		if t.Name == name || t.Key == name {
+			return t, true
+		}
+	}
+	return mcptool.ExtraTool{}, false
+}
+
+// traceIsOpaque reports whether the tool's data must stay out of Trace.
+func traceIsOpaque(name string) bool {
+	t, ok := extraByName(name)
+	return ok && t.Trace != nil && t.Trace.Opaque
+}
+
+func traceIdentityKeys(name string) []string {
+	if t, ok := extraByName(name); ok && t.Trace != nil {
+		return t.Trace.IdentityKeys
+	}
+	return nil
+}
+
+func traceKeepsBKNContext(name string) bool {
+	t, ok := extraByName(name)
+	return ok && t.Trace != nil && t.Trace.KeepBKNContext
 }

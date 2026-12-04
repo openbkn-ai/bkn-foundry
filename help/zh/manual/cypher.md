@@ -73,7 +73,7 @@ openbkn context tool-call <kn_id> run_cypher --args '{"query":"MATCH (g:goals) R
 
 - **标签**写对象类的 id 或名称，**关系类型**写关系类的 id 或名称，两者都从 `search_schema`、`get_object_types`、`get_relation_types` 的返回里取。
 - 对象类名称在网络里不会重复，关系类则可以同名，比如「销售订单 → 客户」和「发票 → 客户」都叫「客户」。按名称写时取连接这两端对象类、且符合箭头方向的那一个；同名又都连得上时报歧义，改用关系类 id。所以 `(o:销售订单)-[:客户]->(c:客户)` 和 `(i:发票)-[:客户]->(c:客户)` 各走各的关系类；两端相同的两个同名关系类，或无向的 `-[:R]-` 正反两个方向各有一个同名关系类，会报歧义，后一种也可以写明箭头方向。一个都连不上时，报错会列出这个名称下的所有关系类和它们的两端。
-- **属性**写逻辑属性名。显示名、物理列名都不认。逻辑属性（由函数或指标计算的属性）不能在 Cypher 里用，要用 `get_logic_properties_values` 单独读取。
+- **属性**写逻辑属性名。显示名、物理列名都不认。逻辑属性本身就是存在对象类上的一条只读 Cypher 语句（见下文），不能在别的查询里当属性引用，要用 `get_logic_properties_values` 单独读取。
 - 名字里有空格或特殊字符时，用反引号括起来：`` (p:`产品BOM`) ``。
 
 ---
@@ -431,6 +431,24 @@ RETURN h AS source, '主场结果' AS relationType,
 
 ---
 
+## 🧮 逻辑属性就是 Cypher
+
+逻辑属性是对象类上的一条只读 Cypher 语句，所有版本都可用，求值不经过执行工厂。JSON 写作 `type: "cypher"` 加 `data_source: {"type": "cypher", "statement": "..."}`；`.bkn` 文件里 Source 表的 `Source Type` 写 `cypher`，再用 `**Statement**` 标签后跟一个 `cypher` 代码块。
+
+- 语句从当前实例按主键起算：用 `value_from: property` 绑定 `$id`，复合主键则每个键一个参数。
+- 其余 `$名称` 由 `parameters` 提供（`property`、`input` 或 `const`）；每个参数都要被用到，每个 `$名称` 都要有绑定。
+- 只返回一列、至多一行，且是标量。没有行得到空值，多于一行报错。
+- 权限跟着知识网络授权走，与 run_cypher 一致：调用人需要有对象类与属性的知识网络权限；底层资源没有直接授权给调用人时，由知识网络代理读取。
+- 已退役的 `tool` 来源在保存和导入时被拒绝。
+
+```cypher
+MATCH (o:order {order_no: $id})-[:order_has_item]->(i:order_item)
+WHERE i.status = $status
+RETURN sum(i.amount) AS total
+```
+
+---
+
 ## ⛔ 不支持的写法
 
 | 写法 | 改写建议 |
@@ -465,13 +483,15 @@ RETURN h AS source, '主场结果' AS relationType,
 | --- | --- | --- |
 | 400 | `BknBackend.Cypher.SyntaxError` | 无法解析 |
 | 400 | `BknBackend.Cypher.Unsupported` | 合法的 openCypher，但不在支持的子集内；或模式里有两部分既没连起来、又都没有条件；或在数据集、索引上按不能过滤的属性过滤 |
-| 400 | `BknBackend.Cypher.InvalidQuery` | 与模型不匹配：未知标签或属性、类型不符等 |
+| 400 | `BknBackend.Cypher.InvalidQuery` | 与模型不匹配：未知标签或属性、类型不符等；或查询读到的属性映射的字段已不在数据资源中（`metadata.stale_mappings` 列出这些属性，需在对象类中重新映射） |
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` 超过 10000 |
-| 400 | `BknBackend.Cypher.InvalidParameter` | 查询为空或过长、参数不合法；或数据集、索引的数据源拒绝了查询里的条件 |
+| 400 | `BknBackend.Cypher.InvalidParameter` | 查询为空或过长、参数不合法；或数据集、索引的数据源拒绝了查询里的条件；或数据源拒绝了编译出的语句 |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | `collect` 读取的证据达到 10000 行；或数据集、索引上的查询要读的数据超过上限或超时 |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | 写到了脱敏或仅结构的属性 |
 | 403 | `BknBackend.Cypher.Forbidden` | 数据源拒绝了查询读取的资源，知识网络的代理账号也不可用 |
 | 500 | `BknBackend.Cypher.QueryFailed` | 编译出的语句执行失败 |
+
+Context Loader 原样返回这些错误（HTTP 状态、`error_code`、`description`、`error_details`、`metadata`），REST 与 MCP 一致。只有连不上、超时，或响应不是标准错误体时，才是 `agentRetrieval.<状态>.CommonExternalServerError`。
 
 `error_details` 是编译器给出的说明，带有出错构造所在的行号和列号，通常还附有改写建议。
 

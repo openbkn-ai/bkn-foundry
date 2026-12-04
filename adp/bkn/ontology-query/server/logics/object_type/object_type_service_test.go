@@ -8,9 +8,12 @@ package object_type
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -33,11 +36,11 @@ type objectTypeProxyResolverStub struct {
 
 func TestSelectedObjectLogicPropertiesPreservesAccessAndOrder(t *testing.T) {
 	logic := []*interfaces.LogicProperty{
-		{Name: "hidden", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+		{Name: "hidden", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 			DataSource: &interfaces.ResourceInfo{BoxID: "box", ToolID: "hidden-tool"}},
-		{Name: "first", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+		{Name: "first", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 			DataSource: &interfaces.ResourceInfo{BoxID: "box", ToolID: "first-tool"}},
-		{Name: "second", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+		{Name: "second", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 			DataSource: &interfaces.ResourceInfo{BoxID: "box", ToolID: "second-tool"}},
 	}
 	objectType := interfaces.ObjectType{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
@@ -57,7 +60,7 @@ func TestSelectedObjectLogicPropertiesPreservesAccessAndOrder(t *testing.T) {
 		t.Fatal("unapproved logical property was constructed")
 	}
 	for _, name := range []string{"first", "second"} {
-		if _, exists := row[name].(interfaces.ToolProperty); !exists {
+		if _, exists := row[name].(interfaces.CypherProperty); !exists {
 			t.Fatalf("approved logical property %q is missing: %#v", name, row)
 		}
 	}
@@ -225,36 +228,182 @@ func TestObjectTypeSampleDataUsesQueryDataProxyBinding(t *testing.T) {
 	}
 }
 
-func TestToolLogicPropertyUsesPublishedProxyBinding(t *testing.T) {
-	const publishedBindingID = "d24404efa877194b29ee86381e672d23b44933439f4b0fcb11659f0fd4325406"
-	if got := logicPropertyBindingID("kn-1", "ot-1", "risk_score"); got != publishedBindingID {
-		t.Fatalf("logicPropertyBindingID() = %q, want BKN projection key %q", got, publishedBindingID)
+func cypherLogicProperty(statement string, parameters ...interfaces.Parameter) *interfaces.LogicProperty {
+	return &interfaces.LogicProperty{
+		Name: "active_materials", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+		DataSource: &interfaces.ResourceInfo{Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER, Statement: statement},
+		Parameters: parameters,
 	}
+}
+
+func cypherResult(column string, values ...any) *interfaces.CypherQueryResult {
+	result := &interfaces.CypherQueryResult{Columns: []interfaces.CypherColumn{{Name: column}}}
+	for _, value := range values {
+		result.Entries = append(result.Entries, map[string]any{column: value})
+	}
+	return result
+}
+
+// A cypher logic property is evaluated by bkn-backend as the caller, with the instance's values
+// bound to the statement's parameters, and without any call to the Execution Factory: the
+// service has no access to it at all.
+func TestCypherLogicPropertyRunsTheStatementWithTheInstanceValues(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	agentOperator := omock.NewMockAgentOperatorAccess(ctrl)
-	agentOperator.EXPECT().GetBoxMetadataType(gomock.Any(), gomock.Any(), gomock.Any()).Return(interfaces.ProxyTargetTypeToolBox, nil).AnyTimes()
-	proxy := &objectTypeProxyResolverStub{}
-	service := &objectTypeService{aoAccess: agentOperator, proxy: proxy}
-	logicProperty := &interfaces.LogicProperty{
-		Name: "risk_score", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-		DataSource: &interfaces.ResourceInfo{BoxID: "box-1", ToolID: "tool-1"},
+	models := omock.NewMockOntologyManagerAccess(ctrl)
+	service := &objectTypeService{omAccess: models}
+	statement := "MATCH (s:supplier {supplier_id: $id})-[:supplies]->(m:material) WHERE m.region = $region AND m.grade = $grade RETURN count(m)"
+	logicProperty := cypherLogicProperty(statement,
+		interfaces.Parameter{Name: "id", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_PROP, Value: "supplier_id"},
+		interfaces.Parameter{Name: "region", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT},
+		interfaces.Parameter{Name: "grade", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST, Value: "A"},
+	)
+	row := map[string]any{"supplier_id": "s-1"}
+	if err := service.addLogicProperties(context.Background(), row, []*interfaces.LogicProperty{logicProperty}); err != nil {
+		t.Fatal(err)
 	}
-	agentOperator.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box-1", "tool-1", gomock.Any()).
-		DoAndReturn(func(ctx context.Context, _, _ string, _ interfaces.ToolExecutionRequest) (any, error) {
-			trusted, ok := interfaces.TrustedProxyContextFromContext(ctx)
-			if !ok || trusted.Binding.ChildType != interfaces.PermissionResourceTypeLogicProperty ||
-				trusted.Binding.ChildID != publishedBindingID ||
-				trusted.Binding.TargetID != "box-1" ||
-				trusted.Binding.Operation != interfaces.PermissionOperationExecute {
-				t.Fatalf("unexpected logic-property proxy context: %#v", trusted)
+	models.EXPECT().RunCypher(gomock.Any(), "kn-1", interfaces.MAIN_BRANCH, gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _, _ string, query *interfaces.CypherQueryRequest) (*interfaces.CypherQueryResult, error) {
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				t.Error("the evaluation has no timeout")
 			}
-			return map[string]any{"score": 9}, nil
+			if query.Query != statement {
+				t.Errorf("statement = %q", query.Query)
+			}
+			want := map[string]any{"id": "s-1", "region": "north", "grade": "A"}
+			if !reflect.DeepEqual(query.Parameters, want) {
+				t.Errorf("parameters = %#v, want %#v", query.Parameters, want)
+			}
+			return cypherResult("count(m)", json.Number("7")), nil
 		})
 
-	result, err := service.handleToolProperty(context.Background(), "kn-1", "ot-1", "risk_score",
-		interfaces.ToolProperty{Parameters: map[string]any{}}, logicProperty, nil)
-	if err != nil || result == nil || len(proxy.bindings) != 1 {
-		t.Fatalf("handleToolProperty() = %#v, %v; bindings = %#v", result, err, proxy.bindings)
+	value, err := service.processLogicProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "ot-1",
+		"active_materials", row["active_materials"], logicProperty,
+		map[string]map[string]any{"active_materials": {"region": "north"}})
+	if err != nil || value != json.Number("7") {
+		t.Fatalf("processLogicProperty() = %#v, %v", value, err)
+	}
+}
+
+func TestCypherLogicPropertyResultShapes(t *testing.T) {
+	tests := []struct {
+		name    string
+		result  *interfaces.CypherQueryResult
+		want    any
+		wantErr string
+	}{
+		{name: "no row is null", result: cypherResult("v"), want: nil},
+		{name: "one scalar row", result: cypherResult("v", "ok"), want: "ok"},
+		{name: "a null value", result: cypherResult("v", nil), want: nil},
+		{name: "more than one row", result: cypherResult("v", 1, 2), wantErr: "returned 2 rows"},
+		{name: "two columns", result: &interfaces.CypherQueryResult{
+			Columns: []interfaces.CypherColumn{{Name: "a"}, {Name: "b"}}, Entries: []map[string]any{{"a": 1, "b": 2}}},
+			wantErr: "one column"},
+		{name: "a map is not a scalar", result: cypherResult("v", map[string]any{"id": 1}), wantErr: "object or a list"},
+		{name: "a list is not a scalar", result: cypherResult("v", []any{1}), wantErr: "object or a list"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			models.EXPECT().RunCypher(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(tc.result, nil)
+			service := &objectTypeService{omAccess: models}
+			ctx := i18n.WithLanguage(context.Background(), i18n.AmericanEnglish)
+
+			value, err := service.handleCypherProperty(ctx, "kn-1", interfaces.MAIN_BRANCH, "p",
+				interfaces.CypherProperty{Parameters: map[string]any{}}, cypherLogicProperty("MATCH (n:x) RETURN n.v"), nil)
+			if tc.wantErr != "" {
+				var httpErr *httperrors.HTTPError
+				if !errors.As(err, &httpErr) || !strings.Contains(fmt.Sprint(httpErr.ErrorDetails), tc.wantErr) {
+					t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || value != tc.want {
+				t.Fatalf("value = %#v, %v; want %#v", value, err, tc.want)
+			}
+		})
+	}
+}
+
+// Cypher takes no null: an instance that lacks the value of a parameter has no result, and the
+// statement is not run.
+func TestCypherLogicPropertyWithANullParameterIsNull(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	service := &objectTypeService{omAccess: omock.NewMockOntologyManagerAccess(ctrl)}
+
+	value, err := service.handleCypherProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "p",
+		interfaces.CypherProperty{Parameters: map[string]any{"id": nil}}, cypherLogicProperty("MATCH (n:x) RETURN n.v"), nil)
+	if err != nil || value != nil {
+		t.Fatalf("value = %#v, %v", value, err)
+	}
+}
+
+func TestCypherLogicPropertyInputParameters(t *testing.T) {
+	logicProperty := cypherLogicProperty("MATCH (n:x {k: $region}) RETURN count(n)",
+		interfaces.Parameter{Name: "region", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT, Default: "all"})
+	property := interfaces.CypherProperty{Parameters: map[string]any{}, Inputs: logicProperty.Parameters}
+
+	t.Run("the default stands in for a missing input", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		models := omock.NewMockOntologyManagerAccess(ctrl)
+		models.EXPECT().RunCypher(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, _, _ string, query *interfaces.CypherQueryRequest) (*interfaces.CypherQueryResult, error) {
+				if query.Parameters["region"] != "all" {
+					t.Errorf("parameters = %#v", query.Parameters)
+				}
+				return cypherResult("v", 1), nil
+			})
+		service := &objectTypeService{omAccess: models}
+		if _, err := service.handleCypherProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "p", property, logicProperty, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("a missing input without a default is refused", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		service := &objectTypeService{omAccess: omock.NewMockOntologyManagerAccess(ctrl)}
+		required := interfaces.CypherProperty{Parameters: map[string]any{}, Inputs: []interfaces.Parameter{
+			{Name: "region", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT}}}
+		_, err := service.handleCypherProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "p", required, logicProperty, nil)
+		var httpErr *httperrors.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest {
+			t.Fatalf("error = %v", err)
+		}
+	})
+}
+
+// A statement that bkn-backend refuses keeps the status of the refusal, so a viewer without the
+// permission gets a 403 and not a server error.
+func TestCypherLogicPropertyKeepsTheStatusOfARefusal(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	models := omock.NewMockOntologyManagerAccess(ctrl)
+	models.EXPECT().RunCypher(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(nil, httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden))
+	service := &objectTypeService{omAccess: models}
+
+	_, err := service.handleCypherProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "p",
+		interfaces.CypherProperty{Parameters: map[string]any{}}, cypherLogicProperty("MATCH (n:x) RETURN n.v"), nil)
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusForbidden {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// A stored tool-backed logic property is retired: it has no value and does not break the read.
+func TestRetiredToolLogicPropertyHasNoValue(t *testing.T) {
+	service := &objectTypeService{}
+	row := map[string]any{}
+	retired := &interfaces.LogicProperty{Name: "legacy", Type: "tool",
+		DataSource: &interfaces.ResourceInfo{Type: "tool", BoxID: "box", ToolID: "tool"}}
+	if err := service.addLogicProperties(context.Background(), row, []*interfaces.LogicProperty{retired}); err != nil {
+		t.Fatal(err)
+	}
+	if _, built := row["legacy"]; built {
+		t.Fatalf("a retired tool property was built: %#v", row)
+	}
+	value, err := service.processLogicProperty(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "ot-1", "legacy", nil, retired, nil)
+	if err != nil || value != nil {
+		t.Fatalf("value = %#v, %v", value, err)
 	}
 }
 
@@ -267,19 +416,15 @@ func Test_objectTypeService_GetObjectsByObjectTypeID(t *testing.T) {
 		omAccess := omock.NewMockOntologyManagerAccess(mockCtrl)
 		osa := omock.NewMockOpenSearchAccess(mockCtrl)
 		mfa := omock.NewMockModelFactoryAccess(mockCtrl)
-		aoAccess := omock.NewMockAgentOperatorAccess(mockCtrl)
-		aoAccess.EXPECT().GetBoxMetadataType(gomock.Any(), gomock.Any(), gomock.Any()).Return(interfaces.ProxyTargetTypeToolBox, nil).AnyTimes()
 
 		logics.OMA = omAccess
 		logics.OSA = osa
 		logics.MFA = mfa
-		logics.AOA = aoAccess
 
 		service := &objectTypeService{
 			appSetting:     appSetting,
 			omAccess:       omAccess,
 			mfa:            mfa,
-			aoAccess:       aoAccess,
 			proxy:          &objectTypeProxyResolverStub{},
 			propertyAccess: fullPropertyAccessStub{},
 			rowFilters:     trueRowFilterStub{},
@@ -865,7 +1010,7 @@ func Test_objectTypeService_GetObjectsByObjectTypeID(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							DataSource: &interfaces.ResourceInfo{
 								ID: "metric1",
 							},
@@ -930,7 +1075,7 @@ func Test_objectTypeService_GetObjectsByObjectTypeID(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							DataSource: &interfaces.ResourceInfo{
 								ID: "metric1",
 							},
@@ -994,10 +1139,10 @@ func Test_objectTypeService_GetObjectsByObjectTypeID(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							DataSource: &interfaces.ResourceInfo{
-								BoxID:  "box1",
-								ToolID: "tool1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:ot1 {id: $param1}) RETURN count(n)",
 							},
 							Parameters: []interfaces.Parameter{
 								{
@@ -1257,144 +1402,23 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 		logics.SetObjectMetricQueryService(mqs)
 		t.Cleanup(func() { logics.SetObjectMetricQueryService(nil) })
 		mfa := omock.NewMockModelFactoryAccess(mockCtrl)
-		aoAccess := omock.NewMockAgentOperatorAccess(mockCtrl)
-		aoAccess.EXPECT().GetBoxMetadataType(gomock.Any(), gomock.Any(), gomock.Any()).Return(interfaces.ProxyTargetTypeToolBox, nil).AnyTimes()
 
 		logics.OMA = omAccess
 		logics.OSA = osa
 		logics.VBA = vba
 		logics.MFA = mfa
-		logics.AOA = aoAccess
 
 		service := &objectTypeService{
 			appSetting:     appSetting,
 			omAccess:       omAccess,
 			vba:            vba,
 			mfa:            mfa,
-			aoAccess:       aoAccess,
 			proxy:          &objectTypeProxyResolverStub{},
 			propertyAccess: fullPropertyAccessStub{},
 			rowFilters:     trueRowFilterStub{},
 		}
 
 		ctx := context.Background()
-
-		Convey("成功 - 执行工具箱逻辑属性", func() {
-			logicProp := &interfaces.LogicProperty{
-				Name: "logic_prop1",
-				Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-				DataSource: &interfaces.ResourceInfo{
-					Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-					BoxID:  "box1",
-					ToolID: "tool1",
-				},
-				Parameters: []interfaces.Parameter{
-					{
-						Name:      "payload.id",
-						ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT,
-						Source:    interfaces.PARAMETER_BODY,
-					},
-				},
-			}
-			toolValue := interfaces.ToolProperty{
-				Parameters:    map[string]any{},
-				DynamicParams: map[string]any{"payload": map[string]any{"id": "123"}},
-			}
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).DoAndReturn(
-				func(_ context.Context, _, _ string, request interfaces.ToolExecutionRequest) (any, error) {
-					So(request.Timeout, ShouldEqual, int64(300))
-					So(request.Body, ShouldResemble, map[string]any{"payload": map[string]any{"id": "123"}})
-					return map[string]any{"result": "success"}, nil
-				})
-
-			result, err := service.handleToolProperty(ctx, "kn1", "ot1", "logic_prop1", toolValue, logicProp,
-				map[string]map[string]any{"logic_prop1": {"payload": map[string]any{"id": "123"}}})
-			So(err, ShouldBeNil)
-			So(result, ShouldResemble, map[string]any{"result": "success"})
-		})
-
-		Convey("失败 - 工具执行错误不回显下游载荷", func() {
-			localizedCtx := i18n.WithLanguage(ctx, i18n.AmericanEnglish)
-			logicProp := &interfaces.LogicProperty{
-				Name: "logic_prop1",
-				Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-				DataSource: &interfaces.ResourceInfo{
-					Type:   interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-					BoxID:  "box1",
-					ToolID: "tool1",
-				},
-			}
-			toolValue := interfaces.ToolProperty{Parameters: map[string]any{}}
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).
-				Return(nil, fmt.Errorf("tool failed with raw-property-watermark-1342"))
-
-			result, err := service.handleToolProperty(localizedCtx, "kn1", "ot1", "logic_prop1", toolValue, logicProp, nil)
-			So(result, ShouldBeNil)
-			So(err, ShouldNotBeNil)
-			httpErr := err.(*httperrors.HTTPError)
-			So(httpErr.ErrorDetails, ShouldEqual,
-				"Toolbox box1 tool tool1 failed while evaluating logic property logic_prop1: tool execution failed")
-		})
-
-		Convey("成功 - 提取工具箱逻辑属性嵌套结果", func() {
-			logicProp := &interfaces.LogicProperty{
-				Name: "logic_prop1",
-				Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-				DataSource: &interfaces.ResourceInfo{
-					Type:       interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-					BoxID:      "box1",
-					ToolID:     "tool1",
-					ResultPath: "$.data.result",
-				},
-			}
-			toolValue := interfaces.ToolProperty{Parameters: map[string]any{}}
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).
-				Return(map[string]any{"data": map[string]any{"result": "success"}}, nil)
-
-			result, err := service.handleToolProperty(ctx, "kn1", "ot1", "logic_prop1", toolValue, logicProp, nil)
-			So(err, ShouldBeNil)
-			So(result, ShouldEqual, "success")
-		})
-
-		Convey("成功 - 工具箱逻辑属性结果路径未命中时返回空值", func() {
-			logicProp := &interfaces.LogicProperty{
-				Name: "logic_prop1",
-				Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-				DataSource: &interfaces.ResourceInfo{
-					Type:       interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-					BoxID:      "box1",
-					ToolID:     "tool1",
-					ResultPath: "$.data.result",
-				},
-			}
-			toolValue := interfaces.ToolProperty{Parameters: map[string]any{}}
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).
-				Return(map[string]any{"data": map[string]any{}}, nil)
-
-			result, err := service.handleToolProperty(ctx, "kn1", "ot1", "logic_prop1", toolValue, logicProp, nil)
-			So(result, ShouldBeNil)
-			So(err, ShouldBeNil)
-		})
-
-		Convey("成功 - 工具箱逻辑属性结果不是 JSON 时返回空值", func() {
-			logicProp := &interfaces.LogicProperty{
-				Name: "logic_prop1",
-				Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-				DataSource: &interfaces.ResourceInfo{
-					Type:       interfaces.LOGIC_PROPERTY_TYPE_TOOL,
-					BoxID:      "box1",
-					ToolID:     "tool1",
-					ResultPath: "$.data.result",
-				},
-			}
-			toolValue := interfaces.ToolProperty{Parameters: map[string]any{}}
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).
-				Return("not-json", nil)
-
-			result, err := service.handleToolProperty(ctx, "kn1", "ot1", "logic_prop1", toolValue, logicProp, nil)
-			So(result, ShouldBeNil)
-			So(err, ShouldBeNil)
-		})
 
 		Convey("成功 - 获取对象属性值", func() {
 			query := &interfaces.ObjectPropertyValueQuery{
@@ -1426,7 +1450,8 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 			// GetObjectsByObjectTypeID needs these dependencies.
 			omAccess.EXPECT().GetObjectType(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(objectType, true, nil)
 			vba.EXPECT().QueryResourceData(gomock.Any(), "res1", gomock.Any()).Return(&interfaces.DatasetQueryResponse{
-				Entries: []map[string]any{{"id": "123", "prop1": "value1"}},
+				Entries:  []map[string]any{{"id": "123", "prop1": "value1"}},
+				IsSorted: true,
 			}, nil)
 
 			result, err := service.GetObjectPropertyValue(ctx, query)
@@ -1434,6 +1459,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 			So(len(result.Datas), ShouldEqual, 1)
 			So(result.Datas[0]["prop1"], ShouldEqual, "value1")
 			So(result.Datas[0]["id"], ShouldEqual, "123")
+			So(result.IsSorted, ShouldBeTrue)
 		})
 
 		Convey("失败 - 获取对象错误", func() {
@@ -1480,7 +1506,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							Parameters: []interfaces.Parameter{
 								{
 									Name:      "param1",
@@ -1489,8 +1515,8 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 								},
 							},
 							DataSource: &interfaces.ResourceInfo{
-								BoxID:  "box1",
-								ToolID: "tool1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:ot1 {id: $param1}) RETURN count(n)",
 							},
 						},
 					},
@@ -1505,7 +1531,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 			vba.EXPECT().QueryResourceData(gomock.Any(), "res1", gomock.Any()).Return(&interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{{"id": "123"}},
 			}, nil)
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).Return(map[string]any{"result": "success"}, nil)
+			omAccess.EXPECT().RunCypher(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(cypherResult("v", "success"), nil)
 
 			result, err := service.GetObjectPropertyValue(ctx, query)
 			So(err, ShouldBeNil)
@@ -1538,7 +1564,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							Parameters: []interfaces.Parameter{
 								{
 									Name:      "param1",
@@ -1547,8 +1573,8 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 								},
 							},
 							DataSource: &interfaces.ResourceInfo{
-								BoxID:  "box1",
-								ToolID: "tool1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:ot1 {id: $param1}) RETURN count(n)",
 							},
 						},
 					},
@@ -1563,7 +1589,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 			vba.EXPECT().QueryResourceData(gomock.Any(), "res1", gomock.Any()).Return(&interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{{"id": "123"}},
 			}, nil)
-			aoAccess.EXPECT().ExecuteToolAsProxy(gomock.Any(), "box1", "tool1", gomock.Any()).Return(nil, fmt.Errorf("tool failed"))
+			omAccess.EXPECT().RunCypher(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, fmt.Errorf("cypher failed"))
 
 			result, err := service.GetObjectPropertyValue(ctx, query)
 			So(err, ShouldNotBeNil)
@@ -1592,7 +1618,7 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 					LogicProperties: []*interfaces.LogicProperty{
 						{
 							Name: "logic_prop1",
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL,
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
 							Parameters: []interfaces.Parameter{
 								{
 									Name:      "param1",
@@ -1601,8 +1627,8 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 								},
 							},
 							DataSource: &interfaces.ResourceInfo{
-								BoxID:  "box1",
-								ToolID: "tool1",
+								Type:      interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+								Statement: "MATCH (n:ot1 {id: $param1}) RETURN count(n)",
 							},
 						},
 					},
@@ -1621,191 +1647,6 @@ func Test_objectTypeService_GetObjectPropertyValue(t *testing.T) {
 			result, err := service.GetObjectPropertyValue(ctx, query)
 			So(err, ShouldNotBeNil)
 			So(len(result.Datas), ShouldEqual, 0)
-		})
-	})
-}
-
-func Test_getNestedValue(t *testing.T) {
-	Convey("Test getNestedValue", t, func() {
-		Convey("成功 - 简单字段", func() {
-			data := map[string]any{
-				"key1": "value1",
-			}
-			result := getNestedValue(data, "key1")
-			So(result, ShouldEqual, "value1")
-		})
-
-		Convey("成功 - 嵌套字段", func() {
-			data := map[string]any{
-				"level1": map[string]any{
-					"level2": "value",
-				},
-			}
-			result := getNestedValue(data, "level1.level2")
-			So(result, ShouldEqual, "value")
-		})
-
-		Convey("成功 - data为nil", func() {
-			result := getNestedValue(nil, "key1")
-			So(result, ShouldBeNil)
-		})
-
-		Convey("成功 - 字段不存在", func() {
-			data := map[string]any{}
-			result := getNestedValue(data, "nonexistent")
-			So(result, ShouldBeNil)
-		})
-
-		Convey("成功 - 嵌套路径不存在", func() {
-			data := map[string]any{
-				"level1": "not_a_map",
-			}
-			result := getNestedValue(data, "level1.level2")
-			So(result, ShouldBeNil)
-		})
-	})
-}
-
-func Test_setNestedValue(t *testing.T) {
-	Convey("Test setNestedValue", t, func() {
-		Convey("成功 - 简单字段", func() {
-			target := make(map[string]any)
-			setNestedValue(target, "key1", "value1")
-			So(target["key1"], ShouldEqual, "value1")
-		})
-
-		Convey("成功 - 嵌套字段", func() {
-			target := make(map[string]any)
-			setNestedValue(target, "level1.level2", "value")
-			So(target["level1"], ShouldNotBeNil)
-			level1, ok := target["level1"].(map[string]any)
-			So(ok, ShouldBeTrue)
-			So(level1["level2"], ShouldEqual, "value")
-		})
-
-		Convey("成功 - value为nil", func() {
-			target := make(map[string]any)
-			setNestedValue(target, "key1", nil)
-			_, exists := target["key1"]
-			So(exists, ShouldBeFalse)
-		})
-
-		Convey("成功 - 深层嵌套", func() {
-			target := make(map[string]any)
-			setNestedValue(target, "a.b.c", "value")
-			a, _ := target["a"].(map[string]any)
-			b, _ := a["b"].(map[string]any)
-			So(b["c"], ShouldEqual, "value")
-		})
-	})
-}
-
-func Test_generateExecRequest(t *testing.T) {
-	Convey("Test generateExecRequest", t, func() {
-		Convey("成功 - Header参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "header_param",
-					Source:    interfaces.PARAMETER_HEADER,
-					ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST,
-				},
-			}
-			parameters := map[string]any{
-				"header_param": "header_value",
-			}
-			dynamicParams := map[string]any{}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			So(result.Header["header_param"], ShouldEqual, "header_value")
-		})
-
-		Convey("成功 - Query参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "query_param",
-					Source:    interfaces.PARAMETER_QUERY,
-					ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST,
-				},
-			}
-			parameters := map[string]any{
-				"query_param": "query_value",
-			}
-			dynamicParams := map[string]any{}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			So(result.Query["query_param"], ShouldEqual, "query_value")
-		})
-
-		Convey("成功 - Body参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "body_param",
-					Source:    interfaces.PARAMETER_BODY,
-					ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST,
-				},
-			}
-			parameters := map[string]any{
-				"body_param": "body_value",
-			}
-			dynamicParams := map[string]any{}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			So(result.Body["body_param"], ShouldEqual, "body_value")
-		})
-
-		Convey("成功 - Path参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "path_param",
-					Source:    interfaces.PARAMETER_PATH,
-					ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST,
-				},
-			}
-			parameters := map[string]any{
-				"path_param": "path_value",
-			}
-			dynamicParams := map[string]any{}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			So(result.Path["path_param"], ShouldEqual, "path_value")
-		})
-
-		Convey("成功 - 动态参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "dynamic_param",
-					Source:    interfaces.PARAMETER_BODY,
-					ValueFrom: interfaces.VALUE_FROM_INPUT,
-				},
-			}
-			parameters := map[string]any{}
-			dynamicParams := map[string]any{
-				"dynamic_param": "dynamic_value",
-			}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			So(result.Body["dynamic_param"], ShouldEqual, "dynamic_value")
-		})
-
-		Convey("成功 - 嵌套参数", func() {
-			configParams := []interfaces.Parameter{
-				{
-					Name:      "nested.param",
-					Source:    interfaces.PARAMETER_BODY,
-					ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST,
-				},
-			}
-			parameters := map[string]any{
-				"nested": map[string]any{
-					"param": "nested_value",
-				},
-			}
-			dynamicParams := map[string]any{}
-
-			result := generateToolExecutionRequest(configParams, parameters, dynamicParams)
-			nested, ok := result.Body["nested"].(map[string]any)
-			So(ok, ShouldBeTrue)
-			So(nested["param"], ShouldEqual, "nested_value")
 		})
 	})
 }

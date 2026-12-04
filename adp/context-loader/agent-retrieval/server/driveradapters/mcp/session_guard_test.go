@@ -26,7 +26,7 @@ import (
 
 func TestAttachTraceAvailabilityPublishesDegradedDiagnosticInContent(t *testing.T) {
 	ctx := bkntrace.WithTraceAvailability(context.Background())
-	bkntrace.MergeTracePartialReasons(ctx, []string{"trace_call_unrecorded:execute_tool:req_nested_1"})
+	bkntrace.MergeTracePartialReasons(ctx, []string{"trace_call_unrecorded:query_object_instance:req_nested_1"})
 	result := mcpsdk.NewToolResultStructured(map[string]any{"answer": "business"}, `{"answer":"business"}`)
 	attachTraceAvailability(result, ctx)
 	attachTraceAvailability(result, ctx)
@@ -51,7 +51,7 @@ func TestAttachTraceAvailabilityPublishesDegradedDiagnosticInContent(t *testing.
 	if !ok || trace["recorded"] != false {
 		t.Fatalf("diagnostic=%#v", diagnostic)
 	}
-	if !strings.Contains(text.Text, "trace_call_unrecorded:execute_tool:req_nested_1") {
+	if !strings.Contains(text.Text, "trace_call_unrecorded:query_object_instance:req_nested_1") {
 		t.Fatalf("diagnostic omitted partial reason: %q", text.Text)
 	}
 	if !strings.Contains(text.Text, "trace_call_unrecorded:run_code:req_nested_2") {
@@ -235,36 +235,6 @@ func TestManagedOperationKeyUsesStableHostInvocationAcrossRequests(t *testing.T)
 	)
 	if first != changed {
 		t.Fatalf("same host invocation must reach Core conflict detection: %q != %q", first, changed)
-	}
-}
-
-func TestSessionGuardKeepsOuterContractForManagedExecuteTool(t *testing.T) {
-	request := validBusinessToolRequest()
-	request.Params.Name = toolKeyExecuteTool
-	request.Params.Arguments.(map[string]any)["toolbox_id"] = "box_warehouse"
-	request.Params.Arguments.(map[string]any)["tool_id"] = "tool_reconcile_inventory"
-	request.Params.Arguments.(map[string]any)["arguments"] = map[string]any{
-		"material_code": "525-000016",
-	}
-
-	var seen operationIntent
-	result, err := guardBusinessToolCall(
-		func(_ context.Context, intent operationIntent) (*operationResult, *lifecycleError, error) {
-			seen = intent
-			return &operationResult{}, nil, nil
-		},
-		func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-			return mcpsdk.NewToolResultText("ok"), nil
-		},
-	)(trustedSessionGuardContext(), request)
-	if err != nil || result.IsError {
-		t.Fatalf("execute_tool rejected: result=%#v err=%v", result, err)
-	}
-	if seen.ToolName != toolKeyExecuteTool {
-		t.Fatalf("operation tool name = %q", seen.ToolName)
-	}
-	if seen.Input["toolbox_id"] != "box_warehouse" || seen.Input["tool_id"] != "tool_reconcile_inventory" {
-		t.Fatalf("operation input lost safe capability identity: %#v", seen.Input)
 	}
 }
 
@@ -499,61 +469,6 @@ func TestSessionGuardPendingReplayReturnsReceiptPendingWithoutDownstream(t *test
 	}
 }
 
-func TestManagedExecuteToolReplayProjectsOnlySafeReadbackReceipt(t *testing.T) {
-	for _, status := range []string{"pending", "completed", "failed"} {
-		t.Run(status, func(t *testing.T) {
-			downstreamCalls := 0
-			guarded := guardBusinessToolCall(
-				func(context.Context, operationIntent) (*operationResult, *lifecycleError, error) {
-					return &operationResult{
-						Created: false, Execute: false,
-						Operation: map[string]any{
-							"operation_id": "op-1", "attempt_status": status,
-							"input": map[string]any{"arguments": map[string]any{"secret": "must-not-leak"}},
-						},
-						Receipt: map[string]any{
-							"receipt_id": "receipt-1", "conversation_id": "conv-1", "interaction_id": "int-1",
-							"operation_id": "op-1", "tool_name": toolKeyExecuteTool, "receipt_status": status,
-							"owner": "owner-must-not-leak", "request_id": "request-must-not-leak",
-						},
-					}, nil, nil
-				},
-				func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-					downstreamCalls++
-					return mcpsdk.NewToolResultText("unexpected"), nil
-				},
-			)
-			request := validBusinessToolRequest()
-			request.Params.Name = toolKeyExecuteTool
-			result, err := guarded(trustedSessionGuardContext(), request)
-			if err != nil || !result.IsError || downstreamCalls != 0 {
-				t.Fatalf("replay=%#v err=%v downstream=%d", result, err, downstreamCalls)
-			}
-			text, ok := mcpsdk.AsTextContent(result.Content[0])
-			if !ok || strings.Contains(text.Text, "must-not-leak") {
-				t.Fatalf("replay error leaked durable payload: %#v", result.Content)
-			}
-			structured, ok := result.StructuredContent.(map[string]any)
-			if !ok {
-				t.Fatalf("execute_tool replay omitted structured readback: %#v", result.StructuredContent)
-			}
-			receipt, ok := structured["bkn_receipt"].(map[string]any)
-			if !ok || receipt["receipt_id"] != "receipt-1" || receipt["operation_id"] != "op-1" {
-				t.Fatalf("unexpected replay readback: %#v", structured)
-			}
-			errorValue, ok := structured["error"].(map[string]any)
-			if !ok || errorValue["code"] == nil {
-				t.Fatalf("replay omitted structured error code: %#v", structured)
-			}
-			for _, field := range []string{"owner", "request_id", "operation"} {
-				if _, found := receipt[field]; found {
-					t.Fatalf("replay receipt leaked %s: %#v", field, receipt)
-				}
-			}
-		})
-	}
-}
-
 func TestSessionGuardDoesNotInferExecutionFromCreated(t *testing.T) {
 	downstreamCalls := 0
 	guarded := guardBusinessToolCall(
@@ -654,7 +569,7 @@ func TestSessionGuardFinishPendingPreservesBusinessResult(t *testing.T) {
 	}
 }
 
-func TestSessionGuardPropagatesStableOperationIDToExecuteAction(t *testing.T) {
+func TestSessionGuardPropagatesStableOperationIDToToolCall(t *testing.T) {
 	guarded := guardBusinessToolCall(
 		func(context.Context, operationIntent) (*operationResult, *lifecycleError, error) {
 			return &operationResult{
@@ -667,17 +582,17 @@ func TestSessionGuardPropagatesStableOperationIDToExecuteAction(t *testing.T) {
 		func(ctx context.Context, _ mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 			traceContext, _ := common.GetTraceContextFromCtx(ctx)
 			if traceContext.OperationID != "op-stable-1" || traceContext.Attempt != 1 {
-				t.Fatalf("execute_action did not receive stable operation identity: %#v", traceContext)
+				t.Fatalf("query_object_instance did not receive stable operation identity: %#v", traceContext)
 			}
 			headers := common.GetHeaderFromCtx(ctx)
 			if headers[common.HeaderBKNOperationID] != "op-stable-1" {
-				t.Fatalf("execute_action outbound headers omitted operation ID: %#v", headers)
+				t.Fatalf("query_object_instance outbound headers omitted operation ID: %#v", headers)
 			}
 			return mcpsdk.NewToolResultText("ok"), nil
 		},
 	)
 	request := validBusinessToolRequest()
-	request.Params.Name = "execute_action"
+	request.Params.Name = "query_object_instance"
 
 	if _, err := guarded(context.Background(), request); err != nil {
 		t.Fatalf("guard returned protocol error: %v", err)
@@ -852,61 +767,6 @@ func TestSessionGuardAttachesOnlyTheReceiptFieldsACallerReads(t *testing.T) {
 	ref := businessRefs[0].(map[string]any)
 	if ref["ref_type"] != "data_resource" || ref["ref_id"] != "resource:r1" || ref["version"] != "unversioned" {
 		t.Fatalf("business reference reshaped by the projection: %#v", ref)
-	}
-}
-
-func TestSessionGuardKeepsReadbackIdentifiersForManagedExecuteTool(t *testing.T) {
-	durable := bkntrace.Receipt{
-		ReceiptID:          "rcpt_function_1",
-		SchemaVersion:      "3.0.0",
-		Owner:              bkntrace.Owner{ApplicationPrincipalID: "app-1", EffectiveSubjectID: "user-1"},
-		ConversationID:     "conv-1",
-		InteractionID:      "int-1",
-		OperationID:        "op-function-1",
-		Attempt:            1,
-		OperationKey:       "mcp:function-1",
-		ToolName:           "toolbox_function:box_warehouse:tool_reconcile_inventory",
-		ReceiptStatus:      "completed",
-		EvidenceDurability: "durable",
-		RequestID:          "req-1",
-		TraceID:            strings.Repeat("a", 32),
-		RowVersion:         3,
-	}
-	guarded := guardBusinessToolCallWithCompletion(
-		func(context.Context, operationIntent) (*operationResult, *lifecycleError, error) {
-			return &operationResult{
-				Created: true, Execute: true,
-				Operation: map[string]any{"operation_id": "op-function-1", "attempt": float64(1)},
-				Receipt:   map[string]any{"receipt_id": "rcpt_function_1", "receipt_status": "pending"},
-			}, nil, nil
-		},
-		func(_ context.Context, ensured *operationResult, _ *mcpsdk.CallToolResult) (*operationResult, *lifecycleError, error) {
-			return &operationResult{Operation: ensured.Operation, Receipt: durable}, nil, nil
-		},
-		nil,
-		func(context.Context, mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-			return mcpsdk.NewToolResultStructured(map[string]any{"answer": "ok"}, `{"answer":"ok"}`), nil
-		},
-	)
-
-	request := validBusinessToolRequest()
-	request.Params.Name = toolKeyExecuteTool
-	request.Params.Arguments.(map[string]any)["toolbox_id"] = "box_warehouse"
-	request.Params.Arguments.(map[string]any)["tool_id"] = "tool_reconcile_inventory"
-	result, err := guarded(context.Background(), request)
-	if err != nil || result.IsError {
-		t.Fatalf("execute_tool failed: result=%#v err=%v", result, err)
-	}
-	receipt := result.StructuredContent.(map[string]any)["bkn_receipt"].(map[string]any)
-	for _, field := range []string{"receipt_id", "conversation_id", "interaction_id", "operation_id", "tool_name", "receipt_status", "evidence_durability"} {
-		if receipt[field] == nil || receipt[field] == "" {
-			t.Fatalf("readback receipt omitted %s: %#v", field, receipt)
-		}
-	}
-	for _, field := range []string{"owner", "request_id", "trace_id", "operation_key", "row_version", "issued_at"} {
-		if _, present := receipt[field]; present {
-			t.Fatalf("readback receipt leaked %s: %#v", field, receipt)
-		}
 	}
 }
 
@@ -1215,32 +1075,6 @@ func TestParseBusinessRefsRejectsMalformedDeclarations(t *testing.T) {
 	}
 }
 
-func TestObservedToolBusinessRefsAddsMetricScopeWithoutDomainKnowledge(t *testing.T) {
-	refs := derivedToolBusinessRefs(toolKeyQueryMetric, map[string]any{
-		"kn_id":     "network-any",
-		"metric_id": "metric-any",
-		"version":   3,
-	}, "network-any")
-
-	want := map[string]bool{
-		"knowledge_network\x00kn:network-any":        true,
-		"metric\x00metric:network-any:metric-any:v3": true,
-	}
-	for _, ref := range refs {
-		delete(want, ref.RefType+"\x00"+ref.RefID)
-		wantVersion := "unversioned"
-		if ref.RefType == "metric" {
-			wantVersion = "v3"
-		}
-		if ref.Version != wantVersion {
-			t.Fatalf("derived ref %s version = %q, want %q", ref.RefID, ref.Version, wantVersion)
-		}
-	}
-	if len(want) != 0 {
-		t.Fatalf("derived refs missing: %v", want)
-	}
-}
-
 func TestObservedToolBusinessRefsAddsSchemaScopeFromValidatedInputs(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -1305,25 +1139,6 @@ func TestObservedToolBusinessRefsRejectsMismatchedSchemaNetwork(t *testing.T) {
 				arguments["ids"] = []any{"known"}
 			}
 			if refs := derivedToolBusinessRefs(toolName, arguments, "network-any"); len(refs) != 0 {
-				t.Fatalf("refs = %#v, want none", refs)
-			}
-		})
-	}
-}
-
-func TestObservedToolBusinessRefsRejectsIncompleteOrMismatchedMetricScope(t *testing.T) {
-	cases := []struct {
-		name      string
-		arguments map[string]any
-		knID      string
-	}{
-		{name: "missing metric", arguments: map[string]any{"kn_id": "network-any"}, knID: "network-any"},
-		{name: "missing network", arguments: map[string]any{"metric_id": "metric-any"}},
-		{name: "mismatched network", arguments: map[string]any{"kn_id": "other", "metric_id": "metric-any"}, knID: "network-any"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if refs := derivedToolBusinessRefs(toolKeyQueryMetric, tc.arguments, tc.knID); len(refs) != 0 {
 				t.Fatalf("refs = %#v, want none", refs)
 			}
 		})

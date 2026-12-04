@@ -19,11 +19,12 @@ type ObjectTypeService interface {
 	ListObjectTypes(ctx context.Context, tx *sql.Tx, query ObjectTypesQueryParams) ([]*ObjectType, int, error)
 	ListObjectTypeSummaries(ctx context.Context, tx *sql.Tx, query ObjectTypesQueryParams) ([]*ObjectType, int, error)
 	GetObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) ([]*ObjectType, error)
+	GetObjectTypeMappingSchema(ctx context.Context, knID, branch, otID string) (*ObjectTypeMappingSchema, error)
 	// FilterObjectTypesForRead applies the caller's property-level visibility to public object metadata.
 	FilterObjectTypesForRead(ctx context.Context, knID string, objectTypes []*ObjectType) ([]*ObjectType, error)
 	UpdateObjectType(ctx context.Context, tx *sql.Tx, objectType *ObjectType, strictMode bool) error
 	// UpdateDataProperties persists data properties after request validation.
-	UpdateDataProperties(ctx context.Context, objectType *ObjectType, dataProperties []*DataProperty) error
+	UpdateDataProperties(ctx context.Context, objectType *ObjectType, dataProperties []*DataProperty, strictMode bool) error
 	DeleteObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) error
 
 	GetObjectTypeByID(ctx context.Context, tx *sql.Tx, knID string, branch string, otID string) (*ObjectType, error)
@@ -48,4 +49,17 @@ type ObjectTypeService interface {
 	// declarations the overwrite would clear in the collector of ctx (WithClearedDeclarationCollector), and the
 	// definitions it would write for the network check of a deferred save (logics.WithDeferredNetworkRelations).
 	CheckOverwriteDeclarations(ctx context.Context, knID string, branch string, objectTypes []*ObjectType, mode string) error
+}
+
+// ObjectTypeMappingSchema is the field metadata needed to edit an object type's mapping.
+type ObjectTypeMappingSchema struct {
+	ResourceID string                   `json:"resource_id"`
+	Fields     []ObjectTypeMappingField `json:"schema_definition"`
+}
+
+type ObjectTypeMappingField struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	DisplayName string `json:"display_name"`
+	Description string `json:"description"`
 }

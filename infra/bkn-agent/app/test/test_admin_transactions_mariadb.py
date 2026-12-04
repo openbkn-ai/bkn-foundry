@@ -14,6 +14,9 @@ from app.models import Base, AgentRow, PromptRow, PromptVersionRow, AgentVersion
 from app.routers import agent_settings as routes
 AGENT = 'business_provenance_claim_attribution'
 PROMPT = 'fixture'
+
+# The fixture Agent is a Professional built-in, served only under a licence.
+pytestmark = pytest.mark.usefixtures("professional_edition")
 checks = []
 
 def check(name, value):

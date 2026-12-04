@@ -66,7 +66,7 @@ func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.C
 		return candidates, nil
 	}
 	ids := sortedKeys(all)
-	query, _ := json.Marshal(map[string]any{"size": 10000, "track_total_hits": true, "seq_no_primary_term": true, "stored_fields": []string{"_routing"}, "_source": true, "query": map[string]any{"terms": map[string]any{"traceId.keyword": ids}}})
+	query, _ := json.Marshal(map[string]any{"size": archivesvc.MaxTraceArchiveTechnicalDocuments, "track_total_hits": true, "seq_no_primary_term": true, "stored_fields": []string{"_routing"}, "_source": true, "query": map[string]any{"terms": map[string]any{"traceId.keyword": ids}}})
 	body, err := store.client.SearchBounded(ctx, store.index, query, archivesvc.MaxTraceArchiveResponseBytes)
 	if err != nil {
 		if errors.Is(err, opensearch.ErrSearchResponseBudget) {
@@ -107,7 +107,15 @@ func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.C
 		return nil, fmt.Errorf("%w: technical trace archive search is incomplete or unverifiable", archivesvc.ErrIncompleteCandidates)
 	}
 	hits := *response.Hits.Hits
-	if response.Hits.Total.Value != len(hits) || len(hits) > 10000 {
+	// Only a complete response window with a verified exact total proves a
+	// deterministic count limit. Short or malformed windows remain retryable.
+	if response.Hits.Total.Value > archivesvc.MaxTraceArchiveTechnicalDocuments && len(hits) == archivesvc.MaxTraceArchiveTechnicalDocuments {
+		if len(candidates) != 1 {
+			return nil, archivesvc.ErrArchivePayloadTooLarge
+		}
+		return nil, &archivesvc.PayloadBudgetError{InteractionID: candidates[0].ID, Stage: "technical_count", Actual: int64(response.Hits.Total.Value), Limit: archivesvc.MaxTraceArchiveTechnicalDocuments, Unit: "rows"}
+	}
+	if response.Hits.Total.Value != len(hits) || len(hits) > archivesvc.MaxTraceArchiveTechnicalDocuments {
 		return nil, fmt.Errorf("%w: technical trace archive exceeds its complete 10000-record window", archivesvc.ErrIncompleteCandidates)
 	}
 	byTrace := map[string][]json.RawMessage{}
@@ -232,8 +240,6 @@ func archiveBudgetError(candidates []archivesvc.Candidate, stage string, actual,
 	}
 	return &archivesvc.PayloadBudgetError{InteractionID: candidates[0].ID, Stage: stage, Actual: int64(actual), Limit: int64(limit), Unit: "bytes", AtLeast: atLeast}
 }
-
-func searchResultTruncated(total, returned int) bool { return total > returned }
 
 type frozenDocumentKey struct{ index, id, routing string }
 

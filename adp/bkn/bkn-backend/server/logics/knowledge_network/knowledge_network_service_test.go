@@ -764,7 +764,10 @@ func Test_knowledgeNetworkService_GetStatByKN(t *testing.T) {
 
 			ota.EXPECT().GetObjectTypesTotal(gomock.Any(), gomock.Any()).Return(10, nil)
 			rta.EXPECT().GetRelationTypesTotal(gomock.Any(), gomock.Any()).Return(5, nil)
-			ata.EXPECT().GetActionTypesTotal(gomock.Any(), gomock.Any()).Return(3, nil)
+			// The recognition actions of event classes are not counted with the action types.
+			ata.EXPECT().GetActionTypesTotal(gomock.Any(), interfaces.ActionTypesQueryParams{
+				KNID: "kn1", Branch: interfaces.MAIN_BRANCH, ExcludeOperationKind: interfaces.ActionOperationEvent,
+			}).Return(3, nil)
 			cga.EXPECT().GetConceptGroupsTotal(gomock.Any(), gomock.Any()).Return(2, nil)
 			rtA.EXPECT().GetRiskTypesTotal(gomock.Any(), gomock.Any()).Return(4, nil)
 			// The counts come from the service now: it splits function bindings into functions
@@ -1841,6 +1844,9 @@ func Test_knowledgeNetworkService_UpdateKN(t *testing.T) {
 			vbs:        vbs,
 			db:         db,
 		}
+		// A written network document keeps the creation info stored on its branch (#3433).
+		kna.EXPECT().GetKNByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).
+			Return(&interfaces.KN{KNID: "kn1", Branch: interfaces.MAIN_BRANCH}, nil).AnyTimes()
 		Convey("Success updating KN\n", func() {
 			kn := &interfaces.KN{
 				KNID:   "kn1",
@@ -3062,9 +3068,10 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			// CreateKN handleKNImportMode + UpdateKN(strict) → ValidateKN(..., Overwrite) → handleKNImportMode again
 			kna2.EXPECT().CheckKNExistByID(gomock.Any(), gomock.Any(), gomock.Any()).Return("kn1", true, nil).AnyTimes()
 			kna2.EXPECT().CheckKNExistByName(gomock.Any(), gomock.Any(), gomock.Any()).Return("kn1", true, nil).AnyTimes()
+			// Once to validate the import, once to keep the stored creation info (#3433).
 			kna2.EXPECT().GetKNByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return(&interfaces.KN{
 				KNID: "kn1", Branch: interfaces.MAIN_BRANCH,
-			}, nil)
+			}, nil).Times(2)
 			cga.EXPECT().ListConceptGroups(gomock.Any(), gomock.Any()).Return(nil, nil)
 			ota.EXPECT().ListObjectTypes(gomock.Any(), nil, gomock.Any()).Return(nil, nil)
 			rta.EXPECT().ListRelationTypes(gomock.Any(), gomock.Any()).Return(nil, nil)
@@ -3119,7 +3126,8 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
 			kna.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return("old-name", true, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), "new-name", interfaces.MAIN_BRANCH).Return("", false, nil)
-			kna.EXPECT().GetKNByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return(old, nil)
+			// The compensation snapshot, then the stored creation info for the new document (#3433).
+			kna.EXPECT().GetKNByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return(old, nil).Times(2)
 			cga.EXPECT().ListConceptGroups(gomock.Any(), gomock.Any()).Return(nil, nil)
 			ota.EXPECT().ListObjectTypes(gomock.Any(), nil, gomock.Any()).Return(nil, nil)
 			rta.EXPECT().ListRelationTypes(gomock.Any(), gomock.Any()).Return(nil, nil)

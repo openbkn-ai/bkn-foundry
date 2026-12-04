@@ -9,6 +9,7 @@ package driveradapters
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -366,6 +367,21 @@ func Test_ObjectTypeRestHandler_DeleteObjectTypes(t *testing.T) {
 			So(w.Result().StatusCode, ShouldEqual, http.StatusNoContent)
 		})
 
+		Convey("Success without an action type service", func() {
+			handler.ats = nil
+			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+			ots.EXPECT().CheckObjectTypeExistByID(gomock.Any(), knID, gomock.Any(), "ot1").Return("object1", true, nil)
+			ots.EXPECT().CheckObjectTypeExistByID(gomock.Any(), knID, gomock.Any(), "ot2").Return("object2", true, nil)
+			ots.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), knID, gomock.Any(), gomock.Any()).Return(nil)
+			rts.EXPECT().ListRelationTypes(gomock.Any(), gomock.Any()).Return([]*interfaces.RelationType{}, 0, nil)
+
+			req := httptest.NewRequest(http.MethodDelete, url, nil)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Code, ShouldEqual, http.StatusNoContent)
+		})
+
 		Convey("KN not found\n", func() {
 			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return("", false, nil)
 
@@ -486,7 +502,7 @@ func Test_ObjectTypeRestHandler_UpdateDataProperties(t *testing.T) {
 					OTName: "object1",
 				},
 			}, nil)
-			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(nil)
 
 			reqParamByte, _ := jsoncodec.Marshal(requestData)
 			req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(reqParamByte))
@@ -505,7 +521,7 @@ func Test_ObjectTypeRestHandler_UpdateDataProperties(t *testing.T) {
 					OTName: "object1",
 				},
 			}, nil)
-			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ots.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any(), false).Return(nil)
 
 			reqParamByte, _ := jsoncodec.Marshal(requestData)
 			req := httptest.NewRequest(http.MethodPut, url+"?strict_mode=false", bytes.NewReader(reqParamByte))
@@ -590,6 +606,34 @@ func Test_ObjectTypeRestHandler_ListObjectTypes(t *testing.T) {
 			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
 		})
 
+		Convey("ListObjectTypes keeps or leaves out the event classes\n", func() {
+			for query, want := range map[string][2]string{
+				"?kind=event":         {interfaces.ObjectTypeKindEvent, ""},
+				"?exclude_kind=event": {"", interfaces.ObjectTypeKindEvent},
+			} {
+				kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+				ots.EXPECT().ListObjectTypeSummaries(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ *sql.Tx, params interfaces.ObjectTypesQueryParams) ([]*interfaces.ObjectType, int, error) {
+						So([2]string{params.Kind, params.ExcludeKind}, ShouldResemble, want)
+						return []*interfaces.ObjectType{}, 0, nil
+					})
+
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url+query, nil))
+				So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+			}
+		})
+
+		Convey("ListObjectTypes refuses a kind no module provides\n", func() {
+			for _, query := range []string{"?kind=metric", "?exclude_kind=metric"} {
+				kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url+query, nil))
+				So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
+			}
+		})
+
 		Convey("KN not found\n", func() {
 			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return("", false, nil)
 
@@ -620,6 +664,32 @@ func Test_ObjectTypeRestHandler_ListObjectTypes(t *testing.T) {
 		})
 
 	})
+}
+
+func TestObjectTypeMappingSchemaRoute(t *testing.T) {
+	restore := setGinMode()
+	defer restore()
+	ctrl := gomock.NewController(t)
+	as := bmock.NewMockAuthService(ctrl)
+	ots := bmock.NewMockObjectTypeService(ctrl)
+	engine := gin.New()
+	handler := MockNewObjectTypeRestHandler(&common.AppSetting{}, as, ots, nil, nil, nil)
+	handler.RegisterPublic(engine)
+	as.EXPECT().VerifyToken(gomock.Any(), gomock.Any()).
+		Return(hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User}, nil)
+	ots.EXPECT().GetObjectTypeMappingSchema(gomock.Cond(func(ctx context.Context) bool {
+		return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == (interfaces.AccountInfo{ID: "editor", Type: string(hydra.VisitorType_User)})
+	}), "kn1", interfaces.DRAFT_BRANCH, "ot1").Return(&interfaces.ObjectTypeMappingSchema{
+		ResourceID: "bound", Fields: []interfaces.ObjectTypeMappingField{{Name: "order_id", Type: "string"}},
+	}, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/bkn-backend/v1/knowledge-networks/kn1/object-types/ot1/mapping-schema?branch=draft&resource_id=other", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	var result interfaces.ObjectTypeMappingSchema
+	if w.Code != http.StatusOK || jsoncodec.Unmarshal(w.Body.Bytes(), &result) != nil ||
+		result.ResourceID != "bound" || len(result.Fields) != 1 || result.Fields[0].Name != "order_id" {
+		t.Fatalf("unexpected response %d: %s", w.Code, w.Body.String())
+	}
 }
 
 func Test_ObjectTypeRestHandler_GetObjectTypes(t *testing.T) {

@@ -757,13 +757,15 @@ func objectTypeResources(ctx context.Context, knID string,
 	resources := []interfaces.PermissionResource{
 		interfaces.KNChildPermissionResource(interfaces.PermissionResourceTypeObjectType, knID, objectType.OTID),
 	}
+	// A missing or non-resource binding is the published model's state, not an
+	// authorization outage: answer the same 400 the data read would, so clients
+	// do not retry a query that can never succeed. Nothing is read either way.
 	if objectType.DataSource == nil || strings.TrimSpace(objectType.DataSource.ID) == "" {
-		return nil, dependencyResolutionFailed(ctx, fmt.Errorf("object type %s has no published data source", objectType.OTID))
+		return nil, logics.MissingObjectTypeDataSourceError(ctx, objectType.OTID)
 	}
 	if sourceType := strings.TrimSpace(objectType.DataSource.Type); sourceType != "" &&
 		sourceType != interfaces.DATA_SOURCE_TYPE_RESOURCE {
-		return nil, dependencyResolutionFailed(ctx,
-			fmt.Errorf("object type %s has unsupported data source type %s", objectType.OTID, objectType.DataSource.Type))
+		return nil, logics.UnsupportedObjectTypeDataSourceError(ctx, objectType.OTID, objectType.DataSource.Type)
 	}
 	if err := validateStandaloneResourceID(objectType.DataSource.ID); err != nil {
 		return nil, invalidQuery(ctx, err.Error())
@@ -930,7 +932,8 @@ func uniqueStrings(values []string) []string {
 
 func invalidQuery(ctx context.Context, detail string) error {
 	return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-		oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter).WithErrorDetails(detail)
+		oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
 }
 
 func dependencyResolutionFailed(ctx context.Context, err error) error {
@@ -948,5 +951,6 @@ func dependencyResolutionFailed(ctx context.Context, err error) error {
 }
 
 func queryPermissionDenied(ctx context.Context, detail string) error {
-	return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).WithErrorDetails(detail)
+	return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails(interfaces.ObjectMetricPublicErrorDetail(detail))
 }

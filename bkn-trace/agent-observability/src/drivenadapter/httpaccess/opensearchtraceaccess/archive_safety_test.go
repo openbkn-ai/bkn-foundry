@@ -8,6 +8,7 @@ package opensearchtraceaccess
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -178,5 +179,64 @@ func TestTraceArchiveProvenEmptySnapshotDoesNotCatchLaterDocuments(t *testing.T)
 	}
 	if requests != 1 {
 		t.Fatalf("unexpected requests: %d", requests)
+	}
+}
+
+func TestTraceArchiveCountWindowClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		total, returned int
+		relation        string
+		budget          bool
+		incomplete      bool
+	}{
+		{"boundary", 10000, 10000, "eq", false, false},
+		{"over-boundary", 10001, 10000, "eq", true, false},
+		{"reported-case", 15072, 10000, "eq", true, false},
+		{"short-window", 15072, 9999, "eq", false, true},
+		{"lower-bound", 15072, 10000, "gte", false, true},
+		{"missing-record", 10000, 9999, "eq", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := completeArchiveSearch()
+			hits := value["hits"].(map[string]any)
+			docs := make([]any, tc.returned)
+			for i := range docs {
+				docs[i] = map[string]any{"_index": "trace-0001", "_id": fmt.Sprint(i), "_seq_no": 0, "_primary_term": 1, "_source": map[string]any{"traceId": "trace-a"}}
+			}
+			hits["hits"] = docs
+			hits["total"] = map[string]any{"value": tc.total, "relation": tc.relation}
+			raw, _ := json.Marshal(value)
+			requests := 0
+			client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				var query map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+					t.Fatal(err)
+				}
+				if r.URL.Path != "/traces/_search" || query["size"] != float64(10000) || query["track_total_hits"] != true {
+					t.Fatalf("unexpected request: %s %+v", r.URL, query)
+				}
+				return archiveHTTP(string(raw)), nil
+			})})
+			got, err := NewArchiveStore(client, "traces").Enrich(context.Background(), frozenArchiveCandidate())
+			var detail *archivesvc.PayloadBudgetError
+			if errors.As(err, &detail) != tc.budget || errors.Is(err, archivesvc.ErrIncompleteCandidates) != tc.incomplete {
+				t.Fatalf("unexpected classification: %v", err)
+			}
+			if tc.budget && (detail.InteractionID != "interaction-a" || detail.Stage != "technical_count" || detail.Actual != int64(tc.total) || detail.Limit != 10000 || detail.Unit != "rows" || detail.AtLeast) {
+				t.Fatalf("invalid count diagnostic: %+v", detail)
+			}
+			if tc.budget || tc.incomplete {
+				if got != nil {
+					t.Fatal("partial candidate escaped")
+				}
+			} else if err != nil || len(got) != 1 {
+				t.Fatalf("complete boundary rejected: %v", err)
+			}
+			if requests != 1 {
+				t.Fatalf("unexpected request count: %d", requests)
+			}
+		})
 	}
 }

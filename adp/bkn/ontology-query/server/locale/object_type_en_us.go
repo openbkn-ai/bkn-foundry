@@ -19,7 +19,7 @@ var objectTypeEnUS = i18n.I18nMessages{
 		"OntologyQuery.ObjectType.ObjectTypeNotFound":                         "The Object Type Does Not Exist. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.SmallModelNotFound":                         "The Small Model Does Not Exist. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.InternalError":                              "Internal Error. Please try again. If the error occurs again, please submit the work order or contact technical support.",
-		"OntologyQuery.ObjectType.InternalError.ExecuteToolFailed":            "Execute Tool Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
+		"OntologyQuery.ObjectType.InternalError.EvaluateLogicPropertyFailed":  "Evaluate Logic Property Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.InternalError.GetMetricDataByIDFailed":      "Get Metric Data By ID Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.InternalError.GetViewDataByIDFailed":        "Get View Data By ID Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.InternalError.GetObjectTypesByIDFailed":     "Get Object Types By ID Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",

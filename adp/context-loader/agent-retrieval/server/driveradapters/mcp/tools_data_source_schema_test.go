@@ -12,7 +12,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knmetrics"
 )
 
 type mcpObjectSchemaAccessStub struct {
@@ -51,18 +50,16 @@ func TestObjectDataSourceOutputSchema(t *testing.T) {
 							ID: "kn", Name: "Network",
 							ConceptGroups: []*interfaces.ConceptGroup{},
 							RelationTypes: []*interfaces.RelationType{},
-							ActionTypes:   []*interfaces.ActionType{},
 							ObjectTypes: []*interfaces.ObjectType{
 								{ID: "unbound", Name: "Unbound", PrimaryKeys: []string{"id"}},
 								{ID: "bound", Name: "Bound", PrimaryKeys: []string{"id"},
 									DataSource: &interfaces.ResourceInfo{Type: "resource", ID: "view", Name: "View"}},
 							},
 						}}
-						metrics := knmetrics.NewKnMetricsServiceWith(nil, bkn, nil)
 						schemaAccess := &mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{"id": interfaces.PropertyAccessFull}}
-						handler := handleGetKnDetail(bkn, metrics, schemaAccess, stubKnAuthz{})
+						handler := handleGetKnDetail(bkn, schemaAccess)
 						if tool == "get_object_types" {
-							handler = handleGetObjectTypes(bkn, metrics, schemaAccess)
+							handler = handleGetObjectTypes(bkn, schemaAccess)
 						}
 						result, err := handler(context.Background(), mcpReq(map[string]any{
 							"kn_id": "kn", "ids": []any{"unbound", "bound"},
@@ -107,8 +104,7 @@ func TestHandleGetObjectTypesFiltersUnauthorizedProperties(t *testing.T) {
 		ID: "customer", DataSource: &interfaces.ResourceInfo{Type: "resource", ID: "customers"},
 		DataProperties: []*interfaces.DataProperty{{Name: "visible"}, {Name: "secret"}},
 	}}}}
-	metrics := knmetrics.NewKnMetricsServiceWith(nil, bkn, nil)
-	handler := handleGetObjectTypes(bkn, metrics, &mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{
+	handler := handleGetObjectTypes(bkn, &mcpObjectSchemaAccessStub{permissions: map[string]interfaces.PropertyAccessLevel{
 		"visible": interfaces.PropertyAccessFull,
 	}})
 	result, err := handler(context.Background(), mcpReq(map[string]any{
@@ -154,8 +150,7 @@ func TestObjectTypesPageWithoutPrimaryKeysMatchesOutputSchema(t *testing.T) {
 		{ID: "goals", Name: "Goals"},
 		{ID: "teams", Name: "Teams", PrimaryKeys: []string{"team_id"}},
 	}}
-	metrics := knmetrics.NewKnMetricsServiceWith(nil, bkn, nil)
-	handler := handleGetObjectTypes(bkn, metrics, &mcpObjectSchemaAccessStub{})
+	handler := handleGetObjectTypes(bkn, &mcpObjectSchemaAccessStub{})
 	result, err := handler(context.Background(), mcpReq(map[string]any{
 		"kn_id": "kn", "limit": 200, "response_format": "json",
 	}))

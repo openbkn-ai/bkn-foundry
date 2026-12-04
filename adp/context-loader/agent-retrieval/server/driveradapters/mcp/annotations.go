@@ -74,26 +74,14 @@ var toolAnnotations = map[string]func() mcp.ToolAnnotation{
 	toolKeyExploreSubgraph:          readOnlyTool,
 	toolKeyGetLogicPropertiesValues: readOnlyTool,
 	toolKeyRunCypher:                readOnlyTool,
-	toolKeyQueryMetric:              readOnlyTool,
-	toolKeyDrillThroughMetric:       readOnlyTool,
 
 	// Actions: reading what an action is and what it did is not doing it.
-	toolKeyGetActionInfo:        readOnlyTool,
-	toolKeyGetActionExecution:   readOnlyTool,
-	toolKeyListActionExecutions: readOnlyTool,
-	toolKeyExecuteAction:        arbitraryEffectTool,
 
 	// Skills: the catalogue and the files are readable; running one is not.
-	toolKeyListSkills:      readOnlyTool,
-	toolKeyGetSkillContent: readOnlyTool,
-	toolKeyReadSkillFile:   readOnlyTool,
-	toolKeyExecuteSkill:    arbitraryEffectTool,
 
 	// Published Function tools: the catalogue only reads. Running one executes
 	// code a third party registered, against whatever systems it was wired to.
 	// Retrieval only: it ranks what the network already mounted and writes nothing.
-	toolKeySearchCapabilities: readOnlyTool,
-	toolKeyExecuteTool:        arbitraryEffectTool,
 
 	// Compact gateway: search and describe read the catalogue. The executor runs
 	// whatever target it is given, actions and mounted functions included, so it
@@ -103,8 +91,6 @@ var toolAnnotations = map[string]func() mcp.ToolAnnotation{
 	toolKeyExecuteNativeTool:  arbitraryEffectTool,
 
 	// Execution: the caller supplies the program.
-	toolKeyRunCode:  arbitraryEffectTool,
-	toolKeyRunShell: arbitraryEffectTool,
 }
 
 // annotationFor returns the annotation for a tool key, or the zero value when

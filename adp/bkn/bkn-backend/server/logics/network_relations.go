@@ -420,6 +420,29 @@ func (nr *NetworkRelations) DeleteReferences(ctx context.Context, knID, branch, 
 		for _, at := range stored {
 			replacedBy(at.ATID, at.Lifecycle)
 		}
+		// An event class handles or escalates its events with the action type: deleted, that would fail.
+		classes, err := nr.OTA.ListHandlingEventClasses(ctx, knID, branch)
+		if err != nil {
+			return nil, err
+		}
+		sort.Slice(classes, func(i, j int) bool { return classes[i].OTID < classes[j].OTID })
+		for _, class := range classes {
+			for _, reference := range class.Event.ActionTypeReferences() {
+				if !slices.Contains(ids, reference.ActionTypeID) {
+					continue
+				}
+				does := "handles the events of"
+				if reference.Via == ReferenceViaEscalation {
+					does = "escalates the events of"
+				}
+				referrers = append(referrers, Reference{
+					Kind: kind, ID: reference.ActionTypeID, ReferrerKind: interfaces.RESOURCE_TYPE_OBJECT_TYPE,
+					ReferrerID: class.OTID, Via: reference.Via,
+					Message: fmt.Sprintf("action type %q %s event class %q (%s)",
+						reference.ActionTypeID, does, class.OTID, class.OTName),
+				})
+			}
+		}
 	case interfaces.RESOURCE_TYPE_RELATION_TYPE:
 		relationIDs, err := nr.RTA.ListDeprecatedOrFallbackRelationTypeIDs(ctx, knID, branch)
 		if err != nil || len(relationIDs) == 0 {

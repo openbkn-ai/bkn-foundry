@@ -48,7 +48,6 @@ var (
 type objectTypeService struct {
 	appSetting *common.AppSetting
 	db         *sql.DB
-	aoa        interfaces.AgentOperatorAccess
 	cga        interfaces.ConceptGroupAccess
 	mfs        interfaces.ModelFactoryService
 	nr         *logics.NetworkRelations
@@ -59,6 +58,8 @@ type objectTypeService struct {
 	vbs        interfaces.VegaBackendService
 	// kpr overrides the registered knowledge-network proxy resolver; tests set it directly.
 	kpr interfaces.KNProxyBindingResolver
+	// cqs overrides the registered Cypher query service; tests set it directly.
+	cqs interfaces.CypherQueryService
 }
 
 // registeredKNProxyResolver holds the knowledge-network service, which owns the proxy mapping.
@@ -91,7 +92,6 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 		otService = &objectTypeService{
 			appSetting: appSetting,
 			db:         logics.DB,
-			aoa:        logics.AOA,
 			cga:        logics.CGA,
 			mfs:        model_factory.NewModelFactoryService(appSetting, logics.MFA),
 			nr:         logics.NewNetworkRelations(),
@@ -117,6 +117,18 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 			_, controlledLookup := interfaces.VerifiedDependencyAccount(lookupCtx, "resource", objectType.DataSource.ID,
 				interfaces.OPERATION_TYPE_VIEW_DETAIL)
 			res, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+			if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden &&
+				!interfaces.HasVerifiedDependencySources(lookupCtx) && objectType.OTID != "" &&
+				ots.canReadMappingSchemaByProxy(ctx, objectType.KNID, objectType.Branch) {
+				// A mapping edit can validate its saved binding through the same schema read as
+				// the editor. A proposed replacement still needs the caller's own resource access.
+				if stored, bindingErr := ots.mappingObjectType(ctx, objectType.KNID, objectType.Branch, objectType.OTID); bindingErr == nil &&
+					stored.DataSource.ID == objectType.DataSource.ID {
+					if schema, proxyErr := ots.readMappingSchemaByProxy(ctx, stored); proxyErr == nil {
+						res, err = schema, nil
+					}
+				}
+			}
 			if err != nil {
 				detailKey := "ResourceLookupFailed"
 				if kind, ok := logics.DependencyErrorKind(err); ok && kind == interfaces.DependencyNotFound {
@@ -139,33 +151,28 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 				}
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
 			}
+			if err := missingMappedFieldsError(ctx, objectType, res, objectType.DataProperties); err != nil {
+				return err
+			}
 		default:
 			return logics.UnsupportedObjectTypeDataSourceError(ctx, objectType.OTID, objectType.DataSource.Type)
 		}
 	}
-	// Schema for logic properties (type, data_source) is validated in driveradapters.ValidateObjectType.
+	// The shape of a logic property (type, data_source, parameters) is validated in
+	// driveradapters.ValidateObjectType; its statement is run with explain here.
 	for _, lp := range objectType.LogicProperties {
-		switch lp.Type {
-		case interfaces.LOGIC_PROPERTY_TYPE_TOOL:
-			if lp.DataSource == nil {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceRequired", map[string]any{"objectType": objectType.OTName, "property": lp.Name})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+		if lp.Type != interfaces.LOGIC_PROPERTY_TYPE_CYPHER {
+			continue
+		}
+		if lp.DataSource == nil {
+			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceRequired", map[string]any{"objectType": objectType.OTName, "property": lp.Name})
+			if renderErr != nil {
+				logger.Errorf("localized message rendering failed: %v", renderErr)
 			}
-			if err := ots.aoa.GetToolByID(ctx, lp.DataSource.BoxID, lp.DataSource.ToolID); err != nil {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.ToolLookupFailed", map[string]any{"objectType": objectType.OTName, "property": lp.Name, "box": lp.DataSource.BoxID, "tool": lp.DataSource.ToolID})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				invalidErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
-				// The execution-factory internal metadata endpoint does not perform
-				// caller resource authorization. A 403 therefore indicates an
-				// internal identity/configuration failure, not a user-scoped denial.
-				return logics.MapDependencyError(ctx, err, false, invalidErr,
-					berrors.BknBackend_ObjectType_InternalError)
-			}
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+		}
+		if err := ots.validateLogicPropertyStatement(ctx, objectType, lp); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -205,6 +212,31 @@ func (ots *objectTypeService) CheckObjectTypeExistByName(ctx context.Context,
 
 	span.SetStatus(codes.Ok, "")
 	return otID, exist, nil
+}
+
+// missingMappedFieldsError refuses properties mapped to a field the resource does not have,
+// listing each as property (field): a misspelt name or one whose case differs saves, then
+// every read of the property fails at the data source (#3516). A resource whose fields
+// cannot tell (logics.MappingFields) refuses nothing.
+func missingMappedFieldsError(ctx context.Context, objectType *interfaces.ObjectType,
+	resource *interfaces.VegaResource, properties []*interfaces.DataProperty) error {
+	missing := logics.MissingMappedFields(properties, logics.MappingFields(resource))
+	if len(missing) == 0 {
+		return nil
+	}
+	names := make([]string, len(missing))
+	for i, property := range missing {
+		names[i] = fmt.Sprintf("%s (%s)", property.Name, property.MappedField.Name)
+	}
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+		"BknBackend.ObjectType.InvalidParameter.Detail.MappedFieldsMissing", map[string]any{
+			"objectType": objectType.OTName, "resource": resource.Name, "properties": strings.Join(names, ", "),
+		})
+	if renderErr != nil {
+		logger.Errorf("localized message rendering failed: %v", renderErr)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+		WithErrorDetails(localizedText)
 }
 
 func (ots *objectTypeService) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
@@ -866,6 +898,103 @@ func (ots *objectTypeService) loadObjectTypeSummaryAccounts(ctx context.Context,
 	return nil
 }
 
+// GetObjectTypeMappingSchema reads only the saved resource binding and projects its fields for mapping.
+func (ots *objectTypeService) GetObjectTypeMappingSchema(ctx context.Context, knID, branch, otID string) (*interfaces.ObjectTypeMappingSchema, error) {
+	bound, err := ots.mappingObjectType(ctx, knID, branch, otID)
+	if err != nil {
+		return nil, err
+	}
+	resource, err := ots.vbs.GetResourceSchema(ctx, bound.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	userScoped := true
+	if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden {
+		resource, err = ots.readMappingSchemaByProxy(ctx, bound)
+		userScoped = false
+	}
+	notFound := httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound).
+		WithErrorDetails("bound resource schema not found")
+	if err != nil {
+		return nil, logics.MapDependencyError(ctx, err, userScoped, notFound, berrors.BknBackend_ObjectType_InternalError)
+	}
+	if resource == nil {
+		return nil, notFound
+	}
+	fields := make([]interfaces.ObjectTypeMappingField, 0, len(resource.SchemaDefinition))
+	for _, field := range resource.SchemaDefinition {
+		if field != nil {
+			fields = append(fields, interfaces.ObjectTypeMappingField{
+				Name: field.Name, Type: field.Type, DisplayName: field.DisplayName, Description: field.Description,
+			})
+		}
+	}
+	return &interfaces.ObjectTypeMappingSchema{ResourceID: bound.DataSource.ID, Fields: fields}, nil
+}
+
+func (ots *objectTypeService) mappingObjectType(ctx context.Context, knID, branch, otID string) (*interfaces.ObjectType, error) {
+	if err := permission.ValidateKNChildAuthorizationIDs(ctx, knID, []string{otID}); err != nil {
+		return nil, err
+	}
+	resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_OBJECT_TYPE, knID, otID)
+	if err := ots.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL, interfaces.OPERATION_TYPE_MODIFY}); err != nil {
+		return nil, err
+	}
+	bound, err := ots.ota.GetObjectTypeByID(ctx, nil, knID, branch, otID)
+	if err != nil {
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) {
+			return nil, httpErr
+		}
+		common.LogSafeError(ctx, "Load object type mapping binding failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_ObjectType_InternalError)
+	}
+	if bound == nil || bound.DataSource == nil || bound.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE || bound.DataSource.ID == "" {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound).
+			WithErrorDetails("object type has no bound resource")
+	}
+	return bound, nil
+}
+
+func (ots *objectTypeService) canReadMappingSchemaByProxy(ctx context.Context, knID, branch string) bool {
+	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	return caller.ID != "" && caller.Type != "" && ots.knProxyResolver() != nil &&
+		(branch == interfaces.DRAFT_BRANCH || logics.ProxyCoversBranch(ctx, knID, branch))
+}
+
+func (ots *objectTypeService) readMappingSchemaByProxy(ctx context.Context, bound *interfaces.ObjectType) (*interfaces.VegaResource, error) {
+	denied := httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails("no published proxy grant for this object type and resource")
+	if !ots.canReadMappingSchemaByProxy(ctx, bound.KNID, bound.Branch) {
+		return nil, denied
+	}
+	// Drafts can reuse only the exact binding already in the synchronized published snapshot.
+	binding := interfaces.KNProxyBinding{
+		ChildType: interfaces.MODULE_TYPE_OBJECT_TYPE, ChildID: bound.OTID,
+		TargetType: proxyTargetTypeResource, TargetID: bound.DataSource.ID, Operation: interfaces.OPERATION_TYPE_VIEW_DETAIL,
+	}
+	mapping, resolved, err := ots.knProxyResolver().ResolveKNProxyBindings(ctx, bound.KNID, []interfaces.KNProxyBinding{binding})
+	if err != nil {
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) && (httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyMappingNotFound ||
+			httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyDisabled) {
+			return nil, denied
+		}
+		return nil, err
+	}
+	if mapping == nil || mapping.KNID != bound.KNID || strings.TrimSpace(mapping.ProxyAccountID) == "" ||
+		mapping.ProxyAccountType != interfaces.KNProxyAccountTypeApp ||
+		!slices.ContainsFunc(resolved, func(candidate interfaces.KNProxyBinding) bool {
+			return proxyBindingKey(candidate) == proxyBindingKey(binding)
+		}) {
+		return nil, denied
+	}
+	proxy := interfaces.AccountInfo{ID: mapping.ProxyAccountID, Type: mapping.ProxyAccountType}
+	resource, err := ots.vbs.GetResourceSchema(context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, proxy),
+		binding.TargetID, binding.Operation)
+	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	logger.Infof("KN proxy mapping schema read: caller_id=%s kn_id=%s object_type_id=%s proxy_account_id=%s resource_id=%s error=%s",
+		caller.ID, bound.KNID, bound.OTID, proxy.ID, binding.TargetID, common.SafeErrorSummary(err))
+	return resource, err
+}
+
 func (ots *objectTypeService) GetObjectTypesByIDs(ctx context.Context, tx *sql.Tx,
 	knID string, branch string, otIDs []string) ([]*interfaces.ObjectType, error) {
 	// Get object types.
@@ -1192,10 +1321,15 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 		return nil, logics.UnsupportedObjectTypeDataSourceError(ctx, objectType.OTID, dsType)
 	}
 	if err != nil {
-		logger.Errorf("Query object type sample data error: %s", err.Error())
+		common.LogSafeError(ctx, "Query object type sample data failed", err)
 		span.SetStatus(codes.Error, "query object type sample data failed")
+		var parameterErr *interfaces.VegaResourceQueryParameterError
+		if errors.As(err, &parameterErr) {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
+				berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(parameterErr.PublicDetails)
+		}
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())
+			berrors.BknBackend_ObjectType_InternalError).WithErrorDetails("object type sample data query failed")
 	}
 	if datasetResp == nil {
 		return result, nil
@@ -1371,7 +1505,7 @@ func (ots *objectTypeService) updateObjectType(ctx context.Context, tx *sql.Tx,
 
 // Update object type data properties.
 func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
-	objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty) error {
+	objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty, strictMode bool) error {
 
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update object type")
 	defer span.End()
@@ -1417,6 +1551,11 @@ func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
 	}
 	if err := ots.checkNetworkDeclarations(ctx, objectType); err != nil {
 		return err
+	}
+	if strictMode {
+		if err := ots.checkUpdatedMappedFields(ctx, objectType, dataProperties); err != nil {
+			return err
+		}
 	}
 
 	bknObj := logics.ToBKNObjectType(objectType)
@@ -1479,6 +1618,28 @@ func (ots *objectTypeService) UpdateDataProperties(ctx context.Context,
 
 	span.SetStatus(codes.Ok, "")
 	return nil
+}
+
+// checkUpdatedMappedFields refuses the updated properties mapped to a field the bound
+// resource does not have. Only those are checked: another property whose mapping went
+// stale is the detail's to show, and must not block this update. The resource is read as
+// strict validation reads it; a failed read leaves the check out, as the update does not
+// depend on it otherwise.
+func (ots *objectTypeService) checkUpdatedMappedFields(ctx context.Context, objectType *interfaces.ObjectType,
+	updated []*interfaces.DataProperty) error {
+	if objectType.DataSource == nil || objectType.DataSource.ID == "" ||
+		objectType.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE || logics.KeepsResource(objectType) {
+		return nil
+	}
+	lookupCtx := interfaces.WithDependencyBindingScope(ctx, objectType.KNID,
+		interfaces.MODULE_TYPE_OBJECT_TYPE, objectType.OTID)
+	resource, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	if err != nil || resource == nil {
+		otellog.LogWarn(ctx, fmt.Sprintf("Object type [%s]'s mapped fields were not checked: its resource %s could not be read",
+			objectType.OTID, objectType.DataSource.ID))
+		return nil
+	}
+	return missingMappedFieldsError(ctx, objectType, resource, updated)
 }
 
 func (ots *objectTypeService) DeleteObjectTypesByIDs(ctx context.Context, tx *sql.Tx, knID string, branch string, otIDs []string) (err error) {
@@ -2588,6 +2749,7 @@ func (ots *objectTypeService) processObjectTypeDetails(ctx context.Context, obje
 			// The persisted definition has no response-time index feature projection.
 			prop.IndexFeatures = nil
 			prop.Filterable = nil
+			prop.MappedFieldMissing = false
 		}
 	}
 	resource, metadataUnavailable := ots.projectObjectTypeIndexStatus(ctx, objectType, resources)
@@ -2597,6 +2759,11 @@ func (ots *objectTypeService) processObjectTypeDetails(ctx context.Context, obje
 	if objectType.DataSource != nil && objectType.DataSource.ID != "" {
 		if resource != nil {
 			objectType.DataSource.Name = resource.Name
+			// A mapping saved before it was checked, or one the resource's fields changed
+			// under since, is marked so the editor and agents can say to map it again.
+			for _, prop := range logics.MissingMappedFields(objectType.DataProperties, logics.MappingFields(resource)) {
+				prop.MappedFieldMissing = true
+			}
 			propertiesMap := logics.VegaResourceSchemaToPropertiesMap(resource)
 			indexCaps := logics.VegaResourceIndexCaps(resource)
 			featuresByField := configuredIndexFeatures(resource, objectType.IndexStatus.State)
@@ -2703,7 +2870,7 @@ func configuredIndexFeatures(resource *interfaces.VegaResource, indexState strin
 	return featuresByField
 }
 
-func (ots *objectTypeService) GetTotal(ctx context.Context, filterCondition map[string]any) (total int64, err error) {
+func (ots *objectTypeService) GetTotal(ctx context.Context, filterCondition map[string]any) (*int64, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "logic layer: search object type total ")
 	defer span.End()
 
@@ -2718,13 +2885,13 @@ func (ots *objectTypeService) GetTotal(ctx context.Context, filterCondition map[
 	datasetResp, err := ots.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
 	if err != nil {
 		span.SetStatus(codes.Error, "Search total documents count failed")
-		return total, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_ObjectType_InternalError).
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_ObjectType_InternalError).
 			WithErrorDetails(err.Error())
 	}
 
 	span.SetStatus(codes.Ok, "")
 	if datasetResp == nil {
-		return 0, nil
+		return nil, nil
 	}
 	return datasetResp.TotalCount, nil
 }
@@ -3103,7 +3270,7 @@ func (ots *objectTypeService) syncObjectGroups(ctx context.Context, tx *sql.Tx,
 // Query in batches.
 func (ots *objectTypeService) GetTotalWithLargeOTIDs(ctx context.Context,
 	filterCondition map[string]any,
-	otIDs []string) (int64, error) {
+	otIDs []string) (*int64, error) {
 
 	total := int64(0)
 	for i := 0; i < len(otIDs); i += interfaces.GET_TOTAL_CONCEPTID_BATCH_SIZE {
@@ -3114,20 +3281,20 @@ func (ots *objectTypeService) GetTotalWithLargeOTIDs(ctx context.Context,
 
 		batchIDs := otIDs[i:end]
 		batchTotal, err := ots.GetTotalWithOTIDs(ctx, filterCondition, batchIDs)
-		if err != nil {
-			return 0, err
+		if err != nil || batchTotal == nil {
+			return nil, err
 		}
 
-		total += batchTotal
+		total += *batchTotal
 	}
 
-	return total, nil
+	return &total, nil
 }
 
 // Query the total count for specified object type IDs.
 func (ots *objectTypeService) GetTotalWithOTIDs(ctx context.Context,
 	filterCondition map[string]any,
-	otIDs []string) (int64, error) {
+	otIDs []string) (*int64, error) {
 
 	// Build a filter condition containing the object type ID filter.
 	otIDCondition := map[string]any{
@@ -3150,13 +3317,7 @@ func (ots *objectTypeService) GetTotalWithOTIDs(ctx context.Context,
 		}
 	}
 
-	// Execute the count query.
-	total, err := ots.GetTotal(ctx, combinedCondition)
-	if err != nil {
-		return total, err
-	}
-
-	return total, nil
+	return ots.GetTotal(ctx, combinedCondition)
 }
 
 // objectTypeUpdateError maps a failed object type UPDATE to its HTTP error: a row missing

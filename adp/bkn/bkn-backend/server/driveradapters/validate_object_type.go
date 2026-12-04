@@ -12,7 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/PaesslerAG/jsonpath"
 	"github.com/dlclark/regexp2"
 	libCommon "github.com/openbkn-ai/bkn-foundry/comm-go/common"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -22,6 +21,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/cypher"
 )
 
 func ValidateObjectTypes(ctx context.Context, knID string, objectTypes []*interfaces.ObjectType, strictMode bool) error {
@@ -312,91 +312,43 @@ func validateObjectTypeLogicProperties(ctx context.Context, objectType *interfac
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
 				WithErrorDetails(localizedText)
 		}
-		// Type is required and supports only tool-backed logical properties.
+		// Type is required and must be cypher: the tool source is retired.
 		if prop.Type == "" {
-			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyTypeRequired", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-			if renderErr != nil {
-				logger.Errorf("localized message rendering failed: %v", renderErr)
-			}
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+			return logicPropertyInvalid(ctx, "LogicPropertyTypeRequired", objectType, prop, nil)
 		}
-		if prop.Type != interfaces.LOGIC_PROPERTY_TYPE_TOOL {
-			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyTypeInvalid", map[string]any{"objectType": objectType.OTName, "property": prop.Name, "type": prop.Type})
-			if renderErr != nil {
-				logger.Errorf("localized message rendering failed: %v", renderErr)
-			}
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+		if prop.Type == interfaces.LOGIC_PROPERTY_TYPE_TOOL {
+			return logicPropertyInvalid(ctx, "LogicPropertyToolRetired", objectType, prop, nil)
+		}
+		if prop.Type != interfaces.LOGIC_PROPERTY_TYPE_CYPHER {
+			return logicPropertyInvalid(ctx, "LogicPropertyTypeInvalid", objectType, prop, map[string]any{"type": prop.Type})
 		}
 
-		// Validate data_source:
-		// - tool requires type, box_id, and tool_id;
-		// - non-strict mode permits omission, but supplied values must meet the full type-specific contract.
-		if prop.DataSource != nil && (prop.DataSource.Type != "" || prop.DataSource.ID != "" ||
-			prop.DataSource.BoxID != "" || prop.DataSource.ToolID != "" || prop.DataSource.ResultPath != "") {
-			if prop.DataSource.Type == "" {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceTypeRequired", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
-					WithErrorDetails(localizedText)
+		// Validate data_source: a cypher source is its statement. Non-strict mode permits
+		// omitting the data source; one that is supplied must meet the full contract.
+		if ds := prop.DataSource; ds != nil && (ds.Type != "" || ds.ID != "" || ds.BoxID != "" ||
+			ds.ToolID != "" || ds.ResultPath != "" || ds.Statement != "") {
+			if ds.Type == "" {
+				return logicPropertyInvalid(ctx, "LogicPropertyDataSourceTypeRequired", objectType, prop, nil)
 			}
-			if !interfaces.ValidLogicSourceTypes[prop.DataSource.Type] {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceTypeInvalid", map[string]any{"objectType": objectType.OTName, "property": prop.Name, "type": prop.DataSource.Type})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
-					WithErrorDetails(localizedText)
+			if ds.Type == interfaces.LOGIC_PROPERTY_TYPE_TOOL {
+				return logicPropertyInvalid(ctx, "LogicPropertyToolRetired", objectType, prop, nil)
 			}
-			if prop.Type != prop.DataSource.Type {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceTypeMismatch", map[string]any{"objectType": objectType.OTName, "property": prop.Name, "type": prop.Type, "sourceType": prop.DataSource.Type})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+			if !interfaces.ValidLogicSourceTypes[ds.Type] {
+				return logicPropertyInvalid(ctx, "LogicPropertyDataSourceTypeInvalid", objectType, prop, map[string]any{"type": ds.Type})
 			}
-			if prop.DataSource.Type == interfaces.LOGIC_PROPERTY_TYPE_TOOL {
-				if prop.DataSource.BoxID == "" || prop.DataSource.ToolID == "" {
-					localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyToolSourceRequired", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-					if renderErr != nil {
-						logger.Errorf("localized message rendering failed: %v", renderErr)
-					}
-					return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
-						WithErrorDetails(localizedText)
-				}
-			} else if prop.DataSource.ID == "" {
-				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertySourceIDRequired", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-				if renderErr != nil {
-					logger.Errorf("localized message rendering failed: %v", renderErr)
-				}
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+			if prop.Type != ds.Type {
+				return logicPropertyInvalid(ctx, "LogicPropertyDataSourceTypeMismatch", objectType, prop,
+					map[string]any{"type": prop.Type, "sourceType": ds.Type})
 			}
-			if prop.DataSource.ResultPath != "" {
-				if prop.DataSource.Type != interfaces.LOGIC_PROPERTY_TYPE_TOOL {
-					localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyResultPathRequiresTool", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-					if renderErr != nil {
-						logger.Errorf("localized message rendering failed: %v", renderErr)
-					}
-					return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
-				}
-				if _, err := jsonpath.New(prop.DataSource.ResultPath); err != nil {
-					localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyResultPathInvalid", map[string]any{"objectType": objectType.OTName, "property": prop.Name, "error": err.Error()})
-					if renderErr != nil {
-						logger.Errorf("localized message rendering failed: %v", renderErr)
-					}
-					// Strict mode rejects a missing data source.
-					return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
-						WithErrorDetails(localizedText)
-				}
+			if ds.BoxID != "" || ds.ToolID != "" || ds.ResultPath != "" {
+				return logicPropertyInvalid(ctx, "LogicPropertyToolFieldsNotUsed", objectType, prop, nil)
+			}
+			if strings.TrimSpace(ds.Statement) == "" {
+				return logicPropertyInvalid(ctx, "LogicPropertyStatementRequired", objectType, prop, nil)
 			}
 		} else if strictMode {
-			localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.LogicPropertyDataSourceRequired", map[string]any{"objectType": objectType.OTName, "property": prop.Name})
-			if renderErr != nil {
-				logger.Errorf("localized message rendering failed: %v", renderErr)
-			}
 			// Strict mode rejects a missing data source.
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+			return logicPropertyInvalid(ctx, "LogicPropertyDataSourceRequired", objectType, prop, nil)
 		}
 
 		// Parameter names are required.
@@ -407,6 +359,17 @@ func validateObjectTypeLogicProperties(ctx context.Context, objectType *interfac
 					logger.Errorf("localized message rendering failed: %v", renderErr)
 				}
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).WithErrorDetails(localizedText)
+			}
+			// A cypher parameter takes its value from a property of the instance, from the
+			// caller's input or from a constant; a null is refused by the Cypher interface.
+			switch param.ValueFrom {
+			case interfaces.VALUE_FROM_PROPERTY, interfaces.VALUE_FROM_INPUT:
+			case interfaces.VALUE_FROM_CONST:
+				if param.Value == nil {
+					return logicPropertyInvalid(ctx, "LogicPropertyParameterBindingInvalid", objectType, prop, map[string]any{"parameter": param.Name})
+				}
+			default:
+				return logicPropertyInvalid(ctx, "LogicPropertyParameterBindingInvalid", objectType, prop, map[string]any{"parameter": param.Name})
 			}
 			if param.ValueFrom == interfaces.VALUE_FROM_PROPERTY {
 				propName, ok := param.Value.(string)
@@ -428,8 +391,62 @@ func validateObjectTypeLogicProperties(ctx context.Context, objectType *interfac
 			}
 		}
 
+		// The statement is checked last, so a parameter that is missing its name is reported as that.
+		if prop.DataSource != nil && prop.DataSource.Type == interfaces.LOGIC_PROPERTY_TYPE_CYPHER &&
+			strings.TrimSpace(prop.DataSource.Statement) != "" {
+			if err := validateLogicPropertyStatement(ctx, objectType, prop); err != nil {
+				return err
+			}
+		}
 	}
 
+	return nil
+}
+
+// logicPropertyInvalid answers 400 with the localized detail of a logic property check.
+func logicPropertyInvalid(ctx context.Context, detailKey string, objectType *interfaces.ObjectType,
+	prop *interfaces.LogicProperty, extra map[string]any) error {
+
+	args := map[string]any{"objectType": objectType.OTName, "property": prop.Name}
+	for k, v := range extra {
+		args[k] = v
+	}
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail."+detailKey, args)
+	if renderErr != nil {
+		logger.Errorf("localized message rendering failed: %v", renderErr)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+		WithErrorDetails(localizedText)
+}
+
+// validateLogicPropertyStatement checks a cypher logic property without a network: the statement
+// parses, stays read-only, and its $parameters are exactly the ones the property declares. The
+// object types, relation types and properties it names are checked against the network by
+// explain when the object type is saved (see the object type service).
+func validateLogicPropertyStatement(ctx context.Context, objectType *interfaces.ObjectType, prop *interfaces.LogicProperty) error {
+	used, err := cypher.CheckStatement(prop.DataSource.Statement)
+	if err != nil {
+		return logicPropertyInvalid(ctx, "LogicPropertyStatementInvalid", objectType, prop, map[string]any{"error": err.Error()})
+	}
+	declared := map[string]bool{}
+	for _, param := range prop.Parameters {
+		if declared[param.Name] {
+			return logicPropertyInvalid(ctx, "LogicPropertyParameterDuplicated", objectType, prop, map[string]any{"parameter": param.Name})
+		}
+		declared[param.Name] = true
+	}
+	usedSet := map[string]bool{}
+	for _, name := range used {
+		usedSet[name] = true
+		if !declared[name] {
+			return logicPropertyInvalid(ctx, "LogicPropertyParameterUnbound", objectType, prop, map[string]any{"parameter": name})
+		}
+	}
+	for _, param := range prop.Parameters {
+		if !usedSet[param.Name] {
+			return logicPropertyInvalid(ctx, "LogicPropertyParameterUnused", objectType, prop, map[string]any{"parameter": param.Name})
+		}
+	}
 	return nil
 }
 

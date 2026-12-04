@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	libdb "github.com/openbkn-ai/bkn-foundry/comm-go/db"
 )
 
 func actionOperationTestDB(t *testing.T) *sql.DB {
@@ -39,10 +39,9 @@ func actionOperationTestDB(t *testing.T) *sql.DB {
 	if user == "" {
 		user = "root"
 	}
-	config := mysql.NewConfig()
-	config.User, config.Passwd = user, os.Getenv("BKN_MIGRATION_TEST_DB_PASSWORD")
-	config.Net, config.Addr = "tcp", net.JoinHostPort(host, port)
-	admin, err := sql.Open("mysql", config.FormatDSN())
+	t.Setenv("DB_TYPE", "MARIADB")
+	dsn := fmt.Sprintf("%s:%s@tcp(%s)/", user, os.Getenv("BKN_MIGRATION_TEST_DB_PASSWORD"), net.JoinHostPort(host, port))
+	admin, err := sql.Open(libdb.DRIVER_NAME, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +64,7 @@ func actionOperationTestDB(t *testing.T) *sql.DB {
 			t.Error(err)
 		}
 	})
-	config.DBName = database
-	db, err := sql.Open("mysql", config.FormatDSN())
+	db, err := sql.Open(libdb.DRIVER_NAME, dsn+database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,5 +203,59 @@ func TestActionOperationMariaDBStorageRoundTrip(t *testing.T) {
 	}
 	if len(loaded) != 1 || fmt.Sprint(loaded[0].Parameters[0].Value) != "9223372036854775806" {
 		t.Fatal("single update rounded a typed constant")
+	}
+}
+
+// Excluding the record-event action types keeps every other one, also those stored without an
+// operation configuration.
+func TestActionOperationMariaDBExcludesAnOperationKind(t *testing.T) {
+	db := actionOperationTestDB(t)
+	access := &actionTypeAccess{db: db}
+	ctx := context.Background()
+	define := func(id string, config *interfaces.ActionOperationConfig) *interfaces.ActionType {
+		action := &interfaces.ActionType{ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+			ATID: id, ATName: id, ActionType: "modify", ActionIntent: "modify", ObjectTypeID: "sku",
+			OperationConfig: config,
+			ActionSource:    interfaces.ActionSource{Type: "tool", BoxID: "box", ToolID: "call"},
+		}, KNID: "kn", Branch: "main"}
+		action.Comment = "Excluded operation fixture"
+		return action
+	}
+	actions := []*interfaces.ActionType{
+		define("restock", &interfaces.ActionOperationConfig{Type: "object"}),
+		define("notify", &interfaces.ActionOperationConfig{Type: "tool"}),
+		define("low_stock_recognition", &interfaces.ActionOperationConfig{Type: "event", EventClass: "low_stock"}),
+		define("legacy", &interfaces.ActionOperationConfig{Type: "object"}),
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := access.CreateActionTypes(ctx, tx, actions); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE " + AT_TABLE_NAME + " SET f_operation_config = NULL WHERE f_id = 'legacy'"); err != nil {
+		t.Fatal(err)
+	}
+	query := interfaces.ActionTypesQueryParams{KNID: "kn", Branch: "main", ExcludeOperationKind: "event"}
+	query.Sort, query.Direction, query.Limit, query.Offset = "f_name", "asc", 10, 0
+	total, err := access.GetActionTypesTotal(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summaries, err := access.ListActionTypeSummaries(ctx, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, entry := range summaries {
+		ids = append(ids, entry.ATID)
+	}
+	if total != 3 || !reflect.DeepEqual(ids, []string{"legacy", "notify", "restock"}) {
+		t.Fatalf("total %d, listed %v; want the three that do not record events", total, ids)
 	}
 }

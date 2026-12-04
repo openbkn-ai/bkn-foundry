@@ -14,12 +14,12 @@ agent-to-agent reference is recorded as a warning.
 
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import dao
+from app import dao, extension
 from app.auth import Account, get_account
 from app.commons.i18n import localized_message
 from app.db import get_session
@@ -34,6 +34,7 @@ from app.models import (
     ImportResult,
     PromptExport,
 )
+from app.public_auth import builtin_served, get_served_agent
 
 router = APIRouter()
 
@@ -46,7 +47,7 @@ async def export_agents(
 ):
     items: list[AgentExportItem] = []
     for agent_id in dict.fromkeys(req.agent_ids):
-        agent = await dao.get_agent(session, agent_id)
+        agent = await get_served_agent(session, agent_id)
         if not agent:
             raise not_found("agent", agent_id)
         prompt = None
@@ -82,6 +83,22 @@ async def import_agents(
 
     for item in req.package.items:
         prompt_action = "none"
+        try:
+            # A built-in Agent this edition does not serve cannot be imported
+            # over either: it answers as missing, the same as on every route.
+            if not builtin_served(item.agent_id):
+                raise not_found("agent", item.agent_id)
+            extension.require_edition_for_save(item.spec.tools, item.spec.skills)
+        except HTTPException as e:
+            results.append(
+                ImportItemResult(
+                    agent_id=item.agent_id,
+                    name=item.spec.name,
+                    action="failed",
+                    error=e.detail["detail"],
+                )
+            )
+            continue
         # Check before writing: prompt and agent used to commit separately, so
         # discovering a conflict halfway left no way back (a rollback cannot
         # undo an already committed new prompt version, and a live agent would
@@ -140,7 +157,7 @@ async def import_agents(
         for ref in item.spec.tools:
             if ref.get("type") == "agent":
                 ref_id = ref.get("agent_id") or ""
-                if ref_id not in package_ids and not await dao.get_agent(session, ref_id):
+                if ref_id not in package_ids and not await get_served_agent(session, ref_id):
                     warnings.append(
                         localized_message(
                             "BknAgent.Impex.MissingAgentReference",

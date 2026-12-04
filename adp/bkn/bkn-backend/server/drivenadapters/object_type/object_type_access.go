@@ -84,7 +84,7 @@ func (ota *objectTypeAccess) CheckObjectTypeExistByID(ctx context.Context, knID 
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var name string
 	err = ota.db.QueryRow(sqlStr, vals...).Scan(&name)
@@ -124,7 +124,7 @@ func (ota *objectTypeAccess) CheckObjectTypeExistByName(ctx context.Context, knI
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var otID string
 	err = ota.db.QueryRow(sqlStr, vals...).Scan(
@@ -176,7 +176,7 @@ func (ota *objectTypeAccess) GetObjectTypeIdentitiesByIDsOrNames(ctx context.Con
 			common.LogSafeError(ctx, "Failed to build object type identity query", err)
 			return nil, err
 		}
-		otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+		otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 		rows, err := ota.db.Query(sqlStr, vals...)
 		if err != nil {
 			common.LogSafeError(ctx, "Query object type identities failed", err)
@@ -324,7 +324,7 @@ func (ota *objectTypeAccess) CreateObjectType(ctx context.Context, tx *sql.Tx, o
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	if tx != nil {
 		_, err = tx.Exec(sqlStr, vals...)
@@ -371,7 +371,7 @@ func (ota *objectTypeAccess) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
 			common.LogSafeError(ctx, "Failed to build the sql of batch insert object types", err)
 			return err
 		}
-		otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+		otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 		if tx != nil {
 			_, err = tx.Exec(sqlStr, vals...)
 		} else {
@@ -387,22 +387,23 @@ func (ota *objectTypeAccess) CreateObjectTypes(ctx context.Context, tx *sql.Tx,
 }
 
 // storedDataProperties is the data property list as a definition stores it: without
-// filterable, which a response projects from the bound resource's schema. A client that
-// saves back the detail it read would otherwise store a copy that goes stale when the
-// resource changes, and the views that read the stored definition would repeat it. The
-// caller's properties are not changed.
+// filterable and mapped_field_missing, which a response projects from the bound
+// resource's schema. A client that saves back the detail it read would otherwise store a
+// copy that goes stale when the resource changes, and the views that read the stored
+// definition would repeat it. The caller's properties are not changed.
 func storedDataProperties(properties []*interfaces.DataProperty) []*interfaces.DataProperty {
 	if properties == nil {
 		return nil
 	}
 	stored := make([]*interfaces.DataProperty, len(properties))
 	for i, property := range properties {
-		if property == nil || property.Filterable == nil {
+		if property == nil || (property.Filterable == nil && !property.MappedFieldMissing) {
 			stored[i] = property
 			continue
 		}
 		copied := *property
 		copied.Filterable = nil
+		copied.MappedFieldMissing = false
 		stored[i] = &copied
 	}
 	return stored
@@ -478,7 +479,7 @@ func (ota *objectTypeAccess) CreateObjectTypeStatus(ctx context.Context, tx *sql
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	if tx != nil {
 		_, err = tx.Exec(sqlStr, vals...)
@@ -520,7 +521,7 @@ func (ota *objectTypeAccess) CreateObjectTypeStatuses(ctx context.Context, tx *s
 			common.LogSafeError(ctx, "Failed to build the sql of batch insert object type statuses", err)
 			return err
 		}
-		otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+		otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 		if tx != nil {
 			_, err = tx.Exec(sqlStr, vals...)
 		} else {
@@ -607,7 +608,7 @@ func (ota *objectTypeAccess) ListObjectTypes(ctx context.Context, tx *sql.Tx, qu
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var rows *sql.Rows
 	if tx != nil {
@@ -777,7 +778,7 @@ func (ota *objectTypeAccess) ListObjectTypeSummaries(ctx context.Context, tx *sq
 	if err != nil {
 		return nil, err
 	}
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 	var rows *sql.Rows
 	if tx != nil {
 		rows, err = tx.QueryContext(ctx, sqlStr, vals...)
@@ -870,7 +871,7 @@ func (ota *objectTypeAccess) ListObjectTypeLogicProperties(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 	rows, err := ota.db.QueryContext(ctx, sqlStr, vals...)
 	if err != nil {
 		return nil, err
@@ -922,7 +923,7 @@ func (ota *objectTypeAccess) GetObjectTypesTotal(ctx context.Context, query inte
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	total := 0
 	err = ota.db.QueryRow(sqlStr, vals...).Scan(&total)
@@ -992,7 +993,7 @@ func (ota *objectTypeAccess) GetObjectTypeByID(ctx context.Context, tx *sql.Tx, 
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	objectType := interfaces.ObjectType{
 		ModuleType: interfaces.MODULE_TYPE_OBJECT_TYPE,
@@ -1184,7 +1185,7 @@ func (ota *objectTypeAccess) GetObjectTypesByIDs(ctx context.Context, tx *sql.Tx
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var rows *sql.Rows
 	if tx != nil {
@@ -1385,7 +1386,7 @@ func (ota *objectTypeAccess) UpdateObjectType(ctx context.Context, tx *sql.Tx, o
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var (
 		ret     sql.Result
@@ -1493,7 +1494,7 @@ func (ota *objectTypeAccess) UpdateObjectTypes(ctx context.Context, tx *sql.Tx,
 		statement.WriteByte(')')
 
 		sqlStr := statement.String()
-		otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(args)))
+		otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(args)))
 		var err error
 		if tx != nil {
 			_, err = tx.Exec(sqlStr, args...)
@@ -1583,7 +1584,7 @@ func (ota *objectTypeAccess) UpdateDataProperties(ctx context.Context, tx *sql.T
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	ret, err := tx.Exec(sqlStr, vals...)
 	if err != nil {
@@ -1624,7 +1625,7 @@ func (ota *objectTypeAccess) DeleteObjectTypesByIDs(ctx context.Context, tx *sql
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var ret sql.Result
 	if tx != nil {
@@ -1680,7 +1681,7 @@ func (ota *objectTypeAccess) DeleteObjectTypeStatusByIDs(ctx context.Context, tx
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var ret sql.Result
 	if tx != nil {
@@ -1730,7 +1731,7 @@ func (ota *objectTypeAccess) DeleteObjectTypesByKnID(ctx context.Context, tx *sq
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var ret sql.Result
 	if tx != nil {
@@ -1774,7 +1775,7 @@ func (ota *objectTypeAccess) DeleteObjectTypeStatusByKnID(ctx context.Context, t
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	var ret sql.Result
 	if tx != nil {
@@ -1821,7 +1822,7 @@ func (ota *objectTypeAccess) GetObjectTypeIDsByKnID(ctx context.Context, knID st
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	rows, err := ota.db.Query(sqlStr, vals...)
 	if err != nil {
@@ -1921,6 +1922,11 @@ func processQueryCondition(query interfaces.ObjectTypesQueryParams, subBuilder s
 		subBuilder = subBuilder.Where(sq.Expr("instr(ot.f_kinds, ?) > 0", `"`+query.Kind+`"`))
 	}
 
+	if query.ExcludeKind != "" {
+		// An object type without kinds has NULL or an empty value there.
+		subBuilder = subBuilder.Where(sq.Expr("COALESCE(instr(ot.f_kinds, ?), 0) = 0", `"`+query.ExcludeKind+`"`))
+	}
+
 	return subBuilder
 }
 
@@ -1971,7 +1977,7 @@ func (ota *objectTypeAccess) GetAllObjectTypesByKnID(ctx context.Context, knID s
 	}
 
 	// Record the processed SQL string.
-	otellog.LogInfo(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	rows, err := ota.db.Query(sqlStr, vals...)
 	if err != nil {
@@ -2099,6 +2105,44 @@ func (ota *objectTypeAccess) ListAliasedObjectTypes(ctx context.Context, knID st
 			return nil, err
 		}
 		objectType.Aliases = common.DecodeStoredAliases(ctx, aliases)
+		result = append(result, objectType)
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, rows.Err()
+}
+
+// ListHandlingEventClasses lists the ID, name, kinds and event configuration of every object type
+// of the branch whose event configuration names an action type: in a handling, or the action of
+// its escalation. One stored with a single handling_action is among them.
+func (ota *objectTypeAccess) ListHandlingEventClasses(ctx context.Context, knID string, branch string) ([]*interfaces.ObjectType, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "ListHandlingEventClasses")
+	defer span.End()
+
+	sqlStr, vals, err := sq.Select("f_id", "f_name", "f_kinds", "f_event").From(OT_TABLE_NAME).
+		Where(sq.Eq{"f_kn_id": knID}).
+		Where(sq.Eq{"f_branch": branch}).
+		Where(sq.Like{"f_event": "%action_type_id%"}).
+		ToSql()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := ota.db.Query(sqlStr, vals...)
+	if err != nil {
+		common.LogSafeError(ctx, "Query event classes that name action types failed", err)
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []*interfaces.ObjectType
+	for rows.Next() {
+		objectType := &interfaces.ObjectType{ModuleType: interfaces.MODULE_TYPE_OBJECT_TYPE}
+		var kinds, event []byte
+		if err = rows.Scan(&objectType.OTID, &objectType.OTName, &kinds, &event); err != nil {
+			return nil, err
+		}
+		objectType.Kinds, objectType.Event = decodeKinds(kinds, event)
+		if len(objectType.Event.ActionTypeReferences()) == 0 {
+			continue
+		}
 		result = append(result, objectType)
 	}
 	span.SetStatus(codes.Ok, "")

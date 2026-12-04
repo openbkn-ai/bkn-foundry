@@ -122,7 +122,7 @@ func runMetaWordQueryWith(t *testing.T, rerank interfaces.DrivenMFModelAPIClient
 	// Go through the response filter the MCP tool uses, so the assertion is on what the caller sees.
 	knResp := &interfaces.KnSearchResp{ObjectTypes: res.ObjectTypes, RelationTypes: res.RelationTypes}
 	scope := SearchSchemaScope{IncludeObjectTypes: true, IncludeRelationTypes: true}
-	filtered := FilterSearchSchemaResp(knResp, nil, scope, cfg.TopK)
+	filtered := FilterSearchSchemaResp(knResp, scope, cfg.TopK)
 
 	names := make([]string, 0, len(filtered.ObjectTypes))
 	for _, o := range filtered.ObjectTypes {

@@ -1,0 +1,168 @@
+openapi: 3.0.3
+info:
+  title: 身份与授权 · 平台版本与能力 API
+  version: 0.1.0
+  description: |
+    Tells a signed-in client which edition the deployment runs and what it can
+    do right now, so the client can show, hide or explain features before a call
+    is refused. Studio lays out its menu from it and bkn-sdk uses it to explain
+    edition refusals.
+
+    The answer describes the deployment, not the caller: it is the same for
+    every signed-in subject and carries no per-user authorization. It is
+    descriptive only. Every gated call checks the licence itself, so reading
+    this endpoint never grants or withholds anything.
+
+    Decide on `edition` and `capabilities`. `features` is the raw list in the
+    installed licence, for display and audit reconciliation only: no client may
+    gate on it.
+servers:
+  - url: /api/safe/v1
+security:
+  - BearerAuth: []
+paths:
+  /capabilities:
+    get:
+      tags: [Platform]
+      operationId: getPlatformCapabilities
+      summary: Get the edition in force and what this deployment can do
+      parameters:
+        - $ref: '#/components/parameters/AcceptLanguage'
+      description: |
+        Computed on every request and never cached, so an imported, renewed or
+        lapsed licence shows at once.
+      responses:
+        '200':
+          description: The deployment's edition, licence state and capabilities.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoCache'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformCapabilities'
+              example:
+                licensed: false
+                edition: community
+                state: unlicensed
+                features: []
+                capabilities: []
+                limits: {}
+                extensions: []
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: An access token of any signed-in subject. No permission is required.
+  parameters:
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      required: false
+      description: Requested language for human-readable errors. Supports `zh-CN` and `en-US`.
+      schema:
+        type: string
+        example: en-US
+  headers:
+    ContentLanguage:
+      description: Language actually used for the localized error response.
+      schema:
+        type: string
+        example: en-US
+    PrivateNoCache:
+      description: Authenticated responses allow only private caching and must be revalidated before every use.
+      schema:
+        type: string
+        example: private, no-cache
+  responses:
+    Unauthorized:
+      description: Missing/invalid bearer token, or a disabled/deleted account.
+      headers:
+        Content-Language:
+          $ref: '#/components/headers/ContentLanguage'
+        Cache-Control:
+          $ref: '#/components/headers/PrivateNoCache'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BknSafeError'
+    AccountUnavailable:
+      description: The current account state could not be verified.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BknSafeError'
+  schemas:
+    BknSafeError:
+      description: BKN Safe error envelope with the deprecated legacy `error` alias.
+      allOf:
+        - $ref: '../_shared/errors.yaml#/components/schemas/Error'
+        - type: object
+          properties:
+            error:
+              type: string
+              deprecated: true
+              description: Human-readable error alias for legacy clients; identical to `description`.
+    PlatformCapabilities:
+      type: object
+      required: [licensed, edition, state, features, capabilities, limits, extensions]
+      properties:
+        licensed:
+          type: boolean
+          description: |
+            Whether a valid licence is in force right now. False when none was
+            installed, when one expired past its grace period, and when one
+            failed verification: the product behaves the same in all three.
+        edition:
+          type: string
+          enum: [community, professional, enterprise, industry]
+          description: |
+            The edition in force. Always `community` when `licensed` is false:
+            a deployment without a valid licence runs as Community, and there is
+            no separate unlicensed edition.
+        state:
+          type: string
+          enum: [valid, grace, fallback_community, trial, unlicensed, invalid]
+          description: |
+            The licence state behind `edition`:
+
+            - `valid`: in force.
+            - `grace`: expired less than the grace period ago; still in force, renewal due.
+            - `fallback_community`: expired past the grace period; the deployment runs as Community and its data stays readable and exportable.
+            - `trial`: no licence imported yet, within the trial period; Community feature set.
+            - `unlicensed`: no licence; Community feature set.
+            - `invalid`: the installed licence could not be verified; Community feature set.
+        features:
+          type: array
+          items: {type: string}
+          description: |
+            The feature list the installed licence carries, shown even when the
+            licence is not in force. For display and audit reconciliation only:
+            never decide on it.
+        capabilities:
+          type: array
+          items: {type: string}
+          description: |
+            What this deployment can do right now: paid capabilities that are
+            both built into this deployment and covered by the edition in force.
+            Drive feature visibility from this list. Always empty on a Community
+            build.
+        limits:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+          description: Numeric caps the installed licence carries, keyed by limit name.
+        extensions:
+          type: array
+          items: {type: string}
+          description: |
+            Paid capabilities built into this deployment, whatever the licence.
+            Always empty on a Community build. A name here but not in
+            `capabilities` means the licence does not cover it; a name in
+            neither means this deployment does not include it.

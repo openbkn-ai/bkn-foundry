@@ -98,13 +98,10 @@ func newRegisteredRouter(t *testing.T) (*gin.Engine, *string) {
 		MCPHandler:                     probe("mcp"),
 		CompactMCPHandler:              probe("mcp-compact"),
 		KnLogicPropertyResolverHandler: stubLogicPropertyResolverHandler{},
-		KnActionRecallHandler:          stubActionRecallHandler{},
 		KnQueryObjectInstanceHandler:   stubQueryObjectInstanceHandler{},
 		KnQuerySubgraphHandler:         stubQuerySubgraphHandler{},
 		KnSearchHandler:                stubKnSearchHandler{},
 		KnQueryToolsHandler:            stubKnQueryToolsHandler{},
-		KnSkillsHandler:                stubKnSkillsHandler{},
-		KnToolsHandler:                 stubKnToolsHandler{},
 		LifecycleClient:                inProcessLifecycleClient(t),
 		Logger:                         logger.DefaultLogger(),
 	}

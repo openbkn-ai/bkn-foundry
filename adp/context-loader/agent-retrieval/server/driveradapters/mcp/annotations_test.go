@@ -62,17 +62,3 @@ func TestReadOnlyToolsOutnumberWriters(t *testing.T) {
 	}
 	t.Logf("%d read-only tools, %d writing tools", readers, writers)
 }
-
-// TestArbitraryEffectToolsAreNotReadOnly guards the other direction: the tools
-// whose effect is whatever the caller submits must never be marked safe.
-func TestArbitraryEffectToolsAreNotReadOnly(t *testing.T) {
-	for _, key := range []string{toolKeyRunCode, toolKeyRunShell, toolKeyExecuteAction, toolKeyExecuteSkill} {
-		a := annotationFor(key)
-		if a.ReadOnlyHint == nil || *a.ReadOnlyHint {
-			t.Errorf("%s runs what the caller supplies and must not be read-only", key)
-		}
-		if a.DestructiveHint == nil || !*a.DestructiveHint {
-			t.Errorf("%s must be marked destructive", key)
-		}
-	}
-}

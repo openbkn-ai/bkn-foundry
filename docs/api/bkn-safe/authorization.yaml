@@ -8,7 +8,7 @@ info:
   version: 0.5.0
   description: |
     Internal service-to-service authorization contract used by BKN,
-    ontology-query, context-loader, and execution-factory.
+    ontology-query, and context-loader.
 
     The decision and resource-directory routes are tokenless and belong
     exclusively to the platform-internal network trust boundary defined by
@@ -282,11 +282,20 @@ paths:
           schema: {type: string}
         - name: operation
           in: query
-          required: true
+          required: false
+          description: Required unless `any_operation=true`.
           schema: {type: string}
+        - name: any_operation
+          in: query
+          required: false
+          description: When `true`, match resources on which the accessor holds any operation, and `operation` is not required.
+          schema: {type: boolean, default: false}
       responses:
         '200':
-          description: Concrete resource IDs. Type-wide `*` grants are excluded.
+          description: |
+            Concrete resource IDs. Type-wide `*` grants are not listed in `ids`.
+            An unknown or disabled accessor gets an empty `ids` and both flags
+            `false`.
           content:
             application/json:
               schema:
@@ -296,6 +305,12 @@ paths:
                   ids:
                     type: array
                     items: {type: string}
+                  unrestricted:
+                    type: boolean
+                    description: True for a super administrator; `ids` is then empty and the caller must not restrict by ID.
+                  requires_candidate_filter:
+                    type: boolean
+                    description: True when a non-administrator holds a type-wide allow, which concrete IDs cannot represent together with its deny exceptions; the caller must filter its own candidates through `/resource-filter`.
         '400':
           $ref: '#/components/responses/BadRequest'
         '500':
@@ -332,6 +347,8 @@ paths:
         '204': {description: Policy created}
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403': {description: The accessor is a managed proxy account, which cannot receive direct policies}
+        '404': {description: The resource type is not entitled by the licence in force}
         '500':
           $ref: '#/components/responses/InternalError'
     delete:

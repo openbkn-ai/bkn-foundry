@@ -8,7 +8,7 @@ go 1.27.4
 
 require (
 	github.com/casbin/casbin/v3 v3.11.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261126040629-259a33e93641
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261130070213-bcfeefaebb0f
 )
 
 require (

@@ -15,6 +15,8 @@ on:
   pull_request:
     paths:
       - 'comm-go/**'
+      # authz/operation checks the shared vocabulary against this registry.
+      - 'bkn-safe/server/internal/seed/data/authorization-registry.json'
       - '.github/workflows/ci-comm-go.yml'
 
 concurrency:

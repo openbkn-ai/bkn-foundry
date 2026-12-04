@@ -17,7 +17,11 @@ import (
 
 const (
 	MAX_PROPERTY_NUM = 1000
-	// Logical property types.
+	// Logical property types. A logical property is one read-only Cypher statement that starts from
+	// the current instance and returns one scalar column.
+	LOGIC_PROPERTY_TYPE_CYPHER = "cypher"
+	// LOGIC_PROPERTY_TYPE_TOOL is retired: a tool-backed logical property is rejected on save and
+	// import. Stored ones are kept as they are.
 	LOGIC_PROPERTY_TYPE_TOOL = "tool"
 )
 
@@ -50,9 +54,9 @@ var (
 		data_type.DATATYPE_BOOLEAN:          true,
 	}
 
-	// Logical resource types must be valid. Tool-backed logical properties are supported.
+	// Logical resource types must be valid. Only Cypher-backed logical properties are accepted.
 	ValidLogicSourceTypes = map[string]bool{
-		LOGIC_PROPERTY_TYPE_TOOL: true,
+		LOGIC_PROPERTY_TYPE_CYPHER: true,
 	}
 
 	// Valid property types are integer, unsigned integer, float, decimal, string, keyword, text, date, timestamp, time, datetime, boolean, binary, json, vector, point, shape, and ip.
@@ -213,6 +217,11 @@ type DataProperty struct {
 	// (logics.VegaPropertyRefusesConditions). It is not accepted from or written to the
 	// object type definition, and is absent when the resource metadata was not read.
 	Filterable *bool `json:"filterable,omitempty" mapstructure:"-"`
+	// MappedFieldMissing says the bound resource's own schema no longer has the mapped
+	// field, so the property cannot be read until it is mapped again (#3516). It is set
+	// while responding, only when the resource's fields can tell (logics.MappingFields),
+	// and is not accepted from or written to the object type definition.
+	MappedFieldMissing bool `json:"mapped_field_missing,omitzero" mapstructure:"-"`
 
 	// The BKN spec 3.0 property declarations (SPECIFICATION.md §6.8). They describe what the data
 	// should be, for understanding and display; nothing checks the source data against them. A
@@ -474,12 +483,14 @@ type ObjectTypesQueryParams struct {
 	OTIDS       []string // Filter by object type IDs
 	// Kind keeps only the object types whose kinds include it, such as event for event classes.
 	Kind string
+	// ExcludeKind leaves out the object types whose kinds include it.
+	ExcludeKind string
 }
 
 // Object search list.
 type ObjectTypes struct {
 	Entries    []*ObjectType `json:"entries"`
-	TotalCount int64         `json:"total_count,omitzero"`
+	TotalCount *int64        `json:"total_count,omitempty"`
 	NextCursor *string       `json:"next_cursor,omitzero"`
 	OverallMs  int64         `json:"overall_ms"`
 }
@@ -500,7 +511,7 @@ type ObjectTypeSampleData struct {
 	Columns     []*ObjectTypeSampleDataColumn `json:"columns"`
 	Entries     []map[string]any              `json:"entries"`
 	Name        string                        `json:"name"`
-	TotalCount  int64                         `json:"total_count,omitzero"`
+	TotalCount  *int64                        `json:"total_count,omitempty"`
 	SearchAfter []any                         `json:"search_after,omitempty"`
 }
 

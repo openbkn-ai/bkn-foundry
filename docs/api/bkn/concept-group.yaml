@@ -13,7 +13,7 @@ info:
     with a letter or digit, and contain at most 128 characters. Resource names
     contain at most 128 Unicode characters.
 
-    Strict validation of nested object, relation, and action types preserves each child's public
+    Strict validation of nested object and relation types preserves each child's public
     dependency error contract: invalid bindings remain 400, user-scoped authorization remains
     403, controlled dependency failures are 502, and timeout/unavailable failures are 503.
 security:
@@ -40,32 +40,20 @@ paths:
             default: false
           in: query
         - name: mode
-          description: Response view mode. Returns the default view when empty.
+          description: Response view mode. Returns the default view when empty; `export` is the only other accepted value, and any other value is refused with 400.
           schema:
             type: string
+            enum:
+              - ""
+              - export
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
-            ETag:
-              $ref: "../_shared/kn-version.yaml#/components/headers/ETag"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConceptGroupDetail"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: Get concept group details
     put:
       requestBody:
@@ -92,12 +80,8 @@ paths:
             type: boolean
             default: true
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
         "400":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadRequest"
@@ -113,10 +97,6 @@ paths:
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadGateway"
         "503":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyUnavailable"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Update a concept group
     delete:
       parameters:
@@ -132,18 +112,9 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Delete one concept group
     parameters:
       - name: kn_id
@@ -210,26 +181,13 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ListConceptGroups"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: List concept groups
     post:
       parameters:
@@ -278,9 +236,6 @@ paths:
         required: true
       responses:
         "201":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -330,17 +285,9 @@ paths:
             type: boolean
             default: true
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
       responses:
         "201":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: Addition succeeded
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Add an object type
     parameters:
       - name: kn_id
@@ -368,18 +315,9 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: Removal succeeded
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Remove an object type
     parameters:
       - name: kn_id
@@ -395,7 +333,7 @@ paths:
     post:
       summary: Validate concept groups
       description: |
-        Validates only concept group dependency existence and does not persist data. It validates nested object types, relation types, action types, and their dependencies.
+        Validates only concept group dependency existence and does not persist data. It validates nested object types, relation types, and their dependencies.
         Concept IDs in the same batch are collected from the requested concept_groups tree, including nested buckets, so strict mode can resolve references that have not yet been persisted.
 
         Response: HTTP 200 uses valid and detail for ordinary model validation. Nested strict dependency failures return the documented 400/403/502/503 error envelope, whose error_details includes a safe dependency_kind.
@@ -480,7 +418,6 @@ components:
       description: Concept group information
       required:
         - name
-        - branch
       type: object
       properties:
         id:
@@ -507,7 +444,7 @@ components:
           description: Color
           type: string
         branch:
-          description: Branch ID
+          description: Ignored. The branch is taken from the `branch` query parameter (main when omitted).
           type: string
     ID:
       description: id
@@ -614,16 +551,23 @@ components:
             type: string
     Statistics:
       description: >-
-        Concept statistics for one group. Only the three counters below that name a group member
-        are calculated here: a group holds object types, and the relation and action types whose
-        endpoints are all inside it. The remaining counters are part of the shared statistics
-        shape and are serialized as `0` on this face — they are **not** a count of zero. Read
-        them from the knowledge-network detail (`GET /knowledge-networks/{kn_id}` with
-        `include_statistics=true`), which owns those resources.
+        Concept statistics for one group. Only the object_types_total and relation_types_total
+        counters are calculated here: a group holds object types, and the relation types whose
+        endpoints are both inside it. The remaining counters are part of the shared statistics
+        shape and are serialized as `0` on this face; they are **not** a count of zero. Read
+        the knowledge-network-wide counts from the knowledge-network detail
+        (`GET /knowledge-networks/{kn_id}` with `include_statistics=true`).
       required:
-        - action_types_total
+        - concept_groups_total
         - object_types_total
         - relation_types_total
+        - action_types_total
+        - risk_types_total
+        - metrics_total
+        - skills_total
+        - functions_total
+        - apis_total
+        - mcp_tools_total
       type: object
       properties:
         object_types_total:
@@ -634,745 +578,34 @@ components:
             Relation types whose source and target object types are both visible members of this
             group.
           type: integer
-        action_types_total:
-          description: Action types bound to a visible member of this group.
-          type: integer
         concept_groups_total:
           description: Not calculated on this face; always `0`. See the schema description.
           type: integer
+        action_types_total:
+          description: Not calculated on this face; always `0`.
+          type: integer
         risk_types_total:
-          description: Not calculated on this face; always `0`. See the schema description.
+          description: Not calculated on this face; always `0`.
           type: integer
         metrics_total:
-          description: Not calculated on this face; always `0`. See the schema description.
+          description: Not calculated on this face; always `0`.
           type: integer
         skills_total:
-          description: >-
-            Not calculated on this face; always `0`. Capability bindings belong to the knowledge
-            network rather than to a group, so a group with mounted Skills still reports `0` here.
+          description: Not calculated on this face; always `0`.
           type: integer
         functions_total:
-          description: Not calculated on this face; always `0`. See `skills_total`.
+          description: Not calculated on this face; always `0`.
           type: integer
         apis_total:
-          description: Not calculated on this face; always `0`. See `skills_total`.
+          description: Not calculated on this face; always `0`.
           type: integer
         mcp_tools_total:
-          description: Not calculated on this face; always `0`. See `skills_total`.
+          description: Not calculated on this face; always `0`.
           type: integer
-    DataSource:
-      description: Resource source
-      required:
-        - type
-        - id
-      type: object
-      properties:
-        type:
-          description: Data source type
-          enum:
-            - resource
-          type: string
-        id:
-          description: Data source ID
-          type: string
-        name:
-          description: Name. Returned when viewing details.
-          type: string
-    ExpectedImpactOperation:
-      description: Consistent with action_intent and action_type.
-      type: string
-      enum:
-        - add
-        - modify
-        - delete
-    ImpactContractItem:
-      description: One action impact contract item, consistent with action-type.yaml and f_impact_contracts.
-      type: object
-      properties:
-        object_type_id:
-          type: string
-        expected_operation:
-          $ref: "#/components/schemas/ExpectedImpactOperation"
-        description:
-          type: string
-        affected_fields:
-          type: array
-          items:
-            type: string
-    ActionTypeDetail:
-      description: Action type
-      required:
-        - operation_config
-        - action_source
-        - action_type
-        - affect
-        - branch
-        - color
-        - comment
-        - create_time
-        - creator
-        - icon
-        - id
-        - kn_id
-        - module_type
-        - name
-        - object_type_id
-        - parameters
-        - schedule
-        - tags
-        - update_time
-        - updater
-      type: object
-      properties:
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        id:
-          description: Action typeID
-          type: string
-        name:
-          description: Action type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        action_type:
-          deprecated: true
-          description: "Deprecated. Equivalent to action_intent with add, modify, or delete."
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        action_intent:
-          description: Preferred field consistent with ActionType.action_type backfill.
-          enum:
-            - add
-            - modify
-            - delete
-          type: string
-        object_type_id:
-          description: Object type ID bound to the action type
-          type: string
-        object_type:
-          $ref: "#/components/schemas/SimpleObjectType"
-          description: Object type bound to the action type.
-        condition:
-          $ref: "#/components/schemas/ActionCondition"
-          description: Action condition
-        affect:
-          deprecated: true
-          description: "Deprecated. Single-line impact; use impact_contracts for equivalent information."
-          allOf:
-            - $ref: "#/components/schemas/AffectDetail"
-        impact_contracts:
-          type: array
-          items:
-            $ref: "#/components/schemas/ImpactContractItem"
-        action_source:
-          $ref: "#/components/schemas/ToolSource"
-          description: Resource bound to the action
-        parameters:
-          description: Action resource parameters
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-        schedule:
-          $ref: "#/components/schemas/Schedule"
-          description: Action listener parameter configuration
-        creator:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        create_time:
-          format: int64
-          description: Creation time
-          type: integer
-        updater:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        update_time:
-          format: int64
-          description: Most recent update time
-          type: integer
-        module_type:
-          description: Module type
-          enum:
-            - action_type
-          type: string
-    ToolSource:
-      description: Data source
-      required:
-        - type
-        - tool_id
-        - box_id
-      type: object
-      properties:
-        type:
-          description: Resource type
-          enum:
-            - tool
-          type: string
-        box_id:
-          description: Toolbox ID
-          type: string
-        tool_id:
-          description: Tool ID
-          type: string
-    AffectDetail:
-      deprecated: true
-      description: |
-        Deprecated. Use impact_contracts.
-      required:
-        - comment
-        - object_type_id
-      type: object
-      properties:
-        comment:
-          description: Impact description
-          type: string
-        object_type_id:
-          description: Affected object type ID
-          type: string
-        object_type:
-          $ref: "#/components/schemas/SimpleObjectType"
-          description: Object type information
-    SimpleObjectType:
-      description: ""
-      required:
-        - id
-        - name
-        - icon
-        - color
-        - branch
-      type: object
-      properties:
-        id:
-          description: Object type ID
-          type: string
-        name:
-          description: Object type name
-          type: string
-        icon:
-          description: Object type icon
-          type: string
-        color:
-          description: Object type color
-          type: string
-        branch:
-          description: >-
-            Owning branch. Always present, but no producer fills it today: every response carries
-            it as an empty string. Take the branch from the concept, not from this reference: the
-            relation type or action type that carries it, or the `branch` query parameter of the
-            request (a nested `affect.object_type` is two levels down — go up to the action type).
-          type: string
-    ActionCondition:
-      type: object
-      required:
-      - operation
-      properties:
-        object_type_id:
-          type: string
-        field:
-          type: string
-        operation:
-          type: string
-          enum:
-          - and
-          - or
-          - ==
-          - '!='
-          - '>'
-          - '>='
-          - <
-          - <=
-          - in
-          - not_in
-          - empty
-          - not_empty
-          - 'true'
-          - 'false'
-          - range
-          - out_range
-          - before
-          - between
-          - exist
-          - not_exist
-          - like
-          - not_like
-          - prefix
-          - not_prefix
-          - 'null'
-          - not_null
-          - regex
-          - contain
-          - not_contain
-          - current
-        sub_conditions:
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionCondition'
-        value_from:
-          type: string
-          enum:
-          - const
-          - property
-          - input
-          default: const
-        value:
-          description: Literal value for const; same-endpoint property name for property; runtime parameter name for
-            input. Applicability does not supply target identities.
-    Parameter:
-      description: Tool parameters
-      required:
-        - name
-        - value_from
-      type: object
-      properties:
-        name:
-          description: Parameter name
-          type: string
-        type:
-          description: Parameter type
-          type: string
-        source:
-          description: Parameter source
-          type: string
-        value_from:
-          description: Value source
-          enum:
-            - property
-            - input
-            - const
-            - source_identity
-            - target_identity
-          type: string
-        value:
-          description: Literal constant, or an object property name for property. Omit for input
-            and endpoint identity sources.
-    Schedule:
-      description: Execution frequency configuration
-      required:
-        - expression
-        - type
-      type: object
-      properties:
-        type:
-          description: Execution type. Supports a fixed frequency (FIX_RATE) or a cron expression (CRON).
-          enum:
-            - FIX_RATE
-            - CRON
-          type: string
-        expression:
-          description: |-
-            Execution expression.
-
-            1. Fixed frequency persists execution at a fixed interval. Set frequency=<time_durations> as a number followed by a unit: m for minutes, h for hours, or d for days.
-          type: string
     ObjectTypeDetail:
-      description: Node (object type) information
-      required:
-        - branch
-        - color
-        - comment
-        - create_time
-        - creator
-        - data_properties
-        - data_source
-        - display_key
-        - icon
-        - id
-        - kn_id
-        - module_type
-        - name
-        - primary_keys
-        - tags
-        - update_time
-        - updater
-      type: object
-      properties:
-        id:
-          description: Object type ID
-          type: string
-        name:
-          description: Object type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        concept_groups:
-          description: Concept group ID
-          type: array
-          items:
-            $ref: "#/components/schemas/SimpleConceptGroup"
-        data_source:
-          $ref: "#/components/schemas/DataSource"
-          description: Data source
-        data_properties:
-          description: Data properties
-          type: array
-          items:
-            $ref: "#/components/schemas/DataProperty"
-        logic_properties:
-          description: Logic properties
-          type: array
-          items:
-            $ref: "#/components/schemas/LogicProperty"
-        primary_keys:
-          description: Primary keys
-          type: array
-          items:
-            type: string
-        display_key:
-          description: Display property for object instances
-          type: string
-        creator:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        create_time:
-          format: int64
-          description: Creation time
-          type: integer
-        updater:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        update_time:
-          format: int64
-          description: Most recent update time
-          type: integer
-        module_type:
-          description: Module type
-          enum:
-            - object_type
-          type: string
-        operations:
-          description: Operations allowed for the current accessor on this object type.
-          type: array
-          items:
-            type: string
-        incremental_key:
-          description: Property name used for incremental synchronization
-          type: string
-        status:
-          description: Object type index status aggregated from Vega index information
-          type: object
-          properties:
-            incremental_key:
-              description: Property name used for incremental synchronization
-              type: string
-            incremental_value:
-              description: Position value reached by the most recent incremental synchronization
-              type: string
-            index:
-              description: Associated index name
-              type: string
-            doc_count:
-              description: Document count in the index
-              type: integer
-              format: int64
-            storage_size:
-              description: Storage bytes used by the index
-              type: integer
-              format: int64
-            update_time:
-              description: Index status update time
-              type: integer
-              format: int64
-    DataProperty:
-      description: Data properties
-      required:
-        - name
-        - display_name
-        - type
-      type: object
-      properties:
-        name:
-          description: Property name. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-        display_name:
-          description: Property display name
-          type: string
-        type:
-          description: Property data type, matching the type of the mapped view field.
-          type: string
-        comment:
-          description: Property description
-          type: string
-        mapped_field:
-          $ref: "#/components/schemas/ViewField"
-          description: Field name mapped to the data source
-        condition_operations:
-          description: "Filter operations supported by string properties. String types are string and text."
-          type: array
-          items:
-            type: string
-    KeywordConfig:
-      title: Root Type for KeywordConfig
-      description: Keyword search configuration
-      type: object
-      properties:
-        enabled:
-          description: Whether enabled
-          type: boolean
-        ignore_above_len:
-          format: int32
-          description: Maximum length of ignored data
-          type: integer
-      example:
-        enabled: true
-        ignore_above_len: 52
-    ViewField:
-      description: View field information
-      required:
-        - name
-      type: object
-      properties:
-        name:
-          description: Field name
-          type: string
-        display_name:
-          description: Field display name. Returned when viewing details.
-          type: string
-        type:
-          description: View field type. Returned when viewing details.
-          type: string
-    LogicProperty:
-      description: Logic properties
-      required:
-        - name
-        - data_source
-        - parameters
-      type: object
-      properties:
-        name:
-          description: Property name. May contain lowercase letters, digits, underscores, and hyphens, and cannot start with an underscore or hyphen.
-          type: string
-        display_name:
-          description: Property display name
-          type: string
-        type:
-          description: Logic property type. Only tool is supported.
-          type: string
-        comment:
-          description: Property description
-          type: string
-        data_source:
-          $ref: "#/components/schemas/LogicSource"
-          description: Logic source
-        parameters:
-          description: Parameters required by the logic
-          type: array
-          items:
-            $ref: "#/components/schemas/Parameter"
-    LogicSource:
-      description: Data source
-      required:
-        - type
-        - box_id
-        - tool_id
-      type: object
-      properties:
-        type:
-          description: Data source type
-          enum: [tool]
-          type: string
-        id:
-          description: Optional external source ID.
-          type: string
-        box_id:
-          description: Toolbox ID. Required when type is tool.
-          type: string
-        tool_id:
-          description: Tool ID. Required when type is tool.
-          type: string
-        result_path:
-          description: Optional JSONPath for the tool response. Configurable when type is tool; the full response is returned when omitted.
-          type: string
-        name:
-          description: Name. Returned when retrieving details.
-          type: string
+      $ref: "./object-type.yaml#/components/schemas/ObjectTypeDetail"
     RelationTypeDetail:
-      description: Relation type
-      required:
-        - branch
-        - color
-        - comment
-        - create_time
-        - creator
-        - icon
-        - id
-        - kn_id
-        - mapping_rules
-        - name
-        - source_object_type_id
-        - tags
-        - target_object_type_id
-        - type
-        - update_time
-        - updater
-      type: object
-      properties:
-        id:
-          description: Relation typeID
-          type: string
-        name:
-          description: Relation type name
-          type: string
-        tags:
-          description: Tags. May be empty.
-          type: array
-          items:
-            type: string
-        comment:
-          description: Comment. May be empty.
-          type: string
-        icon:
-          description: Icon
-          type: string
-        color:
-          description: Color
-          type: string
-        branch:
-          description: Branch ID
-          type: string
-        kn_id:
-          description: Business knowledge network ID
-          type: string
-        source_object_type_id:
-          description: Source object type ID
-          type: string
-        source_object_type:
-          $ref: "#/components/schemas/SimpleObjectType"
-          description: Source object type. Returned when viewing details.
-        target_object_type_id:
-          description: Target object type ID
-          type: string
-        target_object_type:
-          $ref: "#/components/schemas/SimpleObjectType"
-          description: Target object type. Returned when viewing details.
-        type:
-          description: Relation type
-          enum:
-            - direct
-            - indirect
-            - filtered_cross_join
-          type: string
-        mapping_rules:
-          oneOf:
-            - $ref: "#/components/schemas/DirectMappingRules"
-            - $ref: "#/components/schemas/IndirectMappingRule"
-            - $ref: "#/components/schemas/FilteredCrossJoinMappingRule"
-          description: Matching rules for the relation. direct uses a Mapping array; filtered_cross_join uses FilteredCrossJoinMappingRule.
-        creator:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        create_time:
-          format: int64
-          description: Creation time
-          type: integer
-        updater:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        update_time:
-          format: int64
-          description: Most recent update time
-          type: integer
-        module_type:
-          description: Module type of the concept
-          type: string
-        operations:
-          description: Operations allowed for the current accessor on this relation type.
-          type: array
-          items:
-            type: string
-    DirectMappingRules:
-      description: Direct mapping
-      type: array
-      items:
-        $ref: "#/components/schemas/Mapping"
-    IndirectMappingRule:
-      description: Mapping rules for an indirect relation type backed by a Vega resource.
-      required:
-        - backing_data_source
-        - source_mapping_rules
-        - target_mapping_rules
-      type: object
-      properties:
-        backing_data_source:
-          $ref: "#/components/schemas/DataSource"
-        source_mapping_rules:
-          type: array
-          items:
-            $ref: "#/components/schemas/Mapping"
-        target_mapping_rules:
-          type: array
-          items:
-            $ref: "#/components/schemas/Mapping"
-    FilteredCrossJoinMappingRule:
-      description: |
-        Matching rules for filtered_cross_join (FCJ). It does not use data views or key mappings.
-        source_condition and target_condition are optional instance filters with the same structure as object instance query Condition.
-        Either side may be omitted, or mapping_rules can be an empty object when neither side has extra filters.
-      type: object
-      properties:
-        source_condition:
-          description: Source-side instance filter. Omit it for no source-side constraint.
-          type: object
-        target_condition:
-          description: Target-side instance filter. Omit it for no target-side constraint.
-          type: object
-    Mapping:
-      description: Mapping rule
-      required:
-        - target_property
-        - source_property
-      type: object
-      properties:
-        target_property:
-          $ref: "#/components/schemas/SimpleProperty"
-          description: Source property
-        source_property:
-          $ref: "#/components/schemas/SimpleProperty"
-          description: Target property
-    SimpleProperty:
-      description: Simple property information
-      required:
-        - name
-        - display_name
-      type: object
-      properties:
-        name:
-          description: Property name
-          type: string
-        display_name:
-          description: Property display name. Returned when viewing details.
-          type: string
+      $ref: "./relation-type.yaml#/components/schemas/RelationTypeDetail"
     AddObjectTypeToGroup:
       description: Add object types to a concept group
       required:
@@ -1417,22 +650,6 @@ components:
         color:
           description: Color
           type: string
-    SimpleConceptGroup:
-      description: Simple concept group information
-      required:
-        - id
-        - name
-      type: object
-      properties:
-        id:
-          description: Concept group ID
-          type: string
-          maxLength: 128
-          pattern: "^[a-z0-9][a-z0-9_-]{0,127}$"
-        name:
-          description: Concept group name
-          type: string
-          maxLength: 128
     ConceptGroupDetail:
       description: Concept group details
       required:
@@ -1444,7 +661,6 @@ components:
         - icon
         - id
         - name
-        - object_types
         - tags
         - update_time
         - updater
@@ -1490,11 +706,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RelationTypeDetail"
-        action_types:
-          description: Action type
-          type: array
-          items:
-            $ref: "#/components/schemas/ActionTypeDetail"
         creator:
           $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
         create_time:
@@ -1515,42 +726,3 @@ components:
           type: array
           items:
             type: string
-    ActionOperationConfig:
-      type: object
-      required:
-      - type
-      additionalProperties: false
-      description: Single-operation definition. Required by the new action runtime; migrate stored definitions before
-        switching services.
-      oneOf:
-        - properties:
-            type:
-              enum: [object, tool]
-          additionalProperties: false
-        - required: [relation_type_id, relation_operation]
-          properties:
-            type:
-              enum: [relation]
-      properties:
-        type:
-          type: string
-          enum:
-          - object
-          - relation
-          - tool
-        relation_type_id:
-          type: string
-          description: Required for relation operations; must connect the selected object type.
-        relation_operation:
-          type: string
-          enum:
-          - create
-          - delete
-        anchor_role:
-          type: string
-          enum:
-          - source
-          - target
-          description: Role of object_type_id in the relation. Self relations require an explicit role.
-        other_object_condition:
-          $ref: '#/components/schemas/ActionCondition'

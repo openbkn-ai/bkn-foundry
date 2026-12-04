@@ -6,16 +6,26 @@ package permission
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"syscall"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	mqclient "github.com/openbkn-ai/bkn-foundry/comm-go/mq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
@@ -80,19 +90,54 @@ func TestPermissionServiceImplCheckPermission(t *testing.T) {
 		assert.Equal(t, interfaces.OPERATION_TYPE_MODIFY, request.Checks[0].Operation)
 	})
 
-	t.Run("wraps access error", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		t.Cleanup(ctrl.Finish)
-		access := vmock.NewMockPermissionAccess(ctrl)
-		access.EXPECT().CheckPermissions(gomock.Any(), gomock.Any()).Return(interfaces.PermissionChecksResponse{}, errors.New("safe unavailable"))
-		svc := &PermissionServiceImpl{pa: access}
+	const diagnostic = "synthetic-private-dependency"
+	const dependencyURL = "http://" + diagnostic + ".invalid"
+	unknownError := errors.New(diagnostic)
+	for _, tc := range []struct {
+		name      string
+		accessErr error
+		wantCause string
+	}{
+		{"connection refused", &url.Error{Op: "Post", URL: dependencyURL, Err: syscall.ECONNREFUSED},
+			"dependency connection refused"},
+		{"DNS lookup failure", &url.Error{Op: "Post", URL: dependencyURL, Err: &net.DNSError{Name: diagnostic}},
+			"dependency DNS lookup failed"},
+		{"other transport failure", &url.Error{Op: "Post", URL: dependencyURL, Err: unknownError},
+			"dependency transport failure"},
+		{"truncated body", fmt.Errorf("%s: %w", diagnostic, io.ErrUnexpectedEOF),
+			"dependency response body truncated"},
+		{"invalid JSON response", fmt.Errorf("%s: %w", diagnostic, interfaces.ErrInvalidSafeResponse),
+			"invalid bkn-safe response"},
+		{"unknown failure", unknownError, fmt.Sprintf("dependency error type: %T, error_hash=sha256:%x, error_length=%d",
+			unknownError, sha256.Sum256([]byte(diagnostic)), len(diagnostic))},
+	} {
+		t.Run("logs "+tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.ErrorLevel)
+			sharedLogger := logger.GetLogger()
+			original := *sharedLogger
+			*sharedLogger = *zap.New(core).Sugar()
+			t.Cleanup(func() { *sharedLogger = original })
 
-		err := svc.CheckPermission(contextWithAccount("user-1", interfaces.ACCESSOR_TYPE_USER),
-			interfaces.PermissionResource{ID: "catalog-1", Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG},
-			[]string{interfaces.OPERATION_TYPE_DELETE})
+			access := vmock.NewMockPermissionAccess(gomock.NewController(t))
+			access.EXPECT().CheckPermissions(gomock.Any(), gomock.Any()).Return(interfaces.PermissionChecksResponse{}, tc.accessErr)
+			svc := &PermissionServiceImpl{pa: access}
 
-		assertHTTPStatus(t, err, http.StatusInternalServerError)
-	})
+			err := svc.CheckPermission(contextWithAccount("user-1", interfaces.ACCESSOR_TYPE_USER),
+				interfaces.PermissionResource{ID: "catalog-1", Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG},
+				[]string{interfaces.OPERATION_TYPE_DELETE})
+
+			assertHTTPStatus(t, err, http.StatusInternalServerError)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, verrors.VegaBackend_InternalError_CheckPermissionFailed, httpErr.ErrorCode)
+			assert.Equal(t, map[string]any{}, httpErr.ErrorDetails)
+			assert.NotContains(t, httpErr.Error(), diagnostic)
+			entries := logs.All()
+			require.Len(t, entries, 1)
+			assert.Contains(t, entries[0].Message, "cause="+tc.wantCause)
+			assert.NotContains(t, entries[0].Message, diagnostic)
+		})
+	}
 
 	t.Run("rejects denied result", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -173,7 +218,11 @@ func TestPermissionServiceImplCreateResources(t *testing.T) {
 			[]string{interfaces.OPERATION_TYPE_CREATE})
 
 		assertHTTPStatus(t, err, http.StatusInternalServerError)
-		assert.ErrorContains(t, err, "create failed")
+		var httpErr *httperrors.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, verrors.VegaBackend_InternalError_CreateResourcesFailed, httpErr.ErrorCode)
+		assert.Equal(t, map[string]any{}, httpErr.ErrorDetails)
+		assert.NotContains(t, httpErr.Error(), "create failed")
 	})
 }
 

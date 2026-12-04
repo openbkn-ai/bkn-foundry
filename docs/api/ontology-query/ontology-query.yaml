@@ -11,12 +11,9 @@ info:
     network's active managed proxy; Vega performs the final corresponding resource
     permission check for that proxy through its restricted internal endpoint.
 
-    Action submission requires the caller's `action_type.execute` plus all
-    input/target object dependencies' `query_data`. Tool Box or MCP `execute`
-    belongs to the managed proxy and is checked again by the restricted execution
-    endpoint. Proxy identity and target bindings are always server-derived from
-    the current published `main` model. See `../knowledge-network-authorization.md`
-    and `trusted-proxy-context.md`.
+    Proxy identity and target bindings are always server-derived from the current
+    published `main` model. See `../knowledge-network-authorization.md` and
+    `trusted-proxy-context.md`.
     Instance and subgraph reads use `ignore_local_index` (default false) to bypass
     a resource's local index where supported. Applicability and operator support
     depend on the resource's query capabilities in Vega. This replaces the ineffective
@@ -33,28 +30,11 @@ info:
 
     ## Knowledge-network versions
 
-    The data, schema and subgraph queries and the action endpoints accept `kn_version` (`running`,
-    `draft` or a version number of a versioned knowledge network) and, with `kn_version=draft`,
-    `draft_revision`. Without them the running version is read. The first read of a query from
-    bkn-backend fixes the version, and every later bkn-backend call of the same query asks for
-    exactly that version, so a publish or a draft edit during a query cannot mix two versions;
-    if bkn-backend nevertheless answers from another version, the query fails with 409
-    `OntologyQuery.KNVersion.Changed`. A cursor is bound to the version it was read from: continue it
-    with the same `kn_version` (and `draft_revision`), otherwise the cursor is refused as invalid.
-    Paging never switches to the version of the cursor. The legacy `branch` parameter still accepts only
-    `main`, which means the running version.
-
-    Bkn-backend refuses a request about a version in its own words and the refusal is returned
-    unchanged, with its error code, also on endpoints that report a missing definition as 404: 404
-    `BknBackend.KNVersion.VersionNotFound`, 410 `BknBackend.KNVersion.VersionPurged`, 409
-    `BknBackend.KNVersion.DraftRevisionMismatch`, 400 `BknBackend.KNVersion.NotVersioned` or
-    `BknBackend.KNVersion.InvalidVersion`, 403 `BknBackend.KNVersion.EditionRestricted` and 409
-    `BknBackend.KNVersion.VersioningDisabling`. A malformed `kn_version` or `draft_revision`, or
-    `draft_revision` without `kn_version=draft`, is 400 `OntologyQuery.KNVersion.InvalidParameter`.
-
-    The managed proxy's grants cover the running version. A query that reads the draft or a version that is
-    not running reads data with the caller's own identity, so Vega checks the caller's own permissions on
-    the data resources instead of the proxy's.
+    The Community edition always reads the running knowledge-network model. From 0.2.2 knowledge-network
+    drafts and versions belong to the Professional edition. A legacy `kn_version` of `running`, `draft`
+    or `1` still reads the running model; any other version number is 400
+    `BknBackend.KNVersion.NotVersioned`, `draft_revision` is 403 `BknBackend.KNVersion.EditionRestricted`,
+    and a malformed `kn_version` or `draft_revision` is 400 `OntologyQuery.KNVersion.InvalidParameter`.
 security:
   - OAuth2: []
 paths:
@@ -95,8 +75,6 @@ paths:
         Proxy identities and resource IDs supplied by the client are ignored.
       operationId: getObjectTypeResourceSchema
       parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
         - name: kn_id
           in: path
           required: true
@@ -109,12 +87,6 @@ paths:
           in: query
           schema: { type: string, enum: [main], default: main }
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         '200':
           description: The schema definition only; physical resource metadata is not exposed.
           content:
@@ -138,10 +110,9 @@ paths:
         Requires the caller's `object_type.query_data`. The target resource is
         resolved from the current published main model and Vega performs the
         final managed-proxy `resource.query_data` check before reading rows.
+        Reads a single page using limit and offset.
       operationId: getObjectTypeSampleDataViaProxy
       parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
         - name: kn_id
           in: path
           required: true
@@ -162,26 +133,14 @@ paths:
         - name: need_total
           in: query
           schema: { type: boolean, default: true }
-        - name: cursor
-          in: query
-          description: >-
-            Opaque authenticated pagination cursor returned by the previous response.
-            Raw search_after values are rejected.
-          schema: { type: string }
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
         '200':
           description: Object-type columns and sample entries.
           content:
             application/json:
               schema:
                 type: object
-                required: [name, columns, entries]
+                required: [name, columns, entries, paging]
                 properties:
                   name: { type: string }
                   columns:
@@ -195,12 +154,14 @@ paths:
                   entries:
                     type: array
                     items: { type: object, additionalProperties: true }
-                  total_count: { type: integer, format: int64 }
-                  cursor:
-                    description: Compatibility field; equal to paging.next_cursor. New callers should use paging.next_cursor.
-                    type: string
+                  total_count:
+                    type: integer
+                    format: int64
+                    description: 已取得的总条数。已确认零命中时返回 0，未请求或未取得时省略。
                   paging:
                     $ref: '#/components/schemas/ObjectPagingResponse'
+                  effective_permissions:
+                    $ref: '#/components/schemas/EffectivePermissions'
         '403': { description: "Caller query_data is denied, or the managed proxy lacks resource query_data (`OntologyQuery.Proxy.PermissionDenied`)." }
         '404': { description: The published object type or proxy mapping does not exist (`OntologyQuery.Proxy.MappingNotFound` for the latter). }
         '503': { description: "Proxy binding is invalid, disabled, pending, failed, or unavailable; see the stable `OntologyQuery.Proxy.*` error code." }
@@ -217,6 +178,7 @@ paths:
             examples:
               获取指定对象类的对象实例-第一次请求-含属性计算参数-含对象类信息:
                 value:
+                  paging_mode: cursor
                   condition:
                     operation: and
                     sub_conditions:
@@ -232,6 +194,7 @@ paths:
                   limit: 10
               获取指定对象类的对象实例-非第一次请求-含属性计算参数-含对象类信息:
                 value:
+                  paging_mode: cursor
                   cursor: opaque-authenticated-cursor
                   condition:
                     operation: and
@@ -248,8 +211,6 @@ paths:
                   limit: 10
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -279,12 +240,12 @@ paths:
           type: boolean
         in: query
       - name: exclude_system_properties
-        description: 需要排除的系统字段列表。可选值：_instance_id（实例ID）、_instance_identity（实例唯一标识）、_display（显示值）、_score（相关性分数）。如果指定了某个字段，则在返回的对象数据中不包含该字段。可以传递多个值，例如：?exclude_system_properties=_instance_id&exclude_system_properties=_display
+        description: 需要排除的系统字段列表。可选值：_instance_id（实例ID）、_instance_identity（实例唯一标识）、_display（显示值）；其他值返回 400。如果指定了某个字段，则在返回的对象数据中不包含该字段。可以传递多个值，例如：?exclude_system_properties=_instance_id&exclude_system_properties=_display
         schema:
           type: array
           items:
             type: string
-            enum: ["_instance_id", "_instance_identity", "_display", "_score"]
+            enum: ["_instance_id", "_instance_identity", "_display"]
         style: form
         explode: true
         in: query
@@ -305,11 +266,9 @@ paths:
         required: true
       responses:
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
+          $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/CursorQueryConflict"
         "200":
           content:
             application/json:
@@ -318,9 +277,10 @@ paths:
               examples:
                 获取指定对象类的对象实例-第一次请求-含属性计算参数-含对象类信息:
                   value:
+                    is_sorted: false
                     object_type:
-                      id: pod_has_metric_and_tool
-                      name: pod_has_metric_and_tool
+                      id: pod_with_metric_count
+                      name: pod_with_metric_count
                       tags: []
                       comment: ""
                       icon: icon-dip-suanziguanli
@@ -469,33 +429,29 @@ paths:
                           type: timestamp
                           display_name: timestamp
                       logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: pod的工具
+                      - name: pod_metric_count
+                        display_name: pod_metric_count
+                        type: cypher
+                        comment: 该 pod 的指标数
                         data_source:
-                          type: tool
-                          id: 657a114e-2061-4314-8853-f84afecc5113
+                          type: cypher
+                          statement: 'MATCH (p:pod {pod_ip: $pod_ip})-[:pod_has_metric]->(m) RETURN count(m)'
                         parameters:
-                        - name: Authorization
-                          value_from: input
-                        - name: string
+                        - name: pod_ip
                           value_from: property
                           value: pod_ip
-                      - name: a_action
-                        display_name: _action
-                        type: varchar
-                        comment: ""
-                        data_source:
-                          type: ""
-                          id: ""
                       primary_keys: []
                       display_key: ""
-                      creator: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                      creator:
+                        id: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                        type: user
+                        name: admin
                       create_time: 1761717480956
-                      updater: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                      updater:
+                        id: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                        type: user
+                        name: admin
                       update_time: 1761882424382
-                      IfNameModify: false
                       module_type: object_type
                     datas:
                     - pod_cluster_id: ""
@@ -507,13 +463,6 @@ paths:
                       s_create_time: 2025-06-20 11:15:53.000
                       pod_node_name: node-111-175
                       pod_create_time: "1750389421667"
-                      tool_test:
-                        property_type: tool
-                        mapping_source_id: 657a114e-2061-4314-8853-f84afecc5113
-                        has_any_unfilled_params: false
-                        parameters:
-                          string: 192.169.37.17
-                        dynamic_params: {}
                       id: 1471
                       pod_delete_time: ""
                       pod_name: aladdin-tika-deploy-6564c49fbb-2nb9k
@@ -525,9 +474,10 @@ paths:
                     cursor: opaque-authenticated-cursor
                 获取指定对象类的对象实例-非第一次请求-含属性计算参数-含对象类信息:
                   value:
+                    is_sorted: false
                     object_type:
-                      id: pod_has_metric_and_tool
-                      name: pod_has_metric_and_tool
+                      id: pod_with_metric_count
+                      name: pod_with_metric_count
                       tags: []
                       comment: ""
                       icon: icon-dip-suanziguanli
@@ -676,33 +626,29 @@ paths:
                           type: timestamp
                           display_name: timestamp
                       logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: pod的工具
+                      - name: pod_metric_count
+                        display_name: pod_metric_count
+                        type: cypher
+                        comment: 该 pod 的指标数
                         data_source:
-                          type: tool
-                          id: 657a114e-2061-4314-8853-f84afecc5113
+                          type: cypher
+                          statement: 'MATCH (p:pod {pod_ip: $pod_ip})-[:pod_has_metric]->(m) RETURN count(m)'
                         parameters:
-                        - name: Authorization
-                          value_from: input
-                        - name: string
+                        - name: pod_ip
                           value_from: property
                           value: pod_ip
-                      - name: a_action
-                        display_name: _action
-                        type: varchar
-                        comment: ""
-                        data_source:
-                          type: ""
-                          id: ""
                       primary_keys: []
                       display_key: ""
-                      creator: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                      creator:
+                        id: d5cf219c-a7fd-11f0-9094-f63c61a25eef
+                        type: user
+                        name: admin
                       create_time: 1761717480956
-                      updater: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                      updater:
+                        id: e584a6d8-b550-11f0-a6f7-f63c61a25eef
+                        type: user
+                        name: admin
                       update_time: 1761882424382
-                      IfNameModify: false
                       module_type: object_type
                     datas:
                     - pod_cluster_id: ""
@@ -714,13 +660,6 @@ paths:
                       s_create_time: 2025-06-20 11:15:53.000
                       pod_node_name: node-111-175
                       pod_create_time: "1750389421667"
-                      tool_test:
-                        property_type: tool
-                        mapping_source_id: 657a114e-2061-4314-8853-f84afecc5113
-                        has_any_unfilled_params: false
-                        parameters:
-                          string: 192.169.37.17
-                        dynamic_params: {}
                       id: 1471
                       pod_delete_time: ""
                       pod_name: aladdin-tika-deploy-6564c49fbb-2nb9k
@@ -772,155 +711,6 @@ paths:
         type: string
       in: path
       required: true
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-types/{at_id}:
-    summary: 行动查询
-    description: |
-      使用 **POST + JSON 请求体**，并在请求头中设置 `X-HTTP-Method-Override: GET` 以语义上执行行动数据查询。
-      JSON 请求体可包含 `_instance_identities`、`relation_target`、`object_input` 和 `dynamic_params`；
-      `kn_id`、`at_id` 取自路径，`branch`、`include_type_info`、`exclude_system_properties` 取自查询参数。
-
-      不传目标身份时返回行动类级别的定义与 `execution_schema`，不按适用条件扫描实例。
-      这与旧版未传实例时按行动条件扫描对象的行为不同；调用方不能依赖旧版的隐式目标发现。
-      对已有实例预览时显式传 `_instance_identities`；关系操作传一对 `relation_target`；
-      创建对象可传 `object_input`。`include_type_info=true` 时还返回行动类的业务定义。
-    post:
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ActionQuery'
-            examples:
-              行动查询-request:
-                value:
-                  _instance_identities:
-                  - c_commentid: "32485"
-                  - c_commentid: "32696"
-                  dynamic_params:
-                    Authorization: "Bearer xxx"
-        required: true
-      parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
-      - name: kn_id
-        description: 业务知识网络id
-        schema:
-          type: string
-        in: path
-        required: true
-      - name: at_id
-        description: 行动类id
-        schema:
-          type: string
-        in: path
-        required: true
-      - name: branch
-        description: 分支名称，默认 main
-        schema:
-          type: string
-          default: main
-        in: query
-        required: false
-      - name: include_type_info
-        description: 是否包含行动类信息（`true`/`false`）。未传时按 `false` 处理。
-        schema:
-          type: boolean
-          default: false
-        in: query
-        required: false
-      - name: exclude_system_properties
-        description: 需要排除的系统字段列表。可选值：_instance_id（实例ID）、_instance_identity（实例唯一标识）、_display（显示值）。如果指定了某个字段，则在返回的对象数据中不包含该字段。可以传递多个值，例如：?exclude_system_properties=_instance_id&exclude_system_properties=_display
-        schema:
-          type: array
-          items:
-            type: string
-            enum: ["_instance_id", "_instance_identity", "_display"]
-        style: form
-        explode: true
-        in: query
-        required: false
-      - name: x-http-method-override
-        description: 必须为 `GET`，与 POST 语义组合以实现「POST 载荷 + GET 语义」的行动查询。
-        schema:
-          enum:
-          - GET
-          type: string
-        in: header
-        required: true
-      responses:
-        "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Actions'
-              examples:
-                行动查询-response:
-                  value:
-                    action_type:
-                      id: comment_update
-                      name: comment_update
-                      action_type: modify
-                      object_type_id: comment
-                      condition:
-                        object_type_id: comment
-                        field: c_browserused
-                        operation: ==
-                        value_from: const
-                        value: Firefox
-                      action_source:
-                        type: tool
-                        box_id: 939bb1db-9239-43f5-8100-ba03eed683db
-                        tool_id: 13d6a740-2d04-4834-8b09-ed047cd2391f
-                      parameters:
-                      - name: props.data_source
-                        type: object
-                        source: Body
-                        value_from: property
-                        value: c_commentid
-                      - name: props.headers
-                        type: object
-                        source: Body
-                        value_from: input
-                      - name: query
-                        type: string
-                        source: Body
-                        value_from: const
-                        value: asasddd
-                      schedule:
-                        type: ""
-                        expression: ""
-                    action_source:
-                      type: tool
-                      box_id: 939bb1db-9239-43f5-8100-ba03eed683db
-                      tool_id: 13d6a740-2d04-4834-8b09-ed047cd2391f
-                    actions:
-                    - parameters:
-                        props:
-                          data_source: 32485
-                        query: asasddd
-                      dynamic_params:
-                        props: {}
-                    total_count: 1
-                    overall_ms: 1163
-          description: ok
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: '../_shared/errors.yaml#/components/schemas/Error'
-          description: 请求参数错误。例如行动类存在 value_from 为 input 的参数时，须在请求体 dynamic_params 中传入全部对应取值，否则返回 400（如 OntologyQuery.ActionType.InvalidParameter.DynamicParams）。value_from 为 property 的参数引用了不存在的对象属性时返回 400；属性已定义但实例值为 null 时省略该执行参数。
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "503":
-          $ref: '#/components/responses/AuthorizationUnavailable'
-      summary: 行动查询
   /api/ontology-query/v1/knowledge-networks/{kn_id}/subgraph:
     summary: 获取对象子图
     post:
@@ -939,6 +729,7 @@ paths:
                   direction: forward
                   path_length: 2
                   need_total: true
+                  offset: 2
                   limit: 2
               基于路径获取对象子图-request:
                 value:
@@ -952,6 +743,7 @@ paths:
                           value: '%Firefox%'
                       id: comment
                       need_total: true
+                      offset: 10
                       limit: 10
                     - condition:
                         operation: and
@@ -980,8 +772,6 @@ paths:
                       target_object_type_id: comment
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         in: path
@@ -1034,14 +824,8 @@ paths:
         in: header
         required: true
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/SubgraphNotFound"
         "200":
           content:
             application/json:
@@ -1054,12 +838,12 @@ paths:
                   value:
                     objects:
                       person-870:
-                        id: person-870
-                        _instance_identities:
+                        _instance_id: person-870
+                        _instance_identity:
                           p_personid: 870
                         object_type_id: person
                         object_type_name: person
-                        display: male
+                        _display: male
                         properties:
                           p_creationdate: 2010-02-22 00:14:54.000
                           p_locationip: 91.216.206.97
@@ -1070,24 +854,24 @@ paths:
                           p_gender: male
                           p_birthday: 1987-05-23
                       place-78:
-                        id: place-78
-                        _instance_identities:
+                        _instance_id: place-78
+                        _instance_identity:
                           p_placeid: 78
                         object_type_id: place
                         object_type_name: place
-                        display: Greece
+                        _display: Greece
                         properties:
                           p_placeid: 78
                           p_name: Greece
                           p_url: http://dbpedia.org/resource/Greece
                           p_type: country
                       post-4.81036361318e+11:
-                        id: post-4.81036361318e+11
-                        _instance_identities:
+                        _instance_id: post-4.81036361318e+11
+                        _instance_identity:
                           ps_postid: 481036361318
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_creationdate: 2011-04-27 04:12:24.000
                           ps_locationip: 31.216.154.26
@@ -1098,12 +882,12 @@ paths:
                           ps_postid: 481036361318
                           ps_imagefile: photo481036361318.jpg
                       post-4.12316884425e+11:
-                        id: post-4.12316884425e+11
-                        _instance_identities:
+                        _instance_id: post-4.12316884425e+11
+                        _instance_identity:
                           ps_postid: 412316884425
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_content: ""
                           ps_length: 0
@@ -1114,12 +898,12 @@ paths:
                           ps_browserused: Chrome
                           ps_language: ""
                       comment-2.06158448803e+11:
-                        id: comment-2.06158448803e+11
-                        _instance_identities:
+                        _instance_id: comment-2.06158448803e+11
+                        _instance_identity:
                           c_commentid: 206158448803
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Titian, stic manner cAbout Leona Lewis, tively.\
+                        _display: "About Titian, stic manner cAbout Leona Lewis, tively.\
                           \ A mulAbout Walt Disney, fornia, constAbout Sarah Palin,\
                           \ i"
                         properties:
@@ -1132,12 +916,12 @@ paths:
                             \ Palin, i"
                           c_length: 111
                       comment-7.55914262659e+11:
-                        id: comment-7.55914262659e+11
-                        _instance_identities:
+                        _instance_id: comment-7.55914262659e+11
+                        _instance_identity:
                           c_commentid: 755914262659
                         object_type_id: comment
                         object_type_name: comment
-                        display: "Original of the Species is a song by rock band U2\
+                        _display: "Original of the Species is a song by rock band U2\
                           \ and the tenth track from their 2004 album, How to Dismantle\
                           \ an Atomic Bomb.About Original of the Spec"
                         properties:
@@ -1150,12 +934,12 @@ paths:
                             \ U2 and the tenth track from their 2004 album, How to\
                             \ Dismantle an Atomic Bomb.About Original of the Spec"
                       comment-1.030792168521e+12:
-                        id: comment-1.030792168521e+12
-                        _instance_identities:
+                        _instance_id: comment-1.030792168521e+12
+                        _instance_identity:
                           c_commentid: 1030792168521
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Polish–Lithuanian Commonwealth, 1573; however,\
+                        _display: "About Polish–Lithuanian Commonwealth, 1573; however,\
                           \ the degree of religious freedom var"
                         properties:
                           c_commentid: 1030792168521
@@ -1166,12 +950,12 @@ paths:
                             \ however, the degree of religious freedom var"
                           c_length: 88
                       comment-32485:
-                        id: comment-32485
-                        _instance_identities:
+                        _instance_id: comment-32485
+                        _instance_identity:
                           c_commentid: 32485
                         object_type_id: comment
                         object_type_name: comment
-                        display: great
+                        _display: great
                         properties:
                           c_locationip: 62.217.119.183
                           c_browserused: Firefox
@@ -1180,12 +964,12 @@ paths:
                           c_commentid: 32485
                           c_creationdate: 2010-01-23 06:20:25.000
                       post-32484:
-                        id: post-32484
-                        _instance_identities:
+                        _instance_id: post-32484
+                        _instance_identity:
                           ps_postid: 32484
                         object_type_id: post
                         object_type_name: post
-                        display: "About Augustine of Hippo,  also considered a saint,\
+                        _display: "About Augustine of Hippo,  also considered a saint,\
                           \ his feast day being celebrated on 15 June.. He carries\
                           \ the additional"
                         properties:
@@ -1200,12 +984,12 @@ paths:
                           ps_length: 121
                           ps_postid: 32484
                       person-555:
-                        id: person-555
-                        _instance_identities:
+                        _instance_id: person-555
+                        _instance_identity:
                           p_personid: 555
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_birthday: 1981-11-08
                           p_creationdate: 2010-01-08 06:41:35.000
@@ -1216,35 +1000,35 @@ paths:
                           p_lastname: Yang
                           p_gender: female
                       place-1456:
-                        id: place-1456
-                        _instance_identities:
+                        _instance_id: place-1456
+                        _instance_identity:
                           p_placeid: 1456
                         object_type_id: place
                         object_type_name: place
-                        display: Europe
+                        _display: Europe
                         properties:
                           p_name: Europe
                           p_url: http://dbpedia.org/resource/Europe
                           p_type: continent
                           p_placeid: 1456
                       tag-1672:
-                        id: tag-1672
-                        _instance_identities:
+                        _instance_id: tag-1672
+                        _instance_identity:
                           t_tagid: 1672
                         object_type_id: tag
                         object_type_name: tag
-                        display: Nicholas_II_of_Russia
+                        _display: Nicholas_II_of_Russia
                         properties:
                           t_tagid: 1672
                           t_name: Nicholas_II_of_Russia
                           t_url: http://dbpedia.org/resource/Nicholas_II_of_Russia
                       post-3.43597402501e+11:
-                        id: post-3.43597402501e+11
-                        _instance_identities:
+                        _instance_id: post-3.43597402501e+11
+                        _instance_identity:
                           ps_postid: 343597402501
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_creationdate: 2011-01-02 19:20:12.000
                           ps_locationip: 31.177.57.251
@@ -1255,12 +1039,12 @@ paths:
                           ps_postid: 343597402501
                           ps_imagefile: photo343597402501.jpg
                       comment-32486:
-                        id: comment-32486
-                        _instance_identities:
+                        _instance_id: comment-32486
+                        _instance_identity:
                           c_commentid: 32486
                         object_type_id: comment
                         object_type_name: comment
-                        display: ok
+                        _display: ok
                         properties:
                           c_length: 2
                           c_commentid: 32486
@@ -1269,23 +1053,23 @@ paths:
                           c_browserused: Firefox
                           c_content: ok
                       tag-6:
-                        id: tag-6
-                        _instance_identities:
+                        _instance_id: tag-6
+                        _instance_identity:
                           t_tagid: 6
                         object_type_id: tag
                         object_type_name: tag
-                        display: Augustine_of_Hippo
+                        _display: Augustine_of_Hippo
                         properties:
                           t_name: Augustine_of_Hippo
                           t_url: http://dbpedia.org/resource/Augustine_of_Hippo
                           t_tagid: 6
                       person-143:
-                        id: person-143
-                        _instance_identities:
+                        _instance_id: person-143
+                        _instance_identity:
                           p_personid: 143
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_locationip: 62.217.119.183
                           p_browserused: Firefox
@@ -1296,12 +1080,12 @@ paths:
                           p_birthday: 1983-01-06
                           p_creationdate: 2010-01-06 07:19:10.000
                       person-345:
-                        id: person-345
-                        _instance_identities:
+                        _instance_id: person-345
+                        _instance_identity:
                           p_personid: 345
                         object_type_id: person
                         object_type_name: person
-                        display: male
+                        _display: male
                         properties:
                           p_lastname: Herzigová
                           p_gender: male
@@ -1312,45 +1096,45 @@ paths:
                           p_personid: 345
                           p_firstname: David
                       tag-273:
-                        id: tag-273
-                        _instance_identities:
+                        _instance_id: tag-273
+                        _instance_identity:
                           t_tagid: 273
                         object_type_id: tag
                         object_type_name: tag
-                        display: Aung_San_Suu_Kyi
+                        _display: Aung_San_Suu_Kyi
                         properties:
                           t_name: Aung_San_Suu_Kyi
                           t_url: http://dbpedia.org/resource/Aung_San_Suu_Kyi
                           t_tagid: 273
                       tag-779:
-                        id: tag-779
-                        _instance_identities:
+                        _instance_id: tag-779
+                        _instance_identity:
                           t_tagid: 779
                         object_type_id: tag
                         object_type_name: tag
-                        display: George_Frideric_Handel
+                        _display: George_Frideric_Handel
                         properties:
                           t_url: http://dbpedia.org/resource/George_Frideric_Handel
                           t_tagid: 779
                           t_name: George_Frideric_Handel
                       tag-1024:
-                        id: tag-1024
-                        _instance_identities:
+                        _instance_id: tag-1024
+                        _instance_identity:
                           t_tagid: 1024
                         object_type_id: tag
                         object_type_name: tag
-                        display: George_Orwell
+                        _display: George_Orwell
                         properties:
                           t_tagid: 1024
                           t_name: George_Orwell
                           t_url: http://dbpedia.org/resource/George_Orwell
                       post-6.87194784952e+11:
-                        id: post-6.87194784952e+11
-                        _instance_identities:
+                        _instance_id: post-6.87194784952e+11
+                        _instance_identity:
                           ps_postid: 687194784952
                         object_type_id: post
                         object_type_name: post
-                        display: ""
+                        _display: ""
                         properties:
                           ps_content: ""
                           ps_length: 0
@@ -1361,12 +1145,12 @@ paths:
                           ps_browserused: Firefox
                           ps_language: ""
                       comment-3.43597407147e+11:
-                        id: comment-3.43597407147e+11
-                        _instance_identities:
+                        _instance_id: comment-3.43597407147e+11
+                        _instance_identity:
                           c_commentid: 343597407147
                         object_type_id: comment
                         object_type_name: comment
-                        display: "About Stevie Wonder,  also include Talking Book,\
+                        _display: "About Stevie Wonder,  also include Talking Book,\
                           \ Innervisions and Songs in the Key of Life"
                         properties:
                           c_browserused: Firefox
@@ -1377,12 +1161,12 @@ paths:
                           c_creationdate: 2010-12-19 21:58:28.000
                           c_locationip: 41.138.42.48
                       person-318:
-                        id: person-318
-                        _instance_identities:
+                        _instance_id: person-318
+                        _instance_identity:
                           p_personid: 318
                         object_type_id: person
                         object_type_name: person
-                        display: female
+                        _display: female
                         properties:
                           p_browserused: Internet Explorer
                           p_personid: 318
@@ -1393,36 +1177,36 @@ paths:
                           p_creationdate: 2010-01-30 23:52:35.000
                           p_locationip: 41.188.54.178
                       organisation-2941:
-                        id: organisation-2941
-                        _instance_identities:
+                        _instance_id: organisation-2941
+                        _instance_identity:
                           o_organisationid: 2941
                         object_type_id: organisation
                         object_type_name: organisation
-                        display: National_and_Kapodistrian_University_of_Athens
+                        _display: National_and_Kapodistrian_University_of_Athens
                         properties:
                           o_organisationid: 2941
                           o_type: university
                           o_name: National_and_Kapodistrian_University_of_Athens
                           o_url: http://dbpedia.org/resource/National_and_Kapodistrian_University_of_Athens
                       place-1142:
-                        id: place-1142
-                        _instance_identities:
+                        _instance_id: place-1142
+                        _instance_identity:
                           p_placeid: 1142
                         object_type_id: place
                         object_type_name: place
-                        display: Athens
+                        _display: Athens
                         properties:
                           p_url: http://dbpedia.org/resource/Athens
                           p_type: city
                           p_placeid: 1142
                           p_name: Athens
                       place-1:
-                        id: place-1
-                        _instance_identities:
+                        _instance_id: place-1
+                        _instance_identity:
                           p_placeid: 1
                         object_type_id: place
                         object_type_name: place
-                        display: China
+                        _display: China
                         properties:
                           p_type: country
                           p_placeid: 1
@@ -1870,7 +1654,6 @@ paths:
                         target_object_id: comment-1.030792168521e+12
                       length: 2
                     total_count: 151043
-                    cursor: opaque-authenticated-cursor
                     current_path_number: 44
                     overall_ms: 4204
                 基于路径获取对象子图-response:
@@ -1878,12 +1661,12 @@ paths:
                     entries:
                     - objects:
                         comment-32487:
-                          id: comment-32487
-                          _instance_identities:
+                          _instance_id: comment-32487
+                          _instance_identity:
                             c_commentid: 32487
                           object_type_id: comment
                           object_type_name: comment
-                          display: thanks
+                          _display: thanks
                           properties:
                             c_creationdate: 2010-01-23 07:15:07.000
                             c_locationip: 62.217.119.183
@@ -1892,12 +1675,12 @@ paths:
                             c_length: 6
                             c_commentid: 32487
                         comment-32489:
-                          id: comment-32489
-                          _instance_identities:
+                          _instance_id: comment-32489
+                          _instance_identity:
                             c_commentid: 32489
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Johnny Depp, . Depp has gained acclaim for\
+                          _display: "About Johnny Depp, . Depp has gained acclaim for\
                             \ his portrayals of people such as Ed Woo"
                           properties:
                             c_commentid: 32489
@@ -1908,12 +1691,12 @@ paths:
                               \ for his portrayals of people such as Ed Woo"
                             c_length: 88
                         comment-32490:
-                          id: comment-32490
-                          _instance_identities:
+                          _instance_id: comment-32490
+                          _instance_identity:
                             c_commentid: 32490
                           object_type_id: comment
                           object_type_name: comment
-                          display: right
+                          _display: right
                           properties:
                             c_browserused: Firefox
                             c_content: right
@@ -1922,12 +1705,12 @@ paths:
                             c_creationdate: 2010-01-23 17:39:22.000
                             c_locationip: 62.217.119.183
                         comment-32492:
-                          id: comment-32492
-                          _instance_identities:
+                          _instance_id: comment-32492
+                          _instance_identity:
                             c_commentid: 32492
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Gold Cobra, which featured the single Shotgun\
+                          _display: "About Gold Cobra, which featured the single Shotgun\
                             \ and received mixed to p"
                           properties:
                             c_commentid: 32492
@@ -1938,12 +1721,12 @@ paths:
                               \ Shotgun and received mixed to p"
                             c_length: 75
                         comment-32486:
-                          id: comment-32486
-                          _instance_identities:
+                          _instance_id: comment-32486
+                          _instance_identity:
                             c_commentid: 32486
                           object_type_id: comment
                           object_type_name: comment
-                          display: ok
+                          _display: ok
                           properties:
                             c_commentid: 32486
                             c_creationdate: 2010-01-23 08:14:18.000
@@ -1952,12 +1735,12 @@ paths:
                             c_content: ok
                             c_length: 2
                         comment-32485:
-                          id: comment-32485
-                          _instance_identities:
+                          _instance_id: comment-32485
+                          _instance_identity:
                             c_commentid: 32485
                           object_type_id: comment
                           object_type_name: comment
-                          display: great
+                          _display: great
                           properties:
                             c_commentid: 32485
                             c_creationdate: 2010-01-23 06:20:25.000
@@ -1966,12 +1749,12 @@ paths:
                             c_content: great
                             c_length: 5
                         comment-32488:
-                          id: comment-32488
-                          _instance_identities:
+                          _instance_id: comment-32488
+                          _instance_identity:
                             c_commentid: 32488
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Charlton Heston,  later supported conservative\
+                          _display: "About Charlton Heston,  later supported conservative\
                             \ Republican policies and w"
                           properties:
                             c_content: "About Charlton Heston,  later supported conservative\
@@ -1982,12 +1765,12 @@ paths:
                             c_locationip: 62.217.119.183
                             c_browserused: Firefox
                         comment-32491:
-                          id: comment-32491
-                          _instance_identities:
+                          _instance_id: comment-32491
+                          _instance_identity:
                             c_commentid: 32491
                           object_type_id: comment
                           object_type_name: comment
-                          display: great
+                          _display: great
                           properties:
                             c_content: great
                             c_length: 5
@@ -1996,12 +1779,12 @@ paths:
                             c_locationip: 175.103.89.192
                             c_browserused: Firefox
                         comment-32494:
-                          id: comment-32494
-                          _instance_identities:
+                          _instance_id: comment-32494
+                          _instance_identity:
                             c_commentid: 32494
                           object_type_id: comment
                           object_type_name: comment
-                          display: right
+                          _display: right
                           properties:
                             c_browserused: Firefox
                             c_content: right
@@ -2010,12 +1793,12 @@ paths:
                             c_creationdate: 2010-01-23 07:06:10.000
                             c_locationip: 62.217.119.183
                         comment-32493:
-                          id: comment-32493
-                          _instance_identities:
+                          _instance_id: comment-32493
+                          _instance_identity:
                             c_commentid: 32493
                           object_type_id: comment
                           object_type_name: comment
-                          display: "About Gold Cobra,  full original lineup since\
+                          _display: "About Gold Cobra,  full original lineup since\
                             \ 2000's Chocolate StarfisAbout 12 X 5, ure R&B covers;\
                             \ how"
                           properties:
@@ -2039,7 +1822,6 @@ paths:
                           target_object_id: comment-32489
                         length: 2
                       total_count: 58415
-                      cursor: opaque-authenticated-cursor
                       current_path_number: 1
                       overall_ms: 0
           description: 对象子图
@@ -2050,7 +1832,11 @@ paths:
         "503":
           $ref: '#/components/responses/AuthorizationUnavailable'
       summary: 子图查询
-      description: 子图查询，可以是基于起点、方向和路径长度获取对象子图，有可以是基于路径获取对象子图，查询请求方式和返回体不同
+      description: |
+        支持按起点、方向和路径长度探索子图，也支持按关系路径查询子图。两种方式的请求和返回体各自定义。
+        两种方式都使用 single，每次独立读取一页起点。翻页时调整 offset 和 limit。
+        按起点查询使用请求顶层的 offset 和 limit。按关系路径查询时，在各路径的 object_types[0] 指定 offset 和 limit。
+        排序状态 is_sorted 和告警 warnings 描述起点对象批次，分别出现在按起点响应的顶层和各路径的 entries 项内。
     parameters:
     - name: query_type
       description: 查询类型，默认是子图探索，即基于起点、方向和路径长度获取对象子图；若是relation_path，则表示基于路径获取对象子图
@@ -2101,8 +1887,6 @@ paths:
                       ps_postid: 481036361318
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -2145,14 +1929,8 @@ paths:
         in: query
         required: false
       responses:
-        "400":
-          $ref: "#/components/responses/BadKnVersion"
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/NotFound"
         "200":
           description: 成功返回关系子图
           content:
@@ -2233,7 +2011,7 @@ paths:
             schema:
               $ref: '#/components/schemas/PropertyQueryBody'
             examples:
-              含指标、工具的属性值查询:
+              含 Cypher 逻辑属性的属性值查询:
                 value:
                   _instance_identities:
                   - id: 1479
@@ -2243,14 +2021,9 @@ paths:
                   properties:
                   - pod_name
                   - pod_status
-                  - a_action
-                  dynamic_params:
-                    a_action:
-                      Authorization: aasssdffgg
+                  - pod_metric_count
         required: true
       parameters:
-      - $ref: "#/components/parameters/KnVersion"
-      - $ref: "#/components/parameters/DraftRevision"
       - name: kn_id
         description: 业务知识网络ID
         schema:
@@ -2296,32 +2069,38 @@ paths:
         required: true
       responses:
         "400":
-          $ref: "#/components/responses/BadKnVersion"
+          description: |
+            逻辑属性因调用方的取值无法计算：
+            `dynamic_params` 缺少必需的 input 参数时为 `OntologyQuery.ObjectType.InvalidParameter.DynamicParams`；
+            bkn-backend 拒绝 Cypher 语句或绑定进去的值时为 `OntologyQuery.ObjectType.InvalidParameter`，
+            `error_details` 是 bkn-backend 给出的原因。多个逻辑属性失败时返回第一个；
+            其中只要有一个是服务内部失败，整个请求返回 500 `OntologyQuery.ObjectType.InternalError.ProcessLogicPropertiesFailed`。
+          content:
+            application/json:
+              schema:
+                $ref: '../_shared/errors.yaml#/components/schemas/Error'
         "404":
-          $ref: "#/components/responses/KnVersionNotFound"
-        "409":
-          $ref: "#/components/responses/KnVersionConflict"
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
+          $ref: "#/components/responses/NotFound"
         "200":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ObjectPropertiesValuesResponse'
               examples:
-                请求工具属性:
+                请求 Cypher 逻辑属性:
                   value:
+                    is_sorted: false
                     datas:
                     - id: 1479
                       pod_status: Succeeded
                       pod_name: communication-config-679xd
                       pod_ip: 192.169.37.60
-                      a_action: {}
+                      pod_metric_count: 3
                     - id: 1480
                       pod_name: content-data-lake-dm-pre-verify-gr2gj
                       pod_ip: 192.169.37.72
                       pod_status: Succeeded
-                      a_action: {}
+                      pod_metric_count: 0
                     overall_ms: 2588
           description: ok
         "401":
@@ -2332,722 +2111,33 @@ paths:
           $ref: '#/components/responses/AuthorizationUnavailable'
       summary: 对象属性值查询
 
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-trial:
-    summary: 试运行行动类定义
-    post:
-      summary: 试运行行动类定义
-      description: |
-        用一份行动类定义（已保存或尚未保存）按当前时刻选一次目标，返回会命中的对象，
-        不创建执行记录、不调用工具、不写事件。本版本只支持记录事件行动（`operation_config.type: event`）；
-        其他操作类型返回 400。
-
-        需要知识网络的 `modify` 权限（与保存行动类相同），规则读取的对象、Cypher、函数和指标
-        再由各自的服务以调用者身份鉴权。内部路由 `POST /api/ontology-query/in/v1/knowledge-networks/{kn_id}/action-trial`
-        行为相同，调用者由 `x-account-id`、`x-account-type` 请求头给出；bkn-backend 保存记录事件行动类时
-        经它试运行，并把 400 的原因（`error_details`）转给用户。
-
-        定义里平台保存的字段（`rule_version`、`execution_subject`）不参与试运行。检查时刻为请求时刻，
-        `check_time`、`check_date` 按 `schedule.timezone` 计算。最多返回前 200 个命中（不含 `detail`），
-        `hit_count` 为选中的总数。仅专业版及以上支持，其他版本中 `event` 按未知操作类型返回 400。
-      parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: branch
-          description: |
-            读取绑定对象类、对象数据及规则引用的分支，默认 `main`。与其他端点不同，这里可取
-            `main`、`draft`（版本化知识网络的草稿，以调用者身份读取数据）或 `v<N>`（第 N 个版本），
-            分别等同于 `kn_version` 为 running、draft 或 N；其他取值返回 400。`branch` 不是 `main` 时
-            不能再传 `kn_version`。
-          schema:
-            type: string
-            default: main
-          in: query
-          required: false
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ActionTrialRequest"
-            examples:
-              超期订单:
-                value:
-                  id: po_overdue_recognize
-                  name: 识别超期订单
-                  action_type: add
-                  object_type_id: purchase_order
-                  operation_config:
-                    type: event
-                    event_class: po_overdue
-                  condition:
-                    operation: and
-                    sub_conditions:
-                      - field: due_time
-                        operation: "<"
-                        value_from: check_time
-                        value: "-PT48H"
-                      - field: status
-                        operation: "=="
-                        value_from: const
-                        value: 待发货
-                  schedule:
-                    type: CRON
-                    expression: "0 8 * * *"
-                    timezone: Asia/Shanghai
-      responses:
-        "200":
-          description: ok
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionTrialResponse"
-              examples:
-                超期订单:
-                  value:
-                    event:
-                      subject: purchase_order
-                      hits:
-                        - key: "1024"
-                          name: PO-1024
-                          attributes:
-                            due_time:
-                              key: "2026-11-20T00:00:00+08:00"
-                              label: "2026-11-20T00:00:00+08:00"
-                            status:
-                              key: 待发货
-                              label: 待发货
-                      hit_count: 1
-                      limited: false
-                      row_filter_applied: false
-        "400":
-          description: |
-            定义无效或不能运行，原因在 `error_details`（`OntologyQuery.ActionExecution.InvalidParameter`）：
-            例如不是记录事件行动、缺少 `schedule.timezone`、条件与 `targets` 同时给出、Cypher 语法错误、
-            结果中没有 `key` 列、指标的维度到不了绑定对象类，或 `branch` 无法试运行。
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "503":
-          $ref: '#/components/responses/AuthorizationUnavailable'
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-types/{at_id}/execute:
-    summary: 执行指定行动类的行动
-    post:
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ActionExecutionRequest"
-            examples:
-              执行行动-多个对象:
-                value:
-                  _instance_identities:
-                    - pod_ip: "192.168.1.1"
-                      id: 1
-                    - pod_ip: "192.168.1.2"
-                      id: 2
-                  dynamic_params:
-                    Authorization: "Bearer xxx"
-        required: true
-      parameters:
-        - $ref: "#/components/parameters/KnVersion"
-        - $ref: "#/components/parameters/DraftRevision"
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: at_id
-          description: 行动类ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: branch
-          description: 分支名称，默认 main
-          schema:
-            type: string
-          in: query
-          required: false
-      responses:
-        "410":
-          $ref: "#/components/responses/KnVersionPurged"
-        "202":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionExecutionResponse"
-              examples:
-                执行行动-成功提交:
-                  value:
-                    execution_id: "cqq2g8h4d2fg00fvm8dg"
-                    status: "pending"
-                    message: "Action execution started"
-                    created_at: 1704067200000
-          description: accepted
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: |
-            请求参数错误。指定的目标超过执行上限（环境变量 `ACTION_EXECUTION_MAX_OBJECTS`，默认 10000）、
-            修改或删除对象时未指定实例身份，或目标不满足行动类适用条件时，
-            整个执行被拒绝（`OntologyQuery.ActionExecution.InvalidParameter`），不会只执行其中一部分。
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 行动类不存在
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: |
-            检测到重复执行（`OntologyQuery.ActionExecution.DuplicateExecution`）。
-            受管控行动缺少许可，或许可已使用、过期、与当前计划不符时返回
-            `OntologyQuery.ActionExecution.GovernanceRequired`。
-            同一 kn + 行动类 + 指纹（目标实例集合 + `dynamic_params`）在窗口期内
-            已有 **start_time 落在窗口内** 的 pending/running 执行时拒绝。
-            仍在运行但启动时间早于窗口的执行**不会**被拦截（防连点/短重试，非全程 in-flight 锁）。
-            窗口秒数由环境变量 `ACTION_EXECUTION_DUPLICATE_WINDOW_SECONDS` 控制（默认 60；0 关闭）。
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "503":
-          $ref: '#/components/responses/AuthorizationUnavailable'
-      summary: 执行行动类
-      description: |
-        异步提交行动执行，立即返回 `execution_id`。执行主体只来自认证上下文，
-        请求体中的 `dynamic_params` 不能覆盖它。
-
-        认证开启时，提交和真实外调前都要求具体 Action Type 的 `execute`、
-        引用的 tool_box 或 MCP 的 `execute`，以及目标、affect 和 impact contract
-        引用对象类的 `query_data`。`action_type.execute` 不从父知识网络继承。
-        默认启用防重复：同一知识网络、行动类、目标实例与 dynamic_params 指纹在配置窗口内
-        若已有进行中（pending/running）且 start_time 落在窗口内的执行，则返回 409。
-        试点行动由 `GOVERNANCE_MANAGED_ACTIONS` 指定。受管控行动在上述权限校验之后、
-        创建执行记录之前核验一次性许可；治理服务不可用时返回 503，不会执行。
-
-        记录事件行动（`operation_config.type: event`）只按其计划运行：只接受 bkn-backend 计划调度经内部路由
-        `POST /api/ontology-query/in/v1/knowledge-networks/{kn_id}/action-types/{at_id}/execute`、
-        以计划的执行主体身份提交的 `trigger_type: scheduled`。本路由上提交、或 `trigger_type` 不是 `scheduled`
-        时返回 403（要立即检查，请运行其计划）；带 `_instance_identities`、`relation_target`、`object_input`
-        或 `dynamic_params` 时返回 400，目标在每次检查时由规则选出。提交只要求执行主体对绑定对象类的
-        `query_data`，不经代理和治理；Cypher、函数和指标在执行时由各自的服务再次鉴权。
-        执行为 `once`：先写执行记录，再以执行主体身份选出目标（至多 20000 个，另受 `ACTION_EXECUTION_MAX_OBJECTS` 限制），
-        把一次规则检查交给事件台账；唯一一条结果的 `targets` 列出选中的对象，`target_count` 为选中数量。
-        选择失败时执行失败，台账不被调用，事件保持不变；台账拒绝（如 409 `BknBackend.KnEvent.RecognitionMismatch`：
-        运行版本中该事件类已不由此行动类识别）同样记为执行失败，原因写入结果的 `error_message`。
-        仅专业版及以上支持，其他版本中 `event` 按未知操作类型返回 400。
-
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-executions/{execution_id}:
-    summary: 获取行动执行状态
-    get:
-      parameters:
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: execution_id
-          description: 执行ID
-          schema:
-            type: string
-          in: path
-          required: true
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionExecution"
-              examples:
-                获取执行状态-已完成:
-                  value:
-                    id: "cqq2g8h4d2fg00fvm8dg"
-                    kn_id: "kn_xxx"
-                    action_type_id: "at_xxx"
-                    action_type_name: "restart_pod"
-                    action_source_type: "tool"
-                    object_type_id: "ot_xxx"
-                    trigger_type: "manual"
-                    status: "completed"
-                    total_count: 2
-                    success_count: 1
-                    failed_count: 1
-                    results:
-                      - instance_identity:
-                          pod_ip: "192.168.1.1"
-                          id: 1
-                        status: "success"
-                        parameters:
-                          pod_ip: "192.168.1.1"
-                        result:
-                          message: "Pod restarted successfully"
-                        duration_ms: 1200
-                      - instance_identity:
-                          pod_ip: "192.168.1.2"
-                          id: 2
-                        status: "failed"
-                        parameters:
-                          pod_ip: "192.168.1.2"
-                        error_message: "Connection timeout"
-                        duration_ms: 5000
-                    executor_id: "user_xxx"
-                    executor:
-                      id: "user_xxx"
-                      type: "user"
-                      name: "张三"
-                    start_time: 1704067200000
-                    end_time: 1704067206200
-                    duration_ms: 6200
-          description: ok
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 执行记录不存在
-      summary: 获取行动执行状态
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-executions/{execution_id}/index-sync/retry:
-    post:
-      operationId: retryActionIndexSync
-      summary: 重试行动结果的数据索引同步
-      description: |
-        仅原发起人可以重试。要求当前知识网络 view_detail 权限；后台使用原发起人当前的
-        Vega Resource 查看权限及所属 Catalog 的 task_manage 权限，不使用工具或知识网络代理身份提权。
-        仅重新激活状态为 failed 的同步结果，不调用业务工具、不重复业务变更。
-        返回 202 仅表示失败意图已重新入队；请通过行动结果中的 index_sync.status 跟踪可搜索状态。
-        内部对应路径为 /api/ontology-query/in/v1/knowledge-networks/{kn_id}/action-executions/{execution_id}/index-sync/retry。
-      parameters:
-        - name: kn_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: execution_id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "202":
-          description: 同步意图已重新入队；可能没有需要重试的结果
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [retried_results]
-                properties:
-                  retried_results:
-                    type: integer
-                    minimum: 0
-        "403":
-          description: 当前用户不是原发起人或没有知识网络查看权限
-        "500":
-          description: 无法读取行动记录或保存重试意图
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-logs:
-    summary: 查询行动执行日志
-    get:
-      parameters:
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: action_type_id
-          description: 行动类ID（可选）
-          schema:
-            type: string
-          in: query
-        - name: object_type_id
-          description: 按绑定对象类精确匹配（可选），首尾空白会被去掉
-          schema:
-            type: string
-          in: query
-        - name: target_key
-          description: |
-            按目标对象过滤（可选），须同时给出 `object_type_id`，否则返回 400。取值为对象的身份键：
-            单主键为主键值的文本（如 `1024`、`PO-1`），多主键为按键名排序的身份 JSON
-            （如 `{"line":2,"order":"PO-1"}`），与记录事件行动交给事件台账的命中 `key` 相同。
-            执行通过其结果中记录的实例与目标查找：只找该键值最近的 1000 次执行（按执行 ID 倒序），
-            再与其他条件组合，因此至多返回 1000 次执行；这一上限在按 `object_type_id` 过滤之前计算，
-            同一知识网络中其他对象类键值相同的对象的执行也计入。本功能上线前写入的结果没有记录目标，不会命中。
-            首尾空白会被去掉；最长 1024 个字符，超长返回 400。
-          schema:
-            type: string
-            maxLength: 1024
-          in: query
-        - name: status
-          description: 执行状态（可选）
-          schema:
-            enum:
-              - pending
-              - running
-              - completed
-              - failed
-              - cancelled
-            type: string
-          in: query
-        - name: trigger_type
-          description: 触发类型（可选）；agent 表示 Agent 经 Context Loader 发起
-          schema:
-            enum:
-              - manual
-              - scheduled
-              - agent
-            type: string
-          in: query
-        - name: governance_request_id
-          in: query
-          description: 按治理请求编号精确关联行动执行记录；不会进行全文或前缀匹配
-          schema:
-            type: string
-            maxLength: 128
-        - name: conversation_id
-          description: 按所属 Conversation 精确匹配（可选），可与其他过滤条件组合；此前的执行记录没有该字段，不会命中
-          schema:
-            type: string
-          in: query
-        - name: interaction_id
-          description: 按所属 Interaction（一次 Agent 运行）精确匹配（可选），可与其他过滤条件组合；用于找出一次运行触发的全部行动
-          schema:
-            type: string
-          in: query
-        - name: keyword
-          description: |
-            按执行 ID 过滤（可选）：不区分大小写的字面子串匹配，`*`、`?`、`\` 按普通字符处理。
-            首尾空白会被去掉；最长 128 个字符，超长返回 400。同时作用于 total_count。
-          schema:
-            type: string
-            maxLength: 128
-          in: query
-        - name: start_time_from
-          description: 开始时间范围-起始（毫秒时间戳，可选）
-          schema:
-            type: integer
-            format: int64
-          in: query
-        - name: start_time_to
-          description: 开始时间范围-结束（毫秒时间戳，可选）
-          schema:
-            type: integer
-            format: int64
-          in: query
-        - name: limit
-          description: 返回数量限制，默认20，最大1000
-          schema:
-            type: integer
-            default: 20
-          in: query
-        - name: offset
-          description: 偏移量，默认 0；与 search_after 互斥，传了 search_after 后本参数失效
-          schema:
-            type: integer
-            default: 0
-          in: query
-        - name: need_total
-          description: 是否需要返回总数
-          schema:
-            type: boolean
-            default: false
-          in: query
-        - name: search_after
-          description: 分页游标（逗号分隔字符串，如 "1704067200000,cqq2g8h4d2fg00fvm8dg"）
-          schema:
-            type: string
-          in: query
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionExecutionList"
-              examples:
-                查询执行日志-成功:
-                  value:
-                    entries:
-                      - id: "cqq2g8h4d2fg00fvm8dg"
-                        action_type_id: "at_xxx"
-                        action_type_name: "restart_pod"
-                        status: "completed"
-                        trigger_type: "manual"
-                        total_count: 2
-                        success_count: 2
-                        failed_count: 0
-                        start_time: 1704067200000
-                        duration_ms: 6200
-                    total_count: 100
-                    search_after:
-                      - 1704067200000
-                      - "cqq2g8h4d2fg00fvm8dg"
-          description: ok
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 参数非法（如 keyword 或 target_key 超长、只传 target_key 不传 object_type_id、search_after 游标无法解析）
-      summary: 查询行动执行日志
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-logs/{log_id}:
-    summary: 获取单条行动执行日志
-    get:
-      parameters:
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: log_id
-          description: 日志ID (即执行ID)
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: results_limit
-          description: results 分页大小，默认100，最大1000
-          schema:
-            type: integer
-            default: 100
-          in: query
-        - name: results_offset
-          description: results 偏移量，默认0；results_offset + results_limit 不得超过 10000
-          schema:
-            type: integer
-            default: 0
-          in: query
-        - name: results_status
-          description: 按 results 中的状态过滤（可选）
-          schema:
-            enum:
-              - success
-              - failed
-            type: string
-          in: query
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionExecution"
-          description: ok
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 日志不存在
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 分页参数非法（results_offset + results_limit 超过 10000）
-      summary: 获取单条行动执行日志
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-logs/{log_id}/results:
-    summary: 分页查询单次执行的逐实例结果
-    get:
-      description: |
-        返回单次执行的逐实例结果，分页与状态过滤在存储层完成，按实例在本次执行中的顺序排列。
-        执行摘要请用详情接口；本接口适合翻阅超过一页的结果。早期写入、结果内嵌在执行记录中的执行同样可查。
-      parameters:
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: log_id
-          description: 日志ID (即执行ID)
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: offset
-          description: 偏移量，默认 0；offset + limit 不得超过 10000
-          schema:
-            type: integer
-            default: 0
-            minimum: 0
-          in: query
-        - name: limit
-          description: 分页大小，默认 100，最大 1000（超出按 1000 处理）
-          schema:
-            type: integer
-            default: 100
-          in: query
-        - name: status
-          description: 按结果状态过滤（可选）
-          schema:
-            enum:
-              - success
-              - failed
-              - cancelled
-            type: string
-          in: query
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ActionExecutionResultList"
-              examples:
-                查询失败结果:
-                  value:
-                    entries:
-                      - _instance_id: "order_17"
-                        status: "failed"
-                        error_message: "tool execution failed: timeout"
-                        duration_ms: 30000
-                    total_count: 3
-          description: ok
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 参数非法（offset 为负、offset + limit 超过 10000、status 不在取值范围内）
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 该知识网络下不存在此执行
-      summary: 分页查询单次执行的逐实例结果
-
-  /api/ontology-query/v1/knowledge-networks/{kn_id}/action-logs/{log_id}/cancel:
-    summary: 取消正在执行的任务
-    post:
-      parameters:
-        - name: kn_id
-          description: 业务知识网络ID
-          schema:
-            type: string
-          in: path
-          required: true
-        - name: log_id
-          description: 日志ID (即执行ID)
-          schema:
-            type: string
-          in: path
-          required: true
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CancelExecutionRequest"
-        required: false
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CancelExecutionResponse"
-              examples:
-                取消成功:
-                  value:
-                    execution_id: "cqq2g8h4d2fg00fvm8dg"
-                    status: "cancelled"
-                    message: "任务已取消"
-                    cancelled_count: 5
-                    completed_count: 10
-          description: ok
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 任务已完成或已取消，无法取消
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "../_shared/errors.yaml#/components/schemas/Error"
-          description: 执行记录不存在
-      summary: 取消正在执行的任务
-
 components:
   securitySchemes:
     OAuth2:
       $ref: '../_shared/auth.yaml#/components/securitySchemes/OAuth2'
-  parameters:
-    KnVersion:
-      name: kn_version
-      in: query
-      required: false
-      description: |
-        The knowledge-network version to read: `running` (default), `draft`, or a version number.
-        Reading the draft needs `modify` on the network, any other version `view_detail`. On a network
-        without versioning only `running` is accepted. Do not combine it with `branch`.
-      schema:
-        type: string
-        example: draft
-    DraftRevision:
-      name: draft_revision
-      in: query
-      required: false
-      description: |
-        With `kn_version=draft`, the draft revision the query expects. A different current revision is
-        409 `BknBackend.KNVersion.DraftRevisionMismatch`. Without it the query reads the draft as it is
-        when the query starts and keeps that revision.
-      schema:
-        type: integer
-        format: int64
-        minimum: 0
   responses:
-    BadKnVersion:
+    NotFound:
       description: |
-        `OntologyQuery.KNVersion.InvalidParameter` (malformed `kn_version` or `draft_revision`, or
-        `draft_revision` without `kn_version=draft`), or a refusal of bkn-backend about the version
-        (`BknBackend.KNVersion.NotVersioned`, `BknBackend.KNVersion.InvalidVersion`), returned unchanged.
+        The knowledge network or the definition does not exist.
       content:
         application/json:
           schema:
             $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionNotFound:
+    CursorQueryConflict:
       description: |
-        The knowledge network, the definition or the requested version does not exist. A missing version
-        is bkn-backend's `BknBackend.KNVersion.VersionNotFound`, returned unchanged.
+        A cursor in use by another request returns `Public.Conflict` with
+        `cursor is in use, please retry later` in `error_details`. Wait for the other request to
+        finish. If it succeeds, read its results and continue with its new `paging.next_cursor`.
+        A null cursor ends the query. Retry the original cursor only if the other request fails
+        and the cursor remains valid. If the original cursor is invalid and the successful
+        response is unavailable, restart from the first page.
       content:
         application/json:
           schema:
             $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionConflict:
+    SubgraphNotFound:
       description: |
-        `BknBackend.KNVersion.DraftRevisionMismatch` (the draft is not at `draft_revision`, or changed
-        during the read), `BknBackend.KNVersion.VersioningDisabling`, or `OntologyQuery.KNVersion.Changed`
-        (two reads of the query were served from different versions).
-      content:
-        application/json:
-          schema:
-            $ref: '../_shared/errors.yaml#/components/schemas/Error'
-    KnVersionPurged:
-      description: |
-        `BknBackend.KNVersion.VersionPurged`. The requested version was purged and its content is gone.
+        A knowledge network, its definition, or a relation type in the requested path does not exist.
       content:
         application/json:
           schema:
@@ -3110,31 +2200,22 @@ components:
           - desc
           - asc
           type: string
-    ObjectQueryBaseOnObjectType:
-      description: 对象实例查询请求体
-      required:
-      - sort
-      - limit
-      type: object
-      properties:
-        condition:
-          $ref: '#/components/schemas/Condition'
-          description: 过滤条件
-        sort:
-          $ref: '#/components/schemas/Sort'
-          description: 排序字段，默认使用 @timestamp排序，排序方向为 desc
-        limit:
-          description: 返回的数量，默认值 10。范围 1-10000
-          type: integer
-        need_total:
-          description: 是否需要总数，默认false
-          type: boolean
     FirstObjectQuery:
-      description: 分页查询的第一次查询请求
+      description: 单页查询或游标查询的第一次请求
       required:
       - limit
       type: object
       properties:
+        paging_mode:
+          description: single 使用 offset 和 limit 查询一页。cursor 直接从 Vega 开启游标。
+          type: string
+          enum: [single, cursor]
+          default: single
+        cursor:
+          description: 首屏省略或留空。
+          type: string
+          nullable: true
+          maxLength: 0
         condition:
           $ref: '#/components/schemas/Condition'
           description: 过滤条件
@@ -3144,10 +2225,16 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 返回的数量，默认值 10。范围 1-10000
+          description: 返回的数量，必填，范围 1-10000，缺省或超出范围返回 400
           type: integer
+          minimum: 1
+          maximum: 10000
+        offset:
+          description: 首屏偏移量，默认为 0。
+          type: integer
+          minimum: 0
         need_total:
-          description: 是否需要总数，默认false
+          description: 为 true 时尝试获取总数。默认 false。
           type: boolean
         properties:
           description: 指定需要输出的属性集。默认为全部数据属性
@@ -3172,38 +2259,23 @@ components:
         name:
           description: 名称。查看详情时返回。
           type: string
-    ToolProperty:
+    CypherProperty:
       description: |
-        工具型逻辑属性在实例数据中的取值：不是计算结果，而是调用该工具所需的参数。
-        实际取值需通过属性查询接口（/objects/properties）传入 dynamic_params 计算。
+        Cypher 逻辑属性在对象数据中的取值，仅在 include_logic_params=true 时返回：不是计算结果，而是计算所需的参数。
+        实际取值需通过属性查询接口（/objects/properties）计算，调用方在 dynamic_params 中补齐 inputs。
       required:
-      - property_type
-      - mapping_source_id
-      - has_any_unfilled_params
       - parameters
-      - dynamic_params
       type: object
       properties:
-        property_type:
-          description: 逻辑属性类型，当前只支持 tool。
-          enum:
-          - tool
-          type: string
-        mapping_source_id:
-          description: 预留字段，当前恒为空字符串。
-          type: string
-        has_any_unfilled_params:
-          description: 预留字段，当前恒为 false；是否需要动态参数以 dynamic_params 是否为空为准。
-          type: boolean
         parameters:
-          description: |
-            已由对象属性值或常量填好的参数。参数名含 `.` 时展开为嵌套对象（`a.b` → `{"a": {"b": ...}}`）。
+          description: 已由对象属性值或常量填好的参数，key 为参数名（语句中的 `$<name>`）。
           type: object
           additionalProperties: true
-        dynamic_params:
-          description: 需调用方在属性查询时通过 dynamic_params 传入的参数，value 为参数定义；参数名含 `.` 时同样展开为嵌套对象。
-          type: object
-          additionalProperties: true
+        inputs:
+          description: 需调用方在属性查询时通过 dynamic_params 传入的参数定义。没有这类参数时省略。
+          type: array
+          items:
+            $ref: '#/components/schemas/Parameter'
     ObjectTypeDetail:
       description: 节点（对象类）信息
       required:
@@ -3212,18 +2284,14 @@ components:
       - comment
       - tags
       - kn_id
-      - groups
       - data_source
-      - data_properties
       - primary_keys
       - display_key
-      - type
       - module_type
       - branch
       - color
       - icon
-      - logic_properties
-      - concept_groups
+      - detail
       - creator
       - update_time
       - updater
@@ -3256,21 +2324,19 @@ components:
         kn_id:
           description: 业务知识网络id
           type: string
-        concept_groups:
-          description: 概念分组id
-          type: array
-          items:
-            $ref: '#/components/schemas/ConceptGroup'
+        detail:
+          description: 详细描述
+          type: string
         data_source:
           $ref: '#/components/schemas/DataSource'
           description: 数据来源
         data_properties:
-          description: 数据属性
+          description: 数据属性。无数据属性时省略
           type: array
           items:
             $ref: '#/components/schemas/DataProperty'
         logic_properties:
-          description: 逻辑属性
+          description: 逻辑属性。无逻辑属性时省略
           type: array
           items:
             $ref: '#/components/schemas/LogicProperty'
@@ -3298,19 +2364,6 @@ components:
           description: 模块类型
           enum:
           - object_type
-          type: string
-    ConceptGroup:
-      description: 概念分组
-      required:
-      - id
-      - name
-      type: object
-      properties:
-        id:
-          description: 概念分组ID
-          type: string
-        name:
-          description: 概念分组名称
           type: string
     DataProperty:
       description: 数据属性
@@ -3367,7 +2420,9 @@ components:
           description: 属性显示名
           type: string
         type:
-          description: 逻辑属性类型，当前只支持 tool。
+          description: 逻辑属性类型，当前只支持 cypher。
+          enum:
+          - cypher
           type: string
         comment:
           description: 属性描述
@@ -3387,19 +2442,17 @@ components:
       description: 数据来源
       required:
       - type
-      - id
+      - statement
       type: object
       properties:
         type:
           description: 数据来源类型
           enum:
-          - tool
+          - cypher
           type: string
-        id:
-          description: 数据来源ID
-          type: string
-        name:
-          description: 名称。查看详情时返回。
+        statement:
+          description: |
+            内联 Cypher 语句。从参数 `$<name>` 绑定的对象实例出发，只读，返回一列、至多一行的标量。
           type: string
     Parameter:
       oneOf:
@@ -3432,12 +2485,17 @@ components:
         value:
           description: 参数值。value_from=property 时为对象类的数据属性名称；value_from=const 时为常量值（任意 JSON 类型）；value_from=input 时不设置此字段
     PageTurnQueryWithCursor:
-      description: 使用上一页返回的不透明游标继续分页查询
+      description: 使用上一页返回的不透明游标继续分页查询，并沿用首屏的查询参数。
       required:
       - limit
+      - paging_mode
       - cursor
       type: object
       properties:
+        paging_mode:
+          description: 使用游标续页时必须指定 cursor 模式。
+          type: string
+          enum: [cursor]
         condition:
           $ref: '#/components/schemas/Condition'
           description: 过滤条件
@@ -3447,14 +2505,23 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 返回的数量，默认值 10。范围 1-10000
+          description: 返回的数量，必填，范围 1-10000，缺省或超出范围返回 400
           type: integer
+          minimum: 1
+          maximum: 10000
+        offset:
+          description: 沿用首页的偏移量，默认为 0。
+          type: integer
+          minimum: 0
         need_total:
-          description: 是否需要总数，默认false
+          description: 为 true 时尝试获取总数。默认 false。
           type: boolean
         cursor:
-          description: 上次查询返回的不透明且经过认证的分页游标；原始 search_after 不被接受
+          description: >-
+            上一页返回的不透明且经过认证的分页游标。被并发请求占用时返回 409，稍后沿用原游标重试。
+            Vega 游标已消费或过期时返回 404。
           type: string
+          minLength: 1
         properties:
           description: 指定需要输出的属性集。默认为全部数据属性
           type: array
@@ -3514,11 +2581,20 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: "对象类获取对象数量的限制,默认10"
+          description: "对象类获取对象数量的限制，默认 1000，范围 1-10000"
           type: integer
-        cursor:
-          description: 上次查询返回的不透明且经过认证的对象分页游标；第一次查询不传此字段
-          type: string
+          minimum: 1
+          maximum: 10000
+          default: 1000
+        offset:
+          description: 跳过的起点对象数，仅用于路径首个节点。
+          type: integer
+          minimum: 0
+          default: 0
+        need_total:
+          description: 为 true 时尝试获取符合条件的起点对象总数，仅用于路径首个节点。
+          type: boolean
+          default: false
     TypeEdge:
       description: |
         路径中的一条边，第 i 条边连接 object_types 的第 i 个和第 i+1 个节点。通过关系类 id 确定边；
@@ -3559,12 +2635,14 @@ components:
           description: |
             路径的边集合，沿着路径顺序出现的边。边上引用的关系类类型可为 direct、data_view 或 filtered_cross_join（分侧过滤全连接，FCJ）；
             FCJ 边在子图查询中按该关系类在知识网络中的 `mapping_rules`（`source_condition` / `target_condition`）与引擎策略展开。
+            每条路径最多 10 条边，超过返回 400。
           type: array
           items:
             $ref: '#/components/schemas/TypeEdge'
         limit:
-          description: 当前路径返回的路径数量的限制。默认10
+          description: 当前路径返回的路径数量的限制。默认 2000
           type: integer
+          default: 2000
     ObjectSubGraphResponse:
       description: 对象子图
       required:
@@ -3573,7 +2651,7 @@ components:
       type: object
       properties:
         objects:
-          description: 子图中参与关系的对象map，key是对象id，value是对象信息。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 子图中参与关系的对象map，key是对象id，value是对象信息。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ObjectInfoInSubgraph'
@@ -3583,134 +2661,33 @@ components:
           items:
             $ref: '#/components/schemas/RelationPath'
         isolated_objects:
-          description: 子图中未建立关系的孤立对象map，key是对象id，value是对象信息。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 子图中未建立关系的孤立对象map，key是对象id，value是对象信息。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ObjectInfoInSubgraph'
         total_count:
-          description: 起点对象类的已知总条数。未知时省略，已知为零时返回 0。
+          description: 起点对象类的已知总条数。未请求或未取得时省略，已知为零时返回 0。
           type: integer
-        cursor:
-          description: 不透明且经过认证的起点对象分页游标；后续请求应回传此值，原始 search_after 不被接受
-          type: string
+        is_sorted:
+          description: 起点查询的排序状态。API 资源或资源未报告排序时返回 false。按给定对象实例构建子图时省略。
+          type: boolean
+        warnings:
+          description: 起点对象查询的告警，例如 API 资源忽略了非空 sort。
+          type: array
+          items:
+            type: string
+        current_path_number:
+          description: 本次返回的对象关系路径数量
+          type: integer
+        overall_ms:
+          description: 本次请求的总耗时，毫秒。基于路径的子图（relation_path）在 entries 的每一项里恒为 0
+          type: integer
+          format: int64
     ObjectSubGraphWithTypePathsResponse:
       description: 基于路径获取对象子图的返回体
       type: array
       items:
         $ref: '#/components/schemas/ObjectSubGraphResponse'
-    ToolSource:
-      description: 行动资源
-      required:
-      - box_id
-      - tool_id
-      - type
-      type: object
-      properties:
-        type:
-          description: 资源类型
-          enum:
-          - tool
-          type: string
-        box_id:
-          description: 工具箱ID
-          type: string
-        tool_id:
-          description: 工具ID
-          type: string
-    ExpectedImpactOperation:
-      description: |
-        与 `action_intent` / `action_type` 同一枚举（add / modify / delete）。`impact_contracts[].expected_operation` 必填；`affect.expected_operation` 若填写须合法。
-      type: string
-      enum:
-        - add
-        - modify
-        - delete
-    ImpactContractItem:
-      description: 行动影响契约单条（与 bkn-backend `impact_contracts` 一致）。
-      type: object
-      properties:
-        object_type_id:
-          type: string
-        expected_operation:
-          $ref: '#/components/schemas/ExpectedImpactOperation'
-        description:
-          type: string
-        affected_fields:
-          type: array
-          items:
-            type: string
-    Affect:
-      deprecated: true
-      description: |
-        **[已废弃]** 使用 `impact_contracts`。
-      type: object
-      properties:
-        comment:
-          description: 影响描述
-          type: string
-        object_type_id:
-          description: 影响的对象类ID
-          type: string
-        expected_operation:
-          allOf:
-            - $ref: '#/components/schemas/ExpectedImpactOperation'
-          description: 若填写须合法；折行时服务端仍以 `action_type` 写入 `impact_contracts`。
-        affected_fields:
-          type: array
-          items:
-            type: string
-    Schedule:
-      description: 执行频率配置项
-      required:
-      - time_type
-      - frequency
-      - expression
-      - type
-      type: object
-      properties:
-        type:
-          description: 执行类型。枚举，支持配置固定频率(FIX_RATE)和配置crontab表达式（CRON）
-          enum:
-          - FIX_RATE
-          - CRON
-          type: string
-        expression:
-          description: |-
-            执行表达式。
-
-            1.固定频率指以固定周期执行持久化, frequency=< time_durations >, 用一个数字, 后面跟时间单位来定义。时间单位可以是如下之一: m - 分钟; h - 小时; d - 天
-          type: string
-        timezone:
-          description: |
-            IANA 时区（如 `Asia/Shanghai`）。记录事件行动必填：CRON 按它解释，`check_time`、`check_date`
-            按它计算检查时刻与检查日。
-          type: string
-    ActionTypeParams:
-      description: 行动类绑定的行动资源参数
-      required:
-      - name
-      - value_from
-      type: object
-      properties:
-        name:
-          description: 参数名称
-          type: string
-        type:
-          description: 参数类型
-          type: string
-        source:
-          description: 参数来源
-          type: string
-        value_from:
-          description: 值来源
-          enum:
-          - property
-          - input
-          - const
-          type: string
-        value:
-          description: 参数值。value_from=property时，填入的是对象类的数据属性名称；value_from=input时，不设置此字段
-          type: string
     PathEntries:
       description: 路径子图返回体
       required:
@@ -3734,11 +2711,12 @@ components:
           items:
             $ref: '#/components/schemas/RelationTypePath'
     ObjectDataResponse:
-      description: 节点（对象类）信息
+      description: 对象实例查询结果
       required:
-      - groups
-      - type
       - datas
+      - is_sorted
+      - paging
+      - overall_ms
       type: object
       properties:
         query_source:
@@ -3749,13 +2727,22 @@ components:
           $ref: '#/components/schemas/ObjectTypeDetail'
           description: 对象类信息
         datas:
-          description: 对象实例数据。动态数据字段，其值可以是基本类型、ToolProperty（工具型逻辑属性的调用参数）
+          description: 对象实例数据。动态数据字段，其值为基本类型；请求 include_logic_params=true 时，逻辑属性的值为 CypherProperty（计算该属性所需的参数）
           type: array
           items:
             $ref: '#/components/schemas/ObjectInfo'
         total_count:
-          description: 已知总条数。未知时省略，已知为零时返回 0。
+          description: 已知总条数。未请求或未取得时省略，已知为零时返回 0。
           type: integer
+        is_sorted:
+          description: 非 API 资源收到非空 sort 时为 true，游标续页沿用首请求。API Resource 和未报告排序状态的资源均为 false。
+          type: boolean
+        warnings:
+          description: 资源查询告警。API 资源按配置中的上游顺序返回数据，忽略查询排序时在此说明。无告警时省略。
+          type: array
+          minItems: 1
+          items:
+            type: string
         cursor:
           description: 兼容字段；值等同于 paging.next_cursor。新调用方应使用 paging.next_cursor。
           type: string
@@ -3764,6 +2751,20 @@ components:
         row_filter_applied:
           description: 为 true 表示调用者生效的行访问范围收窄了本次查询，结果可能不包含全部数据；不返回具体过滤条件。未受行范围限制时省略该字段。
           type: boolean
+        overall_ms:
+          description: 本次请求的总耗时，毫秒
+          type: integer
+          format: int64
+        effective_permissions:
+          $ref: '#/components/schemas/EffectivePermissions'
+    EffectivePermissions:
+      description: |
+        当前调用者对该对象类各属性的有效访问级别，键为属性名：`full` 可取原值并可作过滤条件，`masked` 取到脱敏值，
+        `schema` 只能看到字段定义、取不到值，`none` 的属性不会出现在响应里。调用者没有受限属性时可能省略。
+      type: object
+      additionalProperties:
+        type: string
+        enum: [none, schema, masked, full]
     ObjectPagingResponse:
       description: 对象查询分页状态。末页时两个字段均为 null。
       type: object
@@ -3772,62 +2773,47 @@ components:
       - expires_at_sec
       properties:
         next_cursor:
-          type: [string, 'null']
+          type: string
+          nullable: true
           description: >-
             下一页使用的不透明且经过认证的对象查询游标；为空表示已到末页。
-            need_total 为 false 时，恰好取满 limit 的最后一页仍可能返回游标，续页得到空结果且不再返回游标。
-            资源型对象类的首页不占用下游分页会话，第二页按行偏移重新定位，从第二页起才在同一会话内续页。
-            因此在取第一页与第二页之间若数据有增删，这两页的边界处可能重复或遗漏行；之后的翻页不受影响。
+            省略 paging_mode 或指定 single 时始终为 null。指定 cursor 时采用 Vega 的续页位置，返回 null 表示游标查询结束。
         expires_at_sec:
-          type: [integer, 'null']
+          type: integer
+          nullable: true
           format: int64
           description: cursor 的 Unix 到期时间戳（秒），取 ontology-query 与下游分页租约中较早者。
     ObjectPropertiesValuesResponse:
-      description: 节点（对象类）信息
+      description: 对象属性值查询结果
       required:
-      - groups
-      - type
       - datas
+      - is_sorted
+      - paging
+      - overall_ms
       type: object
       properties:
+        object_type:
+          $ref: '#/components/schemas/ObjectTypeDetail'
+          description: 对象类信息。该接口总是返回，不受 include_type_info 影响
         datas:
-          description: 对象实例数据。数据属性为原值；逻辑属性为工具执行结果（配置了 data_source.result_path 时为按该 JSONPath 提取后的值，可为任意 JSON），提取失败时为 null
+          description: 对象实例数据。数据属性为原值；逻辑属性为其 Cypher 语句的结果（单个标量），无结果时为 null
           type: array
           items:
             $ref: '#/components/schemas/ObjectPropertyValue'
+        is_sorted:
+          description: 非 API 资源收到非空 sort 时为 true，游标续页沿用首请求。API Resource 和未报告排序状态的资源均为 false。
+          type: boolean
         paging:
           $ref: '#/components/schemas/ObjectPagingResponse'
         cursor:
           description: 兼容字段；值等同于 paging.next_cursor。新调用方应使用 paging.next_cursor。
           type: string
-    ActionParam:
-      description: 行动参数
-      required:
-      - parameters
-      type: object
-      properties:
-        parameters:
-          description: 实例化了的参数。是个map
-          type: object
-          additionalProperties:
-            oneOf:
-            - type: string
-            - type: number
-            - type: boolean
-            - type: integer
-            - type: object
-        dynamic_params:
-          description: 动态参数。是个map
-          type: object
-          additionalProperties: {}
-        _instance_id:
-          description: 对象实例id：对象类id-根据联合主键生成的对象id。默认返回，当 exclude_system_properties 排除时，不返回。
-          type: string
-        _instance_identity:
-          $ref: '#/components/schemas/InstanceIdentity'
-          description: 对象实例标识。key为属性名称，value为属性值。id是主键的字符串表现形式。默认返回，当 exclude_system_properties 排除时，不返回。
-        _display:
-          description: 对象实例的显示属性值。显示属性只选一个，所以这里直接展示值即可。默认返回，当 exclude_system_properties 排除时，不返回。
+        overall_ms:
+          description: 本次请求的总耗时，毫秒
+          type: integer
+          format: int64
+        effective_permissions:
+          $ref: '#/components/schemas/EffectivePermissions'
     ObjectInfo:
       description: 对象信息
       type: object
@@ -3835,7 +2821,7 @@ components:
         _score:
           description: |
             match、knn 等打分查询由索引返回的真实相关性分数，不受视图字段别名映射影响。
-            普通读取、底层未返回分数，或 exclude_system_properties 排除 _score 时不返回。
+            普通读取或底层未返回分数时不返回。
           type: number
         _instance_id:
           description: 实例id。默认返回，当 exclude_system_properties 排除时，不返回。
@@ -3851,7 +2837,7 @@ components:
         - type: number
         - type: boolean
         - type: integer
-        - $ref: '#/components/schemas/ToolProperty'
+        - $ref: '#/components/schemas/CypherProperty'
     ObjectInfoInSubgraph:
       description: 子图中的对象信息
       required:
@@ -3875,7 +2861,7 @@ components:
             - type: number
             - type: boolean
             - type: integer
-            - $ref: '#/components/schemas/ToolProperty'
+            - $ref: '#/components/schemas/CypherProperty'
         _instance_id:
           description: 对象实例id：对象类id-根据联合主键生成的对象id。默认返回，当 exclude_system_properties 排除时，不返回。
           type: string
@@ -3903,7 +2889,7 @@ components:
         _display:
           description: 对象实例的显示属性值。显示属性只选一个，所以这里直接展示值即可。默认返回，当 exclude_system_properties 排除时，不返回。
       additionalProperties:
-        description: 属性值。数据属性为原值；逻辑属性为工具执行结果，可为任意 JSON（含数组），提取失败时为 null。
+        description: 属性值。数据属性为原值；逻辑属性为其 Cypher 语句的结果（单个标量），无结果时为 null。
     PropertyQueryBody:
       description: 属性查询请求体
       required:
@@ -3957,8 +2943,9 @@ components:
           - bidirectional
           type: string
         path_length:
-          description: 探索子图的路径的最大长度
+          description: 探索子图的路径的最大长度，最大为 3，超过返回 400
           type: integer
+          maximum: 3
         include_incomplete_path:
           description: 是否包含不完整的路径。默认是false，不包含，只返回完整的路径
           type: boolean
@@ -3969,14 +2956,19 @@ components:
           items:
             $ref: '#/components/schemas/Sort'
         limit:
-          description: 对起点类的对象数量的限制。默认是10
+          description: 对起点类的对象数量的限制。默认 1000，范围 1-10000
           type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1000
         need_total:
-          description: 是否需要(起点类)总数，默认false。
+          description: 为 true 时尝试获取起点对象总数。默认 false。
           type: boolean
-        cursor:
-          description: 上次查询返回的不透明且经过认证的起点对象分页游标；第一次查询不传此字段
-          type: string
+        offset:
+          description: 跳过的起点对象数。
+          type: integer
+          minimum: 0
+          default: 0
     SubGraphQueryBaseOnObjects:
       description: 基于一组对象实例探索关系子图的请求体
       required:
@@ -4001,141 +2993,6 @@ components:
         _instance_identity:
           description: 对象唯一标识，对应主键字段。key为主键属性名，value为对应的属性值
           $ref: '#/components/schemas/InstanceIdentity'
-    ActionType:
-      description: 行动类信息
-      required:
-      - operation_config
-      - action_source
-      - action_type
-      - affect
-      - condition
-      - id
-      - name
-      - object_type_id
-      - parameters
-      - schedule
-      type: object
-      properties:
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        id:
-          description: 行动类ID
-          type: string
-        name:
-          description: 行动类名称
-          type: string
-        comment:
-          description: 行动类自身的业务说明；与执行工具的描述不同。
-          type: string
-        action_type:
-          deprecated: true
-          description: "**[已废弃]** 等价于 `action_intent`。若同时传入须与同名字段取值一致。"
-          enum:
-          - add
-          - modify
-          - delete
-          type: string
-        action_intent:
-          description: 推荐：`add`/`modify`/`delete`（与历史上 `action_type` 对齐）。
-          enum:
-          - add
-          - modify
-          - delete
-          type: string
-        object_type_id:
-          description: 对象或关系操作所绑定的对象类 ID；独立工具行动为空。
-          type: string
-        condition:
-          $ref: '#/components/schemas/ActionCondition'
-          description: 行动条件
-        affect:
-          deprecated: true
-          description: "**[已废弃]** 使用 `impact_contracts`。"
-          allOf:
-          - $ref: '#/components/schemas/Affect'
-        impact_contracts:
-          type: array
-          items:
-            $ref: '#/components/schemas/ImpactContractItem'
-        action_source:
-          oneOf:
-          - $ref: '#/components/schemas/ToolSource'
-          - $ref: '#/components/schemas/MCPSource'
-          description: 绑定的行动的资源
-        parameters:
-          description: 行动资源参数
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionTypeParams'
-        schedule:
-          $ref: '#/components/schemas/Schedule'
-          description: 行动监听参数配置；记录事件行动的检查计划，须为 CRON 或 FIX_RATE 并带 timezone
-        rule_version:
-          description: 只读。记录事件行动的规则版本，由 bkn-backend 保存时计算，随每次规则检查交给事件台账。
-          type: string
-          readOnly: true
-        execution_subject:
-          description: 只读。记录事件行动的计划以其身份检查的账户，由 bkn-backend 保存时确定。
-          type: object
-          readOnly: true
-          properties:
-            id:
-              type: string
-            type:
-              type: string
-    MCPSource:
-      description: MCP资源
-      required:
-      - type
-      - mcp_id
-      - tool_name
-      type: object
-      properties:
-        type:
-          description: 资源类型
-          enum:
-          - mcp
-          type: string
-        mcp_id:
-          description: MCP ID
-          type: string
-        tool_name:
-          description: 工具名称
-          type: string
-    Actions:
-      description: 行动查询返回结果
-      required:
-      - action_source
-      - actions
-      type: object
-      properties:
-        execution_schema:
-          type: object
-          additionalProperties: true
-          description: Authoritative JSON Schema for dynamic inputs and explicit execution targets; available before values
-            are supplied.
-        action_type:
-          $ref: '#/components/schemas/ActionType'
-          description: |
-            仅在 include_type_info=true 时返回。内嵌的行动类负载（外层键名仍为 `action_type`，
-            与载荷内枚举字段 `action_intent` 不同）。操作类型以 `operation_config` 为准；
-            对象操作再看 `action_intent`，关系操作再看 `operation_config.relation_operation`。
-        action_source:
-          oneOf:
-          - $ref: '#/components/schemas/ToolSource'
-          - $ref: '#/components/schemas/MCPSource'
-          description: 行动资源
-        actions:
-          description: |
-            各对象的实例化后的行动参数，顺序与请求的对象唯一标识数组一致。
-            按条件命中的对象超过执行上限（环境变量 `ACTION_EXECUTION_MAX_OBJECTS`，默认 10000）时，只列出上限数量的对象。
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionParam'
-        total_count:
-          description: |
-            满足行动条件（及请求的对象唯一标识）的对象总数。大于 `actions` 的长度时，说明命中超过执行上限，列表不完整，执行会被拒绝。
-          type: integer
     condition_or:
       description: or 的过滤条件
       required:
@@ -4582,371 +3439,6 @@ components:
       - $ref: '#/components/schemas/condition_match_phrase'
       - $ref: '#/components/schemas/condition_knn'
       - $ref: '#/components/schemas/condition_multi_match'
-    ActionCondition:
-      type: object
-      required:
-      - operation
-      properties:
-        object_type_id:
-          type: string
-        field:
-          type: string
-        operation:
-          type: string
-          enum:
-          - and
-          - or
-          - ==
-          - '!='
-          - '>'
-          - '>='
-          - <
-          - <=
-          - in
-          - not_in
-          - empty
-          - not_empty
-          - 'true'
-          - 'false'
-          - range
-          - out_range
-          - before
-          - between
-          - exist
-          - not_exist
-          - like
-          - not_like
-          - prefix
-          - not_prefix
-          - 'null'
-          - not_null
-          - regex
-          - contain
-          - not_contain
-          - current
-        sub_conditions:
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionCondition'
-        value_from:
-          type: string
-          enum:
-          - const
-          - property
-          - input
-          - check_time
-          - check_date
-          default: const
-          description: |
-            `check_time` and `check_date` are accepted only by record-event actions, which refuse `input`:
-            the check time (RFC 3339) or the check day (`YYYY-MM-DD`) in `schedule.timezone`, shifted by
-            the ISO 8601 duration in `value` when given (for example `-PT48H`, `-P1D`).
-        value:
-          description: Literal value for const; same-endpoint property name for property; runtime parameter name for
-            input; an optional ISO 8601 duration for check_time and check_date. Applicability does not supply
-            target identities.
-    action_condition_and:
-      description: and的过滤条件
-      required:
-      - operation
-      - sub_conditions
-      type: object
-      properties:
-        operation:
-          description: 过滤操作符
-          enum:
-          - and
-          type: string
-        sub_conditions:
-          description: 子过滤条件
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionCondition'
-    action_condition_or:
-      description: or 的过滤条件
-      required:
-      - operation
-      - sub_conditions
-      type: object
-      properties:
-        operation:
-          description: 过滤操作符
-          enum:
-          - or
-          type: string
-        sub_conditions:
-          description: 子过滤条件
-          type: array
-          items:
-            $ref: '#/components/schemas/ActionCondition'
-    action_condition_eq:
-      description: 等于过滤条件
-      required:
-      - object_type_id
-      - operation
-      - value
-      - field
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - ==
-          type: string
-        value:
-          description: 过滤值
-    action_condition_not_eq:
-      description: 不等于的过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - '!='
-          type: string
-        value:
-          description: 过滤值
-    action_condition_gt:
-      description: 大于的过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - '>'
-          type: string
-        value:
-          description: 过滤值
-    action_condition_lt:
-      description: 小于的过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - '<'
-          type: string
-        value:
-          description: 过滤值
-    action_condition_gte:
-      description: 大于等于的过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - '>='
-          type: string
-        value:
-          description: 过滤值
-    action_condition_lte:
-      description: 大于等于的过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为数值、字符串
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - <=
-          type: string
-        value:
-          description: 过滤值
-    action_condition_in:
-      description: 包含过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为所有类型
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - in
-          type: string
-        value:
-          description: 过滤值
-          type: array
-          items: {}
-    action_condition_not_in:
-      description: 不包含过滤条件
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为所有类型
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - not_in
-          type: string
-        value:
-          description: 过滤值
-          type: array
-          items: {}
-    action_condition_out_range:
-      description: "范围外过滤。右侧值为长度为2的数组，边界为左闭右开, 即 [ value[0],  value[1] )。此种情况下，符合过\
-        滤条件的值的区间为 (-inf, value[0] ) & [ value[1], +inf )，即左侧指定字段＜value[0] 或 ≥value[1]\
-        \ 的值。"
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为时间类型、数值
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - range
-          type: string
-        value:
-          description: 过滤值
-          type: array
-          items: {}
-    action_condition_exist:
-      description: 存在过滤
-      required:
-      - object_type_id
-      - field
-      - operation
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为所有类型
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - exist
-          type: string
-    action_condition_range:
-      description: 范围内过滤。右侧值为长度为 2 的数组，边界为左闭右开
-      required:
-      - object_type_id
-      - field
-      - operation
-      - value
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为时间类型、数值
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - range
-          type: string
-        value:
-          description: 过滤值
-          type: array
-          items: {}
-    action_condition_not_exist:
-      description: 不存在过滤
-      required:
-      - object_type_id
-      - field
-      - operation
-      type: object
-      properties:
-        object_type_id:
-          description: 对象类ID。当时多个对象类的过滤时，需要把对象类ID带上，否则只要属性名属于对象类就会进行过滤。
-          type: string
-        field:
-          description: 过滤字段，即对象类的属性名称。支持的属性类型为所有类型
-          type: string
-        operation:
-          description: 操作符
-          enum:
-          - not_exist
-          type: string
     InstanceIdentity:
       description: 唯一标识。
       type: object
@@ -4954,778 +3446,3 @@ components:
         oneOf:
         - type: string
         - type: integer
-    ActionQuery:
-      description: |
-        行动查询。
-      type: object
-      properties:
-        relation_target:
-          $ref: '#/components/schemas/ActionRelationTarget'
-        object_input:
-          type: object
-          additionalProperties: true
-          description: New object data for create operations; no existing-instance scan.
-        _instance_identities:
-          description: |
-            目标对象主键列表。每项为主键字段名到值的映射。不传时仅返回定义和执行输入 Schema，不扫描实例。
-          type: array
-          items:
-            $ref: '#/components/schemas/InstanceIdentity'
-        dynamic_params:
-          description: |
-            行动类「动态输入」参数取值（与行动类 parameters 中 value_from=input 的 name 对应，支持点分路径表示嵌套键）。
-            发现接口允许省略动态值；真实执行时必须传入配置为 input 的全部非空值。
-          type: object
-          additionalProperties: true
-
-    ActionExecutionRequest:
-      description: |
-        行动执行请求体。当行动类 parameters 中存在 value_from 为 input 的项时，须在 dynamic_params 中传入全部对应非空取值，否则返回 400（错误码 OntologyQuery.ActionExecution.InvalidParameter）。
-        受管控行动须提供已获审批的请求、单次许可与计划摘要；服务端以当前解析后的行动定义、目标和参数核对，不信任客户端摘要本身。
-      type: object
-      properties:
-        relation_target:
-          $ref: '#/components/schemas/ActionRelationTarget'
-        object_input:
-          type: object
-          additionalProperties: true
-          description: New object data for create operations; every property mapped by an action parameter is required and must be non-null. No existing-instance scan.
-        _instance_identities:
-          description: 修改和删除必须传入的明确实例主键列表；不会依据条件扫描目标
-          type: array
-          items:
-            $ref: '#/components/schemas/InstanceIdentity'
-        dynamic_params:
-          description: 与行动类 input 参数名对应的取值（支持点分路径）。有 input 参数时必填且不能为 null。
-          type: object
-          additionalProperties: true
-        governance_request_id:
-          description: 治理请求 ID；受管控行动必填。
-          type: string
-        governance_permit_id:
-          description: 单次执行许可 ID；受管控行动可省略。省略时，已安装许可签发适配器的执行器会用自身应用身份为已就绪请求签发并领取许可。
-          type: string
-        governance_plan_digest:
-          description: 审批计划的 SHA-256 小写十六进制摘要；受管控行动必填。
-          type: string
-          pattern: '^[0-9a-f]{64}$'
-        bkn_context:
-          description: |
-            可选。调用方声明本次执行所属的 Conversation / Interaction（BKN Trace），与 Context Loader 的 `bkn_context` 同形。
-            两个 id 仅是调用方自有的关联标签：服务不创建、不推断、不到 trace core 校验，也不得用于鉴权、防重复或审批。
-            省略时取请求头 `bkn-conversation-id` / `bkn-interaction-id`（Context Loader / MCP 路径无需改动）；
-            body 与请求头同时带值且不一致返回 400；值须为 1-128 位以字母或数字开头、仅含字母数字及 `.` `_` `:` `-` 的字符串，否则返回 400；
-            body 中只传 `interaction_id` 不传 `conversation_id` 返回 400；只带请求头 `bkn-interaction-id`、没有 conversation id 时不报错，两个 id 都不记录（与请求头值不合法时的处理相同）。定时触发（trigger_type=scheduled）的执行两者恒为空。
-            Function 行动：只有 `bkn-conversation-id`、`bkn-interaction-id` 与 `bkn-parent-operation-id` 三者齐全时，才会向 Trace Core 校验父操作并作为来源（origin）写入 Function 操作输入；不齐全（如只带 conversation/interaction 请求头）时，来源被忽略，行动照常执行，已记录的两个 id 仍只是关联标签。
-          type: object
-          properties:
-            conversation_id:
-              type: string
-              maxLength: 128
-            interaction_id:
-              type: string
-              maxLength: 128
-
-    ActionExecutionResponse:
-      description: 行动执行响应（异步）
-      type: object
-      properties:
-        execution_id:
-          description: 执行ID
-          type: string
-        status:
-          description: 执行状态
-          enum:
-            - pending
-            - running
-            - completed
-            - failed
-          type: string
-        message:
-          description: 提示消息
-          type: string
-        created_at:
-          description: 创建时间（毫秒时间戳）
-          type: integer
-          format: int64
-
-    ActionExecution:
-      description: 行动执行详情
-      type: object
-      properties:
-        id:
-          description: 执行ID
-          type: string
-        kn_id:
-          description: 业务知识网络ID
-          type: string
-        action_type_id:
-          description: 行动类ID
-          type: string
-        action_type_name:
-          description: 行动类名称
-          type: string
-        action_source_type:
-          description: 行动源类型
-          enum:
-            - tool
-            - mcp
-          type: string
-        object_type_id:
-          description: 对象类ID
-          type: string
-        trigger_type:
-          description: 触发类型；agent 表示 Agent 经 Context Loader 发起
-          enum:
-            - manual
-            - scheduled
-            - agent
-          type: string
-        status:
-          description: 执行状态。取消被接受后保持 cancelled，执行器随后写入的终态不会覆盖它。
-          enum:
-            - pending
-            - running
-            - completed
-            - failed
-            - cancelled
-          type: string
-        execution_mode:
-          description: |
-            执行粒度由 operation_config 决定：object 和 relation 为 per_instance，
-            每个明确目标各调用一次工具；独立工具调用和记录事件行动的一次规则检查为 once。条件不用于扫描目标。
-          enum:
-            - once
-            - per_instance
-          type: string
-        target_count:
-          description: 明确提交的目标数量；新建对象、单关系对和独立工具调用为 1；记录事件行动为本次检查选中的对象数，检查结束时写入。
-          type: integer
-        total_count:
-          description: 本次执行的工具调用次数。每个明确对象目标一次；单关系对和独立工具调用一次。
-          type: integer
-        success_count:
-          description: 成功的工具调用次数
-          type: integer
-        failed_count:
-          description: 失败的工具调用次数
-          type: integer
-        results:
-          description: 每次工具调用的执行结果（分页返回）。once 模式下只有一条，其覆盖的实例见 targets。
-          type: array
-          items:
-            $ref: "#/components/schemas/ObjectExecutionResult"
-        results_total:
-          description: results 总数（用于分页）。仅出现在详情响应中，不写入存储。
-          type: integer
-        results_offset:
-          description: 当前 results 偏移量。仅出现在详情响应中，不写入存储。
-          type: integer
-        results_limit:
-          description: 当前 results 分页大小。仅出现在详情响应中，不写入存储。
-          type: integer
-        dynamic_params:
-          description: 动态参数
-          type: object
-          additionalProperties: true
-        governance_request_id:
-          description: 已核验的治理请求 ID；仅受管控行动返回。
-          type: string
-        governance_permit_id:
-          description: 已核验的单次许可 ID；仅受管控行动返回。
-          type: string
-        governance_plan_digest:
-          description: 已核验计划摘要；仅受管控行动返回。
-          type: string
-        executor_id:
-          description: 执行者ID（已废弃，请使用 executor）
-          type: string
-          deprecated: true
-        executor:
-          description: 执行者信息
-          type: object
-          properties:
-            id:
-              description: 执行者ID
-              type: string
-            type:
-              description: 执行者类型
-              type: string
-            name:
-              description: 执行者名称
-              type: string
-        start_time:
-          description: 开始时间（毫秒时间戳）
-          type: integer
-          format: int64
-        end_time:
-          description: 结束时间（毫秒时间戳）
-          type: integer
-          format: int64
-        duration_ms:
-          description: 执行耗时（毫秒）
-          type: integer
-          format: int64
-        instance_identity_hash:
-          description: 防重复指纹（目标实例集合 + dynamic_params 的稳定摘要）
-          type: string
-        conversation_id:
-          description: 调用方声明的所属 Conversation（仅关联标签，不用于鉴权）；未声明或定时触发时不返回
-          type: string
-        interaction_id:
-          description: 调用方声明的所属 Interaction（一次 Agent 运行，仅关联标签）；未声明或定时触发时不返回
-          type: string
-        action_type_snapshot:
-          description: 执行时的行动类配置快照（与 bkn-backend 返回一致）
-          type: object
-          additionalProperties: true
-
-        action_source:
-          oneOf:
-            - $ref: '#/components/schemas/ToolSource'
-            - $ref: '#/components/schemas/MCPSource'
-          description: 行动绑定的执行资源（工具箱工具或 MCP 工具）
-    ActionExecutionSummary:
-      description: |
-        列表里的执行记录摘要。字段与 ActionExecution 相同，但不含 results、
-        action_type_snapshot 与 action_source——要逐实例明细请单查详情端点。
-      type: object
-      properties:
-        id:
-          description: 执行ID
-          type: string
-        kn_id:
-          description: 业务知识网络ID
-          type: string
-        action_type_id:
-          description: 行动类ID
-          type: string
-        action_type_name:
-          description: 行动类名称
-          type: string
-        action_source_type:
-          description: 行动源类型
-          enum:
-            - tool
-            - mcp
-          type: string
-        object_type_id:
-          description: 对象类ID
-          type: string
-        trigger_type:
-          description: 触发类型；agent 表示 Agent 经 Context Loader 发起
-          enum:
-            - manual
-            - scheduled
-            - agent
-          type: string
-        status:
-          description: 执行状态
-          enum:
-            - pending
-            - running
-            - completed
-            - failed
-            - cancelled
-          type: string
-        execution_mode:
-          description: 执行粒度，取值同 ActionExecution。
-          enum:
-            - once
-            - per_instance
-          type: string
-        target_count:
-          description: 命中的目标实例数。
-          type: integer
-        total_count:
-          description: 工具调用次数。once 下恒为 1。
-          type: integer
-        success_count:
-          description: 成功的工具调用次数
-          type: integer
-        failed_count:
-          description: 失败的工具调用次数
-          type: integer
-        dynamic_params:
-          description: 动态参数
-          type: object
-          additionalProperties: true
-        executor_id:
-          description: 执行者ID（已废弃，请使用 executor）
-          type: string
-        executor:
-          $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
-        start_time:
-          description: 开始时间（Unix 毫秒）
-          type: integer
-          format: int64
-        end_time:
-          description: 结束时间（Unix 毫秒）
-          type: integer
-          format: int64
-        duration_ms:
-          description: 执行耗时（毫秒）
-          type: integer
-          format: int64
-
-    ActionIndexSync:
-      type: object
-      description: |
-        与业务执行结果独立的数据同步状态。后台每 5 秒扫描已持久化意图，以租约和修订号协调多副本，
-        进程重启后继续处理；同步提交前不会重放业务工具。成功结果与初始意图原子保存在同一文档中。
-        失败至多自动尝试 5 次，再由原发起人调用 index-sync/retry。人工停止或取消的 Vega 任务仅在显式重试后恢复。
-        未完成或失败的同步会阻止行动记录被保留策略清理。
-        远端已经提交、但本地尚未记录结果时进程崩溃的窗口仍需工具的幂等键、结果查询或人工补偿。
-        Vega 接收任务但响应丢失时，恢复可能重复提交相同主键任务；按当前源状态对账可安全重复执行。
-      required: [status, executor, attempts]
-      properties:
-        status:
-          type: string
-          enum: [pending, submitted, retrying, completed, failed, invalid]
-          description: completed 表示所有 Vega keys 任务均已完成且结果可搜索；submitted 不表示可搜索。invalid 表示工具未提供合法已提交影响范围，后台不会自动处理。
-        executor:
-          type: object
-          additionalProperties: true
-          description: 行动原发起人的身份，不接受工具返回的身份覆盖
-        attempts:
-          type: integer
-          minimum: 0
-        error:
-          type: string
-          description: 最近一次同步失败的稳定阶段说明，不改变业务执行状态
-        tasks:
-          type: array
-          items:
-            type: object
-            required: [resource_id, keys]
-            properties:
-              resource_id:
-                type: string
-              keys:
-                type: array
-                maxItems: 100
-                items:
-                  type: object
-                  additionalProperties: true
-              task_id:
-                type: string
-              status:
-                type: string
-        next_attempt_at:
-          type: integer
-          format: int64
-        lease_until:
-          type: integer
-          format: int64
-        lease_token:
-          type: string
-        revision:
-          type: integer
-          format: int64
-
-    ObjectExecutionResult:
-      description: 单次工具调用的执行结果。per_instance 模式下对应一个实例，once 模式下对应整次执行。
-      type: object
-      properties:
-        instance_identity:
-          description: 对象实例标识
-          type: object
-          additionalProperties: true
-        targets:
-          description: 本次调用覆盖的目标实例（仅 once 模式返回）
-          type: array
-          items:
-            type: object
-            additionalProperties: true
-        status:
-          description: 执行状态。函数类行动的沙箱退出码非 0 时记为 failed。
-          enum:
-            - pending
-            - success
-            - failed
-            - cancelled
-          type: string
-        parameters:
-          description: 解析后的执行参数
-          type: object
-          additionalProperties: true
-        index_sync:
-          $ref: "#/components/schemas/ActionIndexSync"
-        result:
-          description: |
-            执行结果。函数类行动执行失败时仍保留沙箱返回（含 exit_code、stderr）。
-            已提交数据变更的工具可返回 data_changes: {committed: true, affected_resources: [{resource_id, keys: [{主键字段: 值}]}]}。
-            HTTP 工具在响应体顶层返回；MCP 在 structuredContent 中返回；Function 在 stdout 中输出完整 JSON 对象。
-            未声明 data_changes 的工具行为保持不变；HTTP 200/202、调用成功或对象身份本身均不能证明源数据已提交。
-            每次调用最多 16 项资源声明、10000 个主键和 4 MiB 声明；按 Vega 限制自动拆为每批最多 100 个主键的任务。
-            每个 key 必须提供源资源完整主键，复合主键各字段均须包含，不能使用 BKN 实例 ID 代替。
-            新增返回源端实际生成的主键；改主键同时提供旧、新主键；多表或级联影响显式列举所有资源。
-            主键值保持 JSON 整数精度，字段及类型的最终校验由 Vega 负责；重复键由 Vega 去重。
-            Catalog 必须能读取已提交源数据；本接口不会根据索引状态或 query_source 二次判定 Vega 查询结果。
-          type: object
-          additionalProperties: true
-        error_message:
-          description: 错误消息。函数退出码非 0 时为退出码及 stderr 最后一行。
-          type: string
-        duration_ms:
-          description: 执行耗时（毫秒）
-          type: integer
-          format: int64
-
-        _instance_id:
-          description: 对象实例 ID（系统属性）
-          type: string
-        _instance_identity:
-          description: 对象实例主键标识（系统属性）
-          type: object
-          properties:
-            key_id:
-              description: 主键属性值
-              type: string
-        _display:
-          description: 对象实例的显示名（系统属性）
-          type: string
-        start_time:
-          description: 该对象执行开始时间
-          type: integer
-          format: int64
-        end_time:
-          description: 该对象执行结束时间
-          type: integer
-          format: int64
-    ActionLogQuery:
-      description: 行动执行日志查询
-      type: object
-      properties:
-        action_type_id:
-          description: 行动类ID（可选）
-          type: string
-        status:
-          description: 执行状态（可选）
-          enum:
-            - pending
-            - running
-            - completed
-            - failed
-            - cancelled
-          type: string
-        trigger_type:
-          description: 触发类型（可选）；agent 表示 Agent 经 Context Loader 发起
-          enum:
-            - manual
-            - scheduled
-            - agent
-          type: string
-        keyword:
-          description: 按执行 ID 过滤（可选），不区分大小写的字面子串匹配，最长 128 个字符
-          type: string
-          maxLength: 128
-        start_time_range:
-          description: 开始时间范围 [起始, 结束]（毫秒时间戳）
-          type: array
-          items:
-            type: integer
-            format: int64
-          minItems: 2
-          maxItems: 2
-        limit:
-          description: 返回数量限制，默认20，最大1000
-          type: integer
-          default: 20
-        need_total:
-          description: 是否需要返回总数
-          type: boolean
-          default: false
-        search_after:
-          description: 分页游标
-          type: array
-          items: {}
-
-    ActionExecutionList:
-      description: 行动执行日志列表
-      type: object
-      properties:
-        entries:
-          description: |
-            执行记录列表。每条只是任务摘要：results、action_type_snapshot、action_source
-            三项在 OpenSearch 查询层就被排除，不随列表返回——逐实例明细请按 log_id 查详情。
-            早期写入的记录里残留的 results_total、results_offset、results_limit 也一并排除。
-          type: array
-          items:
-            $ref: "#/components/schemas/ActionExecutionSummary"
-        total_count:
-          description: 总数（当 need_total 为 true 时返回）
-          type: integer
-        search_after:
-          description: 下一页游标
-          type: array
-          items: {}
-
-    ActionExecutionResultList:
-      description: 单次执行的一页逐实例结果
-      type: object
-      properties:
-        entries:
-          description: 本页结果，按实例在本次执行中的顺序排列
-          type: array
-          items:
-            $ref: "#/components/schemas/ObjectExecutionResult"
-        total_count:
-          description: 满足过滤条件的结果总数
-          type: integer
-
-    CancelExecutionRequest:
-      description: 取消执行请求
-      type: object
-      properties:
-        reason:
-          description: 取消原因（可选）
-          type: string
-
-    CancelExecutionResponse:
-      description: 取消执行响应
-      type: object
-      properties:
-        execution_id:
-          description: 执行ID
-          type: string
-        status:
-          description: 执行状态
-          enum:
-            - cancelled
-          type: string
-        message:
-          description: 提示消息
-          type: string
-        cancelled_count:
-          description: |
-            取消时尚未执行的调用数，即 total_count − success_count − failed_count（按最近一次进度更新计算，
-            进度每 100 次调用刷新一次）。执行器在下一个批次边界或约 1 秒内察觉取消，随后停止发出新的调用，
-            并把剩余实例记为 cancelled；察觉之前已发出的调用照常记录其结果。
-          type: integer
-        completed_count:
-          description: 取消时已成功的调用数（按最近一次进度更新计算）
-          type: integer
-    ActionOperationConfig:
-      type: object
-      required:
-      - type
-      additionalProperties: false
-      description: Single-operation definition. Required by the new action runtime; migrate stored definitions before
-        switching services.
-      oneOf:
-        - properties:
-            type:
-              enum: [object, tool]
-          additionalProperties: false
-        - required: [relation_type_id, relation_operation]
-          properties:
-            type:
-              enum: [relation]
-        - required: [event_class]
-          properties:
-            type:
-              enum: [event]
-            event_class:
-              type: string
-            targets:
-              $ref: '#/components/schemas/ActionEventTargets'
-      properties:
-        type:
-          type: string
-          description: |
-            `event` is a record-event action (Professional edition and above): at each check of its
-            schedule it selects the objects of `object_type_id` that its rule hits and records them as
-            events of `event_class`. The rule is either `condition` or one source in `targets`. It takes
-            no `action_source` and no `parameters`, and runs only on its schedule.
-          enum:
-          - object
-          - relation
-          - tool
-          - event
-        event_class:
-          type: string
-          description: Record-event actions only. The event class whose events the checks record.
-        targets:
-          $ref: '#/components/schemas/ActionEventTargets'
-        relation_type_id:
-          type: string
-          description: Required for relation operations; must connect the selected object type.
-        relation_operation:
-          type: string
-          enum:
-          - create
-          - delete
-        anchor_role:
-          type: string
-          enum:
-          - source
-          - target
-          description: Role of object_type_id in the relation. Self relations require an explicit role.
-        other_object_condition:
-          $ref: '#/components/schemas/ActionCondition'
-    ActionEventTargets:
-      type: object
-      description: |
-        Where a record-event action finds its targets, instead of `condition`: exactly one of `cypher`,
-        `function` or `metric`. A check selects at most 20000 targets; a truncated selection covers only
-        the targets it kept, so events of the other objects stay as they are.
-      properties:
-        cypher:
-          type: object
-          required: [query]
-          description: |
-            A read-only Cypher query of the branch. It returns either one column of nodes of
-            `object_type_id`, or a `key` column with the primary key (single key) or the identity JSON
-            (several keys) of the object, an optional `name` column, and other columns kept as attributes.
-            `$check_time` and `$check_date` are always bound; `parameters` cannot use those names.
-          properties:
-            query:
-              type: string
-            parameters:
-              type: object
-              additionalProperties:
-                $ref: '#/components/schemas/ActionTargetParameter'
-        function:
-          type: object
-          required: [box_id, tool_id]
-          description: |
-            A function tool called with `parameters`. It returns `{columns, entries, limited}` with the same
-            columns as a Cypher table.
-          properties:
-            box_id:
-              type: string
-            tool_id:
-              type: string
-            parameters:
-              type: object
-              additionalProperties:
-                $ref: '#/components/schemas/ActionTargetParameter'
-        metric:
-          type: object
-          required: [metric_id, version, operator, value]
-          description: |
-            A published metric version compared with `value`. A metric grouped by one dimension is judged per
-            group; the dimension must be the primary key of `object_type_id` or a property mapped to it by one
-            direct relation. An ungrouped metric is one target, named by `subject_key`. A time series is read for
-            its last complete period before the check. Groups without a value are not judged.
-          properties:
-            metric_id:
-              type: string
-            version:
-              type: integer
-              minimum: 1
-            operator:
-              type: string
-              enum: ['<', '<=', '>', '>=', '==', '!=']
-            value:
-              type: number
-            subject_key:
-              type: string
-    ActionTargetParameter:
-      type: object
-      required: [value_from]
-      properties:
-        value_from:
-          type: string
-          enum: [const, check_time, check_date]
-        value:
-          description: The constant for const; an optional ISO 8601 duration for check_time and check_date.
-    ActionTrialRequest:
-      type: object
-      description: |
-        The action type definition to try, as it would be saved. Only record-event actions can be tried: they
-        have no `action_source`, `parameters` or `affect`, and their rule is `condition` or
-        `operation_config.targets`. `rule_version` and `execution_subject` are ignored.
-      required: [object_type_id, operation_config, schedule]
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        action_type:
-          type: string
-          enum: [add, modify, delete]
-        object_type_id:
-          type: string
-          description: The object type whose objects are the targets.
-        operation_config:
-          $ref: '#/components/schemas/ActionOperationConfig'
-        condition:
-          $ref: '#/components/schemas/ActionCondition'
-        schedule:
-          type: object
-          required: [type, expression, timezone]
-          properties:
-            type:
-              type: string
-              enum: [CRON, FIX_RATE]
-            expression:
-              type: string
-            timezone:
-              type: string
-              description: IANA time zone of the schedule and of check_time and check_date.
-    ActionTrialResponse:
-      type: object
-      properties:
-        event:
-          $ref: '#/components/schemas/EventTrialResult'
-    EventTrialResult:
-      type: object
-      description: What a record-event action would record if it checked now.
-      properties:
-        subject:
-          type: string
-          description: The bound object type.
-        hits:
-          type: array
-          description: The first 200 hits.
-          items:
-            $ref: '#/components/schemas/EventHit'
-        hit_count:
-          type: integer
-          description: All selected targets, also those not listed in hits.
-        limited:
-          type: boolean
-          description: The selection was truncated; a check would cover only the targets it kept.
-        row_filter_applied:
-          type: boolean
-          description: A row filter hid objects from the caller. Absent when the source cannot tell (function, metric).
-    EventHit:
-      type: object
-      required: [key, name]
-      properties:
-        key:
-          type: string
-          maxLength: 250
-          description: The identity key of the object (see the target_key filter of the action logs).
-        name:
-          type: string
-          maxLength: 256
-          description: The display name of the object, or its key.
-        attributes:
-          type: object
-          maxProperties: 64
-          description: What the rule saw, per column or condition property.
-          additionalProperties:
-            type: object
-            properties:
-              key:
-                type: string
-              label:
-                type: string
-    ActionRelationTarget:
-      type: object
-      required:
-      - source_identity
-      - target_identity
-      additionalProperties: false
-      properties:
-        source_identity:
-          type: object
-          additionalProperties: true
-        target_identity:
-          type: object
-          additionalProperties: true
-      description: One explicit directed instance pair. Keys are defined by the endpoint object primary keys. No implicit
-        pairing or cross join.

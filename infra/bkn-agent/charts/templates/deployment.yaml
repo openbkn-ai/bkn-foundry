@@ -76,8 +76,10 @@ spec:
               value: {{ .Values.runtime.bknSafeBase | default "http://bkn-safe:3000/api/safe/v1" | quote }}
             - name: MF_MODEL_API_PRIVATE_BASE
               value: {{ .Values.runtime.mfModelApiPrivateBase | quote }}
+            {{- with .Values.runtime.operatorIntegrationBase }}
             - name: OPERATOR_INTEGRATION_BASE
-              value: {{ .Values.runtime.operatorIntegrationBase | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             - name: CONTEXT_LOADER_MCP_URL
               value: {{ .Values.runtime.contextLoaderMcpUrl | quote }}
             - name: BKN_AGENT_DEFAULT_MODEL

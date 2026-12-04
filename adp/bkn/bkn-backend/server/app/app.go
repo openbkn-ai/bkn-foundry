@@ -33,12 +33,12 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
+	"github.com/openbkn-ai/licverify"
 	_ "go.uber.org/automaxprocs"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/operationaudit"
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/action_execution"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/action_schedule"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/action_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/agent_operator"
@@ -60,9 +60,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/vega_backend"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/driveradapters"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/knevent"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
-	logicschedule "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/action_schedule"
+	knlogic "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/knowledge_network"
 	permission_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	vega_backend_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/vega_backend"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/worker"
@@ -70,7 +69,11 @@ import (
 
 // Options controls application bootstrapping. It is intentionally empty today
 // so callers do not need to change when injectable boot dependencies are added.
-type Options struct{}
+type Options struct {
+	NewActionTypeService        func(*common.AppSetting) interfaces.ActionTypeService
+	NewCapabilityBindingService func(*common.AppSetting) interfaces.CapabilityBindingService
+	NewKNVersionService         func(*common.AppSetting, interfaces.KNMainPublisher) interfaces.KNVersionService
+}
 
 // Application is a booted bkn-backend process that has not started serving yet.
 // Extension assembly belongs between Boot and Run.
@@ -80,17 +83,18 @@ type Application struct {
 	otelProviders    *otel.Providers
 	restHandler      driveradapters.RestHandler
 	conceptSyncer    *worker.ConceptSyncer
-	scheduleWorker   *worker.ScheduleWorker
 	proxySyncWorker  *worker.ProxySyncWorker
 	evidenceRuntime  *evidencepublisher.PublisherRuntime
 	evidenceProducer interface{ Close() error }
 	auditRuntime     *operationaudit.KafkaRuntime
+	auditRecorder    *operationaudit.KafkaRecorder
+	auditRecovery    bool
 	auditTelemetry   *operationaudit.PublishTelemetry
 	refresh          func(stop <-chan struct{})
 	stop             chan struct{}
 	extensionMu      sync.Mutex
 	extensionsFrozen bool
-	routeExtensions  map[string]func(*gin.Engine)
+	routeExtensions  map[string]routeExtension
 	workerExtensions map[string]func(context.Context) error
 }
 
@@ -104,10 +108,27 @@ func (server *Application) DB() *sql.DB {
 	return server.db
 }
 
-// RegisterRoutes adds one explicitly named route extension. Registration is
-// only valid after Boot and before Run; duplicate names are rejected so a paid
-// binary cannot silently replace another capability's surface.
+// RegisterRoutes adds one explicitly named route extension that every licence
+// tier serves. Registration is only valid after Boot and before Run; duplicate
+// names are rejected so a paid binary cannot silently replace another
+// capability's surface.
 func (server *Application) RegisterRoutes(name string, install func(*gin.Engine)) error {
+	return server.registerRoutes(name, licverify.EditionCommunity, install)
+}
+
+// RegisterLicensedRoutes adds one explicitly named route extension that only a
+// licence of minEdition or above serves. Below it the routes are not mounted at
+// all, so every path variant answers like a binary without them. The licence
+// is read per request, so a certificate imported later takes effect without a
+// restart. The same registration rules as RegisterRoutes apply.
+func (server *Application) RegisterLicensedRoutes(name string, minEdition licverify.Edition, install func(*gin.Engine)) error {
+	if !minEdition.AtLeast(licverify.EditionProfessional) {
+		return fmt.Errorf("bkn-backend app: route extension %q needs a licensed tier, got %q", name, minEdition)
+	}
+	return server.registerRoutes(name, minEdition, install)
+}
+
+func (server *Application) registerRoutes(name string, minEdition licverify.Edition, install func(*gin.Engine)) error {
 	server.extensionMu.Lock()
 	defer server.extensionMu.Unlock()
 	if server.extensionsFrozen {
@@ -122,7 +143,7 @@ func (server *Application) RegisterRoutes(name string, install func(*gin.Engine)
 	if _, exists := server.routeExtensions[name]; exists {
 		return fmt.Errorf("bkn-backend app: route extension %q already registered", name)
 	}
-	server.routeExtensions[name] = install
+	server.routeExtensions[name] = routeExtension{name: name, minEdition: minEdition, install: install}
 	return nil
 }
 
@@ -196,7 +217,7 @@ func startWorkerExtensions(ctx context.Context, workers []workerExtension) <-cha
 	return done
 }
 
-func (server *Application) freezeRouteExtensions() []func(*gin.Engine) {
+func (server *Application) freezeRouteExtensions() []routeExtension {
 	server.extensionMu.Lock()
 	defer server.extensionMu.Unlock()
 	if server.extensionsFrozen {
@@ -208,16 +229,38 @@ func (server *Application) freezeRouteExtensions() []func(*gin.Engine) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	installers := make([]func(*gin.Engine), 0, len(names))
+	extensions := make([]routeExtension, 0, len(names))
 	for _, name := range names {
-		installers = append(installers, server.routeExtensions[name])
+		extensions = append(extensions, server.routeExtensions[name])
 	}
-	return installers
+	return extensions
 }
 
 // Run freezes the assembled process shape and serves until shutdown.
 func (server *Application) Run() {
 	logger.Info("Server Starting")
+	// Recovery stays alive until all mutation producers have drained.
+	auditStop, auditDone := make(chan struct{}), make(chan struct{})
+	if server.auditRecovery {
+		go func() {
+			defer close(auditDone)
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			operationaudit.ReconnectPublisher(auditStop, ticker.C, server.auditRecorder, func() (operationaudit.KafkaPublisher, func(), error) {
+				runtime, err := operationaudit.NewKafkaRuntimeFromEnv(server.auditTelemetry)
+				if err != nil {
+					return nil, nil, err
+				}
+				return runtime.Publisher, func() {
+					if err := runtime.Close(); err != nil {
+						logger.Warn("Recovered Audit Kafka producer close failed")
+					}
+				}, nil
+			})
+		}()
+	} else {
+		close(auditDone)
+	}
 	routeExtensions := server.freezeRouteExtensions()
 	workerExtensions := server.frozenWorkerExtensions()
 	entitlement.Freeze()
@@ -234,18 +277,11 @@ func (server *Application) Run() {
 		panic(err)
 	}
 
-	// Create the Gin engine and register APIs.
-	engine := gin.New()
-	engine.GET("/metrics", gin.WrapH(server.auditTelemetry))
-
-	server.restHandler.RegisterPublic(engine)
-	for _, install := range routeExtensions {
-		install(engine)
-	}
+	// Create the Gin engines and register APIs.
+	handler := server.newHandler(routeExtensions)
 	logger.Info("Server Register API Success")
 
 	go server.conceptSyncer.Start()
-	go server.scheduleWorker.Start()
 	server.proxySyncWorker.Start()
 	extensionCtx, stopExtensions := context.WithCancel(context.Background())
 	extensionsDone := startWorkerExtensions(extensionCtx, workerExtensions)
@@ -267,7 +303,7 @@ func (server *Application) Run() {
 	// Initialize the HTTP service.
 	s := &http.Server{
 		Addr:           ":" + strconv.Itoa(server.appSetting.ServerSetting.HttpPort),
-		Handler:        engine,
+		Handler:        handler,
 		ReadTimeout:    server.appSetting.ServerSetting.ReadTimeOut * time.Second,
 		WriteTimeout:   server.appSetting.ServerSetting.WriteTimeout * time.Second,
 		MaxHeaderBytes: 1 << 20,
@@ -319,6 +355,8 @@ func (server *Application) Run() {
 			logger.Warnf("Evidence Kafka producer close failed: %v", err)
 		}
 	}
+	close(auditStop)
+	<-auditDone
 	if err := server.auditRuntime.Close(); err != nil {
 		logger.Warnf("Audit Kafka producer close failed: %v", err)
 	}
@@ -356,7 +394,7 @@ func startEvidenceFlushLoop(ctx context.Context, publisher evidenceFlusher, inte
 
 // Boot initializes shared infrastructure without opening the HTTP listener.
 // Paid entry points may register extensions after Boot returns and before Run.
-func Boot(_ Options) *Application {
+func Boot(options Options) *Application {
 
 	// Enable pprof.
 	// go func() {
@@ -429,7 +467,6 @@ func Boot(_ Options) *Application {
 	logics.SetManagedProxyAccess(kn_proxy.NewManagedProxyAccess(bknSafeURL))
 	logics.SetUserMgmtAccess(user_mgmt.NewUserMgmtAccess(bknSafeURL))
 	logics.SetActionScheduleAccess(action_schedule.NewActionScheduleAccess(appSetting))
-	logics.SetActionExecutionAccess(action_execution.NewActionExecutionAccess(appSetting))
 	logics.SetAgentOperatorAccess(agent_operator.NewAgentOperatorAccess(appSetting))
 	// Optional: only Enterprise deployments run kb-api. Without it, mounting a knowledge base is refused.
 	kbAPIURL, err := common.NormalizeKBAPIURL(os.Getenv("KB_API_URL"))
@@ -465,10 +502,18 @@ func Boot(_ Options) *Application {
 	logics.SetValueTypeAccess(value_type.NewValueTypeAccess(appSetting))
 	logics.SetVegaBackendAccess(vega_backend.NewVegaBackendAccess(appSetting))
 
+	if options.NewActionTypeService != nil {
+		logics.ATS = options.NewActionTypeService(appSetting)
+	}
+	if options.NewCapabilityBindingService != nil {
+		logics.CBS = options.NewCapabilityBindingService(appSetting)
+	}
+	if options.NewKNVersionService != nil {
+		logics.SetKNVersionService(options.NewKNVersionService(appSetting, knlogic.NewKNService(appSetting)))
+	}
+
 	// Create and start the service.
-	var auditRecorder interface {
-		Record(context.Context, operationaudit.Entry) error
-	} = operationaudit.NewKafkaRecorder(nil, os.Getenv("BKN_AUDIT_ENVIRONMENT"), auditTelemetry)
+	auditRecorder := operationaudit.NewKafkaRecorder(nil, os.Getenv("BKN_AUDIT_ENVIRONMENT"), auditTelemetry)
 	if auditRuntime != nil {
 		auditRecorder = operationaudit.NewKafkaRecorder(auditRuntime.Publisher, os.Getenv("BKN_AUDIT_ENVIRONMENT"), auditTelemetry)
 	}
@@ -478,23 +523,20 @@ func Boot(_ Options) *Application {
 		otelProviders:    otelProviders,
 		restHandler:      driveradapters.NewRestHandler(appSetting, auditRecorder),
 		auditRuntime:     auditRuntime,
+		auditRecorder:    auditRecorder,
+		auditRecovery:    auditRuntime == nil && strings.EqualFold(strings.TrimSpace(os.Getenv("BKN_AUDIT_KAFKA_ENABLED")), "true"),
 		auditTelemetry:   auditTelemetry,
 		refresh:          refresh,
 		stop:             make(chan struct{}),
-		routeExtensions:  make(map[string]func(*gin.Engine)),
+		routeExtensions:  make(map[string]routeExtension),
 		workerExtensions: make(map[string]func(context.Context) error),
 		conceptSyncer:    worker.NewConceptSyncer(appSetting),
-		scheduleWorker:   worker.NewScheduleWorker(appSetting),
 		proxySyncWorker: worker.NewProxySyncWorker(appSetting, proxyOutboxAccess, logics.MPA,
 			permission_service.NewPermissionService(appSetting)),
 	}
-	logicschedule.SetScheduleExecutor(server.scheduleWorker)
 	if publisherRuntime != nil {
 		server.evidenceRuntime = publisherRuntime.Runtime
 		server.evidenceProducer = publisherRuntime.Producer
-	}
-	if err := knevent.Setup(server); err != nil {
-		logger.Fatalf("Failed to assemble knowledge-network events: %v", err)
 	}
 	return server
 }

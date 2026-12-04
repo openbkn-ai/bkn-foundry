@@ -196,98 +196,7 @@ func TestQueryLogicProperties_HTTPError(t *testing.T) {
 }
 
 // TestQueryActions_Success test QueryActions success scenario.
-func TestQueryActions_Success(t *testing.T) {
-	convey.Convey("TestQueryActions_Success", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		mockLogger := mocks.NewMockLogger(ctrl)
-		mockHTTPClient := mocks.NewMockHTTPClient(ctrl)
-
-		mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
-		mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
-
-		client := &ontologyQueryClient{
-			logger:     mockLogger,
-			baseURL:    "http://localhost:8080/api/ontology-query",
-			httpClient: mockHTTPClient,
-		}
-
-		ctx := context.Background()
-		req := &interfaces.QueryActionsRequest{
-			KnID:               "kn-001",
-			AtID:               "at-001",
-			InstanceIdentities: []map[string]interface{}{{"id": "obj-001"}},
-			IncludeTypeInfo:    true,
-		}
-
-		// Mock a successful HTTP response.
-		mockHTTPClient.EXPECT().PostBytes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, requestURL string, _ map[string]string, _ any) (int, []byte, error) {
-				convey.So(requestURL, convey.ShouldContainSubstring, "?include_type_info=true")
-				return 200, jsonBytes(map[string]interface{}{
-					"action_type": map[string]interface{}{
-						"id": "at-001", "name": "Restart pod", "comment": "Restart the selected pod",
-						"action_intent": "modify", "operation_config": map[string]interface{}{"type": "object"},
-					},
-					"action_source": map[string]interface{}{
-						"type":    "tool",
-						"box_id":  "box-001",
-						"tool_id": "tool-001",
-					},
-					"actions": []interface{}{
-						map[string]interface{}{
-							"parameters": map[string]interface{}{"key": "value"},
-						},
-					},
-					"total_count": 1,
-					"overall_ms":  100,
-				}), nil
-			})
-
-		resp, err := client.QueryActions(ctx, req)
-		convey.So(err, convey.ShouldBeNil)
-		convey.So(resp, convey.ShouldNotBeNil)
-		convey.So(resp.ActionSource, convey.ShouldNotBeNil)
-		convey.So(resp.ActionSource.Type, convey.ShouldEqual, "tool")
-		convey.So(resp.ActionType.Comment, convey.ShouldEqual, "Restart the selected pod")
-	})
-}
-
 // TestQueryActions_HTTPError test QueryActions HTTP error.
-func TestQueryActions_HTTPError(t *testing.T) {
-	convey.Convey("TestQueryActions_HTTPError", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		mockLogger := mocks.NewMockLogger(ctrl)
-		mockHTTPClient := mocks.NewMockHTTPClient(ctrl)
-
-		mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
-		mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
-		mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
-
-		client := &ontologyQueryClient{
-			logger:     mockLogger,
-			baseURL:    "http://localhost:8080/api/ontology-query",
-			httpClient: mockHTTPClient,
-		}
-
-		ctx := context.Background()
-		req := &interfaces.QueryActionsRequest{
-			KnID: "kn-001",
-			AtID: "at-001",
-		}
-
-		// Mock an HTTP error.
-		mockHTTPClient.EXPECT().PostBytes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			Return(0, nil, errors.New("connection refused"))
-
-		_, err := client.QueryActions(ctx, req)
-		convey.So(err, convey.ShouldNotBeNil)
-	})
-}
-
 // TestQueryInstanceSubgraph_Success test QueryInstanceSubgraph success scenario.
 func TestQueryInstanceSubgraph_Success(t *testing.T) {
 	convey.Convey("TestQueryInstanceSubgraph_Success", t, func() {
@@ -434,39 +343,6 @@ func TestQueryObjectInstances_DownstreamNotFoundKeepsCode(t *testing.T) {
 
 // TestExecuteActions_PreservesConflictStatus ensures 409 DuplicateExecution is not
 // collapsed into a generic bad-gateway, so Agents can distinguish duplicate rejection.
-func TestExecuteActions_PreservesConflictStatus(t *testing.T) {
-	convey.Convey("ExecuteActions preserves 409 from ontology-query", t, func() {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-
-		mockLogger := mocks.NewMockLogger(ctrl)
-		mockHTTPClient := mocks.NewMockHTTPClient(ctrl)
-		mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
-		mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
-		mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
-
-		client := &ontologyQueryClient{logger: mockLogger, baseURL: "http://x", httpClient: mockHTTPClient}
-		ctx := context.Background()
-		req := &interfaces.ExecuteActionsRequest{
-			KnID:               "kn-001",
-			AtID:               "at-001",
-			InstanceIdentities: []map[string]any{{"id": "1"}},
-		}
-
-		wrapped := infraErr.NewHTTPError(ctx, http.StatusConflict, infraErr.ErrExtCommonExternalServerError,
-			`{"error_code":"OntologyQuery.ActionExecution.DuplicateExecution"}`)
-		mockHTTPClient.EXPECT().PostBytes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-			Return(http.StatusConflict, nil, wrapped)
-
-		_, err := client.ExecuteActions(ctx, req)
-		var he *httperrors.HTTPError
-		convey.So(errors.As(err, &he), convey.ShouldBeTrue)
-		convey.So(he.HTTPCode, convey.ShouldEqual, http.StatusConflict)
-		convey.So(strings.Contains(he.ErrorCode, "Conflict"), convey.ShouldBeTrue)
-		convey.So(strings.Contains(fmt.Sprintf("%v", he.ErrorDetails), "DuplicateExecution"), convey.ShouldBeTrue)
-	})
-}
-
 // TestQueryObjectInstances_DownstreamServerErrorUntouched Downstream 5xx (true service failure)
 // Leave the transfer error (no HTTP code) as is and not downgrade to 400.
 func TestQueryObjectInstances_DownstreamServerErrorUntouched(t *testing.T) {

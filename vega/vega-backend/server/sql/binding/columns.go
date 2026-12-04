@@ -270,7 +270,11 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 				}
 			}
 			if !matched {
-				return nil, nil, unknownColumn()
+				written := "*"
+				if star.Qualifier != "" {
+					written = star.Qualifier + ".*"
+				}
+				return nil, nil, unknownColumn(written)
 			}
 			continue
 		}
@@ -316,8 +320,9 @@ func validateGroupPosition(node sb.SqlNode, width uint64) error {
 	return nil
 }
 
-func unknownColumn() error {
-	return interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterUnknownColumn, nil)
+// unknownColumn names the column as the caller wrote it.
+func unknownColumn(written string) error {
+	return interfaces.NewUnknownColumnError(written, nil)
 }
 
 func (scope columnScope) column(column *sb.Column) (sb.SqlNode, error) {
@@ -363,7 +368,11 @@ func (scope columnScope) column(column *sb.Column) (sb.SqlNode, error) {
 			return output, err
 		}
 	}
-	return nil, unknownColumn()
+	written := column.Name
+	if column.Qualifier != "" {
+		written = column.Qualifier + "." + column.Name
+	}
+	return nil, unknownColumn(written)
 }
 
 func (scope columnScope) outputIndex(name string) (int, error) {

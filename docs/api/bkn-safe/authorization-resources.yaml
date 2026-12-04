@@ -19,9 +19,24 @@ paths:
           required: true
           schema:
             type: string
-            enum: [knowledge_network, catalog, resource, tool_box, function, mcp, skill]
+            enum: [knowledge_network, agent, agent_tpl, catalog, connector_type, resource, object_type, relation_type, concept_group]
+        - name: parent_type
+          in: query
+          description: |
+            Required together with `parent_id`, or both omitted. The knowledge-network
+            child types (`object_type`, `relation_type`, `concept_group`) take
+            `knowledge_network`; `resource` takes `catalog`. Other types take no parent.
+          schema:
+            type: string
+            enum: [knowledge_network, catalog]
+        - name: parent_id
+          in: query
+          description: Parent identifier; required together with `parent_type`. Child entries are returned with ids of the form `{parent_id}/{child_id}`.
+          schema:
+            type: string
         - name: name
           in: query
+          description: Name filter.
           schema:
             type: string
         - name: sort

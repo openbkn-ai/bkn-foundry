@@ -37,7 +37,7 @@ const (
 	KnDetailReductionShell KnDetailReduction = "shell"
 )
 
-// ReduceToOutline keeps every object, relation and action type, and of each only what
+// ReduceToOutline keeps every object and relation type, and of each only what
 // a caller chooses it by: ids, names, tags, endpoints, lifecycle and counts. The
 // property lists are replaced by their sizes, and get_object_types returns them for
 // the object types the caller picks.
@@ -56,7 +56,6 @@ func (d *KnowledgeNetworkDetail) ReduceToOutline() {
 		// Which properties the caller may read is a statement about properties this
 		// answer no longer lists.
 		o.EffectivePermissions = nil
-		o.RelatedMetrics = nil
 		o.ModuleType = ""
 		o.Comment = ""
 	}
@@ -69,13 +68,6 @@ func (d *KnowledgeNetworkDetail) ReduceToOutline() {
 		r.MappingRules = nil
 		r.SourceObjectType = nil
 		r.TargetObjectType = nil
-	}
-	for _, a := range d.ActionTypes {
-		if a == nil {
-			continue
-		}
-		a.ModuleType = ""
-		a.Comment = ""
 	}
 }
 

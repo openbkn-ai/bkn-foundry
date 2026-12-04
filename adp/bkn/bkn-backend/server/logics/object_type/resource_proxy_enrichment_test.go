@@ -105,6 +105,125 @@ func expectCallerRefused(vbs *bmock.MockVegaBackendService, batch []string) {
 	}
 }
 
+func TestObjectTypeMappingSchemaResolvesOnlySavedBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, branch string
+		allowed      bool
+		published    bool
+		resolverCode string
+		proxyDenied  bool
+		wantStatus   int
+	}{
+		{name: "published", branch: interfaces.MAIN_BRANCH, allowed: true, published: true},
+		{name: "unchanged draft binding", branch: interfaces.DRAFT_BRANCH, allowed: true, published: true},
+		{name: "draft resource without the exact published binding", branch: interfaces.DRAFT_BRANCH, allowed: true, wantStatus: http.StatusForbidden},
+		{name: "object type access denied", branch: interfaces.MAIN_BRANCH, wantStatus: http.StatusForbidden},
+		{name: "historical version", branch: "v1", allowed: true, wantStatus: http.StatusForbidden},
+		{name: "proxy mapping missing", branch: interfaces.MAIN_BRANCH, allowed: true, resolverCode: berrors.BknBackend_KnowledgeNetwork_ProxyMappingNotFound, wantStatus: http.StatusForbidden},
+		{name: "proxy account denied by Vega", branch: interfaces.MAIN_BRANCH, allowed: true, published: true, proxyDenied: true, wantStatus: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, vbs, resolver := newProxyEnrichmentService(t)
+			ctrl := gomock.NewController(t)
+			ps := bmock.NewMockPermissionService(ctrl)
+			ota := bmock.NewMockObjectTypeAccess(ctrl)
+			service.ps, service.ota = ps, ota
+			ctx := readerContext()
+			permissionCheck := ps.EXPECT().CheckPermission(ctx,
+				interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_OBJECT_TYPE, "kn1", "ot1"),
+				[]string{interfaces.OPERATION_TYPE_VIEW_DETAIL, interfaces.OPERATION_TYPE_MODIFY})
+			if !tc.allowed {
+				permissionCheck.Return(httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden))
+			} else {
+				permissionCheck.Return(nil)
+				ota.EXPECT().GetObjectTypeByID(ctx, nil, "kn1", tc.branch, "ot1").
+					Return(boundObjectType("ot1", "r1", tc.branch), nil)
+				vbs.EXPECT().GetResourceSchema(ctx, "r1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+					Return(nil, interfaces.NewDependencyError("vega", "get_resource_schema", interfaces.DependencyForbidden, http.StatusForbidden))
+				binding := schemaBinding("ot1", "r1")
+				if tc.published {
+					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
+						Return(readyProxy(), []interfaces.KNProxyBinding{binding}, nil)
+					if tc.proxyDenied {
+						vbs.EXPECT().GetResourceSchema(gomock.Cond(func(ctx context.Context) bool {
+							return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == proxyAccount
+						}), "r1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+							Return(nil, interfaces.NewDependencyError("vega", "get_resource_schema", interfaces.DependencyForbidden, http.StatusForbidden))
+					} else {
+						expectProxyMappingSchema(t, vbs)
+					}
+				} else if tc.resolverCode != "" {
+					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
+						Return(nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, tc.resolverCode))
+				} else if tc.branch == interfaces.DRAFT_BRANCH {
+					resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
+						Return(readyProxy(), []interfaces.KNProxyBinding{schemaBinding("ot2", "r1")}, nil)
+				}
+			}
+
+			result, err := service.GetObjectTypeMappingSchema(ctx, "kn1", tc.branch, "ot1")
+			if tc.wantStatus != 0 {
+				var httpErr *httperrors.HTTPError
+				if result != nil || !errors.As(err, &httpErr) || httpErr.HTTPCode != tc.wantStatus {
+					t.Fatalf("expected refusal, got result=%#v error=%v", result, err)
+				}
+				return
+			}
+			if err != nil || result.ResourceID != "r1" || len(result.Fields) != 1 || result.Fields[0].Name != "code" {
+				t.Fatalf("unexpected schema: %#v, %v", result, err)
+			}
+		})
+	}
+}
+
+func expectProxyMappingSchema(t *testing.T, vbs *bmock.MockVegaBackendService) {
+	t.Helper()
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "r1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+		DoAndReturn(func(ctx context.Context, _, _ string) (*interfaces.VegaResource, error) {
+			if account := ctx.Value(interfaces.ACCOUNT_INFO_KEY); account != proxyAccount {
+				t.Fatalf("schema read account = %v, want %v", account, proxyAccount)
+			}
+			return indexedResource("r1"), nil
+		})
+}
+
+func TestStrictObjectTypeMappingValidationUsesSavedBinding(t *testing.T) {
+	for _, requestedResource := range []string{"r1", "replacement"} {
+		t.Run(requestedResource, func(t *testing.T) {
+			service, vbs, resolver := newProxyEnrichmentService(t)
+			ctrl := gomock.NewController(t)
+			ps := bmock.NewMockPermissionService(ctrl)
+			ota := bmock.NewMockObjectTypeAccess(ctrl)
+			service.ps, service.ota = ps, ota
+			ctx := readerContext()
+			ps.EXPECT().CheckPermission(ctx,
+				interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_OBJECT_TYPE, "kn1", "ot1"),
+				[]string{interfaces.OPERATION_TYPE_VIEW_DETAIL, interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
+			ota.EXPECT().GetObjectTypeByID(ctx, nil, "kn1", interfaces.DRAFT_BRANCH, "ot1").
+				Return(boundObjectType("ot1", "r1", interfaces.DRAFT_BRANCH), nil)
+			vbs.EXPECT().GetResourceSchema(gomock.Any(), requestedResource, interfaces.OPERATION_TYPE_VIEW_DETAIL).
+				Return(nil, interfaces.NewDependencyError("vega", "get_resource_schema", interfaces.DependencyForbidden, http.StatusForbidden))
+			if requestedResource == "r1" {
+				binding := schemaBinding("ot1", "r1")
+				resolver.EXPECT().ResolveKNProxyBindings(ctx, "kn1", []interfaces.KNProxyBinding{binding}).
+					Return(readyProxy(), []interfaces.KNProxyBinding{binding}, nil)
+				expectProxyMappingSchema(t, vbs)
+			}
+			err := service.validateObjectTypeStrictExternalDeps(ctx, boundObjectType("ot1", requestedResource, interfaces.DRAFT_BRANCH))
+			if requestedResource == "r1" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var httpErr *httperrors.HTTPError
+				if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusForbidden {
+					t.Fatalf("replacement must require direct permission, got %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestSearchObjectTypesReadsRefusedResourceAsTheProxyAccount(t *testing.T) {
 	service, vbs := newResourceSearchService(t, []string{"ot1", "ot2"}, []map[string]any{
 		resourceSearchEntry("ot1", "r1"),

@@ -177,6 +177,21 @@ func (mr *MockObjectTypeServiceMockRecorder) GetObjectTypeIDsByKnID(ctx, knID, b
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetObjectTypeIDsByKnID", reflect.TypeOf((*MockObjectTypeService)(nil).GetObjectTypeIDsByKnID), ctx, knID, branch)
 }
 
+// GetObjectTypeMappingSchema mocks base method.
+func (m *MockObjectTypeService) GetObjectTypeMappingSchema(ctx context.Context, knID, branch, otID string) (*interfaces.ObjectTypeMappingSchema, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetObjectTypeMappingSchema", ctx, knID, branch, otID)
+	ret0, _ := ret[0].(*interfaces.ObjectTypeMappingSchema)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetObjectTypeMappingSchema indicates an expected call of GetObjectTypeMappingSchema.
+func (mr *MockObjectTypeServiceMockRecorder) GetObjectTypeMappingSchema(ctx, knID, branch, otID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetObjectTypeMappingSchema", reflect.TypeOf((*MockObjectTypeService)(nil).GetObjectTypeMappingSchema), ctx, knID, branch, otID)
+}
+
 // GetObjectTypeSampleData mocks base method.
 func (m *MockObjectTypeService) GetObjectTypeSampleData(ctx context.Context, knID, branch, otID string, query interfaces.ObjectTypeSampleDataQueryParams) (*interfaces.ObjectTypeSampleData, error) {
 	m.ctrl.T.Helper()
@@ -284,17 +299,17 @@ func (mr *MockObjectTypeServiceMockRecorder) SearchObjectTypes(ctx, query any) *
 }
 
 // UpdateDataProperties mocks base method.
-func (m *MockObjectTypeService) UpdateDataProperties(ctx context.Context, objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty) error {
+func (m *MockObjectTypeService) UpdateDataProperties(ctx context.Context, objectType *interfaces.ObjectType, dataProperties []*interfaces.DataProperty, strictMode bool) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateDataProperties", ctx, objectType, dataProperties)
+	ret := m.ctrl.Call(m, "UpdateDataProperties", ctx, objectType, dataProperties, strictMode)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateDataProperties indicates an expected call of UpdateDataProperties.
-func (mr *MockObjectTypeServiceMockRecorder) UpdateDataProperties(ctx, objectType, dataProperties any) *gomock.Call {
+func (mr *MockObjectTypeServiceMockRecorder) UpdateDataProperties(ctx, objectType, dataProperties, strictMode any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDataProperties", reflect.TypeOf((*MockObjectTypeService)(nil).UpdateDataProperties), ctx, objectType, dataProperties)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDataProperties", reflect.TypeOf((*MockObjectTypeService)(nil).UpdateDataProperties), ctx, objectType, dataProperties, strictMode)
 }
 
 // UpdateObjectType mocks base method.

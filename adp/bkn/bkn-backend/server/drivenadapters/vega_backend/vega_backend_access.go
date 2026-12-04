@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
@@ -362,6 +363,7 @@ func (vba *vegaBackendAccess) GetResourceSchema(ctx context.Context, id, operati
 	var payload struct {
 		ID               string                  `json:"id"`
 		Name             string                  `json:"name"`
+		Category         string                  `json:"category"`
 		SchemaDefinition *[]*interfaces.Property `json:"schema_definition"`
 	}
 	if err := jsoncodec.Unmarshal(respData, &payload); err != nil || payload.ID != id ||
@@ -377,7 +379,7 @@ func (vba *vegaBackendAccess) GetResourceSchema(ctx context.Context, id, operati
 	}
 	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &interfaces.VegaResource{
-		ID: payload.ID, Name: payload.Name, SchemaDefinition: *payload.SchemaDefinition,
+		ID: payload.ID, Name: payload.Name, Category: payload.Category, SchemaDefinition: *payload.SchemaDefinition,
 	}, nil
 }
 
@@ -621,6 +623,18 @@ func (vba *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID 
 		err := fmt.Errorf("QueryDatasetData returned HTTP %d", respCode)
 		common.LogSafeError(ctx, "QueryDatasetData failed", err)
 		logger.Debugf("QueryDatasetData response: %s", common.SafeTextSummary("response", string(respData)))
+		if respCode == http.StatusBadRequest {
+			var failure httperrors.BaseError
+			if jsoncodec.Unmarshal(respData, &failure) == nil {
+				switch failure.ErrorCode {
+				case "VegaBackend.Query.InvalidParameter",
+					"VegaBackend.Query.InvalidParameter.OutputField":
+					oteltrace.AddHttpAttrs4Error(span, respCode, failure.ErrorCode, "Vega rejected resource query parameters")
+					detail, _ := failure.ErrorDetails.(string)
+					return nil, &interfaces.VegaResourceQueryParameterError{PublicDetails: detail}
+				}
+			}
+		}
 		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
 		return nil, err
 	}

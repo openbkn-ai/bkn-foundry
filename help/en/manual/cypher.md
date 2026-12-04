@@ -73,7 +73,7 @@ With `"explain": true` the query is read, authorized and compiled as usual but n
 
 - A **label** is an object type's id or name, and a **relationship type** is a relation type's id or name, both as `search_schema`, `get_object_types` and `get_relation_types` return them.
 - Object type names are unique in a network; relation type names are not, and relation types may share a name, as Sales Order → Customer and Invoice → Customer may both be called Customer. Written by name, a relationship type resolves to the relation type that connects the two nodes' object types the way the arrow reads; when two of them do, the query is refused as ambiguous, so use the relation type's id. So `(o:SalesOrder)-[:Customer]->(c:Customer)` and `(i:Invoice)-[:Customer]->(c:Customer)` each take their own relation type, while two same-named relation types with the same ends, or an undirected `-[:R]-` with a same-named relation type each way, are refused as ambiguous; the latter can also be settled by writing the arrow's direction. When none connects, the error lists every relation type of that name with its ends.
-- A **property** is a logical property name. Display names and physical column names are not accepted. Logic properties (computed by a function or a metric) cannot be used in Cypher; read them with `get_logic_properties_values`.
+- A **property** is a logical property name. Display names and physical column names are not accepted. A logic property is itself one read-only Cypher statement stored on the object type (see below); it cannot be referenced as a property inside another query, so read its value with `get_logic_properties_values`.
 - Quote a name that holds spaces or special characters with backticks: `` (p:`产品BOM`) ``.
 
 ---
@@ -431,6 +431,24 @@ Only the basic forms are available there:
 
 ---
 
+## 🧮 Logic properties are Cypher
+
+A logic property is one read-only Cypher statement on an object type, available in every edition and evaluated without Execution Factory. In JSON it is `type: "cypher"` with `data_source: {"type": "cypher", "statement": "..."}`; in a `.bkn` file the Source table has `Source Type` `cypher` and a `**Statement**` label followed by one fenced `cypher` block.
+
+- The statement starts from the current instance by its primary key: bind `$id`, or one parameter per key for a composite key, with `value_from: property`.
+- Other `$name` values come from `parameters` (`property`, `input` or `const`); every parameter must be used and every `$name` bound.
+- It returns exactly one column and at most one row, a scalar. No row is null; more than one row is an error.
+- Permissions follow the knowledge network authorization, as in run_cypher: the caller needs knowledge-network access to the object types and properties involved; when the caller holds no grant on the underlying resource, the network's proxy reads it.
+- The retired `tool` source is rejected on save and import.
+
+```cypher
+MATCH (o:order {order_no: $id})-[:order_has_item]->(i:order_item)
+WHERE i.status = $status
+RETURN sum(i.amount) AS total
+```
+
+---
+
 ## ⛔ Not supported
 
 | Construct | Instead |
@@ -465,13 +483,15 @@ Only the basic forms are available there:
 | --- | --- | --- |
 | 400 | `BknBackend.Cypher.SyntaxError` | Could not be parsed |
 | 400 | `BknBackend.Cypher.Unsupported` | Valid openCypher outside the supported subset, two parts of the pattern neither connected nor narrowed by any condition, or a condition on a property a dataset or index cannot filter on |
-| 400 | `BknBackend.Cypher.InvalidQuery` | Does not match the model: an unknown label or property, a type mismatch, ... |
+| 400 | `BknBackend.Cypher.InvalidQuery` | Does not match the model: an unknown label or property, a type mismatch, ...; or a property the query reads maps to a field its data resource no longer has (`metadata.stale_mappings` lists them; map them again in the object type) |
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` above 10000 |
-| 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, or a condition the data source of a dataset or index rejected |
+| 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, a condition the data source of a dataset or index rejected, or a compiled statement the data source rejected |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | The evidence a `collect` reads reaches 10000 rows, or a query on datasets or indexes reads more than the limit or runs out of time |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | Names a masked or structure-only property |
 | 403 | `BknBackend.Cypher.Forbidden` | The data source refused a resource the query reads, and the network's proxy account could not be used |
 | 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run |
+
+Context Loader returns these errors as bkn-backend sent them (HTTP status, `error_code`, `description`, `error_details`, `metadata`), for REST and MCP alike. Only a failed connection, a timeout, or a response that is not a standard error is reported as `agentRetrieval.<status>.CommonExternalServerError`.
 
 `error_details` carries the compiler's message, with the line and column of the construct and usually a suggested rewrite.
 

@@ -114,16 +114,26 @@ func TestExecutorGuardsTheTargetOnceUnderItsOwnName(t *testing.T) {
 	}
 }
 
-func TestExecutorPassesWideIntegersThroughUnrounded(t *testing.T) {
+func TestExecutorIgnoresLegacySubgraphPositionAndPreservesWideIntegers(t *testing.T) {
 	h := newExecutorHarness(t)
-	h.call(t, `{"name":"explore_subgraph","bkn_context":`+testBKNContext+`,"arguments":{"kn_id":"kn_demo",
-		"source_object_type_id":"ot_order","direction":"forward","path_length":1,
+	result := h.call(t, `{"name":"explore_subgraph","bkn_context":`+testBKNContext+`,"arguments":{"kn_id":"kn_demo",
+		"source_object_type_id":"ot_order","direction":"forward","path_length":1,"offset":10,"search_after":[],
 		"condition":{"operation":"==","field":"order_no","value_from":"const","value":9007199254740993}}}`)
+	if result.IsError {
+		t.Fatalf("result = %s", resultText(result))
+	}
+	if result.Meta != nil {
+		if _, reported := result.Meta.AdditionalFields[normalizedArgumentsMetaKey]; reported {
+			t.Fatal("ignoring the retired field was reported as normalization")
+		}
+	}
 	if len(h.calls) != 1 {
 		t.Fatal("target did not run")
 	}
-	if !strings.Contains(string(h.calls[0].Params.RawArguments), "9007199254740993") {
-		t.Fatalf("wide integer was rewritten: %s", h.calls[0].Params.RawArguments)
+	raw := string(h.calls[0].Params.RawArguments)
+	if !strings.Contains(raw, "9007199254740993") || !strings.Contains(raw, `"offset":10`) ||
+		strings.Contains(raw, `"search_after"`) {
+		t.Fatalf("unexpected forwarded arguments: %s", raw)
 	}
 }
 
@@ -131,13 +141,13 @@ func TestExecutorPassesWideIntegersThroughUnrounded(t *testing.T) {
 // reaches the guard or the target.
 func TestExecutorRefusesInvalidArgumentsWithTheSchema(t *testing.T) {
 	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"get_action_info","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`))
+	refusal := refusalOf(t, h.call(t, `{"name":"explore_subgraph","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`))
 	if refusal["error"] != refusalInvalidArguments || refusal["arguments_schema"] == nil {
 		t.Fatalf("refusal = %v", refusal)
 	}
 	violations, _ := refusal["violations"].([]any)
-	if len(violations) == 0 || !strings.Contains(resultText(h.call(t, `{"name":"get_action_info","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`)), "at_id") {
-		t.Fatalf("violations = %v, want the missing at_id named", violations)
+	if len(violations) == 0 || !strings.Contains(resultText(h.call(t, `{"name":"explore_subgraph","arguments":{"kn_id":"kn_demo"},"bkn_context":`+testBKNContext+`}`)), "source_object_type_id") {
+		t.Fatalf("violations = %v, want the missing source_object_type_id named", violations)
 	}
 	if len(h.intents) != 0 || len(h.calls) != 0 {
 		t.Fatalf("an invalid call reached the guard (%d) or the target (%d)", len(h.intents), len(h.calls))
@@ -207,23 +217,6 @@ func TestExecutorRefusesWhatItCannotRun(t *testing.T) {
 	}
 	if len(h.intents) != 0 || len(h.calls) != 0 {
 		t.Fatal("a refused call reached the guard or a target")
-	}
-}
-
-// A model that found a mounted function with search_capabilities tends to call
-// it by that name. The refusal must name the call that runs it, not send the
-// model back to search_native_tools, where the function will never appear.
-func TestExecutorRefusalPointsMountedFunctionsAtExecuteTool(t *testing.T) {
-	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"bf2abe46-d177-4eec-a945-2514488a1a8f","arguments":{"product":"382-000005"},"bkn_context":`+testBKNContext+`}`))
-	message, _ := refusal["message"].(string)
-	if refusal["error"] != refusalUnknownTool {
-		t.Fatalf("refusal = %v, want unknown_tool", refusal)
-	}
-	for _, want := range []string{`"execute_tool"`, `"toolbox_id"`, `"tool_id"`, `"get_skill_content"`} {
-		if !strings.Contains(message, want) {
-			t.Errorf("message %q does not mention %s", message, want)
-		}
 	}
 }
 

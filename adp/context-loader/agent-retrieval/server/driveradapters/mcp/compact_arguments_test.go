@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 var testContextArgument = map[string]any{"conversation_id": "conv-1", "interaction_id": "int-1"}
@@ -21,7 +23,7 @@ var testContextArgument = map[string]any{"conversation_id": "conv-1", "interacti
 func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	for _, arguments := range []map[string]any{
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "limt": 5, "bkn_context": testContextArgument},
 		{"kn_id": "kn_demo", "ot_id": "ot_order", "response_format": "json", "bkn_context": testContextArgument},
@@ -42,13 +44,37 @@ func TestCompactProfileRefusesUnknownArguments(t *testing.T) {
 func TestCompactProfileLetsDeclaredArgumentsThrough(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, ensured, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	result := callTrustedTool(t, srv, toolKeySearchNativeTools, map[string]any{"query": "子图", "limit": 2, "bkn_context": testContextArgument})
 	if result.IsError {
 		t.Fatalf("declared arguments were refused: %s", resultText(result))
 	}
 	if got := ensured(); !slices.Equal(got, []string{toolKeySearchNativeTools}) {
 		t.Fatalf("Operations = %v", got)
+	}
+}
+
+func TestCompactProfileIgnoresLegacyObjectPosition(t *testing.T) {
+	input, _ := loadToolSchemas(toolKeyQueryObjectInstance)
+	handler := compactArgumentsMiddleware(func(_ context.Context, name string) (mcp.Tool, bool) {
+		return mcp.Tool{Name: name, RawInputSchema: input}, true
+	})(func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		raw := string(req.Params.RawArguments)
+		if _, present := req.GetArguments()["search_after"]; present || strings.Contains(raw, `"search_after"`) ||
+			!strings.Contains(raw, "9007199254740993") || !strings.Contains(raw, `"cursor":"token"`) {
+			t.Fatalf("unexpected arguments: %s", raw)
+		}
+		return mcp.NewToolResultText("continued"), nil
+	})
+	req := mcp.CallToolRequest{}
+	req.Params.Name = toolKeyQueryObjectInstance
+	req.Params.RawArguments = json.RawMessage(`{"kn_id":"kn","ot_id":"ot","paging_mode":"cursor","cursor":"token","search_after":null,"condition":{"value":9007199254740993}}`)
+	if err := json.Unmarshal(req.Params.RawArguments, &req.Params.Arguments); err != nil {
+		t.Fatal(err)
+	}
+	result, err := handler(t.Context(), req)
+	if err != nil || result == nil || result.IsError || resultText(result) != "continued" {
+		t.Fatalf("result=%#v error=%v", result, err)
 	}
 }
 
@@ -71,7 +97,7 @@ func TestFullProfileStillIgnoresUnknownArguments(t *testing.T) {
 
 func TestExecutorRefusesUnknownTargetArguments(t *testing.T) {
 	h := newExecutorHarness(t)
-	refusal := refusalOf(t, h.call(t, `{"name":"list_action_executions","arguments":{"kn_id":"kn_demo","offest":20},"bkn_context":`+testBKNContext+`}`))
+	refusal := refusalOf(t, h.call(t, `{"name":"get_object_types","arguments":{"kn_id":"kn_demo","offest":20},"bkn_context":`+testBKNContext+`}`))
 	unknown, _ := refusal["unknown"].([]any)
 	if refusal["error"] != refusalUnknownArguments || !slices.Equal(unknown, []any{"offest"}) {
 		t.Fatalf("refusal = %v", refusal)

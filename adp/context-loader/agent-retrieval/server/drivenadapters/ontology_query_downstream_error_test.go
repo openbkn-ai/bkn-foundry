@@ -6,6 +6,7 @@ package drivenadapters
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"go.uber.org/mock/gomock"
 
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/mocks"
@@ -35,6 +37,7 @@ func ontologyQueryServer(t *testing.T, status int, body string) (*ontologyQueryC
 	logger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
 	logger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
 	logger.EXPECT().Warnf(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Warnf(gomock.Any(), gomock.Any()).AnyTimes()
 	return &ontologyQueryClient{
 		logger:     logger,
 		baseURL:    srv.URL + "/api/ontology-query",
@@ -67,6 +70,24 @@ func TestQueryInstanceSubgraph_DownstreamPathErrorCarriesCodeAndDetails(t *testi
 	}
 	if strings.Contains(he.Error(), internalURL) {
 		t.Errorf("error exposes the internal service URL: %s", he.Error())
+	}
+}
+
+func TestSubgraphQueriesPreserveConflictDetails(t *testing.T) {
+	client, _ := ontologyQueryServer(t, http.StatusConflict,
+		`{"error_code":"Public.Conflict","error_details":"knowledge network version changed"}`)
+	ctx := t.Context()
+	_, exploreErr := client.ExploreSubgraph(ctx, &interfaces.ExploreSubgraphReq{
+		KnID: "kn-1", SourceObjectTypeID: "ot1", Direction: "forward", PathLength: 1, Limit: 10,
+	})
+	_, pathErr := client.QueryInstanceSubgraph(ctx, &interfaces.QueryInstanceSubgraphReq{
+		KnID: "kn-1", RelationTypePaths: []any{},
+	})
+	for _, err := range []error{exploreErr, pathErr} {
+		he := asHTTPError(t, err)
+		if he.HTTPCode != http.StatusConflict || he.ErrorDetails != "Public.Conflict: knowledge network version changed" {
+			t.Fatalf("conflict error = %#v", he)
+		}
 	}
 }
 
@@ -109,5 +130,11 @@ func TestClassifyQueryError_DownstreamServerErrorIsUnchanged(t *testing.T) {
 	he := asHTTPError(t, err)
 	if he.HTTPCode != http.StatusInternalServerError || !strings.HasSuffix(he.ErrorCode, ".CommonExternalServerError") {
 		t.Fatalf("error = %d %s, want 500 CommonExternalServerError", he.HTTPCode, he.ErrorCode)
+	}
+	// The permission filter marks an object type degraded, instead of failing the
+	// whole listing, only when it finds the dependency error with its body.
+	var dependency *infraErr.DependencyError
+	if !errors.As(err, &dependency) || dependency.Body == nil {
+		t.Fatalf("error = %#v, want the dependency error with its body underneath", err)
 	}
 }

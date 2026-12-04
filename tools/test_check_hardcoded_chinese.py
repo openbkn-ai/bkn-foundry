@@ -72,7 +72,6 @@ class TestHardcodedChineseCheck(unittest.TestCase):
             "service/generated/client.pb.go",
             "bkn/sample/script.py",
             "adp/bkn/bkn-backend/server/bkn-specification/examples/demo.py",
-            "infra/sandbox/sandbox_control_plane/src/infrastructure/persistence/seed/default_data.py",
         )
         self.assertTrue(all(not hardcoded_check.is_production_source(path) for path in excluded))
         self.assertTrue(hardcoded_check.is_production_source("service/app.py"))

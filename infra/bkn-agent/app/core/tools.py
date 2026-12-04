@@ -1,16 +1,11 @@
 import logging
+import re
 from typing import Any
 
-import aiohttp
 from langchain_core.tools import StructuredTool
-from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from app import evidence, observability
-from app.commons import locale
-from app.config import config
+from app import evidence, extension, observability
 from app.core import builtin_tools, context_loader
-from app.core.skills import normalize_skill_id
-from app.core.toolbox import _safe_name, load_toolbox_tools
 from app.errors import bad_request
 
 logger = logging.getLogger("bkn-agent.tools")
@@ -50,67 +45,46 @@ def _context_loader_allowed_tools(tool_refs: list[dict]) -> set[str] | None:
     return allow_list
 
 
-async def _trace_mcp_call(request, handler):
-    """At the transport boundary, bind the MCP call to the current tool operation."""
-    headers = locale.internal_request_headers(
-        {**(request.headers or {}), **observability.outbound_headers()}
-    )
-    return await handler(request.override(headers=headers))
+# LLM tool-name constraint, following the OpenAI function name rules.
+_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 
 
-def _mcp_connections(tool_refs: list[dict], account_id: str, account_type: str) -> dict[str, dict]:
-    """Explicit external MCP endpoints, the type=mcp entries of agent.tools.
-    Built-in platform tools do not come through here; they all load from an
-    execution-factory toolbox, see load_tools."""
-    headers = locale.internal_request_headers(
-        {"x-account-id": account_id, "x-account-type": account_type, **observability.outbound_headers()}
-    )
-    conns: dict[str, dict] = {}
-    for i, ref in enumerate(tool_refs):
-        kind = ref.get("type")
-        if kind == "mcp":
-            url = ref.get("url")
-            if not url:
-                raise bad_request("BknAgent.ToolRef.McpUrlMissing", ref=str(ref))
-            conns[ref.get("name") or f"mcp-{i}"] = {
-                "transport": "streamable_http",
-                "url": url,
-                "headers": headers,
-            }
-        elif kind in ("agent", "toolbox", "context_loader", "builtin"):
-            # agent-as-tool: see _agent_tool. toolbox: see _toolbox_tools.
-            # context_loader: see app/core/context_loader.py, whose endpoint
-            # comes from configuration and needs a handshake first.
-            # builtin: see app/core/builtin_tools.py, built in-process.
-            continue
-        else:
-            raise bad_request("BknAgent.ToolRef.UnknownType", ref=str(ref))
-    return conns
+def _safe_name(name: str, tool_id: str) -> str:
+    cleaned = _NAME_RE.sub("_", name or "")[:64]
+    if not re.search(r"[a-zA-Z0-9]", cleaned):
+        cleaned = f"tool_{tool_id[:8]}"
+    return cleaned
 
 
-async def _toolbox_tools(
-    tool_refs: list[dict], account_id: str, account_type: str
-) -> list[StructuredTool]:
-    """Load execution-factory toolboxes: only the explicit type=toolbox entries
-    of agent.tools, and a failure is an error.
-
-    There is no implicitly mounted default box. agent.tools is the complete tool
-    set, so declaring nothing means having no tools. "Load it when it is needed"
-    cannot work mechanically: tool calling requires every candidate tool to be
-    declared before the request goes out and the model may only choose from that
-    list, so narrowing has to happen at definition time, before loading.
-    """
-    box_ids: list[str] = []
+def _check_ref_types(tool_refs: list[dict]) -> None:
+    """Reject a ref type nothing knows. toolbox and mcp are known (Professional)
+    even where this edition cannot load them; see _split_paid_refs."""
     for ref in tool_refs:
-        if ref.get("type") == "toolbox":
-            box_id = ref.get("box_id")
-            if not box_id:
-                raise bad_request("BknAgent.ToolRef.BoxIdMissing", ref=str(ref))
-            box_ids.append(box_id)
-    tools: list[StructuredTool] = []
-    for box_id in dict.fromkeys(box_ids):
-        tools.extend(await load_toolbox_tools(box_id, account_id, account_type))
-    return tools
+        kind = ref.get("type")
+        if kind not in ("agent", "context_loader", "builtin", *extension.PAID_TOOL_TYPES):
+            raise bad_request("BknAgent.ToolRef.UnknownType", ref=str(ref))
+
+
+def _split_paid_refs(tool_refs: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Return (toolbox refs, mcp refs, the rest), skipping the paid refs this
+    edition cannot run.
+
+    An agent saved under Professional keeps its refs when the deployment drops to
+    Community; it must still run, so the paid refs are skipped with a logged
+    reason instead of failing the run.
+    """
+    toolbox = [r for r in tool_refs if r.get("type") == "toolbox"]
+    mcp = [r for r in tool_refs if r.get("type") == "mcp"]
+    rest = [r for r in tool_refs if r.get("type") not in extension.PAID_TOOL_TYPES]
+    if extension.mounts() is None and (toolbox or mcp):
+        logger.warning(
+            "[Tools] skipped %d toolbox and %d mcp tool reference(s): they need the "
+            "Professional edition, which is not available in this deployment",
+            len(toolbox),
+            len(mcp),
+        )
+        return [], [], rest
+    return toolbox, mcp, rest
 
 
 async def _agent_tool(
@@ -122,12 +96,13 @@ async def _agent_tool(
     from app import dao
     from app.core import runner
     from app.db import SessionLocal
+    from app.public_auth import get_served_agent
 
     agent_id = ref.get("agent_id")
     if not agent_id:
         raise bad_request("BknAgent.ToolRef.AgentIdMissing", ref=str(ref))
     async with SessionLocal() as session:
-        sub_agent = await dao.get_agent(session, agent_id)
+        sub_agent = await get_served_agent(session, agent_id)
     # Same door as /run (mode=task) and /invoke (published): otherwise a draft
     # or chat agent could be executed statelessly through a tool reference,
     # bypassing the semantics every other API entry point enforces.
@@ -196,32 +171,6 @@ def _derive_agent_tool_name(ref: dict, agent_name: str, agent_id: str) -> str:
     return _safe_name(raw_name, agent_id)
 
 
-def _read_skill_file_tool(account_id: str, account_type: str) -> StructuredTool:
-    async def read_skill_file(skill_id: str, path: str) -> str:
-        """Read an attached file from a mounted skill using progressive loading.
-
-        Use a skill_id and path listed for that skill in the system prompt.
-        """
-        sid = normalize_skill_id(skill_id)
-        url = f"{config.OPERATOR_INTEGRATION_BASE}/internal-v1/skills/{sid}/files/read"
-        headers = {"x-account-id": account_id, "x-account-type": account_type, **observability.outbound_headers()}
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-            # The field is rel_path, marked validate:"required" on the execution factory
-            # side; sending path instead answers 400.
-            async with session.post(url, json={"rel_path": path}, headers=headers) as resp:
-                if resp.status != 200:
-                    detail = (await resp.text())[:200]
-                    return f"read_skill_file failed: HTTP {resp.status} {detail}"
-                meta = await resp.json()
-            # Two hops, as in load_skills: the published surface returns a presigned URL, not the body
-            async with session.get(meta["url"]) as resp:
-                if resp.status != 200:
-                    return f"read_skill_file failed: object storage HTTP {resp.status}"
-                return await resp.text()
-
-    return StructuredTool.from_function(coroutine=read_skill_file, name="read_skill_file")
-
-
 async def load_tools(
     tool_refs: list[dict],
     account_id: str,
@@ -230,6 +179,9 @@ async def load_tools(
     parent_thread_id: str | None = None,
     skill_ids: list[str] | None = None,
 ) -> list[Any]:
+    _check_ref_types(tool_refs)
+    toolbox_refs, mcp_refs, _ = _split_paid_refs(tool_refs)
+    paid = extension.mounts()
     # Built-in tools come first so they win name collisions: they are the
     # platform's own and must not be displaced by an external tool of the same
     # name.
@@ -240,7 +192,11 @@ async def load_tools(
             if reason:
                 raise bad_request("BknAgent.ToolRef.BuiltinUnknown", ref=reason)
             tools.extend(builtin_tools.tools_for(ref))
-    tools.extend(await _toolbox_tools(tool_refs, account_id, account_type))
+    # Professional: execution-factory toolboxes. Only explicit type=toolbox
+    # entries are loaded and a failure is an error: agent.tools is the complete
+    # tool set, so declaring nothing means having no tools.
+    if paid is not None and toolbox_refs:
+        tools.extend(await paid.load_toolbox_tools(toolbox_refs, account_id, account_type))
     if context_loader.wanted(tool_refs):
         # Only use the session the caller (runner or graph) already opened; never
         # open one here.
@@ -260,28 +216,26 @@ async def load_tools(
         session = context_loader.current_session()
         if session is not None:
             tools.extend(session.tools(_context_loader_allowed_tools(tool_refs)))
-    conns = _mcp_connections(tool_refs, account_id, account_type)
-    if conns:
-        client = MultiServerMCPClient(conns, tool_interceptors=[_trace_mcp_call])
-        tools.extend(await client.get_tools())
+    if paid is not None and mcp_refs:
+        tools.extend(await paid.load_mcp_tools(mcp_refs, account_id, account_type))
     for ref in tool_refs:
         if ref.get("type") == "agent":
             tools.append(await _agent_tool(ref, account_id, account_type, depth, parent_thread_id))
 
-    # The built-in read_skill_file never grows a tools node on its own: it either
-    # rides along with existing tools or mounts once skills are declared, which
-    # are the only thing it can read. If an agent with no tools and no skills
-    # grew a tools node just for it, the model could still burn a turn on an
-    # empty tool call — exactly the shape of #447.
-    mount_skill_reader = bool(tools) or bool(skill_ids)
+    # Professional: the read_skill_file tool never grows a tools node on its own:
+    # it either rides along with existing tools or mounts once skills are
+    # declared, which are the only thing it can read. If an agent with no tools
+    # and no skills grew a tools node just for it, the model could still burn a
+    # turn on an empty tool call — exactly the shape of #447.
+    mount_skill_reader = paid is not None and (bool(tools) or bool(skill_ids))
 
     # Deduplicate name collisions, first one wins: builtin > toolbox > mcp > agent.
     # When mounted, read_skill_file claims its name up front: it is a first-class
     # part of skill loading and a design invariant, so a user tool of the same
     # name must not displace it — the user tool is dropped instead, with a
     # warning.
-    builtin = _read_skill_file_tool(account_id, account_type) if mount_skill_reader else None
-    seen: set[str] = {builtin.name} if builtin else set()
+    reader = paid.skill_reader_tool(account_id, account_type) if mount_skill_reader else None
+    seen: set[str] = {reader.name} if reader else set()
     deduped: list[Any] = []
     for t in tools:
         name = getattr(t, "name", None)
@@ -291,8 +245,8 @@ async def load_tools(
         if name:
             seen.add(name)
         deduped.append(t)
-    if builtin:
-        deduped.append(builtin)
+    if reader:
+        deduped.append(reader)
     return deduped
 
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
@@ -84,7 +85,7 @@ func (*MariaDBConnector) ClassifyQueryError(err error) error {
 	if errors.As(err, &driverErr) {
 		switch driverErr.Number {
 		case 1054: // ER_BAD_FIELD_ERROR
-			return interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterUnknownColumn, err)
+			return interfaces.NewDriverUnknownColumnError(interfaces.MySQLUnknownColumn(driverErr.Message), err)
 		case 1052, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221,
 			1222, 1241, 1271, 1473, 1582, 1583, 1584, 3028, 3029, 3065:
 			// 歧义/重复列、语法、分组、集合列数/嵌套/字符排序规则、函数参数和排序错误；不将连接或资源失效归为输入错误。
@@ -122,8 +123,14 @@ func (c *MariaDBConnector) ExecuteQuery(ctx context.Context, resource *interface
 		if err != nil {
 			return nil, err
 		}
-		if err := c.db.QueryRowContext(ctx, text, args...).Scan(&result.TotalCount); err != nil {
-			return nil, fmt.Errorf("failed to scan total: %w", c.ClassifyQueryError(err))
+		var total *int64
+		if err := c.db.QueryRowContext(ctx, text, args...).Scan(&total); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			otellog.LogWarn(ctx, "Resource row count is unavailable")
+		} else {
+			result.TotalCount = total
 		}
 	}
 	table.NormalizeQueryResult(result, resource, params)

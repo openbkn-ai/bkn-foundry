@@ -246,9 +246,10 @@ func (rts *relationTypeService) CreateRelationTypes(ctx context.Context, tx *sql
 	permission.TrackResourceParents(ctx, interfaces.RESOURCE_TYPE_RELATION_TYPE,
 		interfaces.RESOURCE_TYPE_KN, parentItems)
 
-	// Update.
+	// Update. Modify on these relation types was checked above, or by the trusted caller that marked
+	// the save prechecked, such as an event class saving its own system relation (#3462).
 	if len(updateRelationTypes) == 1 {
-		err = rts.updateRelationType(ctx, tx, updateRelationTypes[0], strictMode, false)
+		err = rts.updateRelationType(ctx, tx, updateRelationTypes[0], strictMode, false, true)
 		if err != nil {
 			return []string{}, err
 		}
@@ -659,13 +660,16 @@ func (rts *relationTypeService) UpdateRelationType(ctx context.Context, tx *sql.
 		[]*interfaces.RelationType{relationType}, nil); err != nil {
 		return err
 	}
-	return rts.updateRelationType(ctx, tx, relationType, strictMode, true)
+	return rts.updateRelationType(ctx, tx, relationType, strictMode, true, false)
 }
 
 // updateRelationType saves a relation type over the stored one. keepStoredDeclarations is set for an
-// interactive update; an overwrite import takes its file as the whole state.
+// interactive update; an overwrite import takes its file as the whole state. modifyChecked is set
+// when the caller has already checked modify on the relation type, so it is not checked again
+// here: CreateRelationTypes checks its updates as a batch, or skips them for a save its trusted
+// caller already authorized.
 func (rts *relationTypeService) updateRelationType(ctx context.Context, tx *sql.Tx,
-	relationType *interfaces.RelationType, strictMode bool, keepStoredDeclarations bool) error {
+	relationType *interfaces.RelationType, strictMode bool, keepStoredDeclarations bool, modifyChecked bool) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update relation type")
 	defer span.End()
 
@@ -679,11 +683,12 @@ func (rts *relationTypeService) updateRelationType(ctx context.Context, tx *sql.
 	if !exists {
 		return httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_RelationType_RelationTypeNotFound)
 	}
-	resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_RELATION_TYPE,
-		relationType.KNID, relationType.RTID)
-	err = rts.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_MODIFY})
-	if err != nil {
-		return err
+	if !modifyChecked {
+		resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_RELATION_TYPE,
+			relationType.KNID, relationType.RTID)
+		if err = rts.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_MODIFY}); err != nil {
+			return err
+		}
 	}
 	if keepStoredDeclarations {
 		stored, err := rts.rta.GetRelationTypeByID(ctx, relationType.KNID, relationType.Branch, relationType.RTID)
@@ -900,7 +905,15 @@ func (rts *relationTypeService) DeleteRelationTypesByIDs(ctx context.Context, tx
 		if err != nil {
 			logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 			span.SetStatus(codes.Error, "删除关系类概念索引失败")
-			return err
+
+			// Vega returns ordinary errors. Normalize them to HTTPError before propagating.
+			// Otherwise handler type assertions panic before headers are written and the gateway reports 502.
+			var httpErr *httperrors.HTTPError
+			if errors.As(err, &httpErr) {
+				return httpErr
+			}
+			return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+				berrors.BknBackend_RelationType_InternalError).WithErrorDetails(err.Error())
 		}
 	}
 	permission.TrackKNChildAuthorizationCleanup(ctx,
@@ -1347,7 +1360,7 @@ func (rts *relationTypeService) SearchRelationTypes(ctx context.Context,
 	return response, nil
 }
 
-func (rts *relationTypeService) GetTotal(ctx context.Context, filterCondition map[string]any) (total int64, err error) {
+func (rts *relationTypeService) GetTotal(ctx context.Context, filterCondition map[string]any) (*int64, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "logic layer: search relation type total ")
 	defer span.End()
 
@@ -1362,14 +1375,14 @@ func (rts *relationTypeService) GetTotal(ctx context.Context, filterCondition ma
 	datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
 	if err != nil {
 		span.SetStatus(codes.Error, "Search total documents count failed")
-		return total, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_RelationType_InternalError).
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_RelationType_InternalError).
 			WithErrorDetails(err.Error())
 	}
 
 	span.SetStatus(codes.Ok, "")
 
 	if datasetResp == nil {
-		return 0, nil
+		return nil, nil
 	}
 	return datasetResp.TotalCount, nil
 }
@@ -1423,7 +1436,7 @@ func (rts *relationTypeService) GetAllRelationTypesByKnID(ctx context.Context, k
 // Query in batches.
 func (rts *relationTypeService) GetTotalWithLargeRTIDs(ctx context.Context,
 	filterCondition map[string]any,
-	rtIDs []string) (int64, error) {
+	rtIDs []string) (*int64, error) {
 
 	total := int64(0)
 	for i := 0; i < len(rtIDs); i += interfaces.GET_TOTAL_CONCEPTID_BATCH_SIZE {
@@ -1434,20 +1447,20 @@ func (rts *relationTypeService) GetTotalWithLargeRTIDs(ctx context.Context,
 
 		batchIDs := rtIDs[i:end]
 		batchTotal, err := rts.GetTotalWithRTIDs(ctx, filterCondition, batchIDs)
-		if err != nil {
-			return 0, err
+		if err != nil || batchTotal == nil {
+			return nil, err
 		}
 
-		total += batchTotal
+		total += *batchTotal
 	}
 
-	return total, nil
+	return &total, nil
 }
 
 // Query the total count for specified relation type IDs.
 func (rts *relationTypeService) GetTotalWithRTIDs(ctx context.Context,
 	filterCondition map[string]any,
-	rtIDs []string) (int64, error) {
+	rtIDs []string) (*int64, error) {
 
 	// Build a filter condition containing the relation type ID filter.
 	rtIDCondition := map[string]any{
@@ -1470,13 +1483,7 @@ func (rts *relationTypeService) GetTotalWithRTIDs(ctx context.Context,
 		}
 	}
 
-	// Execute the count query.
-	total, err := rts.GetTotal(ctx, combinedCondition)
-	if err != nil {
-		return total, err
-	}
-
-	return total, nil
+	return rts.GetTotal(ctx, combinedCondition)
 }
 
 // Validate object types and data views referenced by relation types.

@@ -122,7 +122,7 @@ func TestProjectionLeavesTheLifecyclePairAlone(t *testing.T) {
 func TestCompactResultsGoOutAsTextWithTheReceiptInMeta(t *testing.T) {
 	t.Setenv("CONFIG_PROFILE", "../../infra/config")
 	client, _, _ := fakeTraceCore(t)
-	srv, _ := newMCPServerForProfile(client, "zh-CN", defaultPTCServicePort, compactProfile)
+	srv, _ := newMCPServerForProfile(client, "zh-CN", compactProfile)
 	req, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": toolKeySearchNativeTools, "arguments": map[string]any{

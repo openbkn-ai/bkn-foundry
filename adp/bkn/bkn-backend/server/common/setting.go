@@ -316,7 +316,10 @@ func SetVegaBackendSetting() {
 func SetAgentOperatorSetting() {
 	setting, ok := appSetting.DepServices[agentOperatorServiceName]
 	if !ok {
-		logger.Fatalf("service %s not found in depServices", agentOperatorServiceName)
+		// Execution Factory ships with the Professional edition and above. Without its entry
+		// there is no client: AgentOperatorUrl stays empty and the adapter reports it as unavailable.
+		appSetting.AgentOperatorUrl = ""
+		return
 	}
 
 	protocol := setting["protocol"].(string)

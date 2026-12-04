@@ -8,10 +8,12 @@ package filter_condition
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
@@ -258,6 +260,24 @@ func NewFilterCondition(ctx context.Context, cfg *interfaces.FilterCondCfg,
 		return condFactory.New(ctx, runtimeCfg, fieldsMap)
 	}
 	return cond, nil
+}
+
+// OptimizeSingleValueIn 将已校验的单值常量 IN 归一化为等值，保留值的原始类型。
+func OptimizeSingleValueIn(operation, valueFrom string, value any) (string, any) {
+	if operation != OperationIn || (valueFrom != "" && valueFrom != interfaces.ValueFrom_Const) {
+		return operation, value
+	}
+	values, ok := value.([]any)
+	if !ok || len(values) != 1 {
+		return operation, value
+	}
+	switch values[0].(type) {
+	case bool, string, json.Number, time.Time,
+		int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return OperationEqual, values[0]
+	default:
+		return operation, value
+	}
 }
 
 // NormalizeValueFrom applies the default value source and rejects sources that

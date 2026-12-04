@@ -22,12 +22,10 @@ info:
     proxy.
 
     Accepted resource type and operation pairs: `resource` with `view_detail` or `query_data`;
-    `tool_box`, `function`, `mcp` and `skill` with `execute`; `knowledge_base` with `query_data`.
-    Any other pair is rejected with 400. A `knowledge_base` source lets kb-api's read API serve a
-    knowledge base bound to the network to the network's proxy; its required `view_detail` is
-    derived from the registry and cannot be requested explicitly. A `skill`
-    source lets Context Loader read a Skill mounted on the network as the network's proxy; the
-    execution factory's Skill read accepts `execute`. Context Loader never runs a Skill as the proxy.
+    `knowledge_base` with `query_data`. Any other pair is rejected with 400. A `knowledge_base`
+    source lets kb-api's read API serve a knowledge base bound to the network to the network's
+    proxy; its required `view_detail` is derived from the registry and cannot be requested
+    explicitly.
 servers:
   - url: /api/safe/in/v1
 security: []
@@ -173,6 +171,36 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/InternalError'
+  /proxy-grant-sources/check-delta:
+    post:
+      tags: [Proxy grant sources]
+      operationId: checkProxyGrantSourceDelta
+      summary: Check only the sources touched by one KN mutation
+      description: |
+        Same retained-delegator and replacement rules as `check-batch`, but limited to the
+        bindings one mutation adds (`upserts`) or removes (`removals`). A delegator owned only by a
+        source being removed is not reused to authorize an upsert in the same transition. Only
+        `kn_proxy_binding` sources are accepted. The request does not change source or policy
+        state; denied upserts are returned in `denied_sources`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeltaCheckRequest'
+      responses:
+        '200':
+          description: The check completed; an empty denied_sources array means every upsert is allowed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchCheckResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /proxy-grant-sources/sync:
     post:
       tags: [Proxy grant sources]
@@ -196,6 +224,44 @@ paths:
       responses:
         '200':
           description: Synchronization completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /proxy-grant-sources/sync-delta:
+    post:
+      tags: [Proxy grant sources]
+      operationId: syncProxyGrantSourceDelta
+      summary: Apply one fenced source transition
+      description: |
+        Applies `upserts` and `removals` atomically, with the same validation and delegator
+        transfer rules as `sync` but only for the bindings named. Only `kn_proxy_binding`
+        sources are accepted, and `sync_generation` must be positive. The transition is fenced
+        twice: a generation below the stored one, or equal to it with a different
+        `target_snapshot_version`, returns 409 `BknSafe.ProxyGrant.StaleSync`; a higher
+        generation whose `base_snapshot_version` matches neither the stored snapshot version nor
+        `target_snapshot_version` returns 409 `BknSafe.ProxyGrant.SnapshotConflict`. A request
+        whose generation equals the stored one is a no-op. If one source cannot be established
+        or transferred, nothing is changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeltaSyncRequest'
+      responses:
+        '200':
+          description: Transition applied
           content:
             application/json:
               schema:
@@ -343,6 +409,62 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SourceSpec'
+    DeltaCheckRequest:
+      type: object
+      additionalProperties: false
+      required: [proxy_account_id, grantor_id]
+      properties:
+        proxy_account_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        grantor_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        upserts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceSpec'
+        removals:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceSpec'
+    DeltaSyncRequest:
+      type: object
+      additionalProperties: false
+      required: [proxy_account_id, grantor_id, sync_generation, target_snapshot_version]
+      properties:
+        proxy_account_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        grantor_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sync_generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Per-proxy monotonic fencing token.
+        base_snapshot_version:
+          type: string
+          maxLength: 80
+          description: Snapshot version the transition starts from.
+        target_snapshot_version:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Snapshot version after the transition.
+        upserts:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceSpec'
+        removals:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceSpec'
     ReconcileRequest:
       type: object
       additionalProperties: false
@@ -370,14 +492,14 @@ components:
       properties:
         resource_type:
           type: string
-          enum: [resource, tool_box, function, mcp, skill, knowledge_base]
+          enum: [resource, knowledge_base]
         resource_id:
           type: string
           minLength: 1
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data, execute]
+          enum: [view_detail, query_data]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]
@@ -425,14 +547,14 @@ components:
           type: string
         resource_type:
           type: string
-          enum: [resource, tool_box, mcp, skill, knowledge_base]
+          enum: [resource, knowledge_base]
         resource_id:
           type: string
           minLength: 1
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data, execute]
+          enum: [view_detail, query_data]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]
@@ -502,14 +624,14 @@ components:
       properties:
         resource_type:
           type: string
-          enum: [resource, tool_box, mcp, skill, knowledge_base]
+          enum: [resource, knowledge_base]
         resource_id:
           type: string
           minLength: 1
           maxLength: 257
         operation:
           type: string
-          enum: [view_detail, query_data, execute]
+          enum: [view_detail, query_data]
         source_type:
           type: string
           enum: [kn_proxy_binding, manual, admin]

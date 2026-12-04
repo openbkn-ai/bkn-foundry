@@ -27,6 +27,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/projectiongrant"
 	. "github.com/smartystreets/goconvey/convey"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
@@ -236,7 +237,7 @@ func Test_KnowledgeNetworkRestHandler_CreateKN(t *testing.T) {
 			So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
 		})
 
-		Convey("Detach policy persists a structurally valid tool property without dependency lookups\n", func() {
+		Convey("Detach policy keeps a cypher logic property whole and persists it without dependency lookups\n", func() {
 			portableKN := kn
 			portableKN.ObjectTypes = []*interfaces.ObjectType{{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
@@ -248,16 +249,16 @@ func Test_KnowledgeNetworkRestHandler_CreateKN(t *testing.T) {
 					PrimaryKeys: []string{"prop1"},
 					DisplayKey:  "prop1",
 					LogicProperties: []*interfaces.LogicProperty{{
-						Name: "forecast", Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL, DisplayName: "forecast",
+						Name: "forecast", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER, DisplayName: "forecast",
 						DataSource: &interfaces.ResourceInfo{
-							Type: interfaces.LOGIC_PROPERTY_TYPE_TOOL, BoxID: "box1", ToolID: "tool1",
+							Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER, Statement: "MATCH (n:object1) RETURN count(n)",
 						},
 					}},
 				},
 			}}
 			kns.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any(), false).
 				DoAndReturn(func(_ context.Context, imported *interfaces.KN, _ string, _ bool) (string, error) {
-					So(imported.ObjectTypes[0].LogicProperties[0].DataSource, ShouldBeNil)
+					So(imported.ObjectTypes[0].LogicProperties[0].DataSource.Statement, ShouldEqual, "MATCH (n:object1) RETURN count(n)")
 					return "kn1", nil
 				})
 
@@ -790,6 +791,16 @@ func Test_KnowledgeNetworkRestHandler_ListAuthorizationResources(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"total":1`) {
 		t.Fatalf("unexpected response: %s", w.Body.String())
 	}
+}
+
+func TestListActionAuthorizationResourcesWithoutActionTypeService(t *testing.T) {
+	_, _, engine, _ := newKNTestHandler(t)
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/bkn-backend/in/v1/authorization-resources?resource_type=action_type&parent_type=knowledge_network&parent_id=kn-1", nil)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, "response: %s", w.Body.String())
+	require.JSONEq(t, `{"entries":[],"total":0}`, w.Body.String())
 }
 
 func Test_KnowledgeNetworkRestHandler_ListAuthorizationResourcesRejectsUnsupportedSort(t *testing.T) {

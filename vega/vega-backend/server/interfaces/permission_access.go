@@ -52,6 +52,9 @@ const (
 	AUTHORIZATION_RESOURCE_NAME_MODIFY = "authorization.resource.name.modify"
 )
 
+// ErrInvalidSafeResponse 表示 bkn-safe 的响应无法解码。
+var ErrInvalidSafeResponse = errors.New("invalid bkn-safe response")
+
 var (
 	// COMMON_OPERATIONS is the set every authorization answer is asked to report
 	// on. It grants nothing by itself — a verb missing here is simply never

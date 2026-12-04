@@ -83,7 +83,6 @@ paths:
         "500": { $ref: "#/components/responses/InternalServerError" }
     post:
       summary: Create a semantic-understanding task
-      description: API resources are rejected with 400 after Catalog task_manage authorization, before sampling or task creation.
       requestBody:
         required: true
         content:

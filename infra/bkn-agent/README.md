@@ -7,8 +7,7 @@ Legacy management and service-call APIs remain internal. Version 0.2.1 adds user
 - Engine: LangGraph (Python)
 - Model: mf-model-api (OpenAI-compatible, cluster-internal `/api/private`; an empty model uses the platform default)
 - Agent features may resolve a user-visible `model_id` through the shared model-manager client, which verifies the caller's permission before returning trusted model metadata. Public executions (`model_id` on the request) and metric design use this capability per conversation; the choice does not change the built-in Agent's default model and cannot change within a thread. Configure `MF_MODEL_MANAGER_PUBLIC_BASE` if the in-cluster model-manager address differs from the default.
-- Tools: the Execution Factory toolbox is the unified tool plane. Context Loader tools are available only when declared; execution goes through operator-integration with identity headers forwarded. External MCP endpoints require explicit `type: "mcp"` references.
-- Skills: Execution Factory internal-v1 (`/skill/content` injection and progressive `/skill/files/read` access)
+- Tools: Community mounts `context_loader`, `builtin` and `agent` references only. From 0.2.2, `toolbox` references, external `type: "mcp"` references and Skill mounts (`skills`, the `read_skill_file` tool) are part of the Professional edition: their implementation is not in this repository and the Community image does not install it. See "Editions" below.
 - Storage: shared `openbkn` database, `agent_`-prefixed tables; migrations in `migrations/bkn-agent/`
 
 ## Run locally
@@ -62,7 +61,7 @@ The standard installer's override order is: chart/install defaults → installed
 
 Internal policy, configuration, heartbeat, and ACK use the existing `agent-observability-internal:8081` endpoint; they do not need an internal OAuth or signature Secret. Starting the publisher does not mean admission is enabled or events have been persisted: central policy, budgets, Kafka consumption, and Ledger/projections each retain their own contracts. A runtime Kafka/control initialization failure records the error type but allows Agent to start; restart after correcting persistent configuration. It does not fabricate events, bypass admission, or claim complete authentication records. Budgets and consumer settings are managed by their respective deployment configurations.
 
-**No tools by default:** `agent.tools` is the complete tool set. Zero declarations mean zero tools. To use tools, explicitly declare `type: "toolbox"`, `"mcp"`, or `"agent"` references in the Agent definition. A failed toolbox reference is an error, not a silent fallback. The built-in `read_skill_file` tool is attached only when a skill is declared or another tool is already installed; it cannot create a tools node on its own.
+**No tools by default:** `agent.tools` is the complete tool set. Zero declarations mean zero tools. To use tools, explicitly declare `type: "context_loader"`, `"builtin"` or `"agent"` references in the Agent definition (Professional adds `"toolbox"` and `"mcp"`; a failed toolbox reference is an error there, not a silent fallback).
 
 ## API
 
@@ -234,7 +233,7 @@ reads.
 
 `POST /api/bkn-agent/v1/executions` returns SSE; `GET /api/bkn-agent/v1/executions/{run_id}` reads run status and the committed result; `POST /api/bkn-agent/v1/executions/{run_id}/cancel` requests cancellation. All three require `Authorization: Bearer ...`. OAuth credentials are validated through Hydra, and `bak_` AppKeys through bkn-safe. These three routes also accept a `bex_` execution credential, which bkn-safe issues to a background run (such as a scenario regression) so it can go on for the person who started it after that person's sign-in lapses. bkn-safe verifies it, and the run acts as that person under their live permissions. It is accepted only for the knowledge network and Agent it was issued for (a different `context.kn_id` or `agent_id` returns 403 `BknAgent.Execution.Forbidden`), never on Agent settings or the metric designer, and it is forwarded to Context Loader like any other credential. External account headers are not accepted as identity. Dependency addresses are configured with `runtime.hydraAdminBase` / `HYDRA_ADMIN_BASE` and `runtime.bknSafeBase` / `BKN_SAFE_BASE`; the original caller credential is forwarded downstream.
 
-The API serves `studio_smart_qa`, `eval_assistant`, `cypher_generation`, and `graph_explorer`. Before use, an administrator must complete shared configuration and publish the Agent, and the caller must have the knowledge network's `view_detail` permission. Access follows the network's authorization alone: the Agent's own `use` permission is not checked. Downstream services continue to enforce actual data and action permissions. This API does not automatically publish an Agent, grant permissions, or modify defaults. The Eval assistant only proposes controlled workspace actions; the Eval service still validates and executes every state change.
+The API serves `studio_smart_qa`, `eval_assistant`, `cypher_generation`, `graph_explorer`, and `analysis_writer`. From 0.2.2, the Community built-in Agents are `studio_smart_qa`, `cypher_generation`, and the two semantic-understanding Agents. Every other built-in Agent (Eval, object metric design, the graph explorer, business provenance, and BKN projects) is part of the Professional edition: below it they are not listed, every route that names them, public or internal, returns 404 `BknAgent.NotFound`, and another Agent cannot mount them as a tool. Before use, an administrator must complete shared configuration and publish the Agent, and the caller must have the knowledge network's `view_detail` permission. Access follows the network's authorization alone: the Agent's own `use` permission is not checked. Downstream services continue to enforce actual data and action permissions. This API does not automatically publish an Agent, grant permissions, or modify defaults. The Eval assistant only proposes controlled workspace actions; the Eval service still validates and executes every state change.
 
 ```json
 {
@@ -279,3 +278,12 @@ no live migration is performed by this change. Do not replay unrelated deltas.
 When rolling back an existing installation, coordinate the previous project
 binary with its preserved prior Agent snapshot; a Prompt-head change alone does
 not select a task's pinned version.
+
+## Editions
+
+Community mounts `context_loader`, `builtin` and `agent` tools. `toolbox` references, external `mcp` references and Skill mounts are Professional:
+
+- Saving (`POST`/`PUT /agents`, import) an Agent that carries one returns 403 `BknAgent.Edition.ToolRefRequired` (`toolbox`, `mcp`) or `BknAgent.Edition.SkillRequired` (Skill mounts). The seeded Agents use only `context_loader` and `builtin`.
+- An Agent that already carries such a mount still runs: the paid mount is skipped and the reason is logged (`[Tools] skipped ... Professional edition`).
+- The implementation lives in a separate Python distribution in the enterprise repository. It plugs in through the `openbkn.ee` entry point group (`app/extension.py` is the socket) and answers to the deployment's licence: below Professional it behaves as Community. `scripts/check_no_ee_package.py` and the `ci-bkn-agent-community-image` workflow keep it out of this image.
+- `runtime.operatorIntegrationBase` (`OPERATOR_INTEGRATION_BASE`) is only read by the enterprise distribution and is empty by default.

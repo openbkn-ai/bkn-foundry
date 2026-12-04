@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -55,15 +58,48 @@ type Selection struct {
 	Message string
 }
 
-// SelectionError is a selection that failed: the check cannot decide anything.
+// SelectionError is a selection that failed: the check cannot decide anything. Unavailable says
+// a dependency could not answer for now, such as the network's proxy still catching up with the
+// last change: the same rule may select a moment later, so the rule is not at fault.
 type SelectionError struct {
-	Reason string
+	Reason      string
+	Unavailable bool
 }
 
 func (e *SelectionError) Error() string { return e.Reason }
 
 func selectionFailed(format string, args ...any) error {
 	return &SelectionError{Reason: fmt.Sprintf(format, args...)}
+}
+
+// dependencyFailed is a selection that failed because a dependency refused or could not answer:
+// what the selection was doing, then what the dependency said.
+func dependencyFailed(err error, format string, args ...any) error {
+	return &SelectionError{Reason: fmt.Sprintf(format, args...) + ": " + DependencyReason(err),
+		Unavailable: dependencyUnavailable(err)}
+}
+
+// dependencyUnavailable reports whether a dependency could not answer for now: it answered 502, 503
+// or 504, could not be reached, or did not answer in time. None of these says the rule is wrong.
+func dependencyUnavailable(err error) bool {
+	if errors.Is(err, interfaces.ErrDependencyUnavailable) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// A refused connection, a reset or a timeout on the way: no answer came back.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	switch httpErr.HTTPCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return false
 }
 
 // DependencyReason writes a dependency's refusal as its code and what it said, not as the raw
@@ -99,7 +135,7 @@ func (s *Selector) Select(ctx context.Context, knID, branch string, action *inte
 	}
 	subject, exists, err := s.Models.GetObjectType(ctx, knID, branch, action.ObjectTypeID)
 	if err != nil {
-		return nil, selectionFailed("read object type %s: %s", action.ObjectTypeID, DependencyReason(err))
+		return nil, dependencyFailed(err, "read object type %s", action.ObjectTypeID)
 	}
 	if !exists {
 		return nil, selectionFailed("the bound object type %s does not exist", action.ObjectTypeID)
@@ -351,7 +387,7 @@ func (s *Selector) byCondition(ctx context.Context, knID, branch string, conditi
 	}
 	if s.Queries != nil {
 		if err := s.Queries.AuthorizeObjectTypeQuery(ctx, knID, branch, subject.OTID); err != nil {
-			return nil, selectionFailed("read %s: %s", subject.OTID, DependencyReason(err))
+			return nil, dependencyFailed(err, "read %s", subject.OTID)
 		}
 	}
 	attributes := conditionProperties(condition, subject)
@@ -366,7 +402,7 @@ func (s *Selector) byCondition(ctx context.Context, knID, branch string, conditi
 		CommonQueryParameters: interfaces.CommonQueryParameters{RequiredFullProperties: dedupe(append(append([]string(nil), subject.PrimaryKeys...), attributes...))},
 	}, limit)
 	if err != nil {
-		return nil, selectionFailed("query %s by the condition: %s", subject.OTID, DependencyReason(err))
+		return nil, dependencyFailed(err, "query %s by the condition", subject.OTID)
 	}
 	rowFilter := objects.RowFilterApplied
 	selection := &Selection{Limited: objects.Incomplete || len(objects.Datas) > limit, RowFilterApplied: &rowFilter}

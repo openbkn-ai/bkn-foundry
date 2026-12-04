@@ -72,6 +72,14 @@ func toSQL(t *testing.T, connector *PostgresqlConnector, cond interfaces.FilterC
 
 // TestPostgresqlConnectorConvertFilterCondition 校验 LIKE 参数绑定仅转义模式字符，不额外转义 SQL 字面量。
 func TestPostgresqlConnectorConvertFilterCondition(t *testing.T) {
+	t.Run("singleton IN uses equality with the original integer", func(t *testing.T) {
+		value := json.Number("9007199254740993")
+		condition := mustNewCond(t, "age", "in", []any{value})
+		sql, args := toSQL(t, &PostgresqlConnector{}, condition)
+		assert.Equal(t, `("age" = $1)`, sql)
+		assert.Equal(t, []any{value.String()}, args)
+		assert.Equal(t, []any{value}, condition.(*filter_condition.InCond).Value)
+	})
 	t.Run("resource columns preserve full names with or without metadata", func(t *testing.T) {
 		for _, name := range []string{"tenant.id", " tenant.id ", "tenant.part.id", "tenant`id.part"} {
 			t.Run(name, func(t *testing.T) {

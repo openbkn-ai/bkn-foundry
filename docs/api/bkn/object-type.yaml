@@ -18,38 +18,21 @@ info:
     preflight instead of requiring the current editor to repeat the downstream permission.
     Missing bindings return 400; a current-user permission denial returns 403; controlled lookup
     failures return 502, and timeout/unavailable dependencies return 503. Downstream bodies are
-    never copied into the public response. Tool-backed logical properties use the same 400/502/503
+    never copied into the public response. Cypher logical properties use the same 400/502/503
     dependency classification.
+
+    Strict mode also refuses, with 400 `BknBackend.ObjectType.InvalidParameter`, a data property
+    whose `mapped_field.name` is not one of the resource's fields, listing each as
+    `property (field)`. Names match exactly, case included, as a SQL statement binds them. Only
+    resources read through SQL (a table or a logical view) are checked: a dataset or an index may
+    serve a mapped field that is not a top-level field of its schema. Creating, updating and
+    importing (BKN upload, knowledge network import) are checked over all data properties; the
+    data property update endpoint checks only the properties it submits.
 
     ### Event classes
 
-    `kinds` lists the platform behaviours of an object type, each configured by the field of the same
-    name. The one kind is `event`, from the professional edition up: the object type is an event class,
-    each of its objects an event of the network's event ledger (`kn-events.yaml`), configured by
-    `event`. Without the license, or on a platform without the event module, `event` is refused as an
-    unsupported kind, the same answer as for any unknown kind; event classes that exist are read and
-    deleted as before.
-
-    - The platform keeps an event class's `data_source` (a dataset that copies the class's events),
-      `data_properties` (the standard event properties), `logic_properties` (none), `primary_keys`
-      (`event_id`), `display_key` (`title`) and `incremental_key` (none). A create or update may leave
-      them out; written and different from what the platform keeps, they are refused with 400
-      `BknBackend.ObjectType.InvalidParameter`. Only the `display_name` and `comment` of a standard
-      property may differ.
-    - The platform keeps the relation type `{id}_subject` from the class to `event.subject`, made,
-      changed and deleted with the class. The relation type API and imports may not change it.
-    - `kinds` is fixed once the object type exists. `event.source` is fixed once the class exists. An
-      update that leaves `event` out keeps the stored configuration.
-    - `event.subject` must be an object type of the same branch with exactly one primary key, not the
-      class itself. The ID of an event class has at most 64 characters.
-    - A class that has events is not deleted: 409 `BknBackend.KnEvent.EventTypeInUse`. Deleting one
-      leaves its dataset in place.
-    - A class whose source is `rule` may have one record-event action type (`operation_config.type`
-      `event`, `action-type.yaml`), bound to `event.subject`, that records its checks on a schedule.
-      While it has one, the class is not deleted and its `event.subject` does not change: 409
-      `BknBackend.KnEvent.RecognizedByAction` (error_details: `{"event_type", "action_type_id", "change"}`).
-      A delete checks for events first, so a class that has events answers `EventTypeInUse` whether or
-      not an action type records it.
+    From 0.2.2 event classes (`kinds` containing `event`, configured by `event`) are part of the Professional
+    edition. The Community edition refuses `event` as an unsupported kind, the same answer as for any unknown kind.
 
     ### Refused declarations and references
 
@@ -70,7 +53,7 @@ info:
     ```
 
     Each issue has `rule` (the stable code below), the ID of the definition it concerns (`object_type_id`,
-    `relation_type_id` or `action_type_id`), `property` for a rule of one data property, `params` (the values the
+    or `relation_type_id`), `property` for a rule of one data property, `params` (the values the
     message is built from), `involved` (every definition a rule that spans definitions concerns, as `{kind, id}`;
     the first is the definition that refers first and the one named by the ID field) and `message` (the English
     text). A rule within one definition lists the first problem it finds. A rule that spans definitions
@@ -170,26 +153,19 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ListObjectTypes"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
+        "400":
+          description: A query parameter is not valid (BknBackend.ObjectType.InvalidParameter)
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
       summary: List object types
     post:
       requestBody:
@@ -217,12 +193,13 @@ paths:
                           - 10
               create object type:
                 value:
+                  entries:
                   - id: pod_with_logic_property
                     name: pod_with_logic_property
                     tags:
                       - event network
                       - topology
-                    comment: Pod information with a tool-backed logical property
+                    comment: Pod information with a Cypher-backed logical property
                     icon: ""
                     color: ""
                     branch: main
@@ -339,22 +316,21 @@ paths:
                         mapped_field:
                           name: _action
                     logic_properties:
-                      - name: tool_test
-                        display_name: tool_test
-                        type: tool
-                        comment: Pod tools
+                      - name: pod_peer_count
+                        display_name: pod_peer_count
+                        type: cypher
+                        comment: Pods sharing the same name
                         data_source:
-                          type: tool
-                          box_id: pod_toolbox
-                          tool_id: pod_tool
+                          type: cypher
+                          statement: |-
+                            MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                            WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                            RETURN count(q) AS peers
                         parameters:
-                          - name: tool_param1
+                          - name: id
                             value_from: property
                             value: id
-                          - name: tool_param2
-                            value_from: property
-                            value: pod_name
-                          - name: tool_param3
+                          - name: exclude
                             value_from: input
                             value: ""
                     primary_keys:
@@ -639,14 +615,13 @@ paths:
           in: path
           required: true
         - name: x-http-method-override
-          description: Override request headers
+          description: Override request header. Omitted or `POST` creates object types; `GET` searches them. Any other value is refused with 400.
           schema:
             enum:
               - POST
               - GET
             type: string
           in: header
-          required: true
         - name: branch
           description: Branch. Defaults to main.
           schema:
@@ -673,7 +648,7 @@ paths:
             default: normal
           in: query
         - name: strict_mode
-          description: Whether to validate dependency existence. Defaults to true. When unset, falls back to the deprecated validate_dependency.
+          description: Whether to validate dependency existence. Defaults to true.
           schema:
             type: boolean
             default: true
@@ -688,9 +663,6 @@ paths:
         "503":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyUnavailable"
         "201":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           content:
             application/json:
               schema:
@@ -712,7 +684,7 @@ paths:
                         tags:
                           - event network
                           - topology
-                        comment: Pod information with a tool-backed logical property
+                        comment: Pod information with a Cypher-backed logical property
                         icon: ""
                         color: ""
                         branch: main
@@ -955,23 +927,21 @@ paths:
                               - in
                               - not_in
                         logic_properties:
-                          - name: tool_test
-                            display_name: tool_test
-                            type: tool
-                            comment: Pod tools
+                          - name: pod_peer_count
+                            display_name: pod_peer_count
+                            type: cypher
+                            comment: Pods sharing the same name
                             data_source:
-                              type: tool
-                              box_id: pod_toolbox
-                              tool_id: pod_tool
-                              name: ""
+                              type: cypher
+                              statement: |-
+                                MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                                WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                                RETURN count(q) AS peers
                             parameters:
-                              - name: tool_param1
+                              - name: id
                                 value_from: property
                                 value: id
-                              - name: tool_param2
-                                value_from: property
-                                value: pod_name
-                              - name: tool_param3
+                              - name: exclude
                                 value_from: input
                                 value: ""
                         primary_keys:
@@ -989,7 +959,7 @@ paths:
                         tags:
                           - event network
                           - topology
-                        comment: Pod information with a tool-backed logical property
+                        comment: Pod information with a Cypher-backed logical property
                         icon: ""
                         color: ""
                         branch: main
@@ -1232,22 +1202,21 @@ paths:
                               - in
                               - not_in
                         logic_properties:
-                          - name: tool_test
-                            display_name: tool_test
-                            type: tool
-                            comment: Pod tools
+                          - name: pod_peer_count
+                            display_name: pod_peer_count
+                            type: cypher
+                            comment: Pods sharing the same name
                             data_source:
-                              type: tool
-                              box_id: pod_toolbox
-                              tool_id: pod_tool
+                              type: cypher
+                              statement: |-
+                                MATCH (p:pod_with_logic_property {id: $id}), (q:pod_with_logic_property)
+                                WHERE q.pod_name = p.pod_name AND q.pod_name <> $exclude
+                                RETURN count(q) AS peers
                             parameters:
-                              - name: tool_param1
+                              - name: id
                                 value_from: property
                                 value: id
-                              - name: tool_param2
-                                value_from: property
-                                value: pod_name
-                              - name: tool_param3
+                              - name: exclude
                                 value_from: input
                                 value: ""
                         primary_keys:
@@ -1292,17 +1261,13 @@ paths:
             type: string
           in: query
         - name: strict_mode
-          description: Whether to strictly validate dependencies. When true, validates external dependencies such as data views, embedding models, and tools used by logical properties. When false, skips this validation.
+          description: Whether to strictly validate dependencies. When true, validates external dependencies such as data views and embedding models. When false, skips this validation.
           schema:
             type: boolean
             default: true
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
         "400":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadRequest"
@@ -1318,10 +1283,6 @@ paths:
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyBadGateway"
         "503":
           $ref: "../_shared/errors.yaml#/components/responses/StrictDependencyUnavailable"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Update an object type
     parameters:
       - name: kn_id
@@ -1359,28 +1320,13 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         "200":
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
-            ETag:
-              $ref: "../_shared/kn-version.yaml#/components/headers/ETag"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ObjectTypeDetails"
           description: ok
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
       summary: Get object type details
     delete:
       parameters:
@@ -1391,7 +1337,7 @@ paths:
           in: path
           required: true
         - name: ob_ids
-          description: Object type ID
+          description: Object type IDs, separated by commas
           schema:
             type: array
             items:
@@ -1399,7 +1345,7 @@ paths:
           in: path
           required: true
         - name: force_delete
-          description: Whether to force deletion. Defaults to false. When false, returns an error if a relation type binds the object type; when true, deletes it without that validation.
+          description: Whether to force deletion. Defaults to false. When false, returns a 400 error if a relation type binds the object type; when true, deletes it without that validation.
           schema:
             type: boolean
             default: false
@@ -1410,31 +1356,31 @@ paths:
             type: string
             default: main
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/ExpectedDraftRevision"
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
+        "400":
+          description: |
+            BknBackend.ObjectType.ObjectTypeBoundByRelationType: without `force_delete=true`, a relation type is still bound to an object type to delete; `error_details` names the relation types. An invalid `force_delete` value answers BknBackend.ObjectType.InvalidParameter.
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "404":
+          description: A knowledge network or an object type to delete does not exist (BknBackend.KnowledgeNetwork.NotFound, BknBackend.ObjectType.ObjectTypeNotFound)
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
         "409":
           description: |
             BknBackend.ObjectType.StillReferenced: an object type to delete is still the lifecycle replaced_by of a deprecated object type
             that this request does not delete. `error_details.references` lists each reference; change or remove them
             first, or delete the referring definitions in the same request.
-
-            BknBackend.KnEvent.EventTypeInUse: an event class to delete has events; `error_details` is its ID.
-
-            On a versioned network the request also answers 409 `BknBackend.KNVersion.DefinitionModified` when `If-Match`
-            is stale, `BknBackend.KNVersion.DraftRevisionMismatch` when `expected_draft_revision` is stale, and
-            `BknBackend.KNVersion.VersioningDisabling` while versioning is being turned off.
           content:
             application/json:
               schema:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
       summary: Delete object types
     parameters:
       - name: kn_id
@@ -1451,6 +1397,66 @@ paths:
             type: string
         in: path
         required: true
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/mapping-schema:
+    get:
+      tags:
+        - ObjectType
+      summary: Read the bound resource fields for mapping
+      operationId: getObjectTypeMappingSchema
+      description: |
+        Requires view_detail and modify on the object type. Reads the resource saved on that
+        object type in the selected branch. If Vega denies the caller, the current published
+        binding can be read via the network proxy. A draft can reuse that grant only for the
+        same object and resource. Returns field metadata only.
+      parameters:
+        - name: kn_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: ot_ids
+          in: path
+          required: true
+          description: A single object type ID.
+          schema:
+            type: string
+        - name: branch
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The saved resource ID and its mapping fields.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resource_id, schema_definition]
+                properties:
+                  resource_id:
+                    type: string
+                  schema_definition:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, type, display_name, description]
+                      properties:
+                        name:
+                          type: string
+                        type:
+                          type: string
+                        display_name:
+                          type: string
+                        description:
+                          type: string
+        '403':
+          description: Object type access or resource schema access denied.
+        '404':
+          description: No saved object type or bound resource schema was found.
+        '502':
+          description: Resource schema dependency failed.
+        '503':
+          description: Proxy or resource schema dependency unavailable.
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/sample-data:
     get:
       tags:
@@ -1483,7 +1489,7 @@ paths:
             default: main
           in: query
         - name: limit
-          description: Number of returned entries. Defaults to 20.
+          description: Number of returned entries. Defaults to 20; a value of 0 or less is read as 20 and a value above 100 as 100.
           schema:
             type: integer
             default: 20
@@ -1495,27 +1501,18 @@ paths:
             default: 0
           in: query
         - name: need_total
-          description: Whether to return total_count. Defaults to true.
+          description: Whether to attempt to get the total count. Defaults to true.
           schema:
             type: boolean
             default: true
           in: query
         - name: search_after
-          description: Deep-pagination cursor, separated by commas. When provided, offset is ignored.
+          description: Deep-pagination cursor, a JSON array such as `[1,"a"]`; a value that is not a JSON array is refused with 400. When provided, offset is ignored.
           schema:
             type: string
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/KnVersion"
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/DraftRevision"
       responses:
         '200':
-          headers:
-            X-Kn-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnVersion"
-            X-Kn-Running-Version:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnRunningVersion"
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: ok
           content:
             application/json:
@@ -1544,24 +1541,28 @@ paths:
                       type: object
                       additionalProperties: true
                   total_count:
-                    description: Total count. Omitted when need_total is false.
+                    description: Total count when available. A known zero is returned as 0. Omitted when unrequested or unavailable.
                     type: integer
                     format: int64
         '400':
-          description: Invalid request parameters
+          description: |
+            Invalid request parameters or a resource query rejected by Vega with a known validation error.
+            `BknBackend.ObjectType.InvalidParameter` may include a diagnostic in `error_details`.
           content:
             application/json:
               schema:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
         '401':
           description: Unauthorized
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/ReadConflict"
-        "410":
-          $ref: "../_shared/kn-version.yaml#/components/responses/VersionPurged"
+        '500':
+          description: Sample data query failed.
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
   /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}:
     put:
-      description: Requires effective `modify` on `object_type:{kn_id}/{ob_id}`. Before the write, `strict_mode` controls request validation for vector-index embedding-model dependencies; it never bypasses authorization.
+      description: Requires effective `modify` on `object_type:{kn_id}/{ob_id}`. Before the write, `strict_mode` controls request validation for vector-index embedding-model dependencies and submitted mapped fields; it never bypasses authorization.
       parameters:
         - name: branch
           description: Branch. Uses main when omitted.
@@ -1569,12 +1570,11 @@ paths:
             type: string
           in: query
         - name: strict_mode
-          description: Whether to strictly validate the embedding model dependency for vector indexes. Defaults to true. When true and submitted data properties enable vector indexes, verifies that the model exists, has the embedding type, and has valid dimensions and parameters. When false, skips the model-service call. Request JSON index configuration validation still applies.
+          description: Whether to strictly validate the embedding model dependency for vector indexes and the submitted mapped fields. Defaults to true. When true and submitted data properties enable vector indexes, verifies that the model exists, has the embedding type, and has valid dimensions and parameters. When true, a submitted property whose mapped field the bound SQL resource does not have is refused with 400; a resource that cannot be read leaves that check out. When false, skips the model-service call and the mapped-field check. Request JSON index configuration validation still applies.
           schema:
             type: boolean
             default: true
           in: query
-        - $ref: "../_shared/kn-version.yaml#/components/parameters/IfMatch"
       requestBody:
         content:
           application/json:
@@ -1583,9 +1583,6 @@ paths:
         required: true
       responses:
         "204":
-          headers:
-            X-Kn-Draft-Revision:
-              $ref: "../_shared/kn-version.yaml#/components/headers/XKnDraftRevision"
           description: Updated successfully
         "404":
           description: Object type not found on the requested branch (BknBackend.ObjectType.ObjectTypeNotFound)
@@ -1593,10 +1590,6 @@ paths:
             application/json:
               schema:
                 $ref: "../_shared/errors.yaml#/components/schemas/Error"
-        "428":
-          $ref: "../_shared/kn-version.yaml#/components/responses/PreconditionRequired"
-        "409":
-          $ref: "../_shared/kn-version.yaml#/components/responses/DefinitionModified"
       summary: Update data properties
     parameters:
       - name: kn_id
@@ -1622,10 +1615,10 @@ paths:
       summary: Validate object types
       description: |
         Validates concept dependency existence only and does not write data. Use it for pre-import checks or batch self-checks.
-        When strict_mode is true, validates dependencies such as data views, vector-index embedding models, tools used by logical properties, and concept groups.
+        When strict_mode is true, validates dependencies such as data views, vector-index embedding models, and concept groups.
 
         For same-batch references, such as a relation type referencing an object type that has not been persisted, single-type validation recognizes only persisted resources in strict mode when the request cannot include the referenced definition.
-        In that case, use full knowledge-network validation with the same structure as the create API, or concept-group validation with nested object_types, relation_types, and action_types. The server derives BatchIDIndex from the submitted JSON, making entries visible within the same create transaction.
+        In that case, use full knowledge-network validation with the same structure as the create API, or concept-group validation with nested object_types and relation_types. The server derives BatchIDIndex from the submitted JSON, making entries visible within the same create transaction.
         Relation-mapping validation requires object type data properties. If a batch declares only object type IDs without property definitions, existence validation may pass while mapping-rule validation is reduced.
 
         Response: HTTP 200 with valid set to true indicates success. Ordinary model validation failures use valid=false and detail. Strict dependency failures return the documented 400/403/502/503 error envelope, whose error_details includes a safe dependency_kind.
@@ -1841,6 +1834,17 @@ components:
             field or the resource schema was not read.
           type: boolean
           readOnly: true
+        mapped_field_missing:
+          description: |
+            true when the bound resource's own fields no longer include `mapped_field.name`, matched exactly
+            with case, so reading the property fails until it is mapped again: the field was renamed at the
+            source, or the resource was scanned again and the name changed. Projected from the resource schema
+            while responding, only for resources read through SQL (a table or a logical view). Read-only: it
+            is not accepted in requests or stored with the definition. Returned by the detail and search
+            endpoints; omitted when the mapping holds, the property has no mapped field, or the resource
+            schema was not read or cannot tell.
+          type: boolean
+          readOnly: true
     ObjectTypeIndexStatus:
       description: |
         Whether the object type's bound Vega resource index can currently be used. It is projected from the
@@ -2031,8 +2035,7 @@ components:
       required:
         - name
         - display_name
-        - data_source
-        - parameters
+        - type
       type: object
       properties:
         name:
@@ -2043,22 +2046,22 @@ components:
           maxLength: 128
           type: string
         type:
-          description: Logical property type. Only tool is supported; object metrics are independent instance-set resources.
+          description: Logical property type. Only cypher is supported, one read-only Cypher statement on the object type. The retired tool type is rejected on save and import. Object metrics are independent instance-set resources.
           type: string
-          enum: [tool]
+          enum: [cypher]
         comment:
           description: Property description
           type: string
         data_source:
           $ref: "#/components/schemas/LogicSource"
-          description: Logical source
+          description: Logical source. Required when `strict_mode` is true; with `strict_mode=false` it may be left out, but a data source that is given must be complete.
         parameters:
-          description: Parameters required by the logic
+          description: Parameters required by the logic. Every `$name` of the statement needs one, and every parameter must be used by the statement
           type: array
           items:
             $ref: "#/components/schemas/Parameter"
         analysis_dimensions:
-          description: Optional analysis dimensions exposed by the tool-backed property.
+          description: Optional analysis dimensions exposed by the property.
           type: array
           items:
             $ref: "#/components/schemas/AnalysisDim"
@@ -2143,7 +2146,6 @@ components:
     ReqObjectType:
       description: Object type creation information
       required:
-        - branch
         - name
         - primary_keys
         - display_key
@@ -2180,16 +2182,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: |
-            Platform behaviours of the object type, each configured by the field of the same name. The one kind is
-            `event`: the object type is an event class (see "Event classes" above). Fixed once the object type exists.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags used for business identification
           type: array
@@ -2240,7 +2232,6 @@ components:
         - primary_keys
         - display_key
         - data_properties
-        - branch
       type: object
       properties:
         name:
@@ -2268,16 +2259,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: |
-            Platform behaviours of the object type, each configured by the field of the same name. The one kind is
-            `event`: the object type is an event class (see "Event classes" above). Fixed once the object type exists.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags used for business identification
           type: array
@@ -2355,31 +2336,24 @@ components:
           description: Analysis dimension description, consistent with the view field description
           type: string
     LogicSource:
-      description: Data source
+      description: |
+        The logic property's Cypher statement. It starts from the current instance by primary key (`$id`, or one
+        parameter per key for a composite key), is read-only, returns exactly one column, and yields at most one row
+        whose value is a scalar. No row is null; more than one row is an error. Every `$name` in the statement is
+        bound by `parameters`, and every parameter is used by the statement. The statement is checked on save: parse,
+        read-only, parameter binding always; with `strict_mode=true` also the explain plan against the network, which
+        is deferred when the statement names concepts that are not in the network yet.
       required:
         - type
-        - box_id
-        - tool_id
+        - statement
       type: object
       properties:
         type:
           description: Data source type
-          enum: [tool]
+          enum: [cypher]
           type: string
-        id:
-          description: Optional external source ID.
-          type: string
-        box_id:
-          description: Toolbox ID. Required when type is tool.
-          type: string
-        tool_id:
-          description: Tool ID. Required when type is tool.
-          type: string
-        result_path:
-          description: Optional JSONPath for the tool response. Configurable when type is tool; the full response is returned when omitted.
-          type: string
-        name:
-          description: Name. Returned when retrieving details.
+        statement:
+          description: One read-only Cypher statement.
           type: string
     ObjectTypeSummary:
       description: Lightweight object type projection returned by list endpoints. Property definitions and primary keys are available from the detail endpoint.
@@ -2428,14 +2402,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: Platform behaviours of the object type; left out for a plain object type. `event` is an event class.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags. May be empty.
           type: array
@@ -2509,7 +2475,6 @@ components:
         - data_source
         - primary_keys
         - display_key
-        - type
         - module_type
         - branch
         - color
@@ -2550,14 +2515,6 @@ components:
               type: string
             replaced_by:
               type: string
-        kinds:
-          description: Platform behaviours of the object type; left out for a plain object type. `event` is an event class.
-          type: array
-          items:
-            type: string
-            enum: [event]
-        event:
-          $ref: "#/components/schemas/ObjectTypeEvent"
         tags:
           description: Tags. May be empty.
           type: array
@@ -2683,33 +2640,6 @@ components:
               description: Index status update time
               type: integer
               format: int64
-    ObjectTypeEvent:
-      description: |
-        Configuration of the event kind: the object type is an event class. Required when `kinds` lists `event`, refused
-        otherwise.
-      type: object
-      required: [source, subject]
-      additionalProperties: false
-      properties:
-        source:
-          description: "`rule`: a rule finds the events; `report`: people and applications report them. Fixed once the class exists."
-          type: string
-          enum: [rule, report]
-        subject:
-          description: ID of the object type the events are about, with exactly one primary key; not the class itself.
-          type: string
-        severity:
-          description: Default severity of the class's events.
-          type: string
-          maxLength: 16
-        merge_hours:
-          description: Window, in hours, in which a report about the same object is a duplicate. 0 or absent merges nothing.
-          type: number
-          minimum: 0
-        handling_note:
-          description: What to do about an event of the class.
-          type: string
-          maxLength: 500
     ConceptGroup:
       description: Concept groups
       required:
@@ -2787,7 +2717,6 @@ components:
     ObjectTypeSearchResponse:
       description: Object type search result
       required:
-        - type
         - entries
       type: object
       properties:
@@ -2797,11 +2726,15 @@ components:
           items:
             $ref: "#/components/schemas/ObjectTypeDetail"
         total_count:
-          description: Total count
+          description: Total count when available. A known zero is returned as 0.
           type: integer
         next_cursor:
           description: Opaque continuation cursor. Return it as cursor on the next page.
           type: string
+        overall_ms:
+          description: Always 0; the server does not fill it.
+          type: integer
+          format: int64
     Parameter4Operator:
       description: Logical parameters
       required:
@@ -2823,14 +2756,14 @@ components:
           enum:
             - property
             - input
+            - const
           type: string
         value:
-          description: Parameter value. When value_from is property, provide the object type data property name; when it is input, omit this field.
-          type: string
+          description: Parameter value. When value_from is property, provide the object type data property name; when it is const, the constant (required, not null); when it is input, omit this field.
     Parameter:
       allOf:
         - $ref: "#/components/schemas/Parameter4Operator"
-      description: Tool-backed logical-property parameter.
+      description: Logical-property parameter, bound to `$<name>` in the Cypher statement.
       type: object
     KeywordConfig:
       title: Root Type for KeywordConfig
@@ -3259,7 +3192,7 @@ components:
           description: Number of returned entries. Defaults to 10. Range is 1 to 10000.
           type: integer
         need_total:
-          description: Whether a total count is needed. Defaults to false.
+          description: Whether to attempt to get the total count. Defaults to false.
           type: boolean
         exclude_deprecated:
           description: |-
@@ -3291,7 +3224,7 @@ components:
           description: Number of returned entries. Defaults to 10. Range is 1 to 10000.
           type: integer
         need_total:
-          description: Whether a total count is needed. Defaults to false.
+          description: Whether to attempt to get the total count. Defaults to false.
           type: boolean
         exclude_deprecated:
           description: |-
