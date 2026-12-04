@@ -115,6 +115,8 @@ observability:
     otlpEndpoint: otelcol-contrib:4318
     logEnabled: "true"
     traceEnabled: "true"
+    # Trace sampling rate in (0, 1]. Invalid values fall back to 1.0.
+    traceSamplingRate: "1.0"
     metricEnabled: "false"
     logExporter: "http"
     traceProvider: "http"

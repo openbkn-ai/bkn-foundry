@@ -78,6 +78,10 @@
             "logEnabled" : {
                 "type": "string",
                 "title": "Whether to send logs to the data platform; accepts true or false"
+            },
+            "traceSamplingRate": {
+                "type": "string",
+                "title": "Trace sampling rate in (0, 1]; invalid values fall back to 1.0"
             }
         }
     },
