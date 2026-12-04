@@ -160,6 +160,17 @@ func TestOfferKnVersionOnlyOnNetworkTools(t *testing.T) {
 	}
 }
 
+func TestWithoutKnVersionUndoesOfferKnVersion(t *testing.T) {
+	base := []byte(`{"properties":{"kn_id":{"type":"string"}},"required":["kn_id"],"type":"object"}`)
+	stripped := WithoutKnVersion(OfferKnVersion(base))
+	if string(stripped) != string(base) {
+		t.Fatalf("stripped = %s, want %s", stripped, base)
+	}
+	if got := WithoutKnVersion(base); string(got) != string(base) {
+		t.Fatalf("a schema without kn_version changed: %s", got)
+	}
+}
+
 func knvResultText(res *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, c := range res.Content {

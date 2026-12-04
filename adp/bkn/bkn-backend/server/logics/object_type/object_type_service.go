@@ -117,6 +117,18 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 			_, controlledLookup := interfaces.VerifiedDependencyAccount(lookupCtx, "resource", objectType.DataSource.ID,
 				interfaces.OPERATION_TYPE_VIEW_DETAIL)
 			res, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+			if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden &&
+				!interfaces.HasVerifiedDependencySources(lookupCtx) && objectType.OTID != "" &&
+				ots.canReadMappingSchemaByProxy(ctx, objectType.KNID, objectType.Branch) {
+				// A mapping edit can validate its saved binding through the same schema read as
+				// the editor. A proposed replacement still needs the caller's own resource access.
+				if stored, bindingErr := ots.mappingObjectType(ctx, objectType.KNID, objectType.Branch, objectType.OTID); bindingErr == nil &&
+					stored.DataSource.ID == objectType.DataSource.ID {
+					if schema, proxyErr := ots.readMappingSchemaByProxy(ctx, stored); proxyErr == nil {
+						res, err = schema, nil
+					}
+				}
+			}
 			if err != nil {
 				detailKey := "ResourceLookupFailed"
 				if kind, ok := logics.DependencyErrorKind(err); ok && kind == interfaces.DependencyNotFound {
@@ -884,6 +896,103 @@ func (ots *objectTypeService) loadObjectTypeSummaryAccounts(ctx context.Context,
 			berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())
 	}
 	return nil
+}
+
+// GetObjectTypeMappingSchema reads only the saved resource binding and projects its fields for mapping.
+func (ots *objectTypeService) GetObjectTypeMappingSchema(ctx context.Context, knID, branch, otID string) (*interfaces.ObjectTypeMappingSchema, error) {
+	bound, err := ots.mappingObjectType(ctx, knID, branch, otID)
+	if err != nil {
+		return nil, err
+	}
+	resource, err := ots.vbs.GetResourceSchema(ctx, bound.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	userScoped := true
+	if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden {
+		resource, err = ots.readMappingSchemaByProxy(ctx, bound)
+		userScoped = false
+	}
+	notFound := httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound).
+		WithErrorDetails("bound resource schema not found")
+	if err != nil {
+		return nil, logics.MapDependencyError(ctx, err, userScoped, notFound, berrors.BknBackend_ObjectType_InternalError)
+	}
+	if resource == nil {
+		return nil, notFound
+	}
+	fields := make([]interfaces.ObjectTypeMappingField, 0, len(resource.SchemaDefinition))
+	for _, field := range resource.SchemaDefinition {
+		if field != nil {
+			fields = append(fields, interfaces.ObjectTypeMappingField{
+				Name: field.Name, Type: field.Type, DisplayName: field.DisplayName, Description: field.Description,
+			})
+		}
+	}
+	return &interfaces.ObjectTypeMappingSchema{ResourceID: bound.DataSource.ID, Fields: fields}, nil
+}
+
+func (ots *objectTypeService) mappingObjectType(ctx context.Context, knID, branch, otID string) (*interfaces.ObjectType, error) {
+	if err := permission.ValidateKNChildAuthorizationIDs(ctx, knID, []string{otID}); err != nil {
+		return nil, err
+	}
+	resource := interfaces.KNChildPermissionResource(interfaces.RESOURCE_TYPE_OBJECT_TYPE, knID, otID)
+	if err := ots.ps.CheckPermission(ctx, resource, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL, interfaces.OPERATION_TYPE_MODIFY}); err != nil {
+		return nil, err
+	}
+	bound, err := ots.ota.GetObjectTypeByID(ctx, nil, knID, branch, otID)
+	if err != nil {
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) {
+			return nil, httpErr
+		}
+		common.LogSafeError(ctx, "Load object type mapping binding failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_ObjectType_InternalError)
+	}
+	if bound == nil || bound.DataSource == nil || bound.DataSource.Type != interfaces.DATA_SOURCE_TYPE_RESOURCE || bound.DataSource.ID == "" {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_ObjectType_ObjectTypeNotFound).
+			WithErrorDetails("object type has no bound resource")
+	}
+	return bound, nil
+}
+
+func (ots *objectTypeService) canReadMappingSchemaByProxy(ctx context.Context, knID, branch string) bool {
+	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	return caller.ID != "" && caller.Type != "" && ots.knProxyResolver() != nil &&
+		(branch == interfaces.DRAFT_BRANCH || logics.ProxyCoversBranch(ctx, knID, branch))
+}
+
+func (ots *objectTypeService) readMappingSchemaByProxy(ctx context.Context, bound *interfaces.ObjectType) (*interfaces.VegaResource, error) {
+	denied := httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+		WithErrorDetails("no published proxy grant for this object type and resource")
+	if !ots.canReadMappingSchemaByProxy(ctx, bound.KNID, bound.Branch) {
+		return nil, denied
+	}
+	// Drafts can reuse only the exact binding already in the synchronized published snapshot.
+	binding := interfaces.KNProxyBinding{
+		ChildType: interfaces.MODULE_TYPE_OBJECT_TYPE, ChildID: bound.OTID,
+		TargetType: proxyTargetTypeResource, TargetID: bound.DataSource.ID, Operation: interfaces.OPERATION_TYPE_VIEW_DETAIL,
+	}
+	mapping, resolved, err := ots.knProxyResolver().ResolveKNProxyBindings(ctx, bound.KNID, []interfaces.KNProxyBinding{binding})
+	if err != nil {
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) && (httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyMappingNotFound ||
+			httpErr.ErrorCode == berrors.BknBackend_KnowledgeNetwork_ProxyDisabled) {
+			return nil, denied
+		}
+		return nil, err
+	}
+	if mapping == nil || mapping.KNID != bound.KNID || strings.TrimSpace(mapping.ProxyAccountID) == "" ||
+		mapping.ProxyAccountType != interfaces.KNProxyAccountTypeApp ||
+		!slices.ContainsFunc(resolved, func(candidate interfaces.KNProxyBinding) bool {
+			return proxyBindingKey(candidate) == proxyBindingKey(binding)
+		}) {
+		return nil, denied
+	}
+	proxy := interfaces.AccountInfo{ID: mapping.ProxyAccountID, Type: mapping.ProxyAccountType}
+	resource, err := ots.vbs.GetResourceSchema(context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, proxy),
+		binding.TargetID, binding.Operation)
+	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	logger.Infof("KN proxy mapping schema read: caller_id=%s kn_id=%s object_type_id=%s proxy_account_id=%s resource_id=%s error=%s",
+		caller.ID, bound.KNID, bound.OTID, proxy.ID, binding.TargetID, common.SafeErrorSummary(err))
+	return resource, err
 }
 
 func (ots *objectTypeService) GetObjectTypesByIDs(ctx context.Context, tx *sql.Tx,

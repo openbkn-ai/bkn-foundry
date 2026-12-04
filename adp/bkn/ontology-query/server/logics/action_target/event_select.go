@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -77,8 +79,18 @@ func dependencyFailed(err error, format string, args ...any) error {
 		Unavailable: dependencyUnavailable(err)}
 }
 
-// dependencyUnavailable reports whether a dependency answered that it cannot serve for now.
+// dependencyUnavailable reports whether a dependency could not answer for now: it answered 502, 503
+// or 504, could not be reached, or did not answer in time. None of these says the rule is wrong.
 func dependencyUnavailable(err error) bool {
+	if errors.Is(err, interfaces.ErrDependencyUnavailable) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// A refused connection, a reset or a timeout on the way: no answer came back.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
 	var httpErr *httperrors.HTTPError
 	if !errors.As(err, &httpErr) {
 		return false

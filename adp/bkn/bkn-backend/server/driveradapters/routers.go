@@ -203,6 +203,7 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiV1.PUT("/knowledge-networks/:kn_id/object-types/:ot_id/data_properties/:property_names", r.verifyJsonContentType(), r.UpdateDataProperties)
 	apiV1.GET("/knowledge-networks/:kn_id/object-types", r.ListObjectTypesByEx) // The path uses the plural parameter name but accepts one ID only.
 	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/sample-data", r.GetObjectTypeSampleDataByEx)
+	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/mapping-schema", r.GetObjectTypeMappingSchema)
 	apiV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids", r.GetObjectTypesByEx) // The path uses the plural parameter name but accepts one ID only.
 
 	// Relation types.
