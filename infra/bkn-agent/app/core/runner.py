@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from typing import Any, Optional
 
 from langchain.agents import create_agent
@@ -18,6 +19,7 @@ from app.errors import err
 from app.models import AgentOut
 
 MAX_AGENT_DEPTH = 3
+logger = logging.getLogger(__name__)
 
 # In-process references to background tasks, held to keep them from being
 # garbage collected. Crash-recovery semantics (pending/running tasks marked
@@ -298,7 +300,13 @@ async def execute_task(task_id: str, agent: AgentOut, req_input: dict, account_i
 def submit_task(task_id: str, agent: AgentOut, req_input: dict, account_id: str, account_type: str) -> None:
     task = asyncio.create_task(execute_task(task_id, agent, req_input, account_id, account_type))
     _background.add(task)
-    task.add_done_callback(_background.discard)
+    def finished(done: asyncio.Task) -> None:
+        _background.discard(done)
+        if not done.cancelled() and (error := done.exception()) is not None:
+            # Database errors can contain statement parameters, including task data.
+            logger.error("Task failed to finish: task_id=%s error_type=%s", task_id, type(error).__name__)
+
+    task.add_done_callback(finished)
 
 
 async def _emit_task_evidence(

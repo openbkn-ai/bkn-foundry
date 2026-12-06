@@ -11,6 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
+from sqlalchemy import text
 
 from app import dao
 from app.core import llm, runner, tools
@@ -361,4 +362,50 @@ def test_finished_task_reports_its_tokens(monkeypatch):
             # structured call ran too: both are counted.
             assert (task["input_tokens"], task["output_tokens"], task["model_calls"]) == (1300, 340, 2)
             assert task["unmetered_calls"] is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [62952, 63934, 65535, 80000])
+def test_failed_task_persists_utf8_detail_and_survives_recovery(monkeypatch, caplog, size):
+    from app.core.structured import StructuredOutputError
+
+    prefix = "StructuredOutputError: 'coverage' is a required property. "
+    sample = "错🙂"
+    remaining = size - len(prefix.encode())
+    detail = prefix + sample * (remaining // len(sample.encode())) + "x" * (remaining % len(sample.encode()))
+
+    async def run():
+        async with environment(monkeypatch) as (client, factory, _):
+            await seed_versions(factory)
+            # SQLite does not enforce the TEXT byte limit. Reproduce the MariaDB
+            # write failure in the route's database without requiring a live server.
+            async with factory() as session:
+                await session.execute(text("""
+                    CREATE TRIGGER enforce_task_failure_detail_limit
+                    BEFORE UPDATE OF f_failure_detail ON t_agent_task
+                    WHEN length(CAST(NEW.f_failure_detail AS BLOB)) > 65535
+                    BEGIN SELECT RAISE(ABORT, 'failure detail too long'); END
+                """))
+                await session.commit()
+
+            monkeypatch.setattr(runner, "SessionLocal", factory)
+            monkeypatch.setattr(runner, "run_agent_once", AsyncMock(
+                side_effect=StructuredOutputError(detail.removeprefix("StructuredOutputError: "))
+            ))
+            response = await client.post(f"/api/bkn-agent/v1/invoke/{AGENT}", json={"message": "Extract"}, headers=HEADERS)
+            task_id = response.json()["task_id"]
+            async with factory() as session:
+                assert await dao.recover_stale_tasks(session) == 0
+            saved = await client.get(f"/api/bkn-agent/v1/tasks/{task_id}", headers=HEADERS)
+            assert saved.status_code == 200
+            assert saved.json()["status"] == "failed"
+            error = saved.json()["failure_detail"]
+            assert error.startswith(prefix)
+            assert len(error.encode()) <= 65535
+            if size <= 65535:
+                assert error == detail
+            else:
+                assert error.endswith("… [truncated]")
+                assert "Truncated task failure detail" in caplog.text
+
     asyncio.run(run())
