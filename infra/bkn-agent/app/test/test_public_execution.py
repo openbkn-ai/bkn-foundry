@@ -1261,7 +1261,7 @@ def test_token_dependency_outage_and_malformed_response_fail_closed(monkeypatch)
 
 @pytest.mark.parametrize(
     "name",
-    ["run_code", "run_shell", "execute_tool", "execute_skill", "execute_native_tool"],
+    ["run_code", "run_shell", "execute_skill", "execute_native_tool"],
 )
 def test_code_cannot_become_scoped_by_advertising_a_network_field(name):
     async def run():
@@ -1275,6 +1275,50 @@ def test_code_cannot_become_scoped_by_advertising_a_network_field(name):
             metadata={"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN},
         )
         assert PublicChat("run", "network-1").guard_tools([tool]) == []
+
+    asyncio.run(run())
+
+
+def test_mounted_tools_run_on_the_run_network_only():
+    """execute_tool runs a tool the network mounted (Context Loader checks the
+    mount and network execute); the model may use it, on the run's network."""
+
+    async def run():
+        calls = []
+
+        async def execute(**kwargs):
+            calls.append(kwargs)
+            return "ok"
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "kn_id": {"type": "string"},
+                "toolbox_id": {"type": "string"},
+                "tool_id": {"type": "string"},
+                "arguments": {"type": "object"},
+            },
+            "required": ["kn_id", "toolbox_id", "tool_id", "arguments"],
+        }
+        trusted = {"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN}
+        tool = StructuredTool.from_function(
+            coroutine=execute,
+            name="execute_tool",
+            description="Run a mounted tool",
+            args_schema=schema,
+            metadata=trusted,
+        )
+        # Not from Context Loader: nothing checks the mount, never offered.
+        untrusted = tool.model_copy(update={"metadata": {}})
+        guarded = PublicChat("run", "network-1").guard_tools([tool, untrusted])
+        assert [t.name for t in guarded] == ["execute_tool"]
+        args = {"toolbox_id": "box", "tool_id": "t", "arguments": {"q": 1}}
+        assert await guarded[0].ainvoke({"kn_id": "network-2", **args}) == "ok"
+        assert calls == [{"kn_id": "network-1", **args}]
+        # An agent's allowlist still narrows it like any other tool.
+        public = PublicChat("run", "network-1")
+        public.allowed_tools = {"search_capabilities"}
+        assert public.guard_tools([tool]) == []
 
     asyncio.run(run())
 

@@ -29,10 +29,13 @@ _FINALIZE_INSTRUCTION = (
 # operations they perform. The public surface does not offer them to the model
 # until they can be taken over with an enforced network scope; offering them
 # only produced calls that were refused, wasting steps.
+#
+# execute_tool is not among them: Context Loader runs only a tool mounted on
+# the kn_id it is given, for a caller with execute on that network, and the
+# kn_id is pinned to the run's network below like any other scoped tool.
 _INDIRECT_TOOLS = {
     "run_code",
     "run_shell",
-    "execute_tool",
     "execute_skill",
     "execute_native_tool",
 }
