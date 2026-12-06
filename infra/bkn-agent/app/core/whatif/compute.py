@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -199,13 +200,14 @@ async def _read_body(response: aiohttp.ClientResponse) -> Any:
         return text[:600]
 
 
-async def cypher(caller: Caller, kn_id: str, query: str) -> tuple[list[dict], bool]:
-    """One query's rows, and whether the route cut them."""
+async def cypher(caller: Caller, kn_id: str, query: str, parameters: dict | None = None) -> tuple[list[dict], bool]:
+    """One query's rows, and whether the route cut them. `parameters` are the query's $names
+    (a query that names none of them reads as without them)."""
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as client:
         async with client.post(
             f"{config.AGENT_RETRIEVAL_PRIVATE_BASE}/kn/run_cypher",
             params={"response_format": "json"},
-            json={"kn_id": kn_id, "query": query},
+            json={"kn_id": kn_id, "query": query, **({"parameters": parameters} if parameters is not None else {})},
             headers={"x-account-id": caller.account_id, "x-account-type": caller.account_type},
         ) as response:
             body = await _read_body(response)
@@ -230,19 +232,21 @@ class _QueryFailed(Exception):
         self.reason = reason
 
 
-async def read_data(caller: Caller, kn_id: str, queries: dict[str, str]) -> dict:
-    """Reads every query, a few at once; refuses one that may have been cut.
-    Returns {"rows": {name: count}, "data": {name: rows}}."""
+async def read_data(caller: Caller, kn_id: str, queries: dict[str, str], parameters: dict | None = None) -> dict:
+    """Reads every query, a few at once, each with the same `parameters`; refuses one that may
+    have been cut. Returns {"rows": {name: count}, "data": {name: rows}, "read_at": when the
+    reading started, in milliseconds}."""
     problems = spec.query_problems(queries)
     if problems:
         raise SandboxError("\n".join(problems), "query")
     gate = asyncio.Semaphore(CONCURRENCY)
+    read_at = int(time.time() * 1000)
 
     async def read_one(name: str, query: str) -> tuple[str, list[dict]]:
         text, capped = spec.limited(query)
         async with gate:
             try:
-                rows, cut = await cypher(caller, kn_id, text)
+                rows, cut = await cypher(caller, kn_id, text, parameters)
             except (_QueryFailed, aiohttp.ClientError, TimeoutError) as error:
                 raise SandboxError(wi.text("compute.read_data.1", name=name, error=error), "query") from None
         if cut or (capped and len(rows) >= spec.ROW_CAP):
@@ -256,7 +260,7 @@ async def read_data(caller: Caller, kn_id: str, queries: dict[str, str]) -> dict
     total = sum(len(rows) for _, rows in read)
     if total > spec.TOTAL_ROWS_MAX:
         raise SandboxError(wi.text("compute.read_data.3", total=total, TOTAL_ROWS_MAX=spec.TOTAL_ROWS_MAX), "query")
-    return {"rows": {name: len(rows) for name, rows in read}, "data": dict(read)}
+    return {"rows": {name: len(rows) for name, rows in read}, "data": dict(read), "read_at": read_at}
 
 
 async def run_script(caller: Caller, code: str, data: dict, values: dict) -> dict:

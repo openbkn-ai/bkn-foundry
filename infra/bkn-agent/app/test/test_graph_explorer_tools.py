@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from langchain_core.tools import ToolException
+from pydantic import ValidationError
 
 from app.core import builtin_tools
 from app.core import graph_explorer_data as data
@@ -1052,6 +1053,31 @@ def test_a_whatif_starts_once_an_answer_with_the_question_as_asked():
         asyncio.run(_analysis_run([])[1]["start_whatif"].ainvoke({"question": "  "}))
 
 
+def test_a_whatif_started_from_another_names_it_and_the_objects_said():
+    cards = [{"no": 3, "kind": "select"}, {"no": 5, "title": "推演", "kind": "whatif"}]
+    _, tools = _analysis_run(cards)
+    started = _invoke(tools["start_whatif"], question="沿用 #5 对 382-000005 推演", base=5, objects=[" 382-000005 ", "382-000005", "382-000006"])
+    assert started == {"started": {"question": "沿用 #5 对 382-000005 推演", "base": 5, "objects": ["382-000005", "382-000006"]}}
+    # Each on its own, and given neither the answer is as it was.
+    assert _invoke(_analysis_run(cards)[1]["start_whatif"], question="沿用 #5", base=5) == {"started": {"question": "沿用 #5", "base": 5}}
+    assert _invoke(_analysis_run(cards)[1]["start_whatif"], question="推演", objects=["A"]) == {"started": {"question": "推演", "objects": ["A"]}}
+    assert _invoke(_analysis_run(cards)[1]["start_whatif"], question="推演") == {"started": {"question": "推演"}}
+    # A base that is not a what-if is refused as revise_whatif refuses it; so are objects without a code.
+    with pytest.raises(ToolException, match="#3 is not a what-if of this analysis; its what-ifs are #5"):
+        asyncio.run(_analysis_run(cards)[1]["start_whatif"].ainvoke({"question": "推演", "base": 3}))
+    with pytest.raises(ToolException, match="this analysis has none to use again; leave base out"):
+        asyncio.run(_analysis_run([{"no": 3, "kind": "select"}])[1]["start_whatif"].ainvoke({"question": "推演", "base": 3}))
+    with pytest.raises(ToolException, match="Give the codes of the objects"):
+        asyncio.run(_analysis_run(cards)[1]["start_whatif"].ainvoke({"question": "推演", "objects": [" "]}))
+    with pytest.raises(ValidationError):
+        asyncio.run(_analysis_run(cards)[1]["start_whatif"].ainvoke({"question": "推演", "objects": ["A"] * 501}))
+    # A refused start leaves the answer free to start one.
+    run, tools = _analysis_run(cards)
+    with pytest.raises(ToolException):
+        asyncio.run(tools["start_whatif"].ainvoke({"question": "推演", "base": 3}))
+    assert not run.state.get("whatif_started")
+
+
 def test_a_whatif_path_is_changed_by_its_number():
     _, tools = _analysis_run([{"no": 3, "kind": "select"}, {"no": 5, "title": "推演", "kind": "whatif"}])
     assert _invoke(tools["revise_whatif"], card=5, change=" 先扣库存 ") == {"revising": {"card": 5, "change": "先扣库存"}}
@@ -1071,6 +1097,10 @@ def test_card_instructions_carry_the_open_whatif_and_the_latest():
     run, _ = _analysis_run(cards, analysis_open=2)
     text = "\n".join(graph._card_instructions(run))
     assert "call start_whatif" in text and "call revise_whatif" in text
+    # When to start one from another, for other objects.
+    assert "base the number of that what-if, and objects the codes they name" in text
+    # Reusing one starts the work at once: the AI does not send the user to confirm a path.
+    assert "do not ask them to check a path or press a button" in text
     # How the sides answer a scenario is played from the what-if, not by a tool; a question about how
     # it went is answered from its summary.
     assert "do not call revise_whatif for it" in text and "press 调整假设重新推演" in text

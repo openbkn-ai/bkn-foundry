@@ -80,6 +80,31 @@ def _param_text(setup: GameSetup, param: dict) -> str:
     return text
 
 
+def _objects_text(setup: GameSetup, param: dict) -> str:
+    """The objects the game is played for: how many, never a setting any side changes."""
+    bound = setup.values.get(param["name"])
+    return wi.text("game.objects_text", label=param["label"], count=len(bound) if isinstance(bound, list) else 0)
+
+
+def _setting_text(setup: GameSetup, param: dict) -> str:
+    """A setting of the starting scenario as people read it: its label and its value, with each
+    object a per-object setting names by name."""
+    value = setup.values.get(param["name"])
+    if isinstance(value, dict):
+        objects = setup.base_objects.get(param.get("at") or "", {})
+        shown = wi.text("spec.describe_kn.1").join(
+            wi.text("game.setting.object", name=(objects.get(key) or {}).get("name") or key, key=key, way=text_of(way))
+            for key, way in value.items()
+        )
+    elif isinstance(value, bool):
+        shown = spec.value_text(value)
+    elif isinstance(value, (int, float)):
+        shown = f"{num(value)} {param.get('unit') or ''}".strip()
+    else:
+        shown = "" if value is None else text_of(value).strip()
+    return wi.text("game.setting.1", label=param["label"], value=shown or wi.text("game.setting.none"))
+
+
 def _result_text(result: dict) -> str:
     head = result["headline"]
     factors = result["factors"]
@@ -101,11 +126,16 @@ def _result_text(result: dict) -> str:
 
 
 def model_text(setup: GameSetup, kn: dict) -> str:
-    """The dynamic part of the message: the model, the starting scenario and what it came to, and the network."""
+    """The dynamic part of the message: the model, the starting scenario and what it came to, and the network.
+    The scenario is told by the settings' labels, for the AI to write of them in business words; the objects
+    the game is played for are a line of their own, not a setting."""
     model = setup.model
     steps = (model.get("path") or {}).get("steps") or []
+    settings = [p for p in model["params"] if p["name"] not in setup.fixed]
+    fixed = [p for p in model["params"] if p["name"] in setup.fixed]
+    params = [*(_param_text(setup, p) for p in settings), *(_objects_text(setup, p) for p in fixed)]
     yes_no = wi.text("game.model_text.yes_no") if isinstance(setup.base["headline"]["value"], bool) else ""
-    return yes_no + wi.text("game.model_text.2", question=model.get('question'), joined=chr(10).join(_param_text(setup, p) for p in model['params']), joined2=chr(10).join(wi.text("game.model_text.1", id=s['id'], label=s['label'], does=s['does'], value=wi.text("spec.describe_path.4") if s.get('optional') else '') for s in steps), joined3=chr(10).join(f'- {item}' for item in model.get('assumptions') or []), js_json=js_json(setup.values), _result_text=_result_text(setup.base), describe_kn=spec.describe_kn(kn))
+    return yes_no + wi.text("game.model_text.2", question=model.get('question'), joined=chr(10).join(params), joined2=chr(10).join(wi.text("game.model_text.1", id=s['id'], label=s['label'], does=s['does'], value=wi.text("spec.describe_path.4") if s.get('optional') else '') for s in steps), joined3=chr(10).join(f'- {item}' for item in model.get('assumptions') or []), setting=chr(10).join(_setting_text(setup, p) for p in settings) or wi.text("game.setting.none"), _result_text=_result_text(setup.base), describe_kn=spec.describe_kn(kn))
 
 
 def _figs_text(record: dict) -> str:
@@ -570,7 +600,7 @@ async def play_game(
         purpose = text_of(args["purpose"] if args.get("purpose") is not None else "").strip()
         try:
             sent, capped = spec.limited(text_of(args["query"] if args.get("query") is not None else ""))
-            rows, cut = await cypher(stage.caller, kn["id"], sent)
+            rows, cut = await cypher(stage.caller, kn["id"], sent, stage.parameters)
             if cut or (capped and len(rows) >= spec.ROW_CAP):
                 raise ValueError(wi.text("game.play_game.18", len=len(rows)))
             rules.see(setup.seen, rows)

@@ -37,6 +37,7 @@ from app.core import builtin_tools, context_loader
 from app.core import graph_explorer_data as data
 from app.core import graph_explorer_metrics as gm
 from app.core.graph_explorer_data import text
+from app.core.whatif.spec import OBJECTS_MAX as WHATIF_OBJECTS_MAX
 from app.commons.i18n import whatif as wi
 
 PROVIDER_NAME = "graph_explorer"
@@ -1753,6 +1754,23 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
                 description="The user's question as they asked it, word for word, with nothing of your own added.",
             ),
         ],
+        base: Annotated[
+            Optional[int],
+            Field(
+                ge=1,
+                description=(
+                    "The number of a what-if of this analysis, without the #, when the user wants it used again"
+                    " (for other objects); leave out otherwise."
+                ),
+            ),
+        ] = None,
+        objects: Annotated[
+            Optional[list[str]],
+            Field(
+                max_length=WHATIF_OBJECTS_MAX,
+                description="The codes of the objects the user names for the what-if, as they wrote them; leave out when none.",
+            ),
+        ] = None,
     ) -> str:
         """Start a what-if (沙盘推演) in the user's analysis: a new what-if card
         that works out what a business change would do, step by step along an
@@ -1762,15 +1780,36 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
         question and work out no figure: the what-if does. Answer in a sentence
         or two that the path is being laid out in the new what-if, to check there,
         that what to change in it is said here, and that it is built there."""
-        if _canvas(run).analysis_cards is None:
+        listed = _canvas(run).analysis_cards
+        if listed is None:
             raise ToolException("This question is not asked in an analysis; a what-if is a card of one.")
         if run.state.get("whatif_started"):
             raise ToolException("A what-if is already started in this answer.")
         asked = question.strip()
         if not asked:
             raise ToolException("Say the change to work out.")
+        if base is not None:
+            found = next((item for item in listed if item.no == base), None)
+            if found is None or found.kind != "whatif":
+                whatifs = [f"#{item.no}" for item in listed if item.kind == "whatif"]
+                raise ToolException(
+                    f"#{base} is not a what-if of this analysis; its what-ifs are {', '.join(whatifs)}."
+                    if whatifs
+                    else f"#{base} is not a what-if, and this analysis has none to use again; leave base out."
+                )
+        codes = list(dict.fromkeys(code.strip() for code in objects or () if code.strip()))
+        if objects is not None and not codes:
+            raise ToolException("Give the codes of the objects, or leave objects out.")
         run.state["whatif_started"] = True
-        return _dump({"started": {"question": asked}})
+        return _dump(
+            {
+                "started": {
+                    "question": asked,
+                    **({"base": base} if base is not None else {}),
+                    **({"objects": codes} if objects is not None else {}),
+                }
+            }
+        )
 
     async def revise_whatif(
         card: Annotated[int, Field(ge=1, description="The what-if card's number, without the #.")],
@@ -2202,6 +2241,7 @@ def _whatif_instructions(canvas: CanvasContext, cards: list[AnalysisCard]) -> li
     out = [
         "",
         wi.text("graph.whatif_instructions.1"),
+        wi.text("graph.whatif_instructions.base"),
         wi.text("graph.whatif_instructions.2"),
         "Answer a question about a what-if's figures from its summary below. A figure it has not worked out"
         " (no model yet, or a setting no scenario has) is worked out in the what-if itself: say how there"

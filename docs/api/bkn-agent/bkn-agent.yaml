@@ -1577,7 +1577,44 @@ paths:
 
         model picked, optional) and the stage''s input: previous and feedback for
 
-        plan, path for build, game {model, values, base, today, record} for game.'
+        plan, path for build, game {model, values, base, today, record, objects?}
+        for game,
+
+        objects binding the game to those objects as /whatif/compute does; objects
+        for a model
+
+        without that parameter are refused (400) before any run starts.
+
+
+        build also takes, each optional: capabilities (string[]; "objects" says the
+        page takes
+
+        a model with an objects parameter, which the builder may then write and is
+        asked for);
+
+        objects (1 to 500 text codes, refused with 400 otherwise: the objects the
+        model is built
+
+        for, which also says capabilities has "objects"; its objects parameter''s
+        default becomes
+
+        them, and the build reads and tries the model with them); base_model (a what-if
+        card''s
+
+        model to start from: queries at most 6 of at most 4000 characters each, code
+        at most
+
+        30000 characters, params that hold; one that does not is ignored). A request
+        without
+
+        them builds as before.
+
+
+        The progress of plan and build carries guidance {skills: [{id, name}]} when
+        the network''s
+
+        Skills for the question were read (Professional edition) and given to the
+        AI.'
       operationId: start_run_api_bkn_agent_v1_whatif_runs_post
       requestBody:
         content:
@@ -1704,8 +1741,14 @@ paths:
       description: 'Reads queries as a model reads them, with the same limits: {kn_id,
         queries: {name:
 
-        cypher}} gives {rows: {name: count}, data: {name: [row]}}. For the rows a
-        figure comes from,
+        cypher}, objects?} gives {rows: {name: count}, data: {name: [row]}, read_at}.
+        objects (1 to
+
+        500 codes, all text or all numbers) go to every query as the Cypher parameter
+        $objects;
+
+        read_at is when the reading started, in milliseconds. For the rows a figure
+        comes from,
 
         and a query the AI only looked with, run again.'
       operationId: read_api_bkn_agent_v1_whatif_read_post
@@ -1738,12 +1781,26 @@ paths:
       tags:
       - BknAgentWhatif
       summary: Compute
-      description: 'Works a model out for each set of values: {kn_id, model: {queries,
-        code,
+      description: 'Works a model out for each set of values, the data read once for
+        all: {kn_id, model:
 
-        params}, scenarios: [values]} gives {rows, results: [{output, result, ms}
+        {queries, code, params}, scenarios: [values], objects?, with_data?} gives
+        {rows, read_at,
 
-        or {error, kind}]}.'
+        objects?, results: [{output, result, ms} or {error, kind}], data?}. A model
+        with an objects
+
+        parameter is run for objects (1 to 500 codes, all text or all numbers), else
+        for its
+
+        default, in every scenario, and the objects it was run for come back; objects
+        for a
+
+        model without that parameter answer 422 (kind result). with_data true gives
+        the rows
+
+        read as well, as data: {name: [row]}. read_at is when the reading started,
+        in milliseconds.'
       operationId: compute_api_bkn_agent_v1_whatif_compute_post
       requestBody:
         content:

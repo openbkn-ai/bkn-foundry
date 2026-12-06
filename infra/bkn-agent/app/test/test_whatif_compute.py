@@ -1,11 +1,81 @@
 # Copyright openbkn.ai
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""A query the platform turns down: all it said for the AI, why in short for people."""
+"""A query the platform turns down: all it said for the AI, why in short for people; what a read
+sends to run_cypher."""
+
+import asyncio
+import json
 
 import pytest
 
 from app.core.whatif import compute
+from app.core.whatif.compute import Caller
+
+CALLER = Caller("u1", "user", "tok")
+
+
+def _posted(monkeypatch):
+    """Fakes the HTTP client run_cypher is called with; returns the bodies it was sent."""
+    sent = []
+
+    class Response:
+        status = 200
+
+        async def text(self):
+            return json.dumps({"columns": [{"name": "n", "type": "integer"}], "entries": [{"n": "1"}]})
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def post(self, url, params=None, json=None, headers=None):
+            sent.append(json)
+            return Response()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(compute.aiohttp, "ClientSession", Client)
+    return sent
+
+
+def test_a_query_with_parameters_sends_them_and_one_without_is_sent_as_before(monkeypatch):
+    sent = _posted(monkeypatch)
+    rows, cut = asyncio.run(compute.cypher(CALLER, "kn-1", "MATCH (p) WHERE p.code IN $objects RETURN 1 AS n", {"objects": ["A"]}))
+    assert rows == [{"n": 1}] and cut is False
+    asyncio.run(compute.cypher(CALLER, "kn-1", "MATCH (p) RETURN 1 AS n"))
+    assert sent == [
+        {"kn_id": "kn-1", "query": "MATCH (p) WHERE p.code IN $objects RETURN 1 AS n", "parameters": {"objects": ["A"]}},
+        {"kn_id": "kn-1", "query": "MATCH (p) RETURN 1 AS n"},
+    ]
+
+
+def test_every_query_is_read_with_the_same_parameters_and_the_time_the_reading_started(monkeypatch):
+    seen = []
+
+    async def cypher(caller, kn_id, query, parameters=None):
+        seen.append((query, parameters))
+        return [{"n": 1}], False
+
+    monkeypatch.setattr(compute, "cypher", cypher)
+    monkeypatch.setattr(compute.time, "time", lambda: 1_700_000_000.5)
+    queries = {"bom": "MATCH (b) RETURN b.qty AS q", "so": "MATCH (s) RETURN s.id AS id"}
+    read = asyncio.run(compute.read_data(CALLER, "kn-1", queries, {"objects": ["A", "B"]}))
+    assert sorted(parameters["objects"] for _, parameters in seen) == [["A", "B"], ["A", "B"]]
+    assert read["rows"] == {"bom": 1, "so": 1} and read["read_at"] == 1_700_000_000_500
+    seen.clear()
+    asyncio.run(compute.read_data(CALLER, "kn-1", queries))
+    assert [parameters for _, parameters in seen] == [None, None]
 
 UNSUPPORTED = {
     "error_code": "Public.BadRequest",

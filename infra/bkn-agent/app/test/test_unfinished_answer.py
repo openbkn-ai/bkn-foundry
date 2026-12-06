@@ -80,6 +80,29 @@ def test_it_gives_up_after_the_retries():
     assert len(seen) == 3 and last.content == "Now let"
 
 
+def test_a_tool_call_still_written_as_text_after_the_retries_reaches_no_one():
+    """Regression: a model that wrote a tool call as text on every try had the DSML markup
+    shown to the user as its answer; what it said before the markup is the answer."""
+    written = "先看看库存。<｜｜DSML｜｜invoke name=\"run_cypher\">..."
+    last, seen = _run([_reply(written), _reply(written), _reply(written)])
+    assert len(seen) == 3
+    assert last.content == "先看看库存。"
+    assert "DSML" not in last.content
+    # Nothing but markup leaves nothing to show.
+    last, _ = _run([_reply("<｜｜DSML｜｜invoke>")] * 3)
+    assert last.content == ""
+
+
+def test_markup_without_its_opening_is_cut_where_it_starts_not_at_an_earlier_less_than():
+    """Regression: the cut went back to the last "<" before the marker, so an answer that
+    compares with "<" lost everything after it when the markup did not open with one."""
+    written = "库存 < 安全线的物料有 3 个。｜DSML｜invoke"
+    last, _ = _run([_reply(written)] * 3)
+    assert last.content == "库存 < 安全线的物料有 3 个。"
+    last, _ = _run([_reply("库存 < 安全线的物料有 3 个。DSML｜invoke")] * 3)
+    assert last.content == "库存 < 安全线的物料有 3 个。"
+
+
 def test_a_short_reply_that_does_not_read_as_ended_is_logged_not_retried(caplog):
     last, seen = _run([_reply("Now let me count the inventor")])
     assert len(seen) == 1 and last.content == "Now let me count the inventor"

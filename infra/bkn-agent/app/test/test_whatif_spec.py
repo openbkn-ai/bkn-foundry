@@ -201,6 +201,30 @@ def test_an_object_keeps_the_rows_it_comes_from_and_a_wrong_source_is_left_out_n
     }
 
 
+def test_a_step_and_an_object_keep_their_calculation_cut_to_its_length_and_a_wrong_one_is_left_out():
+    long = "取消 120 台 × 单耗 2 × 标准价 35 元 = 8,400 元" + "。" * spec.CALC_CHARS
+    results = spec.step_results_of(
+        {
+            "s1": {
+                "value": 8400,
+                "unit": "元",
+                "calc": " 取消 120 台 × 单耗 2 × 标准价 35 元 = 8,400 元 ",
+                "items": [
+                    {"name": "406电机", "key": "791-000001", "value": 8400, "calc": long},
+                    {"name": "定位模块", "value": 3, "calc": 3},
+                ],
+            },
+            "s2": {"value": 5, "calc": {"x": 1}},
+            "s3": {"value": 6, "calc": "  "},
+        }
+    )
+    assert results["s1"]["calc"] == "取消 120 台 × 单耗 2 × 标准价 35 元 = 8,400 元"
+    assert results["s1"]["items"][0]["calc"] == long[: spec.CALC_CHARS]
+    # Not text, or nothing in it: left out, and the figures are shown all the same.
+    assert results["s1"]["items"][1] == {"name": "定位模块", "value": 3}
+    assert results["s2"] == {"value": 5} and results["s3"] == {"value": 6}
+
+
 def test_a_step_lists_at_most_the_items_it_keeps():
     items = [{"name": f"o{i}", "value": i} for i in range(spec.STEP_ITEMS_MAX + 5)]
     assert len(spec.step_results_of({"s1": {"items": items}})["s1"]["items"]) == spec.STEP_ITEMS_MAX
@@ -347,6 +371,69 @@ def test_an_unknown_parameter_type_lists_the_types():
 def test_values_for_takes_the_scenarios_value_else_the_default():
     assert spec.values_for(PARAMS, {"share": 0.5}) == {"share": 0.5, "alt": "不算"}
     assert spec.values_for(PARAMS, None) == {"share": 1, "alt": "不算"}
+
+
+OBJECTS = {
+    "name": "objects",
+    "label": "变更的产品",
+    "type": "objects",
+    "object_type": "product",
+    "key": "code",
+    "default": ["382-000001", "382-000002", "382-000003"],
+}
+
+
+def test_an_objects_parameter_names_its_type_and_key_and_lists_its_codes():
+    assert spec.param_problems([*PARAMS, OBJECTS]) == []
+    assert spec.param_problems([{**OBJECTS, "default": [1, 2], "at": "s1"}]) == []
+
+
+@pytest.mark.parametrize(
+    "change, said",
+    [
+        ({"name": "models"}, "name 须为 objects"),
+        ({"object_type": ""}, "须填写 object_type"),
+        ({"key": None}, "须填写 object_type"),
+        ({"default": []}, "1 到 500 个互不重复的对象编码"),
+        ({"default": ["382-000001", 2]}, "全部为文本或全部为数字"),
+        ({"default": ["382-000001", "382-000001"]}, "互不重复"),
+        ({"default": [f"c{i}" for i in range(spec.OBJECTS_MAX + 1)]}, "1 到 500 个"),
+        ({"default": "382-000001"}, "1 到 500 个"),
+        ({"default": [True]}, "全部为文本或全部为数字"),
+    ],
+)
+def test_an_objects_parameter_that_does_not_hold_is_sent_back(change, said):
+    problems = spec.param_problems([{**OBJECTS, **change}])
+    assert len(problems) == 1 and said in problems[0], problems
+
+
+def test_a_model_has_one_objects_parameter_counted_among_the_parameters():
+    assert "变更对象参数（type 为 objects）最多 1 个。" in spec.param_problems([OBJECTS, {**OBJECTS, "label": "又一组"}])
+    many = [*({**PARAMS[0], "name": f"p{i}"} for i in range(spec.PARAMS_MAX)), OBJECTS]
+    assert f"最多 {spec.PARAMS_MAX} 个参数。" in spec.param_problems(many)
+
+
+def test_the_builder_is_not_offered_objects_and_is_told_the_types_it_may_use():
+    assert "objects" in spec.PARAM_TYPES and "objects" not in spec.BUILD_PARAM_TYPES
+    assert spec.param_problems([OBJECTS], spec.BUILD_PARAM_TYPES) == [
+        "参数 objects 的 type 只能为 number、boolean、choice、text、per_object。"
+    ]
+
+
+def test_objects_bound_to_a_run_are_codes_each_once():
+    assert spec.objects_binding(["B", "A", "B"]) == ["B", "A"]
+    assert spec.objects_binding([3, 1.5]) == [3, 1.5]
+    for bad in (None, [], "A", ["A", 1], [True], [""], [["A"]], [f"c{i}" for i in range(spec.OBJECTS_MAX + 1)]):
+        assert spec.objects_binding(bad) is None, bad
+
+
+def test_bound_values_take_the_runs_objects_else_the_default_and_never_the_scenarios():
+    params = [*PARAMS, OBJECTS]
+    scenario = {"share": 0.5, "objects": ["X"]}
+    assert spec.bound_values(params, scenario, ["382-000005"]) == {"share": 0.5, "alt": "不算", "objects": ["382-000005"]}
+    assert spec.bound_values(params, scenario) == {"share": 0.5, "alt": "不算", "objects": OBJECTS["default"]}
+    # A model without objects takes the values as values_for gives them.
+    assert spec.bound_values(PARAMS, {"share": 0.5}) == spec.values_for(PARAMS, {"share": 0.5})
 
 
 # ---- the network ---------------------------------------------------------------------

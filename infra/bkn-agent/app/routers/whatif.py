@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import Account
 from app.config import config
 from app.core import llm
-from app.core.whatif import runs
+from app.core.whatif import runs, spec
 from app.core.whatif.compute import SandboxError, current_caller
 from app.db import SessionLocal, get_session
 from app.errors import bad_request, err, not_found
@@ -64,7 +64,21 @@ async def start_run(
     """Starts a stage. The body: stage (plan, build, game), kn (the network's
     structure), question, card (the what-if card it is for), model_id (the
     model picked, optional) and the stage's input: previous and feedback for
-    plan, path for build, game {model, values, base, today, record} for game."""
+    plan, path for build, game {model, values, base, today, record, objects?} for game,
+    objects binding the game to those objects as /whatif/compute does; objects for a model
+    without that parameter are refused (400) before any run starts.
+
+    build also takes, each optional: capabilities (string[]; "objects" says the page takes
+    a model with an objects parameter, which the builder may then write and is asked for);
+    objects (1 to 500 text codes, refused with 400 otherwise: the objects the model is built
+    for, which also says capabilities has "objects"; its objects parameter's default becomes
+    them, and the build reads and tries the model with them); base_model (a what-if card's
+    model to start from: queries at most 6 of at most 4000 characters each, code at most
+    30000 characters, params that hold; one that does not is ignored). A request without
+    them builds as before.
+
+    The progress of plan and build carries guidance {skills: [{id, name}]} when the network's
+    Skills for the question were read (Professional edition) and given to the AI."""
     req = runs.stage_input(body)
     if isinstance(req, str):
         raise bad_request("BknAgent.Whatif.Invalid", reason=req)
@@ -156,15 +170,18 @@ async def read(
     account: Account = Depends(get_public_account),
 ):
     """Reads queries as a model reads them, with the same limits: {kn_id, queries: {name:
-    cypher}} gives {rows: {name: count}, data: {name: [row]}}. For the rows a figure comes from,
+    cypher}, objects?} gives {rows: {name: count}, data: {name: [row]}, read_at}. objects (1 to
+    500 codes, all text or all numbers) go to every query as the Cypher parameter $objects;
+    read_at is when the reading started, in milliseconds. For the rows a figure comes from,
     and a query the AI only looked with, run again."""
     kn_id = body.get("kn_id")
     queries = body.get("queries")
     if not isinstance(kn_id, str) or not kn_id or not isinstance(queries, dict):
         raise bad_request("BknAgent.Whatif.Invalid", reason=wi.text("api.read.1"))
+    objects = _objects(body)
     await authorize_execution(account, kn_id)
     try:
-        return await runs.read(current_caller(account.account_id, account.account_type), kn_id, queries)
+        return await runs.read(current_caller(account.account_id, account.account_type), kn_id, queries, objects)
     except SandboxError as error:
         raise _compute_error(error) from None
 
@@ -174,19 +191,41 @@ async def compute(
     body: dict[str, Any] = Body(...),
     account: Account = Depends(get_public_account),
 ):
-    """Works a model out for each set of values: {kn_id, model: {queries, code,
-    params}, scenarios: [values]} gives {rows, results: [{output, result, ms}
-    or {error, kind}]}."""
+    """Works a model out for each set of values, the data read once for all: {kn_id, model:
+    {queries, code, params}, scenarios: [values], objects?, with_data?} gives {rows, read_at,
+    objects?, results: [{output, result, ms} or {error, kind}], data?}. A model with an objects
+    parameter is run for objects (1 to 500 codes, all text or all numbers), else for its
+    default, in every scenario, and the objects it was run for come back; objects for a
+    model without that parameter answer 422 (kind result). with_data true gives the rows
+    read as well, as data: {name: [row]}. read_at is when the reading started, in milliseconds."""
     kn_id = body.get("kn_id")
     model = body.get("model")
     scenarios = body.get("scenarios")
     if not isinstance(kn_id, str) or not kn_id or not isinstance(model, dict) or not isinstance(scenarios, list):
         raise bad_request("BknAgent.Whatif.Invalid", reason=wi.text("api.compute.1"))
+    objects = _objects(body)
     await authorize_execution(account, kn_id)
     try:
-        return await runs.compute(current_caller(account.account_id, account.account_type), kn_id, model, scenarios)
+        return await runs.compute(
+            current_caller(account.account_id, account.account_type),
+            kn_id,
+            model,
+            scenarios,
+            objects,
+            with_data=body.get("with_data") is True,
+        )
     except SandboxError as error:
         raise _compute_error(error) from None
+
+
+def _objects(body: dict) -> list | None:
+    """The objects a request binds the run to, None when it binds none; 400 when they are not codes."""
+    if body.get("objects") is None:
+        return None
+    objects = spec.objects_binding(body["objects"])
+    if objects is None:
+        raise bad_request("BknAgent.Whatif.Invalid", reason=wi.text("spec.objects.1", OBJECTS_MAX=spec.OBJECTS_MAX))
+    return objects
 
 
 def _compute_error(error: SandboxError):
