@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from app.commons.i18n import whatif as wi
 from app.core.whatif import build, runs, spec
 from app.core.whatif.game import engine, rules
 from app.test import test_shared_agent_seeds as seeds
@@ -99,6 +100,26 @@ def test_the_model_prompt_holds_the_read_and_model_limits(seeded):
         f'"{spec.UNCHANGED}"',
     ):
         assert part in en, part
+
+
+def test_the_model_prompt_names_the_objects_changed_as_a_parameter_and_asks_how_each_figure_is_worked_out(seeded):
+    zh, en = prompts(seeded, "build")
+    for text in (zh, en):
+        assert "`<" in text and "> IN $objects`" in text and 'params["objects"]' in text
+        assert "len(params[\"objects\"])" in text and '"calc":' in text
+    assert f"最多 {spec.OBJECTS_MAX} 个" in zh and f"不超过 {spec.CALC_CHARS} 字" in zh
+    assert f"at most {spec.OBJECTS_MAX})" in en and f"at most {spec.CALC_CHARS} characters" in en
+    # Only the changed objects are a $parameter of a query; the others are still filtered by in the script.
+    assert "查询不能带 $参数" not in zh and "除「## 变更对象」一节给出的变更对象外，查询不带 $参数" in zh
+    assert "按变更对象以外的参数筛选在脚本中进行" in zh
+    assert "Queries cannot take $parameters" not in en
+    assert 'Apart from the changed objects given in a "## Changed objects" section, queries take no $parameters' in en
+    assert "filter by the parameters other than the changed objects in the script" in en
+    # The sections the prompt speaks of are the ones the build writes into the message.
+    assert wi.ZH["build.objects.bound"].startswith("## 变更对象\n") and "「## 变更对象」一节时" in zh
+    assert wi.ZH["build.base_model.1"].startswith("## 可沿用的模型\n") and "「## 可沿用的模型」一节时" in zh
+    assert wi.EN["build.objects.asked"].startswith("## Changed objects\n") and 'a "## Changed objects" section' in en
+    assert wi.EN["build.base_model.1"].startswith("## Model to build on\n") and 'a "## Model to build on" section' in en
 
 
 def test_the_game_prompt_holds_the_round_and_read_limits(seeded):

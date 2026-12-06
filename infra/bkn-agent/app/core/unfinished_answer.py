@@ -8,7 +8,8 @@ A model reply without tool calls ends the run, so a reply cut short reaches the
 user as the answer: a sentence broken off mid-word, or a tool call some models
 (DeepSeek V4) write into the text as DSML markup while reporting a normal stop.
 Such a reply is sent back, up to twice, with a request to finish; each final reply's
-finish reason is logged, so a cut-off that matches neither sign can be traced.
+finish reason is logged, so a cut-off that matches neither sign can be traced. A reply
+that still carries the markup after that is cut where the markup starts.
 """
 
 import logging
@@ -63,9 +64,14 @@ def _without_markup(message: AIMessage) -> AIMessage:
     cut = text.find(DSML_MARKER)
     if cut < 0:
         return message
-    # The marker opens with a "<" and a run of full-width bars before it.
-    start = text.rfind("<", 0, cut)
-    return message.model_copy(update={"content": text[: start if start >= 0 else cut].rstrip()})
+    # The marker opens with a "<" and a run of full-width bars right before it; a "<" further
+    # back is the answer's own.
+    start = cut
+    while start > 0 and text[start - 1] == "\uff5c":
+        start -= 1
+    if start > 0 and text[start - 1] == "<":
+        start -= 1
+    return message.model_copy(update={"content": text[:start].rstrip()})
 
 
 def _counted(response, spent):
@@ -107,6 +113,9 @@ class UnfinishedAnswer(AgentMiddleware):
                     text[-40:],
                 )
             if reason is None or attempt == self.retries:
+                if reason == "dsml":
+                    # Asked enough: the markup is still no answer, what came before it is.
+                    response.result[-1] = _without_markup(last)
                 return _counted(response, spent)
             logger.warning("[BknAgent] final reply cut short (%s); asking the model to finish", reason)
             if last.usage_metadata:

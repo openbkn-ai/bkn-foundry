@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.core.whatif.check import check_problems
+from app.core.whatif.check import check_problems, swap_problems
 from app.core.whatif.compute import SandboxError
 
 
@@ -310,6 +310,25 @@ def test_with_nothing_changed_the_conclusion_must_be_what_the_data_records_it_wa
     assert asyncio.run(check_problems(params, path, won(False), as_it_was, actual=actual)) == []
 
 
+def test_the_actual_conclusion_is_worked_out_for_the_objects_the_data_was_read_for():
+    """What the AI sets for the objects as the actual settings is not taken: the data was read
+    for the model's default, and the script must get the same objects."""
+    params = [
+        {"name": "share", "label": "取消比例", "type": "number", "default": 1, "at": "s1"},
+        {"name": "objects", "label": "变更的产品", "type": "objects", "object_type": "product", "key": "code", "default": ["A", "B"]},
+    ]
+    seen = []
+
+    async def run(values):
+        seen.append(values)
+        return run_of(59_100)
+
+    actual = {"values": {"share": 0, "objects": ["X"]}, "value": 59_100, "source": "财务台账"}
+    assert asyncio.run(check_problems(params, PATH, run_of(59_100), run, actual=actual)) == []
+    assert {"share": 0, "objects": ["A", "B"]} in seen
+    assert all(values["objects"] == ["A", "B"] for values in seen)
+
+
 def test_a_recorded_figure_may_be_rounded_but_not_otherwise_different():
     params = [{"name": "share", "label": "取消比例", "type": "number", "default": 1, "at": "s1"}]
 
@@ -320,3 +339,123 @@ def test_a_recorded_figure_may_be_rounded_but_not_otherwise_different():
     far = {"values": {"share": 0}, "value": 50_000, "source": "财务台账"}
     assert asyncio.run(check_problems(params, PATH, run_of(59_100), run, actual=near)) == []
     assert "实际结论 50,000 元" in asyncio.run(check_problems(params, PATH, run_of(59_100), run, actual=far))[0]
+
+
+# ---- other objects of the type -----------------------------------------------------
+
+OBJECTS = {"name": "objects", "label": "变更的产品", "type": "objects", "object_type": "product", "key": "code", "default": ["A1", "A2"]}
+SWAP_PARAMS = [PARAMS[0], OBJECTS]
+SWAP_QUERIES = {
+    "price": "MATCH (m:part) RETURN m.code AS code, m.price AS price",
+    "so": "MATCH (p:product)<-[:of]-(s:so) WHERE p.code IN $objects AND s.open = 1 RETURN p.code AS pc, s.qty AS q",
+}
+TURNED = "MATCH (p:product)<-[:of]-(s:so) WHERE NOT p.code IN $objects AND s.open = 1 RETURN p.code AS pc, s.qty AS q LIMIT 10000"
+FALLBACK = "MATCH (n:`product`) WHERE NOT n.`code` IN $objects RETURN n.`code` AS k LIMIT 3"
+
+
+class Swap:
+    """The Cypher and the sandbox a model is tried for other objects with, and what they were asked."""
+
+    def __init__(self, found=None, rows=None, result=None):
+        self.queries = []
+        self.runs = []
+        self.found = found if found is not None else {TURNED: [{"pc": "B1", "q": 1}, {"pc": "B1", "q": 2}, {"pc": "B2"}, {"pc": "B3"}, {"pc": "B4"}]}
+        self.rows = rows or {}
+        self.result = result if result is not None else run_of(1_200)
+
+    async def cypher(self, query, parameters):
+        self.queries.append((query, parameters))
+        answer = self.found.get(query) if query in self.found else self.rows.get(query, ([{"pc": "B1"}], False))
+        if isinstance(answer, Exception):
+            raise answer
+        return (answer, False) if isinstance(answer, list) else answer
+
+    async def run(self, data, values):
+        self.runs.append((data, values))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+    def __call__(self, params=SWAP_PARAMS, queries=SWAP_QUERIES):
+        return asyncio.run(swap_problems(params, queries, self.cypher, self.run))
+
+
+def test_a_model_for_objects_is_read_and_run_for_the_first_others_its_own_query_turned_round_finds():
+    swap = Swap()
+    assert swap() == ([], [])
+    # The first query that names $objects, its filter turned round, for the column its RETURN gives it as.
+    assert swap.queries[0] == (TURNED, {"objects": ["A1", "A2"]})
+    # Its queries read again for the first three others, and the script run on what they read for them.
+    others = {"objects": ["B1", "B2", "B3"]}
+    assert sorted(swap.queries[1:]) == sorted([
+        ("MATCH (m:part) RETURN m.code AS code, m.price AS price LIMIT 10000", others),
+        (SWAP_QUERIES["so"] + " LIMIT 10000", others),
+    ])
+    assert swap.runs == [({"price": [{"pc": "B1"}], "so": [{"pc": "B1"}]}, {"share": 1, "objects": ["B1", "B2", "B3"]})]
+
+
+def test_others_are_found_in_the_object_type_when_the_models_query_finds_none_or_cannot_be_turned_round():
+    found = Swap(found={TURNED: [], FALLBACK: [{"k": "C1"}, {"k": 7}, {"k": ""}]})
+    assert found() == ([], [])
+    assert [query for query, _ in found.queries[:2]] == [TURNED, FALLBACK]
+    assert found.runs[0][1]["objects"] == ["C1"]
+    # A query that names $objects otherwise than `<property> IN $objects` is not turned round.
+    queries = {"so": "MATCH (s:so) WHERE NOT s.pc IN $objects RETURN s.pc AS pc"}
+    other = Swap(found={FALLBACK: [{"k": "C1"}]})
+    other(queries=queries)
+    assert other.queries[0] == (FALLBACK, {"objects": ["A1", "A2"]})
+    # A turned query that fails leaves the type to find them in.
+    failing = Swap(found={TURNED: RuntimeError("NOT is not supported"), FALLBACK: [{"k": "C1"}]})
+    failing()
+    assert [query for query, _ in failing.queries[:2]] == [TURNED, FALLBACK]
+
+
+def test_the_column_the_others_are_taken_from_is_the_one_its_return_gives_the_filtered_expression_as():
+    # `cp.code` (a part of the product) ends with `p.code`: its column is not the one filtered on.
+    bom = {"bom": "MATCH (p:product)-[:has]->(cp:product) WHERE p.code IN $objects RETURN cp.code AS child, p.code AS top"}
+    turned = "MATCH (p:product)-[:has]->(cp:product) WHERE NOT p.code IN $objects RETURN cp.code AS child, p.code AS top LIMIT 10000"
+    swap = Swap(found={turned: [{"child": "M-9", "top": "P2"}, {"child": "M-8", "top": "P3"}]})
+    swap(queries=bom)
+    assert swap.queries[0] == (turned, {"objects": ["A1", "A2"]})
+    assert swap.runs[0][1]["objects"] == ["P2", "P3"]
+
+
+def test_with_no_other_objects_or_no_objects_parameter_nothing_is_tried():
+    none = Swap(found={TURNED: [{"pc": "A1"}], FALLBACK: []})
+    assert none() == ([], [])
+    assert len(none.queries) == 2 and none.runs == []
+    plain = Swap()
+    assert plain(params=[PARAMS[0]]) == ([], [])
+    assert plain.queries == [] and plain.runs == []
+
+
+def test_a_model_that_fails_for_other_objects_goes_back_with_why():
+    script = Swap(result=SandboxError("Traceback\n  line 3\nKeyError: 'B1'", "script"))
+    problems, notes = script()
+    assert notes == [] and len(problems) == 1
+    assert problems[0].startswith("将变更对象换为 B1、B2、B3 试算时运行出错：Traceback   line 3 KeyError: 'B1'。")
+    assert 'params["objects"]' in problems[0]
+    assert problems[0].said == "换为 B1、B2、B3 试算时模型运行出错"
+    # A query that does not read for them is the same, said with its name.
+    read = Swap(rows={SWAP_QUERIES["so"] + " LIMIT 10000": RuntimeError("unknown property pc")})
+    problems, notes = read()
+    assert notes == [] and "运行出错：查询 so 失败：unknown property pc" in problems[0] and read.runs == []
+
+
+def test_a_query_that_reads_as_much_as_it_may_for_other_objects_goes_back():
+    cut = Swap(rows={SWAP_QUERIES["so"] + " LIMIT 10000": ([{"pc": "B1"}] * 10_000, False)})
+    problems, notes = cut()
+    assert notes == [] and cut.runs == []
+    assert "查询 so 读取 10000 行，已达单条查询上限" in problems[0]
+    assert problems[0].said == "换为 B1、B2、B3 试算时，查询 so 读取的行数已达上限，数据可能不完整"
+    # The platform saying it cut the rows is the same.
+    said = Swap(rows={SWAP_QUERIES["price"] + " LIMIT 10000": ([{"code": "x"}], True)})
+    assert "查询 price 读取 1 行" in said()[0][0]
+
+
+def test_every_figure_0_for_other_objects_is_only_said_with_the_model():
+    nothing = run_of(0, 0)
+    nothing["result"]["steps"]["s1"]["value"] = 0
+    assert Swap(result=nothing)() == ([], ["换为 B1、B2、B3 试算，结果全为 0，请核对是否符合预期"])
+    # A step with a figure is something.
+    assert Swap(result=run_of(0, 0))() == ([], [])

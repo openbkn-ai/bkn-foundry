@@ -274,6 +274,36 @@ def test_round_sent_back_for_odds_money_a_switch_and_another_sides_setting():
     assert "ratio 不在本卡片中采取应对举措的角色" in text
 
 
+OBJECTS = {
+    "name": "objects", "label": "变更的产品", "type": "objects", "object_type": "product", "key": "code",
+    "default": ["382-000001"], "at": "s4",
+}
+
+
+def objects_setup():
+    model = {**MODEL, "params": [*MODEL["params"], OBJECTS]}
+    values = {"ratio": 100, "use_stock": False, "keep": {}, "objects": ["382-000001", "382-000002"]}
+    return setup_of(model, values, result(50_000, 9_240), DATA)
+
+
+def test_the_objects_a_game_is_played_for_are_fixed_and_said_to_be_not_a_switch():
+    setup = objects_setup()
+    # Even on an optional step, the objects are fixed, not a way of counting.
+    assert setup.fixed == {"objects"} and setup.locked == {"use_stock"}
+    roles = {**ROLES, "roles": [{**ROLES["roles"][0], "levers": [{"param": "ratio"}, {"param": "objects"}]}, ROLES["roles"][1]]}
+    said = problems_text(roles_problems(setup, roles))
+    assert said == "角色 me 的 levers 不得包含 objects：变更对象在本次推演中固定，任何一方都不能改"
+    changed = submit(
+        [
+            {**card("a", "root", 0.5, {"objects": ["382-000009"]}), "moves": [{"role": "me", "text": "换一批"}]},
+            card("b", "root", 0.5),
+        ]
+    )
+    said = problems_text(round_problems(setup, record(), ROUND1, changed))
+    assert said == "卡片 a：参数 objects 为变更对象：变更对象在本次推演中固定，任何一方都不能改"
+    assert "口径开关" not in said
+
+
 def test_round_refuses_a_per_object_change_on_an_object_the_mover_cannot_touch():
     bad = submit([card("a", "root", 0.5, {"keep": {"972-000859": "保留不减"}}), card("b", "root", 0.5)])
     assert re.search(r"972-000859.*不在本卡片中采取应对举措的角色可调整的范围内", problems_text(round_problems(setup(), record(), ROUND1, bad)))

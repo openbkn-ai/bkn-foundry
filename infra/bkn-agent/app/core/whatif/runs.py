@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from app import dao
+from app import dao, extension
 from app.config import config
 from app.core import llm
 from app.core.prompt import resolve_prompt
@@ -35,6 +35,8 @@ STAGE_AGENTS = {"plan": "whatif_planner", "build": "whatif_builder", "game": "wh
 STAGE_TIMEOUT_S = {"plan": 120, "build": 900, "game": 900}
 STAGE_MAX_STEPS = {"plan": 6, "build": 40, "game": 40}
 STAGE_MAX_OUTPUT = {"plan": 32_768, "build": 32_768, "game": 16_000}
+# The stages that keep to the network's Skills, when the edition reads them.
+SKILL_STAGES = ("plan", "build")
 # The progress is written at most this often.
 FLUSH_S = 1.0
 STOPPED = wi.STOPPED  # the page compares this word as is: never translated
@@ -60,6 +62,11 @@ class StageInput:
     feedback: str | None = None
     path: dict | None = None
     game: dict = field(default_factory=dict)
+    # The objects a game is played for (game.objects), or a model is built for (objects of build).
+    objects: list | None = None
+    # A build's: the model it starts from (spec.base_model_of), and what the page can take ("objects").
+    base_model: dict | None = None
+    capabilities: list[str] = field(default_factory=list)
 
 
 def stage_input(body: dict) -> StageInput | str:
@@ -86,6 +93,17 @@ def stage_input(body: dict) -> StageInput | str:
         if not isinstance(path, dict):
             return wi.text("run.stage_input.5")
         found.path = path
+        if body.get("objects") is not None:
+            found.objects = spec.objects_binding(body["objects"])
+            if found.objects is None or not all(isinstance(code, str) for code in found.objects):
+                return wi.text("run.stage_input.objects", OBJECTS_MAX=spec.OBJECTS_MAX)
+        capabilities = body.get("capabilities")
+        found.capabilities = [c for c in capabilities if isinstance(c, str)] if isinstance(capabilities, list) else []
+        if body.get("base_model") is not None:
+            found.base_model = spec.base_model_of(body["base_model"])
+            if found.base_model is None:
+                # A model the page cannot hand on whole is built without, not refused.
+                logger.warning("[BknAgent] what-if build for card %s: base_model is not a model to build on; ignored", card)
     if stage == "game":
         game = body.get("game")
         if not isinstance(game, dict) or not isinstance(game.get("model"), dict):
@@ -94,8 +112,27 @@ def stage_input(body: dict) -> StageInput | str:
             not isinstance(game["grow"], str) or not game["grow"] or not isinstance(game.get("record"), dict)
         ):
             return wi.text("run.stage_input.grow")
+        if game.get("objects") is not None:
+            found.objects = spec.objects_binding(game["objects"])
+            if found.objects is None:
+                return wi.text("spec.objects.1", OBJECTS_MAX=spec.OBJECTS_MAX)
+            # Refused here, before a run starts and stops the card's running one.
+            if spec.objects_param(game["model"].get("params")) is None:
+                return wi.text("run.objects.unused")
         found.game = game
     return found
+
+
+def _bound(params: list, objects: list | None) -> list | None:
+    """The objects a model is run for: those bound, else its objects parameter's default; None
+    for a model without one. Objects bound to a model without one are refused (stage_input
+    refuses them first; this holds for any other way in)."""
+    param = spec.objects_param(params)
+    if param is None:
+        if objects is not None:
+            raise SandboxError(wi.text("run.objects.unused"), "result")
+        return None
+    return list(objects) if objects is not None else param.get("default")
 
 
 async def _set(task_id: str, **fields: Any) -> None:
@@ -117,13 +154,25 @@ async def _stage_output(stage: Stage, req: StageInput) -> dict:
     if req.stage == "build":
         from app.core.whatif.build import build_model
 
-        return await build_model(stage, req.kn, req.question, req.path)
+        return await build_model(
+            stage,
+            req.kn,
+            req.question,
+            req.path,
+            base_model=req.base_model,
+            objects=req.objects,
+            capabilities=req.capabilities,
+        )
     from app.core.whatif.game.engine import play_game
 
     game = req.game
     model = game["model"]
-    read = await read_data(stage.caller, req.kn["id"], model.get("queries") or {})
-    values = spec.values_for(model.get("params") or [], game.get("values") if isinstance(game.get("values"), dict) else None)
+    params = model.get("params") or []
+    objects = _bound(params, req.objects)
+    # The AI's own reads go with the same objects, for a query of its to name them as the model's do.
+    stage.parameters = {"objects": objects} if objects is not None else None
+    read = await read_data(stage.caller, req.kn["id"], model.get("queries") or {}, stage.parameters)
+    values = spec.bound_values(params, game.get("values") if isinstance(game.get("values"), dict) else None, objects)
     base = game.get("base") if isinstance(game.get("base"), dict) else await run_script(
         stage.caller, model.get("code") or "", read["data"], values
     )
@@ -168,6 +217,7 @@ async def _execute(task_id: str, agent: AgentOut, req: StageInput, caller: Calle
                 **({"prompt_version": execution["prompt_version"]} if execution.get("prompt_version") else {}),
             )
         llm.record_task_prompt(prompt_version)
+        system = await _with_skills(system, req, caller, progress)
         stage = Stage(
             model_name=execution.get("model") or "",
             system=system,
@@ -206,6 +256,19 @@ async def _execute(task_id: str, agent: AgentOut, req: StageInput, caller: Calle
                 **({"f_failure_detail": failure} if failure else {}),
             )
         )
+
+
+async def _with_skills(system: str, req: StageInput, caller: Caller, progress: Progress) -> str:
+    """The stage's prompt with the network's Skills for the question after it, as what adds to it,
+    for laying out the path and building the model; the Skills read are told in the progress
+    (guidance). As it is when the edition reads none or reading them fails."""
+    if req.stage not in SKILL_STAGES:
+        return system
+    skills = await extension.network_skills(req.kn["id"], req.question, caller.account_id, caller.account_type)
+    if not skills:
+        return system
+    progress.set(guidance={"skills": [{"id": skill["id"], "name": skill["name"]} for skill in skills]})
+    return system + "".join(wi.text("run.skills.section", name=skill["name"], content=skill["content"]) for skill in skills)
 
 
 async def _input(task_id: str) -> dict:
@@ -262,29 +325,42 @@ def view(row: TaskRow) -> dict:
     }
 
 
-async def read(caller: Caller, kn_id: str, queries: dict) -> dict:
-    """Reads queries as a model reads them, for the page to show the rows a figure comes from."""
-    return await read_data(caller, kn_id, queries)
+async def read(caller: Caller, kn_id: str, queries: dict, objects: list | None = None) -> dict:
+    """Reads queries as a model reads them, for the page to show the rows a figure comes from;
+    with `objects`, the queries read them as $objects."""
+    return await read_data(caller, kn_id, queries, {"objects": objects} if objects is not None else None)
 
 
-async def compute(caller: Caller, kn_id: str, model: dict, scenarios: list[dict]) -> dict:
+async def compute(
+    caller: Caller, kn_id: str, model: dict, scenarios: list[dict], objects: list | None = None, with_data: bool = False
+) -> dict:
     """Works a model out for each set of values: the data read once, the script
-    run for each. A set that fails says why and leaves the others."""
+    run for each. A set that fails says why and leaves the others. A model with
+    an objects parameter is run for `objects`, else its default, in every set;
+    `with_data` gives the rows read as well."""
     params = model.get("params") if isinstance(model.get("params"), list) else []
     problems = spec.param_problems(params)
     if problems:
         raise SandboxError("\n".join(problems), "result")
-    read = await read_data(caller, kn_id, model.get("queries") or {})
+    bound = _bound(params, objects)
+    parameters = {"objects": bound} if bound is not None else None
+    read = await read_data(caller, kn_id, model.get("queries") or {}, parameters)
     gate = asyncio.Semaphore(3)
 
     async def one(values: dict) -> dict:
         async with gate:
             started = time.monotonic()
             try:
-                run = await run_script(caller, model.get("code") or "", read["data"], spec.values_for(params, values))
+                run = await run_script(caller, model.get("code") or "", read["data"], spec.bound_values(params, values, bound))
             except SandboxError as error:
                 return {"error": str(error), "kind": error.kind}
             return {**run, "ms": int((time.monotonic() - started) * 1000)}
 
     results = await asyncio.gather(*(one(values if isinstance(values, dict) else {}) for values in scenarios[: spec.SCENARIOS_MAX]))
-    return {"rows": read["rows"], "results": list(results)}
+    return {
+        "rows": read["rows"],
+        "read_at": read["read_at"],
+        **({"objects": bound} if bound is not None else {}),
+        "results": list(results),
+        **({"data": read["data"]} if with_data else {}),
+    }

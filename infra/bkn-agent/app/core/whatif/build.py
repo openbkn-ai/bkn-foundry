@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.core.whatif import spec
-from app.core.whatif.check import check_problems
+from app.core.whatif.check import check_problems, swap_problems
 from app.core.whatif.compute import CONCURRENCY, SandboxError, cypher, read_data, run_script
 from app.core.whatif.loop import Hooks, LoopStopped, Refused, Tool, run_loop
 from app.core.whatif.stage import Stage, StageFailed
@@ -38,6 +38,8 @@ VALUES_MAX = 12
 STEPS_KEPT = 30
 # How long before the stage's time runs out the AI is stopped, so the model last tried is kept rather than lost.
 KEEP_MARGIN_S = 20
+# Codes of the objects bound to the build listed in its message; the rest are counted.
+OBJECTS_SHOWN = 20
 
 
 def no_assumptions() -> str:
@@ -45,6 +47,7 @@ def no_assumptions() -> str:
 
 
 _NAMED = re.compile(r"""\bdata\s*(?:\[\s*|\.get\(\s*)["']([A-Za-z_]\w*)["']""")
+_NAMES_OBJECTS = re.compile(r"\$objects(?![A-Za-z0-9_])")
 
 
 def values_of(rows: list[dict]) -> dict:
@@ -222,6 +225,35 @@ class _State:
     tail: str = ""
 
 
+def objects_section(kn: dict, objects: list | None, base_model: dict | None) -> str:
+    """What the message says of the objects the change is about: those bound to the build, with
+    their type when the model built on says it; or, with none bound, that the objects the
+    question names are to be a parameter."""
+    if objects is None:
+        return wi.text("build.objects.asked", OBJECTS_MAX=spec.OBJECTS_MAX)
+    held = spec.objects_param((base_model or {}).get("params"))
+    object_type = held.get("object_type") if held else None
+    name = kn["objectTypes"].get(object_type, {}).get("name", object_type) if isinstance(object_type, str) else ""
+    shown = wi.text("spec.describe_path.5").join(str(code) for code in objects[:OBJECTS_SHOWN])
+    shown += "…" if len(objects) > OBJECTS_SHOWN else ""
+    return wi.text("build.objects.bound", objects=f"{name} {shown}" if name else shown, count=len(objects))
+
+
+def base_section(base_model: dict) -> str:
+    """The model built before that this one starts from, as the AI reads it: its queries,
+    parameters, definitions and script."""
+    question = base_model.get("question")
+    assumptions = "\n".join(f"- {a}" for a in base_model["assumptions"]) or wi.text("build.base_model.none")
+    return wi.text(
+        "build.base_model.1",
+        question=wi.text("build.base_model.question", question=question) if question else "",
+        queries="\n".join(f"- {name}: {query}" for name, query in base_model["queries"].items()),
+        params=spec.dumps(base_model["params"]),
+        assumptions=assumptions,
+        code=base_model["code"],
+    )
+
+
 def _findings_schema(ids: list[str]) -> dict:
     return {
         "type": "array",
@@ -237,12 +269,25 @@ def _findings_schema(ids: list[str]) -> dict:
     }
 
 
-async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict:
+async def build_model(
+    stage: Stage,
+    kn: dict,
+    question: str,
+    path: dict,
+    base_model: dict | None = None,
+    objects: list | None = None,
+    capabilities: list[str] | None = None,
+) -> dict:
     """The model last tried without an error, as {model, run, rows, note};
-    StageFailed with why none ran."""
+    StageFailed with why none ran. With "objects" in `capabilities` (the page takes a model
+    for objects), or `objects` bound, the model may have an objects parameter, and the
+    message asks for one: the objects bound are its default, read and run with. With
+    `base_model` (spec.base_model_of), the model starts from that one."""
     state = _State()
     ids = [step["id"] for step in path["steps"]]
     progress = stage.progress
+    objects_on = objects is not None or "objects" in (capabilities or [])
+    types = spec.PARAM_TYPES if objects_on else spec.BUILD_PARAM_TYPES
 
     def say(**fields: Any) -> None:
         progress.set(phase=fields.get("phase"), lines=fields.get("lines"), round=fields.get("round"))
@@ -285,6 +330,10 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
         problems = spec.query_problems({name: query})
         if problems:
             return {"name": name, "error": " ".join(problems)}
+        # Unless the page takes a model for objects, no run gives a query $objects: a query that
+        # names it (or objects the AI gives) is sent back now, while it can still be fixed.
+        if not objects_on and ("objects" in item or _NAMES_OBJECTS.search(query)):
+            return {"name": name, "error": wi.text("build.objects.off")}
         if before is None and len(state.reads) >= spec.QUERIES_MAX + LOOKS_MAX:
             return {
                 "name": name,
@@ -313,10 +362,12 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
         read = _Read(query=query, runs=(before.runs if before else 0) + 1, ok=False, probe=probe)
         state.reads[name] = read
         emit_probes()
+        # The objects a query names as $objects: those bound to the build, else those the AI gives.
+        named = list(objects) if objects is not None else spec.objects_binding(item.get("objects"))
         try:
             text, capped = spec.limited(query)
             try:
-                rows, cut = await cypher(stage.caller, kn["id"], text)
+                rows, cut = await cypher(stage.caller, kn["id"], text, {"objects": named} if named else None)
             except Exception as error:  # the platform's reason is what the AI fixes the query by
                 raise _Unread(str(error), getattr(error, "reason", None)) from None
             if cut or (capped and len(rows) >= spec.ROW_CAP):
@@ -369,9 +420,18 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
     async def _try(args: dict) -> str:
         code = args.get("code") if isinstance(args.get("code"), str) else ""
         params = args.get("params")
+        # Bound to objects, the model is for them: they are its objects parameter's default.
+        if objects is not None and isinstance(params, list):
+            params = [
+                {**p, "default": list(objects)} if spec.is_record(p) and p.get("type") == "objects" else p for p in params
+            ]
         named = named_in(code)
         # The queries the script names, or every one read when it names none by name.
         used = [(name, r) for name, r in state.reads.items() if (name in named if named else r.ok)]
+        sent = {name: r.query for name, r in used}
+        wrong_params = spec.param_problems(params, types)
+        # A model for objects reads them as the page runs it with none bound: its default.
+        holder = None if wrong_params else spec.objects_param(params)
         problems = [
             *([wi.text("build.build_model.9")] if not state.reads else []),
             *(wi.text("build.build_model.10", name=name) for name in sorted(named) if state.reads and name not in state.reads),
@@ -381,18 +441,19 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
                 if len(used) > spec.QUERIES_MAX
                 else []
             ),
-            *spec.param_problems(params),
+            *wrong_params,
             *place_problems(path, params),
             *spec.actual_problems(params, args.get("actual")),
+            *(spec.objects_kn_problems(holder, kn) if holder else []),
+            *(spec.hardcoded_problems(holder, sent, code) if holder else []),
         ]
         if problems:
             state.last_problem = "\n".join(problems)
             note_step("try_model", False, problems[0])
             raise Refused(state.last_problem)
-        sent = {name: r.query for name, r in used}
         queries = {name: spec.limited(r.query)[0] for name, r in used}
         try:
-            read = await read_data(stage.caller, kn["id"], sent)
+            read = await read_data(stage.caller, kn["id"], sent, {"objects": holder.get("default")} if holder else None)
             run = await run_script(stage.caller, code, read["data"], spec.values_for(params, None))
         except SandboxError as error:
             state.last_problem = str(error)
@@ -450,6 +511,16 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
             told=state.told,
             actual=args.get("actual"),
         )
+        # Passed, a model for objects is tried for other objects of the type: what fails goes back
+        # as the checks' findings do; what comes to nothing for them is only said with the model.
+        notes: list[str] = []
+        if not found and holder is not None:
+            found, notes = await swap_problems(
+                params,
+                sent,
+                lambda query, parameters: cypher(stage.caller, kn["id"], query, parameters),
+                lambda data, values: run_script(stage.caller, code, data, values),
+            )
         note_step("check", not found, found[0] if found else wi.text("build.build_model.15"))
         if found and state.sent_back < CHECK_ROUNDS:
             state.sent_back += 1
@@ -461,7 +532,7 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
                     "checks": wi.text("build.build_model.16") + "\n".join(f"- {p}" for p in found),
                 }
             )
-        state.built = candidate.with_checks(found)
+        state.built = candidate.with_checks([*found, *notes])
         return report
 
     def on_script_input(written: str) -> None:
@@ -481,7 +552,7 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
             "properties": {
                 "name": {"type": "string"},
                 "label": {"type": "string"},
-                "type": {"type": "string", "enum": list(spec.PARAM_TYPES)},
+                "type": {"type": "string", "enum": list(types)},
                 "default": {},
                 "at": {"type": "string", "enum": ids, "description": wi.text("build.build_model.17")},
                 "min": {"type": "number"},
@@ -490,6 +561,14 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
                 "unit": {"type": "string"},
                 "options": {"type": "array", "items": {"type": "string"}},
                 "hint": {"type": "string"},
+                **(
+                    {
+                        "object_type": {"type": "string", "description": wi.text("build.TRY_SCHEMA.object_type")},
+                        "key": {"type": "string", "description": wi.text("build.TRY_SCHEMA.key")},
+                    }
+                    if objects_on
+                    else {}
+                ),
             },
             "required": ["name", "label", "type", "default"],
         },
@@ -513,6 +592,18 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
                                 "step": {"type": "string", "enum": ids, "description": wi.text("build.build_model.20")},
                                 "purpose": {"type": "string", "description": wi.text("build.build_model.21")},
                                 "query": {"type": "string"},
+                                **(
+                                    {
+                                        "objects": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "maxItems": spec.OBJECTS_MAX,
+                                            "description": wi.text("build.READ_SCHEMA.objects"),
+                                        }
+                                    }
+                                    if objects_on
+                                    else {}
+                                ),
                             },
                             "required": ["name", "step", "purpose", "query"],
                         },
@@ -563,6 +654,8 @@ async def build_model(stage: Stage, kn: dict, question: str, path: dict) -> dict
     stalled = None
     user = (
         wi.text("build.build_model.23", describe_kn=spec.describe_kn(kn), describe_path=spec.describe_path(path, kn), question=question)
+        + (f"\n\n{objects_section(kn, objects, base_model)}" if objects_on else "")
+        + (f"\n\n{base_section(base_model)}" if base_model else "")
     )
     async def _loop() -> None:
         await run_loop(

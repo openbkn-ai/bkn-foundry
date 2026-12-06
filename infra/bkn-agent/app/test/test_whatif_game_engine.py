@@ -65,7 +65,7 @@ def sandbox(monkeypatch):
             raise SandboxError("脚本出错：boom", "script")
         return {"output": "", "result": result(50_000 * values["ratio"] / 100, 9_240)}
 
-    async def cypher(caller, kn_id, query):
+    async def cypher(caller, kn_id, query, parameters=None):
         return [{"supplier": "SUP-QX"}] * 40, False
 
     monkeypatch.setattr(engine, "run_script", run_script)
@@ -121,7 +121,9 @@ def test_a_whole_game_is_played_and_worked_out_card_by_card(monkeypatch, sandbox
     user = seen[0]["user"]
     assert user.startswith("业务日期：2026-12-01")
     assert "# 推演的模型" in user and "问题：取消三个型号的订单" in user
-    assert "出发的方案 {\"ratio\":100,\"use_stock\":false,\"keep\":{}} 的结果：" in user
+    # The starting scenario is told by the settings' labels, not as the parameters' JSON.
+    assert "出发的方案：\n- 取消比例：100\n- 先用库存：否\n- 保留不减：无\n\n出发的方案的结果：" in user
+    assert '{"ratio"' not in user
     assert user.endswith("取消订单会怎样")
 
 
@@ -277,7 +279,7 @@ def test_read_data_shows_a_few_rows_and_stops_at_its_limit(monkeypatch, sandbox)
 def test_a_failed_read_is_told_to_the_model_not_raised(monkeypatch, sandbox):
     seen, answers = [], []
 
-    async def broken(caller, kn_id, query):
+    async def broken(caller, kn_id, query, parameters=None):
         raise ValueError("语法错误")
 
     monkeypatch.setattr(engine, "cypher", broken)
@@ -385,6 +387,48 @@ def test_grow_from_a_card_in_the_last_round_is_refused(monkeypatch, sandbox):
     with pytest.raises(StageFailed, match="最后一轮"):
         play(None, seen, record=done, grow="nope")
     assert seen == []
+
+
+OBJECTS = {
+    "name": "objects", "label": "变更的产品", "type": "objects", "object_type": "product", "key": "code",
+    "default": ["382-000001"],
+}
+
+
+def test_the_objects_are_a_line_of_their_own_and_the_scenario_names_each_object_by_name():
+    model = {
+        **MODEL,
+        "params": [{**MODEL["params"][0], "unit": "%"}, *MODEL["params"][1:], OBJECTS],
+    }
+    values = {"ratio": 50, "use_stock": True, "keep": {"791-000001": "保留不减"}, "objects": ["A", "B", "C"]}
+    text = engine.model_text(rules.setup_of(model, values, BASE["result"], DATA), KN)
+    params = text.split("参数：\n")[1].split("\n\n")[0].splitlines()
+    # The objects are no setting a side may change: not listed with the settings, nor in the scenario.
+    assert not any(line.startswith("- objects") for line in params)
+    assert params[-1] == "- 变更对象：变更的产品 共 3 个（本次推演固定）"
+    setting = text.split("出发的方案：\n")[1].split("\n\n")[0]
+    assert setting == "- 取消比例：50 %\n- 先用库存：是\n- 保留不减：406电机（791-000001）：保留不减"
+
+
+def test_the_models_reads_and_the_ais_go_with_the_objects_the_game_is_played_for(monkeypatch, sandbox):
+    sent = []
+
+    async def cypher(caller, kn_id, query, parameters=None):
+        sent.append(parameters)
+        return [{"supplier": "SUP-QX"}], False
+
+    monkeypatch.setattr(engine, "cypher", cypher)
+
+    async def fake(*, tools, done, hooks=None, **kwargs):
+        await {t.name: t for t in tools}["read_data"].run({"query": "MATCH (p) WHERE p.code IN $objects RETURN p", "purpose": "看"})
+        return LoopResult()
+
+    monkeypatch.setattr(engine, "run_loop", fake)
+    stage = make_stage()
+    stage.parameters = {"objects": ["382-000001"]}
+    play(None, [], stage=stage)
+    # Unfinished, the loop is started again and reads each time: every read goes with the objects.
+    assert sent == [{"objects": ["382-000001"]}] * (engine.RESTARTS_MAX + 1)
 
 
 def test_fees_and_limits_are_told_back_to_the_model(monkeypatch, sandbox):

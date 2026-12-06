@@ -127,6 +127,8 @@ class GameSetup:
     base_objects: ObjectsAt
     # Settings on an optional step: a way of counting, not anyone's move.
     locked: set[str]
+    # The objects the game is played for: fixed for the whole game, no side's move either.
+    fixed: set[str]
     # The path's steps, then "factors".
     order: list[str]
     # Every value read: what a role's object and a reason's ref may name.
@@ -195,7 +197,8 @@ def setup_of(model: dict, values: dict, base: dict, data: dict) -> GameSetup:
         base=base,
         params={p["name"]: p for p in model["params"]},
         base_objects=objects_of(base),
-        locked={p["name"] for p in model["params"] if p.get("at") and p["at"] in optional},
+        locked={p["name"] for p in model["params"] if p.get("type") != "objects" and p.get("at") and p["at"] in optional},
+        fixed={p["name"] for p in model["params"] if p.get("type") == "objects"},
         order=[*(step["id"] for step in path.get("steps") or []), "factors"],
         seen=seen,
     )
@@ -282,6 +285,8 @@ def roles_problems(setup: GameSetup, input: dict) -> list[str]:
             param = setup.params.get(pname)
             if not param:
                 problems.append(wi.text("rules.roles_problems.12", rid=rid, pname=pname))
+            elif param["name"] in setup.fixed:
+                problems.append(wi.text("rules.roles_problems.fixed", rid=rid, name=param["name"]))
             elif param["name"] in setup.locked:
                 problems.append(wi.text("rules.roles_problems.13", rid=rid, name=param['name']))
             elif param.get("type") == "per_object":
@@ -341,6 +346,8 @@ def value_problem(setup: GameSetup, name: str, value: Any) -> str | None:
     if not param:
         return wi.text("rules.value_problem.1", name=name, js_json=js_json(list(setup.params)))
     kind = param.get("type")
+    if kind == "objects":
+        return wi.text("rules.value_problem.fixed", name=name)
     if kind == "number":
         if not _is_num(value):
             return wi.text("rules.value_problem.2", name=name)

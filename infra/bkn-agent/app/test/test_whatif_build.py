@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from app.core.whatif import build
+from app.core.whatif import build, spec
 from app.core.whatif.build import CHECK_ROUNDS, LOOKS_MAX, QUERY_FIXES, READ_ROUNDS, build_model, values_of
 from app.core.whatif.compute import Caller, SandboxError, _QueryFailed
 from app.core.whatif.loop import LoopResult, LoopStopped, Refused
@@ -54,7 +54,9 @@ class Env:
 
     def __init__(self):
         self.cypher_calls = []
+        self.cypher_parameters = []
         self.read_calls = []
+        self.read_parameters = []
         self.script_calls = []
         self.check_calls = []
         self.check_told = []
@@ -71,15 +73,17 @@ class Env:
 def env(monkeypatch):
     e = Env()
 
-    async def cypher(caller, kn_id, query):
+    async def cypher(caller, kn_id, query, parameters=None):
         e.cypher_calls.append(query)
+        e.cypher_parameters.append(parameters)
         answer = e.cypher_answer(query)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    async def read_data(caller, kn_id, queries):
+    async def read_data(caller, kn_id, queries, parameters=None):
         e.read_calls.append((kn_id, queries))
+        e.read_parameters.append(parameters)
         if isinstance(e.read_answer, Exception):
             raise e.read_answer
         return e.read_answer
@@ -138,8 +142,9 @@ class Turn:
         return await self.call("try_model", args)
 
 
-def build_with(monkeypatch, env, script, path=PATH, stage=None):
-    """Runs build_model with `script(turn)` standing for the model."""
+def build_with(monkeypatch, env, script, path=PATH, stage=None, kn=KN, **more):
+    """Runs build_model with `script(turn)` standing for the model; `more` are build_model's
+    base_model, objects and capabilities."""
 
     async def fake(*, model_name, system, user, tools, max_steps, max_output_tokens, done, hooks=None):
         env.seen.append({"model": model_name, "system": system, "user": user})
@@ -147,12 +152,12 @@ def build_with(monkeypatch, env, script, path=PATH, stage=None):
         return LoopResult()
 
     monkeypatch.setattr(build, "run_loop", fake)
-    return asyncio.run(build_model(stage or make_stage(env), KN, "取消订单", path))
+    return asyncio.run(build_model(stage or make_stage(env), kn, "取消订单", path, **more))
 
 
-def fails(monkeypatch, env, script, message=None, path=PATH):
+def fails(monkeypatch, env, script, message=None, path=PATH, **more):
     with pytest.raises(StageFailed) as raised:
-        build_with(monkeypatch, env, script, path=path)
+        build_with(monkeypatch, env, script, path=path, **more)
     if message:
         assert message in str(raised.value)
     return raised.value
@@ -518,6 +523,284 @@ def test_the_checks_try_the_parameters_on_the_rows_the_model_read_against_its_ru
     assert params == INPUT["params"] and path == PATH and run == RESULT
     asyncio.run(run_with({"share": 0.5}))
     assert env.script_calls[-1] == ("result = {} # fixed", {"so": []}, {"share": 0.5})
+
+
+OBJECTS = {
+    "name": "objects", "label": "变更的产品", "type": "objects", "object_type": "so", "key": "id",
+    "default": ["SO-1", "SO-2"],
+}
+
+
+def _schemas(turn):
+    """What the tools offer: the parameter's properties of try_model, a query's of read_data."""
+    params = turn.tools["try_model"].parameters["properties"]["params"]["items"]["properties"]
+    query = turn.tools["read_data"].parameters["properties"]["queries"]["items"]["properties"]
+    return params, query
+
+
+@pytest.mark.parametrize("more", [{}, {"capabilities": ["something else"]}])
+def test_the_builder_is_neither_offered_objects_nor_keeps_a_model_with_them(monkeypatch, env, more):
+    """Unless the page says it takes a model for objects (a page that says nothing of it, or
+    something else), a model built reads and runs as before: the type is not offered to the AI
+    nor asked for, and a model that has it anyway is sent back without being read."""
+    answers = []
+
+    async def script(turn):
+        params, query = _schemas(turn)
+        answers.append((params["type"]["enum"], "object_type" in params, "objects" in query))
+        await turn.read([SO])
+        answers.append(await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]}))
+
+    fails(monkeypatch, env, script, **more)
+    assert answers[0] == (["number", "boolean", "choice", "text", "per_object"], False, False)
+    assert "参数 objects 的 type 只能为 number、boolean、choice、text、per_object。" in answers[1]
+    assert env.read_calls == []
+    # A query is read as before: no parameters; and the message does not ask for objects.
+    assert env.cypher_parameters == [None]
+    assert "变更对象" not in env.seen[0]["user"]
+    assert env.seen[0]["user"].endswith("## 用户的问题\n取消订单")
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {**SO, "query": "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id", "objects": ["SO-1"]},
+        {**SO, "query": "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id"},
+        {**SO, "objects": ["SO-1"]},
+    ],
+)
+def test_a_query_for_objects_is_sent_back_at_once_when_the_page_takes_no_model_for_them(monkeypatch, env, item):
+    """Unless the page takes a model for objects, no run gives a query $objects: one that names
+    it, or objects the AI gives, is sent back when read (nothing is run), so the AI can fix it
+    while it can still read, rather than its model failing on every try after."""
+    answers = []
+
+    async def script(turn):
+        answers.append(await turn.read([item]))
+
+    fails(monkeypatch, env, script)
+    assert env.cypher_calls == []
+    assert answers[0][0]["error"].startswith("本次建模不能使用变更对象参数")
+
+
+def test_a_page_that_takes_objects_has_the_builder_offered_them_and_asked_for_those_the_question_names(monkeypatch, env):
+    answers = []
+
+    async def script(turn):
+        params, query = _schemas(turn)
+        answers.append((params["type"]["enum"], "object_type" in params and "key" in params, "objects" in query))
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+
+    build_with(monkeypatch, env, script, capabilities=["objects"])
+    assert answers == [(["number", "boolean", "choice", "text", "per_object", "objects"], True, True)]
+    user = env.seen[0]["user"]
+    assert "## 用户的问题\n取消订单\n\n## 变更对象\n问题中点名的变更对象（如几个型号、几张订单）请定义为一个 objects 参数" in user
+    assert "最多 500 个" in user and "`<属性> IN $objects`" in user and 'params["objects"]' in user
+
+
+def test_a_model_for_objects_reads_and_runs_with_its_default_and_a_query_with_those_the_ai_gives(monkeypatch, env):
+    with_objects = {**SO, "query": "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id", "objects": ["SO-1"]}
+
+    async def script(turn):
+        await turn.read([with_objects])
+        await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]})
+
+    built = build_with(monkeypatch, env, script, capabilities=["objects"])
+    assert env.cypher_parameters[0] == {"objects": ["SO-1"]}
+    assert env.read_parameters == [{"objects": ["SO-1", "SO-2"]}]
+    assert env.script_calls[0][2] == {"share": 1, "objects": ["SO-1", "SO-2"]}
+    assert built["model"]["params"][-1] == OBJECTS
+
+
+def test_objects_bound_to_the_build_are_the_ones_it_reads_runs_and_keeps_as_the_default(monkeypatch, env):
+    with_objects = {**SO, "query": "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id", "objects": ["SO-1"]}
+
+    async def script(turn):
+        params, _ = _schemas(turn)
+        assert "objects" in params["type"]["enum"]
+        await turn.read([with_objects])
+        await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]})
+
+    built = build_with(monkeypatch, env, script, objects=["382-000005", "382-000006"])
+    # Bound, the objects are those read and run with, whatever the AI gave.
+    assert env.cypher_parameters[0] == {"objects": ["382-000005", "382-000006"]}
+    assert env.read_parameters == [{"objects": ["382-000005", "382-000006"]}]
+    assert env.script_calls[0][2] == {"share": 1, "objects": ["382-000005", "382-000006"]}
+    assert built["model"]["params"][-1] == {**OBJECTS, "default": ["382-000005", "382-000006"]}
+    assert "## 变更对象\n变更对象：382-000005、382-000006（共 2 个）" in env.seen[0]["user"]
+
+
+def test_a_model_that_writes_the_codes_of_its_objects_into_its_script_or_queries_is_sent_back(monkeypatch, env):
+    answers = []
+    literal = {**SO, "name": "so2", "query": "MATCH (s:so) WHERE s.id IN ['382-000005'] RETURN s.id AS id"}
+
+    async def script(turn):
+        await turn.read([SO, literal])
+        answers.append(await turn.try_model({**INPUT, "params": [OBJECTS], "code": "TOPS=['382-000005']\nresult = {}"}))
+        answers.append(await turn.try_model({**INPUT, "params": [OBJECTS], "code": "data['so']; data['so2']"}))
+
+    fails(monkeypatch, env, script, objects=["382-000005"])
+    assert "脚本中写死了变更对象的编码（382-000005）" in answers[0]
+    assert "查询 so2中写死了变更对象的编码（382-000005）" in answers[1]
+    assert 'params["objects"]' in answers[0]
+    # Neither is read nor run.
+    assert env.read_calls == []
+
+
+def test_the_objects_parameter_names_an_object_type_of_the_network_and_a_text_property_of_it(monkeypatch, env):
+    kn = {
+        **KN,
+        "objectTypes": {
+            "so": {"id": "so", "name": "销售订单", "properties": [
+                {"name": "id", "type": "string", "label": "编号"}, {"name": "qty", "type": "integer", "label": "数量"},
+            ]},
+            "bare": {"id": "bare", "name": "未给属性", "properties": []},
+        },
+    }
+    answers = []
+
+    async def script(turn):
+        await turn.read([SO])
+        for objects in ({**OBJECTS, "object_type": "product"}, {**OBJECTS, "key": "code"}, {**OBJECTS, "key": "qty"}):
+            answers.append(await turn.try_model({**INPUT, "params": [objects]}))
+        # A type whose properties the page did not send is not held to them.
+        await turn.try_model({**INPUT, "params": [{**OBJECTS, "object_type": "bare", "key": "code"}]})
+
+    build_with(monkeypatch, env, script, kn=kn, capabilities=["objects"])
+    assert "object_type「product」不是网络中的对象类 id" in answers[0]
+    assert "key「code」不是对象类 so 的属性" in answers[1]
+    assert "key「qty」为 integer 类型" in answers[2]
+    assert env.read_calls == [("kn-1", {"so": SO["query"]})]
+
+
+def test_a_model_built_on_says_what_it_starts_from_in_the_message(monkeypatch, env):
+    base = spec.base_model_of(
+        {
+            "question": "取消 526-000001 的订单",
+            "queries": {"so": "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id LIMIT 10000"},
+            "code": "TOPS = params['objects']\nresult = {}",
+            "params": [OBJECTS],
+            "assumptions": ["只算未交付部分"],
+            "path": PATH,
+        }
+    )
+
+    async def script(turn):
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+
+    build_with(monkeypatch, env, script, base_model=base, objects=["382-000005"])
+    user = env.seen[0]["user"]
+    # The objects bound are named with their type as the model built on reads them.
+    assert "变更对象：销售订单 382-000005（共 1 个）" in user
+    section = user[user.index("## 可沿用的模型"):]
+    assert "（原问题：取消 526-000001 的订单）" in section and "只修改与本问题不同的部分" in section
+    assert "- so: MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id LIMIT 10000" in section
+    assert '"type":"objects"' in section and "- 只算未交付部分" in section
+    assert "```python\nTOPS = params['objects']\nresult = {}\n```" in section
+
+
+def test_a_model_to_build_on_that_does_not_hold_is_not_one():
+    model = {"queries": {"so": "MATCH (s:so) RETURN s.id AS id"}, "code": "result = {}", "params": [SHARE]}
+    assert spec.base_model_of(model) == {**model, "assumptions": []}
+    for wrong in (
+        {**model, "queries": {f"q{i}": "MATCH (s:so) RETURN s" for i in range(QUERIES_MAX + 1)}},
+        {**model, "queries": {"so": "x" * (spec.QUERY_CHARS + 1)}},
+        {**model, "queries": {}},
+        {**model, "code": "x" * (spec.CODE_CHARS + 1)},
+        {**model, "code": " "},
+        {**model, "params": [{**SHARE, "default": "half"}]},
+        "model",
+        None,
+    ):
+        assert spec.base_model_of(wrong) is None
+
+
+def test_without_a_model_to_build_on_the_message_has_none(monkeypatch, env):
+    async def script(turn):
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+
+    build_with(monkeypatch, env, script, base_model=None, capabilities=["objects"])
+    assert "## 可沿用的模型" not in env.seen[0]["user"]
+
+
+def _swaps(monkeypatch, answers):
+    """swap_problems answering in turn, with what it was asked."""
+    calls = []
+
+    async def swap(params, queries, cypher, run):
+        calls.append((params, queries))
+        return answers[min(len(calls), len(answers)) - 1]
+
+    monkeypatch.setattr(build, "swap_problems", swap)
+    return calls
+
+
+def test_only_a_model_for_objects_that_passed_the_checks_is_tried_for_other_objects(monkeypatch, env):
+    calls = _swaps(monkeypatch, [([], [])])
+
+    async def script(turn):
+        await turn.read([SO])
+        await turn.try_model(INPUT)
+
+    build_with(monkeypatch, env, script, capabilities=["objects"])
+    assert calls == []
+    # One the checks send back is not tried until it passes them.
+    env.check_answers = [["开关「先用库存抵减」停用后，结论与各步骤数值均未变化"], []]
+
+    async def with_objects(turn):
+        await turn.read([SO])
+        while not turn.done():
+            await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]})
+
+    build_with(monkeypatch, env, with_objects, capabilities=["objects"])
+    assert calls == [([*INPUT["params"], OBJECTS], {"so": SO["query"]})]
+
+
+def test_a_model_that_fails_for_other_objects_goes_back_and_one_that_comes_to_nothing_for_them_is_kept_saying_so(
+    monkeypatch, env
+):
+    failed = build.spec.Problem("将变更对象换为 SO-7 试算时运行出错：KeyError", "换为 SO-7 试算时模型运行出错")
+    zero = "换为 SO-7 试算，结果全为 0，请核对是否符合预期"
+    calls = _swaps(monkeypatch, [([failed], []), ([], [zero])])
+    tries = []
+
+    async def script(turn):
+        await turn.read([SO])
+        while not turn.done() and len(tries) < 5:
+            tries.append(await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]}))
+
+    built = build_with(monkeypatch, env, script, capabilities=["objects"])
+    # What fails goes back as the checks' findings do; what comes to 0 is only said with the model.
+    assert len(tries) == 2 and len(calls) == 2
+    assert "将变更对象换为 SO-7 试算时运行出错：KeyError" in json.loads(tries[0])["checks"]
+    assert "checks" not in json.loads(tries[1])
+    assert built["model"]["checks"] == [zero]
+    assert failed in env.check_told[-1]
+
+
+def test_a_model_for_objects_is_read_again_and_run_for_others_found_by_its_own_query_turned_round(monkeypatch, env):
+    zero = with_steps({"s1": {"value": 0, "unit": "台"}, "s2": {"value": 0, "unit": "元"}})
+    zero["result"]["headline"]["value"] = 0
+    env.script_answers = [RESULT, zero]
+    query = "MATCH (s:so) WHERE s.id IN $objects RETURN s.id AS id"
+
+    def answer(text):
+        return ([{"id": "SO-7"}, {"id": "SO-8"}], False) if "NOT s.id IN $objects" in text else ([{"id": "SO-7"}], False)
+
+    env.cypher_answer = answer
+
+    async def script(turn):
+        await turn.read([{**SO, "query": query}])
+        await turn.try_model({**INPUT, "params": [*INPUT["params"], OBJECTS]})
+
+    built = build_with(monkeypatch, env, script, capabilities=["objects"])
+    assert env.cypher_calls[1:] == ["MATCH (s:so) WHERE NOT s.id IN $objects RETURN s.id AS id LIMIT 10000", f"{query} LIMIT 10000"]
+    assert env.cypher_parameters[1:] == [{"objects": ["SO-1", "SO-2"]}, {"objects": ["SO-7", "SO-8"]}]
+    assert env.script_calls[1][1:] == ({"so": [{"id": "SO-7"}]}, {"share": 1, "objects": ["SO-7", "SO-8"]})
+    assert built["model"]["checks"] == ["换为 SO-7、SO-8 试算，结果全为 0，请核对是否符合预期"]
 
 
 def test_what_actually_happened_goes_to_the_checks_and_one_that_names_no_setting_goes_back(monkeypatch, env):

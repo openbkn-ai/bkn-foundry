@@ -227,6 +227,85 @@ def test_professional_skill_reader_never_mounts_alone():
     assert [t.name for t in only_skills] == ["read_skill_file"]
 
 
+def _with_network_skills(loader, licensed=lambda: True):
+    async def unused(*args):
+        raise AssertionError("no paid mount is loaded here")
+
+    extension.Registry().set_professional_mounts(
+        extension.ProfessionalMounts(
+            licensed=licensed,
+            load_toolbox_tools=unused,
+            load_mcp_tools=unused,
+            load_skills=unused,
+            skill_reader_tool=lambda a, t: None,
+            load_network_skills=loader,
+        )
+    )
+
+
+def test_a_networks_skills_are_read_only_where_the_edition_reads_them(caplog):
+    with caplog.at_level(logging.INFO, logger="bkn-agent.extension"):
+        assert asyncio.run(extension.network_skills("kn-1", "取消订单", "u", "user")) == []
+    assert "not read in this deployment" in caplog.text
+    # A distribution built before the loader still registers, and reads none.
+    _install()
+    assert extension.mounts().load_network_skills is None
+    assert asyncio.run(extension.network_skills("kn-1", "取消订单", "u", "user")) == []
+    # Below Professional, the loader is not asked.
+    asked = []
+
+    async def loader(*args):
+        asked.append(args)
+        return [{"id": "s1", "name": "口径", "content": "只算未关闭的行"}]
+
+    _with_network_skills(loader, licensed=lambda: False)
+    assert asyncio.run(extension.network_skills("kn-1", "取消订单", "u", "user")) == []
+    assert asked == []
+
+
+def test_a_networks_skills_are_read_with_the_question_and_what_is_not_one_is_left_out():
+    asked = []
+
+    async def loader(kn_id, query, account_id, account_type):
+        asked.append((kn_id, query, account_id, account_type))
+        return [
+            {"id": "s1", "name": "口径", "content": "只算未关闭的行", "score": 0.9},
+            {"id": "s2", "name": "空的", "content": " "},
+            "s3",
+        ]
+
+    _with_network_skills(loader)
+    found = asyncio.run(extension.network_skills("kn-1", "取消订单", "u", "user"))
+    assert found == [{"id": "s1", "name": "口径", "content": "只算未关闭的行"}]
+    assert asked == [("kn-1", "取消订单", "u", "user")]
+
+
+def test_a_reader_of_a_networks_skills_that_fails_reads_none(caplog):
+    async def loader(*args):
+        raise TimeoutError("context loader did not answer")
+
+    _with_network_skills(loader)
+    with caplog.at_level(logging.WARNING, logger="bkn-agent.extension"):
+        assert asyncio.run(extension.network_skills("kn-1", "取消订单", "u", "user")) == []
+    assert "reading its Skills failed" in caplog.text
+
+
+def test_a_reader_of_a_networks_skills_that_does_not_answer_reads_none(monkeypatch, caplog):
+    async def loader(*args):
+        await asyncio.Event().wait()
+
+    _with_network_skills(loader)
+    monkeypatch.setattr(extension, "NETWORK_SKILLS_TIMEOUT_S", 0.01, raising=False)
+
+    async def read():
+        # Bounded here as well, so a reader the socket does not bound fails the test instead of hanging it.
+        return await asyncio.wait_for(extension.network_skills("kn-1", "取消订单", "u", "user"), 2)
+
+    with caplog.at_level(logging.WARNING, logger="bkn-agent.extension"):
+        assert asyncio.run(read()) == []
+    assert "reading its Skills failed" in caplog.text
+
+
 def test_unknown_type_is_still_rejected():
     with pytest.raises(HTTPException) as caught:
         asyncio.run(load_tools([{"type": "xxx"}], "u", "user"))

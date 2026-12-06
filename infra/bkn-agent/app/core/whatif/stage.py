@@ -44,3 +44,5 @@ class Stage:
     progress: Progress = field(default_factory=Progress)
     # How long the stage may take in all, for one that keeps what it has before the time runs out.
     timeout_s: float | None = None
+    # The Cypher parameters the stage's own reads go with: the objects the run is bound to.
+    parameters: dict | None = None

@@ -25,11 +25,20 @@ PATH_STEPS_MAX = 8
 STEP_ITEMS_MAX = 12
 QUERIES_MAX = 6
 TOTAL_ROWS_MAX = 50_000
+# The objects parameter counts among them.
 PARAMS_MAX = 6
 SCENARIOS_MAX = 5
+# Codes a run may be bound to: the most a list parameter of a Cypher query takes.
+OBJECTS_MAX = 500
+# Characters of a step's or an object's calculation kept.
+CALC_CHARS = 300
 ROW_CAP = 10_000
 EVIDENCE_MAX = 30
 QUERY_CHARS = 4000
+# Characters of the script of a model built on.
+CODE_CHARS = 30_000
+# A code shorter than this is not looked for as written into a query or the script: it matches too much.
+HARDCODED_MIN = 3
 FIGURES_KEPT = 8
 FACTOR_ROWS_KEPT = 50
 SOURCE_VALUES_MAX = 50
@@ -46,7 +55,11 @@ def path_shape() -> str:
 def steps_shape() -> str:
     return wi.text("spec.STEPS_SHAPE.1")
 
-PARAM_TYPES = ("number", "boolean", "choice", "text", "per_object")
+# objects: the codes of the objects the change is about, read by the queries as $objects. A run
+# is bound to them (the default when none are given); a scenario does not set them.
+PARAM_TYPES = ("number", "boolean", "choice", "text", "per_object", "objects")
+# What the model builder may write: the objects parameter comes with the prompt that asks for it.
+BUILD_PARAM_TYPES = tuple(kind for kind in PARAM_TYPES if kind != "objects")
 # What a step's figure is: a yes or no, or a number that is an amount of money, a count, a ratio
 # or a length of time. The path says it for each step; the last step's is the conclusion's.
 RESULT_KINDS = ("boolean", "amount", "count", "ratio", "duration")
@@ -364,13 +377,15 @@ def actual_problems(params: Any, actual: Any) -> list[str]:
     return problems
 
 
-def param_problems(params: Any) -> list[str]:
-    """Problems in the parameters, or an empty list."""
+def param_problems(params: Any, types: tuple[str, ...] = PARAM_TYPES) -> list[str]:
+    """Problems in the parameters, or an empty list; `types` are the types they may have."""
     if not isinstance(params, list):
         return [wi.text("spec.param_problems.1")]
     problems: list[str] = []
     if len(params) > PARAMS_MAX:
         problems.append(wi.text("spec.param_problems.2", PARAMS_MAX=PARAMS_MAX))
+    if sum(1 for raw in params if is_record(raw) and raw.get("type") == "objects") > 1:
+        problems.append(wi.text("spec.param_problems.16"))
     seen: set[str] = set()
     for raw in params:
         raw = raw if is_record(raw) else {}
@@ -403,11 +418,103 @@ def param_problems(params: Any) -> list[str]:
                 problems.append(wi.text("spec.param_problems.12", name=name))
         elif kind == "text" and not isinstance(default, str):
             problems.append(wi.text("spec.param_problems.13", name=name))
-        elif kind not in ("number", "boolean", "choice", "text"):
-            problems.append(wi.text("spec.param_problems.14", name=name))
+        elif kind == "objects" and kind in types:
+            if name != "objects":
+                problems.append(wi.text("spec.param_problems.17", name=name))
+            if not all(isinstance(raw.get(field), str) and raw[field].strip() for field in ("object_type", "key")):
+                problems.append(wi.text("spec.param_problems.18", name=name))
+            if objects_binding(default) is None or len(set(default)) != len(default):
+                problems.append(wi.text("spec.param_problems.19", name=name, OBJECTS_MAX=OBJECTS_MAX))
+        if kind not in types:
+            problems.append(wi.text("spec.param_problems.14", name=name, types=wi.text("spec.describe_path.5").join(types)))
         if raw.get("at") is not None and not isinstance(raw.get("at"), str):
             problems.append(wi.text("spec.param_problems.15", name=name))
     return problems
+
+
+def objects_binding(value: Any) -> list | None:
+    """The codes a run is bound to, each once in the order given: 1 to OBJECTS_MAX of them, all
+    text or all numbers. None when the value is not that."""
+    if not isinstance(value, list) or not value or len(value) > OBJECTS_MAX:
+        return None
+    texts = all(isinstance(code, str) and code.strip() for code in value)
+    if not texts and not all(is_number(code) for code in value):
+        return None
+    return list(dict.fromkeys(value))
+
+
+def objects_param(params: Any) -> dict | None:
+    """The parameter that holds the objects a model is run for, or None."""
+    listed = params if isinstance(params, list) else []
+    return next((p for p in listed if is_record(p) and p.get("type") == "objects"), None)
+
+
+_TEXT_TYPE = re.compile(r"string|text|char|keyword", re.IGNORECASE)
+
+
+def objects_kn_problems(param: dict, kn: dict) -> list[str]:
+    """What does not hold of where the objects parameter finds its objects in the network: its
+    object type is one of the network's, its key a property of that type, and a text one (the
+    objects are given as codes). What the network as sent does not say is not checked."""
+    object_type, key = param.get("object_type"), param.get("key")
+    found = kn["objectTypes"].get(object_type) if isinstance(object_type, str) else None
+    if found is None:
+        return [wi.text("spec.objects_kn.type", object_type=object_type)]
+    properties = found.get("properties") or []
+    if not properties:
+        return []
+    prop = next((p for p in properties if p["name"] == key), None)
+    if prop is None:
+        return [wi.text("spec.objects_kn.key", key=key, object_type=object_type)]
+    if prop["type"] and not _TEXT_TYPE.search(prop["type"]):
+        return [wi.text("spec.objects_kn.text", key=key, type=prop["type"])]
+    return []
+
+
+def hardcoded_problems(param: dict, queries: dict[str, str], code: str) -> list[str]:
+    """Where the codes of the objects parameter's default are written into a query or the
+    script as a quoted literal, instead of read as $objects and params["objects"]: a model so
+    written works out the same objects whatever it is run for."""
+    codes = [str(c) for c in param.get("default") or [] if len(str(c)) >= HARDCODED_MIN]
+    texts = [(wi.text("spec.hardcoded.query", name=name), text) for name, text in queries.items()]
+    texts.append((wi.text("spec.hardcoded.script"), code))
+    where: list[str] = []
+    named: list[str] = []
+    for place, text in texts:
+        found = [c for c in codes if f"'{c}'" in text or f'"{c}"' in text]
+        if found:
+            where.append(place)
+            named.extend(c for c in found if c not in named)
+    if not where:
+        return []
+    sep = wi.text("spec.describe_path.5")
+    return [wi.text("spec.hardcoded.1", where=sep.join(where), codes=sep.join(named[:5]))]
+
+
+def base_model_of(value: Any) -> dict | None:
+    """A model built before that a new one may build on, as the page sends its card's model: its
+    queries, script and parameters within the limits a model keeps, with its definitions and
+    question. None when it is not one."""
+    if not is_record(value):
+        return None
+    queries, code, params = value.get("queries"), value.get("code"), value.get("params")
+    if not is_record(queries) or not queries or len(queries) > QUERIES_MAX:
+        return None
+    if not all(isinstance(name, str) and isinstance(text, str) and len(text) <= QUERY_CHARS for name, text in queries.items()):
+        return None
+    if not isinstance(code, str) or not code.strip() or len(code) > CODE_CHARS:
+        return None
+    if param_problems(params):
+        return None
+    assumptions = value.get("assumptions") if isinstance(value.get("assumptions"), list) else []
+    question = value.get("question") if isinstance(value.get("question"), str) else ""
+    return {
+        **({"question": question.strip()} if question.strip() else {}),
+        "queries": dict(queries),
+        "params": params,
+        "assumptions": [a for a in assumptions if isinstance(a, str) and a.strip()],
+        "code": code,
+    }
 
 
 def _text_of(value: Any) -> str:
@@ -425,6 +532,16 @@ def values_for(params: list[dict], values: dict | None) -> dict:
         p["name"]: (values[p["name"]] if values and values.get(p["name"]) is not None else p.get("default"))
         for p in params
     }
+
+
+def bound_values(params: list[dict], values: dict | None, objects: list | None = None) -> dict:
+    """Values for every parameter as values_for gives them, except the objects parameter's: the
+    objects the run is bound to, else its default. What a scenario sets for it is not taken."""
+    out = values_for(params, values)
+    param = objects_param(params)
+    if param is not None:
+        out[param["name"]] = list(objects) if objects is not None else param.get("default")
+    return out
 
 
 # ---- results ------------------------------------------------------------------
@@ -530,6 +647,13 @@ def source_of(value: Any) -> dict | None:
     return out or None
 
 
+def calc_of(value: Any) -> dict:
+    """A step's or an object's calculation in business words, cut to its length; what is not text
+    is left out, as a wrong source is, and does not stop the figures being shown."""
+    text = value.strip()[:CALC_CHARS] if isinstance(value, str) else ""
+    return {"calc": text} if text else {}
+
+
 def step_results_of(value: Any) -> dict | str | None:
     """The figures a script's result has for the steps, why their shape is wrong, or None."""
     if value is None:
@@ -560,6 +684,7 @@ def step_results_of(value: Any) -> dict | str | None:
             result["unit"] = raw["unit"]
         if isinstance(raw.get("note"), str) and raw["note"].strip():
             result["note"] = raw["note"].strip()
+        result.update(calc_of(raw.get("calc")))
         if items:
             kept_items = []
             for item in items[:STEP_ITEMS_MAX]:
@@ -571,6 +696,7 @@ def step_results_of(value: Any) -> dict | str | None:
                         **({"value": item["value"]} if is_number(item.get("value")) else {}),
                         **({"unit": item["unit"]} if isinstance(item.get("unit"), str) and item["unit"] else {}),
                         **({"note": item["note"]} if isinstance(item.get("note"), str) and item["note"] else {}),
+                        **calc_of(item.get("calc")),
                         **({"src": src} if src else {}),
                     }
                 )

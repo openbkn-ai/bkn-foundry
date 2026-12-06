@@ -28,10 +28,14 @@ below Professional:
 
 The same answer decides whether the built-in Agents behind Professional
 features are served (``app.public_auth.builtin_served``).
+
+The what-if stages read the Skills a network carries for a question through the
+same socket (``network_skills``); without them they run as before.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from importlib import metadata
@@ -49,6 +53,10 @@ PAID_TOOL_TYPES = frozenset({"toolbox", "mcp"})
 ToolsLoader = Callable[[list[dict], str, str], Awaitable[list[Any]]]
 SkillsLoader = Callable[[list[str], str, str], Awaitable[str]]
 SkillReader = Callable[[str, str], Any]
+# (kn_id, query, account_id, account_type) -> the network's Skills for the query: [{id, name, content}].
+NetworkSkillsLoader = Callable[[str, str, str, str], Awaitable[list[dict]]]
+# How long the what-if stages wait for a network's Skills before going on without them.
+NETWORK_SKILLS_TIMEOUT_S = 15
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,9 @@ class ProfessionalMounts:
     load_skills: SkillsLoader
     # (account_id, account_type) -> the read_skill_file tool.
     skill_reader_tool: SkillReader
+    # The Skills of a network that bear on a question, for the what-if stages to keep to. With a
+    # default, so a distribution built before it still registers.
+    load_network_skills: Optional[NetworkSkillsLoader] = None
 
 
 class Registry:
@@ -177,3 +188,33 @@ async def load_skills(skill_ids: list[str], account_id: str, account_type: str) 
         )
         return ""
     return await paid.load_skills(skill_ids, account_id, account_type)
+
+
+async def network_skills(kn_id: str, query: str, account_id: str, account_type: str) -> list[dict]:
+    """The Skills of the network that bear on `query`, as [{id, name, content}].
+
+    Empty, with the reason logged, when this edition cannot read them (no
+    Professional distribution, a licence below it, or a distribution without the
+    loader), when the network has none, and when reading them fails or takes
+    longer than NETWORK_SKILLS_TIMEOUT_S: the caller goes on without them.
+    """
+    paid = mounts()
+    if paid is None or paid.load_network_skills is None:
+        logger.info("[Skills] network %s: its Skills are not read in this deployment", kn_id)
+        return []
+    try:
+        found = await asyncio.wait_for(
+            paid.load_network_skills(kn_id, query, account_id, account_type), NETWORK_SKILLS_TIMEOUT_S
+        )
+    except Exception:
+        logger.warning("[Skills] network %s: reading its Skills failed; going on without them", kn_id, exc_info=True)
+        return []
+    skills = [
+        {"id": item["id"], "name": item["name"], "content": item["content"]}
+        for item in (found if isinstance(found, list) else [])
+        if isinstance(item, dict)
+        and all(isinstance(item.get(field), str) and item[field].strip() for field in ("id", "name", "content"))
+    ]
+    if not skills:
+        logger.info("[Skills] network %s: no Skill bears on the question", kn_id)
+    return skills
