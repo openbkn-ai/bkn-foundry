@@ -14,6 +14,8 @@ server:
   proxySyncLeaseSeconds: 60
   proxySyncMaxAttempts: 12
   proxyOutboxCleanupInterval: 3600
+  # Subgraph BFS only: silent truncate for filtered_cross_join virtual edges per relation step
+  filteredCrossJoinMaxEdgeExpand: 10000
 log:
   logLevel: debug
   developMode: false
@@ -77,10 +79,6 @@ depServices:
   mf-model-api:
     host: mf-model-api
     port: 9898
-    protocol: http
-  ontology-query:
-    host: ontology-query-svc
-    port: 13018
     protocol: http
   vega-backend:
     host: 192.168.40.115

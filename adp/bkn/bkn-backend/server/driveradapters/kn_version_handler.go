@@ -457,17 +457,8 @@ func (r *restHandler) resolveRead(ctx *context.Context, c *gin.Context, knID str
 	if req.DraftRevision, ok = optionalInt64Query(c, "draft_revision"); !ok {
 		return nil, false
 	}
-	if r.versioningEntitled != nil && !r.versioningEntitled() {
-		return resolvePublishedBranch(*ctx, c, knID, req)
-	}
-	if r.kvs == nil {
-		branch := req.Branch
-		if branch == "" {
-			branch = interfaces.MAIN_BRANCH
-		}
-		return &interfaces.KNResolvedBranch{Branch: branch}, true
-	}
-	resolved, err := r.kvs.ResolveBranch(*ctx, knID, req)
+	entitled := r.versioningEntitled == nil || r.versioningEntitled()
+	resolved, err := logics.ResolveReadBranch(*ctx, r.kvs, entitled, knID, req)
 	if err != nil {
 		replyKNVersionError(c, err)
 		return nil, false
@@ -476,73 +467,16 @@ func (r *restHandler) resolveRead(ctx *context.Context, c *gin.Context, knID str
 		return resolved, true
 	}
 	markVersionedRead(c, knID, resolved)
-	if resolved.Version != "" {
-		c.Header("X-Kn-Version", resolved.Version)
+	version, draftRevision, running := resolved.Reported()
+	if version != "" {
+		c.Header("X-Kn-Version", version)
 	}
-	if resolved.Branch == interfaces.DRAFT_BRANCH && resolved.Versioned {
-		c.Header("X-Kn-Draft-Revision", strconv.FormatInt(resolved.DraftRevision, 10))
+	if draftRevision != "" {
+		c.Header("X-Kn-Draft-Revision", draftRevision)
 	}
 	// Lets a caller that named a version number tell whether it is the running one.
-	if resolved.Versioned && resolved.RunningVersion > 0 {
-		c.Header("X-Kn-Running-Version", strconv.Itoa(resolved.RunningVersion))
-	}
-	return resolved, true
-}
-
-// resolvePublishedBranch tracks a network's running branch when version management is unavailable.
-func resolvePublishedBranch(ctx context.Context, c *gin.Context, knID string, req interfaces.KNBranchRequest) (*interfaces.KNResolvedBranch, bool) {
-	if interfaces.IsReservedBranch(req.Branch) || req.DraftRevision != nil {
-		replyKNVersionError(c, logics.KNVersionEditionError(ctx))
-		return nil, false
-	}
-	branch := req.Branch
-	if branch == "" {
-		branch = interfaces.MAIN_BRANCH
-	}
-	resolved := &interfaces.KNResolvedBranch{Branch: branch}
-	if logics.KNVA != nil {
-		state, err := logics.KNVA.GetState(ctx, nil, knID, false)
-		if err != nil {
-			replyKNVersionError(c, err)
-			return nil, false
-		}
-		if state != nil {
-			if req.Write || branch != interfaces.MAIN_BRANCH || req.KNVersion == interfaces.DRAFT_BRANCH {
-				replyKNVersionError(c, logics.KNVersionEditionError(ctx))
-				return nil, false
-			}
-			resolved.Versioned = true
-			if state.RunningVersion > 0 {
-				resolved.Branch = interfaces.VersionBranch(state.RunningVersion)
-				resolved.Version = strconv.Itoa(state.RunningVersion)
-				resolved.Running = true
-				resolved.RunningVersion = state.RunningVersion
-			}
-		}
-	}
-	if !resolved.Versioned {
-		switch req.KNVersion {
-		case "":
-		case "running", interfaces.DRAFT_BRANCH, "1":
-			if branch != interfaces.MAIN_BRANCH {
-				replyKNVersionError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-					berrors.BknBackend_KNVersion_InvalidVersion).WithErrorDetails("use either kn_version or branch, not both"))
-				return nil, false
-			}
-		default:
-			replyKNVersionError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_KNVersion_NotVersioned))
-			return nil, false
-		}
-		return resolved, true
-	}
-	if req.KNVersion != "" && req.KNVersion != "running" && req.KNVersion != resolved.Version {
-		replyKNVersionError(c, logics.KNVersionEditionError(ctx))
-		return nil, false
-	}
-	if resolved.Running {
-		markVersionedRead(c, knID, resolved)
-		c.Header("X-Kn-Version", resolved.Version)
-		c.Header("X-Kn-Running-Version", resolved.Version)
+	if running != "" {
+		c.Header("X-Kn-Running-Version", running)
 	}
 	return resolved, true
 }

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2026,
+  "violation_count": 2019,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -359,44 +359,35 @@
       "a2eedfd4aacc2ca35672",
       "c8c4eaa48d64dfec085d"
     ],
-    "adp/bkn/ontology-query/server/drivenadapters/ontology_manager/ontology_manager_access.go": [
-      "49646d83f3e2788626a4",
-      "877295fbacb78debaf08",
-      "5c6f7db610295fa2e8d8",
-      "1825e497b16d9cc26aba",
-      "b191c7626c40bc21705d",
-      "6eca8bbe2f20f86c7650",
-      "2f385b90471272736c46"
+    "adp/bkn/bkn-backend/server/query/logics/common.go": [
+      "40ebdbf5610950a53c46",
+      "fa64f6085ddda80818d5",
+      "9c27fc9604f76573519b",
+      "a2028ea9a9790c94887c",
+      "fe9f2c656f40abad13be",
+      "ba47b088c73dc582d164"
     ],
-    "adp/bkn/ontology-query/server/logics/common.go": [
-      "2681bac9a67fd71bf325",
-      "6558c901819834034e95",
-      "6ee25f233e691e8aa57c",
-      "e3cf8574aabb822f90b7",
-      "348525a3a7f92adba4d0",
-      "efbfa6137e1a30587231"
+    "adp/bkn/bkn-backend/server/query/logics/knowledge_network/knowledge_network_service.go": [
+      "73a154967d288f66b667",
+      "0733d69f18c1b869dc7b",
+      "55164c9be26fcfff252a",
+      "d973e12a68ca570a333e",
+      "0f9270312c40f9ad2969",
+      "77d46d9e9bbb63195b06",
+      "682282a9843cdcbc0925",
+      "3c83cf83b43bcee6ebd7",
+      "6cdc42ac00deb5d2d02a",
+      "d523278a53f74f14aced",
+      "cfe808b5a4146da9a5db",
+      "b4bfd65548c17870c9e3",
+      "e470a1147eb110229053",
+      "76caf6b0d12ad75e398f",
+      "bd8990709daba5be606c"
     ],
-    "adp/bkn/ontology-query/server/logics/knowledge_network/knowledge_network_service.go": [
-      "933cb7284f2953a1c71c",
-      "21ade905850f3149aec4",
-      "745c668bd30cec329591",
-      "aff1731ba275bbf49455",
-      "5ebd6adb55776c0bcb65",
-      "65869241e1ac798069b2",
-      "b0df33ac76edf39c7569",
-      "882a8bc94502dfe73340",
-      "40ed2d0676a47db6aafe",
-      "d0dd08d25dcad79ad052",
-      "39a2b54cacda6e055029",
-      "bb7246fbafc5aceee86d",
-      "a054db70390818eae8cf",
-      "acac143daa35f27737fe",
-      "bb4674867bb77fdfeb3d"
-    ],
-    "adp/bkn/ontology-query/server/logics/object_type/object_type_service.go": [
-      "42e8ec9b530d59b832a9",
-      "9380035c0d87b37bb13c",
-      "76ffd09ccaf6918f2a07"
+    "adp/bkn/bkn-backend/server/query/logics/object_type/object_type_service.go": [
+      "2311ff4194e4473fbd03",
+      "44f84683bf33c6f2355a",
+      "944a9a56a4bf75f1a34f"
     ],
     "adp/context-loader/agent-retrieval/server/drivenadapters/bkn_backend.go": [
       "9cc0d1d0db029c26227e"

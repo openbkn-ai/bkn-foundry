@@ -1308,7 +1308,7 @@ func (r *restHandler) GetRelationTypePaths(c *gin.Context, visitor hydra.Visitor
 	}
 
 	// The path length defaults to one hop and supports up to three hops.
-	err = ValidateRelationTypePathsQuery(ctx, &query)
+	err = logics.ValidateRelationTypePathsQuery(ctx, &query)
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 

@@ -441,7 +441,7 @@ def with_required_query(op, query=None):
 # catalogs / resources / build-tasks 上都出现,不区分作用域就会拿 catalog 的
 # id 去查 resource,必然 404。
 DISCOVERY = [
-    # kn_id 是跨服务通用的(bkn-backend 与 ontology-query 都用),作用域放到 /api/
+    # kn_id 在 /api/bkn-backend/ 与 /api/ontology-query/ 两组路由上通用,作用域放到 /api/
     ("/api/bkn-backend/{v}/knowledge-networks", ["kn_id"], "/api/"),
     ("/api/vega-backend/{v}/catalogs", ["id"], "/api/vega-backend/{v}/catalogs"),
     ("/api/vega-backend/{v}/resources", ["id"], "/api/vega-backend/{v}/resources"),
@@ -690,7 +690,8 @@ def fill_path(url, found, params=None):
 
 DEFAULT_HOSTS = {
     "/api/bkn-backend/": "http://bkn-backend-svc:13014",
-    "/api/ontology-query/": "http://ontology-query-svc:13018",
+    # 查询路由也由 bkn-backend 提供。
+    "/api/ontology-query/": "http://bkn-backend-svc:13014",
     "/api/vega-backend/": "http://vega-backend-svc:13014",
     "/api/mf-model-manager/": "http://mf-model-manager:9898",
     "/api/bkn-agent/": "http://bkn-agent:30800",

@@ -82,7 +82,6 @@ type AppSetting struct {
 	// model factory api url
 	ModelFactoryAPIUrl string
 	// ontology query url
-	OntologyQueryUrl string
 	// vega backend url
 	VegaBackendUrl string
 	// AgentOperatorUrl is the single agent-operator-integration internal-v1 base, e.g.
@@ -102,7 +101,6 @@ const (
 	hydraAdminServiceName          string = "hydra-admin"
 	modelFactoryManagerServiceName string = "mf-model-manager"
 	modelFactoryAPIServiceName     string = "mf-model-api"
-	ontologyQueryServiceName       string = "ontology-query"
 	vegaBackendServiceName         string = "vega-backend"
 	agentOperatorServiceName       string = "agent-operator-integration"
 
@@ -177,8 +175,6 @@ func loadSetting(vp *viper.Viper) {
 	SetModelFactoryManagerSetting()
 
 	SetModelFactoryAPISetting()
-
-	SetOntologyQuerySetting()
 
 	SetVegaBackendSetting()
 
@@ -282,22 +278,6 @@ func SetModelFactoryAPISetting() {
 	port := setting["port"].(int)
 
 	appSetting.ModelFactoryAPIUrl = fmt.Sprintf("%s://%s:%d/api/private/mf-model-api/v1", protocol, host, port)
-}
-
-func SetOntologyQuerySetting() {
-	setting, ok := appSetting.DepServices[ontologyQueryServiceName]
-	if !ok {
-		// Optional service, default to localhost for development
-		logger.Warnf("service %s not found in depServices, using default", ontologyQueryServiceName)
-		appSetting.OntologyQueryUrl = "http://localhost:8080"
-		return
-	}
-
-	protocol := setting["protocol"].(string)
-	host := setting["host"].(string)
-	port := setting["port"].(int)
-
-	appSetting.OntologyQueryUrl = fmt.Sprintf("%s://%s:%d", protocol, host, port)
 }
 
 func SetVegaBackendSetting() {

@@ -118,9 +118,10 @@ depServices:
     privateHost: bkn-backend-svc
     privatePort: 13014
     privateProtocol: http
+  # The query routes of bkn-backend (/api/ontology-query).
   ontology-query:
-    privateHost: ontology-query-svc
-    privatePort: 13018
+    privateHost: bkn-backend-svc
+    privatePort: 13014
     privateProtocol: http
   vega-backend:
     privateHost: vega-backend-svc

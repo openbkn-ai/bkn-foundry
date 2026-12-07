@@ -22,7 +22,6 @@ jobs:
             const MAP = {
               'vega':              { owner: 'kenlee1988',  label: 'vega' },
               'bkn':               { owner: 'kenlee1988',  label: 'bkn' },
-              'ontology-query':    { owner: 'kenlee1988',  label: 'bkn' },
               'bkn-safe':          { owner: 'sh00tg0a1',   label: 'bkn-safe' },
               'context-loader':    { owner: 'criller',     label: 'context-loader' },
               'execution-factory': { owner: 'criller',     label: 'execution-factory' },

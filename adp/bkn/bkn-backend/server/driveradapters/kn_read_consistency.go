@@ -22,7 +22,7 @@ const versionedReadsKey = "kn_versioned_reads"
 // markVersionedRead records a read of a version or of the draft, for consistentReads to check
 // once the handler has finished.
 func markVersionedRead(c *gin.Context, knID string, resolved *interfaces.KNResolvedBranch) {
-	if !resolved.Versioned || resolved.Version == "" {
+	if !resolved.ChecksReadEnd() {
 		return
 	}
 	reads, _ := c.Get(versionedReadsKey)

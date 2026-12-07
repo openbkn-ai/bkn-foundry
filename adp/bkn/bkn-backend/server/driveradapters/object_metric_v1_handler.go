@@ -499,8 +499,11 @@ func (r *restHandler) PreviewObjectMetricByEx(c *gin.Context) {
 }
 
 // GetObjectMetricExecutionContextByIn returns the immutable metric dependency
-// closure to ontology-query. The caller identity is propagated through the
-// internal account headers and the service still performs KN authorization.
+// closure to a 0.2.x ontology-query. The query routes read it in process now; the
+// route stays only for the upgrade window, while the old ontology-query release
+// still serves until the installer retires it, and can go in the next release.
+// The caller identity is propagated through the internal account headers and the
+// service still performs KN authorization.
 func (r *restHandler) GetObjectMetricExecutionContextByIn(c *gin.Context) {
 	version, ok := parseObjectMetricVersion(c)
 	if !ok {

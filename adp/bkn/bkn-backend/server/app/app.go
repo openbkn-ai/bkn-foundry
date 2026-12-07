@@ -64,21 +64,33 @@ import (
 	knlogic "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/knowledge_network"
 	permission_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	vega_backend_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/vega_backend"
+	queryapp "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/app"
+	querytrace "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/bkntrace"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/drivenadapters/bkn_backend"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/worker"
 )
 
-// Options controls application bootstrapping. It is intentionally empty today
-// so callers do not need to change when injectable boot dependencies are added.
+// Options supplies the features a distribution assembles at boot.
 type Options struct {
 	NewActionTypeService        func(*common.AppSetting) interfaces.ActionTypeService
 	NewCapabilityBindingService func(*common.AppSetting) interfaces.CapabilityBindingService
 	NewKNVersionService         func(*common.AppSetting, interfaces.KNMainPublisher) interfaces.KNVersionService
+	// Query supplies the features of the query routes.
+	Query queryapp.Options
 }
+
+// cleanupOnlyEnv makes the process run one action execution log cleanup and exit. The
+// retention CronJob starts the image this way.
+const cleanupOnlyEnv = "ACTION_EXECUTION_LOG_CLEANUP_ONLY"
 
 // Application is a booted bkn-backend process that has not started serving yet.
 // Extension assembly belongs between Boot and Run.
 type Application struct {
 	appSetting       *common.AppSetting
+	roles            roles
+	query            *queryapp.Application
+	queryOptions     queryapp.Options
+	retentionOnly    bool
 	db               *sql.DB
 	otelProviders    *otel.Providers
 	restHandler      driveradapters.RestHandler
@@ -101,6 +113,12 @@ type Application struct {
 // Setting exposes immutable boot configuration to explicitly assembled extensions.
 func (server *Application) Setting() *common.AppSetting {
 	return server.appSetting
+}
+
+// Query is the query side of the process, where distributions assemble the query
+// features between Boot and Run.
+func (server *Application) Query() *queryapp.Application {
+	return server.query
 }
 
 // DB exposes the shared database connection to persistence adapters assembled by extensions.
@@ -238,7 +256,12 @@ func (server *Application) freezeRouteExtensions() []routeExtension {
 
 // Run freezes the assembled process shape and serves until shutdown.
 func (server *Application) Run() {
-	logger.Info("Server Starting")
+	if server.retentionOnly {
+		queryapp.RunActionLogRetention(server.queryOptions)
+		server.otelProviders.Shutdown(context.Background())
+		return
+	}
+	logger.Infof("Server Starting with roles %s", server.roles)
 	// Recovery stays alive until all mutation producers have drained.
 	auditStop, auditDone := make(chan struct{}), make(chan struct{})
 	if server.auditRecovery {
@@ -278,13 +301,20 @@ func (server *Application) Run() {
 	}
 
 	// Create the Gin engines and register APIs.
-	handler := server.newHandler(routeExtensions)
+	handler := routeByRole(server.roles, server.newHandler(routeExtensions), server.query.Handler())
 	logger.Info("Server Register API Success")
 
-	go server.conceptSyncer.Start()
-	server.proxySyncWorker.Start()
 	extensionCtx, stopExtensions := context.WithCancel(context.Background())
-	extensionsDone := startWorkerExtensions(extensionCtx, workerExtensions)
+	extensionsDone := closedChannel()
+	queryDone := closedChannel()
+	if server.roles.bkn {
+		go server.conceptSyncer.Start()
+		server.proxySyncWorker.Start()
+		extensionsDone = startWorkerExtensions(extensionCtx, workerExtensions)
+	}
+	if server.roles.query {
+		queryDone = server.query.StartBackground(extensionCtx)
+	}
 
 	// Listen for interrupt signals (SIGINT and SIGTERM).
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -341,10 +371,17 @@ func (server *Application) Run() {
 	case <-ctx.Done():
 		logger.Warn("Worker extensions did not stop before the shutdown deadline")
 	}
+	select {
+	case <-queryDone:
+	case <-ctx.Done():
+		logger.Warn("Query background tasks did not stop before the shutdown deadline")
+	}
 	// Stop accepting mutations and let in-flight handlers finish before the
 	// outbox workers are canceled. Otherwise a request can enqueue work after
 	// every local worker has already exited.
-	server.proxySyncWorker.Stop()
+	if server.roles.bkn {
+		server.proxySyncWorker.Stop()
+	}
 	if server.evidenceRuntime != nil {
 		if _, err := server.evidenceRuntime.Close(ctx); err != nil {
 			logger.Warnf("Evidence publisher runtime close failed: %v", err)
@@ -364,6 +401,12 @@ func (server *Application) Run() {
 	server.otelProviders.Shutdown(ctx)
 
 	logger.Info("Server Exited")
+}
+
+func closedChannel() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
 }
 
 type evidenceFlusher interface {
@@ -403,6 +446,11 @@ func Boot(options Options) *Application {
 
 	logger.Info("Server Initializing")
 
+	serverRoles, err := parseRoles(os.Getenv(rolesEnv))
+	if err != nil {
+		logger.Fatalf("Invalid roles: %v", err)
+	}
+
 	// Initialize service configuration.
 	appSetting := common.NewSetting()
 	logger.Info("Server Init Setting Success")
@@ -422,11 +470,16 @@ func Boot(options Options) *Application {
 		logger.Fatalf("Failed to initialize OpenTelemetry provider: %v", err)
 	}
 
+	gate, refresh := entitlement.GateWithRunner()
+	entitlement.SetGate(gate)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(cleanupOnlyEnv)), "true") {
+		return &Application{appSetting: appSetting, otelProviders: otelProviders,
+			queryOptions: options.Query, retentionOnly: true}
+	}
+
 	// Initialize the database connection.
 	db := libdb.NewDB(&appSetting.DBSetting)
 	logics.SetDB(db)
-	gate, refresh := entitlement.GateWithRunner()
-	entitlement.SetGate(gate)
 	var publisherRuntime *bkntrace.EvidencePublisherRuntime
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("BKN_TRACE_EVIDENCE_PUBLISHER_ENABLED")), "true") {
 		publisherRuntime, err = bkntrace.NewEvidencePublisherRuntime()
@@ -438,6 +491,8 @@ func Boot(options Options) *Application {
 			logger.Warnf("Evidence Kafka publisher unavailable; evidence will be dropped until Kafka recovers: %v", err)
 		} else {
 			bkntrace.SetEvidencePublisher(publisherRuntime.Runtime)
+			// The query routes publish to the same stream; their events keep their producer module.
+			querytrace.SetEvidencePublisher(publisherRuntime.Runtime)
 		}
 	} else {
 		logger.Warn("BKN Trace Evidence Kafka publisher is disabled; workload is not 0.2-ready and evidence events will be dropped")
@@ -519,6 +574,9 @@ func Boot(options Options) *Application {
 	}
 	server := &Application{
 		appSetting:       appSetting,
+		roles:            serverRoles,
+		query:            queryapp.Assemble(options.Query, bkn_backend.New(appSetting)),
+		queryOptions:     options.Query,
 		db:               db,
 		otelProviders:    otelProviders,
 		restHandler:      driveradapters.NewRestHandler(appSetting, auditRecorder),

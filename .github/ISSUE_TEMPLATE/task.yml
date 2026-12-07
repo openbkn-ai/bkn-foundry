@@ -19,7 +19,6 @@ body:
       options:
         - vega
         - bkn
-        - ontology-query
         - bkn-safe
         - context-loader
         - execution-factory

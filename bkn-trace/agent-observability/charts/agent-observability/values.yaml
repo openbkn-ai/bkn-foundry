@@ -51,9 +51,6 @@ networkPolicy:
     - namespace: openbkn
       podLabels:
         module: bkn-backend
-    - namespace: openbkn
-      podLabels:
-        module: ontology-query
     - namespace: ""
       podLabels:
         app.kubernetes.io/name: otelcol-contrib

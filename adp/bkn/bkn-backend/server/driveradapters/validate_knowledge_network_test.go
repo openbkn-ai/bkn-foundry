@@ -16,6 +16,7 @@ import (
 
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
 func Test_ValidateKN(t *testing.T) {
@@ -76,7 +77,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         interfaces.DIRECTION_FORWARD,
 				PathLength:        2,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldBeNil)
 		})
 
@@ -86,7 +87,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         interfaces.DIRECTION_FORWARD,
 				PathLength:        2,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldNotBeNil)
 			httpErr := err.(*httperrors.HTTPError)
 			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_KnowledgeNetwork_NullParameter_SourceObjectTypeId)
@@ -98,7 +99,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         "",
 				PathLength:        2,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldNotBeNil)
 			httpErr := err.(*httperrors.HTTPError)
 			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_KnowledgeNetwork_NullParameter_Direction)
@@ -110,7 +111,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         "invalid_direction",
 				PathLength:        2,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldNotBeNil)
 		})
 
@@ -120,7 +121,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         interfaces.DIRECTION_FORWARD,
 				PathLength:        4,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldNotBeNil)
 		})
 
@@ -130,7 +131,7 @@ func Test_ValidateRelationTypePathsQuery(t *testing.T) {
 				Direction:         interfaces.DIRECTION_FORWARD,
 				PathLength:        0,
 			}
-			err := ValidateRelationTypePathsQuery(ctx, query)
+			err := logics.ValidateRelationTypePathsQuery(ctx, query)
 			So(err, ShouldNotBeNil)
 		})
 	})

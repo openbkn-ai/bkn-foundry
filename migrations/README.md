@@ -81,7 +81,7 @@ When adding a version, all of the following are required:
 | --- | --- | --- |
 | `bkn-backend` | `openbkn` | `adp/bkn/bkn-backend` |
 | `bkn-backend-trace-outbox` | `openbkn` | `adp/bkn/bkn-backend` |
-| `ontology-query-trace-outbox` | `openbkn` | `adp/bkn/ontology-query` |
+| `ontology-query-trace-outbox` | `openbkn` | `adp/bkn/bkn-backend` (legacy table) |
 | `vega-backend` | `openbkn` | `vega/vega-backend` |
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |

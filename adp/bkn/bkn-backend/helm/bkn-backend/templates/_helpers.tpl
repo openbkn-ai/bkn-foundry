@@ -6,6 +6,11 @@
 {{- end -}}
 
 
+{{/* A stable release Secret keeps authenticated query cursors usable after restart. */}}
+{{- define "bkn-backend.cursorSecretName" -}}
+{{- default (printf "%s-query-cursor" .Release.Name | trunc 63 | trimSuffix "-") .Values.cursorEncryption.existingSecret -}}
+{{- end -}}
+
 {{/* Generate bkn-backend image */}}
 {{- define "bkn-backend.image" -}}
 {{- if .Values.image.registry }}

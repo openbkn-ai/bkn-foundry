@@ -20,6 +20,7 @@ import (
 
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
 // KNDiffSideRequest names one side of a comparison.
@@ -243,8 +244,9 @@ func validateObjectDataStatsBody(ctx context.Context, body *ObjectDataStatsReque
 func (r *restHandler) resolveDiffSide(ctx context.Context, c *gin.Context, side *KNDiffSideRequest) bool {
 	req := interfaces.KNBranchRequest{Branch: side.Branch, KNVersion: side.KNVersion}
 	if r.versioningEntitled != nil && !r.versioningEntitled() {
-		resolved, ok := resolvePublishedBranch(ctx, c, side.KNID, req)
-		if !ok {
+		resolved, err := logics.ResolvePublishedBranch(ctx, side.KNID, req)
+		if err != nil {
+			replyKNVersionError(c, err)
 			return false
 		}
 		side.Branch = resolved.Branch

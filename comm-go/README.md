@@ -36,7 +36,7 @@ CGO_ENABLED=0 garble build -trimpath -tags 'noasm' \
 ```bash
 go work init ./comm-go ./adp/bkn/bkn-backend/server
 # 已有 go.work 时，用 go work use 添加需要联调的模块
-go work use ./adp/bkn/ontology-query/server
+go work use ./vega/vega-backend/server
 ```
 
 `go.work` 和 `go.work.sum` 按仓库约定不提交。消费者的 `require` 仍需固定到已发布的
@@ -92,7 +92,7 @@ grep -rlE 'openbkn-ai/bkn-foundry/comm-go v[0-9]' --include=go.mod . | xargs -n1
   `httproute`）共用它来保证「注册只在装配期、必须声明能力与档位、重复键必炸、
   列举稳定排序」这四条。
 - `knversion` —— bkn-backend 因请求里的知识网络版本而拒绝时使用的 7 个错误码及其文案。
-  经 bkn-backend 读取的服务（如 ontology-query）原样返回这些错误码；错误码在一个进程里
+  经 bkn-backend 读取的服务（如 Context Loader）和 bkn-backend 的查询路由原样返回这些错误码；错误码在一个进程里
   只能登记一次，所以由这里统一登记，各服务引用，不再各自声明。
 - 其余（`audit` `common` `crypto` `db` `hydra` `i18n` `logger` `middleware`
   `mq` `otel` `rest`）为回迁前既有的基础设施封装。

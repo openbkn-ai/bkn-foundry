@@ -6,12 +6,16 @@
 （Business Knowledge Network）的建模与查询能力。它属于 BKN Foundry
 后端，不包含独立产品 UI。
 
-当前子系统由三个 Go 服务组成：
+当前子系统是一个 Go 服务 BKN Backend（`bkn-backend/`，默认端口 `13014`），
+提供两组路由：
 
-| 服务 | 路径 | 默认端口 | 职责 |
-| --- | --- | --- | --- |
-| BKN Backend | `bkn-backend/` | `13014` | 知识网络建模、校验、导入导出、概念索引、指标、风险类和行动调度 |
-| Ontology Query | `ontology-query/` | `13018` | 对象数据查询、属性查询、子图查询、行动执行、行动日志和指标数据查询 |
+| 路由 | 代码 | 职责 |
+| --- | --- | --- |
+| `/api/bkn-backend/` | `bkn-backend/server/` | 知识网络建模、校验、导入导出、概念索引、指标、风险类、版本和行动调度 |
+| `/api/ontology-query/` | `bkn-backend/server/query/` | 对象数据查询、属性查询、子图查询、行动执行、行动日志和指标数据查询 |
+
+查询路由在进程内读取建模侧。`BKN_BACKEND_ROLES`（`bkn`、`query`，不设置即两者都有）
+决定一个进程提供哪些路由和后台任务，因此同一镜像可以拆成两个工作负载部署。
 
 ## 能力范围
 
@@ -23,7 +27,7 @@
 - 基于 OpenSearch 和已配置 embedding 模型的概念索引与搜索。
 - 对象实例、对象属性、子图和指定对象起点的子图查询。
 - 行动异步执行、执行记录、状态查询、日志查询和取消。
-- 通过 Ontology Query 与 VEGA resource data 执行指标查询和 dry-run。
+- 通过查询路由与 VEGA resource data 执行指标查询和 dry-run。
 - BKN Trace outbox 的查看、手动重试和废弃操作。
 
 已知边界：
@@ -38,14 +42,13 @@
 
 ```text
 adp/bkn/
-  bkn-backend/       # 建模与管理服务
-  ontology-query/    # 查询与行动执行服务
+  bkn-backend/       # BKN 服务；查询路由在 server/query/
   AGENTS.md          # 本子系统的 Agent 协作规则
   README.md          # 英文说明
   README.zh.md       # 本文件
 ```
 
-这些服务大体遵循相同目录结构：
+`server/` 与 `server/query/` 大体遵循相同目录结构：
 
 ```text
 server/
@@ -60,8 +63,9 @@ server/
   main.go            # 服务入口
 ```
 
-`bkn-backend` 额外包含 `worker/`，用于后台索引和任务执行；还包含
-`server/bkn-specification/`，用于 BKN 包解析、序列化和导入导出。
+`server/` 额外包含 `worker/`，用于后台索引和任务执行；还包含
+`bkn-specification/`，用于 BKN 包解析、序列化和导入导出。`server/query/app`
+装配查询路由，`server/app` 启动进程并挂载它们。
 
 ## API 文档
 
@@ -69,8 +73,8 @@ server/
 
 | 服务 | OpenAPI 源文件 |
 | --- | --- |
-| BKN Backend | `docs/api/bkn/*.yaml` |
-| Ontology Query | `docs/api/ontology-query/ontology-query.yaml` |
+| `/api/bkn-backend/` | `docs/api/bkn/*.yaml` |
+| `/api/ontology-query/` | `docs/api/ontology-query/ontology-query.yaml` |
 
 在仓库根目录生成或检查文档：
 
@@ -101,7 +105,7 @@ make api-docs-html
 - Go 1.27.4+
 - MariaDB 11.4+ 或 DM8
 - OpenSearch 2.x
-- 按各服务 `server/config/*.yaml` 配置可访问的依赖服务
+- 按 `bkn-backend/server/config/bkn-backend-config.yaml` 配置可访问的依赖服务
 
 运行 BKN Backend：
 
@@ -111,24 +115,16 @@ go mod download
 go run main.go
 ```
 
-运行 Ontology Query：
-
-```bash
-cd adp/bkn/ontology-query/server
-go mod download
-go run main.go
-```
-
 健康检查：
 
 ```bash
-curl http://localhost:13014/health
-curl http://localhost:13018/health
+curl http://localhost:13014/api/bkn-backend/v1/health
+curl http://localhost:13014/api/ontology-query/v1/health
 ```
 
 ## 测试
 
-每个服务都通过自己的 Makefile 提供标准入口：
+服务的 Makefile 是标准入口：
 
 ```bash
 cd adp/bkn/bkn-backend
@@ -136,12 +132,7 @@ make test
 make test-cover
 make lint
 make ci
-
-cd ../ontology-query
-make test
-make test-cover
-make lint
-make ci
+make test-helm
 ```
 
 单元测试需要 `I18N_MODE_UT=true`；Makefile 会自动设置。
@@ -155,16 +146,12 @@ make ci
 ```bash
 cd adp/bkn/bkn-backend
 docker build -t bkn-backend:latest -f docker/Dockerfile .
-
-cd ../ontology-query
-docker build -t ontology-query:latest -f docker/Dockerfile .
 ```
 
 Helm chart 位于：
 
 ```text
 adp/bkn/bkn-backend/helm/bkn-backend/
-adp/bkn/ontology-query/helm/ontology-query/
 ```
 
 ## 维护说明

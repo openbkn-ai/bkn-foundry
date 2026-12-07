@@ -25,12 +25,6 @@ check_chart() {
   done
 }
 
-check_chart adp/bkn/ontology-query/helm/ontology-query \
-  --set bknTrace.evidencePublisher.enabled=true \
-  --set bknTrace.evidencePublisher.brokers=kafka:9092 \
-  --set bknTrace.evidencePublisher.usernameSecretName=kafka-auth \
-  --set bknTrace.evidencePublisher.passwordSecretName=kafka-auth
-
 check_chart adp/bkn/bkn-backend/helm/bkn-backend \
   --set bknTrace.evidencePublisher.enabled=true \
   --set bknTrace.evidencePublisher.brokers=kafka:9092 \

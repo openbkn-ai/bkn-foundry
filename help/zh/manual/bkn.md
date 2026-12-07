@@ -6,7 +6,7 @@
 
 **相关模块：** [VEGA 引擎](vega.md)（视图背后的数据）、[Context Loader](context-loader.md)（基于本体的上下文）。
 
-**运维提示：** 语义搜索由 **bkn-backend** 与 **ontology-query** 协同完成；需在 **模型工厂** 注册 Embedding，并在两侧配置与注册名一致的默认小模型（`model_name`）。步骤与排障见 [模型管理 — 启用 BKN 语义搜索](model.md#启用-bkn-语义搜索)。
+**运维提示：** 语义搜索由 **bkn-backend** 完成；需在 **模型工厂** 注册 Embedding，并在 bkn-backend 配置与注册名一致的默认小模型（`model_name`）。步骤与排障见 [模型管理 — 启用 BKN 语义搜索](model.md#启用-bkn-语义搜索)。
 
 ---
 
