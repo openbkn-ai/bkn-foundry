@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-runtime_image="${OTELCOL_RUNTIME_IMAGE:-swr.cn-east-3.myhuaweicloud.com/openbkn-ai/otel/opentelemetry-collector-contrib:0.148.0}"
+runtime_image="${OTELCOL_RUNTIME_IMAGE:-otelcol-openbkn:0.2.0-local}"
 
 chart_dir="${1:-charts/otelcol-contrib}"
 admission_args=(
@@ -45,11 +45,8 @@ fi
 
 rendered_config="$(mktemp)"
 trap 'rm -f "${rendered_config}" "${rendered_config}.manifest"' EXIT
-# The default chart is the governed OCB configuration. The release job builds
-# that image separately; this regression job uses the upstream binary only for
-# generic chart/config validation. Remove the custom processor from this one
-# validation render while retaining the enabled configuration checks above;
-# `test_ocb_image_local.sh` validates the real enabled config with the OCB image.
+# Validate the configuration without Trace Admission using the same OCB image
+# that test_ocb_image_local.sh uses for the default configuration.
 helm template otelcol-contrib "${chart_dir}" "${admission_args[@]}" \
   --set config.processors.traceadmission=null \
   --set-json 'config.service.pipelines.traces.processors=["memory_limiter","batch"]' \
