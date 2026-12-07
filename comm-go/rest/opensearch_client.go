@@ -7,15 +7,16 @@
 package rest
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
-	"github.com/opensearch-project/opensearch-go/v2"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 )
@@ -29,8 +30,10 @@ type OpenSearchClientConfig struct {
 	Password string `json:"-"`
 }
 
-// NewOpenSearchClient initializes an OpenSearch client.
-func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearch.Client {
+// NewOpenSearchClient creates a client and probes the configured endpoint.
+// A construction error returns nil. A failed probe leaves the client available
+// for later requests. The caller should close the client when it is retired.
+func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 	// Initialize the HTTP client.
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
@@ -51,47 +54,39 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearch.Client {
 	// Endpoint address.
 	address := fmt.Sprintf("%s://%s:%d", cfg.Protocol, cfg.Host, cfg.Port)
 
-	// Retry policy.
-	retryBackoff := backoff.NewExponentialBackOff()
-
-	// Initialize the OpenSearch client.
-	osc, _ := opensearch.NewClient(opensearch.Config{
-		Addresses: []string{
-			address,
-		},
+	clientConfig := opensearch.Config{
+		Addresses:     []string{address},
 		Username:      cfg.Username,
 		Password:      cfg.Password,
 		Transport:     transport,
 		RetryOnStatus: []int{502, 503, 504, 429},
-		RetryBackoff: func(attempt int) time.Duration {
-			if attempt == 1 {
-				retryBackoff.Reset()
-			}
-			return retryBackoff.NextBackOff()
+		MaxRetries:    1,
+		RetryBackoff: func(int) time.Duration {
+			// One retry per request. Each request needs independent backoff state.
+			return backoff.NewExponentialBackOff().NextBackOff()
 		},
-		MaxRetries: 1,
-	})
-
+		// The configured endpoint may be a gateway; discovered node addresses
+		// need not be reachable and may require additional cluster permissions.
+		DiscoverNodesOnStart:  new(false),
+		DiscoverNodesInterval: -1,
+		NodeStatsInterval:     -1,
+	}
+	osc, err := opensearchapi.NewClient(opensearchapi.Config{Client: clientConfig})
+	if err != nil {
+		logger.Error("failed to initialize OpenSearch client")
+		return nil
+	}
 	CheckConnection(osc)
 	return osc
 }
 
-// CheckConnection verifies the OpenSearch connection.
-func CheckConnection(osc *opensearch.Client) bool {
-	res, err := osc.Info()
+// CheckConnection verifies that the client can retrieve cluster information.
+func CheckConnection(client *opensearchapi.Client) bool {
+	info, err := client.Info(context.Background(), nil)
 	if err != nil {
-		logger.Errorf("new opensearch client failed: %v", err.Error())
+		logger.Errorf("failed to get OpenSearch cluster info: %v", err)
 		return false
 	}
-
-	if res.IsError() {
-		resBytes, err := io.ReadAll(res.Body)
-		if err != nil {
-			logger.Errorf("new opensearch client failed: %v", err.Error())
-			return false
-		}
-		logger.Errorf("new opensearch client failed: %s", string(resBytes))
-		return false
-	}
+	logger.Debugf("connected to OpenSearch: cluster_name=%s version=%s", info.ClusterName, info.Version.Number)
 	return true
 }
