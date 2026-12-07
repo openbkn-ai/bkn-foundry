@@ -17,22 +17,14 @@ import (
 	libdb "github.com/openbkn-ai/bkn-foundry/comm-go/db"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	"github.com/spf13/viper"
-
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/version"
 )
 
-// ServerSetting contains server configuration.
+// ServerSetting contains the query settings of bkn-backend's server section.
+// The HTTP server, logging and OpenTelemetry are configured and run by
+// bkn-backend itself.
 type ServerSetting struct {
-	RunMode                  string        `mapstructure:"runMode"`
-	HttpPort                 int           `mapstructure:"httpPort"`
-	Language                 string        `mapstructure:"language"`
-	ReadTimeOut              time.Duration `mapstructure:"readTimeOut"`
-	WriteTimeout             time.Duration `mapstructure:"writeTimeOut"`
-	ViewDataTimeout          string        `mapstructure:"viewDataTimeout"`
-	DefaultSmallModelEnabled bool          `mapstructure:"defaultSmallModelEnabled"`
 	// FilteredCrossJoinMaxEdgeExpand caps virtual edge expansion per filtered_cross_join step in subgraph BFS (silent truncate). 0 uses default in code.
 	FilteredCrossJoinMaxEdgeExpand int `mapstructure:"filteredCrossJoinMaxEdgeExpand"`
 }
@@ -40,15 +32,12 @@ type ServerSetting struct {
 // AppSetting contains application configuration.
 type AppSetting struct {
 	ServerSetting ServerSetting             `mapstructure:"server"`
-	LogSetting    logger.LogSetting         `mapstructure:"log"`
-	OtelSetting   otel.OtelConfig           `mapstructure:"otel"`
 	DepServices   map[string]map[string]any `mapstructure:"depServices"`
 
 	DBSetting         libdb.DBSetting
 	OpenSearchSetting rest.OpenSearchClientConfig
 	HydraAdminSetting hydra.HydraAdminSetting
 
-	BKNBackendUrl  string
 	VegaBackendUrl string
 	BknSafeURL     string
 	// Toolbox execution URL.
@@ -62,9 +51,9 @@ type AppSetting struct {
 }
 
 const (
-	// ConfigFile contains configuration-file information.
+	// The query side reads bkn-backend's configuration file.
 	configPath string = "./config/"
-	configName string = "ontology-query-config"
+	configName string = "bkn-backend-config"
 	configType string = "yaml"
 
 	opensearchServiceName          string = "opensearch"
@@ -72,7 +61,6 @@ const (
 	hydraAdminServiceName          string = "hydra-admin"
 	modelFactoryManagerServiceName string = "mf-model-manager"
 	modelFactoryAPIServiceName     string = "mf-model-api"
-	bknBackendServiceName          string = "bkn-backend"
 	vegaBackendServiceName         string = "vega-backend"
 	agentOperatorServiceName       string = "agent-operator-integration"
 )
@@ -135,11 +123,9 @@ func loadSetting(vp *viper.Viper) {
 	}
 	APP_LOCATION = loc
 
-	SetLogSetting(appSetting.LogSetting)
 	SetOpenSearchSetting()
 	SetHydraAdminSetting()
 
-	SetBKNBackendSetting()
 	SetModelFactoryManagerSetting()
 
 	SetModelFactoryAPISetting()
@@ -149,13 +135,7 @@ func loadSetting(vp *viper.Viper) {
 
 	SetAgentOperatorSetting()
 
-	appSetting.OtelSetting.ServiceName = version.ServerName
-	appSetting.OtelSetting.ServiceVersion = version.ServerVersion
-	logger.Infof("ServerName: %s, ServerVersion: %s, Language: %s, GoVersion: %s, GoArch: %s",
-		version.ServerName, version.ServerVersion, version.LanguageGo,
-		version.GoVersion, version.GoArch)
-
-	logger.Debug("Application settings loaded")
+	logger.Debug("Query settings loaded")
 }
 
 // SetBknSafeSetting resolves the authorization service base URL. Validation is
@@ -229,19 +209,6 @@ func SetModelFactoryAPISetting() {
 	port := setting["port"].(int)
 
 	appSetting.ModelFactoryAPIUrl = fmt.Sprintf("%s://%s:%d/api/private/mf-model-api/v1", protocol, host, port)
-}
-
-func SetBKNBackendSetting() {
-	setting, ok := appSetting.DepServices[bknBackendServiceName]
-	if !ok {
-		logger.Fatalf("service %s not found in depServices", bknBackendServiceName)
-	}
-
-	protocol := setting["protocol"].(string)
-	host := setting["host"].(string)
-	port := setting["port"].(int)
-
-	appSetting.BKNBackendUrl = fmt.Sprintf("%s://%s:%d/api/bkn-backend/in/v1/knowledge-networks", protocol, host, port)
 }
 
 func SetVegaBackendSetting() {

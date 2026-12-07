@@ -41,8 +41,8 @@ func TestKNVersionMiddlewarePinsTheRequestedVersion(t *testing.T) {
 		if recorder.Code != http.StatusNoContent || pin == nil {
 			t.Fatalf("%s: status %d, pin %v", target, recorder.Code, pin)
 		}
-		if got := pin.QueryString(); got != want {
-			t.Errorf("%s: QueryString() = %q, want %q", target, got, want)
+		if got := requestedQuery(pin); got != want {
+			t.Errorf("%s: Requested() = %q, want %q", target, got, want)
 		}
 	}
 }
@@ -56,4 +56,17 @@ func TestKNVersionMiddlewareRejectsInvalidVersions(t *testing.T) {
 			t.Errorf("%s: status %d, want 400 before the handler", target, recorder.Code)
 		}
 	}
+}
+
+// requestedQuery spells what the pin asks for as the query string the routes take.
+func requestedQuery(pin *interfaces.KNVersionPin) string {
+	knVersion, draftRevision := pin.Requested()
+	query := ""
+	if knVersion != "" {
+		query += "&kn_version=" + knVersion
+	}
+	if draftRevision != "" {
+		query += "&draft_revision=" + draftRevision
+	}
+	return query
 }

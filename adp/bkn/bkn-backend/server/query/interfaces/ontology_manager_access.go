@@ -54,7 +54,6 @@ type OntologyManagerAccess interface {
 	GetActionType(ctx context.Context, knID string, branch string, atId string) (ActionType, map[string]any, bool, error)
 	GetRelationTypePathsBaseOnSource(ctx context.Context, knID string, branch string, query PathsQueryBaseOnSource) ([]RelationTypePath, error)
 	ListRelationTypes(ctx context.Context, knID string, branch string, query RelationTypesQuery) ([]RelationType, error)
-	GetRiskTypesByIDs(ctx context.Context, knID string, branch string, riskTypeIDs []string) ([]RiskType, error)
 	// RunCypher runs a read-only Cypher statement in a network as the account in ctx, through the
 	// internal route of bkn-backend. The statement is planned and authorized there like any
 	// other Cypher query, so the caller's own permissions decide what it reads.

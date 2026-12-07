@@ -47,15 +47,15 @@ func TestNewKNVersionPinValidatesRequest(t *testing.T) {
 
 func TestPinSendsNothingForUnversionedNetwork(t *testing.T) {
 	pin := mustPin(t, "", "")
-	if got := pin.QueryString(); got != "" {
-		t.Fatalf("QueryString() = %q, want empty", got)
+	if got := requestedQuery(pin); got != "" {
+		t.Fatalf("Requested() = %q, want empty", got)
 	}
 	// An unversioned network never answers with X-Kn-Version, so the pin stays open.
 	if err := pin.Observe("", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := pin.QueryString(); got != "" {
-		t.Fatalf("QueryString() after an answer without version = %q, want empty", got)
+	if got := requestedQuery(pin); got != "" {
+		t.Fatalf("Requested() after an answer without version = %q, want empty", got)
 	}
 	if pin.UsesCallerIdentity() || pin.ProxyBranch() != "" || pin.Token() != "" {
 		t.Fatalf("unversioned pin must read through the proxy on main: caller=%v branch=%q token=%q",
@@ -70,8 +70,8 @@ func TestPinFixesRunningVersionAtFirstRead(t *testing.T) {
 	}
 	// Every later call asks for the version the first one was served from, even if a newer
 	// version was published meanwhile.
-	if got := pin.QueryString(); got != "&kn_version=3" {
-		t.Fatalf("QueryString() = %q", got)
+	if got := requestedQuery(pin); got != "&kn_version=3" {
+		t.Fatalf("Requested() = %q", got)
 	}
 	if err := pin.Observe("3", ""); err != nil {
 		t.Fatalf("same version again: %v", err)
@@ -93,14 +93,14 @@ func TestPinRejectsASecondVersion(t *testing.T) {
 
 func TestPinOnDraftCarriesRevisionAndReadsAsCaller(t *testing.T) {
 	pin := mustPin(t, "draft", "")
-	if got := pin.QueryString(); got != "&kn_version=draft" {
-		t.Fatalf("QueryString() before the first read = %q", got)
+	if got := requestedQuery(pin); got != "&kn_version=draft" {
+		t.Fatalf("Requested() before the first read = %q", got)
 	}
 	if err := pin.Observe("draft", "7"); err != nil {
 		t.Fatal(err)
 	}
-	if got := pin.QueryString(); got != "&kn_version=draft&draft_revision=7" {
-		t.Fatalf("QueryString() = %q", got)
+	if got := requestedQuery(pin); got != "&kn_version=draft&draft_revision=7" {
+		t.Fatalf("Requested() = %q", got)
 	}
 	if !pin.UsesCallerIdentity() || pin.ProxyBranch() != "" || pin.Token() != "draft@7" {
 		t.Fatalf("draft pin: caller=%v branch=%q token=%q", pin.UsesCallerIdentity(), pin.ProxyBranch(), pin.Token())
@@ -112,15 +112,15 @@ func TestPinOnDraftCarriesRevisionAndReadsAsCaller(t *testing.T) {
 
 func TestPinWithRequestedDraftRevisionSendsItFromTheFirstCall(t *testing.T) {
 	pin := mustPin(t, "draft", "5")
-	if got := pin.QueryString(); got != "&kn_version=draft&draft_revision=5" {
-		t.Fatalf("QueryString() = %q", got)
+	if got := requestedQuery(pin); got != "&kn_version=draft&draft_revision=5" {
+		t.Fatalf("Requested() = %q", got)
 	}
 }
 
 func TestPinOnHistoryVersionReadsAsCaller(t *testing.T) {
 	pin := mustPin(t, "2", "")
-	if got := pin.QueryString(); got != "&kn_version=2" {
-		t.Fatalf("QueryString() = %q", got)
+	if got := requestedQuery(pin); got != "&kn_version=2" {
+		t.Fatalf("Requested() = %q", got)
 	}
 	_ = pin.Observe("2", "")
 	if !pin.UsesCallerIdentity() {
@@ -133,8 +133,21 @@ func TestPinOnHistoryVersionReadsAsCaller(t *testing.T) {
 
 func TestNilPinIsHarmless(t *testing.T) {
 	var pin *KNVersionPin
-	if pin.QueryString() != "" || pin.UsesCallerIdentity() || pin.ProxyBranch() != "" || pin.Token() != "" ||
+	if requestedQuery(pin) != "" || pin.UsesCallerIdentity() || pin.ProxyBranch() != "" || pin.Token() != "" ||
 		pin.Observe("3", "") != nil {
 		t.Fatal("a nil pin must behave like no pin")
 	}
+}
+
+// requestedQuery spells what the pin asks for as the query string the routes take.
+func requestedQuery(pin *KNVersionPin) string {
+	knVersion, draftRevision := pin.Requested()
+	query := ""
+	if knVersion != "" {
+		query += "&kn_version=" + knVersion
+	}
+	if draftRevision != "" {
+		query += "&draft_revision=" + draftRevision
+	}
+	return query
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/visitor"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
 func proxyRequestContext(c *gin.Context) (context.Context, string) {
@@ -190,8 +191,11 @@ func (r *restHandler) proxyBranchReadable(ctx context.Context, c *gin.Context, k
 	}
 	req := interfaces.KNBranchRequest{KNVersion: strconv.Itoa(n)}
 	if r.versioningEntitled != nil && !r.versioningEntitled() {
-		_, ok := resolvePublishedBranch(ctx, c, knID, req)
-		return ok
+		if _, err := logics.ResolvePublishedBranch(ctx, knID, req); err != nil {
+			replyKNVersionError(c, err)
+			return false
+		}
+		return true
 	}
 	if r.kvs == nil {
 		replyKNVersionError(c, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_KNVersion_InvalidVersion))

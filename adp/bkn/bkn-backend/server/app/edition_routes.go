@@ -82,7 +82,7 @@ func (server *Application) newHandler(extensions []routeExtension) http.Handler 
 	professional := server.restHandler.HasProfessionalRoutes()
 	return editionHandler(licensedLevels(extensions, professional), func(level licverify.Edition) http.Handler {
 		engine := gin.New()
-		engine.GET("/metrics", gin.WrapH(server.auditTelemetry))
+		engine.GET(metricsPath, gin.WrapH(server.auditTelemetry))
 		if level.AtLeast(licverify.EditionProfessional) {
 			server.restHandler.RegisterPublic(engine)
 		} else {

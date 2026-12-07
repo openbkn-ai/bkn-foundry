@@ -7,7 +7,6 @@ package interfaces
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,11 +84,12 @@ func KNVersionPinFromContext(ctx context.Context) *KNVersionPin {
 	return pin
 }
 
-// QueryString returns the version parameters to append to a bkn-backend URL that already
-// has a query string: the pinned version once known, the requested one before that.
-func (p *KNVersionPin) QueryString() string {
+// Requested returns the kn_version and draft_revision to read with: the pinned version once
+// known, the requested one before that. Both are empty when the query named no version and
+// none was read yet, which keeps unversioned networks on the reads they always got.
+func (p *KNVersionPin) Requested() (knVersion, draftRevision string) {
 	if p == nil {
-		return ""
+		return "", ""
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -101,13 +101,9 @@ func (p *KNVersionPin) QueryString() string {
 		}
 	}
 	if version == "" {
-		return ""
+		return "", ""
 	}
-	query := "&kn_version=" + url.QueryEscape(version)
-	if revision != "" {
-		query += "&draft_revision=" + url.QueryEscape(revision)
-	}
-	return query
+	return version, revision
 }
 
 // Observe records the version bkn-backend served a read from. The first answer fixes the
