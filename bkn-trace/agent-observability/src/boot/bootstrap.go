@@ -11,13 +11,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
-	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iartifactstore"
 	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iartifactstore"
 
 	docs "github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/docs/swagger"
 	observabilitylocale "github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/locale"
@@ -129,13 +130,8 @@ func NewApp() (_ *App, err error) {
 			openSearchClient.Close()
 		}
 	}()
-	pipelineCtx, cancelPipeline := context.WithTimeout(context.Background(), openSearchTimeout)
-	err = openSearchClient.EnsureTraceTimestampPipeline(
-		pipelineCtx, openSearchConfig.TraceTimestampPipeline,
-		openSearchConfig.TraceIndex,
-	)
-	cancelPipeline()
-	if err != nil {
+	if err := openSearchClient.EnsureTraceTimestampPipeline(context.Background(),
+		openSearchConfig.TraceTimestampPipeline, openSearchConfig.TraceIndex); err != nil {
 		return nil, fmt.Errorf("initialize trace timestamp pipeline: %w", err)
 	}
 	traceDetailClient := opensearchtraceaccess.New(openSearchClient, openSearchConfig.TraceIndex)
