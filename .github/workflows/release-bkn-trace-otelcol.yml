@@ -46,17 +46,15 @@ jobs:
 
       - uses: azure/setup-helm@v4
 
-      - name: Verify Collector chart regressions
+      - name: Verify Collector chart resource baseline
         working-directory: bkn-trace/otelcol-contribute-chart
-        env:
-          OTELCOL_RUNTIME_IMAGE: swr.cn-east-3.myhuaweicloud.com/openbkn-ai/otel/opentelemetry-collector-contrib:0.148.0
-        run: |
-          ./scripts/test_4c8g_baseline.sh
-          ./scripts/test_config_rollout.sh
+        run: ./scripts/test_4c8g_baseline.sh
 
   ocb-contract:
     needs: [version, verify]
     runs-on: ubuntu-24.04
+    env:
+      OTELCOL_RUNTIME_IMAGE: otelcol-openbkn:ci-smoke
     steps:
       - uses: actions/checkout@v4
 
@@ -81,11 +79,15 @@ jobs:
         run: |
           docker build --platform linux/amd64 --load \
             -f bkn-trace/otelcol-contribute-chart/Dockerfile.openbkn \
-            -t otelcol-openbkn:ci-smoke .
+            -t "${OTELCOL_RUNTIME_IMAGE}" .
 
       - name: Validate enabled Trace Admission chart with OCB image
         working-directory: bkn-trace/otelcol-contribute-chart
-        run: ./scripts/test_ocb_image_local.sh otelcol-openbkn:ci-smoke
+        run: ./scripts/test_ocb_image_local.sh "${OTELCOL_RUNTIME_IMAGE}"
+
+      - name: Verify config rollout and validate chart without Trace Admission
+        working-directory: bkn-trace/otelcol-contribute-chart
+        run: ./scripts/test_config_rollout.sh
 
   image:
     needs: [version, verify, chart-regression, ocb-contract]

@@ -3,7 +3,7 @@
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
-package opensearch
+package opensearch_test
 
 import (
 	"context"
@@ -12,14 +12,17 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 type frozenDeleteTransport func(*http.Request) (*http.Response, error)
 
 func (f frozenDeleteTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-func frozenFixture() FrozenDocument {
+func frozenFixture() opensearch.FrozenDocument {
 	seq, term := int64(4), int64(1)
-	return FrozenDocument{Index: "concrete", ID: "one", SeqNo: &seq, PrimaryTerm: &term, Routing: "route"}
+	return opensearch.FrozenDocument{Index: "concrete", ID: "one", SeqNo: &seq, PrimaryTerm: &term, Routing: "route"}
 }
 func frozenResponse(status int, result string) map[string]any {
 	return map[string]any{"errors": false, "items": []any{map[string]any{"delete": map[string]any{"_index": "concrete", "_id": "one", "status": status, "result": result, "_shards": map[string]int{"failed": 0}}}}}
@@ -28,7 +31,7 @@ func TestDeleteFrozenDocumentsCASAndRetry(t *testing.T) {
 	currentSeq := int64(5)
 	exists := true
 	calls := 0
-	c := NewWithHTTPClient("http://test", AuthConfig{Enabled: true, Username: "u", Password: "p"}, &http.Client{Transport: frozenDeleteTransport(func(r *http.Request) (*http.Response, error) {
+	c := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{Enabled: true, Username: "u", Password: "p"}, &http.Client{Transport: frozenDeleteTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodGet {
 			raw, _ := json.Marshal(map[string]any{"_index": "concrete", "_id": "one", "found": exists})
 			status := 200
@@ -67,19 +70,19 @@ func TestDeleteFrozenDocumentsCASAndRetry(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
 	})})
 	d := frozenFixture()
-	if err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{d}); err == nil || !exists {
+	if err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{d}); err == nil || !exists {
 		t.Fatal("changed version must survive")
 	}
 	*d.SeqNo = currentSeq
-	if err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{d}); err != nil || exists {
+	if err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{d}); err != nil || exists {
 		t.Fatal("matching CAS", err)
 	}
-	if err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{d}); err != nil {
+	if err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{d}); err != nil {
 		t.Fatal("404 retry", err)
 	}
 	invalid := frozenFixture()
 	invalid.PrimaryTerm = nil
-	if err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{d, invalid}); err == nil || calls != 3 {
+	if err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{d, invalid}); err == nil || calls != 3 {
 		t.Fatal("whole-list prevalidation failed")
 	}
 }
@@ -107,12 +110,12 @@ func TestDeleteFrozenDocumentsRejectsPartialResponses(t *testing.T) {
 			}
 			raw, _ := json.Marshal(v)
 			if kind == "oversize" {
-				raw = []byte(strings.Repeat("x", frozenDeleteResponseBytes+1))
+				raw = []byte(strings.Repeat("x", (4<<20)+1))
 			}
-			c := NewWithHTTPClient("http://test", AuthConfig{}, &http.Client{Transport: frozenDeleteTransport(func(*http.Request) (*http.Response, error) {
+			c := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{}, &http.Client{Transport: frozenDeleteTransport(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
 			})})
-			if err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{frozenFixture()}); err == nil || strings.Contains(err.Error(), "private") {
+			if err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{frozenFixture()}); err == nil || strings.Contains(err.Error(), "private") {
 				t.Fatal("failure/privacy", err)
 			}
 		})
@@ -122,16 +125,17 @@ func TestDeleteFrozenDocumentsRejectsPartialResponses(t *testing.T) {
 func TestDeleteFrozenConflictRequiresConfirmedAbsence(t *testing.T) {
 	for _, kind := range []string{"absent", "present", "wrong_identity", "missing_found", "server_error"} {
 		t.Run(kind, func(t *testing.T) {
-			calls := 0
-			c := NewWithHTTPClient("http://test", AuthConfig{}, &http.Client{Transport: frozenDeleteTransport(func(r *http.Request) (*http.Response, error) {
-				calls++
+			deletes, confirmations := 0, 0
+			c := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{}, &http.Client{Transport: frozenDeleteTransport(func(r *http.Request) (*http.Response, error) {
 				var raw []byte
 				status := 200
 				if r.Method == http.MethodPost {
+					deletes++
 					v := frozenResponse(409, "conflict")
 					v["errors"] = true
 					raw, _ = json.Marshal(v)
 				} else {
+					confirmations++
 					if r.URL.Query().Get("routing") != "route" || r.URL.Query().Get("realtime") != "true" || r.URL.Query().Get("_source") != "false" {
 						t.Fatal("confirmation contract")
 					}
@@ -152,9 +156,13 @@ func TestDeleteFrozenConflictRequiresConfirmedAbsence(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
 			})})
-			err := c.DeleteFrozenDocuments(context.Background(), []FrozenDocument{frozenFixture()})
-			if (err == nil) != (kind == "absent") || calls != 2 {
-				t.Fatalf("kind=%s calls=%d error=%v", kind, calls, err)
+			err := c.DeleteFrozenDocuments(context.Background(), []opensearch.FrozenDocument{frozenFixture()})
+			wantConfirmations := 1
+			if kind == "server_error" {
+				wantConfirmations++ // The SDK retries the 503 once.
+			}
+			if (err == nil) != (kind == "absent") || deletes != 1 || confirmations != wantConfirmations {
+				t.Fatalf("kind=%s deletes=%d confirmations=%d error=%v", kind, deletes, confirmations, err)
 			}
 		})
 	}

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iprojectionoutbox"
@@ -35,7 +36,7 @@ func TestOpenSearchProjectionVersionValidationAndAliasSwitch(t *testing.T) {
 	alias := "bkn-trace-core-integration-" + suffix
 	version := alias + "-v1"
 	username := os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME")
-	client := opensearch.New(endpoint, opensearch.AuthConfig{
+	client := testopensearch.New(t, endpoint, opensearch.AuthConfig{
 		Enabled:  username != "",
 		Username: username,
 		Password: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_PASSWORD"),
@@ -175,7 +176,7 @@ func TestOpenSearchBootstrapPreservesLegacyEnvelopeMappings(t *testing.T) {
 					t.Fatalf("baseline dynamic growth must exceed unchanged test field limit: status=%d err=%v", status, err)
 				}
 			}
-			client := opensearch.New(endpoint, opensearch.AuthConfig{Enabled: username != "", Username: username, Password: password}, 10*time.Second)
+			client := testopensearch.New(t, endpoint, opensearch.AuthConfig{Enabled: username != "", Username: username, Password: password}, 10*time.Second)
 			sink := opensearchprojection.New(client, alias)
 			if err := sink.EnsureBootstrap(context.Background(), "unused-version"); err != nil {
 				t.Fatal(err)

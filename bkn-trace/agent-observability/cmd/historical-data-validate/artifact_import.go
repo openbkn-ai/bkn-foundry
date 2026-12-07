@@ -7,11 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
-	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchevidencestore"
 	"io"
 	"os"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchevidencestore"
 )
 
 type artifactTarget interface {
@@ -21,7 +22,6 @@ type artifactTarget interface {
 
 func importArtifactRecords(input io.Reader, output io.Writer) error {
 	var plan struct {
-		historyTransportSettings
 		Artifacts []evidencevo.EvidenceArtifact `json:"artifacts"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(input, 64<<20))
@@ -38,11 +38,11 @@ func importArtifactRecords(input io.Reader, output io.Writer) error {
 	if index == "" {
 		return fmt.Errorf("artifact index missing")
 	}
-	client, closeClient, err := historyOpenSearchClient(plan.historyTransportSettings)
+	client, err := historyOpenSearchClient()
 	if err != nil {
 		return err
 	}
-	defer closeClient()
+	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	created, err := importArtifacts(ctx, opensearchevidencestore.New(client, index), plan.Artifacts)

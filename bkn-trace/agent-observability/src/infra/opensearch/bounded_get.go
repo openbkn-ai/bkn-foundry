@@ -13,37 +13,26 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"strings"
+
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 var ErrResponseReadBudget = errors.New("opensearch response read budget exceeded")
 var ErrInvalidReadBudget = errors.New("opensearch read budget must be positive and below MaxInt64")
 
-// GetDocumentBounded reads at most maxResponseBytes plus one probe byte, including
-// non-success responses. ReadBytes counts decoded HTTP body bytes, not wire bytes
-// or peak allocations. It neither creates an index nor drains an oversized body.
+// GetDocumentBounded reads at most maxResponseBytes plus one probe byte from the
+// final response, including non-success responses. ReadBytes counts the decoded
+// bytes read by this method. It closes the final body without draining it.
 func (c *Client) GetDocumentBounded(ctx context.Context, index, documentID string, maxResponseBytes int64, sourceExcludes ...string) (Document, int64, error) {
 	if maxResponseBytes <= 0 || maxResponseBytes == math.MaxInt64 {
 		return Document{}, 0, ErrInvalidReadBudget
 	}
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(documentID))
-	if len(sourceExcludes) > 0 {
-		requestURL += "?" + url.Values{"_source_excludes": []string{strings.Join(sourceExcludes, ",")}}.Encode()
+	request := opensearchapi.GetReq{
+		Index: strings.TrimLeft(index, "/"), ID: documentID,
+		Params: &opensearchapi.GetParams{SourceExcludes: sourceExcludes},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return Document{}, 0, fmt.Errorf("create bounded opensearch get request: %w", err)
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	// A followed redirect drains its body inside net/http, outside our byte
-	// counter. Keep this read on its original response without changing the
-	// shared client's redirect policy or the legacy GetDocument behavior.
-	readClient := *c.httpClient
-	readClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := readClient.Do(req)
+	resp, err := c.stream(ctx, http.MethodGet, request)
 	if err != nil {
 		return Document{}, 0, fmt.Errorf("execute bounded opensearch get request: %w", err)
 	}

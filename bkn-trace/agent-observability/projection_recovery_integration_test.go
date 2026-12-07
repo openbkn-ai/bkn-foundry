@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/projectorsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/dbaccess/mariadb/sessionstore"
@@ -80,7 +81,7 @@ func TestProjectionRecoveryAcceptance(t *testing.T) {
 	t.Setenv("BKN_TRACE_CORE_MARIADB_DSN", cfg.FormatDSN())
 	t.Setenv("BKN_TRACE_DURABLE_ANSWER_ENABLED", "false")
 	index := fmt.Sprintf("bkn-2779-recovery-%d", time.Now().UnixNano())
-	direct := opensearch.New(endpoint, opensearch.AuthConfig{}, 5*time.Second)
+	direct := testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 5*time.Second)
 	if err := direct.EnsureIndex(ctx, index, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestProjectionRecoveryAcceptance(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, 5*time.Second), index)
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, 5*time.Second), index)
 	worker := projectorsvc.NewWorker(store, sink, projectorsvc.WorkerOptions{BatchSize: 1, LeaseIOTimeout: 2 * time.Second, FullJitter: func(time.Duration) time.Duration { return time.Second }})
 	seed := func(id string, age time.Duration) {
 		t.Helper()

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/archivesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
@@ -81,7 +82,7 @@ func TestArchiveFrozenSafetyRealOpenSearch(t *testing.T) {
 	for _, index := range indices {
 		put(index, "same", "trace")
 	}
-	store := NewArchiveStore(opensearch.New(endpoint, opensearch.AuthConfig{}, 5*time.Second), alias)
+	store := NewArchiveStore(testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 5*time.Second), alias)
 	candidates, e := store.Enrich(ctx, []archivesvc.Candidate{{ID: "candidate", Payload: []byte(`{"call_facts":[{"trace_id":"trace"}]}`)}})
 	if e != nil {
 		t.Fatal(e)
@@ -182,7 +183,7 @@ func TestArchiveCountLimitRealOpenSearch(t *testing.T) {
 	if err := json.Unmarshal(call("POST", "/_bulk?refresh=true", bulk.Bytes()), &result); err != nil || result.Errors {
 		t.Fatalf("bulk fixture failed: %v", err)
 	}
-	store := NewArchiveStore(opensearch.New(endpoint, opensearch.AuthConfig{}, 30*time.Second), index)
+	store := NewArchiveStore(testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 30*time.Second), index)
 	candidate := func(ids string) []archivesvc.Candidate {
 		return []archivesvc.Candidate{{ID: "count-interaction", Payload: []byte(`{"technical_trace_ids":` + ids + `}`)}}
 	}

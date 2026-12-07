@@ -5,10 +5,7 @@
 
 package conf
 
-import (
-	"os"
-	"time"
-)
+import "os"
 
 type OpenSearchConfig struct {
 	Endpoint               string
@@ -16,7 +13,6 @@ type OpenSearchConfig struct {
 	EvidenceIndex          string
 	LogIndex               string
 	TraceTimestampPipeline string
-	Timeout                time.Duration
 	Auth                   OpenSearchAuthConfig
 }
 
@@ -53,7 +49,6 @@ func NewOpenSearchConfig() OpenSearchConfig {
 		EvidenceIndex:          evidenceIndex,
 		LogIndex:               logIndex,
 		TraceTimestampPipeline: os.Getenv("OPENSEARCH_TRACE_TIMESTAMP_PIPELINE"),
-		Timeout:                3 * time.Second,
 		Auth: OpenSearchAuthConfig{
 			Enabled:  os.Getenv("OPENSEARCH_AUTH_ENABLED") == "true",
 			Username: os.Getenv("OPENSEARCH_AUTH_USERNAME"),

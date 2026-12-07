@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
@@ -135,7 +136,7 @@ func scanSource(t *testing.T, f *scanFixture) *Source {
 	f.t = t
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
-	return New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "receipts", nil)
+	return New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "receipts", nil)
 }
 func TestScanPITMultiPageFullLifetimeAndUniqueTraces(t *testing.T) {
 	f := &scanFixture{}
@@ -456,7 +457,7 @@ func TestScanCleanupTimeoutPreservesPrimaryFailure(t *testing.T) {
 			t.Cleanup(server.Close)
 			client := server.Client()
 			client.Transport = pitCleanupTimeoutTransport{base: client.Transport}
-			s := New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, client), "receipts", nil)
+			s := New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, client), "receipts", nil)
 			err := s.ScanTraceSummaryProjection(context.Background(), iprojectionsource.Query{Scope: evidencevo.QueryScope{AccountID: "owner", AccountType: "user"}}, func(iprojectionsource.Result) error { return primary })
 			if err != primary || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("cleanup reclassified primary failure: %v", err)

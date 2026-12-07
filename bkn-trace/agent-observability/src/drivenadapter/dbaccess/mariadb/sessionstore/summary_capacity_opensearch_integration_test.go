@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/evidencesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/tracesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
@@ -179,7 +180,7 @@ func capacityOpenSearchHTTP(t *testing.T, store *Store, now time.Time) map[strin
 		}
 	}()
 	transport := &capacityOSTransport{}
-	client := opensearch.NewWithHTTPClient(endpoint, opensearch.AuthConfig{}, &http.Client{Transport: transport, Timeout: 30 * time.Second})
+	client := testopensearch.NewWithHTTPClient(t, endpoint, opensearch.AuthConfig{}, &http.Client{Transport: transport, Timeout: 30 * time.Second})
 	if err := opensearchprojection.New(client, coreIndex).EnsureBootstrap(ctx, coreIndex+"-v1"); err != nil {
 		t.Fatal(err)
 	}

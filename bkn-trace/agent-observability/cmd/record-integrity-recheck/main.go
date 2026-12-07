@@ -77,7 +77,12 @@ func run(args []string, out io.Writer) error {
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(2)
 	store := sessionstore.New(db)
-	artifacts := opensearchevidencestore.New(opensearch.New(endpoint, auth, 25*time.Second), os.Getenv("OPENSEARCH_EVIDENCE_INDEX"))
+	client, err := opensearch.New(endpoint, auth, 25*time.Second)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	artifacts := opensearchevidencestore.New(client, os.Getenv("OPENSEARCH_EVIDENCE_INDEX"))
 	if os.Getenv("OPENSEARCH_EVIDENCE_INDEX") == "" {
 		return errors.New("explicit evidence index required")
 	}

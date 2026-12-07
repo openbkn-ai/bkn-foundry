@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/projectorsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
@@ -96,7 +97,7 @@ func TestProjectionOutboxScaleMariaDB(t *testing.T) {
 			}
 			resetOutboxScaleQueue(t, db, pending)
 			measureOutboxScaleWorker(t, db, store, "noop", outboxScaleNoopSink{}, workerDuration)
-			client := opensearch.New(endpoint, opensearch.AuthConfig{}, 10*time.Second)
+			client := testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 10*time.Second)
 			alias := fmt.Sprintf("trace-outbox-scale-%d", time.Now().UnixNano())
 			index := alias + "-v1"
 			sink := opensearchprojection.New(client, alias)

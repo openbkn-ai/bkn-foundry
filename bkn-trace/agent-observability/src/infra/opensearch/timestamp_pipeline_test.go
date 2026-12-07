@@ -3,7 +3,7 @@
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
-package opensearch
+package opensearch_test
 
 import (
 	"io"
@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 func TestEnsureTraceTimestampPipelineRepairsOnlyZeroSpanTimestamps(t *testing.T) {
@@ -41,7 +44,7 @@ func TestEnsureTraceTimestampPipelineRepairsOnlyZeroSpanTimestamps(t *testing.T)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 			return
 		case r.Method == http.MethodHead && r.URL.Path == "/ss4o_traces-default-namespace":
 			w.WriteHeader(http.StatusNotFound)
@@ -57,11 +60,11 @@ func TestEnsureTraceTimestampPipelineRepairsOnlyZeroSpanTimestamps(t *testing.T)
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"acknowledged":true}`)
 	}))
 	defer server.Close()
 
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	if err := client.EnsureTraceTimestampPipeline(t.Context(), "bkn-trace-span-timestamp-v1", "ss4o_traces-default-namespace"); err != nil {
 		t.Fatalf("ensure timestamp pipeline: %v", err)
 	}
@@ -80,7 +83,7 @@ func TestEnsureTraceTimestampPipelineUpdatesExistingTraceIndex(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		case "/_ingest/pipeline/bkn-trace-span-timestamp-v1":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		case "/ss4o_traces-default-namespace/_settings":
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -89,14 +92,14 @@ func TestEnsureTraceTimestampPipelineUpdatesExistingTraceIndex(t *testing.T) {
 			if !strings.Contains(string(body), `"index.default_pipeline":"bkn-trace-span-timestamp-v1"`) {
 				t.Fatalf("existing trace index must use the timestamp repair pipeline: %s", body)
 			}
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	defer server.Close()
 
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	if err := client.EnsureTraceTimestampPipeline(t.Context(), "bkn-trace-span-timestamp-v1", "ss4o_traces-default-namespace"); err != nil {
 		t.Fatalf("ensure timestamp pipeline: %v", err)
 	}
@@ -109,14 +112,14 @@ func TestEnsureTraceTimestampPipelineHandlesConcurrentIndexCreation(t *testing.T
 		case "/_index_template/bkn-trace-timestamp-default":
 			w.WriteHeader(http.StatusNotFound)
 		case "/_ingest/pipeline/bkn-trace-span-timestamp-v1":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		case "/ss4o_traces-default-namespace/_settings":
 			settingsCalls++
 			if settingsCalls == 1 {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		case "/ss4o_traces-default-namespace":
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusNotFound)
@@ -131,7 +134,7 @@ func TestEnsureTraceTimestampPipelineHandlesConcurrentIndexCreation(t *testing.T
 	}))
 	defer server.Close()
 
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	if err := client.EnsureTraceTimestampPipeline(t.Context(), "bkn-trace-span-timestamp-v1", "ss4o_traces-default-namespace"); err != nil {
 		t.Fatalf("ensure timestamp pipeline after concurrent index creation: %v", err)
 	}
@@ -146,14 +149,14 @@ func TestEnsureTraceTimestampPipelineContinuesWhenLegacyTemplateCleanupFails(t *
 		case "/_index_template/bkn-trace-timestamp-default":
 			w.WriteHeader(http.StatusForbidden)
 		case "/_ingest/pipeline/bkn-trace-span-timestamp-v1", "/ss4o_traces-default-namespace/_settings":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	defer server.Close()
 
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	if err := client.EnsureTraceTimestampPipeline(t.Context(), "bkn-trace-span-timestamp-v1", "ss4o_traces-default-namespace"); err != nil {
 		t.Fatalf("legacy template cleanup must not block timestamp repair: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/ievidencestore"
@@ -27,7 +28,7 @@ func TestStoreEvidenceIndexesNormalizedTrace(t *testing.T) {
 	var paths []string
 	var indexMapping map[string]any
 	var body map[string]any
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		paths = append(paths, r.URL.Path)
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			if err := json.NewDecoder(r.Body).Decode(&indexMapping); err != nil {
@@ -108,7 +109,7 @@ func TestDocumentRoundTripPreservesRecordAccessScope(t *testing.T) {
 func TestStoreEvidenceTreatsIdenticalEventReplayAsIdempotent(t *testing.T) {
 	indexed := false
 	indexAttempts := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -156,7 +157,7 @@ func TestStoreEvidenceRejectsEventIDConflict(t *testing.T) {
 		t.Fatalf("marshal existing document: %v", err)
 	}
 	indexAttempts := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -185,7 +186,7 @@ func TestStoreEvidenceRejectsEventIDConflict(t *testing.T) {
 
 func TestStoreEvidenceRejectsOwnershipDriftAtAtomicBoundary(t *testing.T) {
 	backend := newAggregateBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	initial := normalizedTrace()
 	if err := store.StoreEvidence(context.Background(), initial); err != nil {
 		t.Fatalf("store initial trace: %v", err)
@@ -202,7 +203,7 @@ func TestStoreEvidenceRejectsOwnershipDriftAtAtomicBoundary(t *testing.T) {
 
 func TestStoreEvidenceRejectsTraceCapacityBeforeWrite(t *testing.T) {
 	backend := newAggregateBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	trace := normalizedTrace()
 	trace.Events[0].Payload["large"] = strings.Repeat("x", evidencevo.MaxTraceSerializedBytes)
 
@@ -215,7 +216,7 @@ func TestStoreEvidenceRejectsTraceCapacityBeforeWrite(t *testing.T) {
 func TestStoreEvidencePaginatesLegacyHistoryBeyondOneThousand(t *testing.T) {
 	searchCalls := 0
 	indexAttempts := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -272,7 +273,7 @@ func TestStoreEvidencePaginatesLegacyHistoryBeyondOneThousand(t *testing.T) {
 func TestGetEvidenceByTraceIDParsesSearchHits(t *testing.T) {
 	var query map[string]any
 	var ensured bool
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			ensured = true
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -344,7 +345,7 @@ func TestGetEvidenceByTraceIDParsesSearchHits(t *testing.T) {
 
 func TestGetEvidenceByTraceIDPushesOwnershipScopeIntoSearch(t *testing.T) {
 	var query map[string]any
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -369,7 +370,7 @@ func TestGetEvidenceByTraceIDPushesOwnershipScopeIntoSearch(t *testing.T) {
 
 func TestGetEvidenceByRequestIDUsesRequestIDField(t *testing.T) {
 	var query map[string]any
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -394,7 +395,7 @@ func TestGetEvidenceByRequestIDFindsAggregateAfterOneThousandLegacyDocuments(t *
 	searchCalls := 0
 	aggregate := toDocument(normalizedTrace(), time.Date(2026, 7, 23, 2, 0, 0, 0, time.UTC))
 	aggregate.Aggregate = true
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -451,7 +452,7 @@ func TestTracesFromHitsKeepsEveryAggregateForSharedRequest(t *testing.T) {
 
 func TestGetEvidenceByTraceIDTraversesHistoryBeforeApplyingResponseLimit(t *testing.T) {
 	var query map[string]any
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -485,11 +486,11 @@ func TestGetEvidenceByTraceIDTraversesHistoryBeforeApplyingResponseLimit(t *test
 func TestStoreEvidenceRetriesEnsureIndexAfterTransientFailure(t *testing.T) {
 	ensureAttempts := 0
 	indexAttempts := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			ensureAttempts++
-			if ensureAttempts == 1 {
-				return nil, errors.New("opensearch temporarily unavailable")
+			if ensureAttempts <= 2 {
+				return statusJSONResponse(http.StatusServiceUnavailable, `{"error":{"type":"unavailable_shards_exception"}}`), nil
 			}
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -510,13 +511,16 @@ func TestStoreEvidenceRetriesEnsureIndexAfterTransientFailure(t *testing.T) {
 	store := New(client, "bkn-trace-evidence-test")
 
 	if err := store.StoreEvidence(context.Background(), normalizedTrace()); err == nil {
-		t.Fatal("expected first ensure index attempt to fail")
+		t.Fatal("expected first ensure index call to fail after the SDK retry")
+	}
+	if ensureAttempts != 2 || indexAttempts != 0 {
+		t.Fatalf("first store made %d ensure attempts and %d document writes", ensureAttempts, indexAttempts)
 	}
 	if err := store.StoreEvidence(context.Background(), normalizedTrace()); err != nil {
 		t.Fatalf("expected second store evidence to retry and pass: %v", err)
 	}
-	if ensureAttempts != 2 {
-		t.Fatalf("expected ensure index to retry after failure, got %d attempts", ensureAttempts)
+	if ensureAttempts != 3 {
+		t.Fatalf("expected the second store to retry index creation, got %d attempts", ensureAttempts)
 	}
 	if indexAttempts != 1 {
 		t.Fatalf("expected document indexed once after successful ensure, got %d", indexAttempts)
@@ -525,7 +529,7 @@ func TestStoreEvidenceRetriesEnsureIndexAfterTransientFailure(t *testing.T) {
 
 func TestStoreEvidenceUpdatesMappingForExistingIndex(t *testing.T) {
 	mappingUpdates := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test":
 			return statusJSONResponse(http.StatusBadRequest, `{"error":{"type":"resource_already_exists_exception"}}`), nil
@@ -563,7 +567,7 @@ func TestStoreEvidenceUpdatesMappingForExistingIndex(t *testing.T) {
 
 func TestTwoStoreInstancesAtomicallyRejectEventIDConflict(t *testing.T) {
 	backend := newAggregateBackend()
-	client := newFakeOpenSearchClient(backend.roundTrip)
+	client := newFakeOpenSearchClient(t, backend.roundTrip)
 	stores := []*Store{New(client, "bkn-trace-evidence-test"), New(client, "bkn-trace-evidence-test")}
 	traces := []evidencevo.NormalizedTrace{normalizedTrace(), normalizedTrace()}
 	traces[1].Events[0].Payload["claim_id"] = "claim_changed"
@@ -576,7 +580,7 @@ func TestTwoStoreInstancesAtomicallyRejectEventIDConflict(t *testing.T) {
 
 func TestTwoStoreInstancesAtomicallyRejectActionFork(t *testing.T) {
 	backend := newAggregateBackend()
-	client := newFakeOpenSearchClient(backend.roundTrip)
+	client := newFakeOpenSearchClient(t, backend.roundTrip)
 	first := New(client, "bkn-trace-evidence-test")
 	second := New(client, "bkn-trace-evidence-test")
 	base := evidencevo.NormalizedTrace{
@@ -602,7 +606,7 @@ func TestTwoStoreInstancesAtomicallyRejectActionFork(t *testing.T) {
 
 func TestTwoStoreInstancesAtomicallyRejectCausationCycle(t *testing.T) {
 	backend := newAggregateBackend()
-	client := newFakeOpenSearchClient(backend.roundTrip)
+	client := newFakeOpenSearchClient(t, backend.roundTrip)
 	stores := []*Store{New(client, "bkn-trace-evidence-test"), New(client, "bkn-trace-evidence-test")}
 	base := normalizedTrace()
 	base.Events = nil
@@ -734,8 +738,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func newFakeOpenSearchClient(fn roundTripFunc) *opensearch.Client {
-	return opensearch.NewWithHTTPClient("http://opensearch.test", opensearch.AuthConfig{}, &http.Client{
+func newFakeOpenSearchClient(t testing.TB, fn roundTripFunc) *opensearch.Client {
+	return testopensearch.NewWithHTTPClient(t, "http://opensearch.test", opensearch.AuthConfig{}, &http.Client{
 		// Evidence-store tests model a fresh index unless a test supplies a
 		// concrete backend. EnsureIndex now checks that condition with HEAD
 		// before creating the index, so keep that protocol detail outside each

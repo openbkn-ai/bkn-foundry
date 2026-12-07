@@ -6,13 +6,10 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -28,7 +25,7 @@ import (
 
 // One-time upgrade command. Reuses the native authoritative projection builder;
 // no historical reader, query switch, or alternative projection shape is added.
-func rebuildCoreProjection(input io.Reader, output io.Writer) error {
+func rebuildCoreProjection(output io.Writer) error {
 	dsn := os.Getenv("BKN_TRACE_CORE_MARIADB_DSN")
 	endpoint := os.Getenv("OPENSEARCH_ENDPOINT")
 	alias := os.Getenv("BKN_TRACE_PROJECTION_INDEX")
@@ -49,17 +46,11 @@ func rebuildCoreProjection(input io.Reader, output io.Writer) error {
 	if err := source.EnsureSchema(ctx, false); err != nil {
 		return fmt.Errorf("native Core schema check failed")
 	}
-	var settings historyTransportSettings
-	decoder := json.NewDecoder(io.LimitReader(input, 4<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&settings); err != nil && err != io.EOF {
-		return fmt.Errorf("invalid rebuild transport settings")
-	}
-	client, closeClient, err := historyOpenSearchClient(settings)
+	client, err := historyOpenSearchClient()
 	if err != nil {
 		return err
 	}
-	defer closeClient()
+	defer client.Close()
 
 	sink := opensearchprojection.New(client, alias)
 	if count, err := verifyNativeCoreProjection(ctx, source, sink, alias); err == nil {
@@ -105,56 +96,12 @@ func verifyNativeCoreProjection(ctx context.Context, source iprojectionrebuild.S
 	return actual, nil
 }
 
-// Shared only by offline upgrade commands. Customer TLS settings are explicit.
-type historyTransportSettings struct {
-	TLSVerify *bool  `json:"tls_verify"`
-	CAPEM     string `json:"ca_pem"`
-}
-
-func historyOpenSearchClient(settings historyTransportSettings) (*opensearch.Client, func(), error) {
-	endpoint := os.Getenv("OPENSEARCH_ENDPOINT")
-	if endpoint == "" {
-		return nil, nil, fmt.Errorf("OpenSearch configuration missing")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	if value := os.Getenv("BKN_HISTORY_OPENSEARCH_TLS_VERIFY"); value != "" {
-		verify, err := strconv.ParseBool(value)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid TLS verification setting")
-		}
-		// Explicit operator option for customer deployments, never inferred from host.
-		transport.TLSClientConfig.InsecureSkipVerify = !verify
-	}
-	if path := os.Getenv("BKN_HISTORY_OPENSEARCH_CA_FILE"); path != "" {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read configured CA bundle failed")
-		}
-		roots, err := x509.SystemCertPool()
-		if err != nil || roots == nil {
-			roots = x509.NewCertPool()
-		}
-		if !roots.AppendCertsFromPEM(body) {
-			return nil, nil, fmt.Errorf("configured CA bundle contains no certificates")
-		}
-		transport.TLSClientConfig.RootCAs = roots
-	}
-	if settings.TLSVerify != nil {
-		transport.TLSClientConfig.InsecureSkipVerify = !*settings.TLSVerify
-	}
-	if settings.CAPEM != "" {
-		roots, err := x509.SystemCertPool()
-		if err != nil || roots == nil {
-			roots = x509.NewCertPool()
-		}
-		if !roots.AppendCertsFromPEM([]byte(settings.CAPEM)) {
-			return nil, nil, fmt.Errorf("configured CA bundle contains no certificates")
-		}
-		transport.TLSClientConfig.RootCAs = roots
-	}
-	auth := opensearch.AuthConfig{Enabled: os.Getenv("OPENSEARCH_AUTH_ENABLED") == "true",
-		Username: os.Getenv("OPENSEARCH_AUTH_USERNAME"), Password: os.Getenv("OPENSEARCH_AUTH_PASSWORD")}
-	client := opensearch.NewWithHTTPClient(endpoint, auth, &http.Client{Transport: transport, Timeout: 60 * time.Second})
-	return client, transport.CloseIdleConnections, nil
+// historyOpenSearchClient is shared by the offline upgrade commands.
+func historyOpenSearchClient() (*opensearch.Client, error) {
+	return opensearch.New(os.Getenv("OPENSEARCH_ENDPOINT"),
+		opensearch.AuthConfig{
+			Enabled:  os.Getenv("OPENSEARCH_AUTH_ENABLED") == "true",
+			Username: os.Getenv("OPENSEARCH_AUTH_USERNAME"),
+			Password: os.Getenv("OPENSEARCH_AUTH_PASSWORD"),
+		}, time.Minute)
 }

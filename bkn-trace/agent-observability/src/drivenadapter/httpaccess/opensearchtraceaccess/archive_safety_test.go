@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/archivesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
@@ -48,7 +49,7 @@ func TestTraceArchiveRejectsIncompleteSearch(t *testing.T) {
 				delete(value["hits"].(map[string]any), "total")
 			}
 			raw, _ := json.Marshal(value)
-			client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
+			client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
 			if _, err := NewArchiveStore(client, "trace-read").Enrich(context.Background(), frozenArchiveCandidate()); err == nil {
 				t.Fatal("incomplete source must not become a verified candidate")
 			}
@@ -58,7 +59,7 @@ func TestTraceArchiveRejectsIncompleteSearch(t *testing.T) {
 func TestTraceArchiveCleanupDoesNotDeleteLateSpan(t *testing.T) {
 	documents := map[string]bool{"frozen": true}
 	raw, _ := json.Marshal(completeArchiveSearch())
-	client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/trace-read/_search":
 			return archiveHTTP(string(raw)), nil
@@ -111,7 +112,7 @@ func TestTraceArchiveRejectsUnverifiableDocument(t *testing.T) {
 				hits["total"] = map[string]any{"value": 2, "relation": "eq"}
 			}
 			raw, _ := json.Marshal(value)
-			client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
+			client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
 			if _, err := NewArchiveStore(client, "trace-read").Enrich(context.Background(), frozenArchiveCandidate()); err == nil {
 				t.Fatal("unverifiable source must not be frozen")
 			}
@@ -122,7 +123,7 @@ func TestTraceArchiveRejectsUnverifiableDocument(t *testing.T) {
 func TestTraceArchiveValidatesAllPersistedCleanupMetadataBeforeDeleting(t *testing.T) {
 	requests := 0
 	raw, _ := json.Marshal(completeArchiveSearch())
-	client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
 		requests++
 		if r.URL.Path != "/trace-read/_search" {
 			t.Fatal("unverified selection sent a destructive request")
@@ -159,7 +160,7 @@ func TestTraceArchiveProvenEmptySnapshotDoesNotCatchLaterDocuments(t *testing.T)
 	hits["hits"] = []any{}
 	raw, _ := json.Marshal(value)
 	requests := 0
-	client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
 		requests++
 		if r.URL.Path != "/trace-read/_search" {
 			t.Fatal("empty frozen selection must never issue a delete")
@@ -208,7 +209,7 @@ func TestTraceArchiveCountWindowClassification(t *testing.T) {
 			hits["total"] = map[string]any{"value": tc.total, "relation": tc.relation}
 			raw, _ := json.Marshal(value)
 			requests := 0
-			client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+			client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
 				var query map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&query); err != nil {

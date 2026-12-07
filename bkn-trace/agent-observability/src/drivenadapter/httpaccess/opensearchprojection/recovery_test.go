@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iprojectionoutbox"
@@ -31,7 +32,7 @@ func TestSinkClassifiesHTTPFailuresWithoutExposingResponse(t *testing.T) {
 				_, _ = w.Write([]byte("private response body"))
 			}))
 			defer server.Close()
-			err := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core").Project(context.Background(), iprojectionoutbox.Item{AggregateVersion: 1})
+			err := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core").Project(context.Background(), iprojectionoutbox.Item{AggregateVersion: 1})
 			if status == 409 {
 				if err != nil {
 					t.Fatal(err)
@@ -59,7 +60,7 @@ func TestSinkClassifiesTransportFailuresConservatively(t *testing.T) {
 		{"unknown", errors.New("private unknown"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := opensearch.NewWithHTTPClient("http://example.invalid", opensearch.AuthConfig{}, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.cause })})
+			client := testopensearch.NewWithHTTPClient(t, "http://example.invalid", opensearch.AuthConfig{}, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.cause })})
 			err := opensearchprojection.New(client, "core").Project(context.Background(), iprojectionoutbox.Item{AggregateVersion: 1})
 			var dependency *iprojectionoutbox.DependencyError
 			if !errors.As(err, &dependency) || dependency.Recoverable != tc.recoverable || !errors.Is(err, tc.cause) || strings.Contains(err.Error(), "private") {

@@ -110,7 +110,7 @@ func runCommand(args []string, reader io.Reader, writer io.Writer) error {
 		if *mode || *expected != "" || *qualification || *inPlace {
 			return fmt.Errorf("cannot combine Core rebuild with publication")
 		}
-		return rebuildCoreProjection(reader, writer)
+		return rebuildCoreProjection(writer)
 	}
 	if *mode {
 		if *qualification == *inPlace {

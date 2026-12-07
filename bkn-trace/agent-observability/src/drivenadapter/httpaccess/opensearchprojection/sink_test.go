@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iprojectionoutbox"
@@ -32,9 +33,10 @@ func TestSinkIndexesByStableAggregateID(t *testing.T) {
 		query = r.URL.RawQuery
 		body, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"_index":"bkn-trace-core-v3","_id":"interaction:int-1","_version":7,"result":"created"}`)
 	}))
 	t.Cleanup(server.Close)
-	client := opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	sink := opensearchprojection.New(client, "bkn-trace-core-v3")
 	item := iprojectionoutbox.Item{
 		ID: 1, AggregateType: "interaction", AggregateID: "int-1",
@@ -62,7 +64,7 @@ func TestSinkAcknowledgesStaleAggregateVersionWithoutRetry(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	sink := opensearchprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 	)
 	err := sink.Project(context.Background(), iprojectionoutbox.Item{
@@ -92,11 +94,12 @@ func TestPrepareVersionDefinesMappingsRequiredByEmptyProjectionQueries(t *testin
 			t.Fatalf("decode index mapping: %v", err)
 		}
 		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"acknowledged":true,"shards_acknowledged":true,"index":"bkn-trace-core-v014"}`)
 	}))
 	t.Cleanup(server.Close)
 
 	sink := opensearchprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 	)
 	if err := sink.PrepareVersion(context.Background(), "bkn-trace-core-v014"); err != nil {
@@ -164,15 +167,16 @@ func TestEnsureBootstrapCreatesVersionedIndexAndAliasWhenNeitherExists(t *testin
 				t.Fatalf("decode bootstrap mapping: %v", err)
 			}
 			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"acknowledged":true,"shards_acknowledged":true,"index":"bkn-trace-core-v015-r1"}`)
 		case http.MethodPost + " /_aliases":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		default:
 			t.Fatalf("unexpected bootstrap request: %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	t.Cleanup(server.Close)
 
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	if err := sink.EnsureBootstrap(context.Background(), "bkn-trace-core-v015-r1"); err != nil {
 		t.Fatalf("bootstrap projection alias: %v", err)
 	}
@@ -199,8 +203,10 @@ func TestEnsureBootstrapDoesNotReplaceAnExistingAlias(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
-		case http.MethodGet + " /_alias/bkn-trace-core", http.MethodPut + " /existing/_mapping":
-			w.WriteHeader(http.StatusOK)
+		case http.MethodGet + " /_alias/bkn-trace-core":
+			_, _ = io.WriteString(w, `{"existing":{"aliases":{"bkn-trace-core":{}}}}`)
+		case http.MethodPut + " /existing/_mapping":
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		case http.MethodGet + " /bkn-trace-core/_mapping":
 			_, _ = w.Write([]byte(`{"existing":{"mappings":{"properties":{}}}}`))
 		default:
@@ -209,7 +215,7 @@ func TestEnsureBootstrapDoesNotReplaceAnExistingAlias(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	if err := sink.EnsureBootstrap(context.Background(), "bkn-trace-core-v015-r1"); err != nil {
 		t.Fatalf("accept existing projection alias: %v", err)
 	}
@@ -224,21 +230,21 @@ func TestEnsureBootstrapAddsConversationMappingToExistingAlias(t *testing.T) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodGet + " /_alias/bkn-trace-core":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"existing":{"aliases":{"bkn-trace-core":{}}}}`)
 		case http.MethodGet + " /bkn-trace-core/_mapping":
 			_, _ = w.Write([]byte(`{"existing":{"mappings":{"properties":{}}}}`))
 		case http.MethodPut + " /existing/_mapping":
 			if err := json.NewDecoder(r.Body).Decode(&mapping); err != nil {
 				t.Fatalf("decode mapping update: %v", err)
 			}
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		default:
 			t.Fatalf("unexpected bootstrap request: %s %s", r.Method, r.URL.Path)
 		}
 	}))
 	t.Cleanup(server.Close)
 
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	if err := sink.EnsureBootstrap(context.Background(), "bkn-trace-core-v015-r1"); err != nil {
 		t.Fatalf("upgrade existing projection alias: %v", err)
 	}
@@ -288,7 +294,7 @@ func TestEnsureBootstrapRejectsAConcreteIndexWithTheAliasName(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	err := sink.EnsureBootstrap(context.Background(), "bkn-trace-core-v015-r1")
 	if err == nil || !strings.Contains(err.Error(), "concrete index") {
 		t.Fatalf("bootstrap must reject concrete index collision: %v", err)
@@ -298,7 +304,7 @@ func TestEnsureBootstrapRejectsAConcreteIndexWithTheAliasName(t *testing.T) {
 func TestValidateVersionRejectsCorruptedDocumentContent(t *testing.T) {
 	t.Parallel()
 
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -328,7 +334,7 @@ func TestValidateVersionRejectsCorruptedDocumentContent(t *testing.T) {
 func TestValidateVersionAcceptsCanonicalEquivalentJSON(t *testing.T) {
 	t.Parallel()
 
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -356,7 +362,7 @@ func TestValidateVersionUsesHighestAggregateVersionPerDocument(t *testing.T) {
 	t.Parallel()
 
 	var requestedIDs []string
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
@@ -403,7 +409,7 @@ func TestValidateVersionRejectsSameVersionDifferentPayload(t *testing.T) {
 	t.Parallel()
 
 	requested := false
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -444,7 +450,7 @@ func TestValidateVersionRejectsOlderVersionPayloadConflictAfterNewerVersion(t *t
 	t.Parallel()
 
 	requested := false
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -493,7 +499,7 @@ func TestSinkClassifiesInvalidDocumentAsPermanent(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	sink := opensearchprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 	)
 
@@ -514,7 +520,7 @@ func TestSinkLeavesOpenSearchOutageRetryable(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	sink := opensearchprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 	)
 
@@ -531,14 +537,14 @@ func TestCountVersionRefreshesIndexBeforeValidation(t *testing.T) {
 	t.Parallel()
 
 	var paths []string
-	client := opensearch.NewWithHTTPClient(
+	client := testopensearch.NewWithHTTPClient(t,
 		"http://opensearch.test",
 		opensearch.AuthConfig{},
 		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			paths = append(paths, request.URL.Path)
-			body := `{}`
-			if request.URL.Path == "/bkn-trace-core-v4/_search" {
-				body = `{"hits":{"total":{"value":1}}}`
+			paths = append(paths, request.Method+" "+request.URL.Path)
+			body := `{"_shards":{"total":1,"successful":1,"failed":0}}`
+			if request.URL.Path == "/bkn-trace-core-v4/_count" {
+				body = `{"count":1,"_shards":{"total":1,"successful":1,"failed":0}}`
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -554,8 +560,8 @@ func TestCountVersionRefreshesIndexBeforeValidation(t *testing.T) {
 		t.Fatalf("count rebuilt version: count=%d err=%v", count, err)
 	}
 	if len(paths) != 2 ||
-		paths[0] != "/bkn-trace-core-v4/_refresh" ||
-		paths[1] != "/bkn-trace-core-v4/_search" {
+		paths[0] != "GET /bkn-trace-core-v4/_refresh" ||
+		paths[1] != "GET /bkn-trace-core-v4/_count" {
 		t.Fatalf("version was not refreshed before validation: %#v", paths)
 	}
 }
@@ -598,7 +604,7 @@ func TestOpaqueEnvelopeProjectionPreservesCompleteSource(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	item := iprojectionoutbox.Item{AggregateType: "evidence_event", AggregateID: "evt-opaque", AggregateVersion: 1, Payload: payload}
 	if err := sink.Project(context.Background(), item); err != nil {
 		t.Fatal(err)
@@ -618,7 +624,7 @@ func TestEnsureBootstrapPreservesMixedAliasEnvelopeTypes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /_alias/bkn-trace-core":
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"legacy":{"aliases":{"bkn-trace-core":{}}}}`)
 		case "GET /bkn-trace-core/_mapping":
 			_, _ = w.Write([]byte(`{"legacy":{"mappings":{"properties":{"envelope":{"type":"keyword"}}}},"object":{"mappings":{"properties":{"envelope":{"properties":{"legacy_field":{"type":"long"}}}}}},"unmapped":{"mappings":{"properties":{}}},"explicit":{"mappings":{"properties":{"envelope":{"type":"object"}}}},"nested":{"mappings":{"properties":{"envelope":{"type":"nested"}}}},"disabled":{"mappings":{"properties":{"envelope":{"type":"object","enabled":false}}}}}`))
 		case "PUT /legacy/_mapping", "PUT /object/_mapping", "PUT /unmapped/_mapping", "PUT /explicit/_mapping", "PUT /nested/_mapping", "PUT /disabled/_mapping":
@@ -628,14 +634,14 @@ func TestEnsureBootstrapPreservesMixedAliasEnvelopeTypes(t *testing.T) {
 			}
 			patches[r.URL.Path] = patch
 			writes = append(writes, r.URL.Path)
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		default:
 			t.Errorf("bootstrap must patch each concrete index compatibly without replacing alias: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)
-	sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+	sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 	if err := sink.EnsureBootstrap(context.Background(), "unused-new-version"); err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +699,7 @@ func TestEnsureBootstrapStopsBeforeMappingWriteWhenMappingReadFails(t *testing.T
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer server.Close()
-			sink := opensearchprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
+			sink := opensearchprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core")
 			if err := sink.EnsureBootstrap(context.Background(), "unused-new-version"); err == nil {
 				t.Fatal("unknown existing mappings must not be assumed compatible")
 			}

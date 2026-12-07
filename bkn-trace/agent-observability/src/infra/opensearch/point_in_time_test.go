@@ -3,7 +3,7 @@
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
-package opensearch
+package opensearch_test
 
 import (
 	"context"
@@ -14,6 +14,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 func TestReceiptSnapshotPreservesRejectedStatusAndSanitizedType(t *testing.T) {
@@ -21,13 +24,13 @@ func TestReceiptSnapshotPreservesRejectedStatusAndSanitizedType(t *testing.T) {
 		`{"error":{"type":"circuit_breaking_exception","reason":"secret-query-and-document"},"status":429}`,
 		`{"error":{"type":"unsafe secret type","reason":"secret-query-and-document"}}`,
 		`not-json`,
-		strings.Repeat("x", maxPointInTimeResponseBytes+1),
+		strings.Repeat("x", (32<<20)+1),
 	} {
-		client := NewWithHTTPClient("http://local", AuthConfig{}, &http.Client{Transport: spanBoundedTransport(func(*http.Request) (*http.Response, error) {
+		client := testopensearch.NewWithHTTPClient(t, "http://local", opensearch.AuthConfig{}, &http.Client{Transport: spanBoundedTransport(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})})
 		_, err := client.OpenPointInTime(context.Background(), "core")
-		var status *StatusError
+		var status *opensearch.StatusError
 		if !errors.As(err, &status) || status.StatusCode != 429 || status.Body != "" || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("lost status or leaked response body: %v", err)
 		}
@@ -80,7 +83,7 @@ func TestReceiptSnapshotLifecycleAndPartialResponseRejection(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := NewWithHTTPClient(server.URL, AuthConfig{}, server.Client())
+	client := testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client())
 	id, err := client.OpenPointInTime(context.Background(), "core")
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +105,7 @@ func TestReceiptSnapshotCloseRequiresAcknowledgment(t *testing.T) {
 		_, _ = w.Write([]byte(`{"pits":[{"successful":false}]}`))
 	}))
 	defer server.Close()
-	client := NewWithHTTPClient(server.URL, AuthConfig{}, server.Client())
+	client := testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client())
 	if err := client.ClosePointInTime(context.Background(), "snapshot"); err == nil {
 		t.Fatal("failed close treated as success")
 	}
