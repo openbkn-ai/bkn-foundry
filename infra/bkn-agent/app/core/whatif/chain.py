@@ -9,9 +9,11 @@ those values written into the query would hold only for the objects it was built
 
 A list goes to the platform as a list parameter does, so with at most LIST_MAX values a read;
 a longer one is read in parts and the rows put together, which a query that sums or counts
-cannot be (its figures would be of each part). An empty one reads no rows where the query
-takes rows in it (``x IN $q__c``), and nothing out where it leaves them out (``NOT x IN``),
-for which a value no row has goes instead: the platform takes no empty list.
+cannot be (its figures would be of each part), nor one that sorts or keeps some of its rows
+(ORDER BY, SKIP, LIMIT: each part would). An empty one reads no rows where the query only takes
+rows in it (``x IN $q__c``, with no OPTIONAL MATCH or OR); otherwise a value no row has goes
+instead, so that one leaving them out (``NOT x IN``) leaves nothing out: the platform takes no
+empty list.
 """
 
 from __future__ import annotations
@@ -39,6 +41,10 @@ _AGGREGATE = re.compile(
     r"\b(count|sum|avg|min|max|collect|stdev|stdevp|percentilecont|percentiledisc)\s*\(", re.IGNORECASE
 )
 _DISTINCT = re.compile(r"\bRETURN\s+DISTINCT\b", re.IGNORECASE)
+# What keeps a query that takes the rows in a list from reading none for an empty one.
+_OPEN = re.compile(r"\bOPTIONAL\s+MATCH\b|\bOR\b", re.IGNORECASE)
+# What a query's rows read in parts would not keep.
+_ORDERED = re.compile(r"\bORDER\s+BY\b|\bSKIP\b|\bLIMIT\b", re.IGNORECASE)
 
 # Runs one query with its parameters: its rows, and whether the platform cut them.
 Run = Callable[[str, dict | None], Awaitable[tuple[list[dict], bool]]]
@@ -143,8 +149,10 @@ def values(rows: list[dict], column: str) -> list:
 
 
 def negated(query: str, param: str) -> bool:
-    """Whether a query leaves out the rows in `param` (`NOT x IN $param`) rather than takes them."""
-    return re.search(rf"\bNOT\s+[\w.`]+\s+IN\s+\${re.escape(param)}\b", _code(query), re.IGNORECASE) is not None
+    """Whether a query leaves out the rows in `param` (`NOT x IN $param`, `NOT (x IN $param)`) rather
+    than takes them."""
+    pattern = rf"\bNOT\s*\(?\s*[\w.`]+\s+IN\s+\${re.escape(param)}\b"
+    return re.search(pattern, _code(query), re.IGNORECASE) is not None
 
 
 def bound(name: str, query: str, earlier: dict[str, list[dict]]) -> dict[str, list]:
@@ -181,14 +189,17 @@ async def read_query(
     if not lists:
         rows, cut = await run(text, parameters)
         return rows, cut or (capped and len(rows) >= spec.ROW_CAP)
-    if any(not found and not negated(query, param) for param, found in lists.items()):
-        # It takes rows in a list with none in it: it reads none.
+    code = _code(query)
+    if not _OPEN.search(code) and any(not found and not negated(query, param) for param, found in lists.items()):
+        # It only takes rows in a list with none in it: it reads none.
         return [], False
     long = [param for param, found in lists.items() if len(found) > LIST_MAX]
     if len(long) > 1:
         raise Unbound(wi.text("chain.longs", name=name, params=", ".join(f"${p}" for p in long), LIST_MAX=LIST_MAX))
-    if long and _AGGREGATE.search(_code(query)):
+    if long and _AGGREGATE.search(code):
         raise Unbound(wi.text("chain.long", name=name, param=long[0], count=len(lists[long[0]]), LIST_MAX=LIST_MAX))
+    if long and _ORDERED.search(code):
+        raise Unbound(wi.text("chain.long_ordered", name=name, param=long[0], count=len(lists[long[0]]), LIST_MAX=LIST_MAX))
     given = {**(parameters or {}), **{param: found or [NONE] for param, found in lists.items()}}
     if not long:
         rows, cut = await run(text, given)

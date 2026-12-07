@@ -2184,6 +2184,26 @@ def test_a_query_sent_back_for_what_picks_its_objects_out_is_read_once_more_past
     assert built["model"]["queries"]["goals"] == spec.limited(BY_CODE["query"])[0]
 
 
+def test_a_query_sent_back_read_with_another_takes_a_round_and_is_still_read_once_more_alone(monkeypatch, env):
+    env.cypher_answer = players_answer()
+    env.script_answers = players_run
+    reads, tries = [], []
+    teams = {"name": "teams", "step": "s1", "purpose": "球员所属球队", "query": "MATCH (p:player)-[:of]->(t:team) RETURN t.id AS tid"}
+
+    async def script(turn):
+        for _ in range(READ_ROUNDS):
+            await turn.read([BY_NAME])
+        tries.append(await turn.try_model(players_try()))
+        reads.append(await turn.read([BY_CODE, teams]))  # a new query with it: the round counts
+        reads.append(await turn.read([BY_CODE]))  # alone: once more, not counted
+        tries.append(await turn.try_model(players_try()))
+
+    built = build_with(monkeypatch, env, script, kn=NAMED_PLAYERS_KN, question=MESSI_QUESTION, objects=["P-14758"])
+    assert "「Messi」（P-14758 的 family_name）" in tries[0]
+    assert "refused" in reads[0] and reads[1][0]["total"] == 1
+    assert built["model"]["queries"]["goals"] == spec.limited(BY_CODE["query"])[0]
+
+
 def test_a_model_rebuilt_on_one_that_picked_its_objects_out_is_sent_back_for_the_values_and_codes_of_those(monkeypatch, env):
     """Built on the model for 梅西 for 姆巴佩: a query copied with 'Messi' still reads 梅西, and so does
     one that writes his code."""

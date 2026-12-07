@@ -46,7 +46,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterator, NamedTuple
 
-from app.core.whatif import spec
+from app.core.whatif import chain, spec
 from app.commons.i18n import whatif as wi
 
 logger = logging.getLogger(__name__)
@@ -863,27 +863,37 @@ async def swap_problems(
     gate = asyncio.Semaphore(CONCURRENCY)
     sep = wi.text("spec.describe_path.5")
 
-    async def read_one(name: str, query: str, parameters: dict) -> tuple[str, list[dict], bool]:
-        text, capped = spec.limited(query)
+    async def read_one(
+        name: str, query: str, parameters: dict, earlier: dict[str, list[dict]]
+    ) -> tuple[str, list[dict], bool]:
         async with gate:
             try:
-                rows, cut = await cypher(text, parameters)
+                rows, cut = await chain.read_query(cypher, name, query, parameters, earlier)
+            except chain.Unbound as error:  # worded for the AI already
+                raise RuntimeError(str(error)) from None
             except Exception as error:  # said with the query's name, as read_data says it
                 raise RuntimeError(wi.text("compute.read_data.1", name=name, error=error)) from None
-        return name, rows, bool(cut or (capped and len(rows) >= spec.ROW_CAP))
+        return name, rows, cut
 
     async def read_for(codes: list) -> tuple[list[tuple[str, list[dict], bool]], str | None]:
-        """Every query read for `codes`: what each read, and why the first that failed did."""
+        """Every query read for `codes`, one that names the values another read (chain) once that
+        one has, with them: what each read, and why the first that failed did."""
         parameters = {"objects": list(codes)}
-        outcomes = await asyncio.gather(
-            *(read_one(name, query, parameters) for name, query in queries.items()), return_exceptions=True
-        )
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
-                raise outcome
-        read = [outcome for outcome in outcomes if not isinstance(outcome, BaseException)]
-        failed = next((outcome for outcome in outcomes if isinstance(outcome, BaseException)), None)
-        return read, (str(failed)[:600] if failed is not None else None)
+        earlier: dict[str, list[dict]] = {}
+        read: list[tuple[str, list[dict], bool]] = []
+        for wave in chain.waves(queries):
+            outcomes = await asyncio.gather(
+                *(read_one(name, queries[name], parameters, earlier) for name in wave), return_exceptions=True
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                    raise outcome
+            read += [outcome for outcome in outcomes if not isinstance(outcome, BaseException)]
+            failed = next((outcome for outcome in outcomes if isinstance(outcome, BaseException)), None)
+            if failed is not None:
+                return read, str(failed)[:600]
+            earlier.update((name, rows) for name, rows, _ in read)
+        return read, None
 
     async def run_for(codes: list, read: list[tuple[str, list[dict], bool]]) -> dict:
         return await run({name: rows for name, rows, _ in read}, spec.trial_values(params, codes))

@@ -536,10 +536,11 @@ async def build_model(
     async def read_tool(args: dict) -> str:
         note_findings(args.get("findings"))
         listed = args.get("queries") if isinstance(args.get("queries"), list) else []
-        # Queries sent back for what picks their objects out are read once more, the round not counted.
-        again = {name_of(item) for item in listed} & state.rereads
-        state.rereads -= again
-        if not again:
+        # Queries sent back for what picks their objects out are read once more, the round not
+        # counted when they are all the call reads.
+        names = {name_of(item) for item in listed}
+        again = names & state.rereads
+        if not (names and names <= again):
             state.read_rounds += 1
             if state.read_rounds > READ_ROUNDS:
                 note_step("read_data", False, wi.text("build.build_model.7", READ_ROUNDS=READ_ROUNDS))
@@ -549,6 +550,7 @@ async def build_model(
                         "refused": wi.text("build.build_model.8", READ_ROUNDS=READ_ROUNDS)
                     }
                 )
+        state.rereads -= again
         # Those naming the values of others handed in with them are read after them (chain).
         handed = {name_of(item): item.get("query") if isinstance(item, dict) and isinstance(item.get("query"), str) else "" for item in listed}
         known = set(state.reads) | set(handed)

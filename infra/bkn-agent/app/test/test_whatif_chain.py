@@ -93,6 +93,20 @@ def test_an_empty_list_reads_no_rows_where_the_query_takes_rows_in_it_and_leaves
     assert sent[0][1] == {"links__sid": [chain.NONE]}
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (u:segment) WHERE NOT (u.id IN $links__sid) RETURN u.id AS uid",
+        "MATCH (u:segment) OPTIONAL MATCH (u)-[:supplies]->(d:segment) WHERE d.id IN $links__sid RETURN u.id AS uid, d.id AS did",
+        "MATCH (u:segment) WHERE u.id IN $links__sid OR u.core = 1 RETURN u.id AS uid",
+    ],
+)
+def test_an_empty_list_is_read_with_a_value_no_row_has_where_the_query_does_not_only_take_rows_in_it(query):
+    run, sent = _runner()
+    rows, _ = asyncio.run(chain.read_query(run, "rest", query, None, {"links": []}))
+    assert rows == [{"n": 1}] and sent[0][1] == {"links__sid": [chain.NONE]}
+
+
 def test_a_long_list_is_read_in_parts_and_the_rows_put_together():
     run, sent = _runner(lambda query, given: ([{"uid": value} for value in given["links__sid"][:2]] * 2, False))
     distinct = DOWN.replace("RETURN", "RETURN DISTINCT")
@@ -102,6 +116,18 @@ def test_a_long_list_is_read_in_parts_and_the_rows_put_together():
     # DISTINCT holds across the parts: each part's rows twice, kept once.
     assert rows == [{"uid": "s0"}, {"uid": "s1"}, {"uid": f"s{chain.LIST_MAX}"}, {"uid": f"s{chain.LIST_MAX + 1}"}]
     assert full is False
+
+
+def test_a_long_list_for_a_query_that_sorts_or_keeps_some_rows_is_not_read_in_parts():
+    run, sent = _runner()
+    first = f"{DOWN} ORDER BY d.id LIMIT 10"
+    many = [{"sid": f"s{i}"} for i in range(chain.LIST_MAX + 1)]
+    with pytest.raises(chain.Unbound, match="ORDER BY"):
+        asyncio.run(chain.read_query(run, "down", first, None, {"links": many}))
+    assert sent == []
+    # Within one read, its own LIMIT holds.
+    asyncio.run(chain.read_query(run, "down", first, None, {"links": many[:3]}))
+    assert sent == [(first, {"links__sid": ["s0", "s1", "s2"]})]
 
 
 def test_a_long_list_for_a_query_that_sums_is_not_read_in_parts():

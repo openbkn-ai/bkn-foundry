@@ -466,6 +466,18 @@ def test_a_model_for_objects_is_read_and_run_for_the_first_others_its_own_query_
     assert swap.runs_for(others) == [({"price": [{"pc": "B1"}], "so": [{"pc": "B1"}]}, {"share": 1, "objects": others})]
 
 
+def test_a_query_naming_the_values_another_read_is_read_after_it_with_them_for_the_others_and_for_no_object():
+    queries = {**SWAP_QUERIES, "stock": "MATCH (m:part) WHERE m.code IN $so__pc RETURN m.code AS mc"}
+    swap = Swap()
+    assert swap(queries=queries) == ([], [])
+    others = ["B1", "B2", "B3"]
+    # For the others, once so has read, with the codes so read; for no object, so reads none, so neither does it.
+    chained = [(query, parameters) for query, parameters in swap.queries if "$so__pc" in query]
+    assert chained == [(queries["stock"] + " LIMIT 10000", {"objects": others, "so__pc": ["B1"]})]
+    assert swap.runs_for(others)[0][0]["stock"] == [{"pc": "B1"}]
+    assert swap.runs_for(NO_OBJECT)[0][0]["stock"] == []
+
+
 def test_others_are_found_in_the_object_type_when_the_models_query_finds_none_or_cannot_be_turned_round():
     found = Swap(found={TURNED: [], FALLBACK: [{"k": "C1"}, {"k": 7}, {"k": ""}]})
     assert found() == ([], [])
