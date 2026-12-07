@@ -51,15 +51,15 @@ func TestOpenSearchClientCheckConnection(t *testing.T) {
 	if !probed.Load() {
 		t.Fatal("constructor did not probe the configured endpoint")
 	}
-	if CheckConnection(client) {
+	if CheckConnection(t.Context(), client) {
 		t.Fatal("connection check succeeded after HTTP 403")
 	}
 	status.Store(http.StatusOK)
-	if !CheckConnection(client) {
+	if !CheckConnection(t.Context(), client) {
 		t.Fatal("connection check failed for a valid Info response")
 	}
 	malformed.Store(true)
-	if CheckConnection(client) {
+	if CheckConnection(t.Context(), client) {
 		t.Fatal("connection check succeeded for malformed Info JSON")
 	}
 }

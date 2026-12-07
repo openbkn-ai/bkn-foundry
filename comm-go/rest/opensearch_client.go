@@ -33,6 +33,12 @@ type OpenSearchClientConfig struct {
 // A construction error returns nil. A failed probe leaves the client available
 // for later requests. The caller should close the client when it is retired.
 func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
+	return NewOpenSearchClientWithTimeout(cfg, 0)
+}
+
+// NewOpenSearchClientWithTimeout bounds each request attempt, including startup probe attempts.
+// Zero keeps the SDK defaults. The caller should close the client when it is retired.
+func NewOpenSearchClientWithTimeout(cfg OpenSearchClientConfig, timeout time.Duration) *opensearchapi.Client {
 	// Initialize the HTTP client.
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
@@ -54,12 +60,13 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 	address := fmt.Sprintf("%s://%s:%d", cfg.Protocol, cfg.Host, cfg.Port)
 
 	clientConfig := opensearch.Config{
-		Addresses:     []string{address},
-		Username:      cfg.Username,
-		Password:      cfg.Password,
-		Transport:     transport,
-		RetryOnStatus: []int{502, 503, 504, 429},
-		MaxRetries:    1,
+		Addresses:      []string{address},
+		Username:       cfg.Username,
+		Password:       cfg.Password,
+		Transport:      transport,
+		RequestTimeout: timeout,
+		RetryOnStatus:  []int{502, 503, 504, 429},
+		MaxRetries:     1,
 		// The configured endpoint may be a gateway; discovered node addresses
 		// need not be reachable and may require additional cluster permissions.
 		DiscoverNodesOnStart:  new(false),
@@ -71,13 +78,13 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 		logger.Errorf("failed to initialize OpenSearch client: %v", err)
 		return nil
 	}
-	CheckConnection(osc)
+	CheckConnection(context.Background(), osc)
 	return osc
 }
 
 // CheckConnection verifies that the client can retrieve cluster information.
-func CheckConnection(client *opensearchapi.Client) bool {
-	info, err := client.Info(context.Background(), nil)
+func CheckConnection(ctx context.Context, osc *opensearchapi.Client) bool {
+	info, err := osc.Info(ctx, nil)
 	if err != nil {
 		logger.Errorf("failed to get OpenSearch cluster info: %v", err)
 		return false
