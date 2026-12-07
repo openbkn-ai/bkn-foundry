@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2039,
+  "violation_count": 2026,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -758,11 +758,8 @@
       "88a6972ff9ba88d3f7aa",
       "88570e3d07799d1b9edd",
       "1bb8b8a72a1e9615545f",
-      "e6fa2cbcd3fa1b8b6ec9",
-      "43f44a19fa202338adc1",
       "9642d7744a62a12a1845",
       "6239df07ad2b9f81be71",
-      "1052112de68ccb8dba06",
       "5bd08faf4393ae2fa380",
       "e0caef4da7908e995dee",
       "79cc1d2591acec29e83e",
@@ -862,16 +859,6 @@
       "cf0fee4c85697e71e3ca",
       "507987bd3db7475966bf",
       "77e1d1195755f31c23fe",
-      "3ae10880e9f7fa8ef78a",
-      "9b98a811cbebc7f94df9",
-      "37e325358fa276f01f08",
-      "83e809c8e15125fced07",
-      "7ac7888c3e8fd4045b8a",
-      "a1f42a375da22f81949b",
-      "e561cf405c0daccea7eb",
-      "af0e21f3db3a355532b3",
-      "6c11ca4df21075109969",
-      "8b9213ebb3386e818e3e",
       "2db725d639beaac031fc"
     ],
     "infra/bkn-agent/app/core/structured.py": [

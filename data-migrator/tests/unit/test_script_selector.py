@@ -46,14 +46,16 @@ class TestGetAllVersions:
         sel = make_selector(tmp_path)
         assert sel.get_all_versions("svc") == ["1.0.0"]
 
-    def test_missing_db_type_dir_returns_empty(self, tmp_path):
+    def test_missing_db_type_dir_reports_path(self, tmp_path):
         sel = make_selector(tmp_path)
-        assert sel.get_all_versions("nonexistent") == []
+        with pytest.raises(FileNotFoundError, match="nonexistent/mariadb"):
+            sel.get_all_versions("nonexistent")
 
     def test_different_db_type_not_included(self, tmp_path):
         mk_version(tmp_path, "svc", "dm8", "1.0.0")
         sel = make_selector(tmp_path, db_type="mariadb")
-        assert sel.get_all_versions("svc") == []
+        with pytest.raises(FileNotFoundError, match="svc/mariadb"):
+            sel.get_all_versions("svc")
 
 
 # ── find_init_sql ─────────────────────────────────────────────────────────────
@@ -67,21 +69,24 @@ class TestFindInitSql:
         assert path.endswith(os.path.join("1.1.0", "init.sql"))
         assert version == "1.1.0"
 
-    def test_returns_none_when_max_version_has_no_init(self, tmp_path):
-        # 只看最大版本，最大版本无 init.sql 则返回 (None, None)
+    def test_missing_latest_init_reports_path(self, tmp_path):
         mk_version(tmp_path, "svc", "mariadb", "1.0.0", has_init=True)
         mk_version(tmp_path, "svc", "mariadb", "1.1.0")
         sel = make_selector(tmp_path)
-        assert sel.find_init_sql("svc") == (None, None)
+        with pytest.raises(FileNotFoundError, match="svc/mariadb/1.1.0/init.sql"):
+            sel.find_init_sql("svc")
 
-    def test_no_init_sql_anywhere_returns_none(self, tmp_path):
+    def test_missing_only_init_reports_path(self, tmp_path):
         mk_version(tmp_path, "svc", "mariadb", "1.0.0")
         sel = make_selector(tmp_path)
-        assert sel.find_init_sql("svc") == (None, None)
+        with pytest.raises(FileNotFoundError, match="svc/mariadb/1.0.0/init.sql"):
+            sel.find_init_sql("svc")
 
-    def test_no_versions_returns_none(self, tmp_path):
+    def test_no_versions_fails_first_install(self, tmp_path):
+        mk_version(tmp_path, "svc", "mariadb", "invalid")
         sel = make_selector(tmp_path)
-        assert sel.find_init_sql("svc") == (None, None)
+        with pytest.raises(ValueError, match="svc/mariadb"):
+            sel.find_init_sql("svc")
 
     def test_single_version_with_init(self, tmp_path):
         mk_version(tmp_path, "svc", "mariadb", "0.4.0", has_init=True)
@@ -140,10 +145,11 @@ class TestCollectScriptsFromDir:
 # ── select_upgrade_scripts ────────────────────────────────────────────────────
 
 class TestSelectUpgradeScripts:
-    def test_no_versions_returns_empty(self, tmp_path):
+    def test_no_versions_fails_upgrade(self, tmp_path):
+        mk_version(tmp_path, "svc", "mariadb", "invalid")
         sel = make_selector(tmp_path)
-        files, max_v, has = sel.select_upgrade_scripts("svc", "1.0.0")
-        assert files == [] and max_v == "" and has is False
+        with pytest.raises(ValueError, match="svc/mariadb"):
+            sel.select_upgrade_scripts("svc", "1.0.0")
 
     def test_upgrade_skips_installed_and_older(self, tmp_path):
         mk_version(tmp_path, "svc", "mariadb", "1.0.0",

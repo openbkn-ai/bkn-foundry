@@ -14,7 +14,7 @@ from typing import List, Optional, Tuple
 
 from server.config.models import AppConfig, DEFAULT_DB_TYPE_FALLBACK
 from server.utils.version import (
-    compare_version, get_max_version, sort_versions, extract_number, is_version_dir
+    compare_version, sort_versions, extract_number, is_version_dir
 )
 
 
@@ -30,7 +30,7 @@ class ScriptSelector:
             service_name,
             self.app_config.rds.type.lower(),
         )
-        if not os.path.isdir(path):
+        if self.app_config.rds.type.lower() != DEFAULT_DB_TYPE_FALLBACK and not os.path.isdir(path):
             fallback = os.path.join(self.app_config.repo_path, service_name, DEFAULT_DB_TYPE_FALLBACK)
             self.logger.warning(
                 f"目录 {path} 不存在，fallback 到 mariadb 目录: {fallback}"
@@ -39,27 +39,29 @@ class ScriptSelector:
         return path
 
     def get_all_versions(self, service_name: str) -> List[str]:
-        """获取服务下所有版本目录"""
+        """按升序返回版本；配置的迁移项必须交付至少一个有效版本目录。"""
         db_type_path = self.get_service_db_type_path(service_name)
         if not os.path.isdir(db_type_path):
-            return []
-        return [d for d in os.listdir(db_type_path)
-                if os.path.isdir(os.path.join(db_type_path, d)) and is_version_dir(d)]
+            raise FileNotFoundError(f"[{service_name}] Migration script directory does not exist: {db_type_path}")
+        versions = [
+            name for name in os.listdir(db_type_path)
+            if os.path.isdir(os.path.join(db_type_path, name)) and is_version_dir(name)
+        ]
+        if not versions:
+            raise ValueError(f"[{service_name}] No valid migration version directory found: {db_type_path}")
+        return sort_versions(versions)
 
-    def get_max_version(self, service_name: str) -> Optional[str]:
+    def get_max_version(self, service_name: str) -> str:
         """获取服务的最大版本号"""
-        versions = self.get_all_versions(service_name)
-        return get_max_version(versions)
+        return self.get_all_versions(service_name)[-1]
 
-    def find_init_sql(self, service_name: str) -> Tuple[Optional[str], Optional[str]]:
-        """取最大版本下的 init.sql（lint 保证每个版本均存在），返回 (path, version)"""
+    def find_init_sql(self, service_name: str) -> Tuple[str, str]:
+        """取最大版本下的 init.sql，缺失时报告具体路径。"""
         max_version = self.get_max_version(service_name)
-        if not max_version:
-            return None, None
         db_type_path = self.get_service_db_type_path(service_name)
         init_path = os.path.join(db_type_path, max_version, "init.sql")
         if not os.path.isfile(init_path):
-            return None, None
+            raise FileNotFoundError(f"[{service_name}] Initial schema snapshot does not exist: {init_path}")
         return init_path, max_version
 
     def select_upgrade_scripts(self, service_name: str, installed_version: str,
@@ -76,10 +78,7 @@ class ScriptSelector:
           - max_version: 最大版本号
           - has_scripts: 是否有脚本需要执行
         """
-        versions = sort_versions(self.get_all_versions(service_name))
-        if not versions:
-            return [], "", False
-
+        versions = self.get_all_versions(service_name)
         max_version = versions[-1]
         db_type_path = self.get_service_db_type_path(service_name)
         resume_after = self._resume_number(installed_version, last_script)

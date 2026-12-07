@@ -1,113 +1,35 @@
-# check 模块
+# MariaDB 迁移脚本执行校验
 
-数据库迁移脚本的校验模块，用于在 CI 环境中验证 SQL 脚本的正确性和跨数据库一致性。
+`verify` 在两个独立的 MariaDB 测试实例中执行同一组迁移项，按镜像清单顺序逐项校验。通过 `--service` 指定多个迁移项时，仍按清单顺序执行所选项。MariaDB 是基准数据库，主配置的 `db_types` 必须包含 `mariadb`，省略该字段时默认使用 `[mariadb]`。配置有效后，`verify` 在所列类型的测试实例上重建 `databases` 中的数据库。
 
-## 模块结构
+| 测试连接 | 执行路径 |
+| --- | --- |
+| `primary`（升级库） | 执行校验范围内最早版本的 `init.sql`，再按版本与文件序号执行后续升级脚本。 |
+| `secondary`（首装库） | 执行校验范围内最新版本的 `init.sql`。 |
 
-```
-server/check/
-├── executor.py          # 校验主入口，编排 RepoChecker 和 SchemaChecker
-├── repo_checker.py      # 目录结构校验 + SQL 语法静态分析
-├── schema_checker.py    # SQL 执行校验（连接真实数据库）
-├── check_config.py      # 校验配置（CheckConfig）
-└── rds/
-    ├── base.py          # RDS 校验抽象基类（CheckRDS）
-    ├── mariadb.py       # MariaDB 实现（CheckMariaDB）
-    ├── dm8.py           # 达梦 DM8 实现（CheckDM8）
-    └── kdb9.py          # 人大金仓 KDB9 实现（CheckKDB9）
-```
+## 测试库配置
 
-## 校验流程
-
-```
-CheckExecutor.run()
-  ├── RepoChecker.run()        # 阶段一：静态检查（无需数据库连接）
-  │   ├── 目录结构校验           # 版本目录、文件命名（NN-xxx.sql/py/json）
-  │   ├── init.sql 语法校验      # check_init() — 校验允许的语句类型
-  │   └── 升级脚本语法校验       # check_update() — 校验允许的语句类型
-  │
-  └── SchemaChecker.run()      # 阶段二：执行校验（连接测试数据库）
-      ├── reset_schema()        # 重置所有数据库 schema
-      ├── 执行 init.sql          # run_sql() — 幂等执行
-      ├── 执行升级脚本           # .sql → run_sql(), .json → 调用操作方法, .py → 子进程执行
-      └── 跨库 schema 对比       # _compare_schema() — 表数量和列数量一致性
-```
-
-## RDS 连接配置（verify_rds_config.yaml）
-
-阶段二执行校验需要连接真实数据库，连接信息通过独立的 `verify_rds_config.yaml` 提供，与主配置文件分离。
-
-### 文件加载规则
-
-| 方式 | 说明 |
-|------|------|
-| 默认路径 | `server/check/rds/verify_rds_config.yaml` |
-| 环境变量覆盖 | `VERIFY_RDS_CONFIG=/path/to/your_config.yaml` |
-
-### 文件结构
-
-顶层 key 为数据库类型（`mariadb` / `dm8` / `kdb9`），每个类型下有 `primary`（主库）和 `secondary`（副库）两个连接段。连接段的字段直接透传给 `rdsdriver.connect()`。
+复制 [连接配置示例](../../verify-rds-config.yaml.example)，为参与校验的每种 RDS 配置两个能够独立重置的实例。若同一类型的 `primary` 和 `secondary` 填写相同的主机和端口，`verify` 会在重置前报错，即使连接使用的账号或默认库不同。使用不同主机名或端口时，仍需确认它们各自对应独立的实例。
 
 ```yaml
 mariadb:
   primary:
     host: 127.0.0.1
-    port: 3306
-    user: root
+    port: 3330
+    user: test
     password: your_password
   secondary:
     host: 127.0.0.1
-    port: 3306
-    user: root
-    password: your_password
-
-dm8:
-  primary:
-    host: 127.0.0.1
-    port: 5236
-    user: SYSDBA
-    password: your_password
-  secondary:
-    host: 127.0.0.1
-    port: 5236
-    user: SYSDBA
-    password: your_password
-
-kdb9:
-  primary:
-    host: 127.0.0.1
-    port: 54321
-    user: system
-    password: your_password
-  secondary:
-    host: 127.0.0.1
-    port: 54321
-    user: system
+    port: 3331
+    user: test
     password: your_password
 ```
 
-### 说明
+运行 `verify` 时使用 `--verify-rds-config` 指定该文件。默认读取 `server/verify/rds/verify_rds_config.yaml`。主配置中的 `check_rules.check_type` 取 `3` 时校验所有版本，取 `2` 时校验最近两个版本。取 `1` 时仅执行最新快照，覆盖升级脚本至少需要选中两个版本。
 
-- 只需配置 `config.yaml` 中 `db_types` 列表里包含的数据库类型，其余类型可省略
-- `DB_TYPE` 字段由代码自动注入，**无需**在配置文件中填写
-- `secondary` 用于跨库 schema 对比阶段，如无需对比可与 `primary` 填写相同连接信息
-- 该文件含有数据库密码，**不应**提交到代码仓库，建议加入 `.gitignore`
+## 静态校验
 
----
-
-## 校验配置（CheckConfig）
-
-| 配置项 | 说明 |
-|--------|------|
-| `DBTypes` | 需要校验的数据库类型列表 |
-| `DATABASES` | 数据库名称列表 |
-| `CheckType` | 校验范围：`CheckLatest`(最新版本) / `CheckRecently`(最近两个) / `CheckAll`(全部) |
-| `AllowNonePrimaryKey` | 是否允许表无主键 |
-| `AllowForeignKey` | 是否允许外键约束 |
-| `AllowPythonException` | 是否允许 Python 异常 |
-| `AllowTableCompareDismatch` | 是否允许跨库表对比不匹配 |
-
-## 阶段一：静态校验
+脚本的目录、文件命名和 SQL 规则由独立的 `lint` 子命令检查。
 
 ### 目录结构校验
 
@@ -175,7 +97,7 @@ kdb9:
 - TEXT/BLOB/JSON 类型不支持非 NULL 默认值
 - 不支持表选项
 
-## 阶段二：执行校验
+## 脚本执行
 
 ### run_sql — 幂等执行引擎
 
@@ -256,12 +178,9 @@ JSON 文件通过结构化描述调用 CheckRDS 的操作方法，每个操作�
 | TABLE | DROP | `drop_table()` |
 | DB | DROP | `drop_db()` |
 
-### 跨库 Schema 对比
+### MariaDB 首装与升级的结构比较
 
-SchemaChecker 在所有脚本执行完毕后，对比不同数据库类型之间的 schema 一致性：
-
-- 各库的表数量必须一致（可通过 `AllowTableCompareDismatch` 放宽）
-- 同名表的列数量必须一致
+每个迁移项的两条路径执行完成后，`verify` 比较配置范围内的表清单和列定义。任一侧缺表或缺列时校验失败。列定义比较包含类型、可空性、默认值、字符集、排序规则、生成表达式和注释。首个差异会中止校验，错误信息包含表、列或有差异的定义字段。
 
 ## 数据库差异对照
 

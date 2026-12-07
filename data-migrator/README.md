@@ -4,11 +4,7 @@
 
 ## 支持的数据库
 
-| 类型 | 支持列表 |
-|------|----------|
-| 开源数据库 | MariaDB, MySQL, TiDB |
-| 信创数据库 | DM8 (达梦), KDB9 (人大金仓), GoldenDB |
-| 云/分布式数据库 | OceanBase, TDSQL, TXSQL |
+社区版和专业版交付使用 MariaDB。
 
 ## CI 工作流
 
@@ -19,7 +15,7 @@ lint  →  verify  →  (merge)  →  migrate
 ```
 
 - **`lint`** — 校验目录结构合规性 + SQL 语法正确性，无 DB 依赖，适合早期快速失败
-- **`verify`** — 在测试 DB 上执行 SQL，对比多 DB 类型 schema 一致性
+- **`verify`** — 在两个隔离的 MariaDB 测试环境中分别执行升级、首装，并对比最终结构
 - **`migrate`** — 生产部署，由 Helm `pre-install/pre-upgrade` Hook 自动触发
 
 ---
@@ -30,23 +26,19 @@ lint  →  verify  →  (merge)  →  migrate
 
 ```
 <service-repo>/migrations/
-├── mariadb/
-│   ├── 1.0.0/
-│   │   ├── init.sql              # 该版本的完整数据库快照（建表+建索引+初始数据）
-│   │   ├── 01-add-column.sql     # 增量脚本，按编号顺序执行
-│   │   ├── 02-create-index.sql
-│   │   └── 03-data-clean.py      # Python 数据清洗脚本
-│   └── 1.1.0/
-│       ├── init.sql
-│       └── 01-alter-table.sql
-├── dm8/
-│   └── ...
-└── kdb9/
-    └── ...
+└── mariadb/
+    ├── 1.0.0/
+    │   ├── init.sql              # 该版本的完整数据库快照（建表+建索引+初始数据）
+    │   ├── 01-add-column.sql     # 增量脚本，按编号顺序执行
+    │   ├── 02-create-index.sql
+    │   └── 03-data-clean.py      # Python 数据清洗脚本
+    └── 1.1.0/
+        ├── init.sql
+        └── 01-alter-table.sql
 ```
 
 **规范要点：**
-- 数据库类型目录名必须小写（`mariadb`、`dm8`、`kdb9` 等）
+- 交付的迁移脚本使用小写的 `mariadb` 目录
 - 版本目录名为 semver 格式（`1.0.0`、`1.1.0`）
 - 升级脚本编号 `01` ~ `99`，按编号顺序执行
 - 支持 `.sql` 和 `.py` 两种格式（`.json` 支持但不建议继续使用）
@@ -98,14 +90,16 @@ python data-migrator.py verify \
   --service bkn-backend vega-backend
 ```
 
-`--verify-rds-config` 指定各数据库类型的测试实例连接信息，默认路径 `server/verify/rds/verify_rds_config.yaml`。参见 `verify_rds_config.yaml.example`。
+`--verify-rds-config` 指定首装库和升级库的连接信息，默认路径 `server/verify/rds/verify_rds_config.yaml`。参见 [MariaDB 测试库配置](verify-rds-config.yaml.example)。
 
 ### migrate — 执行迁移（生产部署）
 
-通常由 Helm Hook 自动触发，无需手动执行。本地调试时：
+Helm hook 默认按所选镜像的完整清单运行。需要筛选时，可手动设置 Chart 的 `services`，例如 `services: [vega-backend-ee]`。空列表执行完整清单，手动选择时只执行指定的项。各迁移项独立记录断点。若手动选择的脚本读取公共表，先确认该表已就绪，或同时选中公共迁移项。
+
+在镜像内也可直接指定迁移项：
 
 ```bash
-python data-migrator.py migrate \
+python3 server/data-migrator.py migrate \
   --config /app/config.yaml \
   --secret-config /etc/data-migrator/secret-config.yaml \
   --service service-a service-b service-c
@@ -118,7 +112,7 @@ python data-migrator.py migrate \
 | 文件 | 提交 git | 用途 |
 |------|---------|------|
 | `config.yaml` | ✅ | 服务列表、db_types、check_rules（参见 `config.yaml.example`）|
-| `verify_rds_config.yaml` | ❌ | verify 用，多 DB 类型对比连接配置（参见 `verify_rds_config.yaml.example`）|
+| `verify_rds_config.yaml` | ❌ | verify 的首装库和升级库连接配置 |
 | `secret-config.yaml` | ❌ | migrate 用，依赖服务连接配置（参见 `secret-config.yaml.example`）|
 
 ---

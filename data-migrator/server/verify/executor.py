@@ -30,13 +30,26 @@ def _load_verify_rds_config(config_path: Optional[str]) -> dict:
         return yaml.safe_load(f)
 
 
-def _validate_rds_config(rds_cfg: dict, required_db_types: list, config_path: str):
-    missing = [t for t in required_db_types if t not in rds_cfg]
+def _validate_rds_config(rds_cfg: dict, db_types: list[str], config_path: str):
+    if DEFAULT_DB_TYPE_FALLBACK not in db_types:
+        raise ValueError(f"db_types must include {DEFAULT_DB_TYPE_FALLBACK} for verification")
+
+    missing = [db_type for db_type in db_types if db_type not in rds_cfg]
     if missing:
         raise Exception(
             f"verify_rds_config.yaml 缺少以下数据库类型的连接配置: {missing}，"
             f"配置文件路径: {config_path}"
         )
+
+    for db_type in db_types:
+        settings = rds_cfg[db_type]
+        for role in ("primary", "secondary"):
+            if not isinstance(settings, dict) or not isinstance(settings.get(role), dict):
+                raise ValueError(f"{db_type} is missing {role} connection settings")
+
+        primary, secondary = settings["primary"], settings["secondary"]
+        if primary.get("host") == secondary.get("host") and str(primary.get("port")) == str(secondary.get("port")):
+            raise ValueError(f"{db_type} primary and secondary use the same host and port. Configure two independently resettable test instances.")
 
 
 class VerifyExecutor:
@@ -45,7 +58,7 @@ class VerifyExecutor:
         self.logger = logger
         path = verify_rds_config_path or _DEFAULT_RDS_CONFIG_PATH
         self.rds_cfg = _load_verify_rds_config(path)
-        _validate_rds_config(self.rds_cfg, self.app_config.db_types, path)
+        _validate_rds_config(self.rds_cfg, app_config.db_types, path)
 
     def run(self):
         self.logger.info("开始验证数据模型脚本")
@@ -96,6 +109,8 @@ class VerifyExecutor:
         except Exception as e:
             self.logger.error(f"verify_db_type 失败: {mariadb_path}, 错误: {e}")
             return False
+
+        self._compare_schema(mariadb_primary, mariadb_secondary, strict=True)
 
         for db_type in self.app_config.db_types:
             if db_type == DEFAULT_DB_TYPE_FALLBACK:
@@ -152,7 +167,7 @@ class VerifyExecutor:
                 self._verify_version_upgrades(version_dir, primary)
 
         # secondary 模拟全新安装：直接执行最新版本的 init.sql
-        # 最终由 _compare_schema 对比两库，验证"升级路径 ≡ 全新安装"
+        # MariaDB 两条路径执行成功后，由调用方比较最终结构。
         if len(versions) >= 1:
             last_dir = os.path.join(repo_db_path, versions[-1].VersionStr)
             self._verify_version_init(last_dir, secondary)
@@ -297,48 +312,55 @@ class VerifyExecutor:
             if not self.app_config.check_rules.allow_python_exception:
                 raise Exception(f"运行 Python 文件失败: {filepath}")
 
-    def _compare_schema(self, base_rds: RDSDialect, check_rds: RDSDialect):
-        self.logger.info(f"对比数据库 schema 差异: {base_rds.DB_TYPE} -> {check_rds.DB_TYPE}")
+    def _compare_schema(self, base_rds: RDSDialect, check_rds: RDSDialect, *, strict: bool = False):
+        """比较数据库结构，MariaDB 首装和升级使用双向严格比较。"""
+        base_name, check_name = ("Upgrade database", "Fresh-install database") if strict else ("Reference database", "Comparison database")
+        column_fields = (
+            "COLUMN_TYPE", "IS_NULLABLE", "COLUMN_DEFAULT", "CHARACTER_SET_NAME",
+            "COLLATION_NAME", "EXTRA", "GENERATION_EXPRESSION", "COLUMN_COMMENT",
+        )
+        self.logger.info(f"Comparing schemas: {base_name} -> {check_name}")
 
         for db_name in self.app_config.databases:
             base_tables = base_rds.list_tables_by_db(db_name)
             check_tables = check_rds.list_tables_by_db(db_name)
-
             extra = set(check_tables) - set(base_tables)
-            if extra:
-                self.logger.warning(f"对比库多出的表(允许): {extra}")
-
             missing = set(base_tables) - set(check_tables)
             if missing:
-                self.logger.error(f"对比库缺少的表: {missing}, 基准库: {base_tables}, 对比库: {check_tables}")
-                raise Exception(f"数据库 {db_name} 表数量不一致, 对比库缺少: {missing}")
+                names = ", ".join(f"{db_name}.{table}" for table in sorted(missing))
+                raise ValueError(f"{check_name} is missing tables: {names}")
+            if extra:
+                names = ", ".join(f"{db_name}.{table}" for table in sorted(extra))
+                if strict:
+                    raise ValueError(f"{base_name} is missing tables: {names}")
+                self.logger.warning(f"{check_name} has additional tables (allowed): {names}")
 
             for table in base_tables:
-                if table not in check_tables:
-                    self.logger.warning(f"表 {table} 在对比库中不存在")
-                    continue
-
                 base_cols = base_rds.get_table_columns(db_name, table)
                 check_cols = check_rds.get_table_columns(db_name, table)
+                label = f"{db_name}.{table}"
                 only_in_base = set(base_cols) - set(check_cols)
                 only_in_check = set(check_cols) - set(base_cols)
                 if only_in_base:
-                    self.logger.error(f"表 {db_name}.{table} 仅在基准({base_rds.DB_TYPE})中存在的列: {sorted(only_in_base)}")
-                    raise Exception(f"表 {db_name}.{table} 列不一致: 仅基准有 {sorted(only_in_base)}")
+                    names = ", ".join(sorted(only_in_base))
+                    raise ValueError(f"{check_name} is missing columns in table {label}: {names}")
                 if only_in_check:
-                    self.logger.error(f"表 {db_name}.{table} 仅在对比({check_rds.DB_TYPE})中存在的列: {sorted(only_in_check)}")
-                    raise Exception(f"表 {db_name}.{table} 列不一致: 仅对比有 {sorted(only_in_check)}")
+                    names = ", ".join(sorted(only_in_check))
+                    raise ValueError(f"{base_name} is missing columns in table {label}: {names}")
 
                 for col_name, base_col in base_cols.items():
-                    if col_name not in check_cols:
-                        continue
-
-                    base_type, base_category = base_rds.get_column_type(base_col)
-                    check_type, check_category = check_rds.get_column_type(check_col := check_cols[col_name])
-                    if base_category != check_category:
-                        self.logger.warning(
-                            f"表 {db_name}.{table} 列 {col_name} 数据类型不一致, "
-                            f"{base_rds.DB_TYPE}: {base_type} -> {check_rds.DB_TYPE}: {check_type}"
-                        )
+                    check_col = check_cols[col_name]
+                    if strict:
+                        changed = [field for field in column_fields if base_col.get(field) != check_col.get(field)]
+                        if changed:
+                            raise ValueError(f"Table {label} column {col_name} differs in: {', '.join(changed)}")
+                    else:
+                        base_type, base_category = base_rds.get_column_type(base_col)
+                        check_type, check_category = check_rds.get_column_type(check_col)
+                        if base_category != check_category:
+                            self.logger.warning(
+                                f"Table {label} column {col_name} differs in data type, "
+                                f"{base_rds.DB_TYPE}: {base_type} -> {check_rds.DB_TYPE}: {check_type}"
+                            )
 
         self.logger.info("schema 差异对比完成")
