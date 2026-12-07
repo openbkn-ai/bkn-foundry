@@ -16,7 +16,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	osclient "github.com/opensearch-project/opensearch-go/v2"
+	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,7 +25,7 @@ import (
 func groupedQueryConnector(t *testing.T, pages []string, inspect func(map[string]any)) (*OpenSearchConnector, *int, *bool) {
 	t.Helper()
 	searches, closed := 0, false
-	client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+	client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 			var body map[string]any
 			if request.Body != nil {
@@ -348,7 +348,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 			for _, direction := range []string{interfaces.ASC_DIRECTION, interfaces.DESC_DIRECTION} {
 				t.Run(mode+"/"+direction, func(t *testing.T) {
 					requests := 0
-					client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+					client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 						Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
 							requests++
 							return nil, errors.New("unexpected source request")
@@ -396,7 +396,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 			for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
 				t.Run(fmt.Sprintf("%s/%d", tc.name, status), func(t *testing.T) {
 					requests := 0
-					client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+					client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 						Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 							requests++
 							assert.Equal(t, http.MethodPost, request.Method)
@@ -470,7 +470,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 		for _, pitFailure := range []bool{false, true} {
 			for _, status := range []int{400, 404, 401, 403, 500} {
 				closed := false
-				client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+				client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					code := status
 					body := `{"error":{"reason":"private backend detail"}}`
 					switch {
@@ -552,7 +552,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 			{GroupBy: []*interfaces.GroupByItem{{Property: "key"}, {Property: "key"}}},
 			{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum"}, Having: &interfaces.HavingClause{Field: "__value", Operation: "range", Value: []any{1}}},
 		} {
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
 				t.Fatal("invalid plan must not create a PIT")
 				return nil, errors.New("unexpected request")
 			})})

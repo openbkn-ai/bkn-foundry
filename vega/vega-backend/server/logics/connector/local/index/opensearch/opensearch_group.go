@@ -7,15 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
@@ -110,27 +107,11 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 			children["__vega_nonnull"] = map[string]any{"value_count": map[string]any{"field": metric["sum"].(map[string]any)["field"]}}
 		}
 	}
-	created, err := c.aggregationRequest(ctx, http.MethodPost, "/"+url.PathEscape(indexName)+"/_search/point_in_time?keep_alive=1m&allow_partial_pit_creation=false", nil, "group_aggregation")
+	pit, err := c.openAggregationPIT(ctx, indexName, "group_aggregation")
 	if err != nil {
 		return nil, err
 	}
-	pit, ok := created["pit_id"].(string)
-	if !ok || pit == "" {
-		return nil, fmt.Errorf("group aggregation PIT response is missing its id")
-	}
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cleanupCancel()
-		if _, err := c.aggregationRequest(cleanupCtx, http.MethodDelete, "/_search/point_in_time", map[string]any{"pit_id": []string{pit}}, "group_aggregation"); err != nil {
-			logger.Warnf("Failed to close group aggregation PIT: %v", err)
-		}
-	}()
-	if err := validateCompleteAggregationResponse(created); err != nil {
-		return nil, err
-	}
-	if _, ok := created["_shards"].(map[string]any); !ok {
-		return nil, fmt.Errorf("group aggregation PIT response is missing shard completion metadata")
-	}
+	defer func() { c.closeAggregationPIT(ctx, pit, "group_aggregation") }()
 	rows := make([]map[string]any, 0)
 	var after map[string]any
 	groupKeys := make(map[string]struct{})
@@ -150,20 +131,22 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		}
 		query["aggs"] = map[string]any{"__vega_groups": group}
 		query["timeout"] = "30s"
-		query["pit"] = map[string]any{"id": pit, "keep_alive": "1m"}
+		query["pit"] = map[string]any{"id": pit.String(), "keep_alive": "1m"}
 		query["track_total_hits"] = params.NeedTotal && after == nil
-		response, err := c.aggregationRequest(ctx, http.MethodPost, "/_search", query, "group_aggregation")
-		if id, ok := response["pit_id"].(string); ok && id != "" {
-			pit = id
+		response, err := c.aggregationSearch(ctx, query, "group_aggregation")
+		if response != nil && response.PITID != nil && response.PITID.IsSet() {
+			pit = *response.PITID
 		}
 		if err != nil {
 			return nil, err
 		}
 		if params.NeedTotal && after == nil {
-			hits, _ := response["hits"].(map[string]any)
-			total = searchTotal(hits)
+			total = exactHitTotal(response.Hits)
 		}
-		aggs, _ := response["aggregations"].(map[string]any)
+		aggs, err := searchAggregations(response)
+		if err != nil {
+			return nil, err
+		}
 		groups, _ := aggs["__vega_groups"].(map[string]any)
 		buckets, ok := groups["buckets"].([]any)
 		if !ok {

@@ -9,59 +9,51 @@ package opensearch
 
 import (
 	"context"
-	"encoding/json/jsontext"
+	"errors"
 	"fmt"
-	"io"
+	"maps"
+	"net/http"
 	"path"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/opensearch-project/opensearch-go/v2/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// GetMetadata returns the metadata for the catalog.
-// The GetMetadata method is used to obtain the metadata information of OpenSearch
-// Parameter
-//
-//	-ctx: Context, used to control the timeout and cancellation of requests
-//
-// Return value:
-//
-//	-map [string]any: A key-value pair mapping containing OpenSearch metadata
-//	-error: If an error occurs during the operation, return the corresponding error message
+// GetMetadata returns the cluster information recorded for the catalog.
 func (c *OpenSearchConnector) GetMetadata(ctx context.Context) (map[string]any, error) {
-	// Check whether the client has initialized the connection
 	if c.client == nil {
 		return nil, fmt.Errorf("connector not connected")
 	}
 
-	// Create an OpenSearch information request
-	req := opensearchapi.InfoRequest{}
-	// Send a request to the OpenSearch server
-	resp, err := req.Do(ctx, c.client)
+	info, err := c.client.Info(ctx, nil)
 	if err != nil {
-		return nil, err
-	}
-	// Make sure the response body is closed to release resources
-	defer func() { _ = resp.Body.Close() }()
-	// Check if the response contains any errors
-	if resp.IsError() {
-		return nil, fmt.Errorf("get metadata failed: %s", resp.String())
+		return nil, fmt.Errorf("get metadata failed: %w", err)
 	}
 
-	// It is used to store the metadata information after parsing
-	var info map[string]any
-	// Decode the JSON data in the response body into the info variable
-	if err := jsoncodec.UnmarshalDecode(jsontext.NewDecoder(resp.Body), &info); err != nil {
-		return nil, err
+	metadata := map[string]any{
+		"name":                                info.Name,
+		"cluster_name":                        info.ClusterName,
+		"cluster_uuid":                        info.ClusterUUID,
+		"tagline":                             info.Tagline,
+		"version_number":                      info.Version.Number,
+		"version_distribution":                info.Version.Distribution,
+		"build_type":                          info.Version.BuildType,
+		"build_hash":                          info.Version.BuildHash,
+		"build_date":                          info.Version.BuildDate,
+		"build_snapshot":                      info.Version.BuildSnapshot,
+		"lucene_version":                      info.Version.LuceneVersion,
+		"minimum_wire_compatibility_version":  info.Version.MinimumWireCompatibilityVersion,
+		"minimum_index_compatibility_version": info.Version.MinimumIndexCompatibilityVersion,
 	}
-
-	// Return the parsed metadata information
-	return info, nil
+	if info.Version.BuildFlavor != nil {
+		metadata["build_flavor"] = *info.Version.BuildFlavor
+	}
+	return metadata, nil
 }
 
 // ListIndexes lists all indices.
@@ -74,50 +66,45 @@ func (c *OpenSearchConnector) listIndexes(ctx context.Context, indexNames []stri
 		return nil, err
 	}
 
-	req := opensearchapi.CatIndicesRequest{
-		Index:  indexNames,
-		Format: "json",
-		H:      []string{"index", "docs.count", "store.size", "creation.date"},
+	req := opensearchapi.CatIndicesReq{
+		Indices: indexNames,
+		Params: &opensearchapi.CatIndicesParams{
+			DebugParams: opensearchapi.DebugParams{
+				Format: "json",
+				H: []string{
+					"index",
+					"docs.count",
+					"store.size",
+					"creation.date",
+				},
+			},
+		},
 	}
 
-	resp, err := req.Do(ctx, c.client)
+	response, err := c.client.Cat.Indices(ctx, &req)
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.IsError() {
-		return nil, fmt.Errorf("failed to list indices: %s", resp.String())
-	}
-
-	var catIndices []struct {
-		Index        string `json:"index"`
-		DocsCount    string `json:"docs.count"`
-		StoreSize    string `json:"store.size"`
-		CreationDate string `json:"creation.date"`
-	}
-	if err := jsoncodec.UnmarshalDecode(jsontext.NewDecoder(resp.Body), &catIndices); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list indices: %w", err)
 	}
 
 	var indices []*interfaces.IndexMeta
-	for _, idx := range catIndices {
-		if strings.HasPrefix(idx.Index, ".") {
+	for _, idx := range response.Records {
+		name := stringValue(idx.Index)
+		if strings.HasPrefix(name, ".") {
 			continue // Skip system indices
 		}
 
-		creationTime, err := strconv.ParseInt(idx.CreationDate, 10, 64)
+		creationTime, err := strconv.ParseInt(stringValue(idx.CreationDate), 10, 64)
 		if err != nil {
 			creationTime = 0
 		}
 		indices = append(indices, &interfaces.IndexMeta{
-			Name:         idx.Index,
+			Name:         name,
 			CreationTime: creationTime,
 			Description:  "",
 			MappingMeta:  map[string]any{},
 			Properties: map[string]any{
-				"docs.count": idx.DocsCount,
-				"store.size": idx.StoreSize,
+				"docs.count": stringValue(idx.DocsCount),
+				"store.size": stringValue(idx.StoreSize),
 			},
 		})
 	}
@@ -168,50 +155,42 @@ func (c *OpenSearchConnector) validateIndexScope(sourceIdentifier string) error 
 
 // fetchMappings retrieves and parses index mappings.
 func (c *OpenSearchConnector) fetchMappings(ctx context.Context, index *interfaces.IndexMeta) error {
-	req := opensearchapi.IndicesGetMappingRequest{
-		Index: []string{index.Name},
+	req := opensearchapi.IndicesGetMappingReq{
+		Indices: []string{index.Name},
 	}
-	resp, err := req.Do(ctx, c.client)
+	resp, err := c.client.Index.GetMapping(ctx, &req)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.IsError() {
-		return fmt.Errorf("opensearch API error: %s", resp.String())
-	}
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
+		return fmt.Errorf("get mappings for index %q: %w", index.Name, err)
 	}
 
-	var dataMapping map[string]struct {
-		Mappings struct {
-			Meta       map[string]any      `json:"_meta"`
-			Properties map[string]Property `json:"properties"`
-		} `json:"mappings"`
-	}
-	err = jsoncodec.Unmarshal(bodyBytes, &dataMapping)
-	if err != nil {
-		return fmt.Errorf("failed to parse mappings: %w", err)
+	mapping := resp.Entries[index.Name].Mappings
+	meta := make(map[string]any, len(mapping.Meta))
+	for key, raw := range mapping.Meta {
+		var value any
+		if err := jsoncodec.Unmarshal(raw, &value); err != nil {
+			return fmt.Errorf("decode mapping metadata %q: %w", key, err)
+		}
+		meta[key] = value
 	}
 
-	fieldMap := make(map[string]interfaces.IndexFieldMeta)
+	properties := make(map[string]Property, len(mapping.Properties))
 	var objectFields []string
-	index.MappingMeta = make(map[string]any)
-	if idxData, ok := dataMapping[index.Name]; ok {
-		if idxData.Mappings.Meta != nil {
-			index.MappingMeta = idxData.Mappings.Meta
+	for name, field := range mapping.Properties {
+		// Vega retains dynamic mapping attributes alongside the field type.
+		var prop Property
+		if err := prop.UnmarshalJSON(field.RawJSON()); err != nil {
+			return fmt.Errorf("decode mapping property %q: %w", name, err)
 		}
-		parseProperties("", idxData.Mappings.Properties, fieldMap)
-		for name, field := range idxData.Mappings.Properties {
-			if field.Type == "object" || (field.Type == "" && field.Properties != nil) {
-				objectFields = append(objectFields, name)
-			}
+		properties[name] = prop
+		if prop.Type == "object" || (prop.Type == "" && prop.Properties != nil) {
+			objectFields = append(objectFields, name)
 		}
-		sort.Strings(objectFields)
 	}
+	sort.Strings(objectFields)
+	fieldMap := make(map[string]interfaces.IndexFieldMeta)
+	parseProperties("", properties, fieldMap)
 	resolveIndexAliasTypes(fieldMap)
+	index.MappingMeta = meta
 	index.Mapping = fieldMap
 	index.ObjectFields = objectFields
 	return nil
@@ -372,44 +351,25 @@ func collectSubFields(p Property) []interfaces.IndexSubFieldMeta {
 
 // fetchSettings retrieves index settings.
 func (c *OpenSearchConnector) fetchSettings(ctx context.Context, index *interfaces.IndexMeta) error {
-	flatSettings := true
-	req := opensearchapi.IndicesGetSettingsRequest{
-		Index:        []string{index.Name},
-		FlatSettings: &flatSettings,
+	req := opensearchapi.IndicesGetSettingsReq{
+		Indices: []string{index.Name},
+		Params: &opensearchapi.IndicesGetSettingsParams{
+			FlatSettings: new(true),
+		},
 	}
-	resp, err := req.Do(ctx, c.client)
+	response, err := c.client.Indices.GetSettings(ctx, &req)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.IsError() {
-		return fmt.Errorf("opensearch API error: %s", resp.String())
+		return fmt.Errorf("opensearch API error: %w", err)
 	}
 
-	var settingsResp map[string]struct {
+	// SDK 的 Settings.Index 只识别嵌套响应，从原始响应读取平铺键和插件设置。
+	var entries map[string]struct {
 		Settings map[string]any `json:"settings"`
 	}
-	//{
-	//	"test-index" : {
-	//	"settings" : {
-	//		"index.creation_date" : "1772682337114",
-	//			"index.number_of_replicas" : "1",
-	//			"index.number_of_shards" : "1",
-	//			"index.provided_name" : "test-index",
-	//			"index.uuid" : "2G4vPna8SIC0vTEzZ0NK3Q",
-	//			"index.version.created" : "136287827"
-	//	}
-	//}
-	//}
-	if err := jsoncodec.UnmarshalDecode(jsontext.NewDecoder(resp.Body), &settingsResp); err != nil {
-		return err
+	if err := jsoncodec.Unmarshal(response.Inspect().Response.RawBody(), &entries); err != nil {
+		return fmt.Errorf("decode index settings: %w", err)
 	}
-	if idxData, ok := settingsResp[index.Name]; ok {
-		for k, v := range idxData.Settings {
-			index.Properties[k] = v
-		}
-	}
+	maps.Copy(index.Properties, entries[index.Name].Settings)
 	return nil
 }
 
@@ -426,28 +386,22 @@ func (c *OpenSearchConnector) CountRows(ctx context.Context, index *interfaces.I
 	if err := c.Connect(ctx); err != nil {
 		return 0, err
 	}
-	request := opensearchapi.CountRequest{Index: []string{index.Name}}
-	response, err := request.Do(ctx, c.client)
-	if err != nil {
+	request := opensearchapi.CountReq{
+		Indices:    []string{index.Name},
+		BodyReader: http.NoBody,
+	}
+	result, err := c.client.Count(ctx, &request)
+	if _, partial := errors.AsType[*opensearchapi.PartialSearchError](err); err != nil && !partial {
+		if response := result.Inspect().Response; response != nil {
+			return 0, fmt.Errorf("count index failed: status %d", response.StatusCode)
+		}
 		return 0, fmt.Errorf("count index: %w", err)
 	}
-	defer func() { _ = response.Body.Close() }()
-
-	if response.IsError() {
-		return 0, fmt.Errorf("count index failed: status %d", response.StatusCode)
-	}
-	var result struct {
-		Count  *int64           `json:"count"`
-		Shards searchShardStats `json:"_shards"`
-	}
-	if err := jsoncodec.UnmarshalDecode(jsontext.NewDecoder(response.Body), &result); err != nil {
-		return 0, fmt.Errorf("decode index count: %w", err)
-	}
-	if result.Count == nil || *result.Count < 0 {
+	if result.Count < 0 {
 		return 0, fmt.Errorf("invalid index count")
 	}
-	if !result.Shards.complete() {
+	if !searchShardsComplete(result.Shards) {
 		return 0, fmt.Errorf("index count incomplete: missing or unsuccessful shards")
 	}
-	return *result.Count, nil
+	return result.Count, nil
 }
