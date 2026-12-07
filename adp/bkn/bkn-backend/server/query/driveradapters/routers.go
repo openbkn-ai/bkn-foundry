@@ -47,6 +47,7 @@ type RestHandler interface {
 	RegisterCommunity(engine *gin.Engine)
 	// HasProfessionalRoutes reports whether the paid image supplied them.
 	HasProfessionalRoutes() bool
+	ActionCalls
 }
 
 type restHandler struct {

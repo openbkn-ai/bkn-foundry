@@ -161,11 +161,6 @@ func (r *restHandler) ExecuteActionByEx(c *gin.Context) {
 	if err != nil {
 		return
 	}
-	r.ExecuteAction(c, visitor)
-}
-
-// ExecuteAction handles the action execution request of the public route.
-func (r *restHandler) ExecuteAction(c *gin.Context, visitor hydra.Visitor) {
 	r.executeAction(c, visitor, false)
 }
 
@@ -215,30 +210,7 @@ func (r *restHandler) executeAction(c *gin.Context, visitor hydra.Visitor, inter
 	req.Branch = branch
 	req.ActionTypeID = atID
 	req.Internal = internal
-	if (req.TriggerType == interfaces.TriggerTypeEvent && !internal) ||
-		(len(req.InputBindings) > 0 && req.TriggerType != interfaces.TriggerTypeEvent) {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
-			WithErrorDetails("trigger_type event and input_bindings are the platform's handling of an event; a caller cannot claim them")
-
-		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
-		otellog.LogError(ctx, fmt.Sprintf("%s. %v", httpErr.ErrorCode, httpErr.ErrorDetails), httpErr)
-		rest.ReplyError(c, httpErr)
-		return
-	}
-	if err := resolveActionBKNContext(ctx, &req); err != nil {
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
-			WithErrorDetails(err.Error())
-
-		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
-		otellog.LogError(ctx, fmt.Sprintf("%s. %v", httpErr.ErrorCode, httpErr.ErrorDetails), httpErr)
-		rest.ReplyError(c, httpErr)
-		return
-	}
-	// Target requirements depend on operation_config; missing object or relation
-	// targets are rejected by the scheduler before external invocation.
-
-	// Execute action
-	result, err := r.ass.ExecuteAction(ctx, &req)
+	result, err := r.runAction(ctx, &req)
 	if err != nil {
 		httpErr, ok := err.(*httperrors.HTTPError)
 		if !ok {
@@ -255,6 +227,23 @@ func (r *restHandler) executeAction(c *gin.Context, visitor hydra.Visitor, inter
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusAccepted)
 	logger.Debugf("ExecuteAction completed in %dms", time.Since(startTime).Milliseconds())
 	rest.ReplyOK(c, http.StatusAccepted, result)
+}
+
+// runAction starts the execution of an addressed and bound request. Only the internal route may
+// claim the platform's handling of an event.
+func (r *restHandler) runAction(ctx context.Context, req *interfaces.ActionExecutionRequest) (*interfaces.ActionExecutionResponse, error) {
+	if (req.TriggerType == interfaces.TriggerTypeEvent && !req.Internal) ||
+		(len(req.InputBindings) > 0 && req.TriggerType != interfaces.TriggerTypeEvent) {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
+			WithErrorDetails("trigger_type event and input_bindings are the platform's handling of an event; a caller cannot claim them")
+	}
+	if err := resolveActionBKNContext(ctx, req); err != nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
+			WithErrorDetails(err.Error())
+	}
+	// Target requirements depend on operation_config; missing object or relation
+	// targets are rejected by the scheduler before external invocation.
+	return r.ass.ExecuteAction(ctx, req)
 }
 
 // GetActionExecutionByIn handles get execution status request (internal)

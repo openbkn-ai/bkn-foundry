@@ -73,6 +73,27 @@ func (server *Application) Modeling() *bkn_backend.Access {
 	return server.modeling
 }
 
+// Actions does in process what the internal action routes do, for the modeling side's own
+// callers. It answers with the handler assembled when the call is made, so a governance gate
+// installed later still applies.
+func (server *Application) Actions() driveradapters.ActionCalls {
+	return actionCalls{server}
+}
+
+type actionCalls struct{ server *Application }
+
+func (a actionCalls) CheckActionExecution(ctx context.Context, account interfaces.AccountInfo, req *interfaces.ActionExecutionRequest) error {
+	return a.server.restHandler.CheckActionExecution(ctx, account, req)
+}
+
+func (a actionCalls) ExecuteAction(ctx context.Context, account interfaces.AccountInfo, req *interfaces.ActionExecutionRequest) (*interfaces.ActionExecutionResponse, error) {
+	return a.server.restHandler.ExecuteAction(ctx, account, req)
+}
+
+func (a actionCalls) TrialAction(ctx context.Context, account interfaces.AccountInfo, knID, branch string, action *interfaces.ActionType) (*interfaces.ActionTrialResponse, error) {
+	return a.server.restHandler.TrialAction(ctx, account, knID, branch, action)
+}
+
 // InstallActionGovernanceGate replaces the action scheduler before routes are
 // registered. Paid distributions assemble this between Boot and Run.
 func (server *Application) InstallActionGovernanceGate(gate interfaces.ActionGovernanceGate) error {

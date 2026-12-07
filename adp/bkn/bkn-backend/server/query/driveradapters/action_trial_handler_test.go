@@ -51,7 +51,7 @@ func TestATrialNeedsTheNetworksModifyPermission(t *testing.T) {
 	scheduler := &trialScheduler{}
 	r := &restHandler{ass: scheduler, actionReadPermissions: permissions}
 	c, w := trialContext("/api/ontology-query/v1/knowledge-networks/kn-1/action-trial")
-	r.TrialAction(c, hydra.Visitor{ID: "viewer", Type: hydra.VisitorType_User})
+	r.trialAction(c, hydra.Visitor{ID: "viewer", Type: hydra.VisitorType_User})
 	if w.Code != http.StatusForbidden || scheduler.action != nil {
 		t.Fatalf("status = %d, tried = %v", w.Code, scheduler.action != nil)
 	}
@@ -67,7 +67,7 @@ func TestATrialReadsTheBranchItIsGiven(t *testing.T) {
 	r := &restHandler{ass: scheduler, actionReadPermissions: &actionLogReadPermissionStub{}}
 
 	c, w := trialContext("/api/ontology-query/in/v1/knowledge-networks/kn-1/action-trial?branch=draft")
-	r.TrialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
+	r.trialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
 	if w.Code != http.StatusOK || scheduler.branch != "draft" {
 		t.Fatalf("status = %d, branch = %q, body = %s", w.Code, scheduler.branch, w.Body.String())
 	}
@@ -79,7 +79,7 @@ func TestATrialReadsTheBranchItIsGiven(t *testing.T) {
 	}
 
 	c, _ = trialContext("/api/ontology-query/v1/knowledge-networks/kn-1/action-trial")
-	r.TrialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
+	r.trialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
 	if scheduler.branch != interfaces.MAIN_BRANCH {
 		t.Fatalf("the branch defaults to main, got %q", scheduler.branch)
 	}
@@ -128,8 +128,8 @@ func TestOnlyTheInternalExecuteRouteIsInternal(t *testing.T) {
 		return c
 	}
 	r.ExecuteActionByIn(request("/api/ontology-query/in/v1/knowledge-networks/kn-1/action-types/po_overdue_recognize/execute"))
-	r.ExecuteAction(request("/api/ontology-query/v1/knowledge-networks/kn-1/action-types/po_overdue_recognize/execute"),
-		hydra.Visitor{ID: "u-subject", Type: hydra.VisitorType_User})
+	r.executeAction(request("/api/ontology-query/v1/knowledge-networks/kn-1/action-types/po_overdue_recognize/execute"),
+		hydra.Visitor{ID: "u-subject", Type: hydra.VisitorType_User}, false)
 	if len(internal) != 2 || !internal[0] || internal[1] {
 		t.Fatalf("internal = %v", internal)
 	}
@@ -163,7 +163,7 @@ func TestOnlyThePlatformHandlesEvents(t *testing.T) {
 		t.Fatalf("internal: status %d, triggers %v, body %s", w.Code, triggers, w.Body.String())
 	}
 	c, w = request("/api/ontology-query/v1/knowledge-networks/kn-1/action-types/notify_buyer/execute")
-	r.ExecuteAction(c, hydra.Visitor{ID: "u-subject", Type: hydra.VisitorType_User})
+	r.executeAction(c, hydra.Visitor{ID: "u-subject", Type: hydra.VisitorType_User}, false)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("external: status %d, body %s", w.Code, w.Body.String())
 	}
