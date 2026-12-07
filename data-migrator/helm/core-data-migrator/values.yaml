@@ -32,9 +32,8 @@ restartPolicy: Never
 
 nodeSelector: {}
 
-# Empty means migrate every configured service. A DM8 deployment can limit this
-# list to the Producer Outbox migration units while its existing schemas remain
-# managed by the platform's DM8 baseline process.
+# Leave empty to migrate every unit declared in the image. Set manually to
+# select migration units by name.
 services: []
 
 depServices:

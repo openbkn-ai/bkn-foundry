@@ -58,8 +58,7 @@ class MigrationExecutor:
         self._ensure_databases_exist()
 
         # 4. 遍历服务
-        services = self._list_services()
-        for service_name in services:
+        for service_name in self.app_config.services:
             try:
                 self._migrate_service(service_name)
             except Exception as ex:
@@ -133,22 +132,6 @@ class MigrationExecutor:
                 else:
                     self.logger.debug(f"数据库已存在，跳过: {db_name}")
 
-    def _list_services(self):
-        """获取要迁移的服务列表"""
-        script_dir = self.app_config.repo_path
-        if not os.path.isdir(script_dir):
-            self.logger.warning(f"脚本目录不存在: {script_dir}")
-            return []
-
-        result = []
-        for name in self.app_config.services:
-            svc_path = os.path.join(script_dir, name)
-            if not os.path.isdir(svc_path):
-                self.logger.warning(f"服务目录不存在，跳过: {svc_path}")
-                continue
-            result.append(name)
-        return result
-
     def _migrate_service(self, service_name: str):
         """迁移单个服务"""
         self.logger.info(f"======= 开始迁移服务: {service_name} =======")
@@ -167,10 +150,6 @@ class MigrationExecutor:
         self.logger.info(f"[{service_name}] 首次安装")
 
         init_path, init_version = self.script_selector.find_init_sql(service_name)
-        if not init_path:
-            self.logger.warning(f"[{service_name}] 未找到 init.sql，跳过")
-            return
-
         relative_name = f"{init_version}/init.sql"
 
         try:

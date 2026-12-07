@@ -5,13 +5,15 @@
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 """MigrationExecutor 高层流程单元测试
 
-覆盖：_migrate_service 路由、_install_service、_upgrade_service、_list_services
+覆盖：_migrate_service 路由、_install_service、_upgrade_service、按清单筛选迁移项、失败中断与恢复
 """
-import os
+import logging
 import pytest
 from unittest.mock import MagicMock, patch, call
 
+from server.config.loader import load_config
 from server.migrate.executor import MigrationExecutor
+from server.migrate.script_selector import ScriptSelector
 from server.migrate.task_manager import TaskStatus
 
 
@@ -73,11 +75,12 @@ class TestMigrateServiceRouting:
 # ──────────────────────────────────────────────
 
 class TestInstallService:
-    def test_no_init_sql_skips_silently(self):
+    def test_no_init_sql_fails_without_checkpoint(self):
         executor = make_executor()
-        executor.script_selector.find_init_sql.return_value = (None, None)
+        executor.script_selector.find_init_sql.side_effect = FileNotFoundError("svc/mariadb/1.0.0/init.sql")
 
-        executor._install_service("svc")
+        with pytest.raises(FileNotFoundError, match="svc/mariadb/1.0.0/init.sql"):
+            executor._install_service("svc")
 
         executor.task_mgr.insert_task.assert_not_called()
         executor.history_mgr.record.assert_not_called()
@@ -209,59 +212,77 @@ class TestUpgradeService:
         )
 
 
-# ──────────────────────────────────────────────
-# _list_services
-# ──────────────────────────────────────────────
+def make_core_ee_executor(tmp_path, selected):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("services:\n  core: {}\n  ee: {}\n")
+    executor = MigrationExecutor.__new__(MigrationExecutor)
+    executor.logger = MagicMock()
+    executor.app_config = load_config(str(config_path), selected, logging.getLogger(__name__))
+    executor.app_config.repo_path = str(tmp_path)
+    executor.script_selector = ScriptSelector(executor.app_config, executor.logger)
+    executor.task_mgr = MagicMock()
+    executor.history_mgr = MagicMock()
+    executor._ensure_deploy_tables = MagicMock()
+    executor._handle_renamed_services = MagicMock()
+    executor._ensure_databases_exist = MagicMock()
+    return executor
 
-class TestListServices:
-    def _make_executor_with_services(self, repo_path, services):
-        executor = MigrationExecutor.__new__(MigrationExecutor)
-        executor.logger = MagicMock()
-        executor.app_config = MagicMock()
-        executor.app_config.repo_path = repo_path
-        executor.app_config.services = services
-        return executor
 
-    def test_returns_services_with_existing_dirs(self, tmp_path):
-        (tmp_path / "svc-a").mkdir()
-        (tmp_path / "svc-b").mkdir()
-        executor = self._make_executor_with_services(str(tmp_path), ["svc-a", "svc-b"])
+@pytest.mark.parametrize("prior_checkpoint", [None, {
+    "f_installed_version": "0.2.1", "f_script_file_name": "0.2.1/init.sql",
+}])
+def test_missing_directory_stops_remaining_services(tmp_path, prior_checkpoint):
+    executor = make_core_ee_executor(tmp_path, None)
+    executor.task_mgr.select_task.return_value = prior_checkpoint
 
-        result = executor._list_services()
+    with pytest.raises(SystemExit) as failure:
+        executor.run()
 
-        assert result == ["svc-a", "svc-b"]
+    assert failure.value.code == 1
+    assert str(tmp_path / "core" / "mariadb") in executor.logger.error.call_args.args[0]
+    executor.task_mgr.select_task.assert_called_once_with("core")
+    executor.task_mgr.insert_task.assert_not_called()
+    executor.task_mgr.record_script_done.assert_not_called()
+    executor.task_mgr.record_version_done.assert_not_called()
 
-    def test_skips_services_without_dirs(self, tmp_path):
-        (tmp_path / "svc-a").mkdir()
-        executor = self._make_executor_with_services(str(tmp_path), ["svc-a", "svc-missing"])
 
-        result = executor._list_services()
+@pytest.mark.parametrize("first_selection, first_services, remaining_services", [
+    (None, ["core", "ee"], []),
+    ([], ["core", "ee"], []),
+    (["core"], ["core"], ["ee"]),
+    (["ee"], ["ee"], ["core"]),
+    (["ee", "core"], ["core", "ee"], []),
+])
+def test_manifest_order_and_independent_upgrade_checkpoints(
+    tmp_path, first_selection, first_services, remaining_services,
+):
+    checkpoints = {}
+    for name in ["core", "ee"]:
+        checkpoints[name] = {"f_installed_version": "0.2.0", "f_script_file_name": "0.2.0/init.sql"}
+        for version in ["0.2.1", "0.2.2"]:
+            directory = tmp_path / name / "mariadb" / version
+            directory.mkdir(parents=True)
+            (directory / "01-add.sql").touch()
 
-        assert result == ["svc-a"]
-        assert "svc-missing" not in result
+    def record_script(name, script):
+        checkpoints[name]["f_script_file_name"] = script
 
-    def test_missing_service_logs_warning(self, tmp_path):
-        (tmp_path / "svc-a").mkdir()
-        executor = self._make_executor_with_services(str(tmp_path), ["svc-a", "svc-missing"])
+    def record_version(name, version, target):
+        checkpoints[name]["f_installed_version"] = version
 
-        executor._list_services()
+    runs = []
+    for selected in [first_selection, None]:
+        executor = make_core_ee_executor(tmp_path, selected)
+        executor.task_mgr.select_task.side_effect = checkpoints.get
+        executor.task_mgr.record_script_done.side_effect = record_script
+        executor.task_mgr.record_version_done.side_effect = record_version
+        executor._run_script = MagicMock()
+        executor.run()
+        runs.append(executor.task_mgr.record_script_done.call_args_list)
 
-        executor.logger.warning.assert_called()
-        warning_msg = executor.logger.warning.call_args[0][0]
-        assert "svc-missing" in warning_msg
-
-    def test_missing_repo_path_returns_empty(self, tmp_path):
-        executor = self._make_executor_with_services(str(tmp_path / "nonexistent"), ["svc-a"])
-
-        result = executor._list_services()
-
-        assert result == []
-
-    def test_respects_config_order(self, tmp_path):
-        for name in ["svc-c", "svc-a", "svc-b"]:
-            (tmp_path / name).mkdir()
-        executor = self._make_executor_with_services(str(tmp_path), ["svc-c", "svc-a", "svc-b"])
-
-        result = executor._list_services()
-
-        assert result == ["svc-c", "svc-a", "svc-b"]
+    for calls, expected_services in zip(runs, [first_services, remaining_services]):
+        assert calls == [
+            call(name, f"{version}/01-add.sql")
+            for name in expected_services
+            for version in ["0.2.1", "0.2.2"]
+        ]
