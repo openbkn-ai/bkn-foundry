@@ -71,7 +71,6 @@ func RegisterObjectMetricRoutes(
 	public.POST("/knowledge-networks/:kn_id/object-metrics/:metric_id/deprecate", handler.DeprecateObjectMetricByEx)
 	internal.GET("/knowledge-networks/:kn_id/object-metrics", handler.ListObjectMetricsByIn)
 	internal.GET("/knowledge-networks/:kn_id/object-metrics/:metric_id/provenance", handler.GetObjectMetricProvenanceByIn)
-	internal.GET("/knowledge-networks/:kn_id/object-metrics/:metric_id/execution-context", handler.GetObjectMetricExecutionContextByIn)
 }
 
 func bindObjectMetricDefinitionV1(c *gin.Context, target any) error {
@@ -496,33 +495,6 @@ func (r *restHandler) validateObjectMetric(c *gin.Context, vis hydra.Visitor) {
 
 func (r *restHandler) PreviewObjectMetricByEx(c *gin.Context) {
 	r.objectMetricExternal(c, r.previewObjectMetric)
-}
-
-// GetObjectMetricExecutionContextByIn returns the immutable metric dependency
-// closure to ontology-query. The caller identity is propagated through the
-// internal account headers and the service still performs KN authorization.
-func (r *restHandler) GetObjectMetricExecutionContextByIn(c *gin.Context) {
-	version, ok := parseObjectMetricVersion(c)
-	if !ok {
-		return
-	}
-	if version == 0 {
-		rest.ReplyError(c, httperrors.NewHTTPError(c.Request.Context(), http.StatusBadRequest, berrors.BknBackend_ObjectMetric_InvalidDefinition).WithErrorDetails("an immutable metric version is required for execution"))
-		return
-	}
-	vis := visitor.GenerateVisitor(c)
-	result, err := r.oms.GetExecutionContext(
-		objectMetricContext(c, vis),
-		c.Param("kn_id"),
-		c.DefaultQuery("branch", interfaces.MAIN_BRANCH),
-		c.Param("metric_id"),
-		version,
-	)
-	if err != nil {
-		replyObjectMetricError(c, err)
-		return
-	}
-	rest.ReplyOK(c, http.StatusOK, result)
 }
 
 func (r *restHandler) previewObjectMetric(c *gin.Context, vis hydra.Visitor) {
