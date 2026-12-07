@@ -2,7 +2,8 @@
 #
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""Check the rendered snapshot configuration consumed by EE's integer parser."""
+"""Check the rendered chart: the snapshot configuration consumed by EE's integer parser,
+the query cursor Secret and the roles of the workload."""
 
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import unittest
 
 
 class MetricSnapshotHelmTest(unittest.TestCase):
-    chart = Path(__file__).resolve().parents[1] / "helm" / "ontology-query"
+    chart = Path(__file__).resolve().parents[1] / "helm" / "bkn-backend"
     defaults = {
         "MAX_ROWS": 10000,
         "MAX_ENTRY_BYTES": 16777216,
@@ -67,6 +68,16 @@ class MetricSnapshotHelmTest(unittest.TestCase):
         )
         self.assertIn('name: "stable-cursor"', rendered)
         self.assert_snapshot_environment(rendered, self.defaults)
+
+    def test_both_roles_by_default(self):
+        rendered = self.render()
+        self.assertNotIn("BKN_BACKEND_ROLES", rendered)
+        self.assertIn("path: /api/bkn-backend/v1/health", rendered)
+
+    def test_a_query_workload_is_ready_on_the_query_health(self):
+        rendered = self.render("--set", "roles=query")
+        self.assertRegex(rendered, r'- name: BKN_BACKEND_ROLES\s+value: "query"')
+        self.assertIn("path: /api/ontology-query/v1/health", rendered)
 
 
 if __name__ == "__main__":

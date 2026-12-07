@@ -6,7 +6,7 @@ The **Business Knowledge Network (BKN)** is the semantic layer of BKN Foundry. I
 
 **Related modules:** [VEGA Engine](vega.md) (data behind views), [Context Loader](context-loader.md) (context from ontology).
 
-**Operations note:** Semantic search is handled by **bkn-backend** and **ontology-query** together. Register an embedding in the **model factory** and set the default small-model name on both sides to match the registered `model_name`. See [Model configuration — Enable BKN semantic search](model.md#enable-bkn-semantic-search).
+**Operations note:** Semantic search is handled by **bkn-backend**. Register an embedding in the **model factory** and set bkn-backend's default small-model name to the registered `model_name`. See [Model configuration — Enable BKN semantic search](model.md#enable-bkn-semantic-search).
 
 ---
 

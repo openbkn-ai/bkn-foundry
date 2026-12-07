@@ -44,8 +44,8 @@ bkn_backend:
   private_port: 13014
 ontology_query:
   private_protocol: "http"
-  private_host: "ontology-query-svc.openbkn"
-  private_port: 13018
+  private_host: "bkn-backend-svc.openbkn"
+  private_port: 13014
 vega:
   private_protocol: "http"
   private_host: "vega-backend-svc.openbkn"

@@ -56,7 +56,7 @@ func defaultConfig() *Config {
 				Timeout: 3 * time.Second,
 			},
 			OntologyQuery: UpstreamConfig{
-				BaseURL: "http://ontology-query-svc:13018",
+				BaseURL: "http://bkn-backend-svc:13014",
 				Timeout: 3 * time.Second,
 			},
 		},

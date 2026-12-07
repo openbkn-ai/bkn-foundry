@@ -56,4 +56,3 @@ func ValidateKN(ctx context.Context, kn *interfaces.KN) error {
 
 	return nil
 }
-

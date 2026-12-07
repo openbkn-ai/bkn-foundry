@@ -73,7 +73,11 @@ spec:
           failureThreshold: 3
         readinessProbe:
           httpGet:
+            {{- if eq (trim .Values.roles) "query" }}
+            path: /api/ontology-query/v1/health
+            {{- else }}
             path: /api/bkn-backend/v1/health
+            {{- end }}
             port: backend
           initialDelaySeconds: 10
           periodSeconds: 10
@@ -88,6 +92,54 @@ spec:
             value: {{ .Values.bknSafe.url | quote }}
           - name: BKN_SAFE_BASE_URL
             value: {{ .Values.bknSafe.url | quote }}
+          {{- with trim .Values.roles }}
+          - name: BKN_BACKEND_ROLES
+            value: {{ . | quote }}
+          {{- end }}
+          - name: BKN_QUERY_CURSOR_KEY
+            valueFrom:
+              secretKeyRef:
+                name: {{ include "bkn-backend.cursorSecretName" . | quote }}
+                key: {{ .Values.cursorEncryption.secretKey | quote }}
+          - name: BKN_METRIC_DRILL_CURSOR_WRITE_VERSION
+            value: {{ .Values.metricDrillCursor.writeVersion | quote }}
+          - name: BKN_METRIC_SNAPSHOT_MAX_ROWS
+            value: {{ .Values.metricResultSnapshot.maxRows | int64 | quote }}
+          - name: BKN_METRIC_SNAPSHOT_MAX_ENTRY_BYTES
+            value: {{ .Values.metricResultSnapshot.maxEntryBytes | int64 | quote }}
+          - name: BKN_METRIC_SNAPSHOT_MAX_BYTES
+            value: {{ .Values.metricResultSnapshot.maxBytes | int64 | quote }}
+          - name: BKN_METRIC_SNAPSHOT_MAX_ENTRIES
+            value: {{ .Values.metricResultSnapshot.maxEntries | int64 | quote }}
+          - name: BKN_METRIC_SNAPSHOT_MAX_ACCOUNT_ENTRIES
+            value: {{ .Values.metricResultSnapshot.maxAccountEntries | int64 | quote }}
+          - name: BKN_METRIC_SNAPSHOT_TTL_SECONDS
+            value: {{ .Values.metricResultSnapshot.ttlSeconds | int64 | quote }}
+          - name: BKN_TRACE_CORE_URL
+            value: {{ .Values.bknTrace.lifecycle.coreURL | quote }}
+          - name: ACTION_EXECUTION_MAX_OBJECTS
+            value: "{{ .Values.env.actionExecutionMaxObjects }}"
+          - name: ACTION_EXECUTION_DUPLICATE_WINDOW_SECONDS
+            value: "{{ .Values.env.actionExecutionDuplicateWindowSeconds }}"
+          {{- if .Values.actionGovernance.factsClientID }}
+          - name: GOVERNANCE_FACTS_CLIENT_ID
+            value: {{ .Values.actionGovernance.factsClientID | quote }}
+          {{- end }}
+          {{- if .Values.actionGovernance.managedActions }}
+          - name: GOVERNANCE_MANAGED_ACTIONS
+            value: {{ .Values.actionGovernance.managedActions | quote }}
+          - name: GOVERNANCE_BASE_URL
+            value: {{ required "actionGovernance.baseURL is required for managed actions" .Values.actionGovernance.baseURL | quote }}
+          - name: GOVERNANCE_OAUTH_TOKEN_URL
+            value: {{ required "actionGovernance.oauthTokenURL is required for managed actions" .Values.actionGovernance.oauthTokenURL | quote }}
+          - name: GOVERNANCE_OAUTH_CLIENT_ID
+            value: {{ required "actionGovernance.oauthClientID is required for managed actions" .Values.actionGovernance.oauthClientID | quote }}
+          - name: GOVERNANCE_OAUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: {{ required "actionGovernance.oauthClientSecretName is required for managed actions" .Values.actionGovernance.oauthClientSecretName | quote }}
+                key: {{ .Values.actionGovernance.oauthClientSecretKey | quote }}
+          {{- end }}
           - name: BKN_SAFE_RESOURCE_CLEANUP_TIMEOUT
             value: {{ .Values.bknSafe.resourceCleanupTimeout | default "30s" | quote }}
           {{- with (.Values.knowledgeBase | default dict).url }}

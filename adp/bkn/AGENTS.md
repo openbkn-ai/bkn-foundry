@@ -8,12 +8,14 @@ You are an experienced programming master, focused on efficient, scalable, compa
 
 ## Subsystem Overview
 
-BKN Engine is a subsystem of ADP, consisting of three Go microservices:
+BKN Engine is a subsystem of ADP: one Go service, `bkn-backend` (port 13014), with two families of routes.
 
-| Service | Port | Purpose |
-|---------|------|---------|
-| `bkn-backend` | 13014 | BKN modeling, knowledge network management, CRUD operations |
-| `ontology-query` | 13018 | Graph queries, semantic search, data retrieval |
+| Routes | Code | Purpose |
+|--------|------|---------|
+| `/api/bkn-backend/` | `bkn-backend/server/` | BKN modeling, knowledge network management, CRUD operations |
+| `/api/ontology-query/` | `bkn-backend/server/query/` | Graph queries, semantic search, data retrieval, action execution |
+
+The query side reads the modeling side in process (`server/query/drivenadapters/bkn_backend`), never over HTTP. `BKN_BACKEND_ROLES` (`bkn`, `query`; unset means both) selects the routes and background tasks a process serves.
 
 ## Code Standards
 
@@ -36,8 +38,9 @@ server/
 ├── locale/              # i18n support (TOML files)
 ├── logics/              # Business logic layer
 ├── main.go              # Application entry point
+├── query/               # The query routes, with the same layers (app/ assembles them)
 ├── version/             # Version information
-└── worker/              # Background tasks (bkn-backend only)
+└── worker/              # Background tasks
 ```
 
 ## Entropy Reduction Principle
@@ -75,12 +78,8 @@ Goal: Every change should make the system more "ordered" — easier to understan
 ### Running Tests
 
 ```bash
-# Run all unit tests for bkn-backend
-cd bkn-backend
-go test ./... -v
-
-# Run all unit tests for ontology-query (requires I18N_MODE_UT)
-cd ontology-query/server
+# Run all unit tests (requires I18N_MODE_UT)
+cd bkn-backend/server
 
 # PowerShell
 $env:I18N_MODE_UT = "true"; go test ./... -v
@@ -117,14 +116,12 @@ adp/
 ├── docs/
 │   └── bkn/
 │       ├── bkn-backend/     # API specs (OpenAPI YAML)
-│       └── ontology-query/       # API specs (OpenAPI YAML)
+│       └── ontology-query/  # API specs of the query routes (OpenAPI YAML)
 └── bkn/
     ├── AGENTS.md                 # This file
     ├── README.md                 # English documentation
     ├── README.zh.md              # Chinese documentation
-    ├── bkn-backend/
-    │   └── README.md             # Service-specific docs
-    └── ontology-query/
+    └── bkn-backend/
         └── README.md             # Service-specific docs
 ```
 
@@ -147,8 +144,7 @@ adp/
 
 Configuration files are located at:
 
-- `bkn-backend/server/config/bkn-backend-config.yaml`
-- `ontology-query/server/config/ontology-query-config.yaml`
+- `bkn-backend/server/config/bkn-backend-config.yaml` (the query routes read it too)
 
 Key configuration items:
 - Database connections (MariaDB/DM8)

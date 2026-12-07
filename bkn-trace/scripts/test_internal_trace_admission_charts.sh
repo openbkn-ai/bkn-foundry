@@ -16,11 +16,9 @@ check() {
  [[ "$rendered" == *"internal/trace-evidence/configuration"* ]] || exit 1
 }
 check adp/bkn/bkn-backend/helm/bkn-backend bknTrace.evidencePublisher usernameSecretName passwordSecretName
-check adp/bkn/ontology-query/helm/ontology-query bknTrace.evidencePublisher usernameSecretName passwordSecretName
 check adp/context-loader/agent-retrieval/helm/agent-retrieval observability.evidencePublisher usernameSecretName passwordSecretName
 echo 'internal Trace Admission publisher charts: PASS'
 rendered=$(helm template test "$root/bkn-trace/agent-observability/charts/agent-observability" --namespace openbkn --show-only templates/network-policy.yaml)
 [[ "$rendered" == *"module: bkn-backend"* ]] || exit 1
-[[ "$rendered" == *"module: ontology-query"* ]] || exit 1
 [[ "$rendered" == *"app.kubernetes.io/name: otelcol-contrib"* ]] || exit 1
 echo 'internal control network allowlist: PASS'

@@ -5,12 +5,17 @@
 `adp/bkn` contains the BKN Engine backend services for Business Knowledge Network
 modeling and query. It is part of BKN Foundry and is not a standalone product UI.
 
-The subsystem currently consists of three Go services:
+The subsystem is one Go service, BKN Backend (`bkn-backend/`, default port `13014`).
+It serves two families of routes:
 
-| Service | Path | Default port | Responsibility |
-| --- | --- | --- | --- |
-| BKN Backend | `bkn-backend/` | `13014` | Knowledge network modeling, validation, import/export, concept indexing, metrics, risk types, and action schedules |
-| Ontology Query | `ontology-query/` | `13018` | Object data query, property query, subgraph query, action execution, action logs, and metric data query |
+| Routes | Code | Responsibility |
+| --- | --- | --- |
+| `/api/bkn-backend/` | `bkn-backend/server/` | Knowledge network modeling, validation, import/export, concept indexing, metrics, risk types, versions, and action schedules |
+| `/api/ontology-query/` | `bkn-backend/server/query/` | Object data query, property query, subgraph query, action execution, action logs, and metric data query |
+
+The query routes read the modeling side in process. `BKN_BACKEND_ROLES` (`bkn`,
+`query`, or both when unset) selects which routes and background tasks a process
+serves, so the two can run as separate workloads from the same image.
 
 ## Capability Scope
 
@@ -22,7 +27,7 @@ Implemented and actively maintained capabilities:
 - Concept indexing and search through OpenSearch plus the configured embedding model.
 - Object instance, object property, subgraph, and object-started subgraph queries.
 - Action execution with asynchronous execution records, status query, logs, and cancellation.
-- Metric query and dry-run execution through Ontology Query and VEGA resource data.
+- Metric query and dry-run execution through the query routes and VEGA resource data.
 - Trace outbox inspection and manual retry/abandon operations for BKN Trace integration.
 
 Known boundaries:
@@ -37,14 +42,13 @@ Known boundaries:
 
 ```text
 adp/bkn/
-  bkn-backend/       # Modeling and management service
-  ontology-query/    # Query and action execution service
+  bkn-backend/       # The BKN service; query routes under server/query/
   AGENTS.md          # Agent collaboration rules for this subsystem
   README.md          # This file
   README.zh.md       # Chinese overview
 ```
 
-The services follow the same broad layout:
+`server/` and `server/query/` follow the same broad layout:
 
 ```text
 server/
@@ -59,8 +63,10 @@ server/
   main.go            # Service entrypoint
 ```
 
-`bkn-backend` also contains `worker/` for background indexing and job execution,
-and `server/bkn-specification/` for BKN package parsing/import-export support.
+`server/` also contains `worker/` for background indexing and job execution,
+and `bkn-specification/` for BKN package parsing/import-export support.
+`server/query/app` assembles the query routes; `server/app` boots the process
+and mounts them.
 
 ## API Documentation
 
@@ -68,8 +74,8 @@ The canonical API documentation lives at the repository root:
 
 | Service | OpenAPI source |
 | --- | --- |
-| BKN Backend | `docs/api/bkn/*.yaml` |
-| Ontology Query | `docs/api/ontology-query/ontology-query.yaml` |
+| `/api/bkn-backend/` | `docs/api/bkn/*.yaml` |
+| `/api/ontology-query/` | `docs/api/ontology-query/ontology-query.yaml` |
 
 Generate or lint docs from the repository root:
 
@@ -100,7 +106,7 @@ Prerequisites:
 - Go 1.27.4+
 - MariaDB 11.4+ or DM8
 - OpenSearch 2.x
-- Running dependencies configured in each service's `server/config/*.yaml`
+- Running dependencies configured in `bkn-backend/server/config/bkn-backend-config.yaml`
 
 Run BKN Backend:
 
@@ -110,24 +116,16 @@ go mod download
 go run main.go
 ```
 
-Run Ontology Query:
-
-```bash
-cd adp/bkn/ontology-query/server
-go mod download
-go run main.go
-```
-
 Health checks:
 
 ```bash
-curl http://localhost:13014/health
-curl http://localhost:13018/health
+curl http://localhost:13014/api/bkn-backend/v1/health
+curl http://localhost:13014/api/ontology-query/v1/health
 ```
 
 ## Testing
 
-Each service exposes a Makefile as its standard local entrypoint.
+The service's Makefile is the standard local entrypoint.
 
 ```bash
 cd adp/bkn/bkn-backend
@@ -135,12 +133,7 @@ make test
 make test-cover
 make lint
 make ci
-
-cd ../ontology-query
-make test
-make test-cover
-make lint
-make ci
+make test-helm
 ```
 
 Unit tests require `I18N_MODE_UT=true`; the Makefile sets it automatically.
@@ -155,16 +148,12 @@ For service-level image/chart work:
 ```bash
 cd adp/bkn/bkn-backend
 docker build -t bkn-backend:latest -f docker/Dockerfile .
-
-cd ../ontology-query
-docker build -t ontology-query:latest -f docker/Dockerfile .
 ```
 
-Helm charts are kept next to each service:
+The Helm chart is kept next to the service:
 
 ```text
 adp/bkn/bkn-backend/helm/bkn-backend/
-adp/bkn/ontology-query/helm/ontology-query/
 ```
 
 ## Notes for Maintainers

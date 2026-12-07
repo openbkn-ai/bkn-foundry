@@ -257,9 +257,9 @@ openbkn call /api/mf-model-manager/v1/small-model/delete -d '{
 
 ## 🔧 启用 BKN 语义搜索
 
-除在 **模型工厂** 注册 Embedding 外，还要让 **bkn-backend** 与 **ontology-query** 使用同一个默认 Embedding 名（即列表里的 **`model_name`**）。
+除在 **模型工厂** 注册 Embedding 外，还要让 **bkn-backend** 使用这个 Embedding 作为默认模型（即列表里的 **`model_name`**）。查询路由也由 bkn-backend 提供，只需配置这一处。
 
-**1.** 用下面命令查出 **`model_name`**，然后 `kubectl edit configmap bkn-backend-cm`、`ontology-query-cm`（命名空间默认 `openbkn`（以集群为准））。在 ConfigMap 里 `data` 下那段 YAML 的 **`server:`** 中设置：
+**1.** 用下面命令查出 **`model_name`**，然后 `kubectl edit configmap bkn-backend-cm`（命名空间默认 `openbkn`（以集群为准））。在 ConfigMap 里 `data` 下那段 YAML 的 **`server:`** 中设置：
 
 ```bash
 openbkn call '/api/mf-model-manager/v1/small-model/list?page=1&size=50'
@@ -271,13 +271,12 @@ server:
   defaultSmallModelName: <上一步的 model_name>
 ```
 
-两边 ConfigMap 都要改，**`defaultSmallModelName` 相同**；没有该字段就在 `server:` 下加一行。
+没有该字段就在 `server:` 下加一行。
 
 **2.** 保存后重启并验证；若曾用错误模型建过索引，可再执行一次 `build`。
 
 ```bash
 kubectl rollout restart deployment/bkn-backend -n openbkn
-kubectl rollout restart deployment/ontology-query -n openbkn
 openbkn bkn search <kn_id> "测试搜索"
 # 可选：换了嵌入模型后重建资源索引（按资源，逐个执行）
 # openbkn vega dataset build <resource_id> --mode batch --execute-type full \
@@ -371,9 +370,7 @@ openbkn call /api/mf-model-manager/v1/small-model/test -d '{"model_id": "<embedd
 
 # 5. 启用 BKN 语义搜索（kubectl）：见上文「启用 BKN 语义搜索」步骤 1、2
 kubectl edit configmap bkn-backend-cm -n openbkn
-kubectl edit configmap ontology-query-cm -n openbkn
 kubectl rollout restart deployment/bkn-backend -n openbkn
-kubectl rollout restart deployment/ontology-query -n openbkn
 # 重建资源索引（按资源，逐个执行；知识网络层已无 build 接口）
 openbkn vega dataset build <resource_id> --mode batch --execute-type full \
   --build-key-fields <主键列> --embedding-fields <文本列> --embedding-model <模型名> --wait

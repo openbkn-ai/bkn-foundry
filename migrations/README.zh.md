@@ -69,7 +69,7 @@ EE 不再包含独立初始化命令或建表 Job。
 | --- | --- | --- |
 | `bkn-backend` | `openbkn` | `adp/bkn/bkn-backend` |
 | `bkn-backend-trace-outbox` | `openbkn` | `adp/bkn/bkn-backend` |
-| `ontology-query-trace-outbox` | `openbkn` | `adp/bkn/ontology-query` |
+| `ontology-query-trace-outbox` | `openbkn` | `adp/bkn/bkn-backend` (legacy table) |
 | `vega-backend` | `openbkn` | `vega/vega-backend` |
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |

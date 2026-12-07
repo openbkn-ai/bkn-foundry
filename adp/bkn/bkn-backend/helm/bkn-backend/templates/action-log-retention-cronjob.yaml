@@ -24,7 +24,7 @@ spec:
             runAsUser: 1001
           containers:
             - name: action-log-retention
-              image: {{ template "ontology-query.image" . }}
+              image: {{ template "bkn-backend.image" . }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               env:
                 - name: TZ
@@ -44,7 +44,7 @@ spec:
               resources: {{- toYaml .Values.resources | nindent 16 }}
               volumeMounts:
                 - name: {{ .Values.moduleName }}-cm
-                  mountPath: /opt/ontology-query/config
+                  mountPath: /opt/bkn-backend/config
           volumes:
             - name: {{ .Values.moduleName }}-cm
               configMap:
