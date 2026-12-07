@@ -18,6 +18,7 @@ import (
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	binterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	bmock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/mock"
+	blogics "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 	bpermission "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
@@ -238,6 +239,54 @@ func TestFeaturesOfThePaidImageAreAbsentWithoutIt(t *testing.T) {
 	}
 	if _, err := f.access.GetObjectMetricExecutionContext(callerContext(), "kn-1", "", "m-1", 1); err == nil {
 		t.Fatal("an object metric context without the reader must fail")
+	}
+}
+
+// fakeRevisions answers the revisions of definitions of one branch.
+type fakeRevisions struct {
+	binterfaces.KNVersionAccess
+	branches []string
+}
+
+func (f *fakeRevisions) DefinitionRevisions(_ context.Context, kind, _, branch string, ids []string) (map[string]string, error) {
+	f.branches = append(f.branches, kind+"@"+branch)
+	revisions := map[string]string{}
+	for _, id := range ids {
+		revisions[id] = "rev-" + id
+	}
+	return revisions, nil
+}
+
+// The governance digest hashes the action type snapshot. It must be the definition bkn-backend
+// returns over HTTP, revision included, or a plan made before the upgrade no longer matches.
+func TestActionTypeSnapshotCarriesTheRevision(t *testing.T) {
+	f := newFixture(t, &fakeVersions{})
+	ctrl := gomock.NewController(t)
+	ats := bmock.NewMockActionTypeService(ctrl)
+	f.access.ats = func() binterfaces.ActionTypeService { return ats }
+	f.access.modelingEntitled = func() bool { return true }
+	revisions := &fakeRevisions{}
+	previous := blogics.KNVA
+	blogics.KNVA = revisions
+	t.Cleanup(func() { blogics.KNVA = previous })
+
+	f.kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn-1", binterfaces.DRAFT_BRANCH).Return("kn", true, nil)
+	ats.EXPECT().GetActionTypesByIDs(gomock.Any(), "kn-1", binterfaces.DRAFT_BRANCH, []string{"at-1"}).
+		DoAndReturn(func(context.Context, string, string, []string) ([]*binterfaces.ActionType, error) {
+			actionType := &binterfaces.ActionType{}
+			actionType.ATID = "at-1"
+			return []*binterfaces.ActionType{actionType}, nil
+		})
+
+	_, snapshot, found, err := f.access.GetActionType(callerContext(), "kn-1", "", "at-1")
+	if err != nil || !found {
+		t.Fatalf("GetActionType = %v, %v", found, err)
+	}
+	if snapshot["revision"] != "rev-at-1" {
+		t.Fatalf("snapshot revision = %v, want rev-at-1", snapshot["revision"])
+	}
+	if len(revisions.branches) != 1 || revisions.branches[0] != binterfaces.RevisionKindActionType+"@"+binterfaces.DRAFT_BRANCH {
+		t.Fatalf("revisions read for %v, want the action types of the resolved branch", revisions.branches)
 	}
 }
 

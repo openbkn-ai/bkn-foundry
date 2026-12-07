@@ -379,7 +379,12 @@ func (a *Access) GetActionType(ctx context.Context, knID string, branch string,
 		}
 		var err error
 		entries, err = ats.GetActionTypesByIDs(ctx, knID, resolved.Branch, []string{atID})
-		return err
+		if err != nil {
+			return err
+		}
+		// The snapshot is the definition as bkn-backend returns it, revision included: the
+		// governance digest hashes it, and plans made before the merge hashed that response.
+		return blogics.FillRevisions(ctx, binterfaces.RevisionKindActionType, knID, resolved.Branch, entries)
 	})
 	if err != nil {
 		if _, isKNVersionChanged := err.(*interfaces.KNVersionChangedError); isKNVersionChanged {
