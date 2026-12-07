@@ -1,0 +1,76 @@
+// Copyright openbkn.ai
+// Copyright The kweaver.ai Authors.
+//
+// Licensed under the Apache License, Version 2.0.
+// See the LICENSE file in the project root for details.
+
+package condition
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
+)
+
+type LteCond struct {
+	mCfg             *CondCfg
+	mFilterFieldName string
+}
+
+func NewLteCond(ctx context.Context, cfg *CondCfg, fieldsMap map[string]*DataProperty) (Condition, error) {
+
+	if common.IsSlice(cfg.Value) {
+		return nil, fmt.Errorf("condition [lte] only supports single value")
+	}
+
+	return &LteCond{
+		mCfg:             cfg,
+		mFilterFieldName: getFilterFieldName(cfg.Name, fieldsMap, false),
+	}, nil
+
+}
+
+// Note: term performs containment rather than equality, so exact equality is not possible when a field value is an array.
+func (cond *LteCond) Convert(ctx context.Context, vectorizer func(ctx context.Context, property *DataProperty, word string) ([]VectorResp, error)) (string, error) {
+	v := cond.mCfg.Value
+	vStr, ok := v.(string)
+	if ok {
+		v = fmt.Sprintf("%q", vStr)
+	}
+	dslStr := fmt.Sprintf(`
+					{
+						"range": {
+							"%s": {
+								"lte": %v
+							}
+						}
+					}`, cond.mFilterFieldName, v)
+
+	return dslStr, nil
+}
+
+func (cond *LteCond) Convert2SQL(ctx context.Context) (string, error) {
+	v := cond.mCfg.Value
+	vStr, ok := v.(string)
+	if ok {
+		v = fmt.Sprintf(`'%v'`, vStr)
+	}
+	sqlStr := fmt.Sprintf(`"%s" <= %v`, cond.mFilterFieldName, v)
+
+	return sqlStr, nil
+}
+
+func rewriteLteCond(ctx context.Context, cfg *CondCfg) (*CondCfg, error) {
+
+	// Replace property fields in filter conditions with mapped view fields.
+	if cfg.NameField.Name == "" {
+		return nil, validationError(ctx, "OperatorFieldNotFound", map[string]any{"operation": "<=", "field": cfg.Name})
+	}
+	return &CondCfg{
+		Name:      cfg.NameField.MappedField.Name,
+		Operation: cfg.Operation,
+		ValueFrom: cfg.ValueFrom,
+		Value:     cfg.Value,
+	}, nil
+}

@@ -1,0 +1,169 @@
+// Copyright openbkn.ai
+//
+// Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
+
+package object_type
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/cursorcodec"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+)
+
+const (
+	queryCursorVersion = "ontology-query-v1"
+	queryCursorTTL     = 15 * time.Minute
+)
+
+type queryCursorCodec struct {
+	opaque *cursorcodec.Codec
+	now    func() time.Time
+}
+
+type queryCursorPayload struct {
+	Version                  string    `json:"v"`
+	CallerID                 string    `json:"caller_id"`
+	CallerType               string    `json:"caller_type"`
+	KNID                     string    `json:"kn_id"`
+	ObjectTypeID             string    `json:"object_type_id"`
+	QueryDigest              string    `json:"query_digest"`
+	EffectiveRowFilterDigest string    `json:"effective_row_filter_digest"`
+	ModelVersion             string    `json:"model_version"`
+	ResourceCursor           string    `json:"resource_cursor"`
+	ExpiresAt                time.Time `json:"expires_at"`
+}
+
+func newQueryCursorCodec() *queryCursorCodec {
+	opaque, err := cursorcodec.NewFromEnvironment("BKN_QUERY_CURSOR_KEY")
+	if err != nil {
+		panic("cannot initialize ontology-query cursor cipher")
+	}
+	return &queryCursorCodec{opaque: opaque, now: time.Now}
+}
+
+func (codec *queryCursorCodec) encodeResource(ctx context.Context, query *interfaces.ObjectQueryBaseOnObjectType,
+	modelVersion, resourceCursor string, resourceCursorExpiry *int64) (string, error) {
+	if resourceCursor == "" {
+		return "", nil
+	}
+	account, ok := queryCursorAccount(ctx)
+	if !ok || codec == nil || codec.opaque == nil {
+		return "", fmt.Errorf("query cursor is unavailable")
+	}
+	digest, err := objectQueryDigest(query)
+	if err != nil {
+		return "", err
+	}
+	if query.EffectiveRowFilterDigest == "" {
+		return "", fmt.Errorf("effective row filter digest is unavailable")
+	}
+	expiresAt, err := codec.cursorExpiresAt(resourceCursorExpiry)
+	if err != nil {
+		return "", err
+	}
+	payload := queryCursorPayload{
+		Version:                  queryCursorVersion,
+		CallerID:                 account.ID,
+		CallerType:               account.Type,
+		KNID:                     query.KNID,
+		ObjectTypeID:             query.ObjectTypeID,
+		QueryDigest:              digest,
+		EffectiveRowFilterDigest: query.EffectiveRowFilterDigest,
+		ModelVersion:             modelVersion,
+		ResourceCursor:           resourceCursor,
+		ExpiresAt:                expiresAt,
+	}
+	return codec.opaque.Encode(queryCursorVersion, payload)
+}
+
+func (codec *queryCursorCodec) cursorExpiresAt(resourceCursorExpiry *int64) (time.Time, error) {
+	now := codec.now()
+	expiresAt := now.Add(queryCursorTTL)
+	if resourceCursorExpiry != nil {
+		vegaExpiresAt := time.Unix(*resourceCursorExpiry, 0)
+		if !vegaExpiresAt.After(now) {
+			return time.Time{}, fmt.Errorf("vega resource cursor is already expired")
+		}
+		if vegaExpiresAt.Before(expiresAt) {
+			expiresAt = vegaExpiresAt
+		}
+	}
+	return expiresAt.UTC(), nil
+}
+
+// decodeResource unwraps the authorized Vega continuation token.
+func (codec *queryCursorCodec) decodeResource(ctx context.Context, query *interfaces.ObjectQueryBaseOnObjectType,
+	modelVersion, token string) (string, error) {
+	account, ok := queryCursorAccount(ctx)
+	if !ok || codec == nil || codec.opaque == nil {
+		return "", fmt.Errorf("query cursor is unavailable")
+	}
+	var payload queryCursorPayload
+	if err := codec.opaque.Decode(queryCursorVersion, token, &payload); err != nil {
+		return "", fmt.Errorf("query cursor is invalid")
+	}
+	digest, err := objectQueryDigest(query)
+	if err != nil {
+		return "", err
+	}
+	if query.EffectiveRowFilterDigest == "" || payload.Version != queryCursorVersion || payload.CallerID != account.ID || payload.CallerType != account.Type ||
+		payload.KNID != query.KNID || payload.ObjectTypeID != query.ObjectTypeID || payload.QueryDigest != digest ||
+		payload.EffectiveRowFilterDigest != query.EffectiveRowFilterDigest ||
+		payload.ModelVersion != modelVersion || !codec.now().Before(payload.ExpiresAt) || payload.ResourceCursor == "" {
+		return "", fmt.Errorf("query cursor is invalid")
+	}
+	return payload.ResourceCursor, nil
+}
+
+func objectQueryDigest(query *interfaces.ObjectQueryBaseOnObjectType) (string, error) {
+	if query == nil {
+		return "", fmt.Errorf("query is missing")
+	}
+	type digestInput struct {
+		Branch                  string                      `json:"branch"`
+		Condition               map[string]any              `json:"condition,omitempty"`
+		Properties              []string                    `json:"properties,omitempty"`
+		ObjectQueryInfo         *interfaces.ObjectQueryInfo `json:"object_query_info,omitempty"`
+		NeedTotal               bool                        `json:"need_total"`
+		Limit                   int                         `json:"limit"`
+		Offset                  int                         `json:"offset"`
+		Sort                    []*interfaces.SortParams    `json:"sort,omitempty"`
+		IncludeTypeInfo         bool                        `json:"include_type_info"`
+		IncludeLogicParams      bool                        `json:"include_logic_params"`
+		IgnoreLocalIndex        bool                        `json:"ignoring_store"`
+		ExcludeSystemProperties []string                    `json:"exclude_system_properties,omitempty"`
+	}
+	// Keep the internal digest key stable across the public parameter rename.
+	body, err := json.Marshal(digestInput{
+		Branch:                  query.Branch,
+		Condition:               query.Condition,
+		Properties:              query.Properties,
+		ObjectQueryInfo:         query.ObjectQueryInfo,
+		NeedTotal:               query.NeedTotal,
+		Limit:                   query.Limit,
+		Offset:                  query.Offset,
+		Sort:                    query.Sort,
+		IncludeTypeInfo:         query.IncludeTypeInfo,
+		IncludeLogicParams:      query.IncludeLogicParams,
+		IgnoreLocalIndex:        query.IgnoreLocalIndex,
+		ExcludeSystemProperties: query.ExcludeSystemProperties,
+	})
+	if err != nil {
+		return "", fmt.Errorf("encode query digest: %w", err)
+	}
+	digest := sha256.Sum256(body)
+	return "sha256:" + hex.EncodeToString(digest[:]), nil
+}
+
+func queryCursorAccount(ctx context.Context) (interfaces.AccountInfo, bool) {
+	if ctx == nil {
+		return interfaces.AccountInfo{}, false
+	}
+	return interfaces.RowFilterCallerFromContext(ctx)
+}
