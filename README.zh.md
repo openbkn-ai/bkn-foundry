@@ -160,18 +160,27 @@ Agent 不仅要"看得更全"，更要"做得更稳"。BKN Foundry 提供约束�
 
 ### 核心架构
 
-![BKN 参考架构](docs/images/bkn-architecture.zh.svg)
+BKN Foundry 定位为**面向 AI 应用开发者的生产级本体开发平台**：本体开发是底层能力，AI 应用在其之上搭建。
 
-| 组件 | 说明 |
-| --- | --- |
-| **接入层** | **BKN SDK / CLI**（统一接入接口）与 **BKN Skill**（平台级技能层，封装 SDK 能力）——面向用户、应用与 Agent。**BKN Studio**（用户交互 Web 控制台）位于独立前端仓库 [openbkn-ai/bkn-studio](https://github.com/openbkn-ai/bkn-studio)，**不属于**本后端 release。 |
-| **BKN Engine** | 业务知识网络引擎：**Context Loader**（Retrieval 召回 + Ranker 排序）作用于 **BKN**——以数据 / 逻辑 / 风险 / 行动四要素描述业务，并经映射下达到执行层 |
-| **VEGA** | 数据虚拟化——屏蔽底层多源 & 多模态数据差异 |
-| **Exec Factory** | 执行工厂——调度工具、MCP 与 Skills。从 0.2.2 起这些能力属于专业版 |
-| **BKN Safe** | 权限管控——统一身份、权限与策略入口，按业务对象 / 动作做安全管控与审计 |
-| **BKN Trace** | 证据链——追踪 BKN 调用链路（意图 → 知识节点 → 数据源 → 映射 / 工具），可追溯、可解释 |
+![BKN Foundry 架构](docs/images/bkn-architecture.zh.svg)
 
-完整说明见 [BKN 参考架构](docs/bkn-architecture.zh.md)。
+产品分社区版、专业版、企业版三档，高档位包含低档位的全部能力。下表「版本」一列写出每个模块从哪一档起可用；模块整体可用但部分能力需要更高档位的，一并列出。以产品内「订阅」页的能力清单为准。
+
+| 层 / 组件 | 说明 | 版本 |
+| --- | --- | --- |
+| **接入层** | **BKN SDK / CLI**（统一接入接口）与 **BKN Skill**（平台级技能层，封装 SDK 能力）。**BKN Studio**（Web 控制台）位于独立前端仓库 [openbkn-ai/bkn-studio](https://github.com/openbkn-ai/bkn-studio)，**不属于**本后端 release | 社区版 |
+| **BKN Dev** | 知识网络的开发、评估与应用。BKN Project 产出 BKN；BKN Eval 与 BKN Workshop 在具体知识网络里使用，二者平级 | 见下 |
+| &emsp;**BKN Project** | 本体构建：需求 → 本体建模 → 数据映射 → 发布，产出并发布 BKN；支持从数据表或文档（知识库）抽取概念 | 专业版 |
+| &emsp;**BKN Eval** | 对已发布的 BKN 做质量与效果评估：数据、本体与 Agent 校验，测试集、运行计划与结果比较；检测报告回流到 BKN Project | 专业版 |
+| &emsp;**BKN Workshop** | 在已发布的 BKN 上搭建业务应用：页面搭建、事件分析与处理、方案推演与模型试算、执行行动 | 企业版 |
+| **BKN Engine** | 业务知识网络引擎：**Context Loader**（Retrieval 召回 + Reranker 精排）作用于 **BKN**——以数据 / 逻辑 / 风险 / 行动四要素描述业务，并经映射下达到基础层 | 社区版；行动类、事件类、对象指标、资源挂载、草稿与运行版本需专业版；完整版本历史、比较与回退需企业版 |
+| **VEGA** | 数据虚拟化：通过数据映射形成逻辑视图，提供内容索引和图索引 | 社区版；高级数据连接（SQL Server、Oracle 等）与衍生/复合逻辑视图需专业版，SAP HANA 连接需企业版 |
+| **Exec Factory** | 执行工厂：接入、发布与调试 API、MCP、函数与 SKILL，提供沙箱运行时 | 专业版 |
+| **BKN Safe** | 权限管控：统一身份、权限与策略入口，按业务对象 / 行动做安全管控与审计 | 社区版；自定义角色与细粒度授权需专业版；单点登录、对象级授权、权限矩阵与行动管控需企业版 |
+| **BKN Agent** | 贯穿能力：平台内置的 Agent 运行时，本体构建、图分析与评测都以它为执行载体，它自身经 MCP 使用 BKN Engine | 社区版；挂载工具箱、外部 MCP 与 Skill 需专业版 |
+| **BKN Trace** | 追踪 BKN 调用链路（意图 → 知识节点 → 数据源 → 映射 / 工具），用于运行诊断 | 社区版；业务溯源（时间链、证据链、数据溯源）需企业版 |
+
+「BKN Foundry 体系」指整个产品家族，包含 Studio 等前端；本仓库只承载其中的后端部分。架构图中的模块不等于独立部署的服务，新模块默认落在现有后端服务内，见 [架构规范](rules/ARCHITECTURE.zh.md)。
 
 <a id="toc-bkn-lang"></a>
 
