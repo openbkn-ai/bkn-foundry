@@ -37,7 +37,8 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 }
 
 // NewOpenSearchClientWithTimeout bounds each request attempt, including startup probe attempts.
-// Zero keeps the SDK defaults. The caller should close the client when it is retired.
+// A valid OPENSEARCH_GO_REQUEST_TIMEOUT value takes precedence over timeout.
+// Zero uses the SDK default. The caller should close the client when it is retired.
 func NewOpenSearchClientWithTimeout(cfg OpenSearchClientConfig, timeout time.Duration) *opensearchapi.Client {
 	// Initialize the HTTP client.
 	transport := &http.Transport{
