@@ -8,7 +8,6 @@ require (
 	github.com/IBM/sarama v1.62.0
 	github.com/agiledragon/gomonkey/v2 v2.14.5
 	github.com/avast/retry-go v3.0.0+incompatible
-	github.com/cenkalti/backoff/v4 v4.3.0
 	github.com/cyberphone/json-canonicalization v0.0.0-20241213102144-19d51d7fe467
 	github.com/emirpasic/gods v1.18.1
 	github.com/gin-gonic/gin v1.12.0
