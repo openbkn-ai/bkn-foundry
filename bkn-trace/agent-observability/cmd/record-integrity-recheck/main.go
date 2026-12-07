@@ -77,7 +77,7 @@ func run(args []string, out io.Writer) error {
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(2)
 	store := sessionstore.New(db)
-	client, err := opensearch.New(endpoint, auth)
+	client, err := opensearch.New(endpoint, auth, 25*time.Second)
 	if err != nil {
 		return err
 	}

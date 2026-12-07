@@ -17,7 +17,7 @@ require (
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709
 	github.com/openbkn-ai/licverify v0.5.1
 	github.com/ory/hydra-client-go/v2 v2.2.1
 	golang.org/x/crypto v0.60.0

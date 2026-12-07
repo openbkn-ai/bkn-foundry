@@ -14,7 +14,7 @@ require (
 	github.com/lib/pq v1.12.3
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/mohae/deepcopy v0.0.0-20170929034955-c48cc78d4826
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709
 	github.com/openbkn-ai/licverify v0.5.1
 	github.com/opensearch-project/opensearch-go/v5 v5.2.3
 	github.com/robfig/cron/v3 v3.0.1

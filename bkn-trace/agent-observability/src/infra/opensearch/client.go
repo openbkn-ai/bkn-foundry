@@ -99,7 +99,7 @@ type AuthConfig struct {
 }
 
 // New creates a Trace adapter for the configured OpenSearch endpoint.
-func New(endpoint string, auth AuthConfig) (*Client, error) {
+func New(endpoint string, auth AuthConfig, timeout time.Duration) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return nil, errors.New("opensearch endpoint must be an absolute HTTP or HTTPS URL")
@@ -132,7 +132,7 @@ func New(endpoint string, auth AuthConfig) (*Client, error) {
 		config.Username = auth.Username
 		config.Password = auth.Password
 	}
-	api := rest.NewOpenSearchClient(config)
+	api := rest.NewOpenSearchClientWithTimeout(config, timeout)
 	if api == nil {
 		return nil, errors.New("initialize opensearch SDK client")
 	}

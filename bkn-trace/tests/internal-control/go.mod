@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability v0.0.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709
 )
 
 require (

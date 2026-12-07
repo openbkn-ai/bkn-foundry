@@ -103,5 +103,5 @@ func historyOpenSearchClient() (*opensearch.Client, error) {
 			Enabled:  os.Getenv("OPENSEARCH_AUTH_ENABLED") == "true",
 			Username: os.Getenv("OPENSEARCH_AUTH_USERNAME"),
 			Password: os.Getenv("OPENSEARCH_AUTH_PASSWORD"),
-		})
+		}, time.Minute)
 }

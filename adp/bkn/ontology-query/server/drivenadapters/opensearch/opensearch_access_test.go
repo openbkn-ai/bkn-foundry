@@ -64,6 +64,33 @@ func MockNewOpenSearchAccess(t *testing.T, appSetting *common.AppSetting, transp
 	return osa, transport
 }
 
+func TestSearchAndCountRejectPartialShardResults(t *testing.T) {
+	const shards = `"_shards":{"total":2,"successful":1,"skipped":0,"failed":1,"failures":[{"shard":1,"index":"test-index","reason":{"type":"no_shard_available_action_exception","reason":"shard unavailable"}}]}`
+	access, _ := MockNewOpenSearchAccess(t, &common.AppSetting{}, &mockTransport{
+		roundTripFunc: func(req *http.Request) (*http.Response, error) {
+			body := `{"took":1,"timed_out":false,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"name":"document"}}]},` + shards + "}"
+			if strings.HasSuffix(req.URL.Path, "/_count") {
+				body = `{"count":1,` + shards + "}"
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		},
+	})
+	query := map[string]any{"query": map[string]any{"match_all": map[string]any{}}}
+
+	t.Run("search", func(t *testing.T) {
+		hits, err := access.SearchData(testCtx, "test-index", query)
+		if partial, ok := errors.AsType[*opensearchapi.PartialSearchError](err); hits != nil || !ok || partial.FailedShards != 1 {
+			t.Fatalf("expected a partial shard error and no hits, got hits=%v err=%v", hits, err)
+		}
+	})
+	t.Run("count", func(t *testing.T) {
+		result, err := access.Count(testCtx, "test-index", query)
+		if partial, ok := errors.AsType[*opensearchapi.PartialSearchError](err); result != nil || !ok || partial.FailedShards != 1 {
+			t.Fatalf("expected a partial shard error and no count, got result=%s err=%v", result, err)
+		}
+	})
+}
+
 func Test_openSearchAccess_CreateIndex(t *testing.T) {
 	Convey("test CreateIndex\n", t, func() {
 		appSetting := &common.AppSetting{}

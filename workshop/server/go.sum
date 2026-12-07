@@ -88,8 +88,8 @@ github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd h1:TRLaZ9cD/w
 github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd/go.mod h1:6dJC0mAP4ikYIbvyc7fijjWJddQyLn8Ig3JB5CqoB9Q=
 github.com/modern-go/reflect2 v1.0.2 h1:xBagoLtFs94CBntxluKeaWgTMpvLxC4ur3nMaC9Gz0M=
 github.com/modern-go/reflect2 v1.0.2/go.mod h1:yWuevngMOJpCy52FWWMvUC8ws7m/LJsjYzDa0/r8luk=
-github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21 h1:frq7DSmt1y3unM6KsemSNAFryXycRXZvgdWVHEUEEGw=
-github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21/go.mod h1:FwjDpXAJ48k3PK2KqsPBbLupujqdg+7fKRtAZA/1NX0=
+github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709 h1:gbzBYqk3j6v/o43LGDys4UHiJyQV1KNfHs6xe7sE4pM=
+github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709/go.mod h1:FwjDpXAJ48k3PK2KqsPBbLupujqdg+7fKRtAZA/1NX0=
 github.com/openbkn-ai/licverify v0.5.1 h1:mQVlRKvFNLDyjG41lti+MNt0BRmyrAxKdQDHSX3MPPs=
 github.com/openbkn-ai/licverify v0.5.1/go.mod h1:9Cnmt/tl7JN48+EjsGCjQERs1mNjuaBHdM+oVx0gvS4=
 github.com/opensearch-project/opensearch-go/v5 v5.2.3 h1:K+U6/gepJi7Whgko93bgsQVl6qotUu74B0Fg1Vi8SP8=

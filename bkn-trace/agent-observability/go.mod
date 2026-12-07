@@ -7,7 +7,7 @@ require (
 	github.com/IBM/sarama v1.62.0
 	github.com/cyberphone/json-canonicalization v0.0.0-20241213102144-19d51d7fe467
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207043531-5a421f41ce21
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709
 	github.com/opensearch-project/opensearch-go/v5 v5.2.3
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/segmentio/kafka-go v0.4.51

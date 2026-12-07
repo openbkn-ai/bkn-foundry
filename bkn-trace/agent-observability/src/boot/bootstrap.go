@@ -111,6 +111,7 @@ func NewApp() (_ *App, err error) {
 	resolverConfig := conf.NewBusinessResolverConfig()
 	docs.SwaggerInfo.BasePath = APIBasePath
 
+	const openSearchTimeout = 3 * time.Second
 	openSearchClient, err := opensearch.New(
 		openSearchConfig.Endpoint,
 		opensearch.AuthConfig{
@@ -118,6 +119,7 @@ func NewApp() (_ *App, err error) {
 			Username: openSearchConfig.Auth.Username,
 			Password: openSearchConfig.Auth.Password,
 		},
+		openSearchTimeout,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize trace OpenSearch client: %w", err)
@@ -127,10 +129,13 @@ func NewApp() (_ *App, err error) {
 			openSearchClient.Close()
 		}
 	}()
-	if err := openSearchClient.EnsureTraceTimestampPipeline(
-		context.Background(), openSearchConfig.TraceTimestampPipeline,
+	pipelineCtx, cancelPipeline := context.WithTimeout(context.Background(), openSearchTimeout)
+	err = openSearchClient.EnsureTraceTimestampPipeline(
+		pipelineCtx, openSearchConfig.TraceTimestampPipeline,
 		openSearchConfig.TraceIndex,
-	); err != nil {
+	)
+	cancelPipeline()
+	if err != nil {
 		return nil, fmt.Errorf("initialize trace timestamp pipeline: %w", err)
 	}
 	traceDetailClient := opensearchtraceaccess.New(openSearchClient, openSearchConfig.TraceIndex)
