@@ -173,18 +173,27 @@ Beyond "seeing more", Agents must "do it right". BKN Foundry provides constraint
 
 ### Core Architecture
 
-![BKN reference architecture](docs/images/bkn-architecture.svg)
+BKN Foundry is positioned as a **production-grade ontology development platform for AI application developers**: ontology development is the foundation, and AI applications are built on top of it.
 
-| Component | Description |
-| --- | --- |
-| **Access layer** | **BKN SDK / CLI** (unified access interface) and **BKN Skill** (platform-level skill layer wrapping SDK capabilities) — for users, apps, and agents. **BKN Studio** (the user-facing web console) lives in a separate frontend repo ([openbkn-ai/bkn-studio](https://github.com/openbkn-ai/bkn-studio)) and is **not** part of this backend release. |
-| **BKN Engine** | The Business Knowledge Network engine: **Context Loader** (Retrieval recall + Ranker ordering) over the **BKN**, which describes the business through four elements — Data / Logic / Risk / Action — and maps concepts down to the execution layer |
-| **VEGA** | Data virtualization — hides differences between underlying multi-source & multi-modal data |
-| **Exec Factory** | Execution factory — orchestrates tools, MCP, and Skills. From 0.2.2 these capabilities are part of the Professional edition |
-| **BKN Safe** | Access control — unified identity, permissions, and policy entry point; security controls and auditing per business object / action |
-| **BKN Trace** | Evidence chain — traces BKN call chains (intent → knowledge node → data source → mapping / tool); traceable and explainable |
+![BKN Foundry architecture](docs/images/bkn-architecture.svg)
 
-See the full write-up in [BKN Reference Architecture](docs/bkn-architecture.md).
+The product comes in three editions — Community, Professional, and Enterprise — and each higher edition includes everything in the editions below it. The **Edition** column gives the lowest edition each module needs; where a module is available but some of its capabilities need a higher edition, those are listed too. The capability list on the in-product Subscription page is authoritative.
+
+| Layer / Component | Description | Edition |
+| --- | --- | --- |
+| **Access layer** | **BKN SDK / CLI** (unified access interface) and **BKN Skill** (platform-level skill layer wrapping SDK capabilities). **BKN Studio** (the web console) lives in a separate frontend repo ([openbkn-ai/bkn-studio](https://github.com/openbkn-ai/bkn-studio)) and is **not** part of this backend release | Community |
+| **BKN Dev** | Develop, evaluate, and apply the knowledge network. BKN Project produces the BKN; BKN Eval and BKN Workshop are peers used inside a given knowledge network | See below |
+| &emsp;**BKN Project** | Ontology building: requirements → modeling → data mapping → release, producing and releasing the BKN; concepts can be extracted from data tables or from documents (knowledge base) | Professional |
+| &emsp;**BKN Eval** | Quality and effectiveness evaluation of a released BKN: data, ontology, and agent checks, test sets, scheduled runs, and result comparison; the quality report feeds back into BKN Project | Professional |
+| &emsp;**BKN Workshop** | Business applications built on a released BKN: page building, event analysis and handling, scenario simulation and model trial runs, and action execution | Enterprise |
+| **BKN Engine** | The Business Knowledge Network engine: **Context Loader** (Retrieval recall + Reranker reordering) over the **BKN**, which describes the business through four elements — Data / Logic / Risk / Action — and maps concepts down to the foundation layer | Community; action types, event classes, object metrics, resource mounts, and draft and runtime versions need Professional; full version history, comparison, and rollback need Enterprise |
+| **VEGA** | Data virtualization: maps data into logical views and provides content and graph indexes | Community; certified connectors (SQL Server, Oracle, …) and derived/composite logical views need Professional; the SAP HANA connector needs Enterprise |
+| **Exec Factory** | Execution factory: connects, publishes, and debugs APIs, MCP, functions, and SKILLs, with a sandbox runtime | Professional |
+| **BKN Safe** | Access control — unified identity, permissions, and policy entry point; security controls and auditing per business object / action | Community; custom roles and fine-grained grants need Professional; single sign-on, object-level authorization, the permission matrix, and action governance need Enterprise |
+| **BKN Agent** | Cross-cutting — the built-in agent runtime; ontology building, graph analysis, and evaluation all run on it, and it consumes the BKN Engine over MCP | Community; mounting toolboxes, external MCP servers, and Skills needs Professional |
+| **BKN Trace** | Traces BKN call chains (intent → knowledge node → data source → mapping / tool) for runtime diagnostics | Community; business provenance (timeline, evidence chain, data lineage) needs Enterprise |
+
+"BKN Foundry" as a family covers the whole product, including frontends such as Studio; this repository holds only the backend part. Modules in the diagram are not separately deployed services: new modules live in existing backend services by default. See the [architecture rules](rules/ARCHITECTURE.md).
 
 <a id="toc-bkn-lang"></a>
 
