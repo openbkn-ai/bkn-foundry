@@ -13,7 +13,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +21,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	osclient "github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 const (
@@ -113,29 +114,11 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	if err := validateExactDistinctQuery(resource, params); err != nil {
 		return nil, err
 	}
-	created, err := c.distinctRequest(ctx, http.MethodPost,
-		"/"+url.PathEscape(indexName)+"/_search/point_in_time?keep_alive=1m&allow_partial_pit_creation=false", nil)
+	pit, err := c.openAggregationPIT(ctx, indexName, "exact_distinct")
 	if err != nil {
 		return nil, err
 	}
-	pit, ok := created["pit_id"].(string)
-	if !ok || pit == "" {
-		return nil, fmt.Errorf("exact distinct PIT response is missing its id")
-	}
-	defer func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cleanupCancel()
-		if _, err := c.distinctRequest(cleanupCtx, http.MethodDelete, "/_search/point_in_time", map[string]any{"pit_id": []string{pit}}); err != nil {
-			logger.Warnf("Failed to close exact distinct PIT: %v", err)
-		}
-	}()
-
-	if err := validateCompleteAggregationResponse(created); err != nil {
-		return nil, err
-	}
-	if _, ok := created["_shards"].(map[string]any); !ok {
-		return nil, fmt.Errorf("exact distinct PIT response is missing shard completion metadata")
-	}
+	defer func() { c.closeAggregationPIT(ctx, pit, "exact_distinct") }()
 	groups := make(map[string]*exactDistinctGroup)
 	groupBytes := 0
 	if len(params.GroupBy) == 0 {
@@ -169,7 +152,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 				"timeout":          "30s",
 				"track_total_hits": needTotal,
 				"pit": map[string]any{
-					"id":         pit,
+					"id":         pit.String(),
 					"keep_alive": "1m",
 				},
 				"aggs": map[string]any{
@@ -178,22 +161,24 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 					},
 				},
 			}
-			response, err := c.distinctRequest(ctx, http.MethodPost, "/_search", body)
-			if id, ok := response["pit_id"].(string); ok && id != "" {
-				pit = id
+			response, err := c.aggregationSearch(ctx, body, "exact_distinct")
+			if response != nil && response.PITID != nil && response.PITID.IsSet() {
+				pit = *response.PITID
 			}
 			if err != nil {
 				return nil, err
 			}
 			if needTotal {
-				hits, _ := response["hits"].(map[string]any)
-				if counted := searchTotal(hits); counted != nil {
+				if counted := exactHitTotal(response.Hits); counted != nil {
 					total = counted
 				} else if requireTotal {
 					return nil, fmt.Errorf("exact distinct search is missing an exact document count for HAVING")
 				}
 			}
-			aggs, _ := response["aggregations"].(map[string]any)
+			aggs, err := searchAggregations(response)
+			if err != nil {
+				return nil, err
+			}
 			agg, _ := aggs["__distinct"].(map[string]any)
 			buckets, ok := agg["buckets"].([]any)
 			if !ok {
@@ -338,36 +323,64 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	}, nil
 }
 
-// distinctRequest 限制每页响应体，并保留 JSON 整数，避免续页键超过 2^53 后失真。
-func (c *OpenSearchConnector) distinctRequest(ctx context.Context,
-	method, path string, body map[string]any) (map[string]any, error) {
-	return c.aggregationRequest(ctx, method, path, body, "exact_distinct")
+func (c *OpenSearchConnector) openAggregationPIT(ctx context.Context, indexName, budget string) (opensearchapi.PITID, error) {
+	req := opensearchapi.CreatePITReq{Indices: []string{indexName}, Params: &opensearchapi.CreatePITParams{
+		KeepAlive: time.Minute, AllowPartialPITCreation: new(false),
+	}}
+	body, err := c.aggregationRequest(ctx, http.MethodPost, req, budget)
+	if err != nil {
+		return opensearchapi.PITID{}, err
+	}
+	var opened opensearchapi.CreatePITResp
+	if err := jsoncodec.Unmarshal(body, &opened); err != nil || !opened.PITID.IsSet() {
+		return opensearchapi.PITID{}, errors.New("aggregation PIT response is missing a valid id")
+	}
+	shards := opened.Shards
+	if shards.Failed != 0 || shards.Total < 0 || shards.Total != shards.Successful {
+		c.closeAggregationPIT(ctx, opened.PITID, budget)
+		return opensearchapi.PITID{}, errors.New("aggregation did not complete on all shards")
+	}
+	return opened.PITID, nil
 }
 
-// aggregationRequest 供分组与精确去重共用，限制响应体并保留数值续页键的精度。
-func (c *OpenSearchConnector) aggregationRequest(ctx context.Context,
-	method, path string, body map[string]any, budget string) (map[string]any, error) {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := jsoncodec.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		reader = bytes.NewReader(encoded)
+func (c *OpenSearchConnector) closeAggregationPIT(ctx context.Context, pit opensearchapi.PITID, budget string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	req := opensearchapi.DeletePITReq{Body: &opensearchapi.DeletePITBody{PITID: []opensearchapi.PITID{pit}}}
+	if _, err := c.aggregationRequest(ctx, http.MethodDelete, req, budget); err != nil {
+		logger.Warnf("Failed to close %s PIT: %v", budget, err)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, path, reader)
+}
+
+func (c *OpenSearchConnector) aggregationSearch(ctx context.Context, query map[string]any, budget string) (*opensearchapi.SearchResp, error) {
+	encoded, err := jsoncodec.Marshal(query)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Content-Type", "application/json")
-	search := request.URL.Path == "/_search"
-	if search {
-		params := request.URL.Query()
-		params.Set("allow_partial_search_results", "false")
-		request.URL.RawQuery = params.Encode()
+	req := opensearchapi.SearchReq{BodyReader: bytes.NewReader(encoded), Params: &opensearchapi.SearchParams{AllowPartialSearchResults: new(false)}}
+	body, err := c.aggregationRequest(ctx, http.MethodPost, req, budget)
+	if err != nil {
+		return nil, err
 	}
+	var result opensearchapi.SearchResp
+	if err := jsoncodec.Unmarshal(body, &result); err != nil {
+		return nil, errors.New("decode aggregation response failed")
+	}
+	err = validateSearchResponse(&result, true)
+	if errors.Is(err, errSearchTimedOut) {
+		err = interfaces.NewQueryExecutionBudgetError("aggregation_time", nil)
+	}
+	// The caller also needs the latest PIT ID when the search is incomplete.
+	return &result, err
+}
 
-	response, err := c.client.Perform(request)
+// Stream the SDK request to enforce the per-page limit before buffering and decoding.
+func (c *OpenSearchConnector) aggregationRequest(ctx context.Context, method string, req osclient.Request, budget string) ([]byte, error) {
+	request, err := req.GetRequest(method)
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.client.Client.Stream(request.WithContext(ctx))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, interfaces.NewQueryExecutionBudgetError(budget+"_time", ctx.Err())
@@ -381,7 +394,7 @@ func (c *OpenSearchConnector) aggregationRequest(ctx context.Context,
 
 	if response.StatusCode >= 300 {
 		err := fmt.Errorf("aggregation request returned HTTP %d", response.StatusCode)
-		if method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/_search/point_in_time") {
+		if _, creatingPIT := req.(opensearchapi.CreatePITReq); creatingPIT {
 			switch response.StatusCode {
 			case http.StatusBadRequest, http.StatusNotFound:
 				if budget == "exact_distinct" {
@@ -407,40 +420,7 @@ func (c *OpenSearchConnector) aggregationRequest(ctx context.Context,
 	if len(encoded) > aggregationResponseBytes {
 		return nil, interfaces.NewQueryExecutionBudgetError(budget+"_response_memory", nil)
 	}
-	var result map[string]any
-	if err := jsoncodec.Unmarshal(encoded, &result); err != nil {
-		return nil, fmt.Errorf("decode aggregation response failed")
-	}
-	if search {
-		err := validateSearchResponse(encoded, true)
-		if errors.Is(err, errSearchTimedOut) {
-			err = interfaces.NewQueryExecutionBudgetError("aggregation_time", nil)
-		}
-		// The caller may need the latest PIT ID to close the snapshot on failure.
-		return result, err
-	}
-	return result, nil
-}
-
-func validateCompleteAggregationResponse(response map[string]any) error {
-	if timedOut, _ := response["timed_out"].(bool); timedOut {
-		return interfaces.NewQueryExecutionBudgetError("aggregation_time", nil)
-	}
-	if shards, ok := response["_shards"].(map[string]any); ok {
-		failed, valid := openSearchInt64(shards["failed"])
-		if !valid || failed != 0 {
-			return fmt.Errorf("aggregation did not complete on all shards")
-		}
-		total, totalOK := openSearchInt64(shards["total"])
-		successful, successfulOK := openSearchInt64(shards["successful"])
-		if !totalOK || !successfulOK || total < 0 || successful != total {
-			return fmt.Errorf("aggregation did not complete on all shards")
-		}
-	}
-	if terminated, _ := response["terminated_early"].(bool); terminated {
-		return fmt.Errorf("aggregation terminated before completion")
-	}
-	return nil
+	return encoded, nil
 }
 
 func compareAggregationValues(left, right any) int {

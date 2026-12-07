@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	opensearchclient "github.com/opensearch-project/opensearch-go/v2"
+	opensearchclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -128,7 +128,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client, err := opensearchclient.NewClient(opensearchclient.Config{Addresses: []string{server.URL}})
+			client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
 			resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
@@ -250,7 +250,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := opensearchclient.NewClient(opensearchclient.Config{Addresses: []string{server.URL}})
+	client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{client: client}
 	property := &interfaces.Property{Name: "public_payload", OriginalName: "payload", Type: interfaces.DataType_Json}

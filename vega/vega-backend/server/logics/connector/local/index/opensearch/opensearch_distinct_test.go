@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	osclient "github.com/opensearch-project/opensearch-go/v2"
+	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -30,7 +30,7 @@ func TestOpenSearchConnectorDistinctAccuracy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					requests++
 					assert.NotContains(t, request.URL.Path, "point_in_time")
@@ -54,7 +54,7 @@ func TestOpenSearchConnectorDistinctAccuracy(t *testing.T) {
 	}
 	t.Run("exact count paginates a single snapshot and preserves wide cursor keys", func(t *testing.T) {
 		searches, closes := 0, 0
-		client, err := osclient.NewClient(osclient.Config{
+		client, err := newTestOpenSearchClient(t, osclient.Config{
 			Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 			Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 				var body []byte
@@ -104,14 +104,14 @@ func TestOpenSearchConnectorDistinctAccuracy(t *testing.T) {
 }
 
 func TestExactDistinctRequestDoesNotExposeTransportDetails(t *testing.T) {
-	client, err := osclient.NewClient(osclient.Config{
+	client, err := newTestOpenSearchClient(t, osclient.Config{
 		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 		Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("private connection details")
 		}),
 	})
 	require.NoError(t, err)
-	_, err = (&OpenSearchConnector{client: client}).distinctRequest(context.Background(), http.MethodPost, "/_search", nil)
+	_, err = (&OpenSearchConnector{client: client}).aggregationSearch(context.Background(), nil, "exact_distinct")
 	require.EqualError(t, err, "aggregation request failed")
 }
 
@@ -119,7 +119,7 @@ func TestExactDistinctPITCreationErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			requests := 0
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					requests++
@@ -157,7 +157,7 @@ func TestExactDistinctPITCreationErrors(t *testing.T) {
 func TestExactDistinctSearchErrorsRemainExecutionFailures(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}},
@@ -165,7 +165,7 @@ func TestExactDistinctSearchErrorsRemainExecutionFailures(t *testing.T) {
 				}),
 			})
 			require.NoError(t, err)
-			result, err := (&OpenSearchConnector{client: client}).distinctRequest(context.Background(), http.MethodPost, "/_search?allow_partial_search_results=false", nil)
+			result, err := (&OpenSearchConnector{client: client}).aggregationSearch(context.Background(), nil, "exact_distinct")
 			require.Error(t, err)
 			assert.Nil(t, result)
 			var conditionErr *interfaces.ConditionBuildError
@@ -238,7 +238,7 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			searches, closes := 0, 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					response := `{"pit_id":"snapshot","_shards":{"total":2,"successful":2,"failed":0}}`
 					if request.Method == http.MethodDelete {
@@ -275,7 +275,7 @@ func TestOpenSearchConnectorExactDistinctBudgets(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		closes := 0
-		client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+		client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
 			body := `{"pit_id":"snapshot","_shards":{"total":1,"successful":1,"failed":0}}`
 			if req.URL.Path == "/_search" {
 				cancel()
@@ -298,7 +298,7 @@ func TestOpenSearchConnectorExactDistinctBudgets(t *testing.T) {
 	for _, tc := range []struct{ name, budget string }{{"oversized response", "exact_distinct_response_memory"}, {"group memory", "exact_distinct_group_memory"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			searches, closes := 0, 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 				response := `{"pit_id":"snapshot","_shards":{"total":1,"successful":1,"failed":0}}`
 				if request.Method == http.MethodDelete {
 					closes++
@@ -374,7 +374,7 @@ func TestOpenSearchConnectorExactDistinctUsesSchema(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests, closes := 0, 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
 					requests++
 					require.NotEqual(t, http.MethodGet, req.Method, "exact queries must trust schema without fetching mapping")
@@ -489,7 +489,7 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests, searches, closes := 0, 0, 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					requests++
 					response := `{` + complete + `,"pit_id":"snapshot"}`

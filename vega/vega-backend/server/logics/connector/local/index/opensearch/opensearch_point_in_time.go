@@ -6,17 +6,15 @@ package opensearch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/opensearch-project/opensearch-go/v2/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
@@ -26,7 +24,7 @@ var _ index.IndexSessionSnapshot = (*openSearchPointInTime)(nil)
 
 type openSearchPointInTime struct {
 	connector     *OpenSearchConnector
-	pitID         string
+	pitID         opensearchapi.PITID
 	indexName     string
 	keepAlive     string
 	query         map[string]any
@@ -87,40 +85,28 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 		return nil, err
 	}
 	lease := strconv.FormatInt(keepAlive.Milliseconds(), 10) + "ms"
-	path := "/" + url.PathEscape(s.indexName) + "/_search/point_in_time"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.URL.RawQuery = url.Values{
-		"keep_alive":                 {lease},
-		"allow_partial_pit_creation": {"false"},
-	}.Encode()
-	resp, err := s.connector.client.Perform(req)
-	if err != nil {
-		return nil, fmt.Errorf("open index snapshot: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
+	opened, err := s.connector.client.PIT.Create(ctx, &opensearchapi.CreatePITReq{
+		Indices: []string{s.indexName},
+		Params:  &opensearchapi.CreatePITParams{KeepAlive: keepAlive, AllowPartialPITCreation: new(false)},
+	})
+	if resp := opened.Inspect().Response; resp != nil && resp.StatusCode != http.StatusOK {
 		err := fmt.Errorf("open index snapshot: HTTP %d", resp.StatusCode)
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			return nil, interfaces.NewSourceReadForbiddenError(err)
 		}
 		return nil, err
 	}
-	var opened opensearchapi.PointInTimeCreateResp
-	if err := json.NewDecoder(resp.Body).Decode(&opened); err != nil {
-		return nil, fmt.Errorf("decode index snapshot: %w", err)
+	if err != nil && !opened.PITID.IsSet() {
+		return nil, fmt.Errorf("open index snapshot: %w", err)
 	}
-	if opened.PitID == "" {
+	if !opened.PITID.IsSet() {
 		return nil, errors.New("index snapshot response has no PIT ID")
 	}
-	s.pitID = opened.PitID
+	s.pitID = opened.PITID
 	s.keepAlive = lease
 	s.query = maps.Clone(s.query)
 	delete(s.query, "search_after")
-	if opened.Shards.Failed != 0 {
+	if opened.Shards.Failed != 0 || err != nil {
 		return nil, errors.Join(errors.New("incomplete index snapshot"), s.Close())
 	}
 	offset, _ := openSearchInt64(s.query["from"])
@@ -130,7 +116,7 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 
 func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after []any, trackTotal bool) (*interfaces.QueryPage, []any, error) {
 	query := maps.Clone(s.query)
-	query["pit"] = map[string]string{"id": s.pitID, "keep_alive": s.keepAlive}
+	query["pit"] = map[string]string{"id": s.pitID.String(), "keep_alive": s.keepAlive}
 	query["size"] = limit
 	query["track_total_hits"] = trackTotal
 	if limit == 0 || len(after) > 0 {
@@ -159,24 +145,23 @@ func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after
 }
 
 func (s *openSearchPointInTime) Close() error {
-	req := opensearchapi.PointInTimeDeleteRequest{PitID: []string{s.pitID}}
+	req := opensearchapi.DeletePITReq{Body: &opensearchapi.DeletePITBody{PITID: []opensearchapi.PITID{s.pitID}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	resp, result, err := req.Do(ctx, s.connector.client)
-	if resp != nil {
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode == http.StatusNotFound {
-			return nil
-		}
-		if resp.IsError() {
-			return fmt.Errorf("close index snapshot: HTTP %d", resp.StatusCode)
-		}
-	}
+	result, err := s.connector.client.PIT.Delete(ctx, &req)
 	if err != nil {
+		if resp := result.Inspect().Response; resp != nil {
+			if resp.StatusCode == http.StatusNotFound {
+				return nil
+			}
+			if _, partial := errors.AsType[*opensearchapi.PartialPITDeleteError](err); !partial {
+				return fmt.Errorf("close index snapshot: HTTP %d", resp.StatusCode)
+			}
+		}
 		return fmt.Errorf("close index snapshot: %w", err)
 	}
-	if result == nil || len(result.Pits) != 1 || !result.Pits[0].Successful {
+	if len(result.PITs) != 1 || !result.PITs[0].Successful {
 		return errors.New("index snapshot could not be closed")
 	}
 	return nil

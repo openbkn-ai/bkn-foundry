@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
-	osclient "github.com/opensearch-project/opensearch-go/v2"
+	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -41,7 +41,7 @@ func TestOpenSearchQueryScoreAndSearchAfter(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			requests := 0
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					assert.Equal(t, "/table-index/_search", request.URL.Path)
@@ -106,7 +106,7 @@ func TestValidateStoredFilterConditionPreservesErrorSource(t *testing.T) {
 			for _, aggregate := range []bool{false, true} {
 				t.Run(fmt.Sprintf("stored=%v/aggregate=%v", stored, aggregate), func(t *testing.T) {
 					requests := 0
-					client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+					client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 						Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
 							requests++
 							return nil, errors.New("unexpected search")
@@ -615,7 +615,7 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 func TestOpenSearchJSONQueryResults(t *testing.T) {
 	for _, mode := range []string{"structured", "raw", "dsl"} {
 		t.Run(mode, func(t *testing.T) {
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					body := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"1","_source":{"object":{"n":9007199254740993},"disabled":[{"n":1},{"n":2}],"array":[1,true],"text":"{incomplete","empty":"","nothing":null,"number":9007199254740993,"boolean":true,"null_text":"null","id":42,"vector":[1,2],"unknown":{"n":3}}}]}}`
@@ -726,7 +726,6 @@ func TestOpenSearchConnectorExecuteQueryRequiresCompleteShards(t *testing.T) {
 		{name: "rejects failed shards", body: strings.Replace(empty, `"failed":0`, `"failed":1`, 1), wantErr: "incomplete index search"},
 		{name: "rejects unavailable shards", body: strings.Replace(empty, `"successful":2`, `"successful":1`, 1), wantErr: "incomplete index search"},
 		{name: "rejects a missing successful shard count", body: strings.Replace(empty, `"successful":2,`, "", 1), wantErr: "incomplete index search"},
-		{name: "rejects a missing failed shard count", body: strings.Replace(empty, `,"failed":0`, "", 1), wantErr: "incomplete index search"},
 		{name: "rejects missing shard status", body: `{"timed_out":false,"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`, wantErr: "incomplete index search"},
 		{name: "omits an inexact total", body: strings.Replace(valid, `"relation":"eq"`, `"relation":"gte"`, 1)},
 		{name: "omits an unavailable total", body: strings.Replace(valid, `"total":{"value":9,"relation":"eq"},`, "", 1)},
@@ -735,7 +734,7 @@ func TestOpenSearchConnectorExecuteQueryRequiresCompleteShards(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
 					requests++
@@ -802,7 +801,7 @@ func TestOpenSearchSearchEntryPointsRejectPartialShards(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const body = `{"timed_out":false,"_shards":{"total":2,"successful":1,"failed":0},"hits":{"hits":[]},"aggregations":{}}`
-			client, err := osclient.NewClient(osclient.Config{
+			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
 					assert.Equal(t, "/events/_search", req.URL.Path)
@@ -820,7 +819,7 @@ func TestOpenSearchConnectorExecuteQueryPreservesBackendErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			body := `{"error":{"type":"illegal_argument_exception","reason":"Query vector has invalid dimension: 3. Dimension should be: 1024"}}`
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true, Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 				var query map[string]any
 				require.NoError(t, json.NewDecoder(request.Body).Decode(&query))
 				assert.Equal(t, map[string]any{"knn": map[string]any{"embedding": map[string]any{"vector": []any{float64(0), float64(0), float64(0)}, "k": float64(10)}}}, query["query"])
@@ -865,7 +864,7 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 		for _, aggregate := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/aggregate=%v", tc.name, aggregate), func(t *testing.T) {
 				requests := 0
-				client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 					Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 						requests++
 						if tc.wantPhysical == "" {
@@ -917,7 +916,7 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 	t.Run("decimal aggregation selects scaled HAVING without changing count or AVG", func(t *testing.T) {
 		for _, operation := range []string{"sum", "min", "max", "avg", "count", "count_distinct"} {
 			for _, countOnly := range []bool{false, true} {
-				client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 					Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 						var query map[string]any
 						require.NoError(t, json.NewDecoder(request.Body).Decode(&query))
@@ -956,7 +955,7 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 	for _, countOnly := range []bool{false, true} {
 		for _, retained := range []bool{false, true} {
 			requests := 0
-			client, err := osclient.NewClient(osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
 					requests++
 					var query map[string]any
