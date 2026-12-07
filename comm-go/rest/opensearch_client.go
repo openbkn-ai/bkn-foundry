@@ -73,7 +73,7 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 	}
 	osc, err := opensearchapi.NewClient(opensearchapi.Config{Client: clientConfig})
 	if err != nil {
-		logger.Error("failed to initialize OpenSearch client")
+		logger.Errorf("failed to initialize OpenSearch client: %v", err)
 		return nil
 	}
 	CheckConnection(osc)
