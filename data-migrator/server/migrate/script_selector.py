@@ -42,13 +42,13 @@ class ScriptSelector:
         """按升序返回版本；配置的迁移项必须交付至少一个有效版本目录。"""
         db_type_path = self.get_service_db_type_path(service_name)
         if not os.path.isdir(db_type_path):
-            raise FileNotFoundError(f"[{service_name}] 迁移脚本目录不存在: {db_type_path}")
+            raise FileNotFoundError(f"[{service_name}] Migration script directory does not exist: {db_type_path}")
         versions = [
             name for name in os.listdir(db_type_path)
             if os.path.isdir(os.path.join(db_type_path, name)) and is_version_dir(name)
         ]
         if not versions:
-            raise ValueError(f"[{service_name}] 缺少有效版本目录: {db_type_path}")
+            raise ValueError(f"[{service_name}] No valid migration version directory found: {db_type_path}")
         return sort_versions(versions)
 
     def get_max_version(self, service_name: str) -> str:
@@ -61,7 +61,7 @@ class ScriptSelector:
         db_type_path = self.get_service_db_type_path(service_name)
         init_path = os.path.join(db_type_path, max_version, "init.sql")
         if not os.path.isfile(init_path):
-            raise FileNotFoundError(f"[{service_name}] 首装快照不存在: {init_path}")
+            raise FileNotFoundError(f"[{service_name}] Initial schema snapshot does not exist: {init_path}")
         return init_path, max_version
 
     def select_upgrade_scripts(self, service_name: str, installed_version: str,

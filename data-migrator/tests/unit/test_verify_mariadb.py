@@ -1,7 +1,7 @@
 # Copyright openbkn.ai
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 import logging
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 import yaml
@@ -38,7 +38,7 @@ def test_same_target_fails_before_reset(tmp_path, app_config, db_type, port):
             "secondary": {"host": "localhost", "port": str(port), "user": "b"},
         },
     }))
-    app_config.db_types = [db_type]
+    app_config.db_types = ["mariadb"] if db_type == "mariadb" else ["mariadb", db_type]
     with patch.object(VerifyExecutor, "_reset_schema") as reset:
         with pytest.raises(ValueError, match=rf"(?i){db_type}.*primary.*secondary"):
             VerifyExecutor(app_config, logging.getLogger(__name__), str(config)).run()
@@ -55,20 +55,56 @@ def test_different_ports_on_same_host_are_allowed(tmp_path, app_config):
     VerifyExecutor(app_config, logging.getLogger(__name__), str(config))
 
 
+@pytest.mark.parametrize("db_types", [[], ["dm8"]])
+def test_db_types_must_include_mariadb_before_reset(tmp_path, app_config, db_types):
+    app_config.db_types = db_types
+    config = tmp_path / "verify.yaml"
+    config.write_text(yaml.safe_dump({
+        "mariadb": {"primary": {"host": "primary"}, "secondary": {"host": "secondary"}},
+        "dm8": {"primary": {"host": "dm-primary"}, "secondary": {"host": "dm-secondary"}},
+    }))
+    with patch.object(VerifyExecutor, "_reset_schema") as reset:
+        with pytest.raises(ValueError, match="db_types must include mariadb"):
+            VerifyExecutor(app_config, logging.getLogger(__name__), str(config)).run()
+        reset.assert_not_called()
+
+
+def test_reset_schema_includes_configured_databases(tmp_path, app_config):
+    app_config.db_types = ["mariadb", "dm8"]
+    config = tmp_path / "verify.yaml"
+    config.write_text(yaml.safe_dump({
+        "mariadb": {"primary": {"host": "primary"}, "secondary": {"host": "secondary"}},
+        "dm8": {"primary": {"host": "dm-primary"}, "secondary": {"host": "dm-secondary"}},
+    }))
+    executor = VerifyExecutor(app_config, logging.getLogger(__name__), str(config))
+    connections = [Mock() for _ in range(4)]
+    with patch.object(executor, "_create_verify_rds", side_effect=connections) as create:
+        executor._reset_schema()
+
+    assert create.call_args_list == [
+        call("mariadb", is_primary=True),
+        call("mariadb", is_primary=False),
+        call("dm8", is_primary=True),
+        call("dm8", is_primary=False),
+    ]
+    for connection in connections:
+        connection.reset_schema.assert_called_once_with(["testdb"])
+
+
 TABLE = "t_policy"
 COLUMN = "policy"
 
 
 @pytest.mark.parametrize(("upgrade", "fresh", "error"), [
-    ({}, {TABLE: {}}, "升级库.*缺少.*表 testdb.t_policy"),
-    ({TABLE: {}}, {}, "首装库.*缺少.*表 testdb.t_policy"),
-    ({TABLE: {}}, {TABLE: {COLUMN: {}}}, "升级库.*缺少.*testdb.t_policy.*列 policy"),
-    ({TABLE: {COLUMN: {}}}, {TABLE: {}}, "首装库.*缺少.*testdb.t_policy.*列 policy"),
+    ({}, {TABLE: {}}, "Upgrade database is missing tables: testdb.t_policy"),
+    ({TABLE: {}}, {}, "Fresh-install database is missing tables: testdb.t_policy"),
+    ({TABLE: {}}, {TABLE: {COLUMN: {}}}, "Upgrade database is missing columns in table testdb.t_policy: policy"),
+    ({TABLE: {COLUMN: {}}}, {TABLE: {}}, "Fresh-install database is missing columns in table testdb.t_policy: policy"),
     ({TABLE: {COLUMN: {"COLUMN_TYPE": "int(11)"}}}, {TABLE: {COLUMN: {"COLUMN_TYPE": "bigint(20)"}}},
-     "testdb.t_policy.*列 policy.*COLUMN_TYPE"),
+     "testdb.t_policy column policy.*COLUMN_TYPE"),
     ({TABLE: {COLUMN: {"IS_NULLABLE": "YES", "COLUMN_DEFAULT": "1"}}},
      {TABLE: {COLUMN: {"IS_NULLABLE": "NO", "COLUMN_DEFAULT": None}}},
-     "testdb.t_policy.*列 policy.*IS_NULLABLE, COLUMN_DEFAULT"),
+     "testdb.t_policy column policy.*IS_NULLABLE, COLUMN_DEFAULT"),
     ({TABLE: {COLUMN: {"ORDINAL_POSITION": 1}}}, {TABLE: {COLUMN: {"ORDINAL_POSITION": 2}}}, None),
 ])
 def test_verify_compares_mariadb_upgrade_with_fresh_install(tmp_path, app_config, upgrade, fresh, error):
