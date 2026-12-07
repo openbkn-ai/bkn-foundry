@@ -14,6 +14,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 const maxPointInTimeResponseBytes = 32 << 20
@@ -21,7 +25,14 @@ const maxPointInTimeResponseBytes = 32 << 20
 var ErrPointInTimeResponseBudgetExceeded = errors.New("receipt snapshot response exceeds resource budget")
 
 func (c *Client) OpenPointInTime(ctx context.Context, index string) (string, error) {
-	body, err := c.pointInTimeRequest(ctx, http.MethodPost, "/"+strings.Trim(index, "/")+"/_search/point_in_time?keep_alive=1m&allow_partial_pit_creation=false", nil)
+	request := opensearchapi.CreatePITReq{
+		Indices: []string{strings.Trim(index, "/")},
+		Params: &opensearchapi.CreatePITParams{
+			KeepAlive:               time.Minute,
+			AllowPartialPITCreation: new(false),
+		},
+	}
+	body, err := c.pointInTimeRequest(ctx, http.MethodPost, request)
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +62,11 @@ func (c *Client) SearchPointInTime(ctx context.Context, pitID string, query []by
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.pointInTimeRequest(ctx, http.MethodPost, "/_search?allow_partial_search_results=false", raw)
+	request := opensearchapi.SearchReq{
+		BodyReader: bytes.NewReader(raw),
+		Params:     &opensearchapi.SearchParams{AllowPartialSearchResults: new(false)},
+	}
+	response, err := c.pointInTimeRequest(ctx, http.MethodPost, request)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +90,7 @@ func (c *Client) ClosePointInTime(ctx context.Context, pitID string) error {
 	if err != nil {
 		return err
 	}
-	body, err := c.pointInTimeRequest(ctx, http.MethodDelete, "/_search/point_in_time", raw)
+	body, err := c.pointInTimeRequest(ctx, http.MethodDelete, opensearchapi.DeletePITReq{BodyReader: bytes.NewReader(raw)})
 	if err != nil {
 		return err
 	}
@@ -93,16 +108,8 @@ func (c *Client) ClosePointInTime(ctx context.Context, pitID string) error {
 	return nil
 }
 
-func (c *Client) pointInTimeRequest(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.baseURL, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create receipt snapshot request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	response, err := c.httpClient.Do(req)
+func (c *Client) pointInTimeRequest(ctx context.Context, method string, request opensearch.Request) ([]byte, error) {
+	response, err := c.stream(ctx, method, request)
 	if err != nil {
 		return nil, fmt.Errorf("execute receipt snapshot request: %w", err)
 	}
@@ -111,7 +118,11 @@ func (c *Client) pointInTimeRequest(ctx context.Context, method, path string, bo
 		// Keep status/type even if the error body is malformed, oversized or
 		// interrupted. Never retain raw storage reasons or request/document data.
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-		return nil, &StatusError{Operation: "receipt snapshot", StatusCode: response.StatusCode, Type: pointInTimeErrorType(raw)}
+		return nil, &StatusError{
+			Operation:  "receipt snapshot",
+			StatusCode: response.StatusCode,
+			Type:       responseErrorType(raw),
+		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxPointInTimeResponseBytes+1))
 	if err != nil {
@@ -121,21 +132,4 @@ func (c *Client) pointInTimeRequest(ctx context.Context, method, path string, bo
 		return nil, ErrPointInTimeResponseBudgetExceeded
 	}
 	return raw, nil
-}
-
-func pointInTimeErrorType(raw []byte) string {
-	var result struct {
-		Error struct {
-			Type string `json:"type"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(raw, &result) != nil || len(result.Error.Type) > 128 {
-		return ""
-	}
-	for _, r := range result.Error.Type {
-		if r != '_' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
-			return ""
-		}
-	}
-	return result.Error.Type
 }

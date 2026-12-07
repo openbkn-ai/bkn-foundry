@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchtraceaccess"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
@@ -92,7 +93,7 @@ func TestSpanPageRealOpenSearch(t *testing.T) {
 	if e := json.Unmarshal(raw, &result); e != nil || result.Errors {
 		t.Fatal("bulk failed", e)
 	}
-	svc := New(opensearchtraceaccess.New(opensearch.New(endpoint, opensearch.AuthConfig{}, 15*time.Second), index))
+	svc := New(opensearchtraceaccess.New(testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 15*time.Second), index))
 	after := ""
 	count := 0
 	previous := ""

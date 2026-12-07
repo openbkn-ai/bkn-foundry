@@ -3,7 +3,7 @@
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
-package opensearch
+package opensearch_test
 
 import (
 	"context"
@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 type admissionMetricsRoundTripper func(*http.Request) (*http.Response, error)
@@ -31,7 +34,7 @@ func TestEnsureIndexDoesNotCreateAnExistingIndex(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPut && r.URL.Path == "/existing-index/_mapping":
 			mappingCalls++
-			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
 		case r.Method == http.MethodPut && r.URL.Path == "/existing-index":
 			createCalls++
 			w.WriteHeader(http.StatusForbidden)
@@ -42,7 +45,7 @@ func TestEnsureIndexDoesNotCreateAnExistingIndex(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	err := client.EnsureIndex(t.Context(), "existing-index", []byte(`{"mappings":{"properties":{"id":{"type":"keyword"}}}}`))
 	if err != nil {
 		t.Fatalf("ensure existing index: %v", err)
@@ -56,7 +59,7 @@ func TestEnsureIndexDoesNotCreateAnExistingIndex(t *testing.T) {
 }
 
 func TestReadAdmissionMetricsAggregatesNodeStats(t *testing.T) {
-	client := NewWithHTTPClient("http://opensearch.test", AuthConfig{}, &http.Client{Transport: admissionMetricsRoundTripper(func(request *http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://opensearch.test", opensearch.AuthConfig{}, &http.Client{Transport: admissionMetricsRoundTripper(func(request *http.Request) (*http.Response, error) {
 		if request.Method != http.MethodGet || request.URL.Path != "/_nodes/stats/jvm,fs" {
 			t.Fatalf("unexpected request: %s %s", request.Method, request.URL.Path)
 		}
@@ -78,7 +81,7 @@ func TestReadAdmissionMetricsAggregatesNodeStats(t *testing.T) {
 }
 
 func TestReadAdmissionMetricsFailsWhenTotalsAreMissing(t *testing.T) {
-	client := NewWithHTTPClient("http://opensearch.test", AuthConfig{}, &http.Client{Transport: admissionMetricsRoundTripper(func(*http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://opensearch.test", opensearch.AuthConfig{}, &http.Client{Transport: admissionMetricsRoundTripper(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"nodes":{}}`)), Header: make(http.Header)}, nil
 	})})
 	if _, err := client.ReadAdmissionMetrics(t.Context()); err == nil {
@@ -98,7 +101,7 @@ func TestGetMappingsReadsConcreteTargetsWithConfiguredAuthentication(t *testing.
 		_, _ = w.Write([]byte(`{"concrete-v1":{"mappings":{"properties":{"envelope":{"type":"keyword"}}}},"concrete-v2":{"mappings":{"properties":{}}}}`))
 	}))
 	t.Cleanup(server.Close)
-	client := New(server.URL, AuthConfig{Enabled: true, Username: "test-user", Password: "test-password"}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{Enabled: true, Username: "test-user", Password: "test-password"}, time.Second)
 	mappings, err := client.GetMappings(context.Background(), "projection-alias")
 	if err != nil || len(mappings) != 2 {
 		t.Fatalf("expected each concrete mapping: mappings=%v err=%v", mappings, err)

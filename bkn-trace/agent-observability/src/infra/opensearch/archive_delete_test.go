@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: LicenseRef-OpenBKN
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
-package opensearch
+package opensearch_test
 
 import (
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 func TestArchiveDeleteRequiresCompleteRefreshedResult(t *testing.T) {
@@ -33,7 +36,7 @@ func TestArchiveDeleteRequiresCompleteRefreshedResult(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer s.Close()
-			c := NewWithHTTPClient(s.URL, AuthConfig{}, s.Client())
+			c := testopensearch.NewWithHTTPClient(t, s.URL, opensearch.AuthConfig{}, s.Client())
 			err := c.DeleteByQuery(context.Background(), "logs", []byte(`{"query":{"ids":{"values":["frozen"]}}}`))
 			if (err == nil) != tc.ok {
 				t.Fatalf("err=%v", err)

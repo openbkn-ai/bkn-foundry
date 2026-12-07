@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/evidencesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchcoreprojection"
@@ -129,7 +130,7 @@ func TestInteractionSummaryAvoidsDiscardedLegacyAndSupportingBodyDependencies(t 
 				}
 			}))
 			defer server.Close()
-			client := opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second)
+			client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 			legacy := opensearchevidencestore.New(client, "legacy")
 			source := opensearchcoreprojection.New(client, "core", legacy)
 			scope := evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"}

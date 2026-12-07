@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/projectorsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/sessionsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
@@ -54,7 +55,7 @@ func TestProjectionOutboxContinuousLifecycleMariaDB(t *testing.T) {
 	db, store := outboxRegressionDatabase(t)
 	db.SetMaxOpenConns(32)
 	service := sessionsvc.New(store, sessionsvc.Options{DurableAnswerEnabled: true})
-	client := opensearch.New(endpoint, opensearch.AuthConfig{}, 10*time.Second)
+	client := testopensearch.New(t, endpoint, opensearch.AuthConfig{}, 10*time.Second)
 	prefix := fmt.Sprintf("trace-outbox-soak-%d", time.Now().UnixNano())
 	sink := opensearchprojection.New(client, prefix)
 	if err := sink.EnsureBootstrap(context.Background(), prefix+"-v1"); err != nil {

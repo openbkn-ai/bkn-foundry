@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/ledgersvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/projectionrebuildsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/sessionsvc"
@@ -1082,7 +1083,7 @@ func TestMariaDBAuthorityRebuildsIntoOpenSearchAlias(t *testing.T) {
 		t.Fatalf("ensure operation: %v", err)
 	}
 	username := os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME")
-	client := opensearch.New(endpoint, opensearch.AuthConfig{
+	client := testopensearch.New(t, endpoint, opensearch.AuthConfig{
 		Enabled: username != "", Username: username,
 		Password: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_PASSWORD"),
 	}, 10*time.Second)

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchcoreprojection"
@@ -108,7 +109,7 @@ func TestInteractionListPreservesWholeInteractionAuthorizationForManagedBuilder(
 		_ = json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"hits": hits}})
 	}))
 	t.Cleanup(server.Close)
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core", nil)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core", nil)
 	service := New(evidencestore.New(), WithProjectionSource(source))
 	for _, allowed := range []bool{true, false} {
 		profile := &evidencevo.AccessProfile{EffectiveSubjectID: "builder", AccountActive: true,

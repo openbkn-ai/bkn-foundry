@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchcoreprojection"
@@ -69,7 +70,7 @@ func TestCoreSummarySnapshotIsolation(t *testing.T) {
 			t.Errorf("owned snapshot index cleanup status=%d err=%v", status, err)
 		}
 	}()
-	osClient := opensearch.NewWithHTTPClient(endpoint, opensearch.AuthConfig{}, client)
+	osClient := testopensearch.NewWithHTTPClient(t, endpoint, opensearch.AuthConfig{}, client)
 	if err := opensearchprojection.New(osClient, index).EnsureBootstrap(context.Background(), index+"-v1"); err != nil {
 		t.Fatal(err)
 	}

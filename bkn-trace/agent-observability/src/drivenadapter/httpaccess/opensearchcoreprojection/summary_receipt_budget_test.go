@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchcoreprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
@@ -51,6 +52,10 @@ func TestTraceSummaryReceiptRefillIsBoundedAndCompleteWhenPageFits(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, firstLoaded := 0, 0
+			wantCalls := 2
+			if tc.failRefill {
+				wantCalls++ // The SDK retries the 503 once.
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				var query map[string]json.RawMessage
@@ -91,8 +96,8 @@ func TestTraceSummaryReceiptRefillIsBoundedAndCompleteWhenPageFits(t *testing.T)
 					_ = json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"hits": groups}})
 					return
 				}
-				if calls > 2 {
-					t.Error("receipt refill must not loop")
+				if calls > wantCalls {
+					t.Error("receipt refill exceeded the expected SDK attempts")
 				}
 				if tc.failRefill {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -144,7 +149,7 @@ func TestTraceSummaryReceiptRefillIsBoundedAndCompleteWhenPageFits(t *testing.T)
 			}))
 			t.Cleanup(server.Close)
 			artifacts := &recordingArtifactProjectionSource{artifactResult: iprojectionsource.ArtifactResult{Truncated: tc.artifactTruncated}}
-			source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core", artifacts)
+			source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core", artifacts)
 			options := iprojectionsource.Query{
 				Scope:    evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"},
 				TraceIDs: []string{"heavy", "light"}, SummaryOnly: true, Limit: tc.limit,
@@ -155,12 +160,12 @@ func TestTraceSummaryReceiptRefillIsBoundedAndCompleteWhenPageFits(t *testing.T)
 			}
 			result, err := source.LoadExecutionProjection(context.Background(), options)
 			if tc.failRefill {
-				if err == nil {
-					t.Fatal("refill dependency failure was hidden")
+				if err == nil || calls != wantCalls {
+					t.Fatalf("expected refill failure after %d requests, got %d requests and err=%v", wantCalls, calls, err)
 				}
 				return
 			}
-			if err != nil || calls != 2 || len(result.Traces) != 2 || result.Truncated != tc.wantTruncated {
+			if err != nil || calls != wantCalls || len(result.Traces) != 2 || result.Truncated != tc.wantTruncated {
 				t.Fatalf("calls=%d traces=%d truncated=%v error=%v", calls, len(result.Traces), result.Truncated, err)
 			}
 			loaded := 0
@@ -228,7 +233,7 @@ func TestTraceSummaryReceiptInitialShareRespectsWholePageBudget(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"hits": groups}})
 			}))
 			t.Cleanup(server.Close)
-			source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core", nil)
+			source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core", nil)
 			result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{Scope: evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"}, TraceIDs: ids, SummaryOnly: true, Limit: tc.limit})
 			if err != nil || calls != 1 || len(result.Traces) != tc.identities || result.Truncated != tc.wantTruncated {
 				t.Fatalf("calls=%d traces=%d truncated=%v error=%v", calls, len(result.Traces), result.Truncated, err)

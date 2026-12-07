@@ -37,7 +37,7 @@ func TestSummaryProjectionPreservesFactsWithoutLoadingSupportingContent(t *testi
 			foreign.ArtifactID, foreign.AccountID = "foreign", "another-account"
 			artifacts := []evidencevo.EvidenceArtifact{question, result, data, foreign}
 			queries, gets := 0, 0
-			client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+			client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPut {
 					return jsonResponse(`{"acknowledged":true}`), nil
 				}
@@ -130,7 +130,7 @@ func TestSummaryTerminalContentRejectsMissingOrChangedAuthorizedDocument(t *test
 			selected := normalizedOpenSearchArtifact(t)
 			selected.ArtifactType = evidencevo.ArtifactTypeQuestion
 			selected.Content = nil
-			client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+			client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 				if !strings.HasSuffix(r.URL.Path, "/_mget") {
 					t.Fatalf("unexpected %s", r.URL.Path)
 				}
@@ -168,7 +168,7 @@ func TestSummaryTerminalContentRejectsMissingOrChangedAuthorizedDocument(t *test
 func TestSummarySupportingMetadataDoesNotFetchContent(t *testing.T) {
 	artifact := normalizedOpenSearchArtifact(t)
 	artifact.ArtifactType = evidencevo.ArtifactTypeDataResult
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		t.Fatalf("supporting metadata must not fetch %s", r.URL.Path)
 		return nil, nil
 	})
@@ -184,7 +184,7 @@ func TestSummaryProjectionDoesNotHydrateTruncatedSentinel(t *testing.T) {
 	question.Content = "question"
 	sentinel := question
 	sentinel.ArtifactID = "sentinel"
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -232,7 +232,7 @@ func TestSummaryTerminalContentUsesBoundedBatches(t *testing.T) {
 		byID[artifacts[index].ArtifactID] = artifacts[index]
 	}
 	batchSizes := []int{}
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
 		var request struct {
 			IDs []string `json:"ids"`
@@ -276,7 +276,7 @@ func TestFacetProjectionOmitsAllTerminalContent(t *testing.T) {
 	}
 	doc.ContentJSON = ""
 	queries := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}

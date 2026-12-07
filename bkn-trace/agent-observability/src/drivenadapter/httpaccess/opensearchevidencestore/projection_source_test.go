@@ -29,7 +29,7 @@ func TestOpenSearchProjectionSourceUsesScopedAggregateEvidenceAndArtifacts(t *te
 	otherArtifact.ArtifactID = "artifact_projection_other"
 	otherArtifact.AccountID = "other-account"
 
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -95,7 +95,7 @@ func TestOpenSearchArtifactProjectionDoesNotReadEvidenceDocuments(t *testing.T) 
 		t.Fatalf("encode artifact document: %v", err)
 	}
 	var artifactQuery string
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test-artifacts":
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -130,7 +130,7 @@ func TestOpenSearchArtifactProjectionDoesNotReadEvidenceDocuments(t *testing.T) 
 
 func TestOpenSearchProjectionSourcePaginatesAllEvidence(t *testing.T) {
 	searchCalls := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -173,7 +173,7 @@ func TestOpenSearchProjectionSourcePaginatesAllEvidence(t *testing.T) {
 
 func TestOpenSearchEvidenceProjectionUsesImmutableCursorAcrossConcurrentUpdates(t *testing.T) {
 	searchCalls := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test":
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -269,7 +269,7 @@ func TestEvidenceProjectionSortsCollectedTracesByBusinessTime(t *testing.T) {
 
 func TestOpenSearchProjectionSourcePaginatesAllArtifacts(t *testing.T) {
 	searchCalls := 0
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPut && r.URL.Path == "/bkn-trace-evidence-test-artifacts" {
 			return jsonResponse(`{"acknowledged":true}`), nil
 		}
@@ -336,7 +336,7 @@ func TestOpenSearchProjectionSourcePushesReliableFiltersAndRejectsMismatchedHits
 		t.Fatal(err)
 	}
 
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -396,7 +396,7 @@ func TestOpenSearchProjectionSourcePushesReliableFiltersAndRejectsMismatchedHits
 
 func TestOpenSearchProjectionSourceStopsAtScanCapAndMarksTruncated(t *testing.T) {
 	var evidenceQuery string
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -450,7 +450,7 @@ func TestProjectionSourceExpandsConversationArtifactsBySelectedTraceIDs(t *testi
 	hit, _ := json.Marshal(map[string]any{"hits": map[string]any{"hits": []any{
 		map[string]any{"_id": document.DocumentID, "_source": document, "sort": []any{document.DocumentID}},
 	}}})
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -498,7 +498,7 @@ func TestProjectionSourceLoadsInteractionScopedArtifactsWithoutDroppingScope(t *
 	hit, _ := json.Marshal(map[string]any{"hits": map[string]any{"hits": []any{
 		map[string]any{"_id": document.DocumentID, "_source": document, "sort": []any{document.DocumentID}},
 	}}})
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil
@@ -548,7 +548,7 @@ func TestProjectionSourceLoadsInteractionScopedArtifactsWithoutDroppingScope(t *
 
 func TestProjectionSourceUsesAuthorizedInteractionsWhenConversationEvidenceIsMissing(t *testing.T) {
 	var artifactQuery string
-	client := newFakeOpenSearchClient(func(r *http.Request) (*http.Response, error) {
+	client := newFakeOpenSearchClient(t, func(r *http.Request) (*http.Response, error) {
 		switch {
 		case r.Method == http.MethodPut && (r.URL.Path == "/bkn-trace-evidence-test" || r.URL.Path == "/bkn-trace-evidence-test-artifacts"):
 			return jsonResponse(`{"acknowledged":true}`), nil

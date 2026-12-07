@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/ihttpaccess/tracequeryport"
 )
@@ -21,7 +22,7 @@ type spanBudgetTransport func(*http.Request) (*http.Response, error)
 
 func (f spanBudgetTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func TestSpanAdapterMapsActualBoundedResponseBudget(t *testing.T) {
-	c := opensearch.NewWithHTTPClient("http://isolated", opensearch.AuthConfig{}, &http.Client{Transport: spanBudgetTransport(func(r *http.Request) (*http.Response, error) {
+	c := testopensearch.NewWithHTTPClient(t, "http://isolated", opensearch.AuthConfig{}, &http.Client{Transport: spanBudgetTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/spans/_search" {
 			t.Fatal(r.URL.Path)
 		}

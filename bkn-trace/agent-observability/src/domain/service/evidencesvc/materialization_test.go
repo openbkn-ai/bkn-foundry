@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchevidencestore"
@@ -725,7 +726,7 @@ func TestMaterializationBudgetFailureStopsWithoutCertifyingOrRetrying(t *testing
 		_, _ = w.Write([]byte(strings.Repeat("x", (8<<20)+1)))
 	}))
 	defer server.Close()
-	service.artifactStore = opensearchevidencestore.New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
+	service.artifactStore = opensearchevidencestore.New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
 	if _, err := service.PersistRecordIntegrityBatch(context.Background(), "", 10); !errors.Is(err, ErrRecordIntegrityInspectionDeferred) {
 		t.Fatalf("missing failure phase: %v", err)
 	}
@@ -769,7 +770,7 @@ func TestMaterializationOversizedHTTPFailureRemainsRetryable(t *testing.T) {
 		_, _ = w.Write([]byte(strings.Repeat("private", (8<<20)/7+1)))
 	}))
 	defer server.Close()
-	service.artifactStore = opensearchevidencestore.New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
+	service.artifactStore = opensearchevidencestore.New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
 	if _, err := service.PersistRecordIntegrityBatch(context.Background(), "", 10); !errors.Is(err, ErrRecordIntegrityInspectionDeferred) {
 		t.Fatalf("failure missing: %v", err)
 	}

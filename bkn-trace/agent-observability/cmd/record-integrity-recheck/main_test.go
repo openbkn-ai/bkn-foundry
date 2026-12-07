@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"io"
 	"net/http"
@@ -58,7 +59,7 @@ func TestRecheckUsesServiceAuthEnvironmentForBothArtifactReads(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := opensearch.New(server.URL, auth, time.Second)
+	client := testopensearch.New(t, server.URL, auth, time.Second)
 	document, _, err := client.GetDocumentBounded(context.Background(), "artifacts", "id", 1024, "content_json")
 	if err != nil {
 		t.Fatalf("authenticated metadata read failed: %v", err)
@@ -78,7 +79,7 @@ func TestRecheckUsesServiceAuthEnvironmentForBothArtifactReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = opensearch.New(server.URL, wrongAuth, time.Second).GetDocumentBounded(context.Background(), "artifacts", "id", 1024)
+	_, _, err = testopensearch.New(t, server.URL, wrongAuth, time.Second).GetDocumentBounded(context.Background(), "artifacts", "id", 1024)
 	if err == nil || recheckFailureReason(err) != "opensearch_auth_failed" {
 		t.Fatal("real upstream 401 did not produce a safe authentication reason")
 	}

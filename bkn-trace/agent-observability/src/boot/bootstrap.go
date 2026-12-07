@@ -86,6 +86,7 @@ type App struct {
 	server         *httpserver.Server
 	internalServer *httpserver.Server
 	closeDatabase  func() error
+	openSearch     *opensearch.Client
 	stopWorkers    context.CancelFunc
 	workers        sync.WaitGroup
 	projection     *projectorsvc.Worker
@@ -101,7 +102,7 @@ func localizedHTTPClient(timeout time.Duration) *http.Client {
 	return observabilitylocale.WrapHTTPClient(&http.Client{Timeout: timeout})
 }
 
-func NewApp() (*App, error) {
+func NewApp() (_ *App, err error) {
 	observabilitylocale.Register()
 	httpServerConfig := conf.NewHTTPServerConfig()
 	openSearchConfig := conf.NewOpenSearchConfig()
@@ -110,15 +111,22 @@ func NewApp() (*App, error) {
 	resolverConfig := conf.NewBusinessResolverConfig()
 	docs.SwaggerInfo.BasePath = APIBasePath
 
-	openSearchClient := opensearch.New(
+	openSearchClient, err := opensearch.New(
 		openSearchConfig.Endpoint,
 		opensearch.AuthConfig{
 			Enabled:  openSearchConfig.Auth.Enabled,
 			Username: openSearchConfig.Auth.Username,
 			Password: openSearchConfig.Auth.Password,
 		},
-		openSearchConfig.Timeout,
 	)
+	if err != nil {
+		return nil, fmt.Errorf("initialize trace OpenSearch client: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			openSearchClient.Close()
+		}
+	}()
 	if err := openSearchClient.EnsureTraceTimestampPipeline(
 		context.Background(), openSearchConfig.TraceTimestampPipeline,
 		openSearchConfig.TraceIndex,
@@ -593,6 +601,7 @@ func NewApp() (*App, error) {
 		sessionHandler, ledgerHandler, metrics, capturePolicyHandler, enterpriseReader,
 	)
 	app.closeDatabase = closeDatabase
+	app.openSearch = openSearchClient
 	app.captureAudit = captureAudit
 	app.kafkaRuntimes = kafkaRuntimes
 	if evidenceKafkaRuntime != nil {
@@ -1149,6 +1158,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 		shutdownErr = errors.Join(shutdownErr, a.closeDatabase())
 	}
 	shutdownErr = errors.Join(shutdownErr, a.captureAudit.close())
+	if a.openSearch != nil {
+		a.openSearch.Close()
+	}
 	return shutdownErr
 }
 

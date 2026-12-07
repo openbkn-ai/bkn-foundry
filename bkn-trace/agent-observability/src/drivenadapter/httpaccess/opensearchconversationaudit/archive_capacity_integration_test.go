@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/archivesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/observabilityvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
@@ -68,7 +69,7 @@ func TestLogArchiveFrozenVersionsRealOpenSearch(t *testing.T) {
 	if status, _ = request("PUT", path, raw); status != 201 {
 		t.Fatal("seed log failed")
 	}
-	backend := opensearch.NewWithHTTPClient(endpoint, opensearch.AuthConfig{}, client)
+	backend := testopensearch.NewWithHTTPClient(t, endpoint, opensearch.AuthConfig{}, client)
 	source := NewArchiveSource(backend, index)
 	ctx := context.Background()
 	window := observabilityvo.ArchiveRange{To: time.Now().UTC()}

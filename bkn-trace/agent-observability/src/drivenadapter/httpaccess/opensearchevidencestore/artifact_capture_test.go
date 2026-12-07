@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/port/driven/iartifactstore"
@@ -49,7 +50,7 @@ func TestReadArtifactForCaptureHTTPReadOnlyExactAndPrecision(t *testing.T) {
 		_, _ = io.WriteString(w, raw)
 	}))
 	defer server.Close()
-	s := New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "evidence")
+	s := New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "evidence")
 	result, err := s.ReadArtifactForCapture(context.Background(), "artifact_capture", scope, int64(len(raw)))
 	if err != nil || !result.Found || result.ReadBytes != int64(len(raw)) || calls != 1 {
 		t.Fatalf("found=%v bytes=%d calls=%d err=%v", result.Found, result.ReadBytes, calls, err)
@@ -87,7 +88,7 @@ func TestReadArtifactForCaptureBudgetMissingScopeAndIdentity(t *testing.T) {
 		{name: "trailing content", raw: strings.Replace(raw, `9007199254740993}`, `9007199254740993} {}`, 1), status: 200, budget: 10000, scope: scope},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := New(newFakeOpenSearchClient(func(*http.Request) (*http.Response, error) {
+			s := New(newFakeOpenSearchClient(t, func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.raw)), Header: make(http.Header)}, nil
 			}), "evidence")
 			r, e := s.ReadArtifactForCapture(context.Background(), "artifact_capture", tc.scope, tc.budget)
@@ -125,7 +126,7 @@ func TestReadArtifactForCaptureBudgetMissingScopeAndIdentity(t *testing.T) {
 	}
 }
 func TestReadArtifactForCaptureValidatesBeforeRequest(t *testing.T) {
-	s := New(newFakeOpenSearchClient(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected request"); return nil, nil }), "evidence")
+	s := New(&opensearch.Client{}, "evidence")
 	for _, budget := range []int64{-1, 0, math.MaxInt64} {
 		r, e := s.ReadArtifactForCapture(context.Background(), "artifact_capture", evidencevo.QueryScope{}, budget)
 		if r.ReadBytes != 0 || !errors.Is(e, iartifactstore.ErrInvalidCaptureBudget) {

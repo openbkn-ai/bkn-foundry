@@ -3,7 +3,7 @@
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
-package opensearch
+package opensearch_test
 
 import (
 	"context"
@@ -16,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 type boundedTransport func(*http.Request) (*http.Response, error)
@@ -39,7 +42,7 @@ func TestGetDocumentBoundedLimitsAllResponses(t *testing.T) {
 		for _, size := range []int{16, 17, 1000000} {
 			t.Run(http.StatusText(status)+"/"+strconv.Itoa(size), func(t *testing.T) {
 				body := &trackedBody{Reader: strings.NewReader(strings.Repeat("x", size))}
-				c := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
+				c := testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: status, Body: body, ContentLength: 1, Header: make(http.Header)}, nil
 				})})
 				doc, n, err := c.GetDocumentBounded(context.Background(), "artifacts", "a", 16)
@@ -50,12 +53,12 @@ func TestGetDocumentBoundedLimitsAllResponses(t *testing.T) {
 				if n != want || body.read != want || !body.closed {
 					t.Fatalf("read=%d body=%d closed=%v", n, body.read, body.closed)
 				}
-				if size > 16 && !errors.Is(err, ErrResponseReadBudget) {
+				if size > 16 && !errors.Is(err, opensearch.ErrResponseReadBudget) {
 					t.Fatalf("expected budget error: %v", err)
 				}
 
 				if size > 16 {
-					var upstream *StatusError
+					var upstream *opensearch.StatusError
 					if got := errors.As(err, &upstream); got != (status != 200) {
 						t.Fatalf("oversized upstream status lost: status=%d err=%v", status, err)
 					}
@@ -63,7 +66,7 @@ func TestGetDocumentBoundedLimitsAllResponses(t *testing.T) {
 						t.Fatalf("unsafe or incorrect upstream status: %+v", upstream)
 					}
 				}
-				if size == 16 && errors.Is(err, ErrResponseReadBudget) {
+				if size == 16 && errors.Is(err, opensearch.ErrResponseReadBudget) {
 					t.Fatalf("exact size is within budget")
 				}
 				if len(doc.Source) != 0 {
@@ -74,17 +77,17 @@ func TestGetDocumentBoundedLimitsAllResponses(t *testing.T) {
 	}
 }
 func TestGetDocumentBoundedRejectsInvalidBudgetBeforeRequest(t *testing.T) {
-	c := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{Transport: boundedTransport(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected request"); return nil, nil })})
+	c := &opensearch.Client{}
 	for _, limit := range []int64{-1, 0, math.MaxInt64} {
 		_, n, e := c.GetDocumentBounded(context.Background(), "i", "a", limit)
-		if n != 0 || !errors.Is(e, ErrInvalidReadBudget) {
+		if n != 0 || !errors.Is(e, opensearch.ErrInvalidReadBudget) {
 			t.Fatalf("limit %d: %d %v", limit, n, e)
 		}
 	}
 }
 func TestGetDocumentBoundedSuccessfulExactResponse(t *testing.T) {
 	raw := `{"_source":{"n":9007199254740993},"_seq_no":2,"_primary_term":3}`
-	c := NewWithHTTPClient("http://example.test", AuthConfig{Enabled: true, Username: "reader", Password: "test"}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
+	c := testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{Enabled: true, Username: "reader", Password: "test"}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
 		u, p, ok := r.BasicAuth()
 		if r.Method != "GET" || r.URL.Path != "/i/_doc/a" || !ok || u != "reader" || p != "test" {
 			t.Fatal("incorrect read request")
@@ -99,14 +102,14 @@ func TestGetDocumentBoundedSuccessfulExactResponse(t *testing.T) {
 func TestGetDocumentBoundedPreservesReadAndCancellationErrors(t *testing.T) {
 	marker := errors.New("interrupted read")
 	body := &trackedBody{Reader: io.MultiReader(strings.NewReader("abc"), boundedErrorReader{marker})}
-	c := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{Transport: boundedTransport(func(*http.Request) (*http.Response, error) {
+	c := testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{}, &http.Client{Transport: boundedTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: body, Header: make(http.Header)}, nil
 	})})
 	_, n, e := c.GetDocumentBounded(context.Background(), "i", "a", 10)
 	if n != 3 || !errors.Is(e, marker) || !body.closed {
 		t.Fatalf("n=%d e=%v closed=%v", n, e, body.closed)
 	}
-	c = NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() })})
+	c = testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{}, &http.Client{Transport: boundedTransport(func(r *http.Request) (*http.Response, error) { return nil, r.Context().Err() })})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, n, e = c.GetDocumentBounded(ctx, "i", "a", 10)
@@ -130,7 +133,7 @@ func TestGetDocumentBoundedCancellationWhileReadingHTTPBody(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	client := New(server.URL, AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	done := make(chan error, 1)
 	go func() {
 		document, n, err := client.GetDocumentBounded(ctx, "i", "a", 100)
@@ -153,11 +156,11 @@ func TestGetDocumentBoundedCancellationWhileReadingHTTPBody(t *testing.T) {
 }
 func TestGetDocumentBoundedStatusErrorDoesNotExposeBody(t *testing.T) {
 	raw := "private source detail"
-	client := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{Transport: boundedTransport(func(*http.Request) (*http.Response, error) {
+	client := testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{}, &http.Client{Transport: boundedTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(raw)), Header: make(http.Header)}, nil
 	})})
 	_, n, err := client.GetDocumentBounded(context.Background(), "i", "a", 100)
-	var status *StatusError
+	var status *opensearch.StatusError
 	if n != int64(len(raw)) || !errors.As(err, &status) || status.StatusCode != 500 || strings.Contains(err.Error(), raw) || status.Body != "" {
 		t.Fatalf("invalid status or exposed response: bytes=%d", n)
 	}
@@ -169,7 +172,7 @@ func TestGetDocumentBoundedDoesNotFollowOrDrainRedirects(t *testing.T) {
 			t.Run(strconv.Itoa(status)+"/"+strconv.Itoa(size), func(t *testing.T) {
 				body := &trackedBody{Reader: strings.NewReader(strings.Repeat("x", size))}
 				calls, redirectChecks := 0, 0
-				client := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{
+				client := testopensearch.NewWithHTTPClient(t, "http://example.test", opensearch.AuthConfig{}, &http.Client{
 					CheckRedirect: func(*http.Request, []*http.Request) error { redirectChecks++; return nil },
 					Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
 						calls++
@@ -188,37 +191,16 @@ func TestGetDocumentBoundedDoesNotFollowOrDrainRedirects(t *testing.T) {
 					t.Fatalf("calls=%d redirect checks=%d read=%d counted=%d closed=%v source bytes=%d", calls, redirectChecks, body.read, n, body.closed, len(doc.Source))
 				}
 				if size > 10 {
-					if !errors.Is(err, ErrResponseReadBudget) {
+					if !errors.Is(err, opensearch.ErrResponseReadBudget) {
 						t.Fatalf("expected redirect body budget error: %v", err)
 					}
 				} else {
-					var statusErr *StatusError
+					var statusErr *opensearch.StatusError
 					if !errors.As(err, &statusErr) || statusErr.StatusCode != status {
 						t.Fatalf("expected redirect status error: %v", err)
 					}
 				}
 			})
 		}
-	}
-}
-
-func TestGetDocumentBoundedLeavesExistingRedirectPolicyUnchanged(t *testing.T) {
-	redirectChecks := 0
-	client := NewWithHTTPClient("http://example.test", AuthConfig{}, &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { redirectChecks++; return nil },
-		Transport: boundedTransport(func(r *http.Request) (*http.Response, error) {
-			if r.URL.Path == "/i/_doc/a" {
-				return &http.Response{StatusCode: 302, Body: io.NopCloser(strings.NewReader("redirect")), Header: http.Header{"Location": []string{"/target"}}}, nil
-			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"_source":{"legacy":true}}`)), Header: make(http.Header)}, nil
-		}),
-	})
-	_, _, _ = client.GetDocumentBounded(context.Background(), "i", "a", 100)
-	if redirectChecks != 0 {
-		t.Fatal("bounded read called shared redirect policy")
-	}
-	doc, err := client.GetDocument(context.Background(), "i", "a")
-	if err != nil || string(doc.Source) != `{"legacy":true}` || redirectChecks != 1 {
-		t.Fatalf("old API redirect behavior changed: checks=%d err=%v", redirectChecks, err)
 	}
 }

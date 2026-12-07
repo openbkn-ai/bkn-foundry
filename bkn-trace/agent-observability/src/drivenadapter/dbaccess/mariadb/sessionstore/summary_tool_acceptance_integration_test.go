@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/go-sql-driver/mysql"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/evidencesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
@@ -204,7 +205,7 @@ func TestSummaryToolAcceptance(t *testing.T) {
 		return raw
 	}
 	index := fmt.Sprintf("bkn-trace-tool-%d", time.Now().UnixNano())
-	osclient := opensearch.NewWithHTTPClient(endpoint, opensearch.AuthConfig{}, client)
+	osclient := testopensearch.NewWithHTTPClient(t, endpoint, opensearch.AuthConfig{}, client)
 	if err := opensearchprojection.New(osclient, index).EnsureBootstrap(ctx, index+"-v1"); err != nil {
 		t.Fatal(err)
 	}

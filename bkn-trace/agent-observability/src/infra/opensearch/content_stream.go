@@ -9,14 +9,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 // OpenContentJSON streams only a stored content_json string from an exact
@@ -31,17 +31,16 @@ func (c *Client) OpenContentJSON(ctx context.Context, index, id string, version,
 	if version <= 0 || maxBytes <= 0 || maxBytes > 32<<20 {
 		return nil, ErrInvalidReadBudget
 	}
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s?%s", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(id), url.Values{"filter_path": []string{"_source.content_json"}, "version": []string{strconv.FormatInt(version, 10)}}.Encode())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, err
+	request := opensearchapi.GetReq{
+		Index: strings.TrimLeft(index, "/"), ID: id,
+		Params: &opensearchapi.GetParams{
+			DebugParams: opensearchapi.DebugParams{
+				FilterPath: []string{"_source.content_json"},
+			},
+			Version: new(int(version)),
+		},
 	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	client := *c.httpClient
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+	resp, err := c.stream(ctx, http.MethodGet, request)
 	if err != nil {
 		return nil, err
 	}

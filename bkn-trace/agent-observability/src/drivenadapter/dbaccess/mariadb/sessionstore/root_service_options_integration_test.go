@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/evidencesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
@@ -113,7 +114,7 @@ func TestRootServiceOptionsIntegration(t *testing.T) {
 	}
 	defer deleteOwned(index + "-v1")
 	pitRecorder.openPath = "/" + index + "/_search/point_in_time"
-	osClient := opensearch.NewWithHTTPClient(endpoint, opensearch.AuthConfig{}, httpClient)
+	osClient := testopensearch.NewWithHTTPClient(t, endpoint, opensearch.AuthConfig{}, httpClient)
 	if err := opensearchprojection.New(osClient, index).EnsureBootstrap(ctx, index+"-v1"); err != nil {
 		t.Fatal(err)
 	}

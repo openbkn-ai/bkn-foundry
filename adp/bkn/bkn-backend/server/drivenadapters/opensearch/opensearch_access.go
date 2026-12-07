@@ -10,8 +10,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sync"
 
@@ -19,8 +19,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
-	"github.com/opensearch-project/opensearch-go/v2"
-	"github.com/opensearch-project/opensearch-go/v2/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 	attr "go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
@@ -36,7 +35,7 @@ var (
 
 type openSearchAccess struct {
 	appSetting *common.AppSetting
-	client     *opensearch.Client
+	client     *opensearchapi.Client
 }
 
 func NewOpenSearchAccess(appSetting *common.AppSetting) interfaces.OpenSearchAccess {
@@ -64,25 +63,17 @@ func (o *openSearchAccess) PutIndexTemplate(ctx context.Context, indexTemplateNa
 	}
 
 	// Create the index-template request.
-	req := opensearchapi.IndicesPutIndexTemplateRequest{
-		Name: indexTemplateName,
-		Body: bytes.NewBuffer(bodyBytes),
+	req := opensearchapi.IndicesPutIndexTemplateReq{
+		Name:       indexTemplateName,
+		BodyReader: bytes.NewBuffer(bodyBytes),
 	}
 
 	// Execute the index-template request.
-	res, err := req.Do(ctx, o.client)
+	_, err = o.client.Indices.PutIndexTemplate(ctx, req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Put index template failed")
 		return fmt.Errorf("failed to put index template %s: %w", indexTemplateName, err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	// Check the response status.
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Put index template response error")
-		return fmt.Errorf("put index template %s failed: %s, %s", indexTemplateName, res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -109,25 +100,17 @@ func (o *openSearchAccess) CreateIndex(ctx context.Context, indexName string, bo
 	}
 
 	// Create the index request.
-	req := opensearchapi.IndicesCreateRequest{
-		Index: indexName,
-		Body:  bytes.NewBuffer(bodyBytes),
+	req := opensearchapi.IndicesCreateReq{
+		Index:      indexName,
+		BodyReader: bytes.NewBuffer(bodyBytes),
 	}
 
 	// Execute the index request.
-	res, err := req.Do(ctx, o.client)
+	_, err = o.client.Indices.Create(ctx, req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Create index failed")
 		return fmt.Errorf("failed to create index %s: %w", indexName, err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	// Check the response status.
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Create index response error")
-		return fmt.Errorf("create index %s failed: %s, %s", indexName, res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -157,17 +140,16 @@ func (o *openSearchAccess) IndexExists(ctx context.Context, indexName string) (b
 	span.SetAttributes(attr.Key("index_name").String(indexName))
 
 	// Create the index-existence request.
-	req := opensearchapi.IndicesExistsRequest{
-		Index: []string{indexName},
+	req := opensearchapi.IndicesExistsReq{
+		Indices: []string{indexName},
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
-	if err != nil {
+	res, err := o.client.Indices.Exists(ctx, &req)
+	if res == nil {
 		span.SetStatus(codes.Error, "Check index existence failed")
 		return false, fmt.Errorf("failed to check index existence: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
 
 	// Determine index existence from the response status code.
 	// 200 - index exists.
@@ -193,24 +175,16 @@ func (o *openSearchAccess) DeleteIndex(ctx context.Context, indexName string) er
 	span.SetAttributes(attr.Key("index_name").String(indexName))
 
 	// Create the delete-index request.
-	req := opensearchapi.IndicesDeleteRequest{
-		Index: []string{indexName},
+	req := opensearchapi.IndicesDeleteReq{
+		Indices: []string{indexName},
 	}
 
 	// Execute the delete-index request.
-	res, err := req.Do(ctx, o.client)
+	_, err := o.client.Indices.Delete(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Delete index failed")
 		return fmt.Errorf("failed to delete index %s: %w", indexName, err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	// Check the response status.
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Delete index response error")
-		return fmt.Errorf("delete index %s failed: %s, %s", indexName, res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -242,26 +216,19 @@ func (o *openSearchAccess) InsertData(ctx context.Context, indexName string, doc
 	}
 
 	// Create the index request with the document ID.
-	req := opensearchapi.IndexRequest{
-		Index:      indexName,
-		DocumentID: docID,
-		Body:       bytes.NewReader(jsonData),
-		Refresh:    "true", // Refresh immediately so data is searchable.
+	req := opensearchapi.IndexReq{
+		Index:  indexName,
+		ID:     docID,
+		Body:   bytes.NewReader(jsonData),
+		Params: &opensearchapi.IndexParams{Refresh: "true"},
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
+	_, err = o.client.Doc.Index(ctx, req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Insert data failed")
 		return fmt.Errorf("failed to insert data with ID: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Insert data response error")
-		return fmt.Errorf("insert data with ID failed: %s, %s", res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -325,46 +292,17 @@ func (o *openSearchAccess) BulkInsertData(ctx context.Context, indexName string,
 	}
 
 	// Create the bulk request.
-	req := opensearchapi.BulkRequest{
-		Body:    &buf,
-		Refresh: "true",
+	req := opensearchapi.BulkReq{
+		Body:   &buf,
+		Params: &opensearchapi.BulkParams{Refresh: "true"},
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
+	_, err := o.client.Bulk(ctx, req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Bulk insert data failed")
 		return fmt.Errorf("failed to bulk insert data: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Bulk insert data response error")
-		return fmt.Errorf("bulk insert data failed: %s, %s", res.Status(), res.String())
-	}
-
-	resBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		span.SetStatus(codes.Error, "Read response body failed")
-		return fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	var resp struct {
-		Took   int             `json:"took"`
-		Errors bool            `json:"errors"`
-		Items  json.RawMessage `json:"items"`
-	}
-
-	if err := jsoncodec.Unmarshal(resBody, &resp); err != nil {
-		span.SetStatus(codes.Error, "Unmarshal response body failed")
-		return fmt.Errorf("failed to unmarshal response body: %w", err)
-	}
-
-	if resp.Errors {
-		span.SetStatus(codes.Error, "Bulk insert data item error")
-		return fmt.Errorf("bulk insert data failed: %s", resp.Items)
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -400,25 +338,17 @@ func (o *openSearchAccess) SearchData(ctx context.Context, indexName string, que
 	logger.Debug(string(queryJSON))
 
 	// Create the search request.
-	req := opensearchapi.SearchRequest{
-		Index: []string{indexName},
-		Body:  bytes.NewReader(queryJSON),
+	req := opensearchapi.SearchReq{
+		Indices:    []string{indexName},
+		BodyReader: bytes.NewReader(queryJSON),
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
+	res, err := o.client.Search(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Search data failed")
 		return nil, fmt.Errorf("failed to search data: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Search data response error")
-		return nil, fmt.Errorf("search data failed: %s, %s", res.Status(), res.String())
-	}
-
-	// Parse the response.
 	var searchResult struct {
 		Hits struct {
 			Hits []struct {
@@ -429,7 +359,7 @@ func (o *openSearchAccess) SearchData(ctx context.Context, indexName string, que
 		} `json:"hits"`
 	}
 
-	if err := json.NewDecoder(res.Body).Decode(&searchResult); err != nil {
+	if err := json.NewDecoder(res.RawBody()).Decode(&searchResult); err != nil {
 		span.SetStatus(codes.Error, "Decode search response failed")
 		return nil, fmt.Errorf("failed to decode search response: %w", err)
 	}
@@ -463,29 +393,20 @@ func (o *openSearchAccess) DeleteData(ctx context.Context, indexName string, doc
 		attr.Key("index_name").String(indexName),
 		attr.Key("doc_id").String(docID))
 
-	req := opensearchapi.DeleteRequest{
-		Index:      indexName,
-		DocumentID: docID,
-		Refresh:    "true", // Refresh immediately so deletions are visible.
+	req := opensearchapi.DeleteReq{
+		Index:  indexName,
+		ID:     docID,
+		Params: &opensearchapi.DeleteParams{Refresh: "true"},
 	}
 
-	res, err := req.Do(ctx, o.client)
+	res, err := o.client.Doc.Delete(ctx, req)
 	if err != nil {
+		if raw := res.Inspect().Response; raw != nil && raw.StatusCode == http.StatusNotFound {
+			return nil
+		}
 		span.SetStatus(codes.Error, "Delete data failed")
 		return fmt.Errorf("failed to delete data %s from index %s: %w", docID, indexName, err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		// A 404 means the document does not exist and is not treated as an error.
-		if res.StatusCode == 404 {
-			span.SetStatus(codes.Ok, "")
-			return nil
-		}
-		span.SetStatus(codes.Error, "Delete data response error")
-		return fmt.Errorf("delete data %s from index %s failed: %s, %s", docID, indexName, res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -536,25 +457,18 @@ func (o *openSearchAccess) BulkDeleteData(ctx context.Context, indexName string,
 	}
 
 	// Create the bulk request and refresh immediately so deletions are visible.
-	req := opensearchapi.BulkRequest{
-		Body:    &buf,
-		Refresh: "true", // Refresh immediately so deletions are visible.
+	req := opensearchapi.BulkReq{
+		Body:   &buf,
+		Params: &opensearchapi.BulkParams{Refresh: "true"},
 	}
 
 	// Execute the bulk-delete request.
-	res, err := req.Do(ctx, o.client)
-	if err != nil {
+	// BulkDeleteData reports request-level failures.
+	_, err := o.client.Bulk(ctx, req)
+	if _, partial := errors.AsType[*opensearchapi.PartialBulkError](err); err != nil && !partial {
 		span.SetStatus(codes.Error, "Bulk delete data failed")
 		return fmt.Errorf("failed to bulk delete data: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	// Check the response status.
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Bulk delete data response error")
-		return fmt.Errorf("bulk delete data failed: %s, %s", res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -573,34 +487,20 @@ func (o *openSearchAccess) Count(ctx context.Context, indexName string, query an
 	}
 
 	// Create the search request.
-	ignoreUnavailable := true
-	req := opensearchapi.CountRequest{
-		Index:             []string{indexName},
-		Body:              bytes.NewReader(queryJSON),
-		IgnoreUnavailable: &ignoreUnavailable,
+	req := opensearchapi.CountReq{
+		Indices:    []string{indexName},
+		BodyReader: bytes.NewReader(queryJSON),
+		Params:     &opensearchapi.CountParams{IgnoreUnavailable: new(true)},
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
+	res, err := o.client.Count(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Count failed")
 		return nil, fmt.Errorf("failed to Count: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Count response error")
-		return nil, fmt.Errorf("Count failed: %s, %s", res.Status(), res.String())
-	}
-
-	resBytes, err := io.ReadAll(res.Body)
-	if err != nil {
-		span.SetStatus(codes.Error, "Read response body failed")
-		return nil, err
-	}
-
 	span.SetStatus(codes.Ok, "")
-	return resBytes, nil
+	return res.Inspect().Response.RawBody(), nil
 }
 
 func (o *openSearchAccess) GetIndexStats(ctx context.Context, indexName string) (*interfaces.IndexStats, error) {
@@ -609,57 +509,26 @@ func (o *openSearchAccess) GetIndexStats(ctx context.Context, indexName string) 
 
 	span.SetAttributes(attr.Key("index_name").String(indexName))
 
-	req := opensearchapi.IndicesStatsRequest{
-		Index: []string{indexName},
+	req := opensearchapi.IndicesStatsReq{
+		Indices: []string{indexName},
 		Metric: []string{
 			"docs",
 			"store",
 		},
 	}
 
-	res, err := req.Do(ctx, o.client)
+	res, err := o.client.Indices.Stats(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Get index stats failed")
 		return nil, fmt.Errorf("failed to GetIndexStats: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Get index stats response error")
-		return nil, fmt.Errorf("GetIndexStats failed: %s, %s", res.Status(), res.String())
+	var stats interfaces.IndexStats
+	if docs := res.All.Total.Docs; docs != nil {
+		stats.DocCount = docs.Count
 	}
-
-	resBytes, err := io.ReadAll(res.Body)
-	if err != nil {
-		span.SetStatus(codes.Error, "Read response body failed")
-		return nil, err
+	if store := res.All.Total.Store; store != nil {
+		stats.StorageSize = store.SizeInBytes
 	}
-
-	// Parse the response.
-	var resp struct {
-		All struct {
-			Total struct {
-				Docs struct {
-					Count int64 `json:"count"`
-				} `json:"docs"`
-				Store struct {
-					SizeInBytes int64 `json:"size_in_bytes"`
-				} `json:"store"`
-			} `json:"total"`
-		} `json:"_all"`
-	}
-
-	err = jsoncodec.Unmarshal(resBytes, &resp)
-	if err != nil {
-		span.SetStatus(codes.Error, "Unmarshal GetIndexStats response failed")
-		return nil, fmt.Errorf("failed to unmarshal GetIndexStats response: %w", err)
-	}
-
-	stats := interfaces.IndexStats{
-		DocCount:    resp.All.Total.Docs.Count,
-		StorageSize: resp.All.Total.Store.SizeInBytes,
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return &stats, nil
 }
@@ -670,22 +539,15 @@ func (o *openSearchAccess) Refresh(ctx context.Context, indexName string) error 
 
 	span.SetAttributes(attr.Key("index_name").String(indexName))
 
-	req := opensearchapi.IndicesRefreshRequest{
-		Index: []string{indexName},
+	req := opensearchapi.IndicesRefreshReq{
+		Indices: []string{indexName},
 	}
 
-	res, err := req.Do(ctx, o.client)
+	_, err := o.client.Indices.Refresh(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Refresh failed")
-		return fmt.Errorf("failed to Refresh: %w", err)
+		return fmt.Errorf("failed to refresh index: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Refresh response error")
-		return fmt.Errorf("Refresh failed: %s, %s", res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }
@@ -705,24 +567,17 @@ func (o *openSearchAccess) DeleteByQuery(ctx context.Context, indexName string, 
 	}
 
 	// Create the delete request.
-	req := opensearchapi.DeleteByQueryRequest{
-		Index: []string{indexName},
-		Body:  bytes.NewReader(queryJSON),
+	req := opensearchapi.DeleteByQueryReq{
+		Indices:    []string{indexName},
+		BodyReader: bytes.NewReader(queryJSON),
 	}
 
 	// Execute the request.
-	res, err := req.Do(ctx, o.client)
+	_, err = o.client.DeleteByQuery(ctx, &req)
 	if err != nil {
 		span.SetStatus(codes.Error, "Delete by query failed")
 		return fmt.Errorf("failed to DeleteByQuery: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
-
-	if res.IsError() {
-		span.SetStatus(codes.Error, "Delete by query response error")
-		return fmt.Errorf("DeleteByQuery failed: %s, %s", res.Status(), res.String())
-	}
-
 	span.SetStatus(codes.Ok, "")
 	return nil
 }

@@ -23,7 +23,7 @@ import (
 
 func TestOpenSearchArtifactStoreIsIdempotentAndRejectsConflict(t *testing.T) {
 	backend := newArtifactBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	artifact := normalizedOpenSearchArtifact(t)
 
 	created, err := store.StoreArtifact(context.Background(), artifact)
@@ -63,7 +63,7 @@ func TestOpenSearchArtifactStoreRoundTripsScalarArrayAndObjectContentThroughCano
 	for index, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := newArtifactBackend()
-			store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+			store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 			artifact := normalizedOpenSearchArtifact(t)
 			artifact.ArtifactID = fmt.Sprintf("artifact_shape_%d", index)
 			artifact.Content = tt.content
@@ -125,7 +125,7 @@ func TestDecodeArtifactDocumentCanonicalizesPersistedTimestampOffsets(t *testing
 
 func TestOpenSearchArtifactStoreFailsClosedByOwnership(t *testing.T) {
 	backend := newArtifactBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	artifact := normalizedOpenSearchArtifact(t)
 	if _, err := store.StoreArtifact(context.Background(), artifact); err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestOpenSearchArtifactStoreFailsClosedByOwnership(t *testing.T) {
 
 func TestOpenSearchArtifactStorePersistsRecordScopeForNetworkBuilder(t *testing.T) {
 	backend := newArtifactBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	artifact := normalizedOpenSearchArtifact(t)
 	artifact.AccountID = "other-user"
 	artifact.AccountType = "user"
@@ -190,7 +190,7 @@ func TestOpenSearchArtifactStorePersistsRecordScopeForNetworkBuilder(t *testing.
 
 func TestOpenSearchArtifactListUsesOwnershipFiltersAndReturnFilter(t *testing.T) {
 	backend := newArtifactBackend()
-	store := New(newFakeOpenSearchClient(backend.roundTrip), "bkn-trace-evidence-test")
+	store := New(newFakeOpenSearchClient(t, backend.roundTrip), "bkn-trace-evidence-test")
 	owned := normalizedOpenSearchArtifact(t)
 	if _, err := store.StoreArtifact(context.Background(), owned); err != nil {
 		t.Fatal(err)

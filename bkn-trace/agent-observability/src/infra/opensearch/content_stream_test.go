@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-OpenBKN
 // Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
-package opensearch
+package opensearch_test
 
 import (
 	"context"
@@ -12,6 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
 func TestContentStreamEscapesTruncationAndBudget(t *testing.T) {
@@ -23,7 +26,7 @@ func TestContentStreamEscapesTruncationAndBudget(t *testing.T) {
 			}
 			_, _ = w.Write(raw)
 		}))
-		client := NewWithHTTPClient(server.URL, AuthConfig{}, server.Client())
+		client := testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client())
 		stream, err := client.OpenContentJSON(context.Background(), "i", "id", 2, int64(len(raw)))
 		if err != nil {
 			t.Fatal(err)
@@ -45,7 +48,7 @@ func TestContentStreamEscapesTruncationAndBudget(t *testing.T) {
 	}
 	for _, raw := range []string{`{"_source":{"content_json":"{}"}`, `{"_source":{"content_json":"{}`, `{"_source":{"content_json":"{}"}}x`, `{"_source":{"content_json":"\uD800x"}}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, raw) }))
-		client := NewWithHTTPClient(server.URL, AuthConfig{}, server.Client())
+		client := testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client())
 		stream, err := client.OpenContentJSON(context.Background(), "i", "id", 2, 1024)
 		if err == nil {
 			_, err = io.Copy(io.Discard, stream)
@@ -60,7 +63,7 @@ func TestContentStreamEscapesTruncationAndBudget(t *testing.T) {
 	raw := `{"_source":{"content_json":"\u003c\ud83d\ude00"}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, raw) }))
 	defer server.Close()
-	stream, err := NewWithHTTPClient(server.URL, AuthConfig{}, server.Client()).OpenContentJSON(context.Background(), "i", "id", 1, 1024)
+	stream, err := testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()).OpenContentJSON(context.Background(), "i", "id", 1, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}

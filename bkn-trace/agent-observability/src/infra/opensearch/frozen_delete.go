@@ -13,8 +13,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
+
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 // FrozenDocument identifies one concrete document version, never an alias-wide query.
@@ -61,15 +62,11 @@ func (c *Client) deleteFrozenBatch(ctx context.Context, documents []FrozenDocume
 			return err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/_bulk?refresh=true", &body)
-	if err != nil {
-		return err
+	request := opensearchapi.BulkReq{
+		Body:   &body,
+		Params: &opensearchapi.BulkParams{Refresh: "true"},
 	}
-	req.Header.Set("Content-Type", "application/x-ndjson")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	response, err := c.httpClient.Do(req)
+	response, err := c.stream(ctx, http.MethodPost, request)
 	if err != nil {
 		return err
 	}
@@ -137,18 +134,16 @@ func (c *Client) deleteFrozenBatch(ctx context.Context, documents []FrozenDocume
 // A CAS delete may report conflict for a document already removed by a prior
 // attempt. Confirm absence with a realtime, routed GET, never error-message text.
 func (c *Client) frozenDocumentAbsent(ctx context.Context, d FrozenDocument) (bool, error) {
-	query := url.Values{"realtime": {"true"}, "_source": {"false"}}
+	params := &opensearchapi.GetParams{Realtime: new(true), Source: "false"}
 	if d.Routing != "" {
-		query.Set("routing", d.Routing)
+		params.Routing = []string{d.Routing}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/"+url.PathEscape(d.Index)+"/_doc/"+url.PathEscape(d.ID)+"?"+query.Encode(), nil)
-	if err != nil {
-		return false, err
+	request := opensearchapi.GetReq{
+		Index:  d.Index,
+		ID:     d.ID,
+		Params: params,
 	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	response, err := c.httpClient.Do(req)
+	response, err := c.stream(ctx, http.MethodGet, request)
 	if err != nil {
 		return false, err
 	}

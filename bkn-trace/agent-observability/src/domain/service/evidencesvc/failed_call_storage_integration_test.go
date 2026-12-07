@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/ledgersvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/projectorsvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/sessionsvc"
@@ -255,7 +256,7 @@ func failedCallProjectionCheck(t *testing.T, ctx context.Context, db *sql.DB, st
 	if endpoint == "" {
 		return func(sessionvo.EvidenceSnapshot) {}
 	}
-	client := opensearch.New(endpoint, opensearch.AuthConfig{Enabled: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME") != "", Username: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME"), Password: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_PASSWORD")}, 10*time.Second)
+	client := testopensearch.New(t, endpoint, opensearch.AuthConfig{Enabled: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME") != "", Username: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_USERNAME"), Password: os.Getenv("BKN_TRACE_TEST_OPENSEARCH_PASSWORD")}, 10*time.Second)
 	alias := "failed-call-" + strings.ReplaceAll(name, "_", "-")
 	version := alias + "-v1"
 	sink := opensearchprojection.New(client, alias)

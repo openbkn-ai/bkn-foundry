@@ -13,6 +13,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 const MaxBoundedSearchBytes = 4 << 20
@@ -37,15 +39,11 @@ func (c *Client) SearchBounded(ctx context.Context, index string, query []byte, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/%s/_search", c.baseURL, strings.TrimLeft(index, "/")), bytes.NewReader(query))
-	if err != nil {
-		return nil, err
+	request := opensearchapi.SearchReq{
+		Indices:    []string{strings.TrimLeft(index, "/")},
+		BodyReader: bytes.NewReader(query),
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.stream(ctx, http.MethodPost, request)
 	if err != nil {
 		return nil, err
 	}

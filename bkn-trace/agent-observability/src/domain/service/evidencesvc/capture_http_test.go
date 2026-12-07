@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/sessionvo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchevidencestore"
@@ -71,7 +72,7 @@ func TestCaptureThroughBoundedHTTPStorePreservesWideIntegerAndTotalBudget(t *tes
 		_, _ = io.WriteString(w, strings.Repeat("x", 4096))
 	}))
 	defer server.Close()
-	artifacts := opensearchevidencestore.New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
+	artifacts := opensearchevidencestore.New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
 	limits := captureLimits()
 	limits.MaxResponseBytes = int64(len(body))
 	limits.MaxReadBytes = int64(len(body) + 11)
@@ -98,7 +99,7 @@ func TestCaptureHTTPIdentityMismatchIsRejectedAndAccounted(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; _, _ = io.WriteString(w, body) }))
 	defer server.Close()
-	store := opensearchevidencestore.New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
+	store := opensearchevidencestore.New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
 	limits := captureLimits()
 	limits.MaxResponseBytes = 1000
 	result, _, err := NewCaptureService(&captureSnapshotReader{snapshot: captureSnapshot()}, store).Capture(context.Background(), "int-a", evidencevo.QueryScope{}, limits)

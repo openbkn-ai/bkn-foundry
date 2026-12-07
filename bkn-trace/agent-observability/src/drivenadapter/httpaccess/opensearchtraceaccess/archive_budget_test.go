@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/service/archivesvc"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
@@ -50,7 +51,7 @@ func TestArchiveEnrichRejectsPayloadBudgets(t *testing.T) {
 			// Upstream JSON may legitimately leave HTML characters unescaped.
 			body := strings.ReplaceAll(string(raw), `\u003c`, "<")
 			requests := 0
-			client := opensearch.NewWithHTTPClient("http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
+			client := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
 				if !strings.HasSuffix(r.URL.Path, "/_search") {
 					t.Fatal("enrichment performed a destructive request")
@@ -91,7 +92,7 @@ func (b *archiveBudgetBody) Read(p []byte) (int, error) {
 func (*archiveBudgetBody) Close() error { return nil }
 func TestArchiveEnrichBoundsSearchResponse(t *testing.T) {
 	body := &archiveBudgetBody{remaining: archivesvc.MaxTraceArchiveResponseBytes + 100}
-	client := opensearch.NewWithHTTPClient("http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 200, Body: body}, nil })})
+	client := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 200, Body: body}, nil })})
 	got, err := NewArchiveStore(client, "traces").Enrich(context.Background(), frozenArchiveCandidate())
 	if got != nil || !errors.Is(err, archivesvc.ErrArchivePayloadTooLarge) {
 		t.Fatalf("got %d candidates, error %v", len(got), err)
@@ -106,7 +107,7 @@ func TestArchiveEnrichBoundsSearchResponse(t *testing.T) {
 }
 func TestArchiveEnrichPreservesMultipleSmallCandidatesAndCancellation(t *testing.T) {
 	raw, _ := json.Marshal(completeArchiveSearch())
-	client := opensearch.NewWithHTTPClient("http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
+	client := testopensearch.NewWithHTTPClient(t, "http://test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(raw)), nil })})
 	candidates := frozenArchiveCandidate()
 	second := candidates[0]
 	second.ID = "interaction-b"
@@ -124,7 +125,7 @@ func TestArchiveEnrichPreservesMultipleSmallCandidatesAndCancellation(t *testing
 
 func TestTraceArchiveEnrichmentPreservesFrozenJSONNumbersAndVerdictFields(t *testing.T) {
 	response, _ := json.Marshal(completeArchiveSearch())
-	client := opensearch.NewWithHTTPClient("http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(response)), nil })})
+	client := testopensearch.NewWithHTTPClient(t, "http://archive-test", opensearch.AuthConfig{}, &http.Client{Transport: archiveSafetyTransport(func(*http.Request) (*http.Response, error) { return archiveHTTP(string(response)), nil })})
 	payload := []byte(`{"interaction":{"interaction_id":"i","record_integrity_version":18446744073709551615,"stored_record_integrity":{"source_version":18446744073709551615,"applicable":false,"future":{"n":18446744073709551615}}},"call_facts":[{"trace_id":"trace-a"}]}`)
 	result, err := NewArchiveStore(client, "trace-read").Enrich(context.Background(), []archivesvc.Candidate{{ID: "i", Payload: payload}})
 	if err != nil || len(result) != 1 {

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchcoreprojection"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/drivenadapter/httpaccess/opensearchevidencestore"
@@ -40,7 +41,7 @@ func TestSummaryExecutionUsesAuthorizedArtifactOnlyReadWithoutLegacyTruncation(t
 		Scope: evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"}, SummaryOnly: true,
 		TraceIDs: []string{"trace-1"}, ConversationIDs: []string{"conv-1"}, Limit: 20,
 	}
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core", artifacts)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core", artifacts)
 	result, err := source.LoadExecutionProjection(context.Background(), query)
 	if err != nil || result.Truncated || len(result.Traces) != 1 || len(result.Artifacts) != 1 {
 		t.Fatalf("authorized receipt/artifacts must determine the summary: result=%+v err=%v", result, err)
@@ -82,7 +83,7 @@ func TestSummaryExecutionRetainsLegacyCompatibilityFallbacks(t *testing.T) {
 			if mode == "legacy_source" {
 				downstream = legacy
 			}
-			source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "core", downstream)
+			source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "core", downstream)
 			result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 				Scope: evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"}, SummaryOnly: mode != "ordinary", Limit: 20,
 			})
@@ -145,7 +146,7 @@ func TestSummaryExecutionHTTPPreservesTraceLessQuestionResultAndAvoidsLegacyFail
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second)
+	client := testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second)
 	source := opensearchcoreprojection.New(client, "core", opensearchevidencestore.New(client, "legacy"))
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope: evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"}, RequestID: "req-1", SummaryOnly: true, Limit: 20,
@@ -176,7 +177,7 @@ func TestSourceLimitsReceiptCandidatesToRequestedLimitPlusLookahead(t *testing.T
 	t.Cleanup(server.Close)
 
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 		nil,
 	)
@@ -207,7 +208,7 @@ func TestSourcePushesSelectedTraceAndConversationIDs(t *testing.T) {
 		_, _ = io.WriteString(w, `{"hits":{"hits":[]}}`)
 	}))
 	t.Cleanup(server.Close)
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
 	_, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope: evidencevo.QueryScope{}, Limit: 20,
 		TraceIDs: []string{"trace-1", "trace-2"}, ConversationIDs: []string{"conv-1", "conv-2"},
@@ -237,7 +238,7 @@ func TestSourceCollapsesBatchCandidatesPerSelectedTrace(t *testing.T) {
 		]}}`)
 	}))
 	t.Cleanup(server.Close)
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope:    evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"},
 		TraceIDs: []string{"trace-heavy", "trace-next"}, Limit: 40,
@@ -271,7 +272,7 @@ func TestSourceLimitsInteractionExpansionToCandidateBudget(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
 	if _, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope: evidencevo.QueryScope{AccountID: "user-1", AccountType: "user"},
 		Limit: 20,
@@ -359,7 +360,7 @@ func TestSourceBuildsAuthorizedExecutionProjectionFromCoreReceiptsAndArtifacts(t
 		},
 	}}}
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second),
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second),
 		"bkn-trace-core",
 		artifacts,
 	)
@@ -443,7 +444,7 @@ func TestRequestProjectionHydratesArtifactsByReceiptInteraction(t *testing.T) {
 		},
 	}}}
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
 	)
 
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
@@ -479,7 +480,7 @@ func TestSourceProjectsQueryArtifactAsDataQueryReference(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core",
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core",
 		artifactProjectionSource{result: iprojectionsource.Result{Artifacts: []evidencevo.EvidenceArtifact{{
 			ArtifactID: "query-1", ArtifactType: evidencevo.ArtifactTypeQuery,
 			RequestID: "req-query", TraceID: "11111111111111111111111111111111",
@@ -532,7 +533,7 @@ func TestSourceUsesManagedKnowledgeNetworksAsBusinessCandidates(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil,
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil,
 	)
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope: evidencevo.QueryScope{
@@ -588,7 +589,7 @@ func TestSourceProjectsAuthorizedInteractionForManagedBuilder(t *testing.T) {
 		},
 	}}}
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
 	)
 
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
@@ -629,7 +630,7 @@ func TestSourceReturnsCompleteInteractionWhenOneManagedNetworkMatches(t *testing
 	}))
 	t.Cleanup(server.Close)
 
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil)
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		InteractionID: "int-1",
 		Scope: evidencevo.QueryScope{AccessProfile: &evidencevo.AccessProfile{
@@ -668,7 +669,7 @@ func TestSourceUsesApplicationPrincipalAsTechnicalOwnerCandidate(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil,
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", nil,
 	)
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
 		Scope: evidencevo.QueryScope{
@@ -728,7 +729,7 @@ func TestSourceAuthorizesSelectedFirstInteractionOutsideRecentReceiptCap(t *test
 		Content: "第一轮问题", ObservedAt: "2026-09-06T00:59:00Z", AccountID: "user-1", AccountType: "user",
 	}}}}
 	source := opensearchcoreprojection.New(
-		opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
+		testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts,
 	)
 
 	result, err := source.LoadExecutionProjection(context.Background(), iprojectionsource.Query{
@@ -799,7 +800,7 @@ func TestSourceDelegatesArtifactOnlyProjectionWithCoreReceiptAuthorization(t *te
 	artifacts := &recordingArtifactProjectionSource{artifactResult: iprojectionsource.ArtifactResult{
 		Artifacts: []evidencevo.EvidenceArtifact{{ArtifactID: "artifact-terminal"}},
 	}}
-	source := opensearchcoreprojection.New(opensearch.New(server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts)
+	source := opensearchcoreprojection.New(testopensearch.New(t, server.URL, opensearch.AuthConfig{}, time.Second), "bkn-trace-core", artifacts)
 	result, err := source.LoadArtifactProjection(context.Background(), iprojectionsource.Query{
 		Scope:          evidencevo.QueryScope{AccountID: "acct-1", AccountType: "app"},
 		InteractionIDs: []string{"interaction-first"},

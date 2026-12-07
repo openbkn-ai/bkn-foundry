@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/internal/testopensearch"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/evidencevo"
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
@@ -113,7 +114,7 @@ func TestVerifyArtifactForIntegrityStreamsVersionsAndScope(t *testing.T) {
 				_, _ = w.Write(raw)
 			}))
 			defer server.Close()
-			store := New(opensearch.NewWithHTTPClient(server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
+			store := New(testopensearch.NewWithHTTPClient(t, server.URL, opensearch.AuthConfig{}, server.Client()), "evidence")
 			scope := evidencevo.QueryScope{AccountID: artifact.AccountID, AccountType: artifact.AccountType}
 			if mode == "scope" {
 				scope.AccountID = "foreign"

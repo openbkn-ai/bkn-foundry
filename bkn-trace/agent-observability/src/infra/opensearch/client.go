@@ -12,11 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 var (
@@ -84,9 +89,7 @@ func IsPermanentStatusError(err error) bool {
 }
 
 type Client struct {
-	baseURL    string
-	auth       AuthConfig
-	httpClient *http.Client
+	api *opensearchapi.Client
 }
 
 type AuthConfig struct {
@@ -95,52 +98,75 @@ type AuthConfig struct {
 	Password string
 }
 
-// New returns a client with its own connection pool. http.DefaultTransport is shared by the
-// whole process, and anything that closes its idle connections (httptest.Server.Close always
-// does) breaks a request that is just reusing one of them with "http: CloseIdleConnections
-// called".
-func New(baseURL string, auth AuthConfig, timeout time.Duration) *Client {
-	return NewWithHTTPClient(baseURL, auth, &http.Client{
-		Timeout:   timeout,
-		Transport: ownTransport(),
-	})
+// New creates a Trace adapter for the configured OpenSearch endpoint.
+func New(endpoint string, auth AuthConfig) (*Client, error) {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, errors.New("opensearch endpoint must be an absolute HTTP or HTTPS URL")
+	}
+	if (parsed.Path != "" && parsed.Path != "/") || parsed.User != nil || parsed.ForceQuery ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("opensearch endpoint must contain only a scheme, host and optional port")
+	}
+
+	port := 80
+	if parsed.Scheme == "https" {
+		port = 443
+	}
+	if value := parsed.Port(); value != "" {
+		port, err = strconv.Atoi(value)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, errors.New("opensearch endpoint port is invalid")
+		}
+	}
+	host := parsed.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	config := rest.OpenSearchClientConfig{
+		Protocol: parsed.Scheme,
+		Host:     host,
+		Port:     port,
+	}
+	if auth.Enabled {
+		config.Username = auth.Username
+		config.Password = auth.Password
+	}
+	api := rest.NewOpenSearchClient(config)
+	if api == nil {
+		return nil, errors.New("initialize opensearch SDK client")
+	}
+	return NewWithClient(api), nil
 }
 
-// ownTransport clones the default transport, keeping its proxy, dial and TLS settings.
-func ownTransport() http.RoundTripper {
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		return base.Clone()
-	}
-	return nil
+// NewWithClient wraps an existing SDK client. Closing the adapter closes the SDK client.
+func NewWithClient(api *opensearchapi.Client) *Client {
+	return &Client{api: api}
 }
 
-func NewWithHTTPClient(baseURL string, auth AuthConfig, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
+func (c *Client) Close() {
+	if c != nil && c.api != nil {
+		_ = c.api.Close()
 	}
-	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		auth:       auth,
-		httpClient: httpClient,
+}
+
+func (c *Client) stream(ctx context.Context, method string, req opensearch.Request) (*http.Response, error) {
+	request, err := req.GetRequest(method)
+	if err != nil {
+		return nil, err
 	}
+	return c.api.Client.Stream(request.WithContext(ctx))
 }
 
 // ReadAdmissionMetrics reads the OpenSearch node filesystem and JVM stats.
 // Missing or non-positive totals are errors: a caller must not turn an
 // unavailable health source into a fabricated healthy budget.
 func (c *Client) ReadAdmissionMetrics(ctx context.Context) (AdmissionMetrics, error) {
-	if c == nil || strings.TrimSpace(c.baseURL) == "" {
+	if c == nil || c.api == nil {
 		return AdmissionMetrics{}, errors.New("opensearch client is not configured")
 	}
-	requestURL := fmt.Sprintf("%s/_nodes/stats/jvm,fs", c.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return AdmissionMetrics{}, fmt.Errorf("create opensearch admission metrics request: %w", err)
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
+	request := opensearchapi.NodesStatsReq{Metric: []string{"jvm", "fs"}}
+	resp, err := c.stream(ctx, http.MethodGet, request)
 	if err != nil {
 		return AdmissionMetrics{}, fmt.Errorf("execute opensearch admission metrics request: %w", err)
 	}
@@ -220,26 +246,11 @@ func (c *Client) EnsureTraceTimestampPipeline(ctx context.Context, name string, 
 	if err != nil {
 		return fmt.Errorf("encode trace timestamp pipeline: %w", err)
 	}
-	requestURL := fmt.Sprintf("%s/_ingest/pipeline/%s", c.baseURL, url.PathEscape(name))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create trace timestamp pipeline request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute trace timestamp pipeline request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read trace timestamp pipeline response: %w", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("opensearch trace timestamp pipeline failed with status %d: %s", resp.StatusCode, string(responseBody))
+	resp, err := c.api.Ingest.PutPipeline(ctx, opensearchapi.IngestPutPipelineReq{
+		ID: name, BodyReader: bytes.NewReader(body),
+	})
+	if err := responseError("put trace timestamp pipeline", resp.Inspect().Response, err); err != nil {
+		return err
 	}
 
 	indexSettings := map[string]string{"index.default_pipeline": name}
@@ -247,15 +258,10 @@ func (c *Client) EnsureTraceTimestampPipeline(ctx context.Context, name string, 
 	if err != nil {
 		return fmt.Errorf("encode trace index default pipeline setting: %w", err)
 	}
-	settingsURL := fmt.Sprintf("%s/%s/_settings", c.baseURL, url.PathEscape(traceIndex))
-	settingsStatus, settingsBody, err := c.putIndexSettings(ctx, settingsURL, indexSettingsBody)
-	if err != nil {
-		return err
-	}
-	// On a fresh installation create the exact Trace index before the Collector
-	// sends its first document. This preserves any generic SS4O template's
-	// mappings while avoiding a second, higher-priority settings-only template.
-	if settingsStatus == http.StatusNotFound {
+	err = c.putIndexSettings(ctx, traceIndex, indexSettingsBody)
+	var status *StatusError
+	if errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+		// Create the exact Trace index before the Collector writes its first document.
 		indexDefinition, err := json.Marshal(map[string]any{"settings": indexSettings})
 		if err != nil {
 			return fmt.Errorf("encode trace index default pipeline definition: %w", err)
@@ -263,122 +269,51 @@ func (c *Client) EnsureTraceTimestampPipeline(ctx context.Context, name string, 
 		if err := c.EnsureIndex(ctx, traceIndex, indexDefinition); err != nil {
 			return fmt.Errorf("create trace index default pipeline: %w", err)
 		}
-		settingsStatus, settingsBody, err = c.putIndexSettings(ctx, settingsURL, indexSettingsBody)
-		if err != nil {
-			return err
-		}
-		if settingsStatus < http.StatusOK || settingsStatus >= http.StatusMultipleChoices {
-			return fmt.Errorf("opensearch trace index default pipeline retry failed with status %d: %s", settingsStatus, string(settingsBody))
-		}
-		return nil
+		return c.putIndexSettings(ctx, traceIndex, indexSettingsBody)
 	}
-	if settingsStatus < http.StatusOK || settingsStatus >= http.StatusMultipleChoices {
-		return fmt.Errorf("opensearch trace index default pipeline setting failed with status %d: %s", settingsStatus, string(settingsBody))
-	}
-	return nil
+	return err
 }
 
-// deleteLegacyTraceTimestampTemplate removes the settings-only template used
-// by the first index-level repair implementation. It could suppress matching
-// SS4O mappings because OpenSearch applies only the highest-priority template.
+// deleteLegacyTraceTimestampTemplate removes the legacy settings-only template,
+// which could suppress matching SS4O mappings.
 func (c *Client) deleteLegacyTraceTimestampTemplate(ctx context.Context) {
-	requestURL := fmt.Sprintf("%s/_index_template/bkn-trace-timestamp-default", c.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, requestURL, nil)
-	if err != nil {
-		return
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return
-	}
-	_ = body
+	_, _ = c.api.Indices.DeleteIndexTemplate(ctx, opensearchapi.IndicesDeleteIndexTemplateReq{
+		Name: "bkn-trace-timestamp-default",
+	})
 }
 
-func (c *Client) putIndexSettings(ctx context.Context, requestURL string, body []byte) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, fmt.Errorf("create trace index default pipeline setting request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("execute trace index default pipeline setting request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, nil, fmt.Errorf("read trace index default pipeline setting response: %w", err)
-	}
-	return resp.StatusCode, responseBody, nil
+func (c *Client) putIndexSettings(ctx context.Context, index string, body []byte) error {
+	resp, err := c.api.Indices.PutSettings(ctx, &opensearchapi.IndicesPutSettingsReq{
+		Indices: []string{index}, BodyReader: bytes.NewReader(body),
+	})
+	return responseError("trace index default pipeline setting", resp.Inspect().Response, err)
 }
 
 func (c *Client) Search(ctx context.Context, index string, query []byte) ([]byte, error) {
-	url := fmt.Sprintf("%s/%s/_search", c.baseURL, strings.TrimLeft(index, "/"))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(query))
-	if err != nil {
-		return nil, fmt.Errorf("create opensearch search request: %w", err)
+	resp, err := c.api.Search(ctx, &opensearchapi.SearchReq{
+		Indices: []string{strings.TrimLeft(index, "/")}, BodyReader: bytes.NewReader(query),
+	})
+	raw := resp.Inspect().Response
+	var partial *opensearchapi.PartialSearchError
+	if errors.As(err, &partial) {
+		// Preserve the original search response for callers that inspect shard outcomes.
+		return raw.HijackBody(), nil
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
+	if err := responseError("search", raw, err); err != nil {
+		return nil, err
 	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("execute opensearch search request: %w", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read opensearch search response: %w", err)
-	}
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("opensearch search failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	return body, nil
+	return raw.HijackBody(), nil
 }
 
 // DeleteByQuery is used only after an archive bundle has been verified. The
 // caller provides a frozen identity filter; it must never be a moving cutoff.
 func (c *Client) DeleteByQuery(ctx context.Context, index string, query []byte) error {
-	requestURL := fmt.Sprintf("%s/%s/_delete_by_query?conflicts=proceed&refresh=true&wait_for_completion=true", c.baseURL, strings.TrimLeft(index, "/"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(query))
-	if err != nil {
-		return fmt.Errorf("create opensearch delete-by-query request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	response, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute opensearch delete-by-query request: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("read opensearch delete-by-query response: %w", err)
-	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("opensearch delete-by-query failed with status %d: %s", response.StatusCode, string(body))
+	resp, err := c.api.DeleteByQuery(ctx, &opensearchapi.DeleteByQueryReq{
+		Indices: []string{strings.TrimLeft(index, "/")}, BodyReader: bytes.NewReader(query),
+		Params: &opensearchapi.DeleteByQueryParams{Conflicts: "proceed", Refresh: "true", WaitForCompletion: new(true)},
+	})
+	if err := responseError("delete-by-query", resp.Inspect().Response, err); err != nil {
+		return err
 	}
 	var result struct {
 		TimedOut  *bool              `json:"timed_out"`
@@ -388,7 +323,7 @@ func (c *Client) DeleteByQuery(ctx context.Context, index string, query []byte) 
 		Failed    *int64             `json:"failed"`
 		Failures  *[]json.RawMessage `json:"failures"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := json.Unmarshal(resp.Body, &result); err != nil {
 		return fmt.Errorf("decode delete-by-query result: %w", err)
 	}
 	if result.TimedOut == nil || result.Total == nil || result.Deleted == nil || result.Conflicts == nil || result.Failures == nil {
@@ -401,163 +336,101 @@ func (c *Client) DeleteByQuery(ctx context.Context, index string, query []byte) 
 }
 
 func (c *Client) IndexDocument(ctx context.Context, index string, documentID string, body []byte) ([]byte, error) {
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(strings.TrimLeft(documentID, "/")))
-	return c.putDocument(ctx, requestURL, body)
+	return c.putDocument(ctx, index, documentID, body, nil)
 }
 
 func (c *Client) IndexDocumentVersion(
-	ctx context.Context,
-	index string,
-	documentID string,
-	version uint64,
-	body []byte,
+	ctx context.Context, index, documentID string, version uint64, body []byte,
 ) ([]byte, error) {
-	requestURL := fmt.Sprintf(
-		"%s/%s/_doc/%s?version=%d&version_type=external",
-		c.baseURL,
-		strings.TrimLeft(index, "/"),
-		url.PathEscape(strings.TrimLeft(documentID, "/")),
-		version,
-	)
-	return c.putDocument(ctx, requestURL, body)
+	if version > math.MaxInt {
+		return nil, errors.New("opensearch external document version exceeds signed integer range")
+	}
+	return c.putDocument(ctx, index, documentID, body, &opensearchapi.IndexParams{
+		Version: new(int(version)), VersionType: "external",
+	})
 }
 
 func (c *Client) MultiGetDocuments(
-	ctx context.Context,
-	index string,
-	documentIDs []string,
+	ctx context.Context, index string, documentIDs []string,
 ) ([]MultiGetDocument, error) {
-	body, err := json.Marshal(map[string]any{"ids": documentIDs})
+	body, err := json.Marshal(struct {
+		IDs []string `json:"ids"`
+	}{IDs: documentIDs})
 	if err != nil {
 		return nil, fmt.Errorf("encode opensearch multi-get request: %w", err)
 	}
-	requestURL := fmt.Sprintf(
-		"%s/%s/_mget", c.baseURL, strings.TrimLeft(index, "/"),
-	)
-	req, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, requestURL, bytes.NewReader(body),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create opensearch multi-get request: %w", err)
+	resp, err := c.api.MGet(ctx, opensearchapi.MGetReq{
+		Index: strings.TrimLeft(index, "/"), BodyReader: bytes.NewReader(body),
+	})
+	if err := responseError("multi-get", resp.Inspect().Response, err); err != nil {
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("execute opensearch multi-get request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read opensearch multi-get response: %w", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf(
-			"opensearch multi-get failed with status %d: %s",
-			resp.StatusCode, string(responseBody),
-		)
-	}
-	var response struct {
-		Documents []struct {
-			ID     string          `json:"_id"`
-			Found  bool            `json:"found"`
-			Source json.RawMessage `json:"_source"`
-		} `json:"docs"`
-	}
-	if err := json.Unmarshal(responseBody, &response); err != nil {
-		return nil, fmt.Errorf("decode opensearch multi-get response: %w", err)
-	}
-	documents := make([]MultiGetDocument, 0, len(response.Documents))
-	for _, document := range response.Documents {
-		documents = append(documents, MultiGetDocument{
-			ID: document.ID, Found: document.Found, Source: document.Source,
-		})
+	documents := make([]MultiGetDocument, 0, len(resp.Docs))
+	for _, item := range resp.Docs {
+		switch item.Type() {
+		case opensearchapi.MGetRespItemGetResultType:
+			doc, err := item.GetResult()
+			if err != nil {
+				return nil, err
+			}
+			documents = append(documents, MultiGetDocument{ID: doc.ID, Found: doc.Found, Source: doc.Source})
+		case opensearchapi.MGetRespItemMultiGetErrorType:
+			doc, err := item.MultiGetError()
+			if err != nil {
+				return nil, err
+			}
+			documents = append(documents, MultiGetDocument{ID: doc.ID})
+		default:
+			return nil, errors.New("opensearch multi-get response contains an unknown document result")
+		}
 	}
 	return documents, nil
 }
 
 func (c *Client) CreateDocument(ctx context.Context, index string, documentID string, body []byte) ([]byte, error) {
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s?op_type=create", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(strings.TrimLeft(documentID, "/")))
-	return c.putDocument(ctx, requestURL, body)
+	return c.putDocument(ctx, index, documentID, body, &opensearchapi.IndexParams{OpType: "create"})
 }
 
 func (c *Client) UpdateDocument(ctx context.Context, index string, documentID string, body []byte, seqNo, primaryTerm int64) ([]byte, error) {
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s?if_seq_no=%s&if_primary_term=%s", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(strings.TrimLeft(documentID, "/")), strconv.FormatInt(seqNo, 10), strconv.FormatInt(primaryTerm, 10))
-	return c.putDocument(ctx, requestURL, body)
+	return c.putDocument(ctx, index, documentID, body, &opensearchapi.IndexParams{
+		IfSeqNo: new(int(seqNo)), IfPrimaryTerm: new(int(primaryTerm)),
+	})
 }
 
 func (c *Client) GetDocument(ctx context.Context, index string, documentID string) (Document, error) {
-	requestURL := fmt.Sprintf("%s/%s/_doc/%s", c.baseURL, strings.TrimLeft(index, "/"), url.PathEscape(strings.TrimLeft(documentID, "/")))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return Document{}, fmt.Errorf("create opensearch get request: %w", err)
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return Document{}, fmt.Errorf("execute opensearch get request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return Document{}, fmt.Errorf("read opensearch get response: %w", err)
-	}
-	if resp.StatusCode == http.StatusNotFound {
+	resp, err := c.api.Doc.Get(ctx, opensearchapi.GetReq{
+		Index: strings.TrimLeft(index, "/"), ID: strings.TrimLeft(documentID, "/"),
+	})
+	raw := resp.Inspect().Response
+	if raw != nil && raw.StatusCode == http.StatusNotFound {
 		return Document{}, ErrDocumentNotFound
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return Document{}, fmt.Errorf("opensearch get failed with status %d: %s", resp.StatusCode, string(body))
+	if err := responseError("get", raw, err); err != nil {
+		return Document{}, err
 	}
-	var response struct {
-		Source      json.RawMessage `json:"_source"`
-		SeqNo       int64           `json:"_seq_no"`
-		PrimaryTerm int64           `json:"_primary_term"`
+	doc := Document{Source: resp.Source}
+	if resp.SeqNo != nil {
+		doc.SeqNo = *resp.SeqNo
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		return Document{}, fmt.Errorf("decode opensearch get response: %w", err)
+	if resp.PrimaryTerm != nil {
+		doc.PrimaryTerm = *resp.PrimaryTerm
 	}
-	return Document{Source: response.Source, SeqNo: response.SeqNo, PrimaryTerm: response.PrimaryTerm}, nil
+	return doc, nil
 }
 
-func (c *Client) putDocument(ctx context.Context, requestURL string, body []byte) ([]byte, error) {
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create opensearch index request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("execute opensearch index request: %w", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read opensearch index response: %w", err)
-	}
-
-	if resp.StatusCode == http.StatusConflict {
+func (c *Client) putDocument(ctx context.Context, index, id string, body []byte, params *opensearchapi.IndexParams) ([]byte, error) {
+	resp, err := c.api.Doc.Index(ctx, opensearchapi.IndexReq{
+		Index: strings.TrimLeft(index, "/"), ID: strings.TrimLeft(id, "/"),
+		Body: bytes.NewReader(body), Params: params,
+	})
+	raw := resp.Inspect().Response
+	if raw != nil && raw.StatusCode == http.StatusConflict {
 		return nil, ErrVersionConflict
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, &StatusError{
-			Operation: "index", StatusCode: resp.StatusCode, Body: string(respBody),
-		}
+	if err := responseError("index", raw, err); err != nil {
+		return nil, err
 	}
-
-	return respBody, nil
+	return raw.HijackBody(), nil
 }
 
 func (c *Client) EnsureIndex(ctx context.Context, index string, mapping []byte) error {
@@ -569,35 +442,12 @@ func (c *Client) EnsureIndex(ctx context.Context, index string, mapping []byte) 
 		return c.ensureMapping(ctx, index, mapping)
 	}
 
-	url := fmt.Sprintf("%s/%s", c.baseURL, strings.TrimLeft(index, "/"))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(mapping))
-	if err != nil {
-		return fmt.Errorf("create opensearch create-index request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute opensearch create-index request: %w", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read opensearch create-index response: %w", err)
-	}
-
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return nil
-	}
-	if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(body), "resource_already_exists_exception") {
+	resp, err := c.api.Indices.Create(ctx, opensearchapi.IndicesCreateReq{
+		Index: strings.TrimLeft(index, "/"), BodyReader: bytes.NewReader(mapping),
+	})
+	raw := resp.Inspect().Response
+	if raw != nil && raw.StatusCode == http.StatusBadRequest &&
+		responseErrorType(raw.RawBody()) == "resource_already_exists_exception" {
 		var definition struct {
 			Mappings json.RawMessage `json:"mappings"`
 		}
@@ -609,8 +459,7 @@ func (c *Client) EnsureIndex(ctx context.Context, index string, mapping []byte) 
 		}
 		return c.ensureMapping(ctx, index, mapping)
 	}
-
-	return fmt.Errorf("opensearch create-index failed with status %d: %s", resp.StatusCode, string(body))
+	return responseError("create-index", raw, err)
 }
 
 // EnsureMapping additively applies the mapping portion of an index definition
@@ -622,26 +471,18 @@ func (c *Client) EnsureMapping(ctx context.Context, index string, indexDefinitio
 
 // GetMappings reads each concrete target's mappings without modifying an alias.
 func (c *Client) GetMappings(ctx context.Context, index string) (map[string]json.RawMessage, error) {
-	requestURL := fmt.Sprintf("%s/%s/_mapping", c.baseURL, url.PathEscape(strings.TrimLeft(index, "/")))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create opensearch mapping read request: %w", err)
+	resp, err := c.api.Indices.GetMapping(ctx, &opensearchapi.IndicesGetMappingReq{
+		Indices: []string{strings.TrimLeft(index, "/")},
+	})
+	raw := resp.Inspect().Response
+	if err := responseError("mapping read", raw, err); err != nil {
+		return nil, err
 	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("execute opensearch mapping read request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("opensearch mapping read failed with status %d", resp.StatusCode)
-	}
+	// Archive validation needs the original mapping, including fields outside the SDK model.
 	var payload map[string]struct {
 		Mappings json.RawMessage `json:"mappings"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(raw.RawBody(), &payload); err != nil {
 		return nil, fmt.Errorf("decode opensearch mappings: %w", err)
 	}
 	if len(payload) == 0 {
@@ -658,84 +499,45 @@ func (c *Client) GetMappings(ctx context.Context, index string) (map[string]json
 }
 
 func (c *Client) AliasExists(ctx context.Context, alias string) (bool, error) {
-	return c.resourceExists(ctx, http.MethodGet, "_alias/"+strings.TrimLeft(alias, "/"))
+	resp, err := c.api.Indices.GetAlias(ctx, &opensearchapi.IndicesGetAliasReq{
+		Name: []string{strings.TrimLeft(alias, "/")},
+	})
+	return resourceExists(resp.Inspect().Response, err)
 }
 
 func (c *Client) IndexExists(ctx context.Context, index string) (bool, error) {
-	return c.resourceExists(ctx, http.MethodHead, strings.TrimLeft(index, "/"))
+	resp, err := c.api.Indices.Exists(ctx, &opensearchapi.IndicesExistsReq{
+		Indices: []string{strings.TrimLeft(index, "/")},
+	})
+	return resourceExists(resp, err)
 }
 
-func (c *Client) resourceExists(ctx context.Context, method, resource string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/"+resource, nil)
-	if err != nil {
-		return false, fmt.Errorf("create opensearch existence request: %w", err)
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return false, fmt.Errorf("execute opensearch existence request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		return true, nil
-	}
-	if resp.StatusCode == http.StatusNotFound {
+func resourceExists(resp *opensearch.Response, err error) (bool, error) {
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, fmt.Errorf("read opensearch existence response: %w", err)
+	if err := responseError("existence check", resp, err); err != nil {
+		return false, err
 	}
-	return false, fmt.Errorf("opensearch existence check failed with status %d: %s", resp.StatusCode, string(body))
+	return true, nil
 }
 
 func (c *Client) CountDocuments(ctx context.Context, index string) (uint64, error) {
-	body, err := c.Search(ctx, index, []byte(`{"size":0,"track_total_hits":true}`))
-	if err != nil {
+	resp, err := c.api.Count(ctx, &opensearchapi.CountReq{Indices: []string{strings.TrimLeft(index, "/")}})
+	if err := responseError("count", resp.Inspect().Response, err); err != nil {
 		return 0, err
 	}
-	var response struct {
-		Hits struct {
-			Total struct {
-				Value uint64 `json:"value"`
-			} `json:"total"`
-		} `json:"hits"`
+	if resp.Count < 0 {
+		return 0, errors.New("opensearch count returned a negative result")
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		return 0, fmt.Errorf("decode opensearch count response: %w", err)
-	}
-	return response.Hits.Total.Value, nil
+	return uint64(resp.Count), nil
 }
 
 func (c *Client) RefreshIndex(ctx context.Context, index string) error {
-	requestURL := fmt.Sprintf(
-		"%s/%s/_refresh", c.baseURL, strings.TrimLeft(index, "/"),
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, nil)
-	if err != nil {
-		return fmt.Errorf("create opensearch refresh request: %w", err)
-	}
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute opensearch refresh request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read opensearch refresh response: %w", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf(
-			"opensearch refresh failed with status %d: %s",
-			resp.StatusCode, string(body),
-		)
-	}
-	return nil
+	resp, err := c.api.Indices.Refresh(ctx, &opensearchapi.IndicesRefreshReq{
+		Indices: []string{strings.TrimLeft(index, "/")},
+	})
+	return responseError("refresh", resp.Inspect().Response, err)
 }
 
 func (c *Client) SwitchAlias(ctx context.Context, alias, index string) error {
@@ -748,28 +550,8 @@ func (c *Client) SwitchAlias(ctx context.Context, alias, index string) error {
 	if err != nil {
 		return err
 	}
-	requestURL := c.baseURL + "/_aliases"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create opensearch alias request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute opensearch alias request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read opensearch alias response: %w", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("opensearch alias switch failed with status %d: %s", resp.StatusCode, string(responseBody))
-	}
-	return nil
+	resp, err := c.api.Indices.UpdateAliases(ctx, &opensearchapi.IndicesUpdateAliasesReq{BodyReader: bytes.NewReader(body)})
+	return responseError("alias switch", resp.Inspect().Response, err)
 }
 
 func (c *Client) ensureMapping(ctx context.Context, index string, indexDefinition []byte) error {
@@ -783,26 +565,40 @@ func (c *Client) ensureMapping(ctx context.Context, index string, indexDefinitio
 		return fmt.Errorf("opensearch index definition is missing mappings")
 	}
 
-	requestURL := fmt.Sprintf("%s/%s/_mapping", c.baseURL, strings.TrimLeft(index, "/"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(definition.Mappings))
+	resp, err := c.api.Indices.PutMapping(ctx, &opensearchapi.IndicesPutMappingReq{
+		Indices: []string{strings.TrimLeft(index, "/")}, BodyReader: bytes.NewReader(definition.Mappings),
+	})
+	return responseError("update-mapping", resp.Inspect().Response, err)
+}
+
+func responseError(operation string, resp *opensearch.Response, err error) error {
+	if resp != nil && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices) {
+		return &StatusError{
+			Operation: operation, StatusCode: resp.StatusCode, Type: responseErrorType(resp.RawBody()),
+		}
+	}
+	if errors.Is(err, opensearch.ErrJSONUnmarshalBody) {
+		return fmt.Errorf("opensearch %s: %w", operation, opensearch.ErrJSONUnmarshalBody)
+	}
 	if err != nil {
-		return fmt.Errorf("create opensearch update-mapping request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.auth.Enabled {
-		req.SetBasicAuth(c.auth.Username, c.auth.Password)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("execute opensearch update-mapping request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("read opensearch update-mapping response: %w", err)
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("opensearch update-mapping failed with status %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("opensearch %s: %w", operation, err)
 	}
 	return nil
+}
+
+func responseErrorType(raw []byte) string {
+	var result struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &result) != nil || len(result.Error.Type) > 128 {
+		return ""
+	}
+	for _, r := range result.Error.Type {
+		if r != '_' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return ""
+		}
+	}
+	return result.Error.Type
 }

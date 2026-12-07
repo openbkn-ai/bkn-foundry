@@ -17,7 +17,8 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
-	"github.com/opensearch-project/opensearch-go/v2"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 	. "github.com/smartystreets/goconvey/convey"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/ontology-query/server/common"
@@ -43,19 +44,18 @@ func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-func MockNewOpenSearchAccess(appSetting *common.AppSetting, transport *mockTransport) (*openSearchAccess, *mockTransport) {
+func MockNewOpenSearchAccess(t *testing.T, appSetting *common.AppSetting, transport *mockTransport) (*openSearchAccess, *mockTransport) {
 	if transport == nil {
 		transport = &mockTransport{}
 	}
 
-	// Create OpenSearch client configuration with a custom Transport.
-	cfg := opensearch.Config{
-		Addresses: []string{"http://localhost:9200"},
-		Transport: transport,
+	t.Helper()
+	t.Setenv("OPENSEARCH_GO_ROUTER", "false")
+	client, err := opensearchapi.NewClient(opensearchapi.Config{Client: opensearch.Config{Transport: transport, DisableRetry: true}})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	client, _ := opensearch.NewClient(cfg)
-
+	t.Cleanup(func() { _ = client.Close() })
 	osa := &openSearchAccess{
 		appSetting: appSetting,
 		client:     client,
@@ -67,7 +67,7 @@ func MockNewOpenSearchAccess(appSetting *common.AppSetting, transport *mockTrans
 func Test_openSearchAccess_CreateIndex(t *testing.T) {
 	Convey("test CreateIndex\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "PUT")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -97,7 +97,7 @@ func Test_openSearchAccess_CreateIndex(t *testing.T) {
 		})
 
 		Convey("CreateIndex Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -108,7 +108,7 @@ func Test_openSearchAccess_CreateIndex(t *testing.T) {
 		})
 
 		Convey("CreateIndex Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -128,7 +128,7 @@ func Test_openSearchAccess_IndexExists(t *testing.T) {
 		appSetting := &common.AppSetting{}
 
 		Convey("IndexExists Success - exists\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					So(req.Method, ShouldEqual, "HEAD")
 					So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -146,7 +146,7 @@ func Test_openSearchAccess_IndexExists(t *testing.T) {
 		})
 
 		Convey("IndexExists Success - not exists\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 404,
@@ -161,7 +161,7 @@ func Test_openSearchAccess_IndexExists(t *testing.T) {
 		})
 
 		Convey("IndexExists Failed - HTTP error\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -173,7 +173,7 @@ func Test_openSearchAccess_IndexExists(t *testing.T) {
 		})
 
 		Convey("IndexExists Failed - other status code\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 500,
@@ -192,7 +192,7 @@ func Test_openSearchAccess_IndexExists(t *testing.T) {
 func Test_openSearchAccess_DeleteIndex(t *testing.T) {
 	Convey("test DeleteIndex\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "DELETE")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -210,7 +210,7 @@ func Test_openSearchAccess_DeleteIndex(t *testing.T) {
 		})
 
 		Convey("DeleteIndex Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -221,7 +221,7 @@ func Test_openSearchAccess_DeleteIndex(t *testing.T) {
 		})
 
 		Convey("DeleteIndex Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -239,7 +239,7 @@ func Test_openSearchAccess_DeleteIndex(t *testing.T) {
 func Test_openSearchAccess_InsertData(t *testing.T) {
 	Convey("test InsertData\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "PUT")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -269,7 +269,7 @@ func Test_openSearchAccess_InsertData(t *testing.T) {
 		})
 
 		Convey("InsertData Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -280,7 +280,7 @@ func Test_openSearchAccess_InsertData(t *testing.T) {
 		})
 
 		Convey("InsertData Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -302,7 +302,7 @@ func Test_openSearchAccess_UpdateData(t *testing.T) {
 
 		Convey("UpdateData sends a partial update and reports the result\n", func() {
 			var sent map[string]any
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					So(req.Method, ShouldEqual, "POST")
 					So(req.URL.Path, ShouldEqual, "/test-index/_update/doc1")
@@ -324,7 +324,7 @@ func Test_openSearchAccess_UpdateData(t *testing.T) {
 		})
 
 		Convey("UpdateData reports noop when a script leaves the document untouched\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 200,
@@ -339,7 +339,7 @@ func Test_openSearchAccess_UpdateData(t *testing.T) {
 		})
 
 		Convey("UpdateData maps a missing document to ErrDocumentNotFound\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 404,
@@ -353,7 +353,7 @@ func Test_openSearchAccess_UpdateData(t *testing.T) {
 		})
 
 		Convey("UpdateData Failed - response error\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -368,7 +368,7 @@ func Test_openSearchAccess_UpdateData(t *testing.T) {
 		})
 
 		Convey("UpdateData Failed - HTTP error\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -390,7 +390,7 @@ func Test_openSearchAccess_BulkIndexDocuments(t *testing.T) {
 
 		Convey("BulkIndexDocuments writes index actions under the explicit IDs\n", func() {
 			var lines []string
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					So(req.Method, ShouldEqual, "POST")
 					So(req.URL.Path, ShouldEqual, "/_bulk")
@@ -421,7 +421,7 @@ func Test_openSearchAccess_BulkIndexDocuments(t *testing.T) {
 		})
 
 		Convey("BulkIndexDocuments skips an empty batch\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					t.Fatal("no request expected for an empty batch")
 					return nil, nil
@@ -431,19 +431,29 @@ func Test_openSearchAccess_BulkIndexDocuments(t *testing.T) {
 		})
 
 		Convey("BulkIndexDocuments fails when an item fails\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			const response = `{"errors":true,"items":[
+				{"index":{"_index":"results-index","_id":"exec_1_0","status":201,"result":"created"}},
+				{"index":{"_index":"results-index","_id":"exec_1_1","status":400,
+					"error":{"type":"mapper_parsing_exception","reason":"source-details-fixture"}}}
+			]}`
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
-						StatusCode: 200,
-						Body:       io.NopCloser(strings.NewReader(`{"errors": true, "items": [{"index": {"status": 400}}]}`)),
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(response)),
 					}, nil
 				},
 			})
-			So(osa.BulkIndexDocuments(testCtx, "results-index", docs), ShouldNotBeNil)
+			err := osa.BulkIndexDocuments(testCtx, "results-index", docs)
+			partial, ok := errors.AsType[*opensearchapi.PartialBulkError](err)
+			So(ok, ShouldBeTrue)
+			So(partial.SucceededCount, ShouldEqual, 1)
+			So(partial.FailedItems, ShouldHaveLength, 1)
+			So(err.Error(), ShouldNotContainSubstring, "source-details-fixture")
 		})
 
 		Convey("BulkIndexDocuments Failed - response error\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 500,
@@ -463,7 +473,7 @@ func Test_openSearchAccess_DeleteByQuery(t *testing.T) {
 
 		Convey("DeleteByQuery skips conflicts, tolerates missing indices and reports the count\n", func() {
 			var sent map[string]any
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					So(req.Method, ShouldEqual, "POST")
 					So(req.URL.Path, ShouldEqual, "/ontology_action_executions_*/_delete_by_query")
@@ -487,7 +497,7 @@ func Test_openSearchAccess_DeleteByQuery(t *testing.T) {
 		})
 
 		Convey("DeleteByQuery on a missing index deletes nothing\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 404,
@@ -501,7 +511,7 @@ func Test_openSearchAccess_DeleteByQuery(t *testing.T) {
 		})
 
 		Convey("DeleteByQuery reports item failures\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 200,
@@ -515,7 +525,7 @@ func Test_openSearchAccess_DeleteByQuery(t *testing.T) {
 		})
 
 		Convey("DeleteByQuery Failed - response error\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 500,
@@ -532,7 +542,7 @@ func Test_openSearchAccess_DeleteByQuery(t *testing.T) {
 func Test_openSearchAccess_BulkInsertData(t *testing.T) {
 	Convey("test BulkInsertData\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "POST")
 				So(req.URL.Path, ShouldEqual, "/_bulk")
@@ -573,7 +583,7 @@ func Test_openSearchAccess_BulkInsertData(t *testing.T) {
 		})
 
 		Convey("BulkInsertData Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -584,7 +594,7 @@ func Test_openSearchAccess_BulkInsertData(t *testing.T) {
 		})
 
 		Convey("BulkInsertData Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -597,25 +607,21 @@ func Test_openSearchAccess_BulkInsertData(t *testing.T) {
 			So(err, ShouldNotBeNil)
 		})
 
-		Convey("BulkInsertData Failed - errors in response\n", func() {
-			osa4, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		Convey("BulkInsertData returns the SDK partial failure", func() {
+			const response = `{"errors":true,"items":[{"index":{"_id":"test-1","status":400,"error":{"type":"mapper_parsing_exception","reason":"source-details-fixture"}}}]}`
+			failingAccess, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
-					bulkResponse := map[string]any{
-						"took":   10,
-						"errors": true,
-						"items":  []any{map[string]any{"error": "bulk error"}},
-					}
-					respBytes, _ := json.Marshal(bulkResponse)
-
 					return &http.Response{
-						StatusCode: 200,
-						Body:       io.NopCloser(bytes.NewReader(respBytes)),
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(response)),
 					}, nil
 				},
 			})
-
-			err := osa4.BulkInsertData(testCtx, "test-index", dataList)
+			err := failingAccess.BulkInsertData(testCtx, "test-index", dataList)
 			So(err, ShouldNotBeNil)
+			_, partial := errors.AsType[*opensearchapi.PartialBulkError](err)
+			So(partial, ShouldBeTrue)
+			So(err.Error(), ShouldNotContainSubstring, "source-details-fixture")
 		})
 	})
 }
@@ -623,7 +629,7 @@ func Test_openSearchAccess_BulkInsertData(t *testing.T) {
 func Test_openSearchAccess_SearchData(t *testing.T) {
 	Convey("test SearchData\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "POST")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -681,7 +687,7 @@ func Test_openSearchAccess_SearchData(t *testing.T) {
 		})
 
 		Convey("SearchData Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -693,7 +699,7 @@ func Test_openSearchAccess_SearchData(t *testing.T) {
 		})
 
 		Convey("SearchData Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -708,7 +714,7 @@ func Test_openSearchAccess_SearchData(t *testing.T) {
 		})
 
 		Convey("SearchData Failed - decode error\n", func() {
-			osa4, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa4, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 200,
@@ -727,7 +733,7 @@ func Test_openSearchAccess_SearchData(t *testing.T) {
 func Test_openSearchAccess_DeleteData(t *testing.T) {
 	Convey("test DeleteData\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "DELETE")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -746,7 +752,7 @@ func Test_openSearchAccess_DeleteData(t *testing.T) {
 		})
 
 		Convey("DeleteData Success - not found (404)\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 404,
@@ -760,7 +766,7 @@ func Test_openSearchAccess_DeleteData(t *testing.T) {
 		})
 
 		Convey("DeleteData Failed - HTTP error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -771,7 +777,7 @@ func Test_openSearchAccess_DeleteData(t *testing.T) {
 		})
 
 		Convey("DeleteData Failed - other error status\n", func() {
-			osa4, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa4, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 500,
@@ -789,7 +795,7 @@ func Test_openSearchAccess_DeleteData(t *testing.T) {
 func Test_openSearchAccess_BulkDeleteData(t *testing.T) {
 	Convey("test BulkDeleteData\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "POST")
 				So(req.URL.Path, ShouldEqual, "/_bulk")
@@ -814,7 +820,7 @@ func Test_openSearchAccess_BulkDeleteData(t *testing.T) {
 		})
 
 		Convey("BulkDeleteData Failed - marshal error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					// Return an error after reading the request body to simulate a serialization issue.
 					return nil, errors.New("marshal error")
@@ -826,7 +832,7 @@ func Test_openSearchAccess_BulkDeleteData(t *testing.T) {
 		})
 
 		Convey("BulkDeleteData Failed - HTTP error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -837,7 +843,7 @@ func Test_openSearchAccess_BulkDeleteData(t *testing.T) {
 		})
 
 		Convey("BulkDeleteData Failed - response error\n", func() {
-			osa4, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa4, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -855,7 +861,7 @@ func Test_openSearchAccess_BulkDeleteData(t *testing.T) {
 func Test_openSearchAccess_Count(t *testing.T) {
 	Convey("test Count\n", t, func() {
 		appSetting := &common.AppSetting{}
-		osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+		osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 			roundTripFunc: func(req *http.Request) (*http.Response, error) {
 				So(req.Method, ShouldEqual, "POST")
 				So(req.URL.Path, ShouldContainSubstring, "test-index")
@@ -898,7 +904,7 @@ func Test_openSearchAccess_Count(t *testing.T) {
 		})
 
 		Convey("Count Failed - HTTP error\n", func() {
-			osa2, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa2, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return nil, errors.New("network error")
 				},
@@ -910,7 +916,7 @@ func Test_openSearchAccess_Count(t *testing.T) {
 		})
 
 		Convey("Count Failed - response error\n", func() {
-			osa3, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa3, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
 						StatusCode: 400,
@@ -933,7 +939,7 @@ func Test_openSearchAccess_PutMapping(t *testing.T) {
 
 		Convey("PutMapping sends PUT /<index>/_mapping with the body\n", func() {
 			var gotBody string
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					So(req.Method, ShouldEqual, "PUT")
 					So(req.URL.Path, ShouldEqual, "/test-index/_mapping")
@@ -947,7 +953,7 @@ func Test_openSearchAccess_PutMapping(t *testing.T) {
 		})
 
 		Convey("PutMapping reports a conflicting mapping\n", func() {
-			osa, _ := MockNewOpenSearchAccess(appSetting, &mockTransport{
+			osa, _ := MockNewOpenSearchAccess(t, appSetting, &mockTransport{
 				roundTripFunc: func(req *http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error": "mapper_parsing_exception"}`))}, nil
 				},
