@@ -2061,7 +2061,7 @@ select 'whatif_builder_prompt', 1,
 
 ## 查询（read_data 的参数）
 - 每条查询包含：name（简短的英文标识符，脚本中以 data["name"] 读取）、step（为路径的哪一步读取）、purpose（以规范的业务用语说明读取的内容，如“这三个型号尚未交付的订单行”；探查查询同样写明读取的内容；不写字段名，也不使用“看一眼”“先数一下”之类的口语；页面将其显示在路径对应步骤的下方）和 query。总计最多 10 条，其中供脚本读取（进入模型）的最多 6 条，其余为探查查询。
-- query 仅 RETURN 所需的列，并用 AS 指定简短列名。未写 LIMIT 时自动最多读取 10000 行，达到上限即报错。平台 Cypher 不支持 LIKE，WITH 之后不能再 MATCH，列表写作 IN [''a'',''b'']。除「## 变更对象」一节给出的变更对象外，查询不带 $参数（页面不为其他参数传入取值）：需要限定的范围写成 MATCH 的路径，按参数筛选在脚本中进行。
+- query 仅 RETURN 所需的列，并用 AS 指定简短列名。未写 LIMIT 时自动最多读取 10000 行，达到上限即报错。平台 Cypher 不支持 LIKE，WITH 之后不能再 MATCH，列表写作 IN [''a'',''b'']。除「## 变更对象」一节给出的变更对象（$objects）外，查询只能再带一种 $参数：$查询名__列名，即另一条查询读到的某一列的取值（如 WHERE s.segment_id IN $links__sid：页面先读查询 links，把 sid 列的取值去重后作为列表传入；只能放在 IN 的右侧）。一步要从前面查询读到的对象接着读时就这样写，不要把读到的编码抄进查询，否则换成其他对象后就会算错。其他参数页面不为其传入取值：需要限定的范围写成 MATCH 的路径，按参数筛选在脚本中进行。
 - 只读取与本次变更相关的行：数据量大的对象类（如物料清单、库存、各类明细）不要整表读取，应从变更涉及的对象出发，沿路径上的关系 MATCH 过去（如从未交付的订单经产品到其物料清单行），这样读取到的仅为相关行。不要将样例中看到的编码写入查询，否则会遗漏其他对象。
 
 ## 模型的组成（try_model 的参数）
@@ -2099,7 +2099,7 @@ select 'whatif_builder_prompt', 1,
 
 ## 查询（read_data 的参数）
 - 每条查询包含：name（简短的英文标识符，脚本中以 data["name"] 读取）、step（为路径的哪一步读取）、purpose（以规范的业务用语说明读取的内容，如“这三个型号尚未交付的订单行”；探查查询同样写明读取的内容；不写字段名，也不使用“看一眼”“先数一下”之类的口语；页面将其显示在路径对应步骤的下方）和 query。总计最多 10 条，其中供脚本读取（进入模型）的最多 6 条，其余为探查查询。
-- query 仅 RETURN 所需的列，并用 AS 指定简短列名。未写 LIMIT 时自动最多读取 10000 行，达到上限即报错。平台 Cypher 不支持 LIKE，WITH 之后不能再 MATCH，列表写作 IN [''a'',''b'']。除「## 变更对象」一节给出的变更对象外，查询不带 $参数（页面不为其他参数传入取值）：需要限定的范围写成 MATCH 的路径，按参数筛选在脚本中进行。
+- query 仅 RETURN 所需的列，并用 AS 指定简短列名。未写 LIMIT 时自动最多读取 10000 行，达到上限即报错。平台 Cypher 不支持 LIKE，WITH 之后不能再 MATCH，列表写作 IN [''a'',''b'']。除「## 变更对象」一节给出的变更对象（$objects）外，查询只能再带一种 $参数：$查询名__列名，即另一条查询读到的某一列的取值（如 WHERE s.segment_id IN $links__sid：页面先读查询 links，把 sid 列的取值去重后作为列表传入；只能放在 IN 的右侧）。一步要从前面查询读到的对象接着读时就这样写，不要把读到的编码抄进查询，否则换成其他对象后就会算错。其他参数页面不为其传入取值：需要限定的范围写成 MATCH 的路径，按参数筛选在脚本中进行。
 - 只读取与本次变更相关的行：数据量大的对象类（如物料清单、库存、各类明细）不要整表读取，应从变更涉及的对象出发，沿路径上的关系 MATCH 过去（如从未交付的订单经产品到其物料清单行），这样读取到的仅为相关行。不要将样例中看到的编码写入查询，否则会遗漏其他对象。
 
 ## 模型的组成（try_model 的参数）
@@ -2136,7 +2136,7 @@ When the message has a "## Model to build on" section, start from that model: ke
 
 ## Queries (the input of read_data)
 - Each has a name (a short English identifier, read in the script as data["name"]), step (which step of the path it is read for), purpose (what it reads, in standard business terms, such as "the undelivered order lines of these three models"; exploratory queries state what they read too; no field names, and no casual notes such as "quick look" or "count first"; the page draws it under that step of the path) and query. At most 10 in all, of which those the script reads (that go into the model) at most 6, the rest exploratory queries.
-- query RETURNs only the columns needed, with short column names given by AS. Without LIMIT at most 10000 rows are read, and reaching that is an error. Platform Cypher does not support LIKE, cannot MATCH after WITH, and writes lists as IN [''a'',''b'']. Apart from the changed objects given in a "## Changed objects" section, queries take no $parameters (the page passes values for no other parameter): write the scope to keep to as the MATCH path, and filter by parameters in the script.
+- query RETURNs only the columns needed, with short column names given by AS. Without LIMIT at most 10000 rows are read, and reaching that is an error. Platform Cypher does not support LIKE, cannot MATCH after WITH, and writes lists as IN [''a'',''b'']. Apart from the changed objects given in a "## Changed objects" section ($objects), a query may take one other kind of $parameter: $<query>__<column>, the values one column of another query read (as in WHERE s.segment_id IN $links__sid: the page reads query links first and passes the values of its sid column, each once, as a list; only on the right of IN). Write it so when a step reads on from the objects an earlier query read; do not copy codes read into a query, or it goes wrong once run for other objects. The page passes values for no other parameter: write the scope to keep to as the MATCH path, and filter by parameters in the script.
 - Read only the rows that concern this change: do not read whole object types that hold a lot of data (such as bills of materials, stock, detail lines of all kinds); start from the objects the change touches and MATCH along the relations of the path (such as from the undelivered orders through the product to its bill of materials lines), so that only the rows concerned are read. Do not write codes seen in the samples into queries; that misses other objects.
 
 ## What the model is made of (the input of try_model)
@@ -2183,7 +2183,7 @@ select 'whatif_builder',
         where p.f_prompt_id = 'whatif_builder_prompt'
           and p.f_name = '沙盘推演模型构建默认提示词' and p.f_current_version = 1
           and p.f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
-          and sha2(v.f_content, 256) = 'b2217c86b6e1fe85fd46a55c3c70fbbcdb1bc6899dadfcd112f3daf5b3515fd0'
+          and sha2(v.f_content, 256) = 'e44478f5296c0266fcd3a26b2c01b4ebeb8d587d3eda652671b12148a6e36f58'
           and v.f_source_language = 'zh-CN'
           and v.f_version = 1 and v.f_create_user = '266c6a42-6131-4d62-8f39-853e7093701c'
     ) then '沙盘推演模型构建' else null end,

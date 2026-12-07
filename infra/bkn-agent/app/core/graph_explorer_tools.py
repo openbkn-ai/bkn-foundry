@@ -1768,7 +1768,13 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
             Optional[list[str]],
             Field(
                 max_length=WHATIF_OBJECTS_MAX,
-                description="The codes of the objects the user names for the what-if, as they wrote them; leave out when none.",
+                description=(
+                    "The codes of the objects the user names for the what-if: values of the property that identifies"
+                    " them (their key, such as P-64077), as the network writes them. When the user names an object"
+                    " otherwise than by its code (a name, a short name or a description), look its code up first with"
+                    " search_instances, or query_instances on the what-if's object type, and give the code found, never"
+                    " the name; ask the user when a name fits several. Leave out when none."
+                ),
             ),
         ] = None,
     ) -> str:
@@ -1777,7 +1783,8 @@ def _tools(run: builtin_tools.Run) -> list[StructuredTool]:
         analysis path to a figure. The page lays out the path from the question;
         the user checks it in the card and has the model built there. Only for a
         question asked in an analysis, once per answer. Query nothing for the
-        question and work out no figure: the what-if does. Answer in a sentence
+        question (except looking up the codes of objects named otherwise than by
+        code) and work out no figure: the what-if does. Answer in a sentence
         or two that the path is being laid out in the new what-if, to check there,
         that what to change in it is said here, and that it is built there."""
         listed = _canvas(run).analysis_cards

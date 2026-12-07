@@ -19,7 +19,7 @@ import aiohttp
 
 from app.auth import caller_token
 from app.config import config
-from app.core.whatif import spec
+from app.core.whatif import chain, spec
 from app.commons.i18n import whatif as wi
 
 CONCURRENCY = 3
@@ -104,9 +104,11 @@ class SandboxError(Exception):
     the last two are not the model's to fix.
     """
 
-    def __init__(self, message: str, kind: str):
+    def __init__(self, message: str, kind: str, reason: str | None = None):
         super().__init__(message)
         self.kind = kind
+        # The error itself, without the output the script printed before it (in the message).
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -233,30 +235,38 @@ class _QueryFailed(Exception):
 
 
 async def read_data(caller: Caller, kn_id: str, queries: dict[str, str], parameters: dict | None = None) -> dict:
-    """Reads every query, a few at once, each with the same `parameters`; refuses one that may
-    have been cut. Returns {"rows": {name: count}, "data": {name: rows}, "read_at": when the
-    reading started, in milliseconds}."""
-    problems = spec.query_problems(queries)
+    """Reads every query, a few at once, each with the same `parameters`; one that names the
+    values another read (chain) once that one has, with them. Refuses one that may have been
+    cut. Returns {"rows": {name: count}, "data": {name: rows}, "read_at": when the reading
+    started, in milliseconds}."""
+    problems = spec.query_problems(queries) or chain.problems(queries)
     if problems:
         raise SandboxError("\n".join(problems), "query")
     gate = asyncio.Semaphore(CONCURRENCY)
     read_at = int(time.time() * 1000)
+    data: dict[str, list[dict]] = {}
+
+    async def run(text: str, given: dict | None) -> tuple[list[dict], bool]:
+        return await cypher(caller, kn_id, text, given)
 
     async def read_one(name: str, query: str) -> tuple[str, list[dict]]:
-        text, capped = spec.limited(query)
         async with gate:
             try:
-                rows, cut = await cypher(caller, kn_id, text, parameters)
+                rows, full = await chain.read_query(run, name, query, parameters, data)
+            except chain.Unbound as error:
+                raise SandboxError(str(error), "query") from None
             except (_QueryFailed, aiohttp.ClientError, TimeoutError) as error:
                 raise SandboxError(wi.text("compute.read_data.1", name=name, error=error), "query") from None
-        if cut or (capped and len(rows) >= spec.ROW_CAP):
+        if full:
             raise SandboxError(
                 wi.text("compute.read_data.2", name=name, len=len(rows)),
                 "query",
             )
         return name, rows
 
-    read = await asyncio.gather(*(read_one(name, query) for name, query in queries.items()))
+    for wave in chain.waves(queries):
+        data.update(await asyncio.gather(*(read_one(name, queries[name]) for name in wave)))
+    read = [(name, data[name]) for name in queries]
     total = sum(len(rows) for _, rows in read)
     if total > spec.TOTAL_ROWS_MAX:
         raise SandboxError(wi.text("compute.read_data.3", total=total, TOTAL_ROWS_MAX=spec.TOTAL_ROWS_MAX), "query")
@@ -310,7 +320,7 @@ async def run_script(caller: Caller, code: str, data: dict, values: dict) -> dic
         raise SandboxError(wi.text("compute.run_script.10"), "sandbox")
     if isinstance(outcome.get("error"), str):
         before = wi.text("compute.run_script.11", item=output[:1500]) if output.strip() else ""
-        raise SandboxError(wi.text("compute.run_script.12", error=outcome['error'], before=before), "script")
+        raise SandboxError(wi.text("compute.run_script.12", error=outcome['error'], before=before), "script", outcome["error"])
     result = spec.result_of(outcome.get("result"))
     if isinstance(result, str):
         raise SandboxError(result, "result")
