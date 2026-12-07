@@ -241,6 +241,33 @@ func TestFeaturesOfThePaidImageAreAbsentWithoutIt(t *testing.T) {
 	}
 }
 
+// A metric version names what runs on its own: the read of its context is not resolved to a
+// version of the network, which may have deprecated the metric since.
+func TestMetricContextIsReadFromTheBranchNotTheNetworkVersion(t *testing.T) {
+	versions := &fakeVersions{}
+	f := newFixture(t, versions)
+	var readBranch string
+	f.access.SetMetricExecutionContextReader(func(ctx context.Context, knID, branch, metricID string, version int) (*interfaces.ObjectMetricExecutionContextV1, error) {
+		if account, _ := ctx.Value(binterfaces.ACCOUNT_INFO_KEY).(binterfaces.AccountInfo); account.ID != "user-1" {
+			t.Fatalf("metric context read as %+v, want the caller", account)
+		}
+		readBranch = branch
+		root := &interfaces.ObjectMetricRecordV1{}
+		root.Definition.ID, root.Definition.Version = metricID, version
+		return &interfaces.ObjectMetricExecutionContextV1{Root: root}, nil
+	})
+	pin, _ := interfaces.NewKNVersionPin("4", "")
+	ctx := interfaces.WithKNVersionPin(callerContext(), pin)
+
+	executionContext, err := f.access.GetObjectMetricExecutionContext(ctx, "kn-1", interfaces.MAIN_BRANCH, "m-1", 1)
+	if err != nil || executionContext.Root.Definition.ID != "m-1" {
+		t.Fatalf("GetObjectMetricExecutionContext = %+v, %v", executionContext, err)
+	}
+	if readBranch != binterfaces.MAIN_BRANCH || len(versions.resolved) != 0 {
+		t.Fatalf("read branch %q after %d network version resolutions; want main and none", readBranch, len(versions.resolved))
+	}
+}
+
 func TestProxyResolution(t *testing.T) {
 	f := newFixture(t, nil)
 	_, err := f.access.ResolveKnowledgeNetworkProxy(callerContext(), interfaces.TrustedProxyBinding{KNID: "kn-1", Branch: "feature"})

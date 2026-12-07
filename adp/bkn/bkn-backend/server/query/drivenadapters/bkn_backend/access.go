@@ -475,7 +475,9 @@ func (a *Access) GetRelationTypePathsBaseOnSource(ctx context.Context, knID stri
 
 // GetObjectMetricExecutionContext loads one immutable object-metric version together with its
 // complete, version-pinned dependency closure. The reader authorizes metric query_data for the
-// caller.
+// caller. Metrics keep versions of their own, so the metric version alone names what runs: the
+// read is not resolved to a version of the network, and a metric that a later network version
+// deprecates still runs at the version the caller asks for.
 func (a *Access) GetObjectMetricExecutionContext(ctx context.Context, knID string, branch string,
 	metricID string, version int) (*interfaces.ObjectMetricExecutionContextV1, error) {
 	a.mu.RLock()
@@ -484,16 +486,8 @@ func (a *Access) GetObjectMetricExecutionContext(ctx context.Context, knID strin
 	if reader == nil {
 		return nil, fmt.Errorf("object metric execution context is not available in this edition")
 	}
-	var executionContext *interfaces.ObjectMetricExecutionContextV1
-	err := a.read(modelingContext(ctx), knID, mainIfDefault(branch), func(bctx context.Context, resolved *binterfaces.KNResolvedBranch) error {
-		var err error
-		executionContext, err = reader(bctx, knID, resolved.Branch, metricID, version)
-		return err
-	})
+	executionContext, err := reader(modelingContext(ctx), knID, mainIfDefault(branch), metricID, version)
 	if err != nil {
-		if _, isKNVersionChanged := err.(*interfaces.KNVersionChangedError); isKNVersionChanged {
-			return nil, err
-		}
 		status, source := refusal(ctx, err)
 		return nil, queryError(ctx, status, oerrors.OntologyQuery_Metric_InternalError_QueryFailed, source)
 	}
