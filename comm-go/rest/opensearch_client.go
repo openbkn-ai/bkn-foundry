@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
 	"github.com/opensearch-project/opensearch-go/v5"
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
@@ -61,10 +60,6 @@ func NewOpenSearchClient(cfg OpenSearchClientConfig) *opensearchapi.Client {
 		Transport:     transport,
 		RetryOnStatus: []int{502, 503, 504, 429},
 		MaxRetries:    1,
-		RetryBackoff: func(int) time.Duration {
-			// One retry per request. Each request needs independent backoff state.
-			return backoff.NewExponentialBackOff().NextBackOff()
-		},
 		// The configured endpoint may be a gateway; discovered node addresses
 		// need not be reachable and may require additional cluster permissions.
 		DiscoverNodesOnStart:  new(false),
