@@ -6,12 +6,14 @@
 package rest
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOpenSearchClientCheckConnection(t *testing.T) {
@@ -51,15 +53,57 @@ func TestOpenSearchClientCheckConnection(t *testing.T) {
 	if !probed.Load() {
 		t.Fatal("constructor did not probe the configured endpoint")
 	}
-	if CheckConnection(client) {
+	if CheckConnection(t.Context(), client) {
 		t.Fatal("connection check succeeded after HTTP 403")
 	}
 	status.Store(http.StatusOK)
-	if !CheckConnection(client) {
+	if !CheckConnection(t.Context(), client) {
 		t.Fatal("connection check failed for a valid Info response")
 	}
 	malformed.Store(true)
-	if CheckConnection(client) {
+	if CheckConnection(t.Context(), client) {
 		t.Fatal("connection check succeeded for malformed Info JSON")
+	}
+}
+
+func TestNewOpenSearchClientWithTimeoutBoundsStartupProbe(t *testing.T) {
+	t.Setenv("OPENSEARCH_GO_ROUTER", "false")
+	t.Setenv("OPENSEARCH_GO_REQUEST_TIMEOUT", "")
+	guard, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+
+	var probed atomic.Bool
+	probeCanceled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !probed.Swap(true) {
+			select {
+			case <-r.Context().Done():
+				close(probeCanceled)
+			case <-guard.Done():
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `{"cluster_name":"test-cluster","version":{"number":"2.18.0"}}`)
+	}))
+	defer server.Close()
+
+	addr := server.Listener.Addr().(*net.TCPAddr)
+	client := NewOpenSearchClientWithTimeout(OpenSearchClientConfig{
+		Protocol: "http", Host: addr.IP.String(), Port: addr.Port,
+	}, 200*time.Millisecond)
+	if client == nil {
+		t.Fatal("a timed-out startup probe should still return a client")
+	}
+	defer func() { _ = client.Close() }()
+	if guard.Err() != nil {
+		t.Fatal("startup probe blocked until the test deadline")
+	}
+	select {
+	case <-probeCanceled:
+	case <-guard.Done():
+		t.Fatal("startup probe request was not canceled")
+	}
+	if !CheckConnection(guard, client) {
+		t.Fatal("client could not connect after the startup probe timed out")
 	}
 }
