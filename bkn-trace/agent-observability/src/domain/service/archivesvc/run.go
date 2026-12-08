@@ -76,6 +76,14 @@ func TraceArchivePolicyVersion() string {
 	return fmt.Sprintf(traceArchivePolicyVersionFormat, MaxTraceArchiveCandidateBytes, MaxTraceArchiveBatchBytes, MaxTraceArchiveResponseBytes, MaxTraceArchiveTechnicalDocuments)
 }
 
+func (service *Service) traceArchivePolicyVersion() string {
+	version := TraceArchivePolicyVersion()
+	if service.chunkedTraceWrites {
+		version += "-chunked1"
+	}
+	return version
+}
+
 type Run struct {
 	ID              string
 	Kind            observabilityvo.ArchiveKind
@@ -133,9 +141,10 @@ type RunStore interface {
 // RunView is a run with progress derived from its latest batch.
 type RunView struct {
 	Run
-	ProcessedCount int
-	RetainedCount  int
-	BatchCount     int
+	ProcessedCount      int
+	PendingCleanupCount int
+	RetainedCount       int
+	BatchCount          int
 }
 
 // RetainedQuery filters by run and/or policy; empty filters match all.
@@ -197,7 +206,7 @@ func (service *Service) withRetainedExcluded(ctx context.Context, kind observabi
 	if !ok || kind != observabilityvo.ArchiveKindTrace {
 		return ctx, 0, nil
 	}
-	ids, err := runs.RetainedIDs(ctx, TraceArchivePolicyVersion())
+	ids, err := runs.RetainedIDs(ctx, service.traceArchivePolicyVersion())
 	if err != nil {
 		return ctx, 0, err
 	}
@@ -465,6 +474,22 @@ func (service *Service) continueRun(ctx context.Context, runs RunStore, run Run)
 	}
 	number, cleaned := 0, 0
 	if found {
+		if last.Status == observabilityvo.ArchiveStatusFailed && last.BatchProgress != nil && last.BatchProgress.Stage == traceChunkStage {
+			resumeContext, cancel := withBatchDeadline(ctx)
+			last, err = service.stageChunkedTrace(resumeContext, last, false)
+			cancel()
+			if err != nil {
+				var blocked *PayloadBudgetError
+				if !errors.As(err, &blocked) {
+					return last, err
+				}
+				if last, err = service.finishChunkedRetention(ctx, last, blocked); err != nil {
+					return last, err
+				}
+			} else if last.Status != observabilityvo.ArchiveStatusCompleted {
+				return last, nil
+			}
+		}
 		if last.Status == observabilityvo.ArchiveStatusCleanupIncomplete {
 			if last, err = service.boundedReverifyAndClean(ctx, last); err != nil || last.Status != observabilityvo.ArchiveStatusCompleted {
 				return last, err
@@ -512,7 +537,7 @@ func (service *Service) retainOversized(ctx context.Context, blocked *PayloadBud
 		return false, nil
 	}
 	err := runs.RetainInteraction(ctx, RetainedInteraction{
-		InteractionID: blocked.InteractionID, RunID: runID, PolicyVersion: TraceArchivePolicyVersion(), Stage: blocked.Stage,
+		InteractionID: blocked.InteractionID, RunID: runID, PolicyVersion: service.traceArchivePolicyVersion(), Stage: blocked.Stage,
 		Measured: blocked.Actual, AtLeast: blocked.AtLeast, Budget: blocked.Limit, Unit: blocked.Unit, RetainedAt: service.now().UTC(),
 	})
 	if err == nil {
@@ -531,7 +556,11 @@ func (service *Service) boundedReverifyAndClean(ctx context.Context, current Job
 
 func (service *Service) reverifyAndClean(ctx context.Context, current Job) (Job, error) {
 	reader, _ := service.objectStore.(ReadStore)
-	if err := verifyCleanupArchive(ctx, reader, current); err != nil {
+	verify := verifyCleanupArchive
+	if current.BatchProgress != nil && current.BatchProgress.ChunkedSHA256 != "" {
+		verify = verifyChunkedTraceCleanup
+	}
+	if err := verify(ctx, reader, current); err != nil {
 		// Read errors can contain signed object URLs; expose only a safe hint.
 		current.ErrorMessage = cleanupVerificationHint(err)
 		current.UpdatedAt = service.now().UTC()
@@ -549,6 +578,7 @@ func (service *Service) view(ctx context.Context, runs RunStore, run Run) (RunVi
 		}
 		if progress != nil {
 			view.ProcessedCount, view.BatchCount = progress.CleanedInRun, progress.BatchNumber
+			view.PendingCleanupCount = max(0, progress.VerifiedCount-progress.CleanedCount)
 		}
 	}
 	if run.Kind == observabilityvo.ArchiveKindTrace {
@@ -591,7 +621,7 @@ func (service *Service) RetainedInteractions(ctx context.Context, runID string, 
 	}
 	query := RetainedQuery{RunID: runID, Offset: offset, Limit: limit}
 	if runID == "" {
-		query.PolicyVersion = TraceArchivePolicyVersion()
+		query.PolicyVersion = service.traceArchivePolicyVersion()
 	} else if _, found, err := runs.GetRun(ctx, runID); err != nil {
 		return RetainedPage{}, err
 	} else if !found {

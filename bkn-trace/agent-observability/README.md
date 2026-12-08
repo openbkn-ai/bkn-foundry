@@ -166,6 +166,32 @@ raw technical document/trace/bundle, and final enriched JSON (`enriched_json`).
 `measured` is the quantity at that check, not a predicted final archive size;
 `at_least=true` means only `limit+1` bytes were read.
 
+### Large Trace interactions
+
+The default writer still uses single-object JSONL. For canary deployments,
+`BKN_OBSERVABILITY_ARCHIVE_CHUNKED_WRITES=true` enables a separate background path
+for one interaction that exceeded the ordinary byte budget. SQL is read from
+one repeatable-read snapshot, one row at a time. Technical documents are read
+from a point-in-time search with exact counts and frozen versions. The format
+uses 4 MiB chunks and a manifest with the assembled checksum. The ordinary
+download endpoint still returns JSONL.
+
+The writer accepts up to 1 GiB of assembled JSONL and 4 MiB of variable SQL
+fields per row, and keeps the existing count limit of 10,000 technical
+documents. A candidate outside the streaming limits is retained online.
+Staging retries check and reuse existing chunks under the same job ID.
+Cleanup starts after the complete bundle passes readback and its compact
+source checkpoint and digest are durable. Cleanup retries revalidate the
+bundle. SQL source changes and OpenSearch version conflicts prevent unsafe
+cleanup. Run-specific retained history remains visible after re-evaluation.
+
+Roll out the v042 schema and a chunk-capable reader with writes disabled
+before enabling the writer. All replicas sharing the archive tables need to
+understand v042 before the migration takes effect. To roll back the writer,
+run a v042-capable reader with writes disabled. Older binaries reject the
+v042 schema and cannot download chunked archives. Preserve the v042 tables
+and object data during writer rollback.
+
 The synchronous service path without a run (used by tests and custom stores)
 keeps the earlier behavior: it persists the blocked selection as a `failed` job
 with `batch_progress.blocked` and stops.

@@ -91,15 +91,49 @@ func (store *Store) LatestBatch(ctx context.Context, batchRunID string) (archive
 	return job, true, nil
 }
 
+const retainedColumns = "interaction_id, run_id, policy_version, stage, measured, measured_at_least, budget, unit, retained_at"
+
 func (store *Store) RetainInteraction(ctx context.Context, item archivesvc.RetainedInteraction) error {
-	_, err := store.db.ExecContext(ctx, `INSERT INTO bkn_trace_archive_retained (interaction_id, run_id, policy_version, stage, measured, measured_at_least, budget, unit, retained_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON DUPLICATE KEY UPDATE run_id=VALUES(run_id), policy_version=VALUES(policy_version), stage=VALUES(stage), measured=VALUES(measured), measured_at_least=VALUES(measured_at_least), budget=VALUES(budget), unit=VALUES(unit), retained_at=VALUES(retained_at)`,
-		item.InteractionID, item.RunID, item.PolicyVersion, item.Stage, item.Measured, item.AtLeast, item.Budget, item.Unit, item.RetainedAt.UTC())
-	return err
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Preserve earlier history even if an older writer ran between migration
+	// and rollout. Eligibility continues to use the latest policy row.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bkn_trace_archive_retained_history (`+retainedColumns+`)
+		SELECT `+retainedColumns+` FROM bkn_trace_archive_retained WHERE interaction_id=?
+		ON DUPLICATE KEY UPDATE interaction_id=VALUES(interaction_id)`, item.InteractionID); err != nil {
+		return err
+	}
+	args := []any{item.InteractionID, item.RunID, item.PolicyVersion, item.Stage, item.Measured, item.AtLeast, item.Budget, item.Unit, item.RetainedAt.UTC()}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bkn_trace_archive_retained_history (`+retainedColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE interaction_id=VALUES(interaction_id)`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bkn_trace_archive_retained (`+retainedColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE run_id=VALUES(run_id), policy_version=VALUES(policy_version), stage=VALUES(stage), measured=VALUES(measured), measured_at_least=VALUES(measured_at_least), budget=VALUES(budget), unit=VALUES(unit), retained_at=VALUES(retained_at)`, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
+// A retained entry remains part of run history after the Interaction has
+// been archived. Only entries with a surviving hot Interaction participate
+// in eligibility and in the current retained list, including on rollback.
+const hotRetainedRows = ` FROM bkn_trace_archive_retained AS live
+	WHERE EXISTS (SELECT 1 FROM bkn_trace_interactions WHERE interaction_id=live.interaction_id)`
+
 func (store *Store) RetainedIDs(ctx context.Context, policy string) ([]string, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT interaction_id FROM bkn_trace_archive_retained WHERE policy_version=?`, policy)
+	return store.retainedIDs(ctx, `SELECT live.interaction_id`+hotRetainedRows+` AND policy_version=?`, policy)
+}
+
+func (store *Store) RetainedIDsExcept(ctx context.Context, policy string) ([]string, error) {
+	return store.retainedIDs(ctx, `SELECT live.interaction_id`+hotRetainedRows+` AND policy_version<>?`, policy)
+}
+
+func (store *Store) retainedIDs(ctx context.Context, query, policy string) ([]string, error) {
+	rows, err := store.db.QueryContext(ctx, query, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -116,8 +150,20 @@ func (store *Store) RetainedIDs(ctx context.Context, policy string) ([]string, e
 }
 
 func (store *Store) ListRetained(ctx context.Context, query archivesvc.RetainedQuery) (archivesvc.RetainedPage, error) {
-	const filter = ` FROM bkn_trace_archive_retained WHERE (?='' OR run_id=?) AND (?='' OR policy_version=?)`
-	args := []any{query.RunID, query.RunID, query.PolicyVersion, query.PolicyVersion}
+	filter := hotRetainedRows + ` AND (?='' OR policy_version=?)`
+	args := []any{query.PolicyVersion, query.PolicyVersion}
+	if query.RunID != "" {
+		filter = ` FROM (
+			SELECT ` + retainedColumns + ` FROM bkn_trace_archive_retained_history WHERE run_id=?
+			UNION ALL SELECT ` + retainedColumns + ` FROM bkn_trace_archive_retained AS live
+			WHERE run_id=? AND NOT EXISTS (
+				SELECT 1 FROM bkn_trace_archive_retained_history AS history
+				WHERE history.run_id=live.run_id AND history.interaction_id=live.interaction_id
+			)
+		) AS retained_run WHERE (?='' OR policy_version=?)`
+		args = append([]any{query.RunID, query.RunID}, args...)
+	}
+
 	page := archivesvc.RetainedPage{Items: []archivesvc.RetainedInteraction{}}
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&page.Total); err != nil {
 		return archivesvc.RetainedPage{}, err

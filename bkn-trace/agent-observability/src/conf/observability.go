@@ -25,6 +25,7 @@ type ObservabilityConfig struct {
 	SourceCoverageSourceID         string
 	SourceCoverageDeploymentID     string
 	SourceCoverageInterval         time.Duration
+	ChunkedTraceArchiveWrites      bool
 	ArchiveObjectStoreURL          string
 	ArchiveObjectStorageID         string
 	ArchiveObjectPrefix            string
@@ -91,6 +92,7 @@ func NewObservabilityConfig() ObservabilityConfig {
 		SourceCoverageSourceID:         strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_SOURCE_COVERAGE_SOURCE_ID")),
 		SourceCoverageDeploymentID:     strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_SOURCE_COVERAGE_DEPLOYMENT_ID")),
 		SourceCoverageInterval:         coverageInterval,
+		ChunkedTraceArchiveWrites:      strings.EqualFold(strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_ARCHIVE_CHUNKED_WRITES")), "true"),
 		ArchiveObjectStoreURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_ARCHIVE_OSS_GATEWAY_URL")), "/"),
 		ArchiveObjectStorageID:         strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_ARCHIVE_STORAGE_ID")),
 		ArchiveObjectPrefix:            strings.Trim(strings.TrimSpace(os.Getenv("BKN_OBSERVABILITY_ARCHIVE_PREFIX")), "/"),

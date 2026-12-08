@@ -11,10 +11,10 @@ package archivesvc
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -49,6 +49,7 @@ type Candidate struct {
 // blocked selection) and is not a live collection count.
 // Cleaned counts include only batches whose frozen IDs were confirmed absent.
 type BatchProgress struct {
+	ChunkedSHA256        string              `json:"chunked_sha256,omitempty"`
 	Stage                string              `json:"stage,omitempty"`
 	CheckpointPrepared   bool                `json:"checkpoint_prepared,omitempty"`
 	LogLimits            *LogLimits          `json:"log_limits,omitempty"`
@@ -116,6 +117,7 @@ type ReadStore interface {
 type Download struct {
 	Content io.ReadCloser
 	Kind    observabilityvo.ArchiveKind
+	Size    int64
 }
 
 type Store interface {
@@ -127,20 +129,22 @@ type Store interface {
 }
 
 type Options struct {
-	LogLimits func(context.Context) (LogLimits, error)
-	Now       func() time.Time
-	Location  *time.Location
+	ChunkedTraceWrites bool
+	LogLimits          func(context.Context) (LogLimits, error)
+	Now                func() time.Time
+	Location           *time.Location
 }
 
 type Service struct {
-	logLimits   func(context.Context) (LogLimits, error)
-	mu          sync.Mutex
-	store       Store
-	source      Source
-	objectStore ObjectStore
-	now         func() time.Time
-	location    *time.Location
-	wake        map[observabilityvo.ArchiveKind]chan struct{}
+	chunkedTraceWrites bool
+	logLimits          func(context.Context) (LogLimits, error)
+	mu                 sync.Mutex
+	store              Store
+	source             Source
+	objectStore        ObjectStore
+	now                func() time.Time
+	location           *time.Location
+	wake               map[observabilityvo.ArchiveKind]chan struct{}
 	// batchTimeout bounds each background batch; tests shorten it.
 	batchTimeout time.Duration
 	// stopGrace bounds the current batch after a stop request; tests shorten it.
@@ -158,7 +162,7 @@ func New(store Store, source Source, objectStore ObjectStore, options Options) *
 		observabilityvo.ArchiveKindLog:   make(chan struct{}, 1),
 		observabilityvo.ArchiveKindTrace: make(chan struct{}, 1),
 	}
-	return &Service{logLimits: options.LogLimits, store: store, source: source, objectStore: objectStore, now: options.Now, location: options.Location, wake: wake, batchTimeout: runBatchTimeout, stopGrace: runStopGrace}
+	return &Service{chunkedTraceWrites: options.ChunkedTraceWrites, logLimits: options.LogLimits, store: store, source: source, objectStore: objectStore, now: options.Now, location: options.Location, wake: wake, batchTimeout: runBatchTimeout, stopGrace: runStopGrace}
 }
 
 func (service *Service) Create(ctx context.Context, kind observabilityvo.ArchiveKind) (job Job, err error) {
@@ -234,6 +238,27 @@ func (service *Service) createBatches(ctx context.Context, kind observabilityvo.
 		if err != nil {
 			var blocked *PayloadBudgetError
 			if kind == observabilityvo.ArchiveKindTrace && errors.As(err, &blocked) {
+				if service.chunkedTraceWrites && runID != "" && blocked.Unit == "bytes" {
+					job, streamErr := service.startChunkedTrace(batchCtx, runID, window, blocked, batch.EligibleCount, number+1, cleaned)
+					if streamErr == nil {
+						if job.Status != observabilityvo.ArchiveStatusCompleted || job.BatchProgress.RunComplete {
+							return job, nil
+						}
+						last, number, cleaned = job, job.BatchProgress.BatchNumber, job.BatchProgress.CleanedInRun
+						continue
+					}
+					var streamBlocked *PayloadBudgetError
+					if !errors.As(streamErr, &streamBlocked) || job.BatchProgress == nil {
+						return job, streamErr
+					}
+					job, err = service.finishChunkedRetention(ctx, job, streamBlocked)
+					if err != nil {
+						return job, err
+					}
+					number = job.BatchProgress.BatchNumber
+					ctx = WithExcludedCandidates(ctx, append(ExcludedCandidates(ctx), blocked.InteractionID))
+					continue
+				}
 				// Background runs keep an oversized interaction online and move past it.
 				if retained, retainErr := service.retainOversized(ctx, blocked); retainErr != nil {
 					return last, fmt.Errorf("retain oversized interaction: %w", retainErr)
@@ -372,7 +397,18 @@ func (service *Service) writeAndCleanBatch(ctx context.Context, job Job, candida
 }
 
 func (service *Service) cleanBatch(ctx context.Context, job Job) (Job, error) {
-	if err := service.source.Purge(ctx, job.Kind, job.Candidates); err != nil {
+	var purgeErr error
+	if job.BatchProgress != nil && job.BatchProgress.ChunkedSHA256 != "" {
+		source, ok := service.source.(streamedTraceSource)
+		if !ok || len(job.Candidates) != 1 {
+			purgeErr = ErrIncompleteCandidates
+		} else {
+			purgeErr = source.PurgeStreamedTrace(ctx, job.Candidates[0])
+		}
+	} else {
+		purgeErr = service.source.Purge(ctx, job.Kind, job.Candidates)
+	}
+	if err := purgeErr; err != nil {
 		job.Status, job.ErrorMessage, job.UpdatedAt = observabilityvo.ArchiveStatusCleanupIncomplete, err.Error(), service.now().UTC()
 		if job.Kind == observabilityvo.ArchiveKindLog {
 			job.ErrorMessage = "archive cleanup incomplete; source versions may have changed; retry verified cleanup"
@@ -424,8 +460,9 @@ type Overview struct {
 	CandidateCount int
 	StorageReady   bool
 	// CurrentRun is the latest background run of this kind, active or finished.
-	CurrentRun    *RunView
-	RetainedCount int
+	CurrentRun      *RunView
+	RetainedCount   int
+	ReevaluateCount int
 }
 
 func (service *Service) Overview(ctx context.Context, kind observabilityvo.ArchiveKind) (Overview, error) {
@@ -450,6 +487,24 @@ func (service *Service) Overview(ctx context.Context, kind observabilityvo.Archi
 		ready = store.Ready()
 	}
 	overview := Overview{Kind: kind, RetentionDays: kind.RetentionDays(), Range: archiveRange, CandidateCount: count, StorageReady: ready, RetainedCount: retained}
+	if kind == observabilityvo.ArchiveKindTrace {
+		if lookup, ok := service.store.(interface {
+			RetainedIDsExcept(context.Context, string) ([]string, error)
+		}); ok {
+			recheck, err := lookup.RetainedIDsExcept(ctx, service.traceArchivePolicyVersion())
+			if err != nil {
+				return Overview{}, err
+			}
+			if len(recheck) != 0 {
+				excluded := append(slices.Clone(ExcludedCandidates(countCtx)), recheck...)
+				ordinary, err := service.count(WithExcludedCandidates(ctx, excluded), kind, archiveRange)
+				if err != nil {
+					return Overview{}, err
+				}
+				overview.ReevaluateCount = max(0, min(len(recheck), count-ordinary))
+			}
+		}
+	}
 	if runs, ok := service.runStore(); ok {
 		run, found, err := runs.LatestRun(ctx, kind)
 		if err != nil {
@@ -521,22 +576,7 @@ func (service *Service) OpenDownload(ctx context.Context, jobID string) (Downloa
 	if !ok {
 		return Download{}, fmt.Errorf("archive download is unavailable")
 	}
-	manifest, err := store.Read(ctx, job.ManifestRef)
-	if err != nil {
-		return Download{}, fmt.Errorf("read archive manifest: %w", err)
-	}
-	defer func() { _ = manifest.Close() }()
-	var record struct {
-		DataKey string `json:"data_key"`
-	}
-	if err := json.NewDecoder(manifest).Decode(&record); err != nil || record.DataKey == "" {
-		return Download{}, fmt.Errorf("archive manifest is invalid")
-	}
-	content, err := store.Read(ctx, record.DataKey)
-	if err != nil {
-		return Download{}, fmt.Errorf("read archive data: %w", err)
-	}
-	return Download{Content: content, Kind: job.Kind}, nil
+	return openArchiveDownload(ctx, store, job)
 }
 
 // List returns the newest jobs for one archive kind.  The archive kinds stay
@@ -573,15 +613,16 @@ func newJob(kind observabilityvo.ArchiveKind, archiveRange observabilityvo.Archi
 }
 
 type memoryStore struct {
-	active   map[observabilityvo.ArchiveKind]bool
-	mu       sync.Mutex
-	jobs     map[string]Job
-	runs     map[string]Run
-	retained map[string]RetainedInteraction
+	active          map[observabilityvo.ArchiveKind]bool
+	mu              sync.Mutex
+	jobs            map[string]Job
+	runs            map[string]Run
+	retained        map[string]RetainedInteraction
+	retainedHistory map[string]map[string]RetainedInteraction
 }
 
 func NewMemoryStore() Store {
-	return &memoryStore{jobs: map[string]Job{}, active: map[observabilityvo.ArchiveKind]bool{}, runs: map[string]Run{}, retained: map[string]RetainedInteraction{}}
+	return &memoryStore{jobs: map[string]Job{}, active: map[observabilityvo.ArchiveKind]bool{}, runs: map[string]Run{}, retained: map[string]RetainedInteraction{}, retainedHistory: make(map[string]map[string]RetainedInteraction)}
 }
 func (store *memoryStore) Create(job Job) error {
 	store.mu.Lock()
