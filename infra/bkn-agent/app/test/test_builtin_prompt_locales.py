@@ -67,9 +67,14 @@ def add_legacy_smart_qa(db):
     )
 
 
-def official_database(*, legacy_initial=False):
+# The last release whose core seeds the metric designer: an install upgraded
+# from it still has the Agent, and the 0.2.1 locale migrations below still run.
+METRIC_DESIGNER_RELEASE = "0.2.2"
+
+
+def official_database(*, legacy_initial=False, release="0.3.0"):
     db = seeds.database()
-    seeds.apply(db, seeds.MIGRATIONS / "0.3.0/init.sql")
+    seeds.apply(db, seeds.MIGRATIONS / release / "init.sql")
     if legacy_initial:
         add_legacy_smart_qa(db)
         seeds.apply(db, seeds.BUILTIN_LOCALES)
@@ -131,7 +136,8 @@ def test_official_locale_migration_preserves_versions_and_is_idempotent():
     "agent_id", ["resource-semantic-understanding", "object_metric_designer"]
 )
 def test_source_language_migration_preserves_unmarked_legacy_data(agent_id):
-    with official_database() as db:
+    release = METRIC_DESIGNER_RELEASE if agent_id == "object_metric_designer" else "0.3.0"
+    with official_database(release=release) as db:
         row = db.execute(
             "SELECT v.* FROM t_agent a JOIN t_agent_prompt p ON p.f_prompt_id=a.f_prompt_id "
             "JOIN t_agent_prompt_version v ON v.f_prompt_id=p.f_prompt_id AND v.f_version=p.f_current_version "
@@ -228,7 +234,8 @@ async def localized_database(*, legacy_initial=False, legacy_metric=False):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     async with factory() as session:
-        with official_database(legacy_initial=legacy_initial) as db:
+        release = METRIC_DESIGNER_RELEASE if legacy_metric else "0.3.0"
+        with official_database(legacy_initial=legacy_initial, release=release) as db:
             if legacy_metric:
                 db.execute(
                     "UPDATE t_agent_prompt_version SET f_content=?,f_source_language=NULL,"
@@ -256,7 +263,7 @@ def test_legacy_object_metric_designer_locale_backfill_is_guarded_and_idempotent
     assert hashlib.sha256(LEGACY_OBJECT_METRIC_DESIGNER.encode()).hexdigest() == (
         "17a215b0e9fefd408e2ec798d0509667d1e789a2ac9d3330cb7bae9a7e695774"
     )
-    with official_database() as db:
+    with official_database(release=METRIC_DESIGNER_RELEASE) as db:
         db.execute(
             "UPDATE t_agent_prompt_version SET f_content=?,f_source_language=NULL,"
             "f_localized_content=? WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1",
@@ -295,7 +302,7 @@ def test_legacy_object_metric_designer_locale_backfill_is_guarded_and_idempotent
         seeds.apply(db, seeds.METRIC_DESIGN_LOCALE)
         assert seeds.snapshot(db) == after
 
-    with official_database() as db:
+    with official_database(release=METRIC_DESIGNER_RELEASE) as db:
         db.execute(
             "UPDATE t_agent_prompt_version SET f_content=?,f_source_language=NULL,"
             "f_localized_content=? WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1",
@@ -328,7 +335,7 @@ def test_legacy_object_metric_designer_locale_backfill_is_guarded_and_idempotent
             json.dumps({"en-US": "Existing administrator translation"}),
         ),
     ):
-        with official_database() as db:
+        with official_database(release=METRIC_DESIGNER_RELEASE) as db:
             db.execute(
                 "UPDATE t_agent_prompt_version SET f_content=?,f_source_language=NULL,"
                 "f_localized_content=NULL WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1",

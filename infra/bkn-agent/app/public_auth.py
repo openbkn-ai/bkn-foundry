@@ -188,8 +188,19 @@ PUBLIC_AGENT_IDS = frozenset(
 # and edits these only; creating Agents is not a product operation.
 CORE_BUILTIN_AGENT_IDS = (
     "studio_smart_qa",
-    "eval_assistant",
     "cypher_generation",
+    "catalog-semantic-understanding",
+    "resource-semantic-understanding",
+)
+
+# Agents an edition seeds through its own migrations: the Agents behind
+# Professional and Enterprise features, whose code and prompts are in the
+# enterprise repository, and the BKN project Agents. The core does not seed
+# them (rows it seeded before 0.3.0 are kept); it reserves their ids so that,
+# when present, they are built-in too: listed in System Admin, never deleted
+# and never unpublished.
+EDITION_RESERVED_AGENT_IDS = (
+    "eval_assistant",
     "graph_explorer",
     "analysis_writer",
     "whatif_planner",
@@ -198,14 +209,6 @@ CORE_BUILTIN_AGENT_IDS = (
     "object_metric_designer",
     "business_provenance_claim_attribution",
     "business_provenance_optimizer",
-    "catalog-semantic-understanding",
-    "resource-semantic-understanding",
-)
-
-# Agents an edition seeds through its own migrations. The core does not seed
-# them; it reserves their ids so that, when present, they are built-in too:
-# listed in System Admin, never deleted and never unpublished.
-EDITION_RESERVED_AGENT_IDS = (
     "bkn-project-requirements",
     "bkn-project-answer-judge",
     "bkn-project-ontology-ask",

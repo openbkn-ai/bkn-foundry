@@ -65,9 +65,11 @@ SEMANTIC_DROP_API_NAME = MIGRATIONS / "0.2.2/07-semantic-drop-api-name.sql"
 GRAPH_EXPLORER_V2_CRLF = MIGRATIONS / "0.2.2/23-graph-explorer-count-first-v2-crlf.sql"
 # Studio smart Q&A v2: answers use display names, never property ids or property=value.
 SMART_QA_V2 = MIGRATIONS / "0.2.2/24-studio-smart-qa-display-names-v2.sql"
-# The what-if stages run in bkn-agent: their three task Agents and the task progress column.
-WHATIF = MIGRATIONS / "0.3.0/01-seed-whatif-agents.sql"
-WHATIF_AGENTS = {"whatif_planner", "whatif_builder", "whatif_game"}
+# The task progress column a task Agent's run reports on (the what-if stages, seeded by the
+# enterprise edition from 0.3.0 on, as are the other paid Agents).
+TASK_PROGRESS = MIGRATIONS / "0.3.0/01-agent-task-progress.sql"
+# The Agents the 0.2.2 snapshot already left to an edition: the BKN project ones.
+BKN_PROJECT_AGENT_IDS = tuple(agent for agent in EDITION_RESERVED_AGENT_IDS if agent.startswith("bkn-project-"))
 
 
 def statements(path):
@@ -195,9 +197,36 @@ def seed_package(agent_id="business_provenance_optimizer"):
         }
 
 
+@pytest.fixture(autouse=True)
+def graph_explorer_provider():
+    """The 0.2.x seeds mount the graph explorer's builtin provider, which the
+    enterprise edition registers; a stand-in lets those Agents validate here."""
+    from pydantic import BaseModel
+
+    from app.core import builtin_tools
+
+    if builtin_tools.get("graph_explorer"):
+        yield
+        return
+
+    class Canvas(BaseModel):
+        pass
+
+    builtin_tools.register(
+        builtin_tools.Provider(
+            name="graph_explorer", tool_names=frozenset(), context_key="canvas", context_model=Canvas,
+            factory=lambda run: [], result_key="canvas_result", result=lambda run: None,
+        )
+    )
+    yield
+    builtin_tools.unregister("graph_explorer")
+
+
 def core_rows(rows):
     """Rows of the core's Agents and Prompts, without those an edition seeds."""
-    edition = set(EDITION_RESERVED_AGENT_IDS) | {agent + "-prompt" for agent in EDITION_RESERVED_AGENT_IDS}
+    edition = set(EDITION_RESERVED_AGENT_IDS) | {
+        agent + suffix for agent in EDITION_RESERVED_AGENT_IDS for suffix in ("-prompt", "_prompt")
+    }
     return [row for row in rows if row[0] not in edition]
 
 
@@ -309,7 +338,7 @@ def test_fresh_install_and_upgrade_have_identical_defaults_and_preserve_upgrade_
         apply(upgraded, EVAL_ASSISTANT)
         apply(upgraded, SEMANTIC_DROP_API_NAME)
         apply(upgraded, SMART_QA_V2)
-        apply(upgraded, WHATIF)
+        apply(upgraded, TASK_PROGRESS)
         # Fresh installs initialize current defaults directly; upgrades retain
         # historical Prompt/Agent versions while resolving the same defaults.
         # An upgrade keeps the Agents an edition now seeds; the core compares without them.
@@ -541,7 +570,7 @@ def test_shared_migrator_selects_new_snapshot_and_all_upgrade_deltas():
                 ],
             ],
             ["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]],
-            ["0.3.0", [str(WHATIF)]],
+            ["0.3.0", [str(TASK_PROGRESS)]],
         ],
         "0.3.0",
         True,
@@ -665,21 +694,16 @@ def test_fresh_snapshot_seeds_graph_explorer_v2_and_the_analysis_writer():
     assert qa < init.index("select 'studio_smart_qa_prompt', 2, 'zh-CN', " + body.replace("\\n", "\n"), qa) < init.index(CLAIM_LOCALES.read_text())
 
 
-def whatif_seeds_text():
-    # A fresh install has the progress column in its table; only the seeds are appended.
-    text = WHATIF.read_text()
-    return text[text.index("-- whatif_planner, whatif_builder, whatif_game:"):]
-
-
-def test_030_snapshot_is_the_022_one_with_the_task_progress_column_and_the_whatif_seeds():
-    old = (MIGRATIONS / "0.2.2/init.sql").read_text()
+def test_030_snapshot_is_the_022_one_with_the_task_progress_column_without_the_agents_an_edition_seeds():
     new = (MIGRATIONS / "0.3.0/init.sql").read_text()
-    column = "    f_output           mediumtext   null,\n"
-    assert new == old.replace(column, column + "    f_progress         json         null,\n", 1) + "\n" + whatif_seeds_text()
-    with database() as db:
-        apply(db, MIGRATIONS / "0.3.0/init.sql")
-        agents = {row[0] for row in db.execute("SELECT f_agent_id FROM t_agent")}
-        assert WHATIF_AGENTS <= agents
+    assert "    f_output           mediumtext   null,\n    f_progress         json         null,\n" in new
+    for agent in EDITION_RESERVED_AGENT_IDS:
+        assert f"'{agent}'" not in new and f"'{agent}_prompt'" not in new, agent
+    with database() as old, database() as fresh:
+        apply(old, MIGRATIONS / "0.2.2/init.sql")
+        apply(fresh, MIGRATIONS / "0.3.0/init.sql")
+        assert snapshot(fresh) == [core_rows(rows) for rows in snapshot(old)]
+        assert {row[0] for row in snapshot(fresh)[0]} == set(CORE_BUILTIN_AGENT_IDS)
 
 
 def test_fresh_snapshot_is_the_021_one_without_the_agents_an_edition_seeds():
@@ -690,10 +714,10 @@ def test_fresh_snapshot_is_the_021_one_without_the_agents_an_edition_seeds():
         apply(new, MIGRATIONS / "0.2.2/init.sql")
         agents = {row[0] for row in new.execute("SELECT f_agent_id FROM t_agent")}
         old_agents = {row[0] for row in old.execute("SELECT f_agent_id FROM t_agent")}
-        assert agents == (old_agents - set(EDITION_RESERVED_AGENT_IDS)) | {"analysis_writer", "eval_assistant"}
-        assert not agents & set(EDITION_RESERVED_AGENT_IDS)
+        assert agents == (old_agents - set(BKN_PROJECT_AGENT_IDS)) | {"analysis_writer", "eval_assistant"}
+        assert not agents & set(BKN_PROJECT_AGENT_IDS)
         prompts = {row[0] for row in new.execute("SELECT f_prompt_id FROM t_agent_prompt")}
-        assert not prompts & {agent + "-prompt" for agent in EDITION_RESERVED_AGENT_IDS}
+        assert not prompts & {agent + "-prompt" for agent in BKN_PROJECT_AGENT_IDS}
         for agent in agents - {"graph_explorer", "studio_smart_qa", "analysis_writer", "eval_assistant", "resource-semantic-understanding"}:
             assert item_from_db(old, agent) == item_from_db(new, agent)
 
@@ -1539,12 +1563,12 @@ def test_semantic_upgrade_versions_serialize_through_settings_api(monkeypatch):
 
 def test_installed_021_selects_only_the_022_and_030_deltas():
     _, upgrade = selected_migrations("0.2.1")
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(WHATIF)]]], "0.3.0", True]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS)]]], "0.3.0", True]
 
 
 def test_installed_022_selects_only_the_030_deltas():
     _, upgrade = selected_migrations("0.2.2")
-    assert upgrade == [[["0.3.0", [str(WHATIF)]]], "0.3.0", True]
+    assert upgrade == [[["0.3.0", [str(TASK_PROGRESS)]]], "0.3.0", True]
 
 
 def test_installed_030_selects_nothing_more():
@@ -3927,6 +3951,10 @@ def test_ontology_ask_document_models_v5_does_not_take_over_an_operator_version(
         assert snapshot(db) == before
 
 
+# The last snapshot that seeds the graph explorer: from 0.3.0 the enterprise edition does.
+GRAPH_EXPLORER_FRESH = MIGRATIONS / "0.2.2/init.sql"
+
+
 def graph_prompt_version(db, version):
     return dict(db.execute(
         "SELECT * FROM t_agent_prompt_version WHERE f_prompt_id='graph_explorer_prompt' AND f_version=?",
@@ -3946,7 +3974,7 @@ def graph_v1_state(db, start):
     with database() as upgraded:
         graph_v1_state(upgraded, "upgraded")
         v1 = graph_prompt_version(upgraded, 1)
-    apply(db, Path(selected_migrations("0.0.0")[0][0]))
+    apply(db, GRAPH_EXPLORER_FRESH)
     db.execute(
         "UPDATE t_agent_prompt_version SET f_version=1,f_content=?,f_localized_content=?,f_source_language=? WHERE f_prompt_id='graph_explorer_prompt'",
         (v1["f_content"], v1["f_localized_content"], v1["f_source_language"]),
@@ -3961,7 +3989,7 @@ def test_graph_explorer_count_first_v2_matches_fresh_and_preserves_history(start
     with database() as db, database() as fresh:
         graph_v1_state(db, start)
         old = graph_prompt_version(db, 1)
-        apply(fresh, Path(selected_migrations("0.0.0")[0][0]))
+        apply(fresh, GRAPH_EXPLORER_FRESH)
         apply(db, GRAPH_EXPLORER_V2)
         assert item_from_db(db, "graph_explorer") == item_from_db(fresh, "graph_explorer")
         new = graph_prompt_version(db, 2)
@@ -4012,7 +4040,7 @@ def test_graph_explorer_count_first_v2_keeps_custom_prompts(field):
 def test_graph_explorer_count_first_v2_does_not_take_over_an_operator_version():
     with database() as db, database() as fresh:
         graph_v1_state(db, "upgraded")
-        apply(fresh, Path(selected_migrations("0.0.0")[0][0]))
+        apply(fresh, GRAPH_EXPLORER_FRESH)
         official = graph_prompt_version(fresh, 2)
         db.execute("INSERT INTO t_agent_prompt_version (f_prompt_id,f_version,f_content,f_vars_schema,f_create_user,f_create_time,f_source_language) VALUES (?,?,?,?,?,?,?)", ("graph_explorer_prompt",2,official["f_content"],None,"operator",1000,"zh-CN"))
         before = snapshot(db)
@@ -4040,7 +4068,7 @@ def test_graph_explorer_crlf_v1_is_upgraded_by_23_not_04(start):
         graph_v1_state(db, start)
         with_crlf_graph_v1(db)
         old = graph_prompt_version(db, 1)
-        apply(fresh, Path(selected_migrations("0.0.0")[0][0]))
+        apply(fresh, GRAPH_EXPLORER_FRESH)
         before = snapshot(db)
         apply(db, GRAPH_EXPLORER_V2)
         assert snapshot(db) == before
@@ -4208,7 +4236,7 @@ def test_smart_qa_display_names_v2_does_not_take_over_an_operator_version():
 def test_eval_assistant_delta_preserves_existing_defaults():
     fresh, upgrade = selected_migrations("0.2.1")
     assert fresh == [str(MIGRATIONS / "0.3.0/init.sql"), "0.3.0"]
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(WHATIF)]]], "0.3.0", True]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS)]]], "0.3.0", True]
     with database() as db:
         apply(db, MIGRATIONS / "0.2.1/init.sql")
         assert db.execute("SELECT COUNT(*) FROM t_agent WHERE f_agent_id='eval_assistant'").fetchone()[0] == 0
