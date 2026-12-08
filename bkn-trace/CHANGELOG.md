@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Add administrator-only archive history grouped by run, with log and Trace filters and separate pagination for each run’s batches. Show runs awaiting cleanup first, then sort by start time descending. Existing per-kind history endpoints remain available.
+
 - Add an explicit, read-only-by-default historical integrity recheck command. It streams exact-version output artifacts through bounded token/hash verification and applies the existing integrity rules; optional source-version CAS completion preserves exhausted retry history and records real gaps instead of certifying them as complete. No schema, queue, producer or page-read changes.
 
 - Stop fixed record-integrity inspection budget failures after the first attempt with `inspection_budget_exceeded`, preserving an unknown verdict and existing byte/read limits. Transient failures still back off; source changes start a fresh generation. Previously exhausted history is not rewritten or automatically requeued.

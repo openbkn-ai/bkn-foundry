@@ -196,6 +196,18 @@ The synchronous service path without a run (used by tests and custom stores)
 keeps the earlier behavior: it persists the blocked selection as a `failed` job
 with `batch_progress.blocked` and stops.
 
+Use `GET /api/observability/v1/archive-history/runs` to page through archive
+rounds, with their cutoff, latest status, and counts. Use
+`GET /api/observability/v1/archive-history/batches?kind=log&run_id=<id>` to
+page through one round's batches. Historical jobs without a round ID appear
+individually. Both endpoints use the pagination options below.
+
+The administrator batch history remains available at `GET /api/observability/v1/archive-history`.
+Omit `kind` to include Logs and Trace, or specify `log` or `trace`. Use
+`offset` and `limit` to page through all matching jobs (20 by default, at most
+100 per request). The response contains `items` and `total`. Jobs that need
+attention appear first. Within each group, newer batches appear first.
+
 Log and Trace job lists each return their latest 20 jobs plus any older
 `cleanup_incomplete` jobs, without duplicates. History query, scan or metadata
 errors return HTTP 503 `archive_history_unavailable`; an empty HTTP 200 means the
