@@ -205,6 +205,13 @@ error_messages = {
         "detail": "挂载 Skill 从专业版起提供",
         "solution": "移除 Skill 挂载，或升级到专业版。",
     },
+    "BknAgent.Whatif.EditionRequired": {
+        "code": "BknAgent.Edition.WhatifRequired",
+        "description": "沙盘推演需要企业版",
+        "detail_template": "沙盘推演从企业版起提供",
+        "detail": "沙盘推演从企业版起提供",
+        "solution": "升级到企业版。",
+    },
     "BknAgent.ToolRef.UnknownType": {
         "code": "BknAgent.ParamError.ToolRef",
         "description": "未知工具类型",

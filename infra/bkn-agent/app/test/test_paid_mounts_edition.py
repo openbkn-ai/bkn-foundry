@@ -354,3 +354,40 @@ def test_community_never_ships_the_paid_implementation():
     for module in ("app.core.toolbox", "app.core.skills", "openbkn_ee_bkn_agent"):
         assert importlib.util.find_spec(module) is None, module
     assert not hasattr(tools_module, "load_toolbox_tools")
+
+
+def _edition(edition, licensed=lambda: True):
+    async def unused(*args):
+        raise AssertionError("no paid mount is loaded here")
+
+    extension.Registry().set_professional_mounts(
+        extension.ProfessionalMounts(
+            licensed=licensed,
+            load_toolbox_tools=unused,
+            load_mcp_tools=unused,
+            load_skills=unused,
+            skill_reader_tool=lambda account_id, account_type: None,
+            edition=edition,
+        )
+    )
+
+
+def _broken():
+    raise RuntimeError("hub answered nonsense")
+
+
+@pytest.mark.parametrize(
+    "edition, licensed, expected",
+    [
+        (lambda: "enterprise", lambda: True, True),
+        (lambda: "industry", lambda: True, True),
+        (lambda: "professional", lambda: True, False),
+        (lambda: "enterprise", lambda: False, False),
+        (None, lambda: True, False),
+        (_broken, lambda: True, False),
+    ],
+)
+def test_enterprise_needs_a_licence_whose_tier_is_enterprise_or_above(edition, licensed, expected):
+    assert not extension.enterprise()
+    _edition(edition, licensed)
+    assert extension.enterprise() is expected

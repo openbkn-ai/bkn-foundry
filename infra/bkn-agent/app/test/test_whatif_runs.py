@@ -6,6 +6,7 @@ the page reads or follows where it has got to, and stops it. The stage itself,
 identity and the sandbox are faked."""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -31,6 +32,8 @@ from app.models import AgentRow, Base, PromptRow, PromptVersionRow, TaskRow
 from app.routers import whatif
 
 URL = "/api/bkn-agent/v1/whatif"
+# What-ifs are served from Enterprise; the test of what happens below it changes the tier.
+pytestmark = pytest.mark.usefixtures("enterprise_edition")
 AUTH = {"Authorization": "Bearer token-1"}
 MARIADB_HOST = os.getenv("BKN_AGENT_TEST_MARIADB_HOST")
 MARIADB_PORT = int(os.getenv("BKN_AGENT_TEST_MARIADB_PORT", "3306"))
@@ -160,7 +163,7 @@ async def until(client, run_id, status, headers=AUTH):
     raise AssertionError(f"run {run_id} never became {status}: {view}")
 
 
-def test_a_stage_runs_in_the_background_and_ends_with_its_output(monkeypatch, professional_edition):
+def test_a_stage_runs_in_the_background_and_ends_with_its_output(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -195,7 +198,7 @@ def test_a_stage_runs_in_the_background_and_ends_with_its_output(monkeypatch, pr
     asyncio.run(run())
 
 
-def test_a_stage_that_fails_ends_failed_with_why(monkeypatch, professional_edition):
+def test_a_stage_that_fails_ends_failed_with_why(monkeypatch):
     async def run():
         stage = Scripted(error=StageFailed("没有排出成立的路径：步骤 s2 须包含 label"))
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -212,7 +215,7 @@ def test_a_stage_that_fails_ends_failed_with_why(monkeypatch, professional_editi
     asyncio.run(run())
 
 
-def test_a_background_run_keeps_the_language_of_the_request_that_started_it(monkeypatch, professional_edition):
+def test_a_background_run_keeps_the_language_of_the_request_that_started_it(monkeypatch):
     async def run():
         seen = []
 
@@ -235,7 +238,7 @@ def test_a_background_run_keeps_the_language_of_the_request_that_started_it(monk
     asyncio.run(run())
 
 
-def test_a_stage_that_runs_over_its_time_is_stopped(monkeypatch, professional_edition):
+def test_a_stage_that_runs_over_its_time_is_stopped(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -248,7 +251,7 @@ def test_a_stage_that_runs_over_its_time_is_stopped(monkeypatch, professional_ed
     asyncio.run(run())
 
 
-def test_cancel_stops_a_running_stage(monkeypatch, professional_edition):
+def test_cancel_stops_a_running_stage(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -264,7 +267,7 @@ def test_cancel_stops_a_running_stage(monkeypatch, professional_edition):
     asyncio.run(run())
 
 
-def test_cancel_of_a_run_lost_with_an_earlier_process_ends_it(monkeypatch, professional_edition):
+def test_cancel_of_a_run_lost_with_an_earlier_process_ends_it(monkeypatch):
     async def run():
         async with environment(monkeypatch) as (client, factory, _):
             async with factory() as session:
@@ -280,7 +283,7 @@ def test_cancel_of_a_run_lost_with_an_earlier_process_ends_it(monkeypatch, profe
 
 
 @pytest.mark.skipif(not MARIADB_HOST, reason="needs a MariaDB server: BKN_AGENT_TEST_MARIADB_HOST")
-def test_on_mariadb_a_run_just_started_is_read_back(monkeypatch, professional_edition):
+def test_on_mariadb_a_run_just_started_is_read_back(monkeypatch):
     # The run's row is written in its own session. Under MariaDB's repeatable read the request
     # that started it kept the snapshot of its first read and answered the new run as missing.
     async def run():
@@ -297,7 +300,7 @@ def test_on_mariadb_a_run_just_started_is_read_back(monkeypatch, professional_ed
     asyncio.run(run())
 
 
-def test_a_new_run_of_the_same_card_stops_the_one_before(monkeypatch, professional_edition):
+def test_a_new_run_of_the_same_card_stops_the_one_before(monkeypatch):
     async def run():
         first, second = Scripted(), Scripted()
         stages = iter([first, second])
@@ -320,7 +323,7 @@ def test_a_new_run_of_the_same_card_stops_the_one_before(monkeypatch, profession
     asyncio.run(run())
 
 
-def test_someone_elses_run_and_other_tasks_answer_as_missing(monkeypatch, professional_edition):
+def test_someone_elses_run_and_other_tasks_answer_as_missing(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -357,7 +360,7 @@ def test_someone_elses_run_and_other_tasks_answer_as_missing(monkeypatch, profes
         (plan_body(stage="build", path=PATH, objects=[f"c{i}" for i in range(501)]), "build 的 objects 须为"),
     ],
 )
-def test_a_request_that_does_not_hold_is_refused_with_why(monkeypatch, professional_edition, body, reason):
+def test_a_request_that_does_not_hold_is_refused_with_why(monkeypatch, body, reason):
     async def run():
         async with environment(monkeypatch) as (client, _, _):
             response = await client.post(f"{URL}/runs", json=body, headers=AUTH)
@@ -367,7 +370,7 @@ def test_a_request_that_does_not_hold_is_refused_with_why(monkeypatch, professio
     asyncio.run(run())
 
 
-def test_a_network_the_caller_cannot_read_is_refused_before_anything_runs(monkeypatch, professional_edition):
+def test_a_network_the_caller_cannot_read_is_refused_before_anything_runs(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -384,11 +387,48 @@ def test_a_network_the_caller_cannot_read_is_refused_before_anything_runs(monkey
     asyncio.run(run())
 
 
-def test_below_professional_the_stages_are_not_served(monkeypatch):
+@pytest.mark.parametrize(
+    "licence",
+    [
+        {"edition": "professional"},
+        {"licensed": False},
+        {"edition": None},  # a distribution that does not say its tier
+    ],
+)
+def test_below_enterprise_every_what_if_route_is_refused(monkeypatch, enterprise_edition, licence):
     async def run():
-        async with environment(monkeypatch) as (client, _, _):
-            response = await client.post(f"{URL}/runs", json=plan_body(), headers=AUTH)
-            assert response.status_code == 404, response.text
+        stage = Scripted()
+        monkeypatch.setattr(runs, "_stage_output", stage)
+        async with environment(monkeypatch) as (client, factory, _):
+            started = await client.post(f"{URL}/runs", json=plan_body(), headers=AUTH)
+            assert started.status_code == 200, started.text
+            run_id = started.json()["run_id"]
+            stage.release.set()
+            if licence.get("edition", "") is None:
+                extension._mounts = dataclasses.replace(extension._mounts, edition=None)
+            else:
+                enterprise_edition.update(licence)
+            for method, path, body in (
+                ("post", "/runs", plan_body()),
+                ("get", f"/runs/{run_id}", None),
+                ("post", f"/runs/{run_id}/cancel", None),
+                ("get", f"/runs/{run_id}/events", None),
+                ("post", "/read", {"kn_id": "kn-1", "queries": {"q": "MATCH (n) RETURN n"}}),
+                ("post", "/compute", {"kn_id": "kn-1", "model": MODEL, "scenarios": [{}]}),
+            ):
+                response = await getattr(client, method)(f"{URL}{path}", headers=AUTH, **({"json": body} if body else {}))
+                assert response.status_code == 403, (path, response.text)
+                assert response.json()["code"] == "BknAgent.Edition.WhatifRequired", (path, response.text)
+            assert len(stage.seen) == 1
+            # The stage Agents answer as missing everywhere else too.
+            assert all(not public_auth.builtin_served(agent_id) for agent_id in runs.STAGE_AGENTS.values())
+            assert public_auth.ENTERPRISE_AGENT_IDS <= public_auth.unserved_agent_ids()
+            # A licence back at Enterprise serves them again, without a restart.
+            enterprise_edition.update(licensed=True, edition="industry")
+            if licence.get("edition", "") is None:
+                extension._mounts = dataclasses.replace(extension._mounts, edition=lambda: enterprise_edition["edition"])
+            assert (await client.get(f"{URL}/runs/{run_id}", headers=AUTH)).status_code == 200
+            assert not public_auth.unserved_agent_ids()
 
     asyncio.run(run())
 
@@ -403,7 +443,7 @@ def parse(text):
     return events
 
 
-def test_following_a_run_gives_snapshots_then_how_it_ended(monkeypatch, professional_edition):
+def test_following_a_run_gives_snapshots_then_how_it_ended(monkeypatch):
     async def run():
         stage = Scripted()
         monkeypatch.setattr(runs, "_stage_output", stage)
@@ -435,7 +475,7 @@ MODEL = {"queries": {"orders": "MATCH (o:order) RETURN o.id AS id"}, "code": "re
 ]}
 
 
-def test_compute_reads_once_and_runs_each_scenario(monkeypatch, professional_edition):
+def test_compute_reads_once_and_runs_each_scenario(monkeypatch):
     async def run():
         reads, scripts = [], []
 
@@ -473,7 +513,7 @@ def test_compute_reads_once_and_runs_each_scenario(monkeypatch, professional_edi
 
 
 @pytest.mark.parametrize("kind, status", [("query", 422), ("result", 422), ("access", 403), ("sandbox", 503)])
-def test_compute_answers_a_read_that_fails_by_its_kind(monkeypatch, professional_edition, kind, status):
+def test_compute_answers_a_read_that_fails_by_its_kind(monkeypatch, kind, status):
     async def run():
         async def read_data(caller, kn_id, queries, parameters=None):
             raise SandboxError("读不出来", kind)
@@ -489,7 +529,7 @@ def test_compute_answers_a_read_that_fails_by_its_kind(monkeypatch, professional
     asyncio.run(run())
 
 
-def test_compute_without_a_sandbox_says_so(monkeypatch, professional_edition):
+def test_compute_without_a_sandbox_says_so(monkeypatch):
     async def run():
         async def read_data(caller, kn_id, queries, parameters=None):
             return {"rows": {}, "data": {}, "read_at": 7}
@@ -536,7 +576,7 @@ def _bound_environment(monkeypatch):
     return reads, scripts
 
 
-def test_compute_reads_the_bound_objects_once_and_every_scenario_is_worked_out_for_them(monkeypatch, professional_edition):
+def test_compute_reads_the_bound_objects_once_and_every_scenario_is_worked_out_for_them(monkeypatch):
     async def run():
         reads, scripts = _bound_environment(monkeypatch)
         async with environment(monkeypatch) as (client, _, _):
@@ -568,7 +608,7 @@ def test_compute_reads_the_bound_objects_once_and_every_scenario_is_worked_out_f
     asyncio.run(run())
 
 
-def test_compute_with_data_gives_the_rows_it_worked_out_from(monkeypatch, professional_edition):
+def test_compute_with_data_gives_the_rows_it_worked_out_from(monkeypatch):
     async def run():
         _bound_environment(monkeypatch)
         async with environment(monkeypatch) as (client, _, _):
@@ -583,7 +623,7 @@ def test_compute_with_data_gives_the_rows_it_worked_out_from(monkeypatch, profes
     asyncio.run(run())
 
 
-def test_compute_refuses_objects_that_are_not_codes_or_a_model_without_objects(monkeypatch, professional_edition):
+def test_compute_refuses_objects_that_are_not_codes_or_a_model_without_objects(monkeypatch):
     async def run():
         reads, _ = _bound_environment(monkeypatch)
         async with environment(monkeypatch) as (client, _, _):
@@ -669,7 +709,7 @@ def test_a_game_on_a_change_to_facts_already_settled_fails_with_why_before_anyth
     asyncio.run(run())
 
 
-def test_objects_for_a_model_without_them_start_no_run_and_stop_none(monkeypatch, professional_edition):
+def test_objects_for_a_model_without_them_start_no_run_and_stop_none(monkeypatch):
     async def run():
         running = Scripted()
         monkeypatch.setattr(runs, "_stage_output", running)
@@ -693,7 +733,7 @@ def test_objects_for_a_model_without_them_start_no_run_and_stop_none(monkeypatch
     asyncio.run(run())
 
 
-def test_read_gives_the_rows_of_the_queries_as_a_model_reads_them(monkeypatch, professional_edition):
+def test_read_gives_the_rows_of_the_queries_as_a_model_reads_them(monkeypatch):
     async def run():
         seen = []
 
@@ -795,7 +835,7 @@ SKILL = {"id": "skill-1", "name": "供应链口径", "content": "在途采购只
 
 
 def _with_network_skills(loader):
-    """The Professional mounts with a reader of the network's Skills."""
+    """The Enterprise mounts with a reader of the network's Skills."""
 
     async def unused(*args):
         raise AssertionError("no paid mount is loaded here")
@@ -808,12 +848,13 @@ def _with_network_skills(loader):
             load_skills=unused,
             skill_reader_tool=lambda account_id, account_type: None,
             load_network_skills=loader,
+            edition=lambda: "enterprise",
         )
     )
 
 
 @pytest.mark.parametrize("stage, extra", [("plan", {}), ("build", {"path": PATH})])
-def test_laying_out_and_building_keep_to_the_networks_skills_and_say_which(monkeypatch, professional_edition, stage, extra):
+def test_laying_out_and_building_keep_to_the_networks_skills_and_say_which(monkeypatch, stage, extra):
     async def run():
         asked = []
 
@@ -839,7 +880,7 @@ def test_laying_out_and_building_keep_to_the_networks_skills_and_say_which(monke
     asyncio.run(run())
 
 
-def test_playing_the_sides_reads_no_skills_and_a_reader_that_fails_leaves_the_run_as_it_was(monkeypatch, professional_edition):
+def test_playing_the_sides_reads_no_skills_and_a_reader_that_fails_leaves_the_run_as_it_was(monkeypatch):
     async def run():
         asked = []
 
