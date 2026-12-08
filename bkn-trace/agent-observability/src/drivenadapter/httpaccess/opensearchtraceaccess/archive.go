@@ -58,7 +58,13 @@ type archiveSearchResponse struct {
 }
 
 func (response archiveSearchResponse) complete() bool {
-	return !(response.TimedOut == nil || *response.TimedOut || response.TerminatedEarly || response.Shards == nil || response.Shards.Total == nil || *response.Shards.Total < 0 || response.Shards.Successful == nil || *response.Shards.Successful != *response.Shards.Total || response.Shards.Failed == nil || *response.Shards.Failed != 0 || response.Hits == nil || response.Hits.Total == nil || response.Hits.Total.Relation != "eq" || response.Hits.Total.Value < 0 || response.Hits.Hits == nil)
+	shards, hits := response.Shards, response.Hits
+	return response.TimedOut != nil && !*response.TimedOut && !response.TerminatedEarly &&
+		shards != nil && shards.Total != nil && *shards.Total >= 0 &&
+		shards.Successful != nil && *shards.Successful == *shards.Total &&
+		shards.Failed != nil && *shards.Failed == 0 &&
+		hits != nil && hits.Total != nil && hits.Total.Relation == "eq" &&
+		hits.Total.Value >= 0 && hits.Hits != nil
 }
 
 func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.Candidate) ([]archivesvc.Candidate, error) {
