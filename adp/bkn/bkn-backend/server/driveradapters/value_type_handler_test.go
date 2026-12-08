@@ -43,6 +43,7 @@ func TestValueTypeRoutes(t *testing.T) {
 			"POST /knowledge-networks/:kn_id/value-types",
 			"GET /knowledge-networks/:kn_id/value-types",
 			"GET /knowledge-networks/:kn_id/value-types/:vt_id",
+			"GET /knowledge-networks/:kn_id/value-types/:vt_id/references",
 			"PUT /knowledge-networks/:kn_id/value-types/:vt_id",
 			"DELETE /knowledge-networks/:kn_id/value-types/:vt_id",
 		} {
@@ -80,6 +81,8 @@ func TestValueTypeHandlers(t *testing.T) {
 		engine := gin.New()
 		visitor := hydra.Visitor{ID: "user-1", Type: hydra.VisitorType_User}
 		engine.POST("/knowledge-networks/:kn_id/value-types", func(c *gin.Context) { handler.CreateValueTypes(c, visitor) })
+		engine.GET("/knowledge-networks/:kn_id/value-types", func(c *gin.Context) { handler.ListValueTypes(c, visitor) })
+		engine.GET("/knowledge-networks/:kn_id/value-types/:vt_id/references", func(c *gin.Context) { handler.GetValueTypeReferences(c, visitor) })
 		engine.PUT("/knowledge-networks/:kn_id/value-types/:vt_id", func(c *gin.Context) { handler.UpdateValueType(c, visitor) })
 		engine.DELETE("/knowledge-networks/:kn_id/value-types/:vt_id", func(c *gin.Context) { handler.DeleteValueType(c, visitor) })
 		w := httptest.NewRecorder()
@@ -155,6 +158,82 @@ func TestValueTypeHandlers(t *testing.T) {
 		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodDelete, "/knowledge-networks/kn1/value-types/amount_cny", "")
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), `"object_type_id":"order"`)
+	})
+
+	t.Run("references answers the properties that name the value type", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		vts := bmock.NewMockValueTypeService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		vts.EXPECT().GetValueTypeReferences(gomock.Any(), "kn1", "main", "amount_cny").Return([]interfaces.ValueTypeReference{
+			{ObjectTypeID: "order", ObjectTypeName: "订单", Property: "amount", PropertyType: "decimal"},
+		}, nil)
+		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodGet, "/knowledge-networks/kn1/value-types/amount_cny/references", "")
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.JSONEq(t, `{"entries":[{"object_type_id":"order","object_type_name":"订单","property":"amount","property_type":"decimal"}]}`, w.Body.String())
+	})
+
+	t.Run("references of an unreferenced value type is an empty list", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		vts := bmock.NewMockValueTypeService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		vts.EXPECT().GetValueTypeReferences(gomock.Any(), "kn1", "main", "rating").Return([]interfaces.ValueTypeReference{}, nil)
+		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodGet, "/knowledge-networks/kn1/value-types/rating/references", "")
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.JSONEq(t, `{"entries":[]}`, w.Body.String())
+	})
+
+	t.Run("references of a missing value type is not found", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		vts := bmock.NewMockValueTypeService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		vts.EXPECT().GetValueTypeReferences(gomock.Any(), "kn1", "main", "gone").Return(nil,
+			httperrors.NewHTTPError(context.Background(), http.StatusNotFound, berrors.BknBackend_ValueType_ValueTypeNotFound))
+		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodGet, "/knowledge-networks/kn1/value-types/gone/references", "")
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		assert.Contains(t, w.Body.String(), berrors.BknBackend_ValueType_ValueTypeNotFound)
+	})
+
+	t.Run("list passes include_reference_count and carries the counts", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		vts := bmock.NewMockValueTypeService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		two := 2
+		vts.EXPECT().ListValueTypes(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ any, query interfaces.ValueTypesQueryParams) ([]*interfaces.ValueType, int, error) {
+				assert.True(t, query.IncludeReferenceCount)
+				return []*interfaces.ValueType{{VTID: "amount_cny", ReferenceCount: &two}}, 1, nil
+			})
+		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodGet, "/knowledge-networks/kn1/value-types?include_reference_count=true", "")
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), `"reference_count":2`)
+	})
+
+	t.Run("list leaves the counts out by default", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		vts := bmock.NewMockValueTypeService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		vts.EXPECT().ListValueTypes(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ any, query interfaces.ValueTypesQueryParams) ([]*interfaces.ValueType, int, error) {
+				assert.False(t, query.IncludeReferenceCount)
+				return []*interfaces.ValueType{{VTID: "amount_cny"}}, 1, nil
+			})
+		w := serve(&restHandler{kns: kns, vts: vts}, http.MethodGet, "/knowledge-networks/kn1/value-types", "")
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.NotContains(t, w.Body.String(), "reference_count")
+	})
+
+	t.Run("list refuses an include_reference_count that is not a boolean", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		kns := bmock.NewMockKNService(ctrl)
+		kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", "main").Return("Network 1", true, nil)
+		w := serve(&restHandler{kns: kns}, http.MethodGet, "/knowledge-networks/kn1/value-types?include_reference_count=maybe", "")
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), berrors.BknBackend_ValueType_InvalidParameter)
 	})
 
 	t.Run("an unknown network is not found", func(t *testing.T) {

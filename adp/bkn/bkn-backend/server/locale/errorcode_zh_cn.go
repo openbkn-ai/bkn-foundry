@@ -66,6 +66,7 @@ var errorcodeZhCN = i18n.I18nMessages{
 		"BknBackend.Validation.Detail.ContentTypeUnsupported":            "不支持 Content-Type {{.contentType}}，应为 application/json。",
 		"BknBackend.Validation.Detail.ModeInvalid":                       "mode {{.value}} 无效。",
 		"BknBackend.Validation.Detail.IncludeStatisticsInvalid":          "include_statistics {{.value}} 无效。",
+		"BknBackend.Validation.Detail.IncludeReferenceCountInvalid":      "include_reference_count {{.value}} 无效。",
 		"BknBackend.Validation.Detail.IDsCountExceeded":                  "ids 不能超过 {{.limit}} 个值。",
 		"BknBackend.Validation.Detail.StatusInvalid":                     "status {{.value}} 无效。",
 		"BknBackend.Validation.Detail.RequestedResourcesNotFound":        "请求的资源不存在：{{.resources}}。",

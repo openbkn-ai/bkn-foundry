@@ -320,3 +320,127 @@ func TestValidateValueTypes(t *testing.T) {
 	err := f.svc.ValidateValueTypes(ctx, []*interfaces.ValueType{amountCNY(), vt})
 	assert.Equal(t, berrors.BknBackend_ValueType_InvalidParameter, httpError(t, err).ErrorCode)
 }
+
+func TestGetValueTypeReferences(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("lists every property that names it, in object type order", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().GetValueTypesByIDs(gomock.Any(), nil, "kn1", interfaces.MAIN_BRANCH, []string{"amount_cny"}).
+			Return([]*interfaces.ValueType{amountCNY()}, nil)
+		f.ota.EXPECT().GetAllObjectTypesByKnID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return(map[string]*interfaces.ObjectType{
+			"refund": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "refund", OTName: "退款",
+				DataProperties: []*interfaces.DataProperty{
+					{Name: "refunded", Type: "decimal", Constraints: &interfaces.PropertyConstraints{ValueType: "amount_cny"}},
+				}}},
+			"order": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "order", OTName: "订单",
+				DataProperties: []*interfaces.DataProperty{
+					{Name: "amount", Type: "decimal", Constraints: &interfaces.PropertyConstraints{ValueType: "amount_cny"}},
+					{Name: "status", Type: "string", Constraints: &interfaces.PropertyConstraints{ValueType: "lis_status"}},
+					{Name: "tax", Type: "decimal", Constraints: &interfaces.PropertyConstraints{ValueType: "amount_cny"}},
+					nil,
+				}}},
+		}, nil)
+
+		refs, err := f.svc.GetValueTypeReferences(ctx, "kn1", interfaces.MAIN_BRANCH, "amount_cny")
+		require.NoError(t, err)
+		assert.Equal(t, []interfaces.ValueTypeReference{
+			{ObjectTypeID: "order", ObjectTypeName: "订单", Property: "amount", PropertyType: "decimal"},
+			{ObjectTypeID: "order", ObjectTypeName: "订单", Property: "tax", PropertyType: "decimal"},
+			{ObjectTypeID: "refund", ObjectTypeName: "退款", Property: "refunded", PropertyType: "decimal"},
+		}, refs)
+	})
+
+	t.Run("one nothing names answers an empty list", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().GetValueTypesByIDs(gomock.Any(), nil, "kn1", interfaces.MAIN_BRANCH, []string{"lis_status"}).
+			Return([]*interfaces.ValueType{lisStatus()}, nil)
+		f.unreferenced()
+
+		refs, err := f.svc.GetValueTypeReferences(ctx, "kn1", interfaces.MAIN_BRANCH, "lis_status")
+		require.NoError(t, err)
+		assert.NotNil(t, refs)
+		assert.Empty(t, refs)
+	})
+
+	t.Run("a missing value type is not found and reads no object type", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().GetValueTypesByIDs(gomock.Any(), nil, "kn1", interfaces.MAIN_BRANCH, []string{"gone"}).
+			Return(nil, nil)
+
+		_, err := f.svc.GetValueTypeReferences(ctx, "kn1", interfaces.MAIN_BRANCH, "gone")
+		httpErr := httpError(t, err)
+		assert.Equal(t, http.StatusNotFound, httpErr.HTTPCode)
+		assert.Equal(t, berrors.BknBackend_ValueType_ValueTypeNotFound, httpErr.BaseError.ErrorCode)
+	})
+
+	t.Run("a caller who cannot view the network is refused first", func(t *testing.T) {
+		f := newFixture(t)
+		f.ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}).
+			Return(httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_ValueType_InvalidParameter))
+
+		_, err := f.svc.GetValueTypeReferences(ctx, "kn1", interfaces.MAIN_BRANCH, "amount_cny")
+		assert.Equal(t, http.StatusForbidden, httpError(t, err).HTTPCode)
+	})
+}
+
+func TestListValueTypesWithReferenceCounts(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("counts come from one read for the whole page", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().ListValueTypes(gomock.Any(), gomock.Any()).
+			Return([]*interfaces.ValueType{amountCNY(), lisStatus(), {VTID: "rating"}}, nil)
+		f.ota.EXPECT().GetAllObjectTypesByKnID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return(map[string]*interfaces.ObjectType{
+			"order": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "order",
+				DataProperties: []*interfaces.DataProperty{
+					{Name: "amount", Type: "decimal", Constraints: &interfaces.PropertyConstraints{ValueType: "amount_cny"}},
+					{Name: "status", Type: "string", Constraints: &interfaces.PropertyConstraints{ValueType: "lis_status"}},
+					{Name: "id", Type: "string"},
+				}}},
+			"refund": {ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "refund",
+				DataProperties: []*interfaces.DataProperty{
+					{Name: "refunded", Type: "decimal", Constraints: &interfaces.PropertyConstraints{ValueType: "amount_cny"}},
+				}}},
+		}, nil).Times(1)
+
+		page, total, err := f.svc.ListValueTypes(ctx, interfaces.ValueTypesQueryParams{KNID: "kn1", Branch: interfaces.MAIN_BRANCH,
+			IncludeReferenceCount:     true,
+			PaginationQueryParameters: interfaces.PaginationQueryParameters{Limit: -1}})
+		require.NoError(t, err)
+		assert.Equal(t, 3, total)
+		counts := map[string]int{}
+		for _, vt := range page {
+			require.NotNil(t, vt.ReferenceCount, vt.VTID)
+			counts[vt.VTID] = *vt.ReferenceCount
+		}
+		assert.Equal(t, map[string]int{"amount_cny": 2, "lis_status": 1, "rating": 0}, counts)
+	})
+
+	t.Run("without the flag no object type is read and no count is set", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().ListValueTypes(gomock.Any(), gomock.Any()).Return([]*interfaces.ValueType{amountCNY()}, nil)
+
+		page, _, err := f.svc.ListValueTypes(ctx, interfaces.ValueTypesQueryParams{KNID: "kn1",
+			PaginationQueryParameters: interfaces.PaginationQueryParameters{Limit: -1}})
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		assert.Nil(t, page[0].ReferenceCount)
+	})
+
+	t.Run("an empty page reads no object type", func(t *testing.T) {
+		f := newFixture(t)
+		f.allow(interfaces.OPERATION_TYPE_VIEW_DETAIL)
+		f.vta.EXPECT().ListValueTypes(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+		page, _, err := f.svc.ListValueTypes(ctx, interfaces.ValueTypesQueryParams{KNID: "kn1", IncludeReferenceCount: true,
+			PaginationQueryParameters: interfaces.PaginationQueryParameters{Limit: -1}})
+		require.NoError(t, err)
+		assert.Empty(t, page)
+	})
+}

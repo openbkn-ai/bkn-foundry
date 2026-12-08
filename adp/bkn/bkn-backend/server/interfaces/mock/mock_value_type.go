@@ -242,6 +242,21 @@ func (mr *MockValueTypeServiceMockRecorder) GetValueTypeByID(ctx, knID, branch, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValueTypeByID", reflect.TypeOf((*MockValueTypeService)(nil).GetValueTypeByID), ctx, knID, branch, vtID)
 }
 
+// GetValueTypeReferences mocks base method.
+func (m *MockValueTypeService) GetValueTypeReferences(ctx context.Context, knID, branch, vtID string) ([]interfaces.ValueTypeReference, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetValueTypeReferences", ctx, knID, branch, vtID)
+	ret0, _ := ret[0].([]interfaces.ValueTypeReference)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetValueTypeReferences indicates an expected call of GetValueTypeReferences.
+func (mr *MockValueTypeServiceMockRecorder) GetValueTypeReferences(ctx, knID, branch, vtID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValueTypeReferences", reflect.TypeOf((*MockValueTypeService)(nil).GetValueTypeReferences), ctx, knID, branch, vtID)
+}
+
 // ListValueTypes mocks base method.
 func (m *MockValueTypeService) ListValueTypes(ctx context.Context, query interfaces.ValueTypesQueryParams) ([]*interfaces.ValueType, int, error) {
 	m.ctrl.T.Helper()

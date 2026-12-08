@@ -1003,6 +1003,23 @@ func ValueTypeReferences(objectTypes []*interfaces.ObjectType, vtID string) []in
 	return refs
 }
 
+// ValueTypeReferenceCounts counts, per value type id, the data properties of objectTypes whose
+// constraints name it. A value type nothing names is absent.
+func ValueTypeReferenceCounts(objectTypes []*interfaces.ObjectType) map[string]int {
+	counts := map[string]int{}
+	for _, ot := range objectTypes {
+		if ot == nil {
+			continue
+		}
+		for _, p := range ot.DataProperties {
+			if p != nil && p.Constraints != nil && p.Constraints.ValueType != "" {
+				counts[p.Constraints.ValueType]++
+			}
+		}
+	}
+	return counts
+}
+
 // ToBKNEvent is the event configuration of an event class as the specification has it, which its
 // checks read; nil for nil.
 func ToBKNEvent(event *interfaces.ObjectTypeEvent) *bknsdk.ObjectTypeEvent {

@@ -8,6 +8,7 @@ package driveradapters
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -31,8 +32,11 @@ import (
 func (r *restHandler) CreateValueTypesByEx(c *gin.Context) { r.withExVisitor(c, r.CreateValueTypes) }
 func (r *restHandler) ListValueTypesByEx(c *gin.Context)   { r.withExVisitor(c, r.ListValueTypes) }
 func (r *restHandler) GetValueTypeByEx(c *gin.Context)     { r.withExVisitor(c, r.GetValueType) }
-func (r *restHandler) UpdateValueTypeByEx(c *gin.Context)  { r.withExVisitor(c, r.UpdateValueType) }
-func (r *restHandler) DeleteValueTypeByEx(c *gin.Context)  { r.withExVisitor(c, r.DeleteValueType) }
+func (r *restHandler) GetValueTypeReferencesByEx(c *gin.Context) {
+	r.withExVisitor(c, r.GetValueTypeReferences)
+}
+func (r *restHandler) UpdateValueTypeByEx(c *gin.Context) { r.withExVisitor(c, r.UpdateValueType) }
+func (r *restHandler) DeleteValueTypeByEx(c *gin.Context) { r.withExVisitor(c, r.DeleteValueType) }
 
 func (r *restHandler) CreateValueTypesByIn(c *gin.Context) {
 	r.CreateValueTypes(c, visitor.GenerateVisitor(c))
@@ -41,6 +45,9 @@ func (r *restHandler) ListValueTypesByIn(c *gin.Context) {
 	r.ListValueTypes(c, visitor.GenerateVisitor(c))
 }
 func (r *restHandler) GetValueTypeByIn(c *gin.Context) { r.GetValueType(c, visitor.GenerateVisitor(c)) }
+func (r *restHandler) GetValueTypeReferencesByIn(c *gin.Context) {
+	r.GetValueTypeReferences(c, visitor.GenerateVisitor(c))
+}
 func (r *restHandler) UpdateValueTypeByIn(c *gin.Context) {
 	r.UpdateValueType(c, visitor.GenerateVisitor(c))
 }
@@ -159,12 +166,24 @@ func (r *restHandler) ListValueTypes(c *gin.Context, visitor hydra.Visitor) {
 		replyError(c, span, err)
 		return
 	}
+	rawCount := c.DefaultQuery("include_reference_count", "false")
+	includeCount, err := strconv.ParseBool(rawCount)
+	if err != nil {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Validation.Detail.IncludeReferenceCountInvalid", map[string]any{"value": rawCount})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		replyError(c, span, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ValueType_InvalidParameter).
+			WithErrorDetails(localizedText))
+		return
+	}
 	list, total, err := r.vts.ListValueTypes(ctx, interfaces.ValueTypesQueryParams{
 		PaginationQueryParameters: pageParam,
 		NamePattern:               c.Query("name_pattern"),
 		Tag:                       strings.TrimSpace(c.Query("tag")),
 		Branch:                    branch,
 		KNID:                      knID,
+		IncludeReferenceCount:     includeCount,
 	})
 	if err != nil {
 		replyError(c, span, err)
@@ -188,6 +207,23 @@ func (r *restHandler) GetValueType(c *gin.Context, visitor hydra.Visitor) {
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
 	setETag(c, []*interfaces.ValueType{vt})
 	rest.ReplyOK(c, http.StatusOK, vt)
+}
+
+// GetValueTypeReferences answers the data properties that name the value type, the list a refused
+// delete carries in its error details.
+func (r *restHandler) GetValueTypeReferences(c *gin.Context, visitor hydra.Visitor) {
+	ctx, span, knID, branch, ok := r.valueTypeRequest(c, visitor)
+	defer span.End()
+	if !ok {
+		return
+	}
+	refs, err := r.vts.GetValueTypeReferences(ctx, knID, branch, c.Param("vt_id"))
+	if err != nil {
+		replyError(c, span, err)
+		return
+	}
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, map[string]any{"entries": refs})
 }
 
 func (r *restHandler) UpdateValueType(c *gin.Context, visitor hydra.Visitor) {

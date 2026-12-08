@@ -281,8 +281,42 @@ func (s *valueTypeService) ListValueTypes(ctx context.Context, query interfaces.
 		page = page[:query.Limit]
 	}
 	s.fillAccountNames(ctx, page)
+	if query.IncludeReferenceCount && len(page) > 0 {
+		objectTypes, err := s.objectTypes(ctx, query.KNID, query.Branch)
+		if err != nil {
+			return nil, 0, err
+		}
+		counts := logics.ValueTypeReferenceCounts(objectTypes)
+		for _, vt := range page {
+			count := counts[vt.VTID]
+			vt.ReferenceCount = &count
+		}
+	}
 	span.SetStatus(codes.Ok, "")
 	return page, total, nil
+}
+
+// GetValueTypeReferences lists the data properties that name vtID, read as a refused delete
+// reads them (see references). A value type that does not exist answers 404.
+func (s *valueTypeService) GetValueTypeReferences(ctx context.Context, knID string, branch string, vtID string) ([]interfaces.ValueTypeReference, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "GetValueTypeReferences")
+	defer span.End()
+
+	if err := s.checkKNPermission(ctx, knID, interfaces.OPERATION_TYPE_VIEW_DETAIL); err != nil {
+		return nil, err
+	}
+	if _, err := s.get(ctx, nil, knID, branch, vtID); err != nil {
+		return nil, err
+	}
+	refs, err := s.references(ctx, knID, branch, vtID)
+	if err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		refs = []interfaces.ValueTypeReference{}
+	}
+	span.SetStatus(codes.Ok, "")
+	return refs, nil
 }
 
 func (s *valueTypeService) GetValueTypeByID(ctx context.Context, knID string, branch string, vtID string) (*interfaces.ValueType, error) {
@@ -427,6 +461,16 @@ func (s *valueTypeService) DeleteValueType(ctx context.Context, tx *sql.Tx, knID
 // type permissions: the list says what blocks the change, and refusing a change without saying
 // why would leave the caller no way forward.
 func (s *valueTypeService) references(ctx context.Context, knID, branch, vtID string) ([]interfaces.ValueTypeReference, error) {
+	objectTypes, err := s.objectTypes(ctx, knID, branch)
+	if err != nil {
+		return nil, err
+	}
+	return logics.ValueTypeReferences(objectTypes, vtID), nil
+}
+
+// objectTypes reads every object type of the network in id order, with the same rule as
+// references: without the caller's object type permissions.
+func (s *valueTypeService) objectTypes(ctx context.Context, knID, branch string) ([]*interfaces.ObjectType, error) {
 	byID, err := s.ota.GetAllObjectTypesByKnID(ctx, knID, branch)
 	if err != nil {
 		return nil, internalError(ctx, err)
@@ -436,7 +480,7 @@ func (s *valueTypeService) references(ctx context.Context, knID, branch, vtID st
 		objectTypes = append(objectTypes, ot)
 	}
 	sortObjectTypes(objectTypes)
-	return logics.ValueTypeReferences(objectTypes, vtID), nil
+	return objectTypes, nil
 }
 
 func referenced(ctx context.Context, reason string, refs []interfaces.ValueTypeReference) error {

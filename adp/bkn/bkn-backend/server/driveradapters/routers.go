@@ -242,6 +242,7 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiV1.POST("/knowledge-networks/:kn_id/value-types", r.verifyJsonContentType(), r.CreateValueTypesByEx)
 	apiV1.GET("/knowledge-networks/:kn_id/value-types", r.ListValueTypesByEx)
 	apiV1.GET("/knowledge-networks/:kn_id/value-types/:vt_id", r.GetValueTypeByEx)
+	apiV1.GET("/knowledge-networks/:kn_id/value-types/:vt_id/references", r.GetValueTypeReferencesByEx)
 	apiV1.PUT("/knowledge-networks/:kn_id/value-types/:vt_id", r.verifyJsonContentType(), r.UpdateValueTypeByEx)
 	apiV1.DELETE("/knowledge-networks/:kn_id/value-types/:vt_id", r.DeleteValueTypeByEx)
 
@@ -345,6 +346,7 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiInV1.POST("/knowledge-networks/:kn_id/value-types", r.verifyJsonContentType(), r.CreateValueTypesByIn)
 	apiInV1.GET("/knowledge-networks/:kn_id/value-types", r.ListValueTypesByIn)
 	apiInV1.GET("/knowledge-networks/:kn_id/value-types/:vt_id", r.GetValueTypeByIn)
+	apiInV1.GET("/knowledge-networks/:kn_id/value-types/:vt_id/references", r.GetValueTypeReferencesByIn)
 	apiInV1.PUT("/knowledge-networks/:kn_id/value-types/:vt_id", r.verifyJsonContentType(), r.UpdateValueTypeByIn)
 	apiInV1.DELETE("/knowledge-networks/:kn_id/value-types/:vt_id", r.DeleteValueTypeByIn)
 

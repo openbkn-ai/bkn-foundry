@@ -20,7 +20,10 @@ info:
     While a data property names a value type, the value type cannot be deleted, and an update must
     keep a `base_type` the referencing properties fit. Either refusal is 409
     `BknBackend.ValueType.Referenced`, and its details list the referencing object types and
-    properties.
+    properties. To see the references before trying a change, read
+    `GET .../value-types/{vt_id}/references`, or list with `include_reference_count=true`. Both
+    read the network's object types the way the refusal does: whoever may view the network sees
+    every referencing property, whatever their object type permissions.
 
     All APIs are exposed under /api/bkn-backend/v1, require OAuth2 authentication, and default the
     branch query parameter to main. Writes are recorded in the operation audit.
@@ -129,6 +132,15 @@ paths:
               - asc
               - desc
             default: desc
+        - name: include_reference_count
+          in: query
+          description: |-
+            When true, each value type carries `reference_count`: how many data properties of the
+            network name it. Counted from one read of the network's object types for the whole
+            page. Defaults to false; a value that is not a boolean answers 400.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: ok
@@ -169,6 +181,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ValueType"
+        "401":
+          description: Unauthorized
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}/references:
+    get:
+      tags:
+        - ValueType
+      summary: List the data properties that reference a value type
+      description: |-
+        The data properties of the network whose `constraints.value_type` names the value type, in
+        object type and property order: the list a refused delete or `base_type` change carries in
+        its error details. A value type nothing references answers an empty list. Needs
+        `view_detail` on the network; object type permissions do not narrow the list.
+      operationId: listValueTypeReferences
+      parameters:
+        - $ref: "#/components/parameters/KNID"
+        - $ref: "#/components/parameters/VTID"
+        - $ref: "#/components/parameters/Branch"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - entries
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ValueTypeReference"
         "401":
           description: Unauthorized
         "403":
@@ -396,6 +443,12 @@ components:
             update_time:
               type: integer
               format: int64
+            reference_count:
+              type: integer
+              minimum: 0
+              description: |-
+                How many data properties of the network name this value type. Only in a list
+                asked with `include_reference_count=true`.
     ValueTypeCreateRequest:
       type: object
       required:

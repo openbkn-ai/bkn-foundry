@@ -66,6 +66,7 @@ var errorcodeEnUS = i18n.I18nMessages{
 		"BknBackend.Validation.Detail.ContentTypeUnsupported":            "Content-Type {{.contentType}} is not supported; expected application/json.",
 		"BknBackend.Validation.Detail.ModeInvalid":                       "mode {{.value}} is invalid.",
 		"BknBackend.Validation.Detail.IncludeStatisticsInvalid":          "include_statistics {{.value}} is invalid.",
+		"BknBackend.Validation.Detail.IncludeReferenceCountInvalid":      "include_reference_count {{.value}} is invalid.",
 		"BknBackend.Validation.Detail.IDsCountExceeded":                  "ids cannot contain more than {{.limit}} values.",
 		"BknBackend.Validation.Detail.StatusInvalid":                     "status {{.value}} is invalid.",
 		"BknBackend.Validation.Detail.RequestedResourcesNotFound":        "Requested resources were not found: {{.resources}}.",
