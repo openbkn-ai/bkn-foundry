@@ -399,7 +399,7 @@ components:
             A path may contain several relationships. Each names exactly one relation type and
             may be written -[:R]->, <-[:R]- or undirected as -[:R]-; each node names exactly
             one object type and may carry an inline property map, which means the equalities
-            it stands for.
+            it stands for. The exception: a relationship without a type, -[]- with no variable, is accepted only to count neighbours (degree), as in OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree: it runs once per relation type that reaches t and adds the counts up; the neighbour may leave its label out and appears only in count(y) or count(y.property) (or count(*) under MATCH), never returned, filtered or counted DISTINCT; it sorts by returned columns only, cannot be combined with WITH or UNION, and reads at most 20 relation types.
 
             Cypher forbids one MATCH from traversing the same relationship twice, and that
             is enforced: within one MATCH, every pair of hops over one relation type must

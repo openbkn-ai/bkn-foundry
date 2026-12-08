@@ -488,6 +488,13 @@ func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error
 	if err := bindNullChecks(query, options.Parameters); err != nil {
 		return nil, err
 	}
+	if hasUntyped(query) {
+		expanded, err := expandUntyped(query, schema)
+		if err != nil {
+			return nil, err
+		}
+		query = expanded
+	}
 	if query.Intersection != nil {
 		return compileIntersection(query.Intersection, schema, options)
 	}
@@ -869,6 +876,11 @@ func (p *planner) bindRelationship(edge EdgeRef, relationType *interfaces.Relati
 // relation types share settles on the one that joins the object types at the
 // edge's ends the way its arrow reads.
 func (p *planner) relationTypeOf(edge EdgeRef, left, right int) (*interfaces.RelationType, error) {
+	if edge.Type == "" {
+		// expandUntyped gives every relationship of the queries it accepts a
+		// type; one still without a type is in a query it does not accept.
+		return nil, planErrorf(edge.Pos, untypedShapeHint)
+	}
 	relationType, err := p.schema.ResolveRelationType(edge.Type, func(rt *interfaces.RelationType) bool {
 		for _, forwards := range p.readings(edge.Direction) {
 			source, target := left, right

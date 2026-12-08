@@ -191,6 +191,9 @@ func (s *cypherQueryService) Query(ctx context.Context, query interfaces.CypherQ
 func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQuery,
 	compiled *compiledQuery) (*interfaces.CypherQueryResult, error) {
 	span := trace.SpanFromContext(ctx)
+	if compiled.parts != nil && compiled.plan.Union.Sum != nil {
+		return s.querySum(ctx, query, compiled)
+	}
 	if compiled.parts != nil {
 		return s.queryUnion(ctx, query, compiled)
 	}
@@ -377,6 +380,14 @@ func (s *cypherQueryService) compile(ctx context.Context, query interfaces.Cyphe
 	// error or suggestion can mention it.
 	if err := s.loadPropertyLevels(ctx, query.KNID, schema, analyzed); err != nil {
 		return nil, err
+	}
+	// A neighbour a relationship without a type reaches has no label of its
+	// own; the object types it may be are loaded too, so a property the
+	// caller may not see counts as one they do not have.
+	for _, objectType := range untypedNeighbourTypes(analyzed, schema) {
+		if _, err := s.objectTypeLevels(ctx, query.KNID, schema, objectType); err != nil {
+			return nil, err
+		}
 	}
 
 	plan, err := Compile(analyzed, schema, CompileOptions{
@@ -1430,5 +1441,111 @@ func (s *cypherQueryService) queryUnion(ctx context.Context, query interfaces.Cy
 			result.Entries = append(result.Entries, entry)
 		}
 	}
+	return result, nil
+}
+
+// querySum runs a count split by relation type (UnionSum): each part as the
+// query it would be on its own, then one row per group with its counts added
+// up, sorted, skipped and cut as the query asked.
+func (s *cypherQueryService) querySum(ctx context.Context, query interfaces.CypherQuery,
+	compiled *compiledQuery) (*interfaces.CypherQueryResult, error) {
+	sum := compiled.plan.Union.Sum
+	result := &interfaces.CypherQueryResult{
+		Entries:           []map[string]any{},
+		TraceDescriptor:   compiled.traceDescriptor,
+		PermissionImpacts: compiled.permissionImpacts,
+	}
+	columns := make([]string, 0, len(compiled.parts[0].plan.Select))
+	for _, column := range compiled.parts[0].plan.Select {
+		columns = append(columns, column.Alias)
+	}
+	groups := map[string]map[string]any{}
+	totals := map[string][]number{}
+	var order []string
+	for i, part := range compiled.parts {
+		got, err := s.run(ctx, query, part)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			result.Columns, result.ValueTypes = got.Columns, got.ValueTypes
+		}
+		if sum.Empty {
+			return result, nil
+		}
+		if got.Limited || len(got.Entries) >= interfaces.CYPHER_MAX_LIMIT {
+			// A part cut short would leave its counts out of the sum.
+			return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
+				WithErrorDetails(fmt.Sprintf("counting over every relation type reads every group of the first MATCH, "+
+					"and one relation type returned %d or more; narrow the MATCH", interfaces.CYPHER_MAX_LIMIT))
+		}
+		for _, entry := range got.Entries {
+			keys := make([]any, len(sum.Keys))
+			for j, column := range sum.Keys {
+				keys[j] = entry[columns[column]]
+			}
+			key := canonicalTuple(keys)
+			if _, seen := groups[key]; !seen {
+				groups[key] = entry
+				totals[key] = make([]number, len(sum.Counts))
+				for j := range sum.Counts {
+					totals[key][j] = number{integer: true}
+				}
+				order = append(order, key)
+			}
+			for j, column := range sum.Counts {
+				count, ok := asNumber(entry[columns[column]])
+				if !ok {
+					continue
+				}
+				totals[key][j] = number{integer: true, i: totals[key][j].i + int64(count.float())}
+			}
+		}
+	}
+	rows := make([]map[string]any, 0, len(order))
+	for _, key := range order {
+		row := groups[key]
+		for j, column := range sum.Counts {
+			row[columns[column]] = totals[key][j].value()
+		}
+		rows = append(rows, row)
+	}
+	sort.SliceStable(rows, func(a, b int) bool {
+		for _, key := range sum.OrderBy {
+			name := columns[key.Column]
+			cmp, ok := compareValues(rows[a][name], rows[b][name])
+			if !ok {
+				// NULL sorts last ascending and first descending, as in Cypher.
+				aNull, bNull := rows[a][name] == nil, rows[b][name] == nil
+				if aNull == bNull {
+					continue
+				}
+				return bNull != key.Descending
+			}
+			if cmp == 0 {
+				continue
+			}
+			return (cmp < 0) != key.Descending
+		}
+		return false
+	})
+	if sum.Skip != nil {
+		if *sum.Skip >= int64(len(rows)) {
+			rows = rows[:0]
+		} else {
+			rows = rows[*sum.Skip:]
+		}
+	}
+	limit := int64(interfaces.CYPHER_DEFAULT_LIMIT)
+	if sum.Limit != nil {
+		limit = *sum.Limit
+	}
+	if int64(len(rows)) > limit {
+		rows = rows[:limit]
+		if sum.Limit == nil {
+			result.Limited = true
+		}
+	}
+	result.Entries = rows
 	return result, nil
 }
