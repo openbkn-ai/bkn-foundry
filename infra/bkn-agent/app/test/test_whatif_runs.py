@@ -403,7 +403,10 @@ def test_below_enterprise_every_what_if_route_is_refused(monkeypatch, enterprise
             started = await client.post(f"{URL}/runs", json=plan_body(), headers=AUTH)
             assert started.status_code == 200, started.text
             run_id = started.json()["run_id"]
+            # The run ends before the licence changes, so nothing is left running.
+            await stage.started.wait()
             stage.release.set()
+            await until(client, run_id, "succeeded")
             if licence.get("edition", "") is None:
                 extension._mounts = dataclasses.replace(extension._mounts, edition=None)
             else:
