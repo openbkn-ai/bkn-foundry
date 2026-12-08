@@ -79,6 +79,20 @@ class MetricSnapshotHelmTest(unittest.TestCase):
         self.assertRegex(rendered, r'- name: BKN_BACKEND_ROLES\s+value: "query"')
         self.assertIn("path: /api/ontology-query/v1/health", rendered)
 
+    def test_policy_driven_governance_does_not_require_managed_actions(self):
+        self.assertNotIn("GOVERNANCE_BASE_URL", self.render())
+        rendered = self.render(
+            "--set", "actionGovernance.enabled=true,actionGovernance.factsClientID=facts",
+            "--set", "actionGovernance.oauthClientID=executor,actionGovernance.oauthClientSecretName=executor-secret",
+        )
+        self.assertNotIn("GOVERNANCE_MANAGED_ACTIONS", rendered)
+        self.assertIn('value: "http://bkn-governance-svc:13023"', rendered)
+        self.assertIn('value: "http://bkn-safe-hydra-public:4444/oauth2/token"', rendered)
+        self.assertIn('name: "executor-secret"', rendered)
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.render("--set", "actionGovernance.enabled=true,actionGovernance.factsClientID=facts")
+        self.assertIn("actionGovernance.oauthClientID is required", failure.exception.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
