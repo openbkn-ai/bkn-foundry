@@ -27,7 +27,9 @@ below Professional:
   Community degrades instead of becoming unusable.
 
 The same answer decides whether the built-in Agents behind Professional
-features are served (``app.public_auth.builtin_served``).
+features are served (``app.public_auth.builtin_served``). Enterprise features
+(the what-ifs) also ask which tier the licence is (``enterprise``); a
+distribution that cannot say serves none of them.
 
 The what-if stages read the Skills a network carries for a question through the
 same socket (``network_skills``); without them they run as before.
@@ -57,6 +59,8 @@ SkillReader = Callable[[str, str], Any]
 NetworkSkillsLoader = Callable[[str, str, str, str], Awaitable[list[dict]]]
 # How long the what-if stages wait for a network's Skills before going on without them.
 NETWORK_SKILLS_TIMEOUT_S = 15
+# Licence tiers that hold the Enterprise features, as the distribution's `edition` names them.
+ENTERPRISE_OR_ABOVE = frozenset({"enterprise", "industry"})
 
 
 @dataclass(frozen=True)
@@ -79,6 +83,10 @@ class ProfessionalMounts:
     # The Skills of a network that bear on a question, for the what-if stages to keep to. With a
     # default, so a distribution built before it still registers.
     load_network_skills: Optional[NetworkSkillsLoader] = None
+    # The licence's tier while ``licensed`` holds (professional, enterprise or industry), asked
+    # like it on every use. With a default, so a distribution built before it still registers;
+    # without it no Enterprise feature is served.
+    edition: Optional[Callable[[], str]] = None
 
 
 class Registry:
@@ -148,6 +156,19 @@ def mounts() -> Optional[ProfessionalMounts]:
 def professional() -> bool:
     """Whether this deployment runs at Professional or above right now."""
     return mounts() is not None
+
+
+def enterprise() -> bool:
+    """Whether this deployment runs at Enterprise or above right now. A
+    distribution that does not say its licence's tier answers no."""
+    paid = mounts()
+    if paid is None or paid.edition is None:
+        return False
+    try:
+        return paid.edition() in ENTERPRISE_OR_ABOVE
+    except Exception:
+        logger.exception("[Extension] edition check failed; treating as below Enterprise")
+        return False
 
 
 def paid_ref_types(tool_refs: list) -> list[str]:

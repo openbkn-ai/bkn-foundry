@@ -197,6 +197,13 @@ error_messages = {
         "detail": "Skill mounts are available from the Professional edition.",
         "solution": "Remove the Skill mounts, or upgrade to the Professional edition.",
     },
+    "BknAgent.Whatif.EditionRequired": {
+        "code": "BknAgent.Edition.WhatifRequired",
+        "description": "What-ifs need the Enterprise edition.",
+        "detail_template": "What-ifs are available from the Enterprise edition.",
+        "detail": "What-ifs are available from the Enterprise edition.",
+        "solution": "Upgrade to the Enterprise edition.",
+    },
     "BknAgent.ToolRef.UnknownType": {
         "code": "BknAgent.ParamError.ToolRef",
         "description": "Unknown tool reference type.",

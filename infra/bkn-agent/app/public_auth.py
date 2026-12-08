@@ -15,7 +15,7 @@ from app.auth import Account, Delegation
 from app.commons import locale
 from app.config import config
 from app.errors import err
-from app.extension import professional
+from app.extension import enterprise, professional
 
 
 async def _post(url: str, **kwargs) -> dict:
@@ -233,22 +233,30 @@ COMMUNITY_AGENT_IDS = frozenset(
 # Every other built-in Agent serves a Professional feature or above: Eval,
 # object metric design, the graph explorer, business provenance and BKN
 # projects. A new built-in Agent is Professional until it is listed above.
-# Business provenance is an Enterprise feature, but the extension socket only
-# answers "Professional or above", so its Agents are gated at Professional.
+# Business provenance is an Enterprise feature, but its Agents are still gated
+# at Professional (the what-if stages are gated at Enterprise, below).
 # Every edition keeps their rows, so their configuration survives an upgrade or
 # a licence change; below Professional they answer as missing on every route.
 PROFESSIONAL_AGENT_IDS = frozenset(BUILTIN_AGENT_IDS) - COMMUNITY_AGENT_IDS
+
+# The what-if stages serve an Enterprise feature: below Enterprise they answer
+# as missing on every route as well.
+ENTERPRISE_AGENT_IDS = frozenset({"whatif_planner", "whatif_builder", "whatif_game"})
 
 
 def builtin_served(agent_id: str) -> bool:
     """Whether this deployment serves the built-in Agent now. The licence is
     asked on every call, so a change takes effect without a restart."""
+    if agent_id in ENTERPRISE_AGENT_IDS:
+        return enterprise()
     return agent_id not in PROFESSIONAL_AGENT_IDS or professional()
 
 
 def unserved_agent_ids() -> frozenset[str]:
     """The built-in Agents this deployment does not serve now."""
-    return frozenset() if professional() else PROFESSIONAL_AGENT_IDS
+    if not professional():
+        return PROFESSIONAL_AGENT_IDS
+    return frozenset() if enterprise() else ENTERPRISE_AGENT_IDS
 
 
 async def get_served_agent(session, agent_id: str):

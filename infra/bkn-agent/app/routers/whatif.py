@@ -5,6 +5,9 @@ answers) is started here and runs in the background; the page reads where it
 has got to, follows it as events, or stops it. Working a model out for a few
 sets of values, which calls no AI, is answered at once. Each runs as the caller
 on one knowledge network, which the caller must be able to read.
+
+What-ifs are an Enterprise feature: below it every route here answers 403
+``BknAgent.Whatif.EditionRequired``, before anything else is checked.
 """
 
 from __future__ import annotations
@@ -24,13 +27,21 @@ from app.core import llm
 from app.core.whatif import runs, spec
 from app.core.whatif.compute import SandboxError, current_caller
 from app.db import SessionLocal, get_session
-from app.errors import bad_request, err, not_found
+from app.errors import bad_request, err, forbidden, not_found
+from app.extension import enterprise
 from app.model_manager import resolve_authorized_model
 from app.models import TaskRow
 from app.public_auth import authorize_execution, get_public_account, get_served_agent
 from app.commons.i18n import whatif as wi
 
-router = APIRouter()
+
+def _enterprise_only() -> None:
+    # The licence is asked on every request, so a change takes effect without a restart.
+    if not enterprise():
+        raise forbidden("BknAgent.Whatif.EditionRequired")
+
+
+router = APIRouter(dependencies=[Depends(_enterprise_only)])
 
 _TERMINAL = ("succeeded", "failed")
 # How often a follower looks for news; the run writes at most once a second.
