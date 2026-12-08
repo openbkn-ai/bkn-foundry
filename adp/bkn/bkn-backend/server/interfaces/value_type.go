@@ -47,6 +47,10 @@ type ValueType struct {
 	Updater    AccountInfo `json:"updater" mapstructure:"updater"`
 	UpdateTime int64       `json:"update_time" mapstructure:"update_time"`
 	ModuleType string      `json:"module_type" mapstructure:"module_type"`
+
+	// ReferenceCount is how many data properties of the network name this value type. Only a
+	// list asked with include_reference_count carries it; it is never stored.
+	ReferenceCount *int `json:"reference_count,omitempty" mapstructure:"-"`
 }
 
 // ValueTypeDefinition holds the value rules of a value type, stored as f_definition. An empty
@@ -82,6 +86,9 @@ type ValueTypesQueryParams struct {
 	Tag         string
 	Branch      string
 	KNID        string
+	// IncludeReferenceCount fills ReferenceCount on every value type of the page, from one read
+	// of the network's object types.
+	IncludeReferenceCount bool
 }
 
 var ValueTypeSort = map[string]string{
@@ -106,6 +113,9 @@ type ValueTypeService interface {
 	ValidateValueTypes(ctx context.Context, valueTypes []*ValueType) error
 	ListValueTypes(ctx context.Context, query ValueTypesQueryParams) ([]*ValueType, int, error)
 	GetValueTypeByID(ctx context.Context, knID string, branch string, vtID string) (*ValueType, error)
+	// GetValueTypeReferences lists the data properties that name the value type, as a refused
+	// delete reports them.
+	GetValueTypeReferences(ctx context.Context, knID string, branch string, vtID string) ([]ValueTypeReference, error)
 	UpdateValueType(ctx context.Context, tx *sql.Tx, valueType *ValueType) error
 	DeleteValueType(ctx context.Context, tx *sql.Tx, knID string, branch string, vtID string) error
 	GetAllValueTypesByKnID(ctx context.Context, knID string, branch string) ([]*ValueType, error)
