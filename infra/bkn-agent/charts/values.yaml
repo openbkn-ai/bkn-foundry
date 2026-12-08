@@ -62,12 +62,12 @@ runtime:
   # This is a public surface with introspection: it accepts real tokens, not
   # the header identity used by /in.
   contextLoaderMcpUrl: "http://agent-retrieval:30779/api/agent-retrieval/v1/mcp/"
-  # What-if generation reads its data through agent-retrieval's internal Cypher
-  # route as the account that started the run.
+  # agent-retrieval's internal routes, read as the account that started a run
+  # (the enterprise image's what-if generation reads its data through Cypher).
   agentRetrievalPrivateBase: "http://agent-retrieval:30779/api/agent-retrieval/in/v1"
-  # Execution Factory's function execution route, where a what-if model's script
-  # runs. Execution Factory ships with the Professional edition: left empty, a
-  # what-if answers that the sandbox is unavailable.
+  # Read only by the enterprise image (the what-ifs are Professional): Execution
+  # Factory's function execution route, where a what-if model's script runs.
+  # Left empty, a what-if answers that the sandbox is unavailable.
   whatifSandboxUrl: ""
   defaultModel: ""
   checkpointerBackend: "mysql"

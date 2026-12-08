@@ -23,8 +23,6 @@ from app.public_auth import (
     ENTERPRISE_AGENT_IDS,
     PROFESSIONAL_AGENT_IDS,
 )
-from app.test.test_metric_design import URL as METRIC_URL
-from app.test.test_metric_design import request as metric_request
 from app.test.test_public_execution import AUTH, BODY, URL, environment, parse_sse
 
 # In System Admin display order, which follows BUILTIN_AGENT_IDS.
@@ -115,9 +113,6 @@ async def hidden(client, agents=PAID):
         assert setting.status_code == 404, (agent_id, setting.text)
         config = await client.get(f"{me}/config?kn_id=network-1", headers=AUTH)
         assert config.status_code == 404, (agent_id, config.text)
-    if "object_metric_designer" in agents:
-        metric_run = metric_request().model_dump(mode="json")
-        assert (await client.post(METRIC_URL, json=metric_run, headers=AUTH)).status_code == 404
     for agent_id in agents:
         for path in ("", "/prompt", "/versions"):
             response = await client.get(f"{ADMIN}/{agent_id}{path}", headers=AUTH)

@@ -9,7 +9,6 @@ package rest
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -75,8 +74,7 @@ func NewRawHTTPClientWithOptions(opts HttpClientOptions) *http.Client {
 			return http.ErrUseLastResponse
 		},
 		Transport: &http.Transport{
-			//nolint:gosec // Existing deployments may use self-signed certificates.
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:       OutboundTLSConfig(),
 			MaxIdleConnsPerHost:   100,
 			MaxIdleConns:          100,
 			IdleConnTimeout:       90 * time.Second,

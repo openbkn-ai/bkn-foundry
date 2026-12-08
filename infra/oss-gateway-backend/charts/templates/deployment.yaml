@@ -74,6 +74,11 @@ spec:
               mountPath: /etc/localtime
             - name: {{ .Release.Name }}-rds-conf
               mountPath: /tmp/rds_conf
+            {{- if (dig "caSecretName" "" (.Values.outboundTLS | default dict)) }}
+            - name: {{ .Release.Name }}-tls-ca
+              mountPath: /sysvol/tls-ca/
+              readOnly: true
+            {{- end }}
           env:
             - name: DEVICE_CODE
               value: {{ .Values.env.devicecode }}
@@ -275,6 +280,12 @@ spec:
                   key: TEXTRERANKERMAPPING
             - name: DM_SVC_PATH
               value: /tmp/rds_conf/
+            - name: ECEPH_TLS_INSECURE_SKIP_VERIFY
+              value: {{ ternary "true" "false" (ne (dig "insecureSkipVerifyECEPH" true (.Values.outboundTLS | default dict)) false) | quote }}
+            {{- with (dig "caSecretName" "" (.Values.outboundTLS | default dict)) }}
+            - name: OUTBOUND_TLS_CA_FILE
+              value: {{ printf "/sysvol/tls-ca/%s" ($.Values.outboundTLS.caSecretKey | default "ca.crt") | quote }}
+            {{- end }}
             - name: OAUTHPUBLICHOST
               valueFrom:
                 configMapKeyRef:
@@ -368,3 +379,8 @@ spec:
             items:
             - key: dm_svc.conf
               path: dm_svc.conf
+        {{- with (dig "caSecretName" "" (.Values.outboundTLS | default dict)) }}
+        - name: {{ $.Release.Name }}-tls-ca
+          secret:
+            secretName: {{ . }}
+        {{- end }}

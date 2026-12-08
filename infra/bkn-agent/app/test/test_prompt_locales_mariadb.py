@@ -121,31 +121,34 @@ def test_claim_locale_migration_on_mariadb(upgrade):
                            "WHERE TABLE_SCHEMA=%s AND TABLE_NAME='t_agent' "
                            "AND INDEX_NAME='ix_agent_prompt_id_agent_id' ORDER BY SEQ_IN_INDEX", (name,))
             assert cursor.fetchall() == (("f_prompt_id", 1, "BTREE"), ("f_agent_id", 1, "BTREE"))
-        query = "SELECT f_content, f_localized_content FROM t_agent_prompt_version WHERE f_prompt_id='business_provenance_claim_attribution_prompt' AND f_version=1"
-        with db.cursor() as cursor:
-            cursor.execute(query)
-            canonical, localized = cursor.fetchone()
-            assert canonical.startswith("你是 OpenBKN")
-            assert json.loads(localized)["en-US"].startswith("You are the OpenBKN")
-        # Runtime ORM/imports can store JSON null instead of SQL NULL.
-        with db.cursor() as cursor:
-            cursor.execute("UPDATE t_agent_prompt_version SET f_vars_schema='null', f_localized_content=NULL WHERE f_prompt_id='business_provenance_claim_attribution_prompt'")
-        apply(CLAIM_LOCALES)
-        with db.cursor() as cursor:
-            cursor.execute(query)
-            assert cursor.fetchone() == (canonical, localized)
-        apply(CLAIM_LOCALES)
-        with db.cursor() as cursor:
-            cursor.execute(query)
-            assert cursor.fetchone() == (canonical, localized)
-            cursor.execute("UPDATE t_agent_prompt_version SET f_content='Custom admin content', f_localized_content=NULL WHERE f_prompt_id='business_provenance_claim_attribution_prompt'")
-            cursor.execute("INSERT INTO t_agent_prompt_override VALUES ('business_provenance_claim_attribution','test-user','Custom user content',1)")
-        apply(CLAIM_LOCALES)
-        with db.cursor() as cursor:
-            cursor.execute(query)
-            assert cursor.fetchone() == ("Custom admin content", None)
-            cursor.execute("SELECT f_content FROM t_agent_prompt_override WHERE f_account_id='test-user'")
-            assert cursor.fetchone()[0] == "Custom user content"
+        # The provenance and metric designer rows are the core's only on an upgrade:
+        # from 0.3.0 the enterprise edition seeds them, so a fresh core has none.
+        if upgrade != "fresh":
+            query = "SELECT f_content, f_localized_content FROM t_agent_prompt_version WHERE f_prompt_id='business_provenance_claim_attribution_prompt' AND f_version=1"
+            with db.cursor() as cursor:
+                cursor.execute(query)
+                canonical, localized = cursor.fetchone()
+                assert canonical.startswith("你是 OpenBKN")
+                assert json.loads(localized)["en-US"].startswith("You are the OpenBKN")
+            # Runtime ORM/imports can store JSON null instead of SQL NULL.
+            with db.cursor() as cursor:
+                cursor.execute("UPDATE t_agent_prompt_version SET f_vars_schema='null', f_localized_content=NULL WHERE f_prompt_id='business_provenance_claim_attribution_prompt'")
+            apply(CLAIM_LOCALES)
+            with db.cursor() as cursor:
+                cursor.execute(query)
+                assert cursor.fetchone() == (canonical, localized)
+            apply(CLAIM_LOCALES)
+            with db.cursor() as cursor:
+                cursor.execute(query)
+                assert cursor.fetchone() == (canonical, localized)
+                cursor.execute("UPDATE t_agent_prompt_version SET f_content='Custom admin content', f_localized_content=NULL WHERE f_prompt_id='business_provenance_claim_attribution_prompt'")
+                cursor.execute("INSERT INTO t_agent_prompt_override VALUES ('business_provenance_claim_attribution','test-user','Custom user content',1)")
+            apply(CLAIM_LOCALES)
+            with db.cursor() as cursor:
+                cursor.execute(query)
+                assert cursor.fetchone() == ("Custom admin content", None)
+                cursor.execute("SELECT f_content FROM t_agent_prompt_override WHERE f_account_id='test-user'")
+                assert cursor.fetchone()[0] == "Custom user content"
         # Existing Initial configurations can reference an older official Prompt body.
         with db.cursor() as cursor:
             for version, creator in ((103, "266c6a42-6131-4d62-8f39-853e7093701c"), (104, "administrator"), (105, "266c6a42-6131-4d62-8f39-853e7093701c")):
@@ -167,36 +170,37 @@ def test_claim_locale_migration_on_mariadb(upgrade):
         assert before_legacy[:3] == after_legacy[:3]
         apply(BUILTIN_LOCALES)
         assert saved_rows() == after_legacy
-        # The deployed 0.2.1 Object Metric Designer body is an exact guarded
-        # variant: merge en-US without replacing another stored language.
-        with db.cursor() as cursor:
-            cursor.execute(
-                "UPDATE t_agent_prompt_version SET f_content=%s,f_source_language=NULL,"
-                "f_localized_content=%s WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1",
-                (
-                    LEGACY_OBJECT_METRIC_DESIGNER,
-                    json.dumps({"fr-FR": "Traduction administrée"}),
-                ),
-            )
-        before_metric = saved_rows()
-        apply(METRIC_DESIGN_LOCALE)
-        with db.cursor() as cursor:
-            cursor.execute(
-                "SELECT f_content,f_source_language,f_localized_content FROM t_agent_prompt_version "
-                "WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1"
-            )
-            content, source_language, localized = cursor.fetchone()
-            assert content == LEGACY_OBJECT_METRIC_DESIGNER
-            assert source_language == "zh-CN"
-            variants = json.loads(localized)
-            assert variants["fr-FR"] == "Traduction administrée"
-            assert variants["en-US"].startswith(
-                "You are the Object Metric Design Assistant"
-            )
-        after_metric = saved_rows()
-        assert before_metric[:3] == after_metric[:3]
-        apply(METRIC_DESIGN_LOCALE)
-        assert saved_rows() == after_metric
+        if upgrade != "fresh":
+            # The deployed 0.2.1 Object Metric Designer body is an exact guarded
+            # variant: merge en-US without replacing another stored language.
+            with db.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE t_agent_prompt_version SET f_content=%s,f_source_language=NULL,"
+                    "f_localized_content=%s WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1",
+                    (
+                        LEGACY_OBJECT_METRIC_DESIGNER,
+                        json.dumps({"fr-FR": "Traduction administrée"}),
+                    ),
+                )
+            before_metric = saved_rows()
+            apply(METRIC_DESIGN_LOCALE)
+            with db.cursor() as cursor:
+                cursor.execute(
+                    "SELECT f_content,f_source_language,f_localized_content FROM t_agent_prompt_version "
+                    "WHERE f_prompt_id='object_metric_designer_prompt' AND f_version=1"
+                )
+                content, source_language, localized = cursor.fetchone()
+                assert content == LEGACY_OBJECT_METRIC_DESIGNER
+                assert source_language == "zh-CN"
+                variants = json.loads(localized)
+                assert variants["fr-FR"] == "Traduction administrée"
+                assert variants["en-US"].startswith(
+                    "You are the Object Metric Design Assistant"
+                )
+            after_metric = saved_rows()
+            assert before_metric[:3] == after_metric[:3]
+            apply(METRIC_DESIGN_LOCALE)
+            assert saved_rows() == after_metric
     finally:
         with db.cursor() as cursor:
             cursor.execute(f"DROP DATABASE IF EXISTS `{name}`")

@@ -81,6 +81,10 @@ def register(provider: Provider) -> None:
     _providers[provider.name] = provider
 
 
+def unregister(name: str) -> None:
+    _providers.pop(name, None)
+
+
 def get(name: str) -> Provider | None:
     return _providers.get(name)
 
@@ -171,8 +175,3 @@ async def instructions() -> str:
 
 def is_builtin(tool) -> bool:
     return (getattr(tool, "metadata", None) or {}).get("bkn_builtin_trust_token") is BUILTIN_TRUST_TOKEN
-
-
-# Providers register themselves on import; keep them loaded with the registry so
-# a reference is never validated against an empty one.
-from app.core import graph_explorer_tools  # noqa: E402,F401

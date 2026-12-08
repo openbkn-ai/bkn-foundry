@@ -96,6 +96,10 @@ grep -rlE 'openbkn-ai/bkn-foundry/comm-go v[0-9]' --include=go.mod . | xargs -n1
   只能登记一次，所以由这里统一登记，各服务引用，不再各自声明。
 - 其余（`audit` `common` `crypto` `db` `hydra` `i18n` `logger` `middleware`
   `mq` `otel` `rest`）为回迁前既有的基础设施封装。
+- `rest` 的出向 HTTPS（`NewHTTPClient*`、`NewOpenSearchClient*`）按环境变量决定是否校验证书：
+  `OUTBOUND_TLS_INSECURE_SKIP_VERIFY` 未设或为 `true` 时不校验（与过去一致，默认安装的
+  端点多是自签证书）；设为 `false` 时按系统信任库校验，`OUTBOUND_TLS_CA_FILE` 可追加一份
+  PEM CA。进程内首次建客户端时读取一次。
 
 ### 第三方源码
 

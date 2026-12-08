@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from app.contract_spec import PAID_PATHS, PAID_SCHEMA_PROPERTIES, PAID_SCHEMAS, community_openapi
+from app.contract_spec import PAID_SCHEMA_PROPERTIES, PAID_SCHEMAS, community_openapi
 from app.main import app
 
 SPEC_PATH = (
@@ -34,9 +34,10 @@ def test_community_contract_leaves_out_professional_surface():
     live_schemas = live["components"]["schemas"]
     published_schemas = published["components"]["schemas"]
     assert PAID_SCHEMAS <= live_schemas.keys()
-    assert PAID_PATHS <= live["paths"].keys()
     assert not PAID_SCHEMAS & published_schemas.keys()
-    assert not PAID_PATHS & published["paths"].keys()
+    # The paid editions' routes come with the enterprise distribution, not this app.
+    for path in live["paths"]:
+        assert not path.startswith(("/api/bkn-agent/v1/whatif", "/api/bkn-agent/v1/metric-design")), path
     for schema, names in PAID_SCHEMA_PROPERTIES.items():
         assert names <= live_schemas[schema]["properties"].keys(), schema
         assert not names & published_schemas[schema]["properties"].keys(), schema
