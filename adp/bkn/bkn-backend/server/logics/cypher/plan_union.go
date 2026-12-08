@@ -20,6 +20,8 @@ import (
 type PlanUnion struct {
 	Parts []*Plan
 	All   bool
+	// Sum adds up the parts' counts per group; see UnionSum.
+	Sum *UnionSum
 }
 
 // maxUnionParts bounds the statements one UNION sends: each part is a query
@@ -48,14 +50,14 @@ func limitExceeded(query *Query) bool {
 // collect are not. Each part keeps its ORDER BY, SKIP and LIMIT, so the query
 // returns at most what its parts do together.
 func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, error) {
-	if len(node.Parts) > maxUnionParts {
+	if node.Sum == nil && len(node.Parts) > maxUnionParts {
 		return nil, planErrorf(Position{}, "a UNION puts together at most %d parts; this one has %d, split it across queries",
 			maxUnionParts, len(node.Parts))
 	}
 	if len(options.ObjectProperties) > 0 {
 		return nil, planErrorf(Position{}, "object_properties names properties of returned nodes; a UNION returns values only")
 	}
-	union := &PlanUnion{All: node.All}
+	union := &PlanUnion{All: node.All, Sum: node.Sum}
 	plan := &Plan{NetworkID: schema.KNID, Branch: schema.Branch, Union: union}
 	var rows int64
 	for i, part := range node.Parts {
@@ -87,6 +89,11 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 		rows = interfaces.CYPHER_MAX_LIMIT
 	}
 	plan.Limit = &rows
+	if node.Sum != nil {
+		// The sum is sorted and cut as the query asked; the parts each
+		// return every group.
+		plan.Limit = node.Sum.Limit
+	}
 	return plan, nil
 }
 
@@ -130,10 +137,20 @@ func semanticUnionDescriptor(plan *Plan, query string) (*SemanticQueryDescriptor
 		}
 	}
 	descriptor.Limit = cloneInt64(plan.Limit)
-	descriptor.EffectiveLimit = *plan.Limit
 	descriptor.LimitSource = "default"
-	if explicit {
+	switch {
+	case plan.Union.Sum != nil && plan.Limit == nil:
+		// A count over every relation type is cut as the query asked, and
+		// to the default when it asked nothing.
+		descriptor.EffectiveLimit = interfaces.CYPHER_DEFAULT_LIMIT
+	case plan.Union.Sum != nil:
+		descriptor.EffectiveLimit = *plan.Limit
 		descriptor.LimitSource = "explicit"
+	default:
+		descriptor.EffectiveLimit = *plan.Limit
+		if explicit {
+			descriptor.LimitSource = "explicit"
+		}
 	}
 	raw, err := json.Marshal(descriptor)
 	if err != nil {

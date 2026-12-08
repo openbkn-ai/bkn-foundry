@@ -557,4 +557,7 @@ func (s SemiJoin) predicatePosition() Position { return s.Pos }
 type Union struct {
 	Parts []*Query
 	All   bool
+	// Sum, when set, says the parts are one count split by relation type;
+	// see expandUntyped.
+	Sum *UnionSum
 }

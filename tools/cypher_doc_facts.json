@@ -50,6 +50,11 @@
       "name": "object_properties keys may be the alias a node is returned as",
       "zh": "变量[^。]{0,40}返回[^。]{0,6}别名",
       "en": "variable[^.]{0,60}alias (?:the node|it) is returned as"
+    },
+    {
+      "name": "a relationship without a type only counts neighbours",
+      "zh": "不写关系类的[^。]{0,40}只能用来数邻居",
+      "en": "relationship without a type[^.]{0,60}only to count neighbours"
     }
   ]
 }

@@ -87,6 +87,7 @@ RETURN count(*) AS goals
 ```
 
 - A path may take several hops. A relationship is written `-[:R]->`, `<-[:R]-`, or undirected `-[:R]-`, and names exactly one relation type. A node names exactly one object type where its variable first appears.
+- The exception: a relationship without a type, `-[]-` with no variable, is accepted only to count neighbours (degree), as in `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`: it runs once per relation type that reaches t and adds the counts up; the neighbour may leave its label out and appears only in `count(y)` or `count(y.property)` (or `count(*)` under MATCH), never returned, filtered or counted DISTINCT; it sorts by returned columns only, cannot be combined with WITH or UNION, and reads at most 20 relation types.
 - A node may carry inline properties, `(t:teams {team_name: 'Brazil'})`, which mean the same equalities in WHERE.
 - **A variable written twice is the same node.** Several comma-separated paths, or several MATCH clauses, describe one shape: two paths that share a variable meet at that node, and paths that share none combine pairwise. When two parts are neither connected nor narrowed by any condition (every row of one table against every row of another), the query is refused (`Unsupported`); connect them with a relation type or an equality such as `a.code = b.code`, or add a condition to one side, as in `(c:Customer {code: 'A'})`.
 - **To compare two sets** (the materials two products have in common, say), no WITH is needed. Let the two paths share a node:

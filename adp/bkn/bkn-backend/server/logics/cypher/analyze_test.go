@@ -238,7 +238,7 @@ func TestAnalyzeRejections(t *testing.T) {
 		{"MATCH (a) RETURN a.id", "a node that names nothing"},
 		{"MATCH (a:Order:Invoice) RETURN a.id", "multiple labels"},
 		{"MATCH (a:Order)<-[:R]->(b:Customer) RETURN a.id", "pointing both ways"},
-		{"MATCH (a:Order)-->(b:Customer) RETURN a.id", "relationships without a type"},
+		{"MATCH (a:Order)-[r]->(b:Customer) RETURN a.id", "relationships without a type"},
 		{"MATCH (a:Order)-[:R*1..3]->(b:Customer) RETURN a.id", "variable-length"},
 		{"MATCH (a:Order)-[:R|:S]->(b:Customer) RETURN a.id", "alternative relationship types"},
 		{"MATCH (a:Order)-[:R {x: 1}]->(b:Customer) RETURN a.id", "inline property maps"},
