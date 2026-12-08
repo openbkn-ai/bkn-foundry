@@ -39,7 +39,7 @@ func compactResultMiddleware() server.ToolHandlerMiddleware {
 			if _, lifecycle := lifecycleToolNames[req.Params.Name]; lifecycle {
 				return result, nil
 			}
-			return projectCompactResult(result), nil
+			return withResultGuide(ctx, req, result, projectCompactResult(result)), nil
 		}
 	}
 }

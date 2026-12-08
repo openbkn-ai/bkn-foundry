@@ -87,7 +87,7 @@ Token 可通过 `openbkn auth token` 命令获取。配置保存后，Cursor 会
 
 每个工具的入参、返回与适用场景见 API 文档[上下文加载 · MCP 服务 API](../../../docs/api/context-loader/mcp.yaml) 的「工具目录」一节。
 
-**精简入口**：`https://<访问地址>/api/agent-retrieval/v1/mcp-compact` 是第二个 MCP 端点，鉴权、受管会话与工具语义与 `/mcp` 相同，面向每次模型调用都携带全部工具定义的宿主。它只公布 12 个工具：两个生命周期工具，`list_knowledge_networks`、`get_kn_detail`、`search_schema`、`search_instance`、`query_object_instance`、`run_cypher`、`query_instance_subgraph` 七个查询工具，以及三个网关工具。其余工具不出现在 `tools/list` 中，先用 `search_native_tools` 查找，再用 `execute_native_tool` 按目标工具名执行。
+**精简入口**：`https://<访问地址>/api/agent-retrieval/v1/mcp-compact` 是第二个 MCP 端点，鉴权、受管会话与工具语义与 `/mcp` 相同，面向每次模型调用都携带全部工具定义的宿主。它只公布 12 个工具：两个生命周期工具，`list_knowledge_networks`、`get_kn_detail`、`search_schema`、`search_instance`、`query_object_instance`、`run_cypher`、`query_instance_subgraph` 七个查询工具，以及三个网关工具。其余工具不出现在 `tools/list` 中，先用 `search_native_tools` 查找，再用 `execute_native_tool` 按目标工具名执行。七个查询工具的结果在数据前先给一段结果说明：条数、本次是否展示全部（`output_coverage`）、是否覆盖全部数据（`data_coverage`），能确定还有下一页时再给一行可照抄的下一次调用参数。
 
 `run_sql`、`list_resources`、`describe_resource` 已移除，MCP 和 REST 都不再提供（`POST /kn/run_sql` 等三条路由返回 404）：它们按调用者自己的数据资源授权返回物理列，绕开知识网络的属性级规则。
 要聚合用 `run_cypher`。

@@ -4,6 +4,7 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- On `/mcp-compact`, the results of the seven direct query tools open with a fixed guide before the data: the tool, the network, the row count, `output_coverage` and `data_coverage`, and, when the server can tell another page exists (`query_object_instance` cursor or known total, `list_knowledge_networks` total), the next call's arguments ready to copy. The same facts are in `_meta["openbkn.ai/result_control"]`. `/mcp` is unchanged. (#1780)
 - The `run_cypher` description documents counting a node's neighbours over every relation type with a relationship without a type, as in `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`; requires bkn-backend with that support. (#1793)
 - Outbound HTTPS certificate verification is configurable: `OUTBOUND_TLS_INSECURE_SKIP_VERIFY` (Helm `outboundTLS.insecureSkipVerify`, default `true`, unchanged behaviour) and an optional CA bundle `OUTBOUND_TLS_CA_FILE` (Helm `outboundTLS.caSecretName` / `caSecretKey`). (#1936)
 - Community Context Loader no longer exposes the Execution Factory and Dynamic Model tools or routes (action, metric, function, Skill and PTC tools and their `/kn/*` REST routes); from 0.2.2 these are part of the Professional edition. The restricted `sandbox_port` listener (default 30780) and the `service.sandboxPort` chart value are removed with them: the Community service listens on the public port only. The query tools, `run_cypher` and `get_logic_properties_values` are unchanged.
