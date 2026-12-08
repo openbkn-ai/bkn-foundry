@@ -233,15 +233,23 @@ COMMUNITY_AGENT_IDS = frozenset(
 # Every other built-in Agent serves a Professional feature or above: Eval,
 # object metric design, the graph explorer, business provenance and BKN
 # projects. A new built-in Agent is Professional until it is listed above.
-# Business provenance is an Enterprise feature, but its Agents are still gated
-# at Professional (the what-if stages are gated at Enterprise, below).
+# Business provenance and the what-ifs are Enterprise features: their Agents
+# are gated at Enterprise (below).
 # Every edition keeps their rows, so their configuration survives an upgrade or
 # a licence change; below Professional they answer as missing on every route.
 PROFESSIONAL_AGENT_IDS = frozenset(BUILTIN_AGENT_IDS) - COMMUNITY_AGENT_IDS
 
-# The what-if stages serve an Enterprise feature: below Enterprise they answer
-# as missing on every route as well.
-ENTERPRISE_AGENT_IDS = frozenset({"whatif_planner", "whatif_builder", "whatif_game"})
+# The Agents behind Enterprise features, the what-if stages and business
+# provenance: below Enterprise they answer as missing on every route as well.
+ENTERPRISE_AGENT_IDS = frozenset(
+    {
+        "whatif_planner",
+        "whatif_builder",
+        "whatif_game",
+        "business_provenance_claim_attribution",
+        "business_provenance_optimizer",
+    }
+)
 
 
 def builtin_served(agent_id: str) -> bool:
