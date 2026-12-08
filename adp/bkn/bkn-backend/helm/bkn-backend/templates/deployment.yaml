@@ -121,24 +121,26 @@ spec:
             value: "{{ .Values.env.actionExecutionMaxObjects }}"
           - name: ACTION_EXECUTION_DUPLICATE_WINDOW_SECONDS
             value: "{{ .Values.env.actionExecutionDuplicateWindowSeconds }}"
-          {{- if .Values.actionGovernance.factsClientID }}
+          {{- if or .Values.actionGovernance.enabled .Values.actionGovernance.factsClientID }}
           - name: GOVERNANCE_FACTS_CLIENT_ID
-            value: {{ .Values.actionGovernance.factsClientID | quote }}
+            value: {{ required "actionGovernance.factsClientID is required when governance is enabled" .Values.actionGovernance.factsClientID | quote }}
           {{- end }}
-          {{- if .Values.actionGovernance.managedActions }}
+          {{- if or .Values.actionGovernance.enabled .Values.actionGovernance.managedActions }}
+          {{- with .Values.actionGovernance.managedActions }}
           - name: GOVERNANCE_MANAGED_ACTIONS
-            value: {{ .Values.actionGovernance.managedActions | quote }}
+            value: {{ . | quote }}
+          {{- end }}
           - name: GOVERNANCE_BASE_URL
-            value: {{ required "actionGovernance.baseURL is required for managed actions" .Values.actionGovernance.baseURL | quote }}
+            value: {{ required "actionGovernance.baseURL is required when governance is enabled" .Values.actionGovernance.baseURL | quote }}
           - name: GOVERNANCE_OAUTH_TOKEN_URL
-            value: {{ required "actionGovernance.oauthTokenURL is required for managed actions" .Values.actionGovernance.oauthTokenURL | quote }}
+            value: {{ required "actionGovernance.oauthTokenURL is required when governance is enabled" .Values.actionGovernance.oauthTokenURL | quote }}
           - name: GOVERNANCE_OAUTH_CLIENT_ID
-            value: {{ required "actionGovernance.oauthClientID is required for managed actions" .Values.actionGovernance.oauthClientID | quote }}
+            value: {{ required "actionGovernance.oauthClientID is required when governance is enabled" .Values.actionGovernance.oauthClientID | quote }}
           - name: GOVERNANCE_OAUTH_CLIENT_SECRET
             valueFrom:
               secretKeyRef:
-                name: {{ required "actionGovernance.oauthClientSecretName is required for managed actions" .Values.actionGovernance.oauthClientSecretName | quote }}
-                key: {{ .Values.actionGovernance.oauthClientSecretKey | quote }}
+                name: {{ required "actionGovernance.oauthClientSecretName is required when governance is enabled" .Values.actionGovernance.oauthClientSecretName | quote }}
+                key: {{ required "actionGovernance.oauthClientSecretKey is required when governance is enabled" .Values.actionGovernance.oauthClientSecretKey | quote }}
           {{- end }}
           - name: BKN_SAFE_RESOURCE_CLEANUP_TIMEOUT
             value: {{ .Values.bknSafe.resourceCleanupTimeout | default "30s" | quote }}
