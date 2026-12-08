@@ -85,6 +85,17 @@ auth:
   # Per-request batch size; this is not a cap on total retrieval candidates.
   resourceFilterChunkSize: 200
 
+# Certificate verification for outbound HTTPS calls (OUTBOUND_TLS_* env).
+outboundTLS:
+  # true keeps the historical behaviour (no verification), which default installs need
+  # because their endpoints use self-signed certificates. Set false to verify against the
+  # system trust store plus the optional CA bundle below.
+  insecureSkipVerify: true
+  # Optional Secret holding a PEM CA bundle, mounted at /sysvol/tls-ca/<caSecretKey>.
+  # Used only while insecureSkipVerify is false.
+  caSecretName: ""
+  caSecretKey: "ca.crt"
+
 # Studio links attached to permission guidance in MCP results. The host is
 # always the one the caller used; only the route is configured here.
 permissionRequest:

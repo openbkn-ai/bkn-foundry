@@ -223,6 +223,21 @@ Key sections:
 
 Secrets and sensitive values: `server/infra/config/agent-retrieval-secret.yaml` (excluded from version control as needed).
 
+### Outbound TLS
+
+Outbound HTTPS calls skip certificate verification by default, because default installs reach
+endpoints with self-signed certificates. To verify instead:
+
+| Helm value | Env | Default |
+| --- | --- | --- |
+| `outboundTLS.insecureSkipVerify` | `OUTBOUND_TLS_INSECURE_SKIP_VERIFY` | `true` |
+| `outboundTLS.caSecretName` / `caSecretKey` (mounted at `/sysvol/tls-ca/`) | `OUTBOUND_TLS_CA_FILE` | empty |
+
+With `insecureSkipVerify: false`, certificates are verified against the system trust store plus
+the optional CA bundle; the bundle is ignored while verification is off. An unreadable bundle is
+logged and verification falls back to the system trust store. Plain-HTTP in-cluster calls are
+unaffected.
+
 `options.max_concurrency` of the logic-property resolver is limited to 64; larger values are
 rejected with 400 (0 or negative still means the default of 4).
 

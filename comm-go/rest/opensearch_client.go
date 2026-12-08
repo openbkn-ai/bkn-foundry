@@ -8,7 +8,6 @@ package rest
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -51,10 +50,7 @@ func NewOpenSearchClientWithTimeout(cfg OpenSearchClientConfig, timeout time.Dur
 		ExpectContinueTimeout: 30 * time.Second, // Wait time for the first response.
 		MaxIdleConnsPerHost:   500,              // Maximum idle connections per host.
 		TLSHandshakeTimeout:   30 * time.Second,
-		//nolint:gosec // Existing deployments may use self-signed certificates.
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true,
-		},
+		TLSClientConfig:       OutboundTLSConfig(),
 	}
 
 	// Endpoint address.

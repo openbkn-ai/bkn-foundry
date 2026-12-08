@@ -9,7 +9,6 @@ package rest
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -63,7 +62,7 @@ func NewRawHTTPClientWithOptions(opts HTTPClientOptions) *http.Client {
 			return http.ErrUseLastResponse
 		},
 		Transport: &http.Transport{
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:       OutboundTLSConfig(),
 			MaxIdleConnsPerHost:   100,              //nolint:mnd
 			MaxIdleConns:          100,              //nolint:mnd
 			IdleConnTimeout:       90 * time.Second, //nolint:mnd
