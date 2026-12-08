@@ -2,11 +2,11 @@
 #
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""Built-in Agents behind Professional features (Eval, object metric design,
-the graph explorer, business provenance, BKN projects) are served from
-Professional only. Every edition keeps their rows; below Professional every
-route, public or internal, answers as if they were not there, and a licence
-change applies without a restart."""
+"""Built-in Agents behind paid features are served from their edition only:
+Eval, object metric design, the graph explorer and BKN projects from
+Professional, business provenance from Enterprise. Every edition keeps their
+rows; below its edition every route, public or internal, answers as if the
+Agent were not there, and a licence change applies without a restart."""
 
 import asyncio
 
@@ -17,7 +17,12 @@ from app import db
 from app.core import tools
 from app.errors import bad_request
 from app.models import AgentRow
-from app.public_auth import BUILTIN_AGENT_IDS, COMMUNITY_AGENT_IDS, PROFESSIONAL_AGENT_IDS
+from app.public_auth import (
+    BUILTIN_AGENT_IDS,
+    COMMUNITY_AGENT_IDS,
+    ENTERPRISE_AGENT_IDS,
+    PROFESSIONAL_AGENT_IDS,
+)
 from app.test.test_metric_design import URL as METRIC_URL
 from app.test.test_metric_design import request as metric_request
 from app.test.test_public_execution import AUTH, BODY, URL, environment, parse_sse
@@ -32,6 +37,8 @@ PAID = (
     "business_provenance_optimizer",
     "bkn-project-requirements",
 )
+# The paid Agents served from Enterprise only.
+ENTERPRISE_PAID = ("business_provenance_claim_attribution", "business_provenance_optimizer")
 # The paid Agents a client runs through POST /executions.
 RUN_THROUGH_EXECUTIONS = ("eval_assistant", "graph_explorer", "analysis_writer")
 ADMIN = "/api/bkn-agent/v1/admin/agents"
@@ -50,6 +57,8 @@ def test_every_builtin_agent_belongs_to_one_edition():
     assert COMMUNITY_AGENT_IDS | PROFESSIONAL_AGENT_IDS == set(BUILTIN_AGENT_IDS)
     assert not COMMUNITY_AGENT_IDS & PROFESSIONAL_AGENT_IDS
     assert set(PAID) <= PROFESSIONAL_AGENT_IDS
+    assert ENTERPRISE_AGENT_IDS <= PROFESSIONAL_AGENT_IDS
+    assert set(ENTERPRISE_PAID) <= ENTERPRISE_AGENT_IDS
 
 
 async def seed(factory):
@@ -93,11 +102,11 @@ def reason(message_key, **params):
     return bad_request(message_key, **params).detail["description"]
 
 
-async def hidden(client):
+async def hidden(client, agents=PAID):
     """Every route answers as if the Agents were not there."""
-    assert await listed(client) == ["studio_smart_qa"]
-    assert not set(PAID) & await internally_listed(client)
-    for agent_id in RUN_THROUGH_EXECUTIONS:
+    assert await listed(client) == ["studio_smart_qa", *(a for a in PAID if a not in agents)]
+    assert not set(agents) & await internally_listed(client)
+    for agent_id in (a for a in RUN_THROUGH_EXECUTIONS if a in agents):
         run = {**BODY, "agent_id": agent_id, "client_request_id": f"run-{agent_id}"}
         response = await client.post(URL, json=run, headers=AUTH)
         assert response.status_code == 404, (agent_id, response.text)
@@ -106,9 +115,10 @@ async def hidden(client):
         assert setting.status_code == 404, (agent_id, setting.text)
         config = await client.get(f"{me}/config?kn_id=network-1", headers=AUTH)
         assert config.status_code == 404, (agent_id, config.text)
-    metric_run = metric_request().model_dump(mode="json")
-    assert (await client.post(METRIC_URL, json=metric_run, headers=AUTH)).status_code == 404
-    for agent_id in PAID:
+    if "object_metric_designer" in agents:
+        metric_run = metric_request().model_dump(mode="json")
+        assert (await client.post(METRIC_URL, json=metric_run, headers=AUTH)).status_code == 404
+    for agent_id in agents:
         for path in ("", "/prompt", "/versions"):
             response = await client.get(f"{ADMIN}/{agent_id}{path}", headers=AUTH)
             assert response.status_code == 404, (agent_id, path, response.text)
@@ -150,8 +160,8 @@ def test_community_serves_none_of_the_professional_builtins(monkeypatch):
     asyncio.run(run())
 
 
-def test_professional_serves_them_and_a_lapsed_licence_hides_them_again(
-    monkeypatch, professional_edition
+def test_enterprise_serves_them_and_a_lapsed_licence_hides_them_again(
+    monkeypatch, enterprise_edition
 ):
     async def run():
         async with environment(monkeypatch) as (client, factory, calls):
@@ -179,7 +189,7 @@ def test_professional_serves_them_and_a_lapsed_licence_hides_them_again(
             )
             assert exported.status_code == 200, exported.text
 
-            professional_edition(False)
+            enterprise_edition["licensed"] = False
             calls.clear()
             await hidden(client)
             assert not calls
@@ -191,5 +201,22 @@ def test_professional_serves_them_and_a_lapsed_licence_hides_them_again(
             results = imported.json()["results"]
             assert [r["agent_id"] for r in results] == list(PAID)
             assert {r["action"] for r in results} == {"failed"}
+
+    asyncio.run(run())
+
+
+def test_professional_serves_all_but_the_enterprise_builtins(monkeypatch, enterprise_edition):
+    async def run():
+        async with environment(monkeypatch) as (client, factory, calls):
+            monkeypatch.setattr(db, "SessionLocal", factory)
+            await seed(factory)
+            enterprise_edition["edition"] = "professional"
+            await hidden(client, ENTERPRISE_PAID)
+            for agent_id in (a for a in PAID if a not in ENTERPRISE_PAID):
+                detail = await client.get(f"{ADMIN}/{agent_id}", headers=AUTH)
+                assert detail.status_code == 200, (agent_id, detail.text)
+            # Back at Enterprise, without a restart.
+            enterprise_edition["edition"] = "enterprise"
+            assert await listed(client) == ["studio_smart_qa", *PAID]
 
     asyncio.run(run())
