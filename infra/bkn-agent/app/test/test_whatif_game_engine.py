@@ -127,6 +127,24 @@ def test_a_whole_game_is_played_and_worked_out_card_by_card(monkeypatch, sandbox
     assert user.endswith("取消订单会怎样")
 
 
+def test_a_change_no_side_can_answer_any_more_ends_the_game_with_why_and_nothing_played(monkeypatch, sandbox):
+    seen = []
+    why = "2022 年世界杯已经结束，比赛结果不会再改变"
+    calls = [
+        ("set_roles", {"basis": "", "roles": [], "rest": "", "settled": {"is_settled": True, "reason": why}}),
+        ("submit_round", round_args(1, "root", "2026-12-02", "2026-12-14", [new_card("a", 0.6), new_card("b", 0.4)])),
+    ]
+    monkeypatch.setattr(engine, "run_loop", scripted([calls, calls], seen))
+    with pytest.raises(StageFailed) as raised:
+        play(None, seen)
+    assert str(raised.value) == engine.wi.text("game.play_game.settled", reason=why)
+    # It ends there: no round is asked for again, and no card is worked out.
+    assert len(seen) == 1 and sandbox == []
+    assert "settled" in engine._roles_schema()["properties"]
+    # Asked first, before any side is set.
+    assert "## 先判断变更是否已成定局" in seen[0]["user"]
+
+
 def test_rounds_set_out_by_the_question_are_asked_for_by_theme_and_end_the_game(monkeypatch, sandbox):
     seen = []
     calls = [

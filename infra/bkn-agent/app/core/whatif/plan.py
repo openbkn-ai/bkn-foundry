@@ -81,6 +81,7 @@ async def plan_path(
         max_output_tokens=stage.max_output_tokens,
         done=lambda: "path" in kept,
         hooks=hooks,
+        remind=lambda: wi.text("plan.plan_path.7"),
     )
     if "path" in kept:
         return kept["path"]

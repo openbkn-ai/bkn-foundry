@@ -33,8 +33,8 @@ def scripted(script, seen):
     """A run_loop that hands the tools to `script`, as the real one would call them: a refusal is
     the tool's answer, and the loop stops when `done` holds."""
 
-    async def fake(*, model_name, system, user, tools, max_steps, max_output_tokens, done, hooks=None):
-        seen.append({"model": model_name, "system": system, "user": user, "done": done, "hooks": hooks})
+    async def fake(*, model_name, system, user, tools, max_steps, max_output_tokens, done, hooks=None, remind=None):
+        seen.append({"model": model_name, "system": system, "user": user, "done": done, "hooks": hooks, "remind": remind})
         by_name = {tool.name: tool for tool in tools}
 
         async def call(args):
@@ -163,3 +163,15 @@ def test_progress_says_planning_and_the_tokens_the_ai_has_written(monkeypatch):
     asyncio.run(plan.plan_path(stage, KN, "取消订单"))
     assert states[0] == {"phase": "planning"}
     assert states[-1]["tokens"] == 120
+
+
+def test_an_ai_that_answers_in_words_is_told_to_hand_in_the_path(monkeypatch):
+    async def script(call):
+        # What the loop tells an AI that answers in words while no path is kept.
+        told.append(seen[0]["remind"]())
+        await call({"steps": STEPS})
+
+    told, seen = [], []
+    monkeypatch.setattr(plan, "run_loop", scripted(script, seen))
+    asyncio.run(plan.plan_path(make_stage(), KN, "取消订单"))
+    assert told == ["你还没有调用 propose_path 提交分析路径。请直接调用 propose_path 提交，不要只用文字描述路径。"]

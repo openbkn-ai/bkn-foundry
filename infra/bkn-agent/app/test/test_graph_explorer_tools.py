@@ -1078,6 +1078,21 @@ def test_a_whatif_started_from_another_names_it_and_the_objects_said():
     assert not run.state.get("whatif_started")
 
 
+def test_start_whatif_asks_for_codes_looked_up():
+    """Objects the user names by a name are given by the code their key has, looked up first: a
+    name passed as a code reads nothing for the what-if."""
+    _, tools = _analysis_run([{"no": 5, "title": "推演", "kind": "whatif"}])
+    tool = tools["start_whatif"]
+    objects = tool.args["objects"]["description"]
+    assert "values of the property that identifies them (their key, such as P-64077)" in objects
+    assert "look its code up first with search_instances, or query_instances on the what-if's object type" in objects
+    assert "give the code found, never the name; ask the user when a name fits several" in objects
+    # Looking a code up is the one query it may make for the question.
+    assert "Query nothing for the question (except looking up the codes of objects named otherwise than by code)" in " ".join(
+        tool.description.split()
+    )
+
+
 def test_a_whatif_path_is_changed_by_its_number():
     _, tools = _analysis_run([{"no": 3, "kind": "select"}, {"no": 5, "title": "推演", "kind": "whatif"}])
     assert _invoke(tools["revise_whatif"], card=5, change=" 先扣库存 ") == {"revising": {"card": 5, "change": "先扣库存"}}
@@ -1097,8 +1112,9 @@ def test_card_instructions_carry_the_open_whatif_and_the_latest():
     run, _ = _analysis_run(cards, analysis_open=2)
     text = "\n".join(graph._card_instructions(run))
     assert "call start_whatif" in text and "call revise_whatif" in text
-    # When to start one from another, for other objects.
-    assert "base the number of that what-if, and objects the codes they name" in text
+    # When to start one from another, for other objects: by their codes, looked up when named otherwise.
+    assert "base the number of that what-if, and objects the codes of the objects they name, looked up first" in text
+    assert "never a name; ask when a name fits several" in text
     # Reusing one starts the work at once: the AI does not send the user to confirm a path.
     assert "do not ask them to check a path or press a button" in text
     # How the sides answer a scenario is played from the what-if, not by a tool; a question about how

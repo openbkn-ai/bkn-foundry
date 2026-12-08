@@ -280,9 +280,10 @@ def _why() -> dict:
 def _roles_schema() -> dict:
     return {
         "type": "object",
-        "required": ["basis", "roles", "rest"],
+        "required": ["basis", "settled", "roles", "rest"],
         "properties": {
             "basis": {"type": "string", "description": wi.text("game.ROLES_SCHEMA.1")},
+            "settled": spec.settled_schema(wi.text("game.ROLES_SCHEMA.settled")),
             "roles": {
                 "type": "array",
                 "items": {
@@ -488,6 +489,9 @@ async def play_game(
     else:
         put(next={"round": 0, "parent": "root"})
     finished = expect is None and bool(record.get("roles"))
+    # Why no side is left to answer the change, when the AI finds so before setting the roles:
+    # the game ends there, with nothing played.
+    declined: str | None = None
 
     async def work_out(card: dict) -> dict:
         try:
@@ -613,8 +617,14 @@ async def play_game(
             return wi.text("game.play_game.21", item=message[:1200])
 
     async def set_roles(args: dict) -> str:
+        nonlocal declined
         if record.get("roles"):
             return wi.text("game.play_game.22", round=expect.round) if expect else wi.text("game.play_game.23")
+        settled = spec.settled_said(args.get("settled"))
+        if settled:
+            declined = settled
+            log({"kind": "roles", "ok": False, "note": settled[:120]})
+            return wi.text("game.play_game.settled_ack")
         problems = rules.roles_problems(setup, args)
         if problems:
             raise send_back("set_roles", problems)
@@ -670,8 +680,11 @@ async def play_game(
 
     failure: str | None = None
     system_message = wi.text("game.play_game.31", today=record['today'], model_text=model_text(setup, kn))
+    # Before any side is set, the AI first tells whether any side is left to answer the change.
+    if not record.get("roles"):
+        system_message += "\n\n" + wi.text("game.settled.texts")
     attempt = 0
-    while attempt <= RESTARTS_MAX and not finished and not stuck_rejects():
+    while attempt <= RESTARTS_MAX and not finished and not stuck_rejects() and not declined:
         carry_on = attempt > 0 or bool(grow) or bool(record.get("roles"))
         ask = (
             wi.text("game.play_game.33", question=record['question'], state_text=state_text(setup, record, expect), value='' if record.get('roles') else wi.text("game.play_game.32"))
@@ -686,7 +699,7 @@ async def play_game(
                 tools=tools,
                 max_steps=stage.max_steps,
                 max_output_tokens=stage.max_output_tokens,
-                done=lambda: finished or stuck_rejects(),
+                done=lambda: finished or stuck_rejects() or bool(declined),
                 hooks=hooks,
             )
         except LoopStopped as error:
@@ -695,9 +708,11 @@ async def play_game(
         except Exception as error:  # the service failing ends the game with its words, the record is kept
             failure = str(error) or type(error).__name__
             break
-        if not finished and not stuck_rejects():
+        if not finished and not stuck_rejects() and not declined:
             log({"kind": "stalled", "ok": False})
         attempt += 1
+    if declined:
+        raise StageFailed(wi.text("game.play_game.settled", reason=declined))
     record.pop("next", None)
     if finished:
         put(status="done")

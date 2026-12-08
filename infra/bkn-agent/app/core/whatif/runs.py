@@ -167,6 +167,10 @@ async def _stage_output(stage: Stage, req: StageInput) -> dict:
 
     game = req.game
     model = game["model"]
+    # A change to facts already settled has no side left to answer it: nothing is played.
+    settled = spec.settled_of(model.get("settled"))
+    if settled:
+        raise StageFailed(wi.text("game.play_game.settled", reason=settled))
     params = model.get("params") or []
     objects = _bound(params, req.objects)
     # The AI's own reads go with the same objects, for a query of its to name them as the model's do.

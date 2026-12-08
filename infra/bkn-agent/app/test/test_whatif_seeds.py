@@ -9,7 +9,7 @@ import json
 import pytest
 
 from app.commons.i18n import whatif as wi
-from app.core.whatif import build, runs, spec
+from app.core.whatif import build, chain, runs, spec
 from app.core.whatif.game import engine, rules
 from app.test import test_shared_agent_seeds as seeds
 
@@ -109,12 +109,15 @@ def test_the_model_prompt_names_the_objects_changed_as_a_parameter_and_asks_how_
         assert "len(params[\"objects\"])" in text and '"calc":' in text
     assert f"最多 {spec.OBJECTS_MAX} 个" in zh and f"不超过 {spec.CALC_CHARS} 字" in zh
     assert f"at most {spec.OBJECTS_MAX})" in en and f"at most {spec.CALC_CHARS} characters" in en
-    # Only the changed objects are a $parameter of a query; the others are still filtered by in the script.
-    assert "查询不能带 $参数" not in zh and "除「## 变更对象」一节给出的变更对象外，查询不带 $参数" in zh
-    assert "按变更对象以外的参数筛选在脚本中进行" in zh
-    assert "Queries cannot take $parameters" not in en
-    assert 'Apart from the changed objects given in a "## Changed objects" section, queries take no $parameters' in en
+    # The $parameters of a query are the changed objects and the values another query read (chain),
+    # written as the service reads them; the others are still filtered by in the script.
+    assert "查询不能带 $参数" not in zh and "查询不带 $参数" not in zh
+    assert "查询只能再带一种 $参数：$查询名__列名" in zh and "IN $links__sid" in zh
+    assert "按变更对象以外的参数筛选在脚本中进行" in zh and "其他参数页面不为其传入取值" in zh
+    assert "Queries cannot take $parameters" not in en and "queries take no $parameters" not in en
+    assert "a query may take one other kind of $parameter: $<query>__<column>" in en and "IN $links__sid" in en
     assert "filter by the parameters other than the changed objects in the script" in en
+    assert chain.ref_of("links__sid", {"links"}) == chain.Ref("links__sid", "links", "sid")
     # The sections the prompt speaks of are the ones the build writes into the message.
     assert wi.ZH["build.objects.bound"].startswith("## 变更对象\n") and "「## 变更对象」一节时" in zh
     assert wi.ZH["build.base_model.1"].startswith("## 可沿用的模型\n") and "「## 可沿用的模型」一节时" in zh

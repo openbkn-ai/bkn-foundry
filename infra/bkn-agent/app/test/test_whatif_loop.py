@@ -83,3 +83,64 @@ def test_a_reply_that_ran_out_of_output_before_any_call_is_asked_to_call_rather_
     # The empty reply is not sent back; what to do next is.
     assert [type(m).__name__ for m in sent[1]] == ["SystemMessage", "HumanMessage", "HumanMessage"]
     assert sent[1][-1].content == loop.cut_thought()
+
+
+def _words_then(monkeypatch, *replies):
+    """A loop run with a model that gives `replies` in turn, and the messages each call was sent."""
+    sent = []
+
+    class Model(Replies):
+        def bind_tools(self, tools):
+            return self
+
+        def astream(self, messages):
+            sent.append(list(messages))
+            return super().astream(messages)
+
+    monkeypatch.setattr(loop, "build_chat_model", lambda name, max_output_tokens=None: Model(*replies))
+    return sent
+
+
+def _call(name="propose_path"):
+    return [AIMessageChunk(content="", tool_call_chunks=[{"name": name, "args": "{}", "id": "c1", "index": 0}])]
+
+
+def _run(tool_runs, remind):
+    async def run(args):
+        tool_runs.append(args)
+        return "ok"
+
+    tool = loop.Tool("propose_path", "", {"type": "object", "properties": {}}, run)
+    return asyncio.run(
+        loop.run_loop(
+            model_name="m", system="s", user="u", tools=[tool], max_steps=8, max_output_tokens=10,
+            done=lambda: bool(tool_runs), remind=remind,
+        )
+    )
+
+
+def test_an_ai_that_answers_in_words_before_handing_in_is_told_to_call_and_goes_on(monkeypatch):
+    sent = _words_then(monkeypatch, [AIMessageChunk(content="路径如下：……")], _call())
+    runs = []
+    result = _run(runs, lambda: "请调用 propose_path")
+    assert runs == [{}] and result.steps == 2
+    assert [type(m).__name__ for m in sent[1]] == ["SystemMessage", "HumanMessage", "AIMessage", "HumanMessage"]
+    assert sent[1][-1].content == "请调用 propose_path"
+
+
+def test_it_is_told_at_most_so_many_times_and_an_empty_reply_is_not_sent_back(monkeypatch):
+    words = [AIMessageChunk(content="")]
+    sent = _words_then(monkeypatch, *[words] * (loop.REMINDS_MAX + 1), _call())
+    runs = []
+    result = _run(runs, lambda: "请调用 propose_path")
+    # Told REMINDS_MAX times, then the words end the loop with nothing handed in.
+    assert runs == [] and result.steps == loop.REMINDS_MAX + 1
+    assert [type(m).__name__ for m in sent[-1]] == ["SystemMessage", "HumanMessage", *["HumanMessage"] * loop.REMINDS_MAX]
+
+
+def test_words_end_the_loop_when_there_is_nothing_to_tell(monkeypatch):
+    _words_then(monkeypatch, [AIMessageChunk(content="好了")], _call())
+    runs = []
+    assert _run(runs, lambda: None).steps == 1 and runs == []
+    _words_then(monkeypatch, [AIMessageChunk(content="好了")], _call())
+    assert _run([], None).steps == 1

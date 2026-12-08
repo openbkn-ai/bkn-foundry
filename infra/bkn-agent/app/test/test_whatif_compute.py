@@ -140,3 +140,40 @@ def test_the_runner_says_which_columns_the_script_read_that_its_query_does_not_r
 def test_a_script_that_reads_only_what_is_there_has_nothing_absent():
     out = run_here("result = {'n': sum(1 for r in data['q'] if r.get('a'))}", {"q": [{"a": 1}, {"a": None}]})
     assert out == {"result": {"n": 1}, "absent": {}}
+
+
+def test_a_script_error_keeps_the_error_apart_from_the_output_printed_before_it(monkeypatch):
+    traceback = "Traceback (most recent call last):\n  File \"script.py\", line 41\nValueError: boom"
+
+    class Response:
+        status = 200
+
+        async def text(self):
+            return json.dumps({"stdout": "s5 在途最多可少买 0\n", "result": {"error": traceback}})
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def post(self, url, json=None, headers=None):
+            return Response()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(compute.aiohttp, "ClientSession", Client)
+    monkeypatch.setattr(compute.config, "WHATIF_SANDBOX_URL", "http://sandbox")
+    with pytest.raises(compute.SandboxError) as raised:
+        asyncio.run(compute.run_script(CALLER, "print(1)", {}, {}))
+    # The AI is told all of it; a check quotes the error's own last lines.
+    assert raised.value.kind == "script" and raised.value.reason == traceback
+    assert "ValueError: boom" in str(raised.value) and "s5 在途最多可少买 0" in str(raised.value)

@@ -27,6 +27,9 @@ IDLE_LIMIT_S = 300
 # How long the model may think without doing anything: a model thinking in
 # circles keeps sending its thoughts, so it is never silent.
 THINK_LIMIT_S = 600
+# How many times a model that answers in words, with what its stage wants not handed in yet, is
+# told to call the tool before the loop ends: some models say what they would hand in instead.
+REMINDS_MAX = 2
 
 
 def stalled() -> str:
@@ -137,15 +140,19 @@ async def run_loop(
     max_output_tokens: int,
     done: Callable[[], bool],
     hooks: Hooks | None = None,
+    remind: Callable[[], str | None] | None = None,
 ) -> LoopResult:
     """Runs the model with the tools until `done()` holds after a tool call, the
-    model answers in words instead, or the steps run out."""
+    model answers in words instead, or the steps run out. A model that answers in
+    words is told what `remind()` says, when it says anything, and goes on, at most
+    REMINDS_MAX times."""
     hooks = hooks or Hooks()
     by_name = {tool.name: tool for tool in tools}
     model = build_chat_model(model_name, max_output_tokens=max_output_tokens).bind_tools([_schema(t) for t in tools])
     messages: list[Any] = [SystemMessage(content=system), HumanMessage(content=user)]
     result = LoopResult()
     acted = [time.monotonic()]
+    reminded = 0
     for _ in range(max_steps):
         result.steps += 1
         reply = await _stream(model, messages, by_name, hooks, acted)
@@ -170,8 +177,16 @@ async def run_loop(
                     messages.append(message)
                 messages.append(HumanMessage(content=cut_thought()))
                 continue
-            messages.append(message)
-            break
+            told = remind() if remind and reminded < REMINDS_MAX and not done() else None
+            if not told:
+                messages.append(message)
+                break
+            # An empty reply is not sent back (some gateways take no empty turn); what to do is.
+            if reply.content:
+                messages.append(message)
+            reminded += 1
+            messages.append(HumanMessage(content=told))
+            continue
         messages.append(message)
         for call in reply.tool_calls:
             tool = by_name.get(call["name"])

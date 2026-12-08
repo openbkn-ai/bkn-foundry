@@ -642,6 +642,33 @@ def test_a_game_is_played_for_the_bound_objects_and_its_own_reads_go_with_them(m
     asyncio.run(run())
 
 
+def test_a_game_on_a_change_to_facts_already_settled_fails_with_why_before_anything_is_read_or_played(monkeypatch):
+    async def run():
+        reads, scripts = _bound_environment(monkeypatch)
+        played = []
+
+        async def play_game(stage, **kwargs):
+            played.append(kwargs)
+            return {"status": "done"}
+
+        from app.core.whatif.game import engine
+
+        monkeypatch.setattr(engine, "play_game", play_game)
+        why = "2022 年世界杯已经结束，比赛结果不会再改变"
+        body = {"stage": "game", "kn": KN, "question": "少进 2 球会怎样", "card": "card-1",
+                "game": {"model": {**MODEL, "settled": f" {why} "}, "values": {}, "base": {"output": "", "result": {}}}}
+        stage = runs.Stage("m", "RULES", 40, 16_000, compute.Caller("u1", "user", "tok"))
+        with pytest.raises(StageFailed) as raised:
+            await runs._stage_output(stage, runs.stage_input(body))
+        assert str(raised.value) == wi.text("game.play_game.settled", reason=why)
+        assert reads == [] and scripts == [] and played == []
+        # Said empty, it is not one.
+        await runs._stage_output(stage, runs.stage_input({**body, "game": {**body["game"], "model": {**MODEL, "settled": " "}}}))
+        assert len(played) == 1
+
+    asyncio.run(run())
+
+
 def test_objects_for_a_model_without_them_start_no_run_and_stop_none(monkeypatch, professional_edition):
     async def run():
         running = Scripted()
