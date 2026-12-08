@@ -1,7 +1,9 @@
 package pkg_test
 
 import (
+	"encoding/base64"
 	"oss-gateway/pkg/crypto"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -188,4 +190,75 @@ func TestAESCrypto_LargeData(t *testing.T) {
 	decrypted, err := aes.Decrypt(encrypted)
 	assert.NoError(t, err)
 	assert.Equal(t, largeText, decrypted)
+}
+
+// legacyCFB was written by the pre-#766 Encrypt (AES-256-CFB, IV prepended,
+// no prefix) with testKey; credentials stored before the upgrade look like it.
+const (
+	legacyCFB          = "MDEyMzQ1Njc4OWFiY2RlZs4y+/i14hIrD4UiYxluQvpSHqhbf/yk9g=="
+	legacyCFBPlaintext = "AKIDlegacy-secret-中文"
+)
+
+func TestAESCrypto_EncryptWritesVersionedGCM(t *testing.T) {
+	aes, err := crypto.NewAESCrypto(testKey)
+	require.NoError(t, err)
+
+	ciphertext, err := aes.Encrypt("secret")
+	require.NoError(t, err)
+
+	encoded, ok := strings.CutPrefix(ciphertext, "v2:")
+	require.True(t, ok, "ciphertext %q has no v2: prefix", ciphertext)
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	require.NoError(t, err)
+	// 12-byte nonce + plaintext + 16-byte tag.
+	assert.Len(t, raw, 12+len("secret")+16)
+}
+
+func TestAESCrypto_DecryptsLegacyCFB(t *testing.T) {
+	aes, err := crypto.NewAESCrypto(testKey)
+	require.NoError(t, err)
+
+	decrypted, err := aes.Decrypt(legacyCFB)
+	require.NoError(t, err)
+	assert.Equal(t, legacyCFBPlaintext, decrypted)
+}
+
+func TestAESCrypto_RejectsTamperedGCM(t *testing.T) {
+	aes, err := crypto.NewAESCrypto(testKey)
+	require.NoError(t, err)
+
+	ciphertext, err := aes.Encrypt("secret")
+	require.NoError(t, err)
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(ciphertext, "v2:"))
+	require.NoError(t, err)
+
+	for name, index := range map[string]int{"nonce": 0, "body": 12, "tag": len(raw) - 1} {
+		t.Run(name, func(t *testing.T) {
+			tampered := append([]byte(nil), raw...)
+			tampered[index] ^= 0x01
+			_, err := aes.Decrypt("v2:" + base64.StdEncoding.EncodeToString(tampered))
+			assert.Error(t, err)
+		})
+	}
+
+	_, err = aes.Decrypt("v2:" + base64.StdEncoding.EncodeToString(raw[:20]))
+	assert.Error(t, err, "truncated")
+
+	other, err := crypto.NewAESCrypto(testAltKey)
+	require.NoError(t, err)
+	_, err = other.Decrypt(ciphertext)
+	assert.Error(t, err, "wrong key")
+}
+
+func TestAESCrypto_RejectsUnknownVersion(t *testing.T) {
+	aes, err := crypto.NewAESCrypto(testKey)
+	require.NoError(t, err)
+
+	ciphertext, err := aes.Encrypt("secret")
+	require.NoError(t, err)
+
+	for _, value := range []string{"v3:" + strings.TrimPrefix(ciphertext, "v2:"), "v10:AAAA"} {
+		_, err := aes.Decrypt(value)
+		assert.Error(t, err, value)
+	}
 }
