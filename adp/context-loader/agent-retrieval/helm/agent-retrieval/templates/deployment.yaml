@@ -89,6 +89,14 @@ spec:
               - name: CONTEXT_LOADER_RESOURCE_FILTER_CHUNK_SIZE
                 value: {{ .Values.auth.resourceFilterChunkSize | default 200 | quote }}
             {{- end}}
+            {{- with .Values.outboundTLS }}
+              - name: OUTBOUND_TLS_INSECURE_SKIP_VERIFY
+                value: {{ ternary "true" "false" (ne .insecureSkipVerify false) | quote }}
+              {{- if .caSecretName }}
+              - name: OUTBOUND_TLS_CA_FILE
+                value: {{ printf "/sysvol/tls-ca/%s" (.caSecretKey | default "ca.crt") | quote }}
+              {{- end }}
+            {{- end }}
             {{- range .Values.extraEnv }}
               - {{ toYaml . | nindent 16 | trim }}
             {{- end }}
@@ -184,6 +192,11 @@ spec:
               mountPath: /sysvol/config/
             - name: {{ .Release.Name }}-secret
               mountPath: /sysvol/secret/
+            {{- if (dig "caSecretName" "" (.Values.outboundTLS | default dict)) }}
+            - name: {{ .Release.Name }}-tls-ca
+              mountPath: /sysvol/tls-ca/
+              readOnly: true
+            {{- end }}
             {{- if eq .Values.runMode "dev" }}
             - name: home-path
               mountPath: /root
@@ -204,6 +217,11 @@ spec:
         - name: {{ .Release.Name }}-secret
           secret:
             secretName: {{ .Release.Name }}
+        {{- with (dig "caSecretName" "" (.Values.outboundTLS | default dict)) }}
+        - name: {{ $.Release.Name }}-tls-ca
+          secret:
+            secretName: {{ . }}
+        {{- end }}
         {{ if eq .Values.runMode "dev" }}
         - name: home-path
           hostPath:

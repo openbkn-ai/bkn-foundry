@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -44,14 +43,19 @@ func NewMinIOAdapter(config StorageConfig) (*MinIOAdapter, error) {
 		options.BucketLookup = minio.BucketLookupDNS
 	}
 
-	// ECEPH private deployments may use self-signed certificates, so their HTTPS
-	// endpoints retain the existing certificate-verification exception.
-	if config.VendorType == VendorECEPH && config.UseSSL {
-		options.Transport = &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true,
-			},
+	// Private ECEPH deployments may use self-signed certificates; see tls.go for the
+	// configurable exception and the optional CA bundle.
+	tlsConfig, err := storageTLSConfig(config.VendorType, config.UseSSL)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil {
+		transport, err := minio.DefaultTransport(true)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create minio transport: %w", err)
 		}
+		transport.TLSClientConfig = tlsConfig
+		options.Transport = transport
 	}
 
 	client, err := minio.New(endpoint, options)

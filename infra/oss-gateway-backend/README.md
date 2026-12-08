@@ -179,6 +179,15 @@ See the [environment variable configuration document](./ENVIRONMENT_VARIABLES.md
 - `OSS_MIN_PART_SIZE`: Minimum part size for multipart upload (default: 5MB)
 - `OSS_MAX_PART_SIZE`: Maximum part size for multipart upload (default: 5GB)
 
+#### Storage TLS
+
+- `ECEPH_TLS_INSECURE_SKIP_VERIFY`: skip certificate verification for ECEPH endpoints over HTTPS
+  (default: `true`, the historical behaviour for self-signed private deployments). Other vendors
+  are always verified. Helm: `outboundTLS.insecureSkipVerifyECEPH`.
+- `OUTBOUND_TLS_CA_FILE`: optional PEM CA bundle appended to the system trust store for every
+  verified HTTPS storage endpoint. Helm: `outboundTLS.caSecretName` / `caSecretKey`, mounted at
+  `/sysvol/tls-ca/`. An unreadable bundle fails requests to those endpoints with the read error.
+
 ## Multi-Instance Deployment
 
 For production multi-instance deployment with Redis:
