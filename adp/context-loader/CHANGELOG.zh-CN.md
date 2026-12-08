@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- `/mcp-compact` 上七个直接查询工具的结果在数据前多一段固定的结果说明：工具、知识网络、条数、`output_coverage` 与 `data_coverage`；服务端能确定还有下一页时（`query_object_instance` 有 cursor 或已知总数、`list_knowledge_networks` 已知总数）再给一行可照抄的下一次调用参数。同样的内容放在 `_meta["openbkn.ai/result_control"]`。`/mcp` 不变。(#1780)
 - `run_cypher` 的说明补充：不写关系类的关系可用来数一个节点在所有关系类上的邻居（度数），如 `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`；需要 bkn-backend 已支持该写法。(#1793)
 - 出向 HTTPS 是否校验证书改为可配置：`OUTBOUND_TLS_INSECURE_SKIP_VERIFY`（Helm `outboundTLS.insecureSkipVerify`，默认 `true`，行为不变），以及可选 CA 证书 `OUTBOUND_TLS_CA_FILE`（Helm `outboundTLS.caSecretName` / `caSecretKey`）。(#1936)
 - 社区版 Context Loader 不再提供执行工厂与动力模型相关的工具和路由（行动、指标、函数、Skill 与 PTC 工具及其 `/kn/*` REST 路由）；自 0.2.2 起这些能力归专业版。受限的 `sandbox_port` 监听端口（默认 30780）与 Chart 的 `service.sandboxPort` 配置项一并移除，社区版只监听公共端口。查询类工具、`run_cypher` 与 `get_logic_properties_values` 不变。

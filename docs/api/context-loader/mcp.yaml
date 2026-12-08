@@ -302,6 +302,16 @@ paths:
         - 业务工具不公布输出 schema，也不接受 `response_format`；结果为文本，
           受管回执放在结果的 `_meta["openbkn.ai/receipt"]`，不返回
           `structuredContent`。两个生命周期工具的结果与 `/mcp` 相同。
+        - 七个直接查询工具的成功结果在数据前多一段「结果说明」：第一行写工具名、
+          知识网络、条数和两个覆盖状态——`output_coverage`（`full` 全部展示、
+          `page` 一页、`preview` 为放进一次结果而收窄）与 `data_coverage`（`all`
+          覆盖全集、`partial` 还有下一页或是相关性 Top-K、`unknown` 无法判断）；
+          服务端能确定还有下一页时（`query_object_instance` 返回了 `cursor`，或
+          `query_object_instance` / `list_knowledge_networks` 的 `total_count` 大于
+          已读条数），第二行给出下一次调用的完整参数（不含 `bkn_context`），照抄并带上
+          `bkn_context` 即可。同样的内容以 `{tool_name, kn_id, output_coverage,
+          data_coverage, next_call: {name, arguments}}` 放在
+          `_meta["openbkn.ai/result_control"]`。
         - 输入 schema 中的 `bkn_context` 只声明 `conversation_id` 与
           `interaction_id`；`business_refs` 等其余字段仍被接受。
         - 传入工具未声明的参数时直接拒绝（`unknown_arguments`，附允许的参数列表），
