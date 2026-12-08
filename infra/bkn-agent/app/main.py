@@ -19,11 +19,9 @@ from app.routers import (
     chat,
     executions,
     impex,
-    metric_design,
     prompts,
     tasks,
     threads,
-    whatif,
 )
 
 logger = logging.getLogger("bkn-agent")
@@ -66,9 +64,19 @@ async def _recover_stale_tasks() -> None:
         )
 
 
+def _include_extension_routes(app: FastAPI) -> None:
+    """Serve the routes an enterprise distribution added, once per app."""
+    if getattr(app.state, "extension_routes", False):
+        return
+    app.state.extension_routes = True
+    for router, tags in extension.routers():
+        app.include_router(router, prefix=API_PREFIX, tags=list(tags), responses=_ERRORS)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     extension.load()
+    _include_extension_routes(app)
     await evidence.start_publisher()
     await _recover_stale_tasks()
     try:
@@ -83,13 +91,11 @@ setup_otel(app)
 app.include_router(agents.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(chat.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(executions.router, prefix=API_PREFIX, tags=["BknAgentExecution"], responses=_ERRORS)
-app.include_router(metric_design.router, prefix=API_PREFIX, tags=["BknAgentMetricDesign"], responses=_ERRORS)
 app.include_router(agent_settings.router, prefix=API_PREFIX, tags=["BknAgentExecution"], responses=_ERRORS)
 app.include_router(tasks.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(prompts.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(threads.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
 app.include_router(impex.router, prefix=API_PREFIX, tags=["BknAgent"], responses=_ERRORS)
-app.include_router(whatif.router, prefix=API_PREFIX, tags=["BknAgentWhatif"], responses=_ERRORS)
 app.include_router(
     authorization_resources.router,
     prefix="/api/bkn-agent/in/v1",
