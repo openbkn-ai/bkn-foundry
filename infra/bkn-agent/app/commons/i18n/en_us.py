@@ -48,20 +48,6 @@ error_messages = {
         "detail": "The caller has no access to this knowledge network.",
         "solution": "Request access to the knowledge network.",
     },
-    "BknAgent.Whatif.Invalid": {
-        "code": "BknAgent.Whatif.Invalid",
-        "description": "The what-if request is not valid.",
-        "detail_template": "{reason}",
-        "detail": "The what-if request is not valid.",
-        "solution": "Fix the request and send it again.",
-    },
-    "BknAgent.Whatif.Compute": {
-        "code": "BknAgent.Whatif.Compute",
-        "description": "The what-if model could not be worked out.",
-        "detail_template": "{reason}",
-        "detail": "The what-if model could not be worked out.",
-        "solution": "Check the model's queries and script, or ask an administrator about the sandbox.",
-    },
     "BknAgent.Execution.Unsupported": {
         "code": "BknAgent.Execution.Unsupported",
         "description": "This agent requires capabilities not supported by the public execution scope.",
@@ -85,12 +71,6 @@ error_messages = {
         "description": "The execution failed.",
         "detail": "The execution failed.",
         "solution": "Check the trace and retry with a new request ID if appropriate.",
-    },
-    "BknAgent.MetricDesign.ProposalInvalid": {
-        "code": "BknAgent.MetricDesign.ProposalInvalid",
-        "description": "The metric design proposal failed validation.",
-        "detail": "The suggested metric changes are invalid. Review the field and reason, then retry.",
-        "solution": "Retry the request or adjust the metric description; report the run ID if it persists.",
     },
     "BknAgent.Auth.AccountRequired": {
         "code": "BknAgent.Auth.AccountRequired",
@@ -196,13 +176,6 @@ error_messages = {
         "detail_template": "Skill mounts are available from the Professional edition.",
         "detail": "Skill mounts are available from the Professional edition.",
         "solution": "Remove the Skill mounts, or upgrade to the Professional edition.",
-    },
-    "BknAgent.Whatif.EditionRequired": {
-        "code": "BknAgent.Edition.WhatifRequired",
-        "description": "What-ifs need the Enterprise edition.",
-        "detail_template": "What-ifs are available from the Enterprise edition.",
-        "detail": "What-ifs are available from the Enterprise edition.",
-        "solution": "Upgrade to the Enterprise edition.",
     },
     "BknAgent.ToolRef.UnknownType": {
         "code": "BknAgent.ParamError.ToolRef",

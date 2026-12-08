@@ -56,20 +56,6 @@ error_messages = {
         "detail": "当前账号没有该知识网络的权限。",
         "solution": "请申请该知识网络的权限。",
     },
-    "BknAgent.Whatif.Invalid": {
-        "code": "BknAgent.Whatif.Invalid",
-        "description": "推演请求不合法。",
-        "detail_template": "{reason}",
-        "detail": "推演请求不合法。",
-        "solution": "按说明改好请求后重试。",
-    },
-    "BknAgent.Whatif.Compute": {
-        "code": "BknAgent.Whatif.Compute",
-        "description": "推演模型没能算出结果。",
-        "detail_template": "{reason}",
-        "detail": "推演模型没能算出结果。",
-        "solution": "检查模型的查询和脚本，或请管理员确认沙箱可用。",
-    },
     "BknAgent.Execution.Unsupported": {
         "code": "BknAgent.Execution.Unsupported",
         "description": "此 Agent 使用了公共执行范围尚不支持的能力。",
@@ -93,12 +79,6 @@ error_messages = {
         "description": "执行失败。",
         "detail": "执行失败。",
         "solution": "请检查执行记录，必要时使用新的请求 ID 重试。",
-    },
-    "BknAgent.MetricDesign.ProposalInvalid": {
-        "code": "BknAgent.MetricDesign.ProposalInvalid",
-        "description": "对象指标设计建议未通过校验。",
-        "detail": "对象指标修改建议不符合字段要求，请查看出错字段和原因后重试。",
-        "solution": "可补充指标描述后重试；持续出现时请提供执行 ID。",
     },
     "BknAgent.Auth.AccountRequired": {
         "code": "BknAgent.Auth.AccountRequired",
@@ -204,13 +184,6 @@ error_messages = {
         "detail_template": "挂载 Skill 从专业版起提供",
         "detail": "挂载 Skill 从专业版起提供",
         "solution": "移除 Skill 挂载，或升级到专业版。",
-    },
-    "BknAgent.Whatif.EditionRequired": {
-        "code": "BknAgent.Edition.WhatifRequired",
-        "description": "沙盘推演需要企业版",
-        "detail_template": "沙盘推演从企业版起提供",
-        "detail": "沙盘推演从企业版起提供",
-        "solution": "升级到企业版。",
     },
     "BknAgent.ToolRef.UnknownType": {
         "code": "BknAgent.ParamError.ToolRef",
