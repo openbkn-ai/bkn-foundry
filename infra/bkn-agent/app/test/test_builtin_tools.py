@@ -276,130 +276,12 @@ def test_an_agent_mounts_one_builtin_provider(monkeypatch):
     asyncio.run(run())
 
 
-def test_graph_explorer_reads_the_canvas_and_validates_its_result():
-    from app.core import graph_explorer_tools as graph
-
-    canvas = graph.CanvasContext(
-        canvas_id="c1",
-        revision=4,
-        nodes=[
-            {"id": f"team-{i}", "object_type_id": "teams", "label": f"T{i}"} for i in range(3)
-        ]
-        + [{"id": "match-1", "object_type_id": "matches"}],
-        edges=[
-            {"id": "e1", "relation_type_id": "plays", "source": "team-0", "target": "match-1"}
-        ],
-        selected_ids=["team-1"],
-        view={"layout": "force"},
-        object_types=[{"id": "teams", "name": "球队"}],
-    )
-    run = builtin_tools.Run(
-        provider=builtin_tools.get("graph_explorer"),
-        kn_id="network-1",
-        context=canvas,
-        account_id="user-1",
-        account_type="user",
-    )
-    tools = {t.name: t for t in builtin_tools.get("graph_explorer").factory(run)}
-
-    async def read():
-        state = json.loads(
-            await tools["canvas_state"].ainvoke({"object_types": ["teams"], "offset": 1, "limit": 1})
-        )
-        assert state["total_nodes"] == 4
-        assert state["nodes"]["count"] == 3
-        assert [n["id"] for n in state["nodes"]["items"]] == ["team-1"]
-        assert state["nodes"]["next_offset"] == 2
-        assert state["edges"]["total"] == 1
-        view = json.loads(await tools["view_state"].ainvoke({}))
-        assert view["view"] == {"layout": "force"}
-        assert view["object_types"] == [{"id": "teams", "name": "球队"}]
-
-    asyncio.run(read())
-    result = builtin_tools.get("graph_explorer").result(run)
-    assert result["canvas_id"] == "c1" and result["base_revision"] == 4
-    assert result["actions"] == []
-
-    run.state["actions"] = [{"action_id": "a1", "type": "drop_everything"}]
-    with pytest.raises(ValueError, match="not allowed"):
-        builtin_tools.get("graph_explorer").result(run)
-    run.state["actions"] = []
-    run.state["edges"] = {
-        "e2": {"id": "e2", "relation_type_id": "plays", "source": "team-0", "target": "ghost"}
-    }
-    with pytest.raises(ValueError, match="endpoint"):
-        builtin_tools.get("graph_explorer").result(run)
-
-
-def test_graph_explorer_canvas_takes_what_the_web_sends():
-    # A long label, a field a newer Web sends, one bad item or a setting out of range used to
-    # refuse the whole question with BknAgent.Execution.ContextInvalid.
-    from app.core import graph_explorer_tools as graph
-
-    model = builtin_tools.get("graph_explorer").context_model
-    label = "第一行\n" + "很长的说明" * 400
-    long_id = "n" * 600
-    canvas = model.model_validate(
-        {
-            "canvas_id": "c1",
-            "revision": -1,
-            "sent_by_a_newer_web": {"x": 1},
-            "nodes": [
-                {"id": "n1", "object_type_id": "ot", "label": label},
-                {"id": "", "object_type_id": "ot"},
-                {"id": long_id, "object_type_id": "ot"},
-                {"id": "n3"},
-            ],
-            "edges": [
-                {"id": "e1", "relation_type_id": "r", "source": "n1", "target": long_id},
-                {"id": "e2", "relation_type_id": "r", "source": "n1", "target": "n3"},
-            ],
-            "aggregates": [
-                {"id": "a1", "seed_id": "n1", "relation_type_id": "r", "total": 9},
-                {"id": "a2", "seed_id": "n3", "relation_type_id": "r", "total": 9},
-            ],
-            "selected_ids": ["n1", 7, "", "n3"],
-            "view": None,
-            "object_types": [{"id": "ot", "name": "名" * 300}, {"name": "no id"}],
-            "limits": {"max_nodes": 99999, "expand_threshold": -5},
-            "analysis_cards": [{"no": 1, "title": "标题" * 200, "kind": "k" * 50}, {"no": 0, "title": "bad"}],
-        }
-    )
-    assert canvas.revision == 0
-    # The invalid nodes are left out, and so is the edge to one of them; long texts stay whole.
-    assert [n.id for n in canvas.nodes] == ["n1", long_id]
-    assert canvas.nodes[0].label == label
-    assert [e.id for e in canvas.edges] == ["e1"]
-    # An aggregate's seed left out takes the aggregate with it.
-    assert [a.id for a in canvas.aggregates] == ["a1"]
-    assert canvas.selected_ids == ["n1"]
-    assert canvas.view == {}
-    assert [(t.id, t.name) for t in canvas.object_types] == [("ot", "名" * 300)]
-    assert (canvas.limits.max_nodes, canvas.limits.expand_threshold) == (graph.MAX_NODES, 0)
-    assert [(c.no, c.title) for c in canvas.analysis_cards] == [(1, "标题" * 200)]
-    # Outside an analysis there are no cards; inside one with no valid card there still is one.
-    assert model.model_validate({"canvas_id": "c1", "revision": 0}).analysis_cards is None
-    endless = model.model_validate({"canvas_id": "c1", "revision": 0, "limits": {"max_nodes": float("inf")}})
-    assert endless.limits.max_nodes == graph.NODE_LIMIT
-    assert model.model_validate({"canvas_id": "c1", "revision": 0, "analysis_cards": [{"no": 0}]}).analysis_cards == []
-
-    # Nothing is refused: a canvas without an id, a revision, or one that is not a map reads as empty.
-    for sent, read in (
-        ({}, ("", 0)),
-        ({"revision": 1}, ("", 1)),
-        ({"canvas_id": 123, "revision": "seven"}, ("123", 0)),
-        ("c1", ("", 0)),
-    ):
-        canvas = model.model_validate(sent)
-        assert (canvas.canvas_id, canvas.revision) == read
-
-
 def test_admin_lists_tools_by_source():
     from app.routers.agent_settings import _tool_sources
 
     sources = _tool_sources(
         [
-            {"type": "builtin", "provider": "graph_explorer"},
+            {"type": "builtin", "provider": "test_canvas"},
             {"type": "builtin", "provider": "test_canvas", "tools": ["show_instances"]},
             {"type": "context_loader", "allowed_tools": ["search_schema", "run_cypher"]},
             {"type": "context_loader"},
@@ -407,15 +289,12 @@ def test_admin_lists_tools_by_source():
             "not a reference",
         ]
     )
-    graph = sources[0].definitions
-    from app.core.graph_explorer_tools import TOOL_NAMES
-
-    assert [d["name"] for d in graph] == sorted(TOOL_NAMES)
-    canvas_state = next(d for d in graph if d["name"] == "canvas_state")
-    assert set(canvas_state["parameters"]["properties"]) == {"object_types", "offset", "limit"}
+    canvas = sources[0].definitions
+    assert [d["name"] for d in canvas] == ["canvas_state", "show_instances"]
+    assert set(canvas[0]["parameters"]["properties"]) == {"note"}
     assert [d["name"] for d in sources[1].definitions] == ["show_instances"]
     assert [s.model_dump(exclude_none=True, exclude={"definitions"}) for s in sources] == [
-        {"type": "builtin", "provider": "graph_explorer", "names": [d["name"] for d in graph]},
+        {"type": "builtin", "provider": "test_canvas", "names": ["canvas_state", "show_instances"]},
         {"type": "builtin", "provider": "test_canvas", "names": ["show_instances"]},
         {"type": "context_loader", "names": ["run_cypher", "search_schema"]},
         {"type": "context_loader"},
