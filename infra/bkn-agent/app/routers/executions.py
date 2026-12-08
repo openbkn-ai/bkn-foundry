@@ -9,6 +9,7 @@ import hashlib
 import logging
 import json
 import uuid
+from typing import Any
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import dao
+from app import extension
 from app.auth import Account
 from app.commons.i18n import build_error_content
 from app.config import config
@@ -27,18 +29,6 @@ from app.core.llm import build_chat_model
 from app.core.public_chat import PublicChat
 from app.db import SessionLocal, get_session
 from app.errors import err, not_found
-from app.metric_design import (
-    AGENT_ID as METRIC_AGENT_ID,
-    PROTOCOL as METRIC_PROTOCOL,
-    MetricDesignRequest,
-    PROPOSAL_INVALID_CODE,
-    MetricProposalError,
-    encode_proposal_failure,
-    proposal_instructions,
-    proposal_schema,
-    repair_proposal,
-    validate_proposal,
-)
 from app.model_manager import resolve_authorized_model
 from app.models import AgentSetting, ChatRequest, ExecutionOut, ExecutionRequest
 from app.public_auth import (
@@ -73,14 +63,16 @@ def _identity(account: Account) -> dict:
 
 def _failure(code: str | None, upstream: dict | None = None) -> dict:
     """The terminal error: the code's own localized text, and the upstream's
-    error when it gave one (live stream only; GET returns the code and text)."""
+    error when it gave one (live stream only; GET returns the code and text).
+    A structured execution keeps a rejected result's failure as JSON: its code
+    with the stage, field and reason of the check that failed."""
     diagnostic = None
     if code and code.startswith("{"):
         try:
             candidate = json.loads(code)
-            if isinstance(candidate, dict) and candidate.get("code") == PROPOSAL_INVALID_CODE:
+            if isinstance(candidate, dict) and isinstance(candidate.get("code"), str):
                 diagnostic = candidate
-                code = PROPOSAL_INVALID_CODE
+                code = candidate["code"]
         except ValueError:
             pass
     code = code if code and code.startswith("BknAgent.") else "BknAgent.Execution.Failed"
@@ -110,9 +102,10 @@ def _decode(task) -> ExecutionOut:
 async def _owned(session, run_id, account):
     task = await dao.get_task(session, run_id, account_id=account.account_id)
     info = (task.input or {}) if task else {}
+    structured = extension.structured_execution(info.get("protocol") or "")
     if (
         not task
-        or info.get("protocol") not in {_PROTOCOL, METRIC_PROTOCOL}
+        or (info.get("protocol") != _PROTOCOL and structured is None)
         or info.get("subject") != _identity(account)
     ):
         raise not_found("task", run_id)
@@ -125,8 +118,8 @@ async def _owned(session, run_id, account):
         or task.agent_id != account.delegation.agent_id
     ):
         raise not_found("task", run_id)
-    if info["protocol"] == METRIC_PROTOCOL:
-        if task.agent_id != METRIC_AGENT_ID or not info.get("metric_request"):
+    if structured is not None:
+        if task.agent_id != structured.agent_id or not info.get(structured.request_key):
             raise not_found("task", run_id)
         await authorize_network_setting(account, kn_id, write=True)
     else:
@@ -198,15 +191,33 @@ async def execute(
     return await _execute_impl(req, account, session)
 
 
+async def execute_structured(
+    req: ExecutionRequest,
+    account: Account,
+    session: AsyncSession,
+    structured: extension.StructuredExecution,
+    design: Any,
+):
+    """Run a structured execution (see ``extension.StructuredExecution``) for
+    ``design``, its request, as ``req`` asks; the route that serves it builds
+    ``req`` from the request."""
+    return await _execute_impl(req, account, session, structured, design)
+
+
+class _NeverRaised(Exception):
+    """Stands for a structured execution's error on a run that has none."""
+
+
 async def _execute_impl(
     req: ExecutionRequest,
     account: Account,
     session: AsyncSession,
-    metric_request: MetricDesignRequest | None = None,
+    structured: extension.StructuredExecution | None = None,
+    design: Any = None,
 ):
     # Only the built-in Agents admitted on the public surface run here.
     if req.agent_id not in PUBLIC_AGENT_IDS and not (
-        metric_request and req.agent_id == METRIC_AGENT_ID
+        structured and req.agent_id == structured.agent_id
     ):
         raise not_found("agent", req.agent_id)
     # Built-in Agents behind Professional features answer as missing below it.
@@ -223,7 +234,7 @@ async def _execute_impl(
             req.context.draft_revision = None
     # An execution credential acts only on the network and Agent it was issued for.
     if account.delegation is not None and (
-        metric_request
+        structured
         or req.agent_id != account.delegation.agent_id
         or req.context.kn_id != account.delegation.kn_id
     ):
@@ -231,15 +242,15 @@ async def _execute_impl(
     agent = await dao.get_agent(session, req.agent_id)
     if not agent or agent.status != "published" or agent.mode != "chat":
         raise not_found("agent", req.agent_id)
-    if metric_request:
+    if structured:
         if account.account_type != "user":
             raise err(403, "BknAgent.Execution.Forbidden")
         await authorize_network_setting(account, req.context.kn_id, write=True)
     else:
         await authorize_execution(account, req.context.kn_id)
-    if metric_request and (agent.tools or agent.skills):
+    if structured and (agent.tools or agent.skills):
         raise err(409, "BknAgent.Execution.Unsupported")
-    if not metric_request and any(
+    if not structured and any(
         ref.get("type") not in ("context_loader", "builtin") for ref in agent.tools
     ):
         raise err(409, "BknAgent.Execution.Unsupported")
@@ -266,7 +277,7 @@ async def _execute_impl(
         effective.allowed_tools = set()
         effective.allowed_builtin_tools = set()
         provider, provider_context = None, None
-    if metric_request and (agent.tools or agent.skills):
+    if structured and (agent.tools or agent.skills):
         raise err(409, "BknAgent.Execution.Unsupported")
 
     # Without a model choice the request is stored (and fingerprinted) as before.
@@ -278,11 +289,11 @@ async def _execute_impl(
     for name in ("purpose", "kn_version", "draft_revision"):
         if getattr(req.context, name) is None:
             request_data["context"].pop(name, None)
-    metric_data = metric_request.model_dump(mode="json") if metric_request else None
-    model_id = metric_request.model_id if metric_request else req.model_id
-    protocol = METRIC_PROTOCOL if metric_request else _PROTOCOL
+    design_data = design.model_dump(mode="json") if structured else None
+    model_id = design.model_id if structured else req.model_id
+    protocol = structured.protocol if structured else _PROTOCOL
     fingerprint = hashlib.sha256(
-        json.dumps(metric_data or request_data, sort_keys=True).encode()
+        json.dumps(design_data or request_data, sort_keys=True).encode()
     ).hexdigest()
     run_id = str(
         uuid.uuid5(
@@ -310,11 +321,11 @@ async def _execute_impl(
             raise not_found("thread", thread_id)
         if origin["request"]["context"] != request_data["context"]:
             raise err(409, "BknAgent.Execution.Conflict")
-        if metric_request and origin.get("metric_request", {}).get("scope") != metric_data["scope"]:
+        if structured and origin.get(structured.request_key, {}).get("scope") != design_data["scope"]:
             raise err(409, "BknAgent.Execution.Conflict")
         # The model chosen when the thread began stays for every later turn.
         origin_model = (
-            origin.get("metric_request", {}) if metric_request else origin["request"]
+            origin.get(structured.request_key, {}) if structured else origin["request"]
         ).get("model_id")
         if origin_model != model_id:
             raise err(409, "BknAgent.Execution.Conflict")
@@ -342,7 +353,7 @@ async def _execute_impl(
             "protocol": protocol,
             "subject": _identity(account),
             "request": request_data,
-            **({"metric_request": metric_data} if metric_data else {}),
+            **({structured.request_key: design_data} if structured else {}),
             "fingerprint": fingerprint,
             "agent_snapshot": agent.model_dump(mode="json"),
             "setting_versions": effective.versions,
@@ -414,12 +425,12 @@ async def _execute_impl(
                         agent_id=agent.agent_id,
                         thread_id=thread_id,
                         message=req.message,
-                        response_format=proposal_schema(metric_request) if metric_request else None,
+                        response_format=structured.schema(design) if structured else None,
                     ),
                     account.account_id,
                     account.account_type,
                     public=public,
-                    **({"system_extension": proposal_instructions(metric_request)} if metric_request else {}),
+                    **({"system_extension": structured.instructions(design)} if structured else {}),
                 )
                 async for event in stream:
                     # Old graph emits done/error after its own cleanup; public
@@ -430,30 +441,28 @@ async def _execute_impl(
                         status = "failed"
                         data = json.loads(event.split("data: ", 1)[1])
                         failure = (
-                            encode_proposal_failure(MetricProposalError(
-                                "model output did not match the proposal schema", stage="schema"
-                            ))
-                            if metric_request and data["code"] == PROPOSAL_INVALID_CODE
+                            structured.failure(structured.schema_error())
+                            if structured and data["code"] == structured.invalid_code
                             else data["code"]
                         )
                         upstream = data.get("upstream")
-                    elif metric_request and event.startswith("event: structured\n"):
+                    elif structured and event.startswith("event: structured\n"):
                         data = json.loads(event.split("data: ", 1)[1])
                         try:
-                            proposal = validate_proposal(data["content"], metric_request)
-                        except MetricProposalError as error:
+                            proposal = structured.validate(data["content"], design)
+                        except structured.error as error:
                             model = build_chat_model(
                                 agent.model,
                                 streaming=False,
                                 max_output_tokens=agent.limits.max_output_tokens if agent.limits else None,
                             )
-                            proposal = await repair_proposal(model, data["content"], metric_request, error)
-                        public.final = proposal["summary"]
+                            proposal = await structured.repair(model, data["content"], design, error)
+                        public.final = structured.summary(proposal)
                     elif not event.startswith("event: meta\n"):
                         yield event
             if status == "succeeded":
-                if metric_request and proposal is None:
-                    raise ValueError("metric designer did not return a proposal")
+                if structured and proposal is None:
+                    raise ValueError(f"{structured.agent_id} did not return its {structured.result_key}")
                 if run is not None:
                     try:
                         fragment = provider.result(run)
@@ -469,7 +478,7 @@ async def _execute_impl(
                         **({"interaction_id": public.interaction_id} if public.interaction_id else {}),
                         "prompt_version": public.prompt_version,
                         "usage": public.usage or None,
-                        **({"proposal": proposal} if metric_request else {}),
+                        **({structured.result_key: proposal} if structured else {}),
                         **({provider.result_key: fragment} if run is not None else {}),
                     },
                     ensure_ascii=False,
@@ -481,13 +490,12 @@ async def _execute_impl(
         except TimeoutError:
             status = "failed"
             failure = "BknAgent.Chat.Timeout"
-        except MetricProposalError as exc:
-            logger.warning(
-                "metric proposal rejected run_id=%s stage=%s field=%s reason=%s",
-                run_id, exc.stage, exc.field, exc,
-            )
+        except (structured.error if structured else _NeverRaised) as exc:
             status = "failed"
-            failure = encode_proposal_failure(exc)
+            failure = structured.failure(exc)
+            logger.warning(
+                "%s rejected run_id=%s failure=%s", structured.result_key, run_id, failure
+            )
         except HTTPException as exc:
             status = "failed"
             failure = (
@@ -525,8 +533,8 @@ async def _execute_impl(
             with anyio.CancelScope(shield=True):
                 await finish()
         if status == "succeeded":
-            if metric_request:
-                yield public.event("proposal", {"content": proposal})
+            if structured:
+                yield public.event(structured.result_key, {"content": proposal})
             yield public.event(
                 "usage",
                 {"available": bool(public.usage), "usage": public.usage or None},
@@ -636,10 +644,11 @@ def _replay(task, fingerprint, account, protocol=_PROTOCOL):
         yield public.event(
             "meta", {"thread_id": task.parent_thread_id, "agent_id": task.agent_id}
         )
+        structured = extension.structured_execution(protocol)
         if result.result is not None:
-            if protocol == METRIC_PROTOCOL:
+            if structured is not None:
                 yield public.event(
-                    "proposal", {"content": result.result.get("proposal")}
+                    structured.result_key, {"content": result.result.get(structured.result_key)}
                 )
             yield public.event("result", {"content": result.result})
         yield public.event(

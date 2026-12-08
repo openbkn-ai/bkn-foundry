@@ -3,10 +3,11 @@
 The request models also serve the Professional distribution, which plugs into
 this service through the ``openbkn.ee`` entry point group (app/extension.py), so
 they keep what only Professional serves: the ``toolbox`` and ``mcp`` tool
-references, which Community refuses on save, Skill mounts on a run, the object
-metric designer, and the Eval root-cause purpose of an execution. The published
-contract describes the Community service and leaves those out; the running
-service's own schema is not changed.
+references, which Community refuses on save, Skill mounts on a run and the Eval
+root-cause purpose of an execution. The published contract describes the
+Community service and leaves those out; the running service's own schema is not
+changed. The routes the paid editions add (the what-ifs, the metric designer)
+are not in this app at all: the enterprise distribution registers them.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ import json
 from typing import Any
 
 PAID_SCHEMAS = frozenset({"McpToolRef", "ToolboxToolRef"})
-PAID_PATHS = frozenset({"/api/bkn-agent/v1/metric-design/executions"})
 _SKILLS = frozenset({"skills"})
 PAID_SCHEMA_PROPERTIES = {
     # Skill mounts on a run, which Community ignores. AgentSpec and AgentOut keep
@@ -100,9 +100,6 @@ def _prune_unreferenced(spec: dict) -> None:
 def community_openapi(app) -> dict:
     """The app's OpenAPI document without what only Professional serves."""
     spec = json.loads(json.dumps(app.openapi()))
-    paths = spec.get("paths", {})
-    for path in PAID_PATHS & paths.keys():
-        del paths[path]
     schemas = spec.get("components", {}).get("schemas", {})
     for name in PAID_SCHEMAS & schemas.keys():
         del schemas[name]

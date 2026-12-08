@@ -2,20 +2,25 @@
 #
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-"""Socket for the Professional-edition tool mounts.
+"""Socket for the paid editions.
 
 The Community runtime mounts three kinds of tools: ``context_loader``,
 ``builtin`` and ``agent``. A ``toolbox`` reference, an external ``mcp``
 reference and Skill mounts (``skills`` / ``skill_ids``, with the
-``read_skill_file`` tool that reads them) are Professional capabilities. Their
-implementation is not in this repository: it ships as a separate Python
-distribution in the enterprise repository, and the Community image does not
-install it.
+``read_skill_file`` tool that reads them) are Professional capabilities. So are
+the built-in Agents behind Professional and Enterprise features (the graph
+explorer, what-if, metric design, Eval and business provenance Agents): the core
+only reserves their ids (``app.public_auth``). Their implementation is not in
+this repository: it ships as a separate Python distribution in the enterprise
+repository, and the Community image does not install it.
 
 How an enterprise distribution plugs in is the bkn-foundry#277 design: it
 declares an entry point in the ``openbkn.ee`` group, and ``load()`` below (run
 once at startup) calls it with a :class:`Registry`. The callable installs one
-:class:`ProfessionalMounts`. Nothing here imports the enterprise package by name.
+:class:`ProfessionalMounts` and adds what its Agents need: routes
+(``add_router``), built-in tool providers (``add_builtin_provider``),
+structured executions (``add_structured_execution``) and the text of its errors
+(``add_error_messages``). Nothing here imports the enterprise package by name.
 
 Without the distribution, or while its licence check says the deployment is
 below Professional:
@@ -29,15 +34,13 @@ below Professional:
 The same answer decides whether the built-in Agents behind Professional
 features are served (``app.public_auth.builtin_served``). Enterprise features
 (the what-ifs) also ask which tier the licence is (``enterprise``); a
-distribution that cannot say serves none of them.
-
-The what-if stages read the Skills a network carries for a question through the
-same socket (``network_skills``); without them they run as before.
+distribution that cannot say serves none of them. The routes a distribution adds
+stay registered under a lapsed licence: they check the edition they need, or
+answer through the Agents they run, which are then not served.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from importlib import metadata
@@ -55,10 +58,6 @@ PAID_TOOL_TYPES = frozenset({"toolbox", "mcp"})
 ToolsLoader = Callable[[list[dict], str, str], Awaitable[list[Any]]]
 SkillsLoader = Callable[[list[str], str, str], Awaitable[str]]
 SkillReader = Callable[[str, str], Any]
-# (kn_id, query, account_id, account_type) -> the network's Skills for the query: [{id, name, content}].
-NetworkSkillsLoader = Callable[[str, str, str, str], Awaitable[list[dict]]]
-# How long the what-if stages wait for a network's Skills before going on without them.
-NETWORK_SKILLS_TIMEOUT_S = 15
 # Licence tiers that hold the Enterprise features, as the distribution's `edition` names them.
 ENTERPRISE_OR_ABOVE = frozenset({"enterprise", "industry"})
 
@@ -80,13 +79,50 @@ class ProfessionalMounts:
     load_skills: SkillsLoader
     # (account_id, account_type) -> the read_skill_file tool.
     skill_reader_tool: SkillReader
-    # The Skills of a network that bear on a question, for the what-if stages to keep to. With a
-    # default, so a distribution built before it still registers.
-    load_network_skills: Optional[NetworkSkillsLoader] = None
     # The licence's tier while ``licensed`` holds (professional, enterprise or industry), asked
     # like it on every use. With a default, so a distribution built before it still registers;
     # without it no Enterprise feature is served.
     edition: Optional[Callable[[], str]] = None
+
+
+@dataclass(frozen=True)
+class StructuredExecution:
+    """An entry that runs one built-in Agent through the public execution path
+    and ends in one validated object, such as the metric designer's proposal.
+
+    The run designs something for a network: it needs a user account with write
+    access to the network's settings, never an execution credential, and its
+    Agent mounts no tools or Skills. The model answers in ``schema(request)``
+    with ``instructions(request)`` appended to its system prompt; the answer is
+    checked with ``validate`` and, when that raises ``error``, mended once with
+    ``repair``. The checked object is kept on the run's result under
+    ``result_key`` and sent as an event of that name before the result.
+
+    The request is a pydantic model with ``model_id`` (the model chosen, or
+    None) and ``scope`` (what it designs for; a thread keeps one scope). The run
+    keeps it under ``request_key``.
+    """
+
+    protocol: str
+    agent_id: str
+    request_key: str
+    result_key: str
+    # The model error code that means its output did not match the schema.
+    invalid_code: str
+    # What validate and repair raise when the output cannot be used.
+    error: type[Exception]
+    schema: Callable[[Any], dict]
+    instructions: Callable[[Any], str]
+    # (content, request) -> the checked object.
+    validate: Callable[[Any, Any], dict]
+    # (model, content, request, error) -> the mended object.
+    repair: Callable[[Any, Any, Any, Exception], Awaitable[dict]]
+    # error -> the failure the run keeps.
+    failure: Callable[[Exception], str]
+    # The error for an answer that did not match the schema at all.
+    schema_error: Callable[[], Exception]
+    # The checked object -> the run's answer text.
+    summary: Callable[[dict], str]
 
 
 class Registry:
@@ -95,6 +131,24 @@ class Registry:
     def set_professional_mounts(self, mounts: ProfessionalMounts) -> None:
         global _mounts
         _mounts = mounts
+
+    def add_router(self, router: Any, *, tags: list[str]) -> None:
+        """Routes served under the public API prefix, from startup on."""
+        _routers.append((router, tuple(tags)))
+
+    def add_builtin_provider(self, provider: Any) -> None:
+        """A built-in tool provider (``app.core.builtin_tools.Provider``)."""
+        from app.core import builtin_tools
+
+        builtin_tools.register(provider)
+        _providers.append(provider.name)
+
+    def add_structured_execution(self, execution: StructuredExecution) -> None:
+        if execution.protocol in _structured or any(
+            item.agent_id == execution.agent_id for item in _structured.values()
+        ):
+            raise ValueError(f"structured execution {execution.protocol} is already registered")
+        _structured[execution.protocol] = execution
 
     def add_error_messages(
         self, *, en_us: dict[str, dict], zh_cn: dict[str, dict]
@@ -108,6 +162,9 @@ class Registry:
 
 
 _mounts: Optional[ProfessionalMounts] = None
+_routers: list[tuple[Any, tuple[str, ...]]] = []
+_providers: list[str] = []
+_structured: dict[str, StructuredExecution] = {}
 _loaded = False
 
 
@@ -136,10 +193,31 @@ def load() -> None:
 
 
 def reset() -> None:
-    """Forget every registration (a failed load, or a test)."""
+    """Forget every registration (a failed load, or a test). Routes already
+    added to an app stay there; they answer through Agents no longer served."""
+    from app.core import builtin_tools
+
     global _mounts, _loaded
     _mounts = None
+    _routers.clear()
+    for name in _providers:
+        builtin_tools.unregister(name)
+    _providers.clear()
+    _structured.clear()
     _loaded = False
+
+
+def routers() -> list[tuple[Any, tuple[str, ...]]]:
+    """The routes the distribution added, with their tags."""
+    return list(_routers)
+
+
+def structured_execution(protocol: str) -> Optional[StructuredExecution]:
+    return _structured.get(protocol)
+
+
+def structured_execution_for(agent_id: str) -> Optional[StructuredExecution]:
+    return next((item for item in _structured.values() if item.agent_id == agent_id), None)
 
 
 def mounts() -> Optional[ProfessionalMounts]:
@@ -209,33 +287,3 @@ async def load_skills(skill_ids: list[str], account_id: str, account_type: str) 
         )
         return ""
     return await paid.load_skills(skill_ids, account_id, account_type)
-
-
-async def network_skills(kn_id: str, query: str, account_id: str, account_type: str) -> list[dict]:
-    """The Skills of the network that bear on `query`, as [{id, name, content}].
-
-    Empty, with the reason logged, when this edition cannot read them (no
-    Professional distribution, a licence below it, or a distribution without the
-    loader), when the network has none, and when reading them fails or takes
-    longer than NETWORK_SKILLS_TIMEOUT_S: the caller goes on without them.
-    """
-    paid = mounts()
-    if paid is None or paid.load_network_skills is None:
-        logger.info("[Skills] network %s: its Skills are not read in this deployment", kn_id)
-        return []
-    try:
-        found = await asyncio.wait_for(
-            paid.load_network_skills(kn_id, query, account_id, account_type), NETWORK_SKILLS_TIMEOUT_S
-        )
-    except Exception:
-        logger.warning("[Skills] network %s: reading its Skills failed; going on without them", kn_id, exc_info=True)
-        return []
-    skills = [
-        {"id": item["id"], "name": item["name"], "content": item["content"]}
-        for item in (found if isinstance(found, list) else [])
-        if isinstance(item, dict)
-        and all(isinstance(item.get(field), str) and item[field].strip() for field in ("id", "name", "content"))
-    ]
-    if not skills:
-        logger.info("[Skills] network %s: no Skill bears on the question", kn_id)
-    return skills
