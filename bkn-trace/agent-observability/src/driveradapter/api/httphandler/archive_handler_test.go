@@ -7,7 +7,9 @@ package httphandler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -209,5 +211,75 @@ func TestArchiveHistoryFailureIsUnavailableAndAuthorized(t *testing.T) {
 		if !allowed && store.calls != 0 {
 			t.Fatal("unauthorized history query")
 		}
+	}
+}
+
+type archiveDownloadFixture map[string]string
+
+func (archiveDownloadFixture) Ready() bool { return true }
+
+func (archiveDownloadFixture) WriteAndVerify(context.Context, archivesvc.Job, []archivesvc.Candidate) (string, error) {
+	return "", errors.New("unexpected archive write")
+}
+
+func (fixture archiveDownloadFixture) Read(_ context.Context, key string) (io.ReadCloser, error) {
+	content, ok := fixture[key]
+	if !ok {
+		return nil, errors.New("archive object missing")
+	}
+	return io.NopCloser(strings.NewReader(content)), nil
+}
+
+func TestChunkedArchiveHTTPDownload(t *testing.T) {
+	const (
+		first = `{"x":`
+		last  = "1}\n"
+	)
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing_last=%t", missing), func(t *testing.T) {
+			const prefix = "archive/trace-job/"
+			jobs := archivesvc.NewMemoryStore()
+			job := archivesvc.Job{
+				ID: "trace-job", Kind: observabilityvo.ArchiveKindTrace,
+				Status: observabilityvo.ArchiveStatusCompleted, CandidateCount: 1,
+				ManifestRef: prefix + "manifest.json",
+			}
+			if err := jobs.Create(job); err != nil {
+				t.Fatal(err)
+			}
+			full := first + last
+			fixture := archiveDownloadFixture{
+				job.ManifestRef: fmt.Sprintf(`{"format":"trace-jsonl-chunks-v1","archive_job_id":"trace-job","archive_kind":"trace","candidate_count":1,"byte_length":%d,"sha256":"%x","chunks":[{"byte_length":%d,"sha256":"%x"},{"byte_length":%d,"sha256":"%x"}]}`,
+					len(full), sha256.Sum256([]byte(full)),
+					len(first), sha256.Sum256([]byte(first)), len(last), sha256.Sum256([]byte(last))),
+				prefix + "chunks/000001": first,
+			}
+			if !missing {
+				fixture[prefix+"chunks/000002"] = last
+			}
+			handler := NewArchiveHandler(archivesvc.New(jobs, nil, fixture, archivesvc.Options{}), nil)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.download(w, r, job.ID)
+			}))
+			defer server.Close()
+
+			response, err := server.Client().Get(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = response.Body.Close() }()
+			body, err := io.ReadAll(response.Body)
+			if response.StatusCode != http.StatusOK || response.ContentLength != int64(len(full)) ||
+				response.Header.Get("Content-Type") != "application/x-ndjson; charset=utf-8" {
+				t.Fatalf("unexpected response headers: %d %v", response.StatusCode, response.Header)
+			}
+			if missing {
+				if !errors.Is(err, io.ErrUnexpectedEOF) || string(body) != first {
+					t.Fatalf("partial archive accepted: %q %v", body, err)
+				}
+			} else if err != nil || string(body) != full {
+				t.Fatalf("archive download: %q %v", body, err)
+			}
+		})
 	}
 }

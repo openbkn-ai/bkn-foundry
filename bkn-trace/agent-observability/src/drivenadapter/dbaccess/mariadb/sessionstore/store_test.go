@@ -64,7 +64,7 @@ func TestMigrationPlanUpgradesExistingCoreSchemaThroughTenantRemoval(t *testing.
 	if err != nil {
 		t.Fatalf("plan latest schema migration: %v", err)
 	}
-	if len(plan) != 20 || plan[0].Version != "017" || !strings.Contains(plan[0].SQL, "bkn_trace_ee_provenance_analyses") ||
+	if len(plan) != 21 || plan[20].Version != "042" || plan[0].Version != "017" || !strings.Contains(plan[0].SQL, "bkn_trace_ee_provenance_analyses") ||
 		plan[2].Version != "019" || !strings.Contains(plan[2].SQL, "bkn_trace_ee_historical_provenance_projections") ||
 		plan[3].Version != "020" || !strings.Contains(plan[3].SQL, "DROP COLUMN IF EXISTS business_domain_id") ||
 		plan[4].Version != "021" || !strings.Contains(plan[4].SQL, "bkn_trace_ee_historical_provenance_projections") ||
@@ -136,7 +136,7 @@ func TestMigrationPlanAddsLocaleToExistingProvenanceHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan provenance locale migration: %v", err)
 	}
-	if len(plan) != 19 || plan[0].Version != "018" ||
+	if len(plan) != 20 || plan[19].Version != "042" || plan[0].Version != "018" ||
 		!strings.Contains(plan[0].SQL, "ADD COLUMN IF NOT EXISTS locale") ||
 		!strings.Contains(plan[0].SQL, "DEFAULT 'zh-CN'") ||
 		plan[1].Version != "019" || !strings.Contains(plan[1].SQL, "bkn_trace_ee_historical_provenance_tombstones") ||
@@ -217,8 +217,8 @@ func TestMigrationPlanAppendsEvidenceMigrationAfterExistingLedger(t *testing.T) 
 	if err != nil {
 		t.Fatalf("plan evidence migration after v033: %v", err)
 	}
-	if len(plan) != 8 || plan[0].Version != "034" || plan[1].Version != "035" || plan[2].Version != "036" || plan[3].Version != "037" || plan[4].Version != "038" || plan[5].Version != "039" || plan[6].Version != "040" || plan[7].Version != "041" {
-		t.Fatalf("plan after v033 = %#v; want v034 through v041", plan)
+	if len(plan) != 9 || plan[8].Version != "042" || plan[0].Version != "034" || plan[1].Version != "035" || plan[2].Version != "036" || plan[3].Version != "037" || plan[4].Version != "038" || plan[5].Version != "039" || plan[6].Version != "040" || plan[7].Version != "041" {
+		t.Fatalf("plan after v033 = %#v; want v034 through v042", plan)
 	}
 }
 

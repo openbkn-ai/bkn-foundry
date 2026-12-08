@@ -29,6 +29,44 @@ func NewArchiveStore(client *opensearch.Client, index string) *ArchiveStore {
 	return &ArchiveStore{client: client, index: index}
 }
 
+type archiveSearchResponse struct {
+	TimedOut        *bool `json:"timed_out"`
+	TerminatedEarly bool  `json:"terminated_early"`
+	Shards          *struct {
+		Total      *int `json:"total"`
+		Successful *int `json:"successful"`
+		Failed     *int `json:"failed"`
+	} `json:"_shards"`
+	Hits *struct {
+		Total *struct {
+			Value    int    `json:"value"`
+			Relation string `json:"relation"`
+		} `json:"total"`
+		Hits *[]struct {
+			Index       string `json:"_index"`
+			ID          string `json:"_id"`
+			SeqNo       *int64 `json:"_seq_no"`
+			PrimaryTerm *int64 `json:"_primary_term"`
+			Routing     string `json:"_routing"`
+			Fields      struct {
+				Routing []string `json:"_routing"`
+			} `json:"fields"`
+			Source json.RawMessage   `json:"_source"`
+			Sort   []json.RawMessage `json:"sort"`
+		} `json:"hits"`
+	} `json:"hits"`
+}
+
+func (response archiveSearchResponse) complete() bool {
+	shards, hits := response.Shards, response.Hits
+	return response.TimedOut != nil && !*response.TimedOut && !response.TerminatedEarly &&
+		shards != nil && shards.Total != nil && *shards.Total >= 0 &&
+		shards.Successful != nil && *shards.Successful == *shards.Total &&
+		shards.Failed != nil && *shards.Failed == 0 &&
+		hits != nil && hits.Total != nil && hits.Total.Relation == "eq" &&
+		hits.Total.Value >= 0 && hits.Hits != nil
+}
+
 func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.Candidate) ([]archivesvc.Candidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -74,36 +112,11 @@ func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.C
 		}
 		return nil, err
 	}
-	var response struct {
-		TimedOut        *bool `json:"timed_out"`
-		TerminatedEarly bool  `json:"terminated_early"`
-		Shards          *struct {
-			Total      *int `json:"total"`
-			Successful *int `json:"successful"`
-			Failed     *int `json:"failed"`
-		} `json:"_shards"`
-		Hits *struct {
-			Total *struct {
-				Value    int    `json:"value"`
-				Relation string `json:"relation"`
-			} `json:"total"`
-			Hits *[]struct {
-				Index       string `json:"_index"`
-				ID          string `json:"_id"`
-				SeqNo       *int64 `json:"_seq_no"`
-				PrimaryTerm *int64 `json:"_primary_term"`
-				Routing     string `json:"_routing"`
-				Fields      struct {
-					Routing []string `json:"_routing"`
-				} `json:"fields"`
-				Source json.RawMessage `json:"_source"`
-			} `json:"hits"`
-		} `json:"hits"`
-	}
+	var response archiveSearchResponse
 	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("%w: decode technical trace archive result", archivesvc.ErrIncompleteCandidates)
 	}
-	if response.TimedOut == nil || *response.TimedOut || response.TerminatedEarly || response.Shards == nil || response.Shards.Total == nil || *response.Shards.Total < 0 || response.Shards.Successful == nil || *response.Shards.Successful != *response.Shards.Total || response.Shards.Failed == nil || *response.Shards.Failed != 0 || response.Hits == nil || response.Hits.Total == nil || response.Hits.Total.Relation != "eq" || response.Hits.Total.Value < 0 || response.Hits.Hits == nil {
+	if !response.complete() {
 		return nil, fmt.Errorf("%w: technical trace archive search is incomplete or unverifiable", archivesvc.ErrIncompleteCandidates)
 	}
 	hits := *response.Hits.Hits

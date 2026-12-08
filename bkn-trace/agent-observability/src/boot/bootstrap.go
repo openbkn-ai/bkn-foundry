@@ -571,7 +571,7 @@ func NewApp() (_ *App, err error) {
 	if openSearchConfig.LogIndex != "" {
 		archiveSource.Log = opensearchconversationaudit.NewArchiveSource(openSearchClient, openSearchConfig.LogIndex)
 	}
-	archiveService := archivesvc.New(archiveStore, archiveSource, archiveObjectStore, archivesvc.Options{LogLimits: conf.ReadLogArchiveLimits})
+	archiveService := archivesvc.New(archiveStore, archiveSource, archiveObjectStore, archivesvc.Options{LogLimits: conf.ReadLogArchiveLimits, ChunkedTraceWrites: observabilityConfig.ChunkedTraceArchiveWrites})
 	archiveHandler := httphandler.NewArchiveHandler(archiveService, evidenceHandler)
 	traceHandler := httphandler.NewTraceHandlerWithTechnicalSources(
 		traceQueryService, evidenceService, sessionService, observabilityConfig.CursorSigningKey,

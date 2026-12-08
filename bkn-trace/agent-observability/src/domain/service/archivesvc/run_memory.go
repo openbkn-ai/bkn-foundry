@@ -122,17 +122,39 @@ func (store *memoryStore) RetainInteraction(ctx context.Context, item RetainedIn
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	history := store.retainedHistory[item.RunID]
+	if history == nil {
+		history = make(map[string]RetainedInteraction)
+		store.retainedHistory[item.RunID] = history
+	}
+	if _, exists := history[item.InteractionID]; !exists {
+		history[item.InteractionID] = item
+	}
 	store.retained[item.InteractionID] = item
 	return nil
 }
 
 func (store *memoryStore) RetainedIDs(ctx context.Context, policy string) ([]string, error) {
-	page, err := store.ListRetained(ctx, RetainedQuery{PolicyVersion: policy, Limit: len(store.retained) + 1})
-	ids := make([]string, 0, len(page.Items))
-	for _, item := range page.Items {
-		ids = append(ids, item.InteractionID)
+	return store.retainedIDs(ctx, policy, true)
+}
+
+func (store *memoryStore) RetainedIDsExcept(ctx context.Context, policy string) ([]string, error) {
+	return store.retainedIDs(ctx, policy, false)
+}
+
+func (store *memoryStore) retainedIDs(ctx context.Context, policy string, samePolicy bool) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return ids, err
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	var ids []string
+	for _, item := range store.retained {
+		if (item.PolicyVersion == policy) == samePolicy {
+			ids = append(ids, item.InteractionID)
+		}
+	}
+	return ids, nil
 }
 
 func (store *memoryStore) ListRetained(ctx context.Context, query RetainedQuery) (RetainedPage, error) {
@@ -142,7 +164,11 @@ func (store *memoryStore) ListRetained(ctx context.Context, query RetainedQuery)
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	items := make([]RetainedInteraction, 0)
-	for _, item := range store.retained {
+	population := store.retained
+	if query.RunID != "" {
+		population = store.retainedHistory[query.RunID]
+	}
+	for _, item := range population {
 		if (query.RunID == "" || item.RunID == query.RunID) && (query.PolicyVersion == "" || item.PolicyVersion == query.PolicyVersion) {
 			items = append(items, item)
 		}

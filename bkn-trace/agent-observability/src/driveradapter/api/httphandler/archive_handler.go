@@ -49,6 +49,7 @@ func (handler *ArchiveHandler) Overview(kind observabilityvo.ArchiveKind) http.H
 			response.Storage.Status = "unavailable"
 		}
 		response.RetainedCount = overview.RetainedCount
+		response.ReevaluateCount = overview.ReevaluateCount
 		if overview.CurrentRun != nil {
 			run := rdto.NewArchiveRun(*overview.CurrentRun)
 			response.CurrentRun = &run
@@ -245,6 +246,9 @@ func (handler *ArchiveHandler) download(w http.ResponseWriter, r *http.Request, 
 	defer func() { _ = download.Content.Close() }()
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=archive-%s-%s.jsonl", download.Kind, jobID))
+	if download.Size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(download.Size, 10))
+	}
 	if _, err := io.Copy(w, download.Content); err != nil {
 		return
 	}

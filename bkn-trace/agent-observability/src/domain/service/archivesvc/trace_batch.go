@@ -7,8 +7,11 @@ package archivesvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/domain/valueobject/observabilityvo"
 )
@@ -111,4 +114,21 @@ func (source TraceBundleSource) FreezeBatch(ctx context.Context, kind observabil
 	}
 	batch.Candidates = result
 	return batch, nil
+}
+
+// StreamedTraceCore is the small snapshot needed to append technical records
+// and clean up a streamed interaction after its archive is verified.
+type StreamedTraceCore struct {
+	OccurredAt     time.Time
+	CleanupPayload []byte
+	TraceIDs       []string
+}
+
+type StreamedTraceCoreSource interface {
+	StreamArchiveCore(context.Context, string, time.Time, io.Writer) (StreamedTraceCore, error)
+}
+
+type StreamedTraceTechnicalSource interface {
+	StreamArchiveTechnical(context.Context, string, []string, io.Writer) (json.RawMessage, error)
+	PurgeArchiveTechnical(context.Context, json.RawMessage, []string, []string) error
 }

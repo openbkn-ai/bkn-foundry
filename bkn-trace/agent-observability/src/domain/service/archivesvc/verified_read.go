@@ -30,6 +30,12 @@ func ReadVerifiedBundle(ctx context.Context, store ReadStore, job Job, maxBytes 
 	if err != nil {
 		return nil, err
 	}
+	if manifest.Format == chunkedTraceArchiveV1 {
+		if manifest.Size > int64(maxBytes) {
+			return nil, errors.New("archive read budget exceeded")
+		}
+		return io.ReadAll(newChunkedArchiveReader(ctx, store, job, manifest))
+	}
 	body, err := readArchiveObject(ctx, store, manifest.DataKey, maxBytes)
 	if err != nil {
 		return nil, err
@@ -41,8 +47,11 @@ func ReadVerifiedBundle(ctx context.Context, store ReadStore, job Job, maxBytes 
 	return body, nil
 }
 
-// archiveManifest matches the existing writer format, including older archives.
+// An empty format identifies the original single-object archive, including older archives.
 type archiveManifest struct {
+	Format  string                      `json:"format"`
+	Size    int64                       `json:"byte_length"`
+	Chunks  []archiveChunk              `json:"chunks"`
 	JobID   string                      `json:"archive_job_id"`
 	Kind    observabilityvo.ArchiveKind `json:"archive_kind"`
 	Count   int                         `json:"candidate_count"`
@@ -65,10 +74,13 @@ func readArchiveManifest(ctx context.Context, store ReadStore, job Job) (archive
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return manifest, err
 	}
-	if manifest.JobID != job.ID || manifest.Kind != job.Kind || manifest.Count != job.CandidateCount || manifest.DataKey == "" || len(manifest.Hash) != 64 {
+	if manifest.JobID != job.ID || manifest.Kind != job.Kind || manifest.Count != job.CandidateCount {
 		return manifest, errors.New("archive manifest identity mismatch")
 	}
-	return manifest, nil
+	if manifest.Format == "" && manifest.DataKey != "" && len(manifest.Hash) == 64 {
+		return manifest, nil
+	}
+	return manifest, manifest.validateChunked(job)
 }
 
 func readArchiveObject(ctx context.Context, store ReadStore, key string, limit int) ([]byte, error) {

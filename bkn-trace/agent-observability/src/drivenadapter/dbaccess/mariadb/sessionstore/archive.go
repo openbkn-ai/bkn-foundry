@@ -23,6 +23,12 @@ import (
 // TraceArchiveSource packages terminal Interaction facts from the Trace Core
 // authority. It intentionally keeps a Conversation row as a light index after
 // its completed Interaction package is removed from hot storage.
+type archiveInteraction struct {
+	sessionvo.Interaction
+	IntegritySourceVersion uint64          `json:"record_integrity_version"`
+	StoredRecordIntegrity  json.RawMessage `json:"stored_record_integrity,omitempty"`
+}
+
 type TraceArchiveSource struct {
 	store          *Store
 	revisionInputs bool
@@ -181,11 +187,7 @@ func (source *TraceArchiveSource) packageInteraction(ctx context.Context, intera
 	}
 	// Lifecycle JSON omits these internal CAS fields. Archive them explicitly
 	// with the interaction so the package does not lose derived source metadata.
-	archivedInteraction := struct {
-		sessionvo.Interaction
-		IntegritySourceVersion uint64          `json:"record_integrity_version"`
-		StoredRecordIntegrity  json.RawMessage `json:"stored_record_integrity,omitempty"`
-	}{Interaction: interaction, IntegritySourceVersion: interaction.IntegritySourceVersion, StoredRecordIntegrity: rawIntegrity}
+	archivedInteraction := archiveInteraction{Interaction: interaction, IntegritySourceVersion: interaction.IntegritySourceVersion, StoredRecordIntegrity: rawIntegrity}
 	value := map[string]any{"conversation": conversation, "interaction": archivedInteraction, "operations": operations, "receipts": receipts, "call_facts": facts}
 	if source.revisionInputs {
 		value["revision_evidence"] = sealed
@@ -260,6 +262,48 @@ func (source *TraceArchiveSource) Purge(ctx context.Context, kind observabilityv
 	if kind != observabilityvo.ArchiveKindTrace {
 		return nil
 	}
+	return source.purge(ctx, candidates, nil)
+}
+
+// PurgeStreamedArchiveCore uses the existing Interaction source fence before
+// allowing any technical delete. If another Interaction already owns a Trace,
+// leave that Trace's documents available until its own archive runs.
+func (source *TraceArchiveSource) PurgeStreamedArchiveCore(ctx context.Context, candidate archivesvc.Candidate, traceIDs []string, purgeTechnical func(context.Context, []string) error) error {
+	if source.revisionInputs || purgeTechnical == nil || len(traceIDs) > archivesvc.MaxTraceArchiveTechnicalDocuments {
+		return archivesvc.ErrIncompleteCandidates
+	}
+	return source.purge(ctx, []archivesvc.Candidate{candidate}, func(tx *sql.Tx) error {
+		var shared []string
+		if len(traceIDs) != 0 {
+			args := make([]any, 0, len(traceIDs)+1)
+			for _, id := range traceIDs {
+				args = append(args, id)
+			}
+			args = append(args, candidate.ID)
+			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT trace_id FROM bkn_trace_operation_call_facts
+				WHERE trace_id IN (?`+strings.Repeat(",?", len(traceIDs)-1)+`) AND interaction_id<>?`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				shared = append(shared, id)
+			}
+			err = rows.Err()
+			_ = rows.Close()
+			if err != nil {
+				return err
+			}
+		}
+		return purgeTechnical(ctx, shared)
+	})
+}
+
+func (source *TraceArchiveSource) purge(ctx context.Context, candidates []archivesvc.Candidate, beforeDelete func(*sql.Tx) error) error {
 	var options *sql.TxOptions
 	if source.revisionInputs {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
@@ -318,6 +362,11 @@ func (source *TraceArchiveSource) Purge(ctx context.Context, kind observabilityv
 		}
 		if err := verifyFrozenSQLSource(candidate, version, currentIntegrity); err != nil {
 			return err
+		}
+		if beforeDelete != nil {
+			if err := beforeDelete(tx); err != nil {
+				return err
+			}
 		}
 		if source.revisionInputs {
 			if err := verifyRevisionArchiveForPurge(ctx, tx, id, candidate.Payload); err != nil {

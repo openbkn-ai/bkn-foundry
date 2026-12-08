@@ -122,7 +122,7 @@ func TestRetainedInteractionIsEvaluatedAgainUnderANewPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	overview, err := svc.Overview(context.Background(), observabilityvo.ArchiveKindTrace)
-	if err != nil || overview.CandidateCount != 1 || overview.RetainedCount != 0 {
+	if err != nil || overview.CandidateCount != 1 || overview.RetainedCount != 0 || overview.ReevaluateCount != 1 {
 		t.Fatalf("an old-policy retention still excludes the interaction: %+v %v", overview, err)
 	}
 }

@@ -138,6 +138,14 @@ func (client *Client) WriteAndVerify(ctx context.Context, job archivesvc.Job, ca
 	return manifestKey, nil
 }
 
+func (client *Client) TraceArchiveManifestRef(jobID string) string {
+	return fmt.Sprintf("%s/%s/manifest.json", client.config.Prefix, jobID)
+}
+
+func (client *Client) PutArchiveObject(ctx context.Context, key string, content []byte) error {
+	return client.upload(ctx, key, content)
+}
+
 func (client *Client) upload(ctx context.Context, key string, content []byte) error {
 	method, signedURL, headers, err := client.authorize(ctx, "upload", key, http.MethodPut)
 	if err != nil {
@@ -171,6 +179,9 @@ func (client *Client) Read(ctx context.Context, key string) (io.ReadCloser, erro
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_ = response.Body.Close()
+		if response.StatusCode == http.StatusNotFound {
+			return nil, archivesvc.ErrArchiveObjectMissing
+		}
 		return nil, fmt.Errorf("read archive bundle: %s", response.Status)
 	}
 	return response.Body, nil
