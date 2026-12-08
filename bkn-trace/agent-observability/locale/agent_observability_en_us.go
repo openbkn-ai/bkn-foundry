@@ -69,6 +69,8 @@ var agentObservabilityEnUS = i18n.I18nMessages{
 		"AgentObservability.Message.archive run is unavailable":                                                  "archive run is unavailable",
 		"AgentObservability.Message.retained interactions are unavailable":                                       "retained interactions are unavailable",
 		"AgentObservability.Message.archive management is not allowed":                                           "archive management is not allowed",
+		"AgentObservability.Message.archive history is unavailable":                                              "archive history is unavailable",
+		"AgentObservability.Message.archive history parameters are invalid":                                      "archive history parameters are invalid",
 		"AgentObservability.Message.archive history is unavailable; refresh before starting another archive":     "archive history is unavailable; refresh before starting another archive",
 		"AgentObservability.Message.archive overview is unavailable":                                             "archive overview is unavailable",
 		"AgentObservability.Message.archive request body must be an empty object":                                "archive request body must be an empty object",

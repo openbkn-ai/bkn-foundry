@@ -128,6 +128,85 @@ func (handler *ArchiveHandler) ListOrCreate(kind observabilityvo.ArchiveKind) ht
 		writeJSON(w, r, http.StatusOK, response)
 	}
 }
+
+// History lists paged archive batches for administrators.
+func (handler *ArchiveHandler) History(w http.ResponseWriter, r *http.Request) {
+	if _, ok := handler.authorize(w, r, http.MethodGet); !ok {
+		return
+	}
+	kind, offset, limit, ok := archiveHistoryParameters(w, r)
+	if !ok {
+		return
+	}
+	page, err := handler.service.ArchiveHistory(r.Context(), kind, offset, limit)
+	if err != nil {
+		writeObservabilityError(w, r, http.StatusServiceUnavailable, "archive_history_unavailable", "archive history is unavailable")
+		return
+	}
+	response := rdto.ArchiveHistoryResponse{Items: make([]rdto.ArchiveJobResponse, 0, len(page.Jobs)), Total: page.Total}
+	for _, job := range page.Jobs {
+		response.Items = append(response.Items, rdto.NewArchiveJob(job))
+	}
+	writeJSON(w, r, http.StatusOK, response)
+}
+
+func archiveHistoryParameters(w http.ResponseWriter, r *http.Request) (observabilityvo.ArchiveKind, int, int, bool) {
+	query := r.URL.Query()
+	kind := observabilityvo.ArchiveKind(query.Get("kind"))
+	offset, offsetErr := optionalNonNegativeInt(query.Get("offset"))
+	limit := archivesvc.ArchiveHistoryPageSize
+	var limitErr error
+	if query.Has("limit") {
+		limit, limitErr = optionalNonNegativeInt(query.Get("limit"))
+	}
+	if (kind != "" && !kind.Valid()) || offsetErr != nil || limitErr != nil || limit < 1 || limit > archivesvc.MaxArchiveHistoryPageSize {
+		writeObservabilityError(w, r, http.StatusBadRequest, "invalid_archive_history_page", "archive history parameters are invalid")
+		return "", 0, 0, false
+	}
+	return kind, offset, limit, true
+}
+
+func (handler *ArchiveHandler) RunHistory(w http.ResponseWriter, r *http.Request) {
+	if _, ok := handler.authorize(w, r, http.MethodGet); !ok {
+		return
+	}
+	kind, offset, limit, ok := archiveHistoryParameters(w, r)
+	if !ok {
+		return
+	}
+	page, err := handler.service.ArchiveRunHistory(r.Context(), kind, offset, limit)
+	if err != nil {
+		writeObservabilityError(w, r, http.StatusServiceUnavailable, "archive_history_unavailable", "archive history is unavailable")
+		return
+	}
+	writeJSON(w, r, http.StatusOK, page)
+}
+
+func (handler *ArchiveHandler) RunBatches(w http.ResponseWriter, r *http.Request) {
+	if _, ok := handler.authorize(w, r, http.MethodGet); !ok {
+		return
+	}
+	kind, offset, limit, ok := archiveHistoryParameters(w, r)
+	if !ok {
+		return
+	}
+	runID := r.URL.Query().Get("run_id")
+	if !kind.Valid() || runID == "" || len(runID) > 96 {
+		writeObservabilityError(w, r, http.StatusBadRequest, "invalid_archive_history_page", "archive history parameters are invalid")
+		return
+	}
+	page, err := handler.service.ArchiveRunBatches(r.Context(), kind, runID, offset, limit)
+	if err != nil {
+		writeObservabilityError(w, r, http.StatusServiceUnavailable, "archive_history_unavailable", "archive history is unavailable")
+		return
+	}
+	response := rdto.ArchiveHistoryResponse{Items: make([]rdto.ArchiveJobResponse, 0, len(page.Jobs)), Total: page.Total}
+	for _, job := range page.Jobs {
+		response.Items = append(response.Items, rdto.NewArchiveJob(job))
+	}
+	writeJSON(w, r, http.StatusOK, response)
+}
+
 func (handler *ArchiveHandler) GetOrRetry(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/observability/v1/archive-jobs/")
 	parts := strings.Split(strings.Trim(path, "/"), "/")

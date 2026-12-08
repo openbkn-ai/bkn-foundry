@@ -93,6 +93,11 @@ func NewRetainedPage(page archivesvc.RetainedPage) RetainedPageResponse {
 	return RetainedPageResponse{Items: NewRetainedInteractions(page.Items), Total: page.Total}
 }
 
+type ArchiveHistoryResponse struct {
+	Items []ArchiveJobResponse `json:"items"`
+	Total int                  `json:"total"`
+}
+
 type ArchiveJobResponse struct {
 	BatchProgress *archivesvc.BatchProgress `json:"batch_progress,omitempty"`
 	ArchiveJobID  string                    `json:"archive_job_id"`

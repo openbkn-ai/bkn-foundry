@@ -59,6 +59,8 @@ var agentObservabilityZhCN = i18n.I18nMessages{
 		"AgentObservability.Message.archive run is unavailable":                                                  "归档轮次暂时不可用",
 		"AgentObservability.Message.retained interactions are unavailable":                                       "保留的交互列表暂时不可用",
 		"AgentObservability.Message.archive management is not allowed":                                           "不允许管理归档",
+		"AgentObservability.Message.archive history is unavailable":                                              "归档列表暂时不可用",
+		"AgentObservability.Message.archive history parameters are invalid":                                      "归档类别须为 log 或 trace，offset 不能小于 0，limit 取值 1 到 100",
 		"AgentObservability.Message.archive history is unavailable; refresh before starting another archive":     "归档任务历史暂时不可用，请刷新后再开始归档",
 		"AgentObservability.Message.archive overview is unavailable":                                             "归档概览不可用",
 		"AgentObservability.Message.archive request body must be an empty object":                                "归档请求体必须为空对象",

@@ -283,3 +283,111 @@ func TestChunkedArchiveHTTPDownload(t *testing.T) {
 		})
 	}
 }
+
+func TestPagedArchiveHistoryFiltersAndKeepsAttentionFirst(t *testing.T) {
+	jobs := archivesvc.NewMemoryStore()
+	now := time.Now().UTC()
+	for _, job := range []archivesvc.Job{
+		{ID: "log-new", Kind: observabilityvo.ArchiveKindLog, Status: observabilityvo.ArchiveStatusCompleted, CreatedAt: now},
+		{ID: "trace-z", Kind: observabilityvo.ArchiveKindTrace, Status: observabilityvo.ArchiveStatusCompleted, CreatedAt: now.Add(-time.Minute)},
+		{ID: "trace-a", Kind: observabilityvo.ArchiveKindTrace, Status: observabilityvo.ArchiveStatusCompleted, CreatedAt: now.Add(-time.Minute)},
+		{ID: "log-pending", Kind: observabilityvo.ArchiveKindLog, Status: observabilityvo.ArchiveStatusCleanupIncomplete, CreatedAt: now.Add(-time.Hour)},
+	} {
+		if err := jobs.Create(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := archivesvc.New(jobs, nil, nil, archivesvc.Options{})
+	handler := NewArchiveHandler(service, archiveTestAuth(true))
+	for _, tc := range []struct {
+		query string
+		total int
+		ids   []string
+	}{
+		{"?limit=2", 4, []string{"log-pending", "log-new"}},
+		{"?limit=2&offset=2", 4, []string{"trace-z", "trace-a"}},
+		{"?kind=trace&limit=1&offset=1", 2, []string{"trace-a"}},
+		{"?kind=log&offset=2", 2, []string{}},
+	} {
+		response := serveArchive(handler.History, http.MethodGet, "/archive-history"+tc.query)
+		var result struct {
+			Total int
+			Items []struct {
+				ID string `json:"archive_job_id"`
+			}
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
+			result.Total != tc.total || result.Items == nil || len(result.Items) != len(tc.ids) {
+			t.Fatalf("history %s: %d %s", tc.query, response.Code, response.Body.String())
+		}
+		for i, id := range tc.ids {
+			if result.Items[i].ID != id {
+				t.Fatalf("history %s: got %v, want %v", tc.query, result.Items, tc.ids)
+			}
+		}
+	}
+	for _, query := range []string{"?kind=other", "?offset=-1", "?limit=0", "?limit=101", "?limit=bad"} {
+		if rec := serveArchive(handler.History, http.MethodGet, "/archive-history"+query); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid query %s: %d", query, rec.Code)
+		}
+	}
+	denied := NewArchiveHandler(service, archiveTestAuth(false))
+	if rec := serveArchive(denied.History, http.MethodGet, "/archive-history"); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin history access returned %d", rec.Code)
+	}
+}
+
+func TestArchiveRunHistoryGroupsBatchesAndPaginatesDetails(t *testing.T) {
+	jobs := archivesvc.NewMemoryStore()
+	now := time.Now().UTC().Truncate(time.Second)
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	for _, job := range []archivesvc.Job{
+		{ID: "first", Kind: observabilityvo.ArchiveKindLog, CandidateCount: 10, CreatedAt: now},
+		{ID: "second", Kind: observabilityvo.ArchiveKindLog, CandidateCount: 4, CreatedAt: now.Add(time.Minute)},
+		{ID: "trace", Kind: observabilityvo.ArchiveKindTrace, CandidateCount: 1, CreatedAt: now},
+	} {
+		job.Status = observabilityvo.ArchiveStatusCompleted
+		job.Range = observabilityvo.ArchiveRange{To: cutoff}
+		job.BatchProgress = &archivesvc.BatchProgress{RunID: "shared"}
+		if err := jobs.Create(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, run := range []archivesvc.Run{
+		{ID: "original", BatchRunID: "shared", Kind: observabilityvo.ArchiveKindLog, Status: archivesvc.RunFailed, StartedAt: now, UpdatedAt: now},
+		{ID: "retry", BatchRunID: "shared", Kind: observabilityvo.ArchiveKindLog, Status: archivesvc.RunCompleted, StartedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)},
+	} {
+		run.RangeTo = cutoff
+		if err := jobs.(archivesvc.RunStore).CreateRun(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := archivesvc.New(jobs, nil, nil, archivesvc.Options{})
+	handler := NewArchiveHandler(service, archiveTestAuth(true))
+	response := serveArchive(handler.RunHistory, http.MethodGet, "/archive-history/runs?kind=log")
+	var history archivesvc.ArchiveRunHistoryPage
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &history) != nil || history.Total != 1 || len(history.Items) != 1 {
+		t.Fatalf("run history: %d %s", response.Code, response.Body.String())
+	}
+	row := history.Items[0]
+	if row.ID != "shared" || row.Status != archivesvc.RunCompleted || row.BatchCount != 2 || row.CleanedCount != 14 || !row.StartedAt.Equal(now) || !row.Cutoff.Equal(cutoff) {
+		t.Fatalf("unexpected run: %+v", row)
+	}
+	response = serveArchive(handler.RunBatches, http.MethodGet, "/archive-history/batches?kind=log&run_id=shared&limit=1&offset=1")
+	var details struct {
+		Total int
+		Items []struct {
+			ID string `json:"archive_job_id"`
+		}
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &details) != nil || details.Total != 2 || len(details.Items) != 1 || details.Items[0].ID != "first" {
+		t.Fatalf("run batches: %d %s", response.Code, response.Body.String())
+	}
+	if response := serveArchive(handler.RunBatches, http.MethodGet, "/archive-history/batches?kind=log"); response.Code != http.StatusBadRequest {
+		t.Fatalf("missing run ID returned %d", response.Code)
+	}
+	denied := NewArchiveHandler(service, archiveTestAuth(false))
+	if response := serveArchive(denied.RunHistory, http.MethodGet, "/archive-history/runs"); response.Code != http.StatusForbidden {
+		t.Fatalf("non-admin run history returned %d", response.Code)
+	}
+}

@@ -1054,6 +1054,9 @@ func newAppWithArchiveAndCapture(
 		mux.HandleFunc(ObservabilityAPIBasePath+"/log-archive-jobs", readAuth(archiveHandler.ListOrCreate(observabilityvo.ArchiveKindLog)))
 		mux.HandleFunc(ObservabilityAPIBasePath+"/trace-archive-jobs", readAuth(archiveHandler.ListOrCreate(observabilityvo.ArchiveKindTrace)))
 		mux.HandleFunc(ObservabilityAPIBasePath+"/archive-jobs/", readAuth(archiveHandler.GetOrRetry))
+		mux.HandleFunc(ObservabilityAPIBasePath+"/archive-history", readAuth(archiveHandler.History))
+		mux.HandleFunc(ObservabilityAPIBasePath+"/archive-history/runs", readAuth(archiveHandler.RunHistory))
+		mux.HandleFunc(ObservabilityAPIBasePath+"/archive-history/batches", readAuth(archiveHandler.RunBatches))
 		mux.HandleFunc(ObservabilityAPIBasePath+"/archive-runs/", readAuth(archiveHandler.RunResult))
 		mux.HandleFunc(ObservabilityAPIBasePath+"/trace-archive-retained", readAuth(archiveHandler.Retained))
 	}
