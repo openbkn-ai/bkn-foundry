@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
 // ResetForTest empties the socket and reinstalls g as the licence gate,
@@ -17,5 +19,6 @@ func ResetForTest(g entitlement.Gate) {
 		panic("conceptkind: ResetForTest is test-only and must never run in a production binary")
 	}
 	kinds.ResetForTest()
+	interfaces.ResetLeadExtraKeysForTest()
 	entitlement.SetGateForTest(g)
 }

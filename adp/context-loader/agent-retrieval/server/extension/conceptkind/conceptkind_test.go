@@ -10,6 +10,8 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/licverify"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
 type nopSchema struct{}
@@ -57,4 +59,16 @@ func TestRegisterRejectsAKindWithNothingToDo(t *testing.T) {
 		}
 	}()
 	Register(Kind{Capability: "probe", MinEdition: licverify.EditionProfessional, Key: "probes"})
+}
+
+func TestRegisterLeadsTheKeyOfALeadingKind(t *testing.T) {
+	ResetForTest(entitlement.FixedGate(licverify.EditionCommunity))
+	t.Cleanup(func() { ResetForTest(entitlement.FixedGate(licverify.EditionCommunity)) })
+	Register(Kind{Capability: "probe", MinEdition: licverify.EditionProfessional, Key: "notes", Lead: true, Schema: nopSchema{}})
+	Register(Kind{Capability: "probe", MinEdition: licverify.EditionProfessional, Key: "probes", Schema: nopSchema{}})
+
+	resp := interfaces.SearchSchemaResp{Extra: interfaces.ExtraConcepts{"notes": {"n"}, "probes": {"p"}}}
+	if lead := resp.TOONLeadKeys(); len(lead) != 1 || lead[0] != "notes" {
+		t.Fatalf("lead keys = %v", lead)
+	}
 }

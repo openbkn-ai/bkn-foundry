@@ -207,6 +207,7 @@ EDITION_RESERVED_AGENT_IDS = (
     "whatif_builder",
     "whatif_game",
     "object_metric_designer",
+    "business_knowledge_assistant",
     "business_provenance_claim_attribution",
     "business_provenance_optimizer",
     "bkn-project-requirements",

@@ -234,3 +234,48 @@ func TestMarshalJSONKeepsWideIntegers(t *testing.T) {
 		t.Errorf("JSON output = %s", out)
 	}
 }
+
+func TestMarshalTOONWritesLeadingExtraKeysFirst(t *testing.T) {
+	interfaces.ResetLeadExtraKeysForTest()
+	t.Cleanup(interfaces.ResetLeadExtraKeysForTest)
+	resp := &interfaces.SearchSchemaResp{
+		ObjectTypes:   []any{map[string]any{"id": "po", "name": "采购订单"}},
+		RelationTypes: []any{},
+		Extra: interfaces.ExtraConcepts{
+			"action_types": {map[string]any{"id": "issue"}},
+			"rules":        {map[string]any{"id": "R-1", "title": "大额审批"}},
+		},
+	}
+	_, plain, err := MarshalResponse(FormatTOON, resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(plain), "action_types[#1]") {
+		t.Fatalf("without leading keys TOON keeps key order:\n%s", plain)
+	}
+
+	interfaces.LeadExtraKey("rules")
+	_, led, err := MarshalResponse(FormatTOON, resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(led), "rules[#1]") {
+		t.Fatalf("the leading key is not first:\n%s", led)
+	}
+	rest := string(led)[strings.Index(string(led), "\naction_types"):]
+	if !strings.Contains(rest, "object_types") || !strings.Contains(rest, "relation_types") {
+		t.Fatalf("the other keys follow in key order:\n%s", led)
+	}
+	var a, b map[string]any
+	if err := toon.Unmarshal(plain, &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := toon.Unmarshal(led, &b); err != nil {
+		t.Fatal(err)
+	}
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	if string(ja) != string(jb) {
+		t.Fatalf("leading changes only the order:\n%s\n%s", ja, jb)
+	}
+}
