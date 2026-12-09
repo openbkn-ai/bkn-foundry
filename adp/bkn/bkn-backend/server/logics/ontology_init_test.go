@@ -88,9 +88,9 @@ func TestInitPassesResolvedEmbeddingModelToVega(t *testing.T) {
 			ModelName:    "text-embedding-v4",
 			EmbeddingDim: 1024,
 		}, nil)
-		vbs.EXPECT().GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
-		vbs.EXPECT().GetResourceByID(ctx, interfaces.BKN_DATASET_ID).Return(nil, nil)
-		vbs.EXPECT().CreateResource(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
+		vbs.EXPECT().GetCatalogByID(platformCtx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
+		vbs.EXPECT().GetResourceByID(platformCtx, interfaces.BKN_DATASET_ID).Return(nil, nil)
+		vbs.EXPECT().CreateResource(platformCtx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
 			So(resource.IndexConfig, ShouldNotBeNil)
 			So(resource.IndexConfig.DefaultFulltextAnalyzer, ShouldEqual, "standard")
 			So(resource.IndexConfig.DefaultEmbeddingModel, ShouldEqual, "2091780333946146816")
@@ -118,13 +118,13 @@ func TestInitPassesResolvedEmbeddingModelWhenRecreatingDataset(t *testing.T) {
 			ModelName:    "text-embedding-v4",
 			EmbeddingDim: 1024,
 		}, nil)
-		vbs.EXPECT().GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
-		vbs.EXPECT().GetResourceByID(ctx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
+		vbs.EXPECT().GetCatalogByID(platformCtx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
+		vbs.EXPECT().GetResourceByID(platformCtx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
 			ID:               interfaces.BKN_DATASET_ID,
 			SchemaDefinition: []*interfaces.Property{{Name: "stale"}},
 		}, nil)
-		vbs.EXPECT().DeleteResource(ctx, interfaces.BKN_DATASET_ID).Return(nil)
-		vbs.EXPECT().CreateResource(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
+		vbs.EXPECT().DeleteResource(platformCtx, interfaces.BKN_DATASET_ID).Return(nil)
+		vbs.EXPECT().CreateResource(platformCtx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
 			So(resource.IndexConfig.DefaultEmbeddingModel, ShouldEqual, "2091780333946146816")
 			return nil
 		})
@@ -151,8 +151,8 @@ func TestInitRecreatesDatasetWhenEmbeddingModelIDDiffers(t *testing.T) {
 			EmbeddingDim: 1024,
 		}
 		mfs.EXPECT().GetDefaultModel(ctx).Return(model, nil)
-		vbs.EXPECT().GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
-		vbs.EXPECT().GetResourceByID(ctx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
+		vbs.EXPECT().GetCatalogByID(platformCtx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
+		vbs.EXPECT().GetResourceByID(platformCtx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
 			ID:               interfaces.BKN_DATASET_ID,
 			SchemaDefinition: interfaces.GetBKNConceptSchemaDefinition(model.EmbeddingDim, true),
 			// Healthy index: without it the managed-index check short-circuits and this case
@@ -161,8 +161,8 @@ func TestInitRecreatesDatasetWhenEmbeddingModelIDDiffers(t *testing.T) {
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			IndexConfig:      &interfaces.VegaResourceIndexConfig{DefaultEmbeddingModel: model.ModelName},
 		}, nil)
-		vbs.EXPECT().DeleteResource(ctx, interfaces.BKN_DATASET_ID).Return(nil)
-		vbs.EXPECT().CreateResource(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
+		vbs.EXPECT().DeleteResource(platformCtx, interfaces.BKN_DATASET_ID).Return(nil)
+		vbs.EXPECT().CreateResource(platformCtx, gomock.Any()).DoAndReturn(func(_ context.Context, resource *interfaces.VegaResource) error {
 			So(resource.IndexConfig.DefaultEmbeddingModel, ShouldEqual, model.ModelID)
 			return nil
 		})
@@ -189,8 +189,8 @@ func TestInitKeepsDatasetWhenSchemaAndEmbeddingModelIDMatch(t *testing.T) {
 			EmbeddingDim: 1024,
 		}
 		mfs.EXPECT().GetDefaultModel(ctx).Return(model, nil)
-		vbs.EXPECT().GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
-		vbs.EXPECT().GetResourceByID(ctx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
+		vbs.EXPECT().GetCatalogByID(platformCtx, interfaces.BKN_CATALOG_ID).Return(&interfaces.Catalog{ID: interfaces.BKN_CATALOG_ID}, nil)
+		vbs.EXPECT().GetResourceByID(platformCtx, interfaces.BKN_DATASET_ID).Return(&interfaces.VegaResource{
 			ID:               interfaces.BKN_DATASET_ID,
 			SchemaDefinition: interfaces.GetBKNConceptSchemaDefinition(model.EmbeddingDim, true),
 			IndexConfig:      &interfaces.VegaResourceIndexConfig{DefaultEmbeddingModel: model.ModelID},
@@ -503,3 +503,20 @@ func Test_datasetRebuildReason(t *testing.T) {
 		})
 	})
 }
+
+// platformCtx matches a context acting as the platform: every Vega call Init
+// makes must say so, since Vega no longer gets the platform by default (#3601).
+var platformCtx gomock.Matcher = platformContext{}
+
+type platformContext struct{}
+
+func (platformContext) Matches(x any) bool {
+	ctx, ok := x.(context.Context)
+	if !ok {
+		return false
+	}
+	account, ok := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	return ok && account.ID == interfaces.ADMIN_ACCOUNT_ID && account.Type == interfaces.ADMIN_ACCOUNT_TYPE
+}
+
+func (platformContext) String() string { return "a context acting as the platform" }

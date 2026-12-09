@@ -261,6 +261,14 @@ type AccountInfo struct {
 	Name string `json:"name" mapstructure:"name"`
 }
 
+// AsPlatform returns ctx acting as the platform itself. Only a job that no
+// user started (startup setup, background maintenance) may use it; a call
+// made for a user must carry that user. Downstream clients never substitute
+// the platform for a missing caller (#3601).
+func AsPlatform(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ACCOUNT_INFO_KEY, AccountInfo{ID: ADMIN_ACCOUNT_ID, Type: ADMIN_ACCOUNT_TYPE})
+}
+
 type ID struct {
 	ID string `json:"id" mapstructure:"id"`
 }

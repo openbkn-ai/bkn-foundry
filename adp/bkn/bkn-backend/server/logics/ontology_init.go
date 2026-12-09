@@ -43,6 +43,10 @@ func Init(ctx context.Context, appSetting *common.AppSetting, vbs interfaces.Veg
 		logger.Infof("Small model enabled, vector dimension: %d", vectorDim)
 	}
 
+	// Startup setup has no initiator: it creates the platform's own catalog
+	// and concept dataset.
+	ctx = interfaces.AsPlatform(ctx)
+
 	// Get or create catalog
 	catalog, err := vbs.GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID)
 	if err != nil {

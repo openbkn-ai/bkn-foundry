@@ -795,3 +795,52 @@ func TestRawQuerySourceUnsupported(t *testing.T) {
 		}
 	}
 }
+
+// A call with no caller must not reach Vega as the super administrator: it
+// carries no identity, and only a job marked with AsPlatform gets the
+// platform (#3601).
+func TestBuildHeadersNeverSubstitutesThePlatform(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		wantID   string
+		wantType string
+		present  bool
+	}{
+		{name: "no caller", ctx: context.Background()},
+		{
+			name:     "caller",
+			ctx:      context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "user-42", Type: interfaces.ACCESSOR_TYPE_USER}),
+			wantID:   "user-42",
+			wantType: interfaces.ACCESSOR_TYPE_USER,
+			present:  true,
+		},
+		{
+			name:     "platform job",
+			ctx:      interfaces.AsPlatform(context.Background()),
+			wantID:   interfaces.ADMIN_ACCOUNT_ID,
+			wantType: interfaces.ADMIN_ACCOUNT_TYPE,
+			present:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
+			mockHTTPClient.EXPECT().
+				GetNoUnmarshal(gomock.Any(), "http://vega/catalogs/catalog-1", gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, _ url.Values, headers map[string]string) (int, []byte, error) {
+					id, hasID := headers[interfaces.HTTP_HEADER_ACCOUNT_ID]
+					_, hasType := headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE]
+					assert.Equal(t, tc.present, hasID)
+					assert.Equal(t, tc.present, hasType)
+					assert.Equal(t, tc.wantID, id)
+					assert.Equal(t, tc.wantType, headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
+					return http.StatusNotFound, nil, nil
+				})
+
+			access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
+			_, err := access.GetCatalogByID(tc.ctx, "catalog-1")
+			require.NoError(t, err)
+		})
+	}
+}
