@@ -33,28 +33,25 @@ import (
 
 // CreateBuildTaskByEx handles POST /api/vega-backend/v1/build-tasks (External).
 func (r *restHandler) CreateBuildTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.createBuildTask(c, caller)
 	}
-	r.createBuildTask(c, visitor)
 }
 
 // CreateBuildTaskByIn handles POST /api/vega-backend/in/v1/build-tasks (Internal).
 func (r *restHandler) CreateBuildTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.createBuildTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.createBuildTask(c, caller)
 }
 
-func (r *restHandler) createBuildTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) createBuildTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	var req interfaces.CreateBuildTaskRequest
@@ -91,27 +88,24 @@ func (r *restHandler) createBuildTask(c *gin.Context, visitor hydra.Visitor) {
 // =========================== GET /build-tasks/:id ===========================
 
 func (r *restHandler) GetBuildTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.getBuildTask(c, caller)
 	}
-	r.getBuildTask(c, visitor)
 }
 
 func (r *restHandler) GetBuildTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.getBuildTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.getBuildTask(c, caller)
 }
 
-func (r *restHandler) getBuildTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) getBuildTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	taskID := c.Param("id")
@@ -183,27 +177,24 @@ func parseBuildTaskListParams(ctx context.Context, c *gin.Context) (interfaces.B
 }
 
 func (r *restHandler) ListBuildTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listBuildTasks(c, caller)
 	}
-	r.listBuildTasks(c, visitor)
 }
 
 func (r *restHandler) ListBuildTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.listBuildTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listBuildTasks(c, caller)
 }
 
-func (r *restHandler) listBuildTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listBuildTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	params, err := parseBuildTaskListParams(ctx, c)
@@ -236,27 +227,24 @@ func (r *restHandler) listBuildTasks(c *gin.Context, visitor hydra.Visitor) {
 // `ids` is a comma-separated list.
 // Optional query: ?ignore_missing=true
 func (r *restHandler) DeleteBuildTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteBuildTasks(c, caller)
 	}
-	r.deleteBuildTasks(c, visitor)
 }
 
 func (r *restHandler) DeleteBuildTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteBuildTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteBuildTasks(c, caller)
 }
 
-func (r *restHandler) deleteBuildTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteBuildTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	ids := parseRawIDs(c.Param("ids"))
@@ -298,27 +286,24 @@ func (r *restHandler) deleteBuildTasks(c *gin.Context, visitor hydra.Visitor) {
 // =========================== POST /build-tasks/:id/start ===========================
 
 func (r *restHandler) StartBuildTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.startBuildTask(c, caller)
 	}
-	r.startBuildTask(c, visitor)
 }
 
 func (r *restHandler) StartBuildTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.startBuildTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.startBuildTask(c, caller)
 }
 
-func (r *restHandler) startBuildTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) startBuildTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	taskID := c.Param("id")
@@ -350,27 +335,24 @@ func (r *restHandler) startBuildTask(c *gin.Context, visitor hydra.Visitor) {
 // =========================== POST /build-tasks/:id/stop ===========================
 
 func (r *restHandler) StopBuildTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.stopBuildTask(c, caller)
 	}
-	r.stopBuildTask(c, visitor)
 }
 
 func (r *restHandler) StopBuildTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.stopBuildTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.stopBuildTask(c, caller)
 }
 
-func (r *restHandler) stopBuildTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) stopBuildTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	taskID := c.Param("id")

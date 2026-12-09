@@ -678,16 +678,14 @@ type proxyExecution struct {
 // query span which identity the answer came from, and why the proxy was not
 // tried when a refusal was left standing.
 //
-// Both runs go to the same vega-backend raw query route, which checks
-// view_detail on each resource the statement references against whoever the
-// request names. Any other failure of the caller's run is returned as it is;
-// only a refusal is something another identity could answer.
+// Vega checks query_data on every referenced resource under the identity
+// selected by its caller or proxy route.
 func (s *cypherQueryService) execute(ctx context.Context, query interfaces.CypherQuery, plan *Plan,
 	request interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
 	span := trace.SpanFromContext(ctx)
 	callerRequest := request
 	started := time.Now()
-	response, err := s.vba.RawQuery(ctx, &callerRequest)
+	response, err := s.vba.RawQuery(ctx, &callerRequest, false)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
 		logExecutionFailure(query.KNID, plan, request, time.Since(started), err)
@@ -702,14 +700,17 @@ func (s *cypherQueryService) execute(ctx context.Context, query interfaces.Cyphe
 		)
 		return nil, err
 	}
+	proxyCtx := interfaces.WithProxyAccount(ctx, proxy.account)
+
 	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
 	logger.Infof("Cypher query on knowledge network %s runs under the knowledge network proxy: "+
 		"caller %s, proxy account %s, resources %s",
 		query.KNID, caller.ID, proxy.account.ID, strings.Join(proxy.resourceIDs, ","))
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
+
 	proxyRequest := request
 	started = time.Now()
-	response, err = s.vba.RawQueryAs(ctx, proxy.account, &proxyRequest)
+	response, err = s.vba.RawQuery(proxyCtx, &proxyRequest, true)
 	logExecutionFailure(query.KNID, plan, request, time.Since(started), err)
 	return response, err
 }
@@ -793,15 +794,13 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 		}
 		return err
 	}
-	readAs := func(account interfaces.AccountInfo) dataReader {
-		return func(ctx context.Context, resourceID string,
-			params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-			return s.vba.QueryResourceDataAs(ctx, account, resourceID, params)
+	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	read := func(isProxyReq bool) dataReader {
+		return func(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+			return s.vba.QueryResourceData(ctx, resourceID, params, isProxyReq)
 		}
 	}
-
-	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	columns, entries, err := runBindJoin(ctx, plan, compiled.schema, readAs(caller),
+	columns, entries, err := runBindJoin(ctx, plan, compiled.schema, read(false),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
@@ -816,11 +815,14 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 		)
 		return nil, nil, err
 	}
+	proxyCtx := interfaces.WithProxyAccount(ctx, proxy.account)
+
 	logger.Infof("Cypher query on knowledge network %s runs under the knowledge network proxy: "+
 		"caller %s, proxy account %s, resources %s",
 		query.KNID, caller.ID, proxy.account.ID, strings.Join(proxy.resourceIDs, ","))
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
-	columns, entries, err = runBindJoin(ctx, plan, compiled.schema, readAs(proxy.account),
+
+	columns, entries, err = runBindJoin(proxyCtx, plan, compiled.schema, read(true),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	return columns, entries, timedOut(err)
 }
@@ -999,7 +1001,10 @@ func (s *cypherQueryService) resolveProxy(ctx context.Context, query interfaces.
 		return nil, fallbackProxyUnavailable
 	}
 	return &proxyExecution{
-		account:     interfaces.AccountInfo{ID: mapping.ProxyAccountID, Type: mapping.ProxyAccountType},
+		account: interfaces.AccountInfo{
+			ID:   mapping.ProxyAccountID,
+			Type: mapping.ProxyAccountType,
+		},
 		resourceIDs: planResourceIDs(plan),
 	}, ""
 }
@@ -1128,7 +1133,7 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 		}
 	}
 	if len(missing) > 0 {
-		resources, err := s.vba.GetResourcesByIDs(ctx, missing)
+		resources, err := s.vba.GetResourcesByIDs(ctx, missing, false)
 		if err != nil {
 			logger.Infof("Cypher could not look up where %d resources live; trying SQL: %s",
 				len(missing), common.SafeErrorSummary(err))
@@ -1306,6 +1311,10 @@ func executionError(ctx context.Context, err error) error {
 // conditionRejected reports the resource data API refusing a read as a bad
 // request: a condition on a field it cannot filter on is the usual cause.
 func conditionRejected(err error) bool {
+	var parameterErr *interfaces.VegaResourceQueryParameterError
+	if errors.As(err, &parameterErr) {
+		return true
+	}
 	var dependencyErr *interfaces.DependencyError
 	return errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
 		dependencyErr.Operation == "resource_data" && dependencyErr.HTTPStatus == http.StatusBadRequest

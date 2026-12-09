@@ -28,28 +28,25 @@ import (
 
 // CreateSemanticUnderstandingTaskByEx handles POST /api/vega-backend/v1/semantic-understanding-tasks.
 func (r *restHandler) CreateSemanticUnderstandingTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.createSemanticUnderstandingTask(c, caller)
 	}
-	r.createSemanticUnderstandingTask(c, visitor)
 }
 
 // CreateSemanticUnderstandingTaskByIn handles POST /api/vega-backend/in/v1/semantic-understanding-tasks.
 func (r *restHandler) CreateSemanticUnderstandingTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.createSemanticUnderstandingTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.createSemanticUnderstandingTask(c, caller)
 }
 
-func (r *restHandler) createSemanticUnderstandingTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) createSemanticUnderstandingTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	var req interfaces.CreateSemanticUnderstandingTaskRequest
@@ -112,28 +109,25 @@ func (r *restHandler) createSemanticUnderstandingTask(c *gin.Context, visitor hy
 
 // ListSemanticUnderstandingTasksByEx handles GET /api/vega-backend/v1/semantic-understanding-tasks.
 func (r *restHandler) ListSemanticUnderstandingTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listSemanticUnderstandingTasks(c, caller)
 	}
-	r.listSemanticUnderstandingTasks(c, visitor)
 }
 
 // ListSemanticUnderstandingTasksByIn handles GET /api/vega-backend/in/v1/semantic-understanding-tasks.
 func (r *restHandler) ListSemanticUnderstandingTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.listSemanticUnderstandingTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listSemanticUnderstandingTasks(c, caller)
 }
 
-func (r *restHandler) listSemanticUnderstandingTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listSemanticUnderstandingTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	params, err := parseSemanticUnderstandingTaskListParams(ctx, c)
@@ -163,28 +157,25 @@ func (r *restHandler) listSemanticUnderstandingTasks(c *gin.Context, visitor hyd
 
 // GetSemanticUnderstandingTaskByEx handles GET /api/vega-backend/v1/semantic-understanding-tasks/:id.
 func (r *restHandler) GetSemanticUnderstandingTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.getSemanticUnderstandingTask(c, caller)
 	}
-	r.getSemanticUnderstandingTask(c, visitor)
 }
 
 // GetSemanticUnderstandingTaskByIn handles GET /api/vega-backend/in/v1/semantic-understanding-tasks/:id.
 func (r *restHandler) GetSemanticUnderstandingTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.getSemanticUnderstandingTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.getSemanticUnderstandingTask(c, caller)
 }
 
-func (r *restHandler) getSemanticUnderstandingTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) getSemanticUnderstandingTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	task, err := r.suts.GetByID(ctx, c.Param("id"))
@@ -207,28 +198,25 @@ func (r *restHandler) getSemanticUnderstandingTask(c *gin.Context, visitor hydra
 
 // DeleteSemanticUnderstandingTasksByEx handles DELETE /api/vega-backend/v1/semantic-understanding-tasks/:ids.
 func (r *restHandler) DeleteSemanticUnderstandingTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteSemanticUnderstandingTasks(c, caller)
 	}
-	r.deleteSemanticUnderstandingTasks(c, visitor)
 }
 
 // DeleteSemanticUnderstandingTasksByIn handles DELETE /api/vega-backend/in/v1/semantic-understanding-tasks/:ids.
 func (r *restHandler) DeleteSemanticUnderstandingTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteSemanticUnderstandingTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteSemanticUnderstandingTasks(c, caller)
 }
 
-func (r *restHandler) deleteSemanticUnderstandingTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteSemanticUnderstandingTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	ids := parseRawIDs(c.Param("ids"))
@@ -331,23 +319,25 @@ func isValidSemanticUnderstandingTaskStatus(status string) bool {
 
 // ApplySemanticUnderstandingTaskByEx 应用已保存的语义理解结果。
 func (r *restHandler) ApplySemanticUnderstandingTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.applySemanticUnderstandingTask(c, caller)
 	}
-	r.applySemanticUnderstandingTask(c, visitor)
 }
 
 // ApplySemanticUnderstandingTaskByIn 为内部调用应用已保存结果。
 func (r *restHandler) ApplySemanticUnderstandingTaskByIn(c *gin.Context) {
-	r.applySemanticUnderstandingTask(c, visitor.GenerateVisitor(c))
+	caller := visitor.GenerateVisitor(c)
+	r.applySemanticUnderstandingTask(c, caller)
 }
 
-func (r *restHandler) applySemanticUnderstandingTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) applySemanticUnderstandingTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)})
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	var req interfaces.ApplySemanticUnderstandingTaskRequest

@@ -60,7 +60,7 @@ func newResourceSearchService(t *testing.T, visible []string, entries []map[stri
 	ota.EXPECT().GetObjectTypeIDsByKnID(gomock.Any(), gomock.Any(), gomock.Any()).Return(visible, nil).AnyTimes()
 	ps.EXPECT().FilterVisibleResources(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(allowAllPermissionResources).AnyTimes()
-	vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
+	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
 		Return(&interfaces.DatasetQueryResponse{Entries: entries}, nil)
 	return &objectTypeService{
 		appSetting: &common.AppSetting{},
@@ -101,7 +101,7 @@ func TestSearchObjectTypesReadsResourcesInOneBatch(t *testing.T) {
 		resourceSearchEntry("ot3", "r1"),
 	})
 	// One read for all hits, each resource asked for once; no single reads at all.
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1", "r2"}).
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1", "r2"}, false).
 		Return([]*interfaces.VegaResource{vegaResource("r2"), vegaResource("r1")}, nil).Times(1)
 
 	resp, err := service.SearchObjectTypes(context.Background(), searchQuery())
@@ -129,7 +129,7 @@ func TestSearchObjectTypesFallsBackToSingleReadsWhenBatchIsRefused(t *testing.T)
 		resourceSearchEntry("ot2", "r2"),
 	})
 	// Vega refuses the whole batch when one resource is not viewable; the rest must still enrich.
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1", "r2"}).Return(nil, errors.New("GetResourcesByIDs returned HTTP 403"))
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1", "r2"}, false).Return(nil, errors.New("GetResourcesByIDs returned HTTP 403"))
 	vbs.EXPECT().GetResourceByID(gomock.Any(), "r1").Return(nil, errors.New("GetResourceByID returned HTTP 403"))
 	vbs.EXPECT().GetResourceByID(gomock.Any(), "r2").Return(vegaResource("r2"), nil)
 
@@ -149,7 +149,7 @@ func TestSearchObjectTypesLeavesMissingResourceUnenriched(t *testing.T) {
 		resourceSearchEntry("ot1", "gone"),
 		resourceSearchEntry("ot2", "r2"),
 	})
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"gone", "r2"}).
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"gone", "r2"}, false).
 		Return([]*interfaces.VegaResource{vegaResource("r2")}, nil)
 
 	resp, err := service.SearchObjectTypes(context.Background(), searchQuery())
@@ -167,8 +167,8 @@ func TestFetchObjectTypeResourcesSplitsLargeBatches(t *testing.T) {
 
 	total := vegaResourceBatchSize*2 + 7
 	var batchSizes []int
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, ids []string) ([]*interfaces.VegaResource, error) {
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), gomock.Any(), false).DoAndReturn(
+		func(_ context.Context, ids []string, _ bool) ([]*interfaces.VegaResource, error) {
 			batchSizes = append(batchSizes, len(ids))
 			out := make([]*interfaces.VegaResource, 0, len(ids))
 			for _, id := range ids {
@@ -218,7 +218,7 @@ func TestEnrichObjectTypeIndexStatusesKeepsSummaryEnrichmentLightweight(t *testi
 			ID: "r1", Name: "Stored resource name", Type: interfaces.DATA_SOURCE_TYPE_RESOURCE,
 		},
 	}}
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}).Return(nil, errors.New("batch failed"))
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}, false).Return(nil, errors.New("batch failed"))
 	vbs.EXPECT().GetResourceByID(gomock.Any(), "r1").Return(nil, errors.New("resource read failed"))
 
 	service.enrichObjectTypeIndexStatuses(context.Background(), []*interfaces.ObjectType{objectType})
@@ -256,7 +256,7 @@ func TestEnrichObjectTypeIndexStatusesSkipsDetailEnrichmentAfterSuccessfulRead(t
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.FieldFeatureType_Keyword}},
 		}},
 	}
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}).
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}, false).
 		Return([]*interfaces.VegaResource{resource}, nil)
 
 	service.enrichObjectTypeIndexStatuses(context.Background(), []*interfaces.ObjectType{objectType})
@@ -466,7 +466,7 @@ func TestObjectTypeListAndSearchReuseCountResourceBatch(t *testing.T) {
 			resource := vegaResource("r1")
 			count, stamp := int64(0), int64(100)
 			resource.RowCount, resource.RowCountTime = &count, &stamp
-			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}).Return([]*interfaces.VegaResource{resource}, nil).Times(1)
+			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}, false).Return([]*interfaces.VegaResource{resource}, nil).Times(1)
 			ps := svc.ps.(*bmock.MockPermissionService)
 			ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.RESOURCE_TYPE_OBJECT_TYPE, []string{"kn1/ot1"}, gomock.Nil()).Return(map[string]interfaces.PermissionResourceOps{"kn1/ot1": {ResourceID: "kn1/ot1", Operations: []string{interfaces.OPERATION_TYPE_QUERY_DATA}}}, nil)
 			ps.EXPECT().ResolveRowFilters(gomock.Any(), []string{"kn1/ot1"}).Return([]interfaces.RowFilterDecisionEntry{{ObjectTypeRef: "kn1/ot1", Predicate: interfaces.RowFilterPredicate{Kind: "true"}}}, nil)
@@ -664,8 +664,8 @@ func TestSearchObjectTypesScopesKnnToVisibleGroupMembers(t *testing.T) {
 		interfaces.MODULE_TYPE_OBJECT_TYPE).Return([]string{"ot2"}, nil)
 
 	var knnFilters []map[string]any
-	vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 			outer, _ := params.FilterCondition["sub_conditions"].([]map[string]any)
 			if len(outer) == 2 {
 				knnFilters, _ = outer[0]["sub_conditions"].([]map[string]any)

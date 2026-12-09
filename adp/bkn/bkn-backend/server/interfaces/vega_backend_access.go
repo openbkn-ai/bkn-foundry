@@ -45,7 +45,8 @@ type RawQueryResponse struct {
 	Paging     *ResourceDataPagingResult `json:"paging,omitzero"`
 }
 
-// VegaBackendAccess defines the interface for accessing vega-backend service
+// VegaBackendAccess calls Vega's internal API. A true isProxyReq selects a
+// delegated route and requires a proxy account in ctx.
 //
 //go:generate mockgen -source ../interfaces/vega_backend_access.go -destination ../interfaces/mock/mock_vega_backend_access.go
 type VegaBackendAccess interface {
@@ -59,15 +60,10 @@ type VegaBackendAccess interface {
 	GetResourceByID(ctx context.Context, id string) (*VegaResource, error)
 
 	// GetResourcesByIDs gets several resources in one request; missing ids are left out of the result.
-	GetResourcesByIDs(ctx context.Context, ids []string) ([]*VegaResource, error)
-
-	// GetResourcesByIDsAs is GetResourcesByIDs made as the given account instead of the one in
-	// the context. Vega authorizes the read against that account. It never falls back to another
-	// identity: without a complete account it fails before any request.
-	GetResourcesByIDsAs(ctx context.Context, account AccountInfo, ids []string) ([]*VegaResource, error)
+	GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*VegaResource, error)
 
 	// GetResourceSchema gets the minimal schema view after checking the exact operation.
-	GetResourceSchema(ctx context.Context, id, operation string) (*VegaResource, error)
+	GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*VegaResource, error)
 
 	// CreateResource creates a new resource
 	CreateResource(ctx context.Context, req *VegaResource) error
@@ -75,37 +71,18 @@ type VegaBackendAccess interface {
 	// DeleteResource deletes a resource by ID
 	DeleteResource(ctx context.Context, id string) error
 
-	// QueryResourceData queries data from a vega Resource (same HTTP contract as dataset resource data API).
-	QueryResourceData(ctx context.Context, resourceID string, params *ResourceDataQueryParams) (*DatasetQueryResponse, error)
+	// QueryResourceData reads Vega resource data using the caller and optional proxy from ctx.
+	QueryResourceData(ctx context.Context, resourceID string, params *ResourceDataQueryParams, isProxyReq bool) (*DatasetQueryResponse, error)
 
-	// QueryResourceDataAs is QueryResourceData under the account the caller
-	// names. Like RawQuery it never falls back to the admin account, and a
-	// failure is a DependencyError carrying vega's status, so a refusal can be
-	// told apart from other failures.
-	QueryResourceDataAs(ctx context.Context, account AccountInfo, resourceID string,
-		params *ResourceDataQueryParams) (*DatasetQueryResponse, error)
-
-	// RawQuery runs a read-only SQL statement through vega-backend.
-	//
-	// Unlike the other methods here it never falls back to the admin account:
-	// vega authorizes each referenced resource against the caller, so losing
-	// the end user's identity would silently turn per-resource authorization
-	// off. Without an identity in the context this fails instead.
-	RawQuery(ctx context.Context, req *RawQueryRequest) (*RawQueryResponse, error)
-
-	// RawQueryAs is RawQuery under an account the caller names instead of the
-	// one in the context. vega-backend authorizes each referenced resource
-	// against that account exactly as it would against the context's. It is
-	// for a service that has already authorized its own caller and reads on
-	// the caller's behalf through an account it manages.
-	RawQueryAs(ctx context.Context, account AccountInfo, req *RawQueryRequest) (*RawQueryResponse, error)
+	// RawQuery runs a read-only statement using the caller and optional managed proxy from ctx.
+	RawQuery(ctx context.Context, req *RawQueryRequest, isProxyReq bool) (*RawQueryResponse, error)
 
 	// WriteDatasetDocument writes one document to a dataset.
-	WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any) error
+	WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any, isProxyReq bool) error
 
 	// DeleteDatasetDocumentByID deletes a document by ID from dataset
-	DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string) error
+	DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string, isProxyReq bool) error
 
 	// DeleteDatasetDocumentsByQuery deletes documents by query condition from dataset
-	DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any) error
+	DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any, isProxyReq bool) error
 }

@@ -405,7 +405,7 @@ func (cgs *conceptGroupService) InsertDatasetDatas(ctx context.Context,
 			indexGroups[index].Vector = vector.Vector
 		}
 	}
-	documents := make([]vega_backend.DatasetDocument, 0, len(indexGroups))
+	documents := make([]interfaces.DatasetDocument, 0, len(indexGroups))
 	for _, conceptGroup := range indexGroups {
 		docID := interfaces.GenerateConceptDocuemtnID(conceptGroup.KNID,
 			interfaces.MODULE_TYPE_CONCEPT_GROUP, conceptGroup.CGID, conceptGroup.Branch)
@@ -415,7 +415,7 @@ func (cgs *conceptGroupService) InsertDatasetDatas(ctx context.Context,
 		}
 		documents = append(documents, document)
 	}
-	return vega_backend.WriteDatasetDocuments(ctx, cgs.vbs, interfaces.BKN_DATASET_ID, documents)
+	return cgs.vbs.WriteConceptDatasetDocuments(ctx, documents)
 }
 
 // Create concept groups.
@@ -1265,7 +1265,7 @@ func (cgs *conceptGroupService) DeleteConceptGroupByID(ctx context.Context, tx *
 
 	docid := interfaces.GenerateConceptDocuemtnID(knID,
 		interfaces.MODULE_TYPE_CONCEPT_GROUP, cgID, branch)
-	err = cgs.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docid)
+	err = cgs.vbs.DeleteConceptDatasetDocumentByID(ctx, docid)
 	if err != nil {
 		logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 		span.SetStatus(codes.Error, "删除概念分组概念索引失败")
@@ -1501,8 +1501,7 @@ func (cgs *conceptGroupService) InsertDatasetData(ctx context.Context, origConce
 	if err != nil {
 		return err
 	}
-	err = vega_backend.WriteDatasetDocuments(ctx, cgs.vbs, interfaces.BKN_DATASET_ID,
-		[]vega_backend.DatasetDocument{document})
+	err = cgs.vbs.WriteConceptDatasetDocuments(ctx, []interfaces.DatasetDocument{document})
 	if err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		span.SetStatus(codes.Error, "概念分组概念索引写入失败")

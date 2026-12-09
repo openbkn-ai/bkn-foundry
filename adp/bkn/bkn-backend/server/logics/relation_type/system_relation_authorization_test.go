@@ -78,7 +78,7 @@ func TestPrecheckedOverwriteDoesNotCheckTheRelationAgain(t *testing.T) {
 				rta.EXPECT().UpdateRelationTypes(gomock.Any(), gomock.Any(), relations).Return(nil)
 			}
 			rta.EXPECT().GetRelationTypesByIDs(gomock.Any(), "kn1", interfaces.MAIN_BRANCH, ids).Return(stored, nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			smock.ExpectCommit()
 
 			ctx := permission.WithKNImportPermissionPrechecked(context.Background())

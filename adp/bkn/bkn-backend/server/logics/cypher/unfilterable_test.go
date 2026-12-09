@@ -138,27 +138,36 @@ func TestQueryOutsideSQLLeavesATextFieldWithAKeywordSubfield(t *testing.T) {
 type rejectingVega struct {
 	datasetVega
 	lookupFails bool
+	readErr     error
 }
 
-func (v *rejectingVega) QueryResourceDataAs(context.Context, interfaces.AccountInfo, string,
-	*interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-	return nil, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyDownstreamError, http.StatusBadRequest)
+func (v *rejectingVega) QueryResourceData(context.Context, string,
+	*interfaces.ResourceDataQueryParams, bool) (*interfaces.DatasetQueryResponse, error) {
+	return nil, v.readErr
 }
 
-func (v *rejectingVega) GetResourcesByIDs(ctx context.Context, ids []string) ([]*interfaces.VegaResource, error) {
+func (v *rejectingVega) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
 	if v.lookupFails {
 		return nil, errors.New("vega-backend unavailable")
 	}
-	return v.datasetVega.GetResourcesByIDs(ctx, ids)
+	return v.datasetVega.GetResourcesByIDs(ctx, ids, isProxyReq)
 }
 
 // A read the data source refuses as a bad request is the statement's to
 // change: it reads as a parameter error, not as a failed dependency, whether
 // or not the schemas could be checked first.
 func TestQueryOutsideSQLReportsARejectedConditionAsAParameterError(t *testing.T) {
-	for name, lookupFails := range map[string]bool{"schemas read": false, "schemas unavailable": true} {
-		t.Run(name, func(t *testing.T) {
-			vega := &rejectingVega{lookupFails: lookupFails}
+	for _, tc := range []struct {
+		name        string
+		lookupFails bool
+		readErr     error
+	}{
+		{"generic bad request", false, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyDownstreamError, http.StatusBadRequest)},
+		{"known parameter error", false, &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}},
+		{"known parameter error without schema", true, &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &rejectingVega{lookupFails: tc.lookupFails, readErr: tc.readErr}
 			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
 			service := datasetService(&vega.datasetVega)
 			service.vba = vega
@@ -170,7 +179,7 @@ func TestQueryOutsideSQLReportsARejectedConditionAsAParameterError(t *testing.T)
 				httpErr.ErrorCode != "BknBackend.Cypher.InvalidParameter" {
 				t.Fatalf("err = %v, want a 400 parameter error", err)
 			}
-			if details, _ := httpErr.ErrorDetails.(string); !strings.Contains(details, "WHERE") {
+			if details, _ := httpErr.ErrorDetails.(string); !strings.Contains(details, "WHERE") || strings.Contains(details, "field-specific detail") {
 				t.Errorf("details = %q, want them to point at the condition", details)
 			}
 		})

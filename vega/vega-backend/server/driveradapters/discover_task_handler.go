@@ -76,25 +76,25 @@ func parseDiscoverTaskListParams(ctx context.Context, c *gin.Context) (interface
 
 // ListDiscoverTasksByEx handles GET /api/vega-backend/v1/discover-tasks (External)
 func (r *restHandler) ListDiscoverTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listDiscoverTasks(c, caller)
 	}
-	r.listDiscoverTasks(c, visitor)
 }
 
 // ListDiscoverTasksByIn handles GET /api/vega-backend/in/v1/discover-tasks (Internal)
 func (r *restHandler) ListDiscoverTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.listDiscoverTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listDiscoverTasks(c, caller)
 }
 
-func (r *restHandler) listDiscoverTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listDiscoverTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	params, err := parseDiscoverTaskListParams(ctx, c)
@@ -127,25 +127,25 @@ func (r *restHandler) listDiscoverTasks(c *gin.Context, visitor hydra.Visitor) {
 
 // GetDiscoverTaskByEx handles GET /api/vega-backend/v1/discover-tasks/:id (External)
 func (r *restHandler) GetDiscoverTaskByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.getDiscoverTask(c, caller)
 	}
-	r.getDiscoverTask(c, visitor)
 }
 
 // GetDiscoverTaskByIn handles GET /api/vega-backend/in/v1/discover-tasks/:id (Internal)
 func (r *restHandler) GetDiscoverTaskByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.getDiscoverTask(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.getDiscoverTask(c, caller)
 }
 
-func (r *restHandler) getDiscoverTask(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) getDiscoverTask(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	taskID := c.Param("id")
@@ -173,25 +173,25 @@ func (r *restHandler) getDiscoverTask(c *gin.Context, visitor hydra.Visitor) {
 // DeleteDiscoverTasksByEx handles DELETE /api/vega-backend/v1/discover-tasks/:ids (External).
 // `ids` is comma-separated. Optional query: ?ignore_missing=true
 func (r *restHandler) DeleteDiscoverTasksByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteDiscoverTasks(c, caller)
 	}
-	r.deleteDiscoverTasks(c, visitor)
 }
 
 // DeleteDiscoverTasksByIn handles DELETE /api/vega-backend/in/v1/discover-tasks/:ids (Internal)
 func (r *restHandler) DeleteDiscoverTasksByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteDiscoverTasks(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteDiscoverTasks(c, caller)
 }
 
-func (r *restHandler) deleteDiscoverTasks(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteDiscoverTasks(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	ids := parseRawIDs(c.Param("ids"))

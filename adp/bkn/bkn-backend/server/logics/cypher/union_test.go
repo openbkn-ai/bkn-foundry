@@ -24,7 +24,7 @@ type partsVega struct {
 	answers    []*interfaces.RawQueryResponse
 }
 
-func (v *partsVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (v *partsVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 	v.statements = append(v.statements, req)
 	v.request = req
 	if len(v.answers) == 0 {

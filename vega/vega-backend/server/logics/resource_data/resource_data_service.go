@@ -507,8 +507,47 @@ func shouldIncludeOutputField(params *interfaces.ResourceDataQueryParams, field 
 	return false
 }
 
-// QueryWithPaging is the sole public resource-data query entrypoint.
+// QueryByID authorizes an HTTP resource-data query before reading its schema.
+func (rds *resourceDataService) QueryByID(ctx context.Context, resourceID string,
+	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, string, error) {
+	if err := rds.rs.CheckResourcePermission(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
+		return nil, "", err
+	}
+	resource, err := rds.rs.InternalGetByID(ctx, nil, resourceID)
+	if err != nil {
+		return nil, "", err
+	}
+	if resource == nil {
+		return nil, "", httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+	}
+	category := resource.Category
+	warning, err := resourcelogic.EnsureResourceQueryable(ctx, resource)
+	if err != nil {
+		return nil, category, err
+	}
+	if warning != "" {
+		otellog.LogWarn(ctx, "Query hit deprecated resource: "+warning)
+	}
+	if err := ValidateResourceDataRequest(ctx, params, resource); err != nil {
+		return nil, category, err
+	}
+	result, err := rds.executeQueryWithPaging(ctx, resource, params)
+	if err == nil && result != nil && warning != "" {
+		result.Warnings = append([]string{warning}, result.Warnings...)
+	}
+	return result, category, err
+}
+
+// QueryWithPaging authorizes and queries a resource already loaded by its caller.
 func (rds *resourceDataService) QueryWithPaging(ctx context.Context, resource *interfaces.Resource,
+	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	if err := rds.rs.CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
+		return nil, mapResourceDataQueryError(ctx, err)
+	}
+	return rds.executeQueryWithPaging(ctx, resource, params)
+}
+
+func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	hasSort := len(params.Sort) > 0
 	result, err := rds.queryWithPaging(ctx, resource, params)
@@ -522,10 +561,14 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, resource *i
 		}
 		return result, nil
 	}
+	return result, mapResourceDataQueryError(ctx, err)
+}
+
+func mapResourceDataQueryError(ctx context.Context, err error) error {
 	if httpErr := MapQueryError(ctx, err, verrors.VegaBackend_Query_InvalidParameter); httpErr != nil {
-		return result, httpErr
+		return httpErr
 	}
-	return result, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 		WithErrorDetails("query execution failed")
 }
 
@@ -579,13 +622,6 @@ func apiResourceCursorRequest(ctx context.Context, resource *interfaces.Resource
 // queryWithPaging coordinates public paging and maps page errors using the actual execution options.
 func (rds *resourceDataService) queryWithPaging(ctx context.Context, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	// Proxy reads have already passed the dedicated proxy PEP. All other callers
-	// must be authorized here so every public query entrypoint has the same gate.
-	if !interfaces.IsTrustedProxyRead(ctx) {
-		if err := rds.rs.CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
-			return nil, err
-		}
-	}
 	if params.Aggregation != nil && params.Aggregation.AllowApproximate != nil && params.Aggregation.Aggr != "count_distinct" {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
 			WithErrorDetails("allow_approximate is only supported for count_distinct")
@@ -635,7 +671,7 @@ func (rds *resourceDataService) queryWithPaging(ctx context.Context, resource *i
 			return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, verrors.VegaBackend_Query_InvalidParameter).
 				WithErrorDetails("cursor paging is not implemented for this resource category")
 		}
-		result, err := querylogic.ExecuteResourceDataCursorContinuationWithRunner(ctx, accountIDFromContext(ctx), resource, nil, params.Paging.Cursor, runner)
+		result, err := querylogic.ExecuteResourceDataCursorContinuationWithRunner(ctx, resource, nil, params.Paging.Cursor, runner)
 		if result != nil {
 			result.QuerySource = runner.querySource
 		}
@@ -658,7 +694,7 @@ func (rds *resourceDataService) queryWithPaging(ctx context.Context, resource *i
 				return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
 					WithErrorDetails("cursor paging does not support index aggregation queries")
 			}
-			result, err := querylogic.ExecuteInitialResourceDataCursorWithCategoryRunner(ctx, accountIDFromContext(ctx), resource, nil, paginationCategory, params, runner)
+			result, err := querylogic.ExecuteInitialResourceDataCursorWithCategoryRunner(ctx, resource, nil, paginationCategory, params, runner)
 			if result != nil {
 				result.QuerySource = runner.querySource
 			}
@@ -710,11 +746,6 @@ func resourceDataCursorSupported(category string) bool {
 		category == interfaces.ResourceCategoryDataset ||
 		category == interfaces.ResourceCategoryFileset ||
 		category == interfaces.ResourceCategoryAPI
-}
-
-func accountIDFromContext(ctx context.Context) string {
-	accountInfo, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	return accountInfo.ID
 }
 
 func (rds *resourceDataService) acquireQueryPermit(ctx context.Context, params rate.AcquireParams) (rate.ReleaseFunc, error) {

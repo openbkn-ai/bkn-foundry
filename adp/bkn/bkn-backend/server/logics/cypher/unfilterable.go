@@ -45,7 +45,7 @@ func (s *cypherQueryService) unfilterableColumns(ctx context.Context, plan *Plan
 	if len(ids) == 0 {
 		return nil
 	}
-	resources, err := s.vba.GetResourcesByIDs(ctx, ids)
+	resources, err := s.vba.GetResourcesByIDs(ctx, ids, false)
 	if err != nil {
 		logger.Infof("Cypher could not read the schemas of %d resources to check its conditions: %s",
 			len(ids), common.SafeErrorSummary(err))

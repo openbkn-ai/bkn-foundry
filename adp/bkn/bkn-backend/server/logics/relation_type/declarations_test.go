@@ -170,7 +170,7 @@ func TestUpdateRelationTypeKeepsUndeclared(t *testing.T) {
 	var written *interfaces.RelationType
 	rta.EXPECT().UpdateRelationType(gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ any, rt *interfaces.RelationType) error { written = rt; return nil })
-	vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 	smock.ExpectBegin()
 	smock.ExpectCommit()
 
@@ -194,7 +194,7 @@ func TestStrictRelationPropertyMapsABackingColumn(t *testing.T) {
 	ctx := context.Background()
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
-	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_employment", interfaces.OPERATION_TYPE_QUERY_DATA).
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_employment", interfaces.OPERATION_TYPE_QUERY_DATA, false).
 		Return(&interfaces.VegaResource{ID: "res_employment", Name: "任职表", SchemaDefinition: []*interfaces.Property{
 			{Name: "emp_id"}, {Name: "dept_id"}, {Name: "title"},
 		}}, nil).Times(2)

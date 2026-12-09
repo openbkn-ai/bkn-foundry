@@ -27,7 +27,7 @@ func (kns *knowledgeNetworkService) compensateDatasetDocuments(ctx context.Conte
 	sort.Strings(ids)
 	if snapshot == nil {
 		for _, id := range ids {
-			if err := kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, id); err != nil {
+			if err := kns.vbs.DeleteConceptDatasetDocumentByID(ctx, id); err != nil {
 				return fmt.Errorf("remove failed import index document %s: %w", id, err)
 			}
 		}
@@ -58,7 +58,7 @@ func (kns *knowledgeNetworkService) compensateDatasetDocuments(ctx context.Conte
 		if _, exists := committed[id]; exists {
 			continue
 		}
-		if err := kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, id); err != nil {
+		if err := kns.vbs.DeleteConceptDatasetDocumentByID(ctx, id); err != nil {
 			return fmt.Errorf("remove failed import index document %s: %w", id, err)
 		}
 	}

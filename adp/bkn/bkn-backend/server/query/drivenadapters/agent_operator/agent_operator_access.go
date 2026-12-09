@@ -110,9 +110,8 @@ func NewAgentOperatorAccess(appSetting *common.AppSetting) interfaces.AgentOpera
 	return aoAccess
 }
 
-func (aoa *agentOperatorAccess) proxyHeaders(
-	ctx context.Context, targetType, targetID string,
-) (map[string]string, error) {
+func (aoa *agentOperatorAccess) proxyHeaders(ctx context.Context,
+	targetType string, targetID string) (map[string]string, error) {
 	proxy, ok := interfaces.TrustedProxyContextFromContext(ctx)
 	if !ok || proxy.Proxy.ID == "" || proxy.Proxy.Type != interfaces.ProxyAccountTypeApp ||
 		proxy.Caller.ID == "" || proxy.Caller.Type == "" || proxy.ProxyVersion <= 0 {
@@ -127,18 +126,18 @@ func (aoa *agentOperatorAccess) proxyHeaders(
 	}
 
 	headers := map[string]string{
-		interfaces.CONTENT_TYPE_NAME:         interfaces.CONTENT_TYPE_JSON,
-		interfaces.HTTP_HEADER_ACCOUNT_ID:    proxy.Proxy.ID,
-		interfaces.HTTP_HEADER_ACCOUNT_TYPE:  proxy.Proxy.Type,
-		interfaces.HTTPHeaderBKNCallerID:     proxy.Caller.ID,
-		interfaces.HTTPHeaderBKNCallerType:   proxy.Caller.Type,
-		interfaces.HTTPHeaderBKNKnowledgeID:  binding.KNID,
-		interfaces.HTTPHeaderBKNChildType:    binding.ChildType,
-		interfaces.HTTPHeaderBKNChildID:      binding.ChildID,
-		interfaces.HTTPHeaderBKNProxyVersion: strconv.FormatInt(proxy.ProxyVersion, 10),
-		interfaces.HTTPHeaderBKNTargetType:   binding.TargetType,
-		interfaces.HTTPHeaderBKNTargetID:     binding.TargetID,
-		interfaces.HTTPHeaderBKNOperation:    binding.Operation,
+		interfaces.CONTENT_TYPE_NAME:              interfaces.CONTENT_TYPE_JSON,
+		interfaces.HTTP_HEADER_ACCOUNT_ID:         proxy.Caller.ID,
+		interfaces.HTTP_HEADER_ACCOUNT_TYPE:       proxy.Caller.Type,
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID:   proxy.Proxy.ID,
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE: proxy.Proxy.Type,
+		interfaces.HTTPHeaderBKNKnowledgeID:       binding.KNID,
+		interfaces.HTTPHeaderBKNChildType:         binding.ChildType,
+		interfaces.HTTPHeaderBKNChildID:           binding.ChildID,
+		interfaces.HTTPHeaderBKNProxyVersion:      strconv.FormatInt(proxy.ProxyVersion, 10),
+		interfaces.HTTPHeaderBKNTargetType:        binding.TargetType,
+		interfaces.HTTPHeaderBKNTargetID:          binding.TargetID,
+		interfaces.HTTPHeaderBKNOperation:         binding.Operation,
 	}
 	if proxy.ExecutionID != "" {
 		headers[interfaces.HTTPHeaderBKNExecutionID] = proxy.ExecutionID

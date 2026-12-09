@@ -4,7 +4,7 @@
 // Licensed under the Apache License, Version 2.0.
 // See the LICENSE file in the project root for details.
 
-package driveradapters
+package resource_data
 
 import (
 	"context"
@@ -18,8 +18,15 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
 )
+
+// ValidateResourceDataRequest validates the query parameters against the loaded resource.
+func ValidateResourceDataRequest(ctx context.Context, params *interfaces.ResourceDataQueryParams, resource *interfaces.Resource) error {
+	if err := ValidateResourceDataQueryParams(ctx, params, resource.Category); err != nil {
+		return err
+	}
+	return validateResourceDataQueryGroupByFields(ctx, params, resource.SchemaDefinition)
+}
 
 // Parameter verification for resource data query
 func ValidateResourceDataQueryParams(ctx context.Context, params *interfaces.ResourceDataQueryParams, category string) error {
@@ -97,11 +104,11 @@ func validateBinaryMode(ctx context.Context, mode *string) error {
 
 func validateResourceDataPaging(ctx context.Context, params *interfaces.ResourceDataQueryParams, category string) error {
 	if category == interfaces.ResourceCategoryAPI {
-		if err := resource_data.ValidateAPIResourcePagingMode(ctx, params.Paging.Mode); err != nil {
+		if err := ValidateAPIResourcePagingMode(ctx, params.Paging.Mode); err != nil {
 			return err
 		}
 		if params.Paging.Mode == interfaces.PagingModeCursor {
-			if err := resource_data.ValidateResourceCursorKeepAlive(ctx, params.Paging.KeepAliveSec); err != nil {
+			if err := ValidateResourceCursorKeepAlive(ctx, params.Paging.KeepAliveSec); err != nil {
 				return err
 			}
 		}
@@ -132,7 +139,7 @@ func validateResourceDataPaging(ctx context.Context, params *interfaces.Resource
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_Limit).
 				WithErrorDetails(fmt.Sprintf("paging.limit must be in the range of [%d,%d] for cursor paging", interfaces.MinPageLimit, interfaces.MaxPageLimit))
 		}
-		if err := resource_data.ValidateResourceCursorKeepAlive(ctx, params.Paging.KeepAliveSec); err != nil {
+		if err := ValidateResourceCursorKeepAlive(ctx, params.Paging.KeepAliveSec); err != nil {
 			return err
 		}
 		return nil

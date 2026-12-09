@@ -12,20 +12,6 @@ import (
 
 type contextKey string // Customize the exclusive key type
 
-const cursorQuotaOwnerKey contextKey = "cursor-quota-owner"
-
-// WithCursorQuotaOwner associates a trusted caller with cursor quota accounting.
-// Cursor authorization continues to use the authenticated account.
-func WithCursorQuotaOwner(ctx context.Context, callerID string) context.Context {
-	return context.WithValue(ctx, cursorQuotaOwnerKey, callerID)
-}
-
-// CursorQuotaOwner returns the trusted caller, if one was supplied.
-func CursorQuotaOwner(ctx context.Context) string {
-	callerID, _ := ctx.Value(cursorQuotaOwnerKey).(string)
-	return callerID
-}
-
 const (
 	CONTENT_TYPE_NAME = "Content-Type"
 	CONTENT_TYPE_JSON = "application/json"
@@ -36,11 +22,13 @@ const (
 
 	X_REQUEST_TOOK = "x-request-took"
 
-	ACCOUNT_INFO_KEY contextKey = "x-account-info" // Avoid using string directly
+	ACCOUNT_INFO_KEY  contextKey = "x-account-info"  // Avoid using string directly
+	PROXY_ACCOUNT_KEY contextKey = "x-proxy-account" // Avoid using string directly
 
-	// BuiltinAdminID is the bkn-safe built-in administrator. Internal Vega
+	// ADMIN_ACCOUNT_ID is the bkn-safe built-in administrator. Internal Vega
 	// catalogs and resources are intentionally visible only to this account.
-	BuiltinAdminID = "266c6a42-6131-4d62-8f39-853e7093701c"
+	ADMIN_ACCOUNT_ID   = "266c6a42-6131-4d62-8f39-853e7093701c"
+	ADMIN_ACCOUNT_TYPE = "user"
 
 	NAME_MAX_LENGTH        = 255
 	DESCRIPTION_MAX_LENGTH = 1000
@@ -74,11 +62,30 @@ type AccountInfo struct {
 	Name string `json:"name,omitempty"`
 }
 
+// WithProxyAccount 将已校验的代理账号写入请求上下文。
+func WithProxyAccount(ctx context.Context, proxyAccount AccountInfo) context.Context {
+	return context.WithValue(ctx, PROXY_ACCOUNT_KEY, proxyAccount)
+}
+
+// ProxyAccountFromContext 返回代理入口设置的账号。
+func ProxyAccountFromContext(ctx context.Context) (AccountInfo, bool) {
+	proxyAccount, ok := ctx.Value(PROXY_ACCOUNT_KEY).(AccountInfo)
+	return proxyAccount, ok
+}
+
+// AuthorizationAccount selects the validated read account or the original caller.
+func AuthorizationAccount(ctx context.Context) AccountInfo {
+	if proxyAccount, ok := ProxyAccountFromContext(ctx); ok {
+		return proxyAccount
+	}
+	account, _ := ctx.Value(ACCOUNT_INFO_KEY).(AccountInfo)
+	return account
+}
+
 // IsBuiltinAdmin reports whether ctx belongs to the only account allowed to
 // access Vega internal catalogs and the resources they contain.
 func IsBuiltinAdmin(ctx context.Context) bool {
-	account, ok := ctx.Value(ACCOUNT_INFO_KEY).(AccountInfo)
-	return ok && account.ID == BuiltinAdminID
+	return AuthorizationAccount(ctx).ID == ADMIN_ACCOUNT_ID
 }
 
 // PaginationQueryParams holds common pagination parameters.

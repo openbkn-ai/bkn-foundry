@@ -72,8 +72,8 @@ func TestPublishKNMainGrantsCapabilitiesMountedOnTheSourceBranch(t *testing.T) {
 			rts.EXPECT().InsertDatasetData(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			ats.EXPECT().InsertDatasetData(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			riskTypeS.EXPECT().InsertDatasetData(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 			databaseMock.ExpectBegin()
 			databaseMock.ExpectCommit()

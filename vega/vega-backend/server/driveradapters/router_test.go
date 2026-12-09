@@ -199,4 +199,8 @@ func TestHTTPErrorOrInternal(t *testing.T) {
 	if internal.HTTPCode != 500 || internal.ErrorCode != verrors.VegaBackend_Resource_InternalError || internal.ErrorDetails != "" {
 		t.Fatalf("unsafe internal response: %#v", internal.BaseError)
 	}
+
+	proxyCtx := interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{ID: "proxy", Type: interfaces.ProxyAccountTypeApp})
+	permissionErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_InternalError_FilterResourcesFailed)
+	assert.Same(t, permissionErr, httpErrorOrInternal(proxyCtx, permissionErr, verrors.VegaBackend_Resource_InternalError))
 }

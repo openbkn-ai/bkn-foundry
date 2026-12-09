@@ -20,7 +20,6 @@ import (
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"github.com/stretchr/testify/assert"
@@ -33,21 +32,11 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
 )
 
 func setupResourceDataHandlerTest(
 	t *testing.T,
-) (*gin.Engine, *vmock.MockResourceService, *vmock.MockDatasetService, *vmock.MockResourceDataService) {
-	t.Helper()
-	// 取数要 query_data（#571）；这些用例验的是查询本身，统一放行。
-	return setupResourceDataHandlerTestWithPermission(t, nil)
-}
-
-// setupResourceDataHandlerTestWithPermission builds the same harness with the
-// query_data check answering permErr, so a test can drive the endpoint as a
-// caller who may see the table but not read its rows.
-func setupResourceDataHandlerTestWithPermission(
-	t *testing.T, permErr error,
 ) (*gin.Engine, *vmock.MockResourceService, *vmock.MockDatasetService, *vmock.MockResourceDataService) {
 	t.Helper()
 
@@ -59,7 +48,7 @@ func setupResourceDataHandlerTestWithPermission(
 
 	rs := vmock.NewMockResourceService(mockCtrl)
 	rs.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), interfaces.OPERATION_TYPE_QUERY_DATA).
-		Return(permErr).AnyTimes()
+		Return(nil).AnyTimes()
 	rs.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), interfaces.OPERATION_TYPE_DATA_WRITE).
 		Return(nil).AnyTimes()
 	// Keep the existing endpoint fixtures focused on response behavior while
@@ -73,6 +62,21 @@ func setupResourceDataHandlerTestWithPermission(
 	handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, rds)
 	handler.RegisterPublic(engine)
 	return engine, rs, ds, rds
+}
+
+// expectValidatedResourceDataQuery uses the service's request validation before asserting the query parameters.
+func expectValidatedResourceDataQuery(t *testing.T, rds *vmock.MockResourceDataService, resource *interfaces.Resource,
+	runQuery func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error)) {
+	t.Helper()
+	rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, string, error) {
+			if err := resource_data.ValidateResourceDataRequest(ctx, params, resource); err != nil {
+				return nil, resource.Category, err
+			}
+			require.NotNil(t, runQuery, "expected service validation to reject the request")
+			result, err := runQuery(ctx, params)
+			return result, resource.Category, err
+		})
 }
 
 func sampleDatasetResource() *interfaces.Resource {
@@ -92,52 +96,6 @@ func Test_ResourceDataRestHandler_PostResourceData(t *testing.T) {
 	defer restoreGinMode()
 
 	const url = "/api/vega-backend/in/v1/resources/res-1/data"
-
-	t.Run("trusted internal caller owns quota without changing access account", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
-		resource := sampleDatasetResource()
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-			DoAndReturn(func(ctx context.Context, _ *interfaces.Resource, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				account := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-				assert.Equal(t, interfaces.BuiltinAdminID, account.ID)
-				assert.Equal(t, "caller-1", interfaces.CursorQuotaOwner(ctx))
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil
-			})
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, rds)
-		engine.POST("/test/resources/:id/data", func(c *gin.Context) {
-			handler.postResourceData(c, hydra.Visitor{ID: interfaces.BuiltinAdminID}, true)
-		})
-		req := httptest.NewRequest(http.MethodPost, "/test/resources/res-1/data", strings.NewReader(`{"paging":{"limit":1}}`))
-		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
-		req.Header.Set(interfaces.HTTPHeaderBKNCallerID, "caller-1")
-		w := httptest.NewRecorder()
-		engine.ServeHTTP(w, req)
-		require.Equal(t, http.StatusOK, w.Code)
-	})
-
-	t.Run("trusted internal caller does not require an admin access account", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
-		resource := sampleDatasetResource()
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-			DoAndReturn(func(ctx context.Context, _ *interfaces.Resource, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				account := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-				assert.Equal(t, "service-account", account.ID)
-				assert.Equal(t, "caller-1", interfaces.CursorQuotaOwner(ctx))
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil
-			})
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, rds)
-		engine.POST("/test/resources/:id/data", func(c *gin.Context) {
-			handler.postResourceData(c, hydra.Visitor{ID: "service-account"}, true)
-		})
-		req := httptest.NewRequest(http.MethodPost, "/test/resources/res-1/data", strings.NewReader(`{"paging":{"limit":1}}`))
-		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
-		req.Header.Set(interfaces.HTTPHeaderBKNCallerID, "caller-1")
-		w := httptest.NewRecorder()
-		engine.ServeHTTP(w, req)
-		require.Equal(t, http.StatusOK, w.Code)
-	})
 
 	t.Run("rejects unsupported override method", func(t *testing.T) {
 		engine, _, _, _ := setupResourceDataHandlerTest(t)
@@ -159,21 +117,20 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	defer restoreGinMode()
 
 	t.Run("queries resource data", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				assert.True(t, params.NeedTotal)
-				assert.Equal(t, 0, params.Paging.Offset)
-				assert.Equal(t, 2, params.Paging.Limit)
-				return &interfaces.ResourceDataQueryResult{
-					Entries:     []map[string]any{{"id": "doc-1"}},
-					TotalCount:  new(int64(1)),
-					Paging:      &interfaces.PagingResponse{},
-					QuerySource: interfaces.ResourceQuerySourceLocalIndex,
-				}, nil
-			})
+
+		expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			assert.True(t, params.NeedTotal)
+			assert.Equal(t, 0, params.Paging.Offset)
+			assert.Equal(t, 2, params.Paging.Limit)
+			return &interfaces.ResourceDataQueryResult{
+				Entries:     []map[string]any{{"id": "doc-1"}},
+				TotalCount:  new(int64(1)),
+				Paging:      &interfaces.PagingResponse{},
+				QuerySource: interfaces.ResourceQuerySourceLocalIndex,
+			}, nil
+		})
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"paging":{"limit":2},"need_total":true}`))
 		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
@@ -189,8 +146,8 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects negative offset before querying", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(sampleDatasetResource(), nil)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
+		expectValidatedResourceDataQuery(t, rds, sampleDatasetResource(), nil)
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"paging":{"offset":-1,"limit":10}}`))
 		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 		req.Header.Set("Content-Type", "application/json")
@@ -203,10 +160,10 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects group by fields outside the resource schema", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.Category = interfaces.ResourceCategoryTable
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"createdAt","calendar_interval":"day"}]}`))
@@ -222,10 +179,10 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects index subfields absent from schema definition", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.Category = interfaces.ResourceCategoryIndex
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"title.keyword"}]}`))
@@ -240,12 +197,12 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects local index subfields outside the resource schema", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.Category = interfaces.ResourceCategoryTable
 		resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
 		resource.LocalIndexName = "resource-index"
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"title.keyword"}]}`))
@@ -260,11 +217,11 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects group by fields addressed by original name", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.Category = interfaces.ResourceCategoryTable
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "createdAt", OriginalName: "created_at"}}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"created_at"}]}`))
@@ -279,10 +236,10 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects binary group by fields", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Binary}}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"payload"}]}`))
@@ -297,10 +254,10 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects other group by fields", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{{Name: "metadata", Type: interfaces.DataType_Other}}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"metadata"}]}`))
@@ -315,13 +272,13 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects binary output fields in aggregation queries", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{
 			{Name: "score", Type: interfaces.DataType_Integer},
 			{Name: "payload", Type: interfaces.DataType_Binary},
 		}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"aggregation":{"property":"score","aggr":"sum"},"output_fields":["payload"]}`))
@@ -336,13 +293,13 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("rejects other output fields in aggregation queries", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{
 			{Name: "score", Type: interfaces.DataType_Integer},
 			{Name: "metadata", Type: interfaces.DataType_Other},
 		}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"aggregation":{"property":"score","aggr":"sum"},"output_fields":["metadata"]}`))
@@ -357,18 +314,17 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("accepts group fields and the aggregate alias as output fields", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{
 			{Name: "department", Type: interfaces.DataType_String},
 			{Name: "amount", Type: interfaces.DataType_Integer},
 		}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				assert.Equal(t, []string{"department", "total"}, params.OutputFields)
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil
-			})
+
+		expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			assert.Equal(t, []string{"department", "total"}, params.OutputFields)
+			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil
+		})
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"department"}],"aggregation":{"property":"amount","aggr":"sum","alias":"total"},"output_fields":["department","total"]}`))
@@ -398,13 +354,13 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 		},
 	} {
 		t.Run("rejects aggregate aliases shadowing "+tt.name+" fields", func(t *testing.T) {
-			engine, rs, _, _ := setupResourceDataHandlerTest(t)
+			engine, _, _, rds := setupResourceDataHandlerTest(t)
 			resource := sampleDatasetResource()
 			resource.SchemaDefinition = []*interfaces.Property{
 				{Name: "score", Type: interfaces.DataType_Integer},
 				{Name: "result", Type: tt.fieldType},
 			}
-			rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+			expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 			req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 				strings.NewReader(`{"aggregation":{"property":"score","aggr":"count","alias":"result"},"output_fields":["result"]}`))
@@ -420,14 +376,14 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	}
 
 	t.Run("rejects non-grouped plain output fields in aggregation queries", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = []*interfaces.Property{
 			{Name: "department", Type: interfaces.DataType_String},
 			{Name: "region", Type: interfaces.DataType_String},
 			{Name: "amount", Type: interfaces.DataType_Integer},
 		}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
+		expectValidatedResourceDataQuery(t, rds, resource, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data",
 			strings.NewReader(`{"group_by":[{"property":"department"}],"aggregation":{"property":"amount","aggr":"sum","alias":"total"},"output_fields":["region"]}`))
@@ -442,18 +398,17 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("preserves total count requested by cursor session", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				assert.False(t, params.NeedTotal)
-				return &interfaces.ResourceDataQueryResult{
-					Entries:    []map[string]any{{"id": "doc-1"}},
-					TotalCount: new(int64(2)),
-					Paging:     &interfaces.PagingResponse{},
-				}, nil
-			})
+
+		expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			assert.False(t, params.NeedTotal)
+			return &interfaces.ResourceDataQueryResult{
+				Entries:    []map[string]any{{"id": "doc-1"}},
+				TotalCount: new(int64(2)),
+				Paging:     &interfaces.PagingResponse{},
+			}, nil
+		})
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"paging":{"cursor":"opaque-cursor"}}`))
 		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
@@ -467,8 +422,9 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	})
 
 	t.Run("returns not found for missing resource", func(t *testing.T) {
-		engine, rs, _, _ := setupResourceDataHandlerTest(t)
-		rs.EXPECT().GetByID(gomock.Any(), "missing").Return(nil, nil)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
+		rds.EXPECT().QueryByID(gomock.Any(), "missing", gomock.Any()).
+			Return(nil, "", httperrors.NewHTTPError(t.Context(), http.StatusNotFound, verrors.VegaBackend_Resource_NotFound))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/missing/data", strings.NewReader(`{}`))
 		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
@@ -484,10 +440,10 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 	t.Run("API paging and response contract", func(t *testing.T) {
 		restore := setGinMode()
 		defer restore()
-		engine, rs, _, rds := setupResourceDataHandlerTest(t)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
 		resource := &interfaces.Resource{ID: "res-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+
+		expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 			assert.Equal(t, interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 2}, params.Paging)
 			assert.True(t, params.NeedTotal)
 			assert.Equal(t, new(interfaces.BinaryModeMetadata), params.BinaryMode)
@@ -527,22 +483,15 @@ func TestResourceDataOperationsDoNotRequireViewDetail(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			rs := vmock.NewMockResourceService(ctrl)
 			rds := vmock.NewMockResourceDataService(ctrl)
-			resource := sampleDatasetResource()
-			rs.EXPECT().CheckResourcePermission(gomock.Any(), "res-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(tc.permissionErr)
-			if tc.permissionErr == nil {
-				if tc.deleted {
-					resource = nil
-				}
-				rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "res-1").Return(resource, nil)
-			} else {
-				rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			queryErr := tc.permissionErr
+			if tc.deleted {
+				queryErr = httperrors.NewHTTPError(t.Context(), http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
 			}
-			if tc.wantStatus == http.StatusOK {
-				rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).
-					Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil)
-			} else {
-				rds.EXPECT().QueryWithPaging(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			var result *interfaces.ResourceDataQueryResult
+			if queryErr == nil {
+				result = &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}
 			}
+			rds.EXPECT().QueryByID(gomock.Any(), "res-1", gomock.Any()).Return(result, "", queryErr)
 			handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, rds)
 			handler.RegisterPublic(engine)
 
@@ -608,15 +557,14 @@ func TestResourceDataRestHandlerQueryZeroLengthBinary(t *testing.T) {
 		},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			engine, rs, _, rds := setupResourceDataHandlerTest(t)
+			engine, _, _, rds := setupResourceDataHandlerTest(t)
 			resource := &interfaces.Resource{
 				ID: "res-1", Category: interfaces.ResourceCategoryTable, Enabled: true, Status: interfaces.ResourceStatusActive,
 				SchemaDefinition: []*interfaces.Property{{Name: "blob", Type: interfaces.DataType_Binary}},
 			}
-			rs.EXPECT().GetByID(gomock.Any(), resource.ID).Return(resource, nil)
-			rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
+			rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
 				Entries: []map[string]any{{"blob": tc.value}},
-			}, nil)
+			}, resource.Category, nil)
 
 			body := strings.NewReader(fmt.Sprintf(`{"binary_mode":%q}`, tc.mode))
 			req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", body)
@@ -993,110 +941,6 @@ func Test_ResourceDataRestHandler_RequireDatasetResource(t *testing.T) {
 	})
 }
 
-// Test_ResourceDataRestHandler_S2SInternalAccessMarker 锁定 /in/ 与外部端点的鉴权语义差异：
-// 内网端点必须带 S2S 标记，否则内部基础设施数据集会按 per-account view_detail 校验而误拒 403；
-// 外部端点必须不带，否则等于让普通用户绕过资源鉴权。
-func Test_ResourceDataRestHandler_S2SInternalAccessMarker(t *testing.T) {
-	restoreGinMode := setGinMode()
-	defer restoreGinMode()
-
-	// captureS2S 记录 GetByID 收到的 ctx 是否被标记为 S2S 内部访问。
-	captureS2S := func(rs *vmock.MockResourceService, got *bool) {
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").
-			DoAndReturn(func(ctx context.Context, _ string) (*interfaces.Resource, error) {
-				*got = interfaces.IsS2SInternalAccess(ctx)
-				return sampleDatasetResource(), nil
-			})
-	}
-
-	internalCases := []struct {
-		name       string
-		method     string
-		url        string
-		body       string
-		expectCode int
-		expectCall func(ds *vmock.MockDatasetService)
-	}{
-		{
-			name:       "DELETE /in/ documents by ids",
-			method:     http.MethodDelete,
-			url:        "/api/vega-backend/in/v1/resources/res-1/data/doc-1",
-			expectCode: http.StatusNoContent,
-			expectCall: func(ds *vmock.MockDatasetService) {
-				ds.EXPECT().DeleteDocuments(gomock.Any(), gomock.Any(), []string{"doc-1"}, false).Return(nil)
-			},
-		},
-		{
-			name:       "GET /in/ single document",
-			method:     http.MethodGet,
-			url:        "/api/vega-backend/in/v1/resources/res-1/data/doc-1",
-			expectCode: http.StatusOK,
-			expectCall: func(ds *vmock.MockDatasetService) {
-				ds.EXPECT().GetDocuments(gomock.Any(), gomock.Any(), []string{"doc-1"}, false).Return([]map[string]any{{"id": "doc-1"}}, nil)
-			},
-		},
-		{
-			name:       "PUT /in/ single document",
-			method:     http.MethodPut,
-			url:        "/api/vega-backend/in/v1/resources/res-1/data/doc-1",
-			body:       `{"title":"one"}`,
-			expectCode: http.StatusOK,
-			expectCall: func(ds *vmock.MockDatasetService) {
-				ds.EXPECT().ReplaceDocument(gomock.Any(), gomock.Any(), "doc-1", gomock.Any()).Return(nil)
-			},
-		},
-	}
-
-	for _, tc := range internalCases {
-		t.Run(tc.name+" marks S2S internal access", func(t *testing.T) {
-			engine, rs, ds, _ := setupResourceDataHandlerTest(t)
-
-			var gotS2S bool
-			captureS2S(rs, &gotS2S)
-			tc.expectCall(ds)
-
-			var bodyReader *strings.Reader
-			if tc.body != "" {
-				bodyReader = strings.NewReader(tc.body)
-			} else {
-				bodyReader = strings.NewReader("")
-			}
-			req := httptest.NewRequest(tc.method, tc.url, bodyReader)
-			if tc.body != "" {
-				req.Header.Set("Content-Type", "application/json")
-			}
-			w := httptest.NewRecorder()
-
-			engine.ServeHTTP(w, req)
-
-			require.Equal(t, tc.expectCode, w.Result().StatusCode)
-			assert.True(t, gotS2S, "internal /in/ endpoint must mark the context as S2S internal access")
-		})
-	}
-
-	// 外部端点走 OAuth 校验，无法经路由直达；直接调用内部方法验证 s2sInternal=false 的语义。
-	t.Run("external delete does not mark S2S internal access", func(t *testing.T) {
-		engine, rs, ds, _ := setupResourceDataHandlerTest(t)
-
-		var gotS2S bool
-		captureS2S(rs, &gotS2S)
-		ds.EXPECT().DeleteDocuments(gomock.Any(), gomock.Any(), []string{"doc-1"}, false).Return(nil)
-
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, ds, nil, nil, nil, nil)
-		engine.DELETE("/ex/resources/:id/data/:docid", func(c *gin.Context) {
-			handler.deleteResourceData(c, hydra.Visitor{ID: "user-1"}, false)
-		})
-
-		req := httptest.NewRequest(http.MethodDelete, "/ex/resources/res-1/data/doc-1", nil)
-		w := httptest.NewRecorder()
-
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusNoContent, w.Result().StatusCode)
-		assert.False(t, gotS2S, "external endpoint must keep per-account authorization")
-	})
-}
-
 func TestResourceDataRestHandlerPutResourceData(t *testing.T) {
 	t.Run("collection PUT authorizes once and passes loaded resource while preserving numbers", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -1116,12 +960,12 @@ func TestResourceDataRestHandlerPutResourceData(t *testing.T) {
 			assert.Equal(t, "doc", entries[0]["_id"])
 			assert.Equal(t, "9007199254740993", fmt.Sprint(entries[0]["value"]))
 			account := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-			assert.Equal(t, interfaces.BuiltinAdminID, account.ID)
+			assert.Equal(t, interfaces.ADMIN_ACCOUNT_ID, account.ID)
 			return []interfaces.DocumentWriteResult{{ID: "doc", Status: 201}}, nil
 		})
 		req := httptest.NewRequest(http.MethodPut, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"entries":[{"_id":"doc","value":9007199254740993}]}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, interfaces.BuiltinAdminID)
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, interfaces.ADMIN_ACCOUNT_ID)
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)
 		require.Equal(t, 200, w.Code)
@@ -1263,11 +1107,12 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 	restore := setGinMode()
 	defer restore()
 	cases := []struct {
-		name, body string
-		paging     interfaces.PagingRequest
-		needTotal  bool
-		invalid    bool
-		binaryMode *string
+		name, body  string
+		paging      interfaces.PagingRequest
+		needTotal   bool
+		invalid     bool
+		invalidJSON bool
+		binaryMode  *string
 	}{
 		{name: "default", body: `{}`},
 		{name: "null body", body: `null`},
@@ -1289,7 +1134,7 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 		{name: "need total", body: `{"need_total":true}`, needTotal: true},
 		{name: "false need total", body: `{"need_total":false}`},
 		{name: "null need total", body: `{"need_total":null}`},
-		{name: "string need total", body: `{"need_total":"true"}`, invalid: true},
+		{name: "string need total", body: `{"need_total":"true"}`, invalid: true, invalidJSON: true},
 		{name: "null paging", body: `{"paging":null}`},
 		{name: "null mode", body: `{"paging":{"mode":null}}`},
 		{name: "null cursor", body: `{"paging":{"cursor":null}}`},
@@ -1301,13 +1146,13 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 		{name: "negative limit", body: `{"paging":{"limit":-1}}`, invalid: true},
 		{name: "unknown page ignored", body: `{"paging":{"page":0}}`},
 		{name: "negative offset", body: `{"paging":{"offset":-1}}`, invalid: true},
-		{name: "fractional offset", body: `{"paging":{"offset":0.5}}`, invalid: true},
-		{name: "fractional limit", body: `{"paging":{"limit":1.5}}`, invalid: true},
-		{name: "fractional keep alive", body: `{"paging":{"keep_alive_sec":60.5}}`, invalid: true},
-		{name: "overflow offset", body: `{"paging":{"offset":999999999999999999999999}}`, invalid: true},
-		{name: "string offset", body: `{"paging":{"offset":"0"}}`, invalid: true},
-		{name: "false limit", body: `{"paging":{"limit":false}}`, invalid: true},
-		{name: "array paging", body: `{"paging":[]}`, invalid: true},
+		{name: "fractional offset", body: `{"paging":{"offset":0.5}}`, invalid: true, invalidJSON: true},
+		{name: "fractional limit", body: `{"paging":{"limit":1.5}}`, invalid: true, invalidJSON: true},
+		{name: "fractional keep alive", body: `{"paging":{"keep_alive_sec":60.5}}`, invalid: true, invalidJSON: true},
+		{name: "overflow offset", body: `{"paging":{"offset":999999999999999999999999}}`, invalid: true, invalidJSON: true},
+		{name: "string offset", body: `{"paging":{"offset":"0"}}`, invalid: true, invalidJSON: true},
+		{name: "false limit", body: `{"paging":{"limit":false}}`, invalid: true, invalidJSON: true},
+		{name: "array paging", body: `{"paging":[]}`, invalid: true, invalidJSON: true},
 		{name: "unknown paging field", body: `{"paging":{"unknown":0}}`},
 		{name: "unsupported mode", body: `{"paging":{"mode":"offset"}}`, invalid: true},
 		{name: "cursor short keep alive", body: `{"paging":{"mode":"cursor","keep_alive_sec":59}}`, invalid: true},
@@ -1330,28 +1175,30 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 		{name: "invalid binary mode", body: `{"binary_mode":"raw"}`, invalid: true},
 		{name: "invalid sort direction", body: `{"sort":[{"field":"id","direction":"wrong"}]}`},
 		{name: "invalid aggregation", body: `{"aggregation":{"property":"id","aggr":"wrong"}}`, invalid: true},
-		{name: "safe bind error", body: `{"paging":{"limit":"fixture-private-input"}}`, invalid: true},
+		{name: "safe bind error", body: `{"paging":{"limit":"fixture-private-input"}}`, invalid: true, invalidJSON: true},
 	}
 	for _, proxy := range []bool{false, true} {
 		for _, test := range cases {
 			t.Run(fmt.Sprintf("proxy_%t/%s", proxy, test.name), func(t *testing.T) {
 				var engine *gin.Engine
-				var rs *vmock.MockResourceService
+
 				var rds *vmock.MockResourceDataService
 				resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 				url := "/api/vega-backend/in/v1/resources/resource-1/data"
 				if proxy {
-					engine, _, rs, rds, _, _ = setupProxyReadHandlerTest(t, nil)
-					rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "resource-1").Return(resource, nil)
+					engine, _, _, rds, _ = setupProxyReadHandlerTest(t, true)
+
 					url = "/api/vega-backend/in/v1/proxy/resources/resource-1/data"
 				} else {
-					engine, rs, _, rds = setupResourceDataHandlerTest(t)
-					rs.EXPECT().GetByID(gomock.Any(), "resource-1").Return(resource, nil).AnyTimes()
+					engine, _, _, rds = setupResourceDataHandlerTest(t)
+
 				}
-				if test.invalid {
-					rds.EXPECT().QueryWithPaging(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+				if test.invalidJSON {
+					rds.EXPECT().QueryByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+				} else if test.invalid {
+					expectValidatedResourceDataQuery(t, rds, resource, nil)
 				} else {
-					rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).DoAndReturn(func(ctx context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+					expectValidatedResourceDataQuery(t, rds, resource, func(ctx context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 						expectedPaging := test.paging
 						if expectedPaging.Cursor == "" && expectedPaging.Mode == "" {
 							expectedPaging.Mode = interfaces.PagingModeSingle
@@ -1366,7 +1213,8 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 							}
 						}
 						assert.Equal(t, expectedBinary, params.BinaryMode)
-						assert.Equal(t, proxy, interfaces.IsTrustedProxyRead(ctx))
+						_, hasProxy := interfaces.ProxyAccountFromContext(ctx)
+						assert.Equal(t, proxy, hasProxy)
 						return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}}, nil
 					})
 				}
@@ -1374,7 +1222,7 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 				request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 				request.Header.Set("Content-Type", "application/json")
 				if proxy {
-					setProxyReadHeaders(request, interfaces.OPERATION_TYPE_QUERY_DATA, interfaces.ProxyChildTypeMetric)
+					setProxyReadHeaders(request)
 				}
 				recorder := httptest.NewRecorder()
 				engine.ServeHTTP(recorder, request)
@@ -1401,18 +1249,18 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 				t.Run(fmt.Sprintf("proxy_%t/%s", proxy, body), func(t *testing.T) {
 					resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 					var engine *gin.Engine
-					var rs *vmock.MockResourceService
+
 					var rds *vmock.MockResourceDataService
 					url := "/api/vega-backend/in/v1/resources/resource-1/data"
 					if proxy {
-						engine, _, rs, rds, _, _ = setupProxyReadHandlerTest(t, nil)
-						rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), resource.ID).Return(resource, nil)
+						engine, _, _, rds, _ = setupProxyReadHandlerTest(t, true)
+
 						url = "/api/vega-backend/in/v1/proxy/resources/resource-1/data"
 					} else {
-						engine, rs, _, rds = setupResourceDataHandlerTest(t)
-						rs.EXPECT().GetByID(gomock.Any(), resource.ID).Return(resource, nil)
+						engine, _, _, rds = setupResourceDataHandlerTest(t)
+
 					}
-					rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+					expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 						switch {
 						case strings.Contains(body, "filter_condition"):
 							filter, ok := params.FilterCondition.(map[string]any)
@@ -1451,7 +1299,7 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 					request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 					request.Header.Set("Content-Type", "application/json")
 					if proxy {
-						setProxyReadHeaders(request, interfaces.OPERATION_TYPE_QUERY_DATA, interfaces.ProxyChildTypeMetric)
+						setProxyReadHeaders(request)
 					}
 					recorder := httptest.NewRecorder()
 					engine.ServeHTTP(recorder, request)
@@ -1472,9 +1320,9 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 		}
 	})
 	t.Run("resource permission precedes API field validation", func(t *testing.T) {
-		engine, rs, _, rds := setupResourceDataHandlerTestWithPermission(t, httperrors.NewHTTPError(t.Context(), http.StatusForbidden, httperrors.PublicError_Forbidden))
-		rs.EXPECT().GetByID(gomock.Any(), gomock.Any()).Times(0)
-		rds.EXPECT().QueryWithPaging(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+		engine, _, _, rds := setupResourceDataHandlerTest(t)
+		rds.EXPECT().QueryByID(gomock.Any(), "resource-1", gomock.Any()).
+			Return(nil, "", httperrors.NewHTTPError(t.Context(), http.StatusForbidden, httperrors.PublicError_Forbidden))
 		request := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/resource-1/data", strings.NewReader(`{"filter_condition":null}`))
 		request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 		request.Header.Set("Content-Type", "application/json")
@@ -1491,7 +1339,6 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 		for _, test := range []struct {
 			name, body, expected string
 			result               *interfaces.ResourceDataQueryResult
-			deprecated           bool
 			category             string
 		}{
 			{
@@ -1515,9 +1362,9 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[],"total_count":0}`,
 			},
 			{
-				name: "includes sort and deprecation warnings", body: `{"sort":[null]}`, deprecated: true,
+				name: "includes sort and deprecation warnings", body: `{"sort":[null]}`,
 				result: &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{},
-					Warnings: []string{"API Resource does not support sorting; sort was ignored"}},
+					Warnings: []string{"resource resource-1 (example) is deprecated", "API Resource does not support sorting; sort was ignored"}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[],"warnings":["resource resource-1 (example) is deprecated","API Resource does not support sorting; sort was ignored"]}`,
 			},
 			{
@@ -1528,31 +1375,27 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("proxy_%t/%s", proxy, test.name), func(t *testing.T) {
 				var engine *gin.Engine
-				var rs *vmock.MockResourceService
+
 				var rds *vmock.MockResourceDataService
 				resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 				if test.category != "" {
 					resource.Category = test.category
 				}
-				if test.deprecated {
-					resource.Name = "example"
-					resource.Status = interfaces.ResourceStatusDeprecated
-				}
 				url := "/api/vega-backend/in/v1/resources/resource-1/data"
 				if proxy {
-					engine, _, rs, rds, _, _ = setupProxyReadHandlerTest(t, nil)
-					rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "resource-1").Return(resource, nil)
+					engine, _, _, rds, _ = setupProxyReadHandlerTest(t, true)
+
 					url = "/api/vega-backend/in/v1/proxy/resources/resource-1/data"
 				} else {
-					engine, rs, _, rds = setupResourceDataHandlerTest(t)
-					rs.EXPECT().GetByID(gomock.Any(), "resource-1").Return(resource, nil)
+					engine, _, _, rds = setupResourceDataHandlerTest(t)
+
 				}
-				rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(test.result, nil)
+				rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).Return(test.result, resource.Category, nil)
 				request := httptest.NewRequest(http.MethodPost, url, strings.NewReader(test.body))
 				request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 				request.Header.Set("Content-Type", "application/json")
 				if proxy {
-					setProxyReadHeaders(request, interfaces.OPERATION_TYPE_QUERY_DATA, interfaces.ProxyChildTypeMetric)
+					setProxyReadHeaders(request)
 				}
 				recorder := httptest.NewRecorder()
 				engine.ServeHTTP(recorder, request)
@@ -1564,19 +1407,18 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 }
 
 func TestRestHandlerAPIResourceQueryErrorDetails(t *testing.T) {
-	engine, rs, _, rds := setupResourceDataHandlerTest(t)
+	engine, _, _, rds := setupResourceDataHandlerTest(t)
 	resource := &interfaces.Resource{
 		ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead,
 		Enabled: true, Status: interfaces.ResourceStatusActive,
 		SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}},
 	}
-	rs.EXPECT().GetByID(gomock.Any(), resource.ID).Return(resource, nil)
 
 	const upstreamBody = `{"message":"upstream fixture details"}`
 	publicErr := httperrors.NewHTTPError(t.Context(), http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed).
 		WithErrorDetails(upstreamBody).
 		WithMetadata(map[string]any{"stage": "mapping", "upstream_status": 200})
-	rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(nil, publicErr)
+	rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).Return(nil, resource.Category, publicErr)
 	logged, traced := captureResourceFailureTelemetry(t)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/resource-1/data", strings.NewReader(`{}`))

@@ -30,25 +30,25 @@ import (
 
 // CreateBuildScheduleByEx handles POST /api/vega-backend/v1/build-schedules (External).
 func (r *restHandler) CreateBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.createBuildSchedule(c, caller)
 	}
-	r.createBuildSchedule(c, visitor)
 }
 
 // CreateBuildScheduleByIn handles POST /api/vega-backend/in/v1/build-schedules (Internal).
 func (r *restHandler) CreateBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.createBuildSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.createBuildSchedule(c, caller)
 }
 
-func (r *restHandler) createBuildSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) createBuildSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	var req interfaces.BuildScheduleRequest
@@ -78,25 +78,25 @@ func (r *restHandler) createBuildSchedule(c *gin.Context, visitor hydra.Visitor)
 
 // ListBuildSchedulesByEx handles GET /api/vega-backend/v1/build-schedules (External).
 func (r *restHandler) ListBuildSchedulesByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listBuildSchedules(c, caller)
 	}
-	r.listBuildSchedules(c, visitor)
 }
 
 // ListBuildSchedulesByIn handles GET /api/vega-backend/in/v1/build-schedules (Internal).
 func (r *restHandler) ListBuildSchedulesByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.listBuildSchedules(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listBuildSchedules(c, caller)
 }
 
-func (r *restHandler) listBuildSchedules(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listBuildSchedules(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	offset := common.GetQueryOrDefault(c, "offset", interfaces.DEFAULT_OFFSET)
@@ -155,25 +155,25 @@ func (r *restHandler) listBuildSchedules(c *gin.Context, visitor hydra.Visitor) 
 
 // GetBuildScheduleByEx handles GET /api/vega-backend/v1/build-schedules/:id (External).
 func (r *restHandler) GetBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.getBuildSchedule(c, caller)
 	}
-	r.getBuildSchedule(c, visitor)
 }
 
 // GetBuildScheduleByIn handles GET /api/vega-backend/in/v1/build-schedules/:id (Internal).
 func (r *restHandler) GetBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.getBuildSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.getBuildSchedule(c, caller)
 }
 
-func (r *restHandler) getBuildSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) getBuildSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -199,25 +199,25 @@ func (r *restHandler) getBuildSchedule(c *gin.Context, visitor hydra.Visitor) {
 
 // UpdateBuildScheduleByEx handles PUT /api/vega-backend/v1/build-schedules/:id (External).
 func (r *restHandler) UpdateBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.updateBuildSchedule(c, caller)
 	}
-	r.updateBuildSchedule(c, visitor)
 }
 
 // UpdateBuildScheduleByIn handles PUT /api/vega-backend/in/v1/build-schedules/:id (Internal).
 func (r *restHandler) UpdateBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.updateBuildSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.updateBuildSchedule(c, caller)
 }
 
-func (r *restHandler) updateBuildSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) updateBuildSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -270,25 +270,25 @@ func (r *restHandler) updateBuildSchedule(c *gin.Context, visitor hydra.Visitor)
 
 // DeleteBuildScheduleByEx handles DELETE /api/vega-backend/v1/build-schedules/:id (External).
 func (r *restHandler) DeleteBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteBuildSchedule(c, caller)
 	}
-	r.deleteBuildSchedule(c, visitor)
 }
 
 // DeleteBuildScheduleByIn handles DELETE /api/vega-backend/in/v1/build-schedules/:id (Internal).
 func (r *restHandler) DeleteBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteBuildSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteBuildSchedule(c, caller)
 }
 
-func (r *restHandler) deleteBuildSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteBuildSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -324,42 +324,41 @@ func (r *restHandler) deleteBuildSchedule(c *gin.Context, visitor hydra.Visitor)
 
 // EnableBuildScheduleByEx handles POST /api/vega-backend/v1/build-schedules/:id/enable (External).
 func (r *restHandler) EnableBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setBuildScheduleEnabled(c, caller, true)
 	}
-	r.setBuildScheduleEnabled(c, visitor, true)
 }
 
 // EnableBuildScheduleByIn handles POST /api/vega-backend/in/v1/build-schedules/:id/enable (Internal).
 func (r *restHandler) EnableBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.setBuildScheduleEnabled(c, visitor, true)
+	caller := visitor.GenerateVisitor(c)
+	r.setBuildScheduleEnabled(c, caller, true)
 }
 
 // DisableBuildScheduleByEx handles POST /api/vega-backend/v1/build-schedules/:id/disable (External).
 func (r *restHandler) DisableBuildScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setBuildScheduleEnabled(c, caller, false)
 	}
-	r.setBuildScheduleEnabled(c, visitor, false)
 }
 
 // DisableBuildScheduleByIn handles POST /api/vega-backend/in/v1/build-schedules/:id/disable (Internal).
 func (r *restHandler) DisableBuildScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.setBuildScheduleEnabled(c, visitor, false)
+	caller := visitor.GenerateVisitor(c)
+	r.setBuildScheduleEnabled(c, caller, false)
 }
 
 // setBuildScheduleEnabled 封装启用和禁用调度的公共逻辑。
 // 重复设置相同状态时仍通过 update_time 校验读取后的并发更新。
-func (r *restHandler) setBuildScheduleEnabled(c *gin.Context, visitor hydra.Visitor, enabled bool) {
+func (r *restHandler) setBuildScheduleEnabled(c *gin.Context, caller hydra.Visitor, enabled bool) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")

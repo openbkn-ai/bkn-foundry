@@ -29,7 +29,7 @@ type datasetVega struct {
 	statements int
 }
 
-func (v *datasetVega) RawQuery(context.Context, *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (v *datasetVega) RawQuery(context.Context, *interfaces.RawQueryRequest, bool) (*interfaces.RawQueryResponse, error) {
 	v.statements++
 	return nil, interfaces.NewDependencyError("vega", "raw_query", interfaces.DependencyUnsupportedSource, http.StatusBadRequest)
 }
@@ -204,14 +204,14 @@ type slowDatasetVega struct {
 	statements atomic.Int32
 }
 
-func (v *slowDatasetVega) QueryResourceDataAs(ctx context.Context, _ interfaces.AccountInfo, _ string,
-	_ *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+func (v *slowDatasetVega) QueryResourceData(ctx context.Context, _ string,
+	_ *interfaces.ResourceDataQueryParams, _ bool) (*interfaces.DatasetQueryResponse, error) {
 	v.reads.Add(1)
 	<-ctx.Done()
 	return nil, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyTransportKind(ctx.Err()), 0)
 }
 
-func (v *slowDatasetVega) RawQuery(context.Context, *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (v *slowDatasetVega) RawQuery(context.Context, *interfaces.RawQueryRequest, bool) (*interfaces.RawQueryResponse, error) {
 	v.statements.Add(1)
 	return nil, interfaces.NewDependencyError("vega", "raw_query", interfaces.DependencyUnsupportedSource, http.StatusBadRequest)
 }

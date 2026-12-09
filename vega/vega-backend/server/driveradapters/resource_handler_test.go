@@ -476,6 +476,112 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	})
 }
 
+func TestRestHandlerGetResourceSchemaByIn(t *testing.T) {
+	restoreGinMode := setGinMode()
+	defer restoreGinMode()
+
+	for _, test := range []struct {
+		name    string
+		prefix  string
+		proxyID string
+		subject string
+	}{
+		{"caller defaults to view_detail", "", "", "caller"},
+		{"proxy defaults to view_detail", "/proxy", "schema-proxy", "schema-proxy"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, _, rs := setupResourceHandlerTest(t)
+			rs.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
+				ID: "resource-1", Name: "orders", Category: "table",
+			}, nil)
+			rs.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+				DoAndReturn(func(ctx context.Context, _, _ string) error {
+					caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+					assert.Equal(t, "caller", caller.ID)
+					assert.Equal(t, test.subject, interfaces.AuthorizationAccount(ctx).ID)
+					return nil
+				})
+
+			req := httptest.NewRequest(http.MethodGet,
+				"/api/vega-backend/in/v1"+test.prefix+"/resources/resource-1/schema", nil)
+			req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "caller")
+			req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, interfaces.ACCESSOR_TYPE_USER)
+			if test.proxyID != "" {
+				req.Header.Set(interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID, test.proxyID)
+				req.Header.Set(interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE, interfaces.ACCESSOR_TYPE_USER)
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.JSONEq(t, `{"id":"resource-1","name":"orders","category":"table","schema_definition":[]}`, w.Body.String())
+		})
+	}
+
+	t.Run("checks explicit operation as the proxy", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		resources := vmock.NewMockResourceService(ctrl)
+		resources.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
+			ID:               "resource-1",
+			Category:         "table",
+			SchemaDefinition: []*interfaces.Property{{Name: "order_id", Type: "integer"}},
+		}, nil)
+		resources.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).
+			DoAndReturn(func(ctx context.Context, _ string, _ string) error {
+				account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+				assert.Equal(t, interfaces.AccountInfo{ID: "publisher", Type: interfaces.ACCESSOR_TYPE_USER}, account)
+				assert.Equal(t, interfaces.AccountInfo{ID: "historical-grantor", Type: interfaces.ACCESSOR_TYPE_USER}, interfaces.AuthorizationAccount(ctx))
+				return nil
+			})
+
+		engine := gin.New()
+		handler := &restHandler{rs: resources}
+		handler.RegisterPublic(engine)
+		req := httptest.NewRequest(http.MethodGet,
+			"/api/vega-backend/in/v1/proxy/resources/resource-1/schema?operation=query_data", nil)
+		req.Header.Set(interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID, "historical-grantor")
+		req.Header.Set(interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE, interfaces.ACCESSOR_TYPE_USER)
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "publisher")
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, interfaces.ACCESSOR_TYPE_USER)
+		w := httptest.NewRecorder()
+
+		engine.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), `"schema_definition"`)
+		assert.Contains(t, w.Body.String(), `"order_id"`)
+		assert.Contains(t, w.Body.String(), `"category":"table"`)
+	})
+
+	for _, operation := range []string{"modify", ""} {
+		t.Run("rejects invalid operation "+fmt.Sprintf("%q", operation), func(t *testing.T) {
+			engine, _, _ := setupResourceHandlerTest(t)
+			req := httptest.NewRequest(http.MethodGet,
+				"/api/vega-backend/in/v1/resources/resource-1/schema?operation="+operation, nil)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+
+	t.Run("returns not found for a missing resource", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		resources := vmock.NewMockResourceService(ctrl)
+		resources.EXPECT().InternalGetByID(gomock.Any(), nil, "missing").Return(nil, nil)
+
+		engine := gin.New()
+		engine.GET("/api/vega-backend/in/v1/resources/:id/schema", (&restHandler{rs: resources}).GetResourceSchemaByIn)
+		req := httptest.NewRequest(http.MethodGet,
+			"/api/vega-backend/in/v1/resources/missing/schema?operation=view_detail", nil)
+		w := httptest.NewRecorder()
+
+		engine.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusNotFound, w.Code)
+	})
+}
+
 func Test_ResourceRestHandler_GetResources(t *testing.T) {
 	restoreGinMode := setGinMode()
 	defer restoreGinMode()

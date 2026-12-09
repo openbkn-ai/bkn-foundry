@@ -1709,20 +1709,20 @@ func Test_knowledgeNetworkService_InsertDatasetData(t *testing.T) {
 				Branch: interfaces.MAIN_BRANCH,
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 
 			err := service.InsertDatasetData(ctx, kn)
 			So(err, ShouldBeNil)
 		})
 
-		Convey("Failed when WriteDatasetDocument returns error\n", func() {
+		Convey("Failed when WriteConceptDatasetDocuments returns error\n", func() {
 			kn := &interfaces.KN{
 				KNID:   "kn1",
 				KNName: "kn1",
 				Branch: interfaces.MAIN_BRANCH,
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 
 			err := service.InsertDatasetData(ctx, kn)
 			So(err, ShouldNotBeNil)
@@ -1761,7 +1761,7 @@ func Test_knowledgeNetworkService_InsertDatasetData(t *testing.T) {
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil)
-			vbaWithVector.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbaWithVector.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 
 			err := serviceWithVector.InsertDatasetData(ctx, kn)
 			So(err, ShouldBeNil)
@@ -1857,7 +1857,7 @@ func Test_knowledgeNetworkService_UpdateKN(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().ListKNBranches(gomock.Any(), "kn1").Return([]string{interfaces.MAIN_BRANCH}, nil)
 			smock.ExpectCommit()
 
@@ -1919,7 +1919,7 @@ func Test_knowledgeNetworkService_UpdateKN(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectRollback()
 
 			err := service.UpdateKN(ctx, nil, kn, false)
@@ -1947,7 +1947,7 @@ func Test_knowledgeNetworkService_UpdateKN(t *testing.T) {
 			smock.ExpectBegin()
 			ps2.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().ListKNBranches(gomock.Any(), "kn1").Return([]string{interfaces.MAIN_BRANCH}, nil)
 			ps2.EXPECT().UpdateResource(gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
@@ -1977,7 +1977,7 @@ func Test_knowledgeNetworkService_UpdateKN(t *testing.T) {
 			smock.ExpectBegin()
 			ps2.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().ListKNBranches(gomock.Any(), "kn1").Return([]string{interfaces.MAIN_BRANCH}, nil)
 			ps2.EXPECT().UpdateResource(gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectCommit()
@@ -2047,8 +2047,8 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			// be supplied by the caller, so leftover rows would be inherited by a network
 			// recreated under the same ID.
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
 			ps.EXPECT().DeleteResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
 
@@ -2073,8 +2073,8 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			vts.EXPECT().DeleteValueTypesByKnID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cgs.EXPECT().DeleteConceptGroupsByKnID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
 			ps.EXPECT().DeleteResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
 
@@ -2131,8 +2131,8 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			ots.EXPECT().DeleteObjectTypesByKnID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			vts.EXPECT().DeleteValueTypesByKnID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
 			kna.EXPECT().DeleteKN(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(0), httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectRollback()
 
@@ -2232,7 +2232,7 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			// recreated under the same ID.
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
 			// The Vega client returns a plain error; the handler expects an HTTP error.
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(errors.New("vega dependency request failed"))
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(errors.New("vega dependency request failed"))
 			smock.ExpectRollback()
 
 			err := service.DeleteKN(ctx, kn)
@@ -2260,8 +2260,8 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			// be supplied by the caller, so leftover rows would be inherited by a network
 			// recreated under the same ID.
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectRollback()
 
 			err := service.DeleteKN(ctx, kn)
@@ -2288,8 +2288,8 @@ func Test_knowledgeNetworkService_DeleteKN(t *testing.T) {
 			// be supplied by the caller, so leftover rows would be inherited by a network
 			// recreated under the same ID.
 			cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
 			ps.EXPECT().DeleteResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectCommit()
 
@@ -2401,9 +2401,9 @@ func Test_knowledgeNetworkService_DeleteKN_AllBranches(t *testing.T) {
 				ots.EXPECT().DeleteObjectTypesByKnID(gomock.Any(), gomock.Any(), "kn1", branch).Return(nil)
 				vts.EXPECT().DeleteValueTypesByKnID(gomock.Any(), gomock.Any(), "kn1", branch).Return(nil)
 				cbs.EXPECT().DeleteCapabilitiesByKnID(gomock.Any(), gomock.Any(), "kn1", branch).Return(nil)
-				vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID,
+				vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(),
 					interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_KN, "kn1", branch)).Return(nil)
-				vbs.EXPECT().DeleteDatasetDocumentsByQuery(gomock.Any(), interfaces.BKN_DATASET_ID, map[string]any{
+				vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), map[string]any{
 					"operation": "and",
 					"sub_conditions": []map[string]any{
 						{"field": "kn_id", "operation": "==", "value": "kn1", "value_from": "const"},
@@ -2883,7 +2883,7 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			kna.EXPECT().CheckKNExistByID(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 			ps.EXPECT().CreateResources(gomock.Any(), []interfaces.PermissionResource{{
 				ID: "kn1", Type: interfaces.RESOURCE_TYPE_KN, Name: "kn1",
 			}}, []string{interfaces.OPERATION_TYPE_FULL_BUSINESS_ACCESS,
@@ -2907,11 +2907,11 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			kna.EXPECT().CheckKNExistByID(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return("", false, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), "kn1", interfaces.MAIN_BRANCH).Return("", false, nil)
 			kna.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Do(trackMockConceptWrites).Return(nil)
 			ps.EXPECT().CreateResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit().WillReturnError(errors.New("commit failed"))
 			ps.EXPECT().DeleteResources(gomock.Any(), interfaces.RESOURCE_TYPE_KN, []string{"kn1"}).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID,
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(),
 				interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_KN, "kn1", interfaces.MAIN_BRANCH)).Return(nil)
 
 			knID, err := service.CreateKN(ctx, kn, interfaces.ImportMode_Normal, true)
@@ -2970,7 +2970,7 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			}).Return("", false, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil)
 			ps.EXPECT().CreateResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
 
@@ -3090,7 +3090,7 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 					So(groups[0].CGID, ShouldEqual, "cg1")
 					return []string{"cg1"}, nil
 				})
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			smock.ExpectCommit()
 
 			knID, err := service.CreateKN(ctx, kn, mode, true)
@@ -3134,15 +3134,18 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			ata.EXPECT().ListActionTypes(gomock.Any(), gomock.Any()).Return(nil, nil)
 			smock.ExpectBegin()
 			kna.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, _, _ string, document map[string]any) error {
-					So(document["name"], ShouldEqual, "new-name")
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(callCtx context.Context, documents []interfaces.DatasetDocument) error {
+					trackMockConceptWrites(callCtx, documents)
+					So(documents, ShouldHaveLength, 1)
+					So(documents[0].Document["name"], ShouldEqual, "new-name")
 					return errors.New("index write failed")
 				})
 			smock.ExpectRollback()
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, _, _ string, document map[string]any) error {
-					So(document["name"], ShouldEqual, "old-name")
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, documents []interfaces.DatasetDocument) error {
+					So(documents, ShouldHaveLength, 1)
+					So(documents[0].Document["name"], ShouldEqual, "old-name")
 					return nil
 				})
 
@@ -3409,9 +3412,9 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 					return nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_RiskType_InternalError)
 				})
 			smock.ExpectRollback()
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID,
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(),
 				interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_ACTION_TYPE, "at1", interfaces.MAIN_BRANCH)).
-				DoAndReturn(func(cleanupCtx context.Context, _, _ string) error {
+				DoAndReturn(func(cleanupCtx context.Context, _ string) error {
 					So(cleanupCtx.Err(), ShouldBeNil)
 					return nil
 				})
@@ -3434,9 +3437,11 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			kna.EXPECT().CheckKNExistByID(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).
+				Do(trackMockConceptWrites).
+				Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectRollback()
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID,
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(),
 				interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_KN, "kn1", interfaces.MAIN_BRANCH)).Return(nil)
 
 			knID, err := service.CreateKN(ctx, kn, mode, true)
@@ -3457,11 +3462,11 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 			kna.EXPECT().CheckKNExistByID(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CheckKNExistByName(gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			kna.EXPECT().CreateKN(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Do(trackMockConceptWrites).Return(nil)
 			ps.EXPECT().CreateResources(gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_KnowledgeNetwork_InternalError))
 			smock.ExpectRollback()
 			ps.EXPECT().DeleteResources(gomock.Any(), interfaces.RESOURCE_TYPE_KN, []string{"kn1"}).Return(nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID,
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(),
 				interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_KN, "kn1", interfaces.MAIN_BRANCH)).Return(nil)
 
 			knID, err := service.CreateKN(ctx, kn, mode, true)
@@ -3470,6 +3475,13 @@ func Test_knowledgeNetworkService_CreateKN(t *testing.T) {
 		})
 
 	})
+}
+
+// trackMockConceptWrites records attempts that VegaBackendService normally tracks.
+func trackMockConceptWrites(ctx context.Context, documents []interfaces.DatasetDocument) {
+	for _, document := range documents {
+		vega_backend.TrackDatasetWriteAttempt(ctx, interfaces.BKN_DATASET_ID, document.ID)
+	}
 }
 
 func TestValidateKNIgnoresExistingConflictingChildren(t *testing.T) {

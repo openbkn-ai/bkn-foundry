@@ -41,6 +41,22 @@ func (m *MockResourceDataService) EXPECT() *MockResourceDataServiceMockRecorder 
 	return m.recorder
 }
 
+// QueryByID mocks base method.
+func (m *MockResourceDataService) QueryByID(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "QueryByID", ctx, resourceID, params)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// QueryByID indicates an expected call of QueryByID.
+func (mr *MockResourceDataServiceMockRecorder) QueryByID(ctx, resourceID, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryByID", reflect.TypeOf((*MockResourceDataService)(nil).QueryByID), ctx, resourceID, params)
+}
+
 // QuerySourcePage mocks base method.
 func (m *MockResourceDataService) QuerySourcePage(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()

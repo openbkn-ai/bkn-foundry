@@ -30,7 +30,7 @@ func TestCompensateDatasetDocumentsRestoresOnlyTouchedRows(t *testing.T) {
 	newID := interfaces.GenerateConceptDocuemtnID(snapshot.KNID, interfaces.MODULE_TYPE_OBJECT_TYPE,
 		"new", snapshot.Branch)
 	objects.EXPECT().InsertDatasetData(gomock.Any(), []*interfaces.ObjectType{snapshot.ObjectTypes[0]}).Return(nil)
-	vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, newID).Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), newID).Return(nil)
 
 	if err := service.compensateDatasetDocuments(context.Background(), []string{oldID, newID, oldID}, snapshot); err != nil {
 		t.Fatalf("compensateDatasetDocuments() error = %v", err)
@@ -41,8 +41,8 @@ func TestCompensateDatasetDocumentsForNewImportOnlyDeletesAttemptedIDs(t *testin
 	ctrl := gomock.NewController(t)
 	vbs := mock_interfaces.NewMockVegaBackendService(ctrl)
 	service := &knowledgeNetworkService{vbs: vbs}
-	vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, "doc-1").Return(nil)
-	vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, "doc-2").Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), "doc-1").Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), "doc-2").Return(nil)
 	if err := service.compensateDatasetDocuments(context.Background(), []string{"doc-2", "doc-1"}, nil); err != nil {
 		t.Fatalf("compensateDatasetDocuments() error = %v", err)
 	}

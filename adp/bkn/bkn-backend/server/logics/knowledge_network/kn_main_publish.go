@@ -275,7 +275,7 @@ func (kns *knowledgeNetworkService) deleteStaleConceptDocuments(ctx context.Cont
 		if _, ok := keep[id]; ok {
 			continue
 		}
-		if err := kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, id); err != nil {
+		if err := kns.vbs.DeleteConceptDatasetDocumentByID(ctx, id); err != nil {
 			otellog.LogError(ctx, fmt.Sprintf("Delete concept index document %s failed", id), err)
 		}
 	}
@@ -452,7 +452,7 @@ func (kns *knowledgeNetworkService) RebuildBranchIndex(ctx context.Context, knID
 	}
 	stale := []string{}
 	for {
-		response, err := kns.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		response, err := kns.vbs.QueryConceptDatasetData(ctx, params)
 		if err != nil {
 			return err
 		}
@@ -473,7 +473,7 @@ func (kns *knowledgeNetworkService) RebuildBranchIndex(ctx context.Context, knID
 		params = &interfaces.ResourceDataQueryParams{Paging: interfaces.ResourceDataPagingRequest{Cursor: *response.Paging.NextCursor}}
 	}
 	for _, docID := range stale {
-		if err := kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docID); err != nil {
+		if err := kns.vbs.DeleteConceptDatasetDocumentByID(ctx, docID); err != nil {
 			return err
 		}
 	}
@@ -493,10 +493,10 @@ var conceptModuleTypes = map[string]bool{
 // DeleteBranchIndex deletes every concept index document of one branch.
 func (kns *knowledgeNetworkService) DeleteBranchIndex(ctx context.Context, knID, branch string) error {
 	docID := interfaces.GenerateConceptDocuemtnID(knID, interfaces.MODULE_TYPE_KN, knID, branch)
-	if err := kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docID); err != nil {
+	if err := kns.vbs.DeleteConceptDatasetDocumentByID(ctx, docID); err != nil {
 		return err
 	}
-	return kns.vbs.DeleteDatasetDocumentsByQuery(ctx, interfaces.BKN_DATASET_ID, map[string]any{
+	return kns.vbs.DeleteConceptDatasetDocumentsByQuery(ctx, map[string]any{
 		"operation": "and",
 		"sub_conditions": []map[string]any{
 			{"field": "kn_id", "operation": "==", "value": knID, "value_from": "const"},

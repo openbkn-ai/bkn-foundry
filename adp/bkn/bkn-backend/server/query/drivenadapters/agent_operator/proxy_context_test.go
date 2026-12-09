@@ -46,10 +46,14 @@ func TestFunctionToolUsesFunctionProxyTarget(t *testing.T) {
 	ctx := actionProxyContext(interfaces.ProxyTargetTypeFunction, "box-fn")
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://operator/tool-box/box-fn/proxy/fn-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if headers[interfaces.HTTPHeaderBKNTargetType] != interfaces.ProxyTargetTypeFunction { t.Fatalf("proxy headers = %#v", headers) }
+			if headers[interfaces.HTTPHeaderBKNTargetType] != interfaces.ProxyTargetTypeFunction {
+				t.Fatalf("proxy headers = %#v", headers)
+			}
 			return http.StatusOK, []byte(`{"status_code":200,"body":{"ok":true}}`), nil
 		})
-	if _, err := access.ExecuteToolAsProxy(ctx, "box-fn", "fn-1", interfaces.ToolExecutionRequest{}); err != nil { t.Fatal(err) }
+	if _, err := access.ExecuteToolAsProxy(ctx, "box-fn", "fn-1", interfaces.ToolExecutionRequest{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A Function backing a logic property reads BKN as its caller, so the caller's
@@ -63,7 +67,7 @@ func TestFunctionToolCarriesCallerRuntimeCredential(t *testing.T) {
 		interfaces.CallerRuntimeCredential{Authorization: "Bearer caller-token", ConversationID: "conv_1"})
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://operator/tool-box/box-fn/proxy/fn-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" {
+			if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" {
 				t.Fatalf("function proxy headers = %#v", headers)
 			}
 			// No Interaction in the context: the Conversation must not travel alone.
@@ -114,7 +118,7 @@ func TestFunctionToolCarriesLifecycleWithoutRecordedParent(t *testing.T) {
 	})
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://operator/tool-box/box-fn/proxy/fn-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" ||
+			if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" ||
 				headers[common.HeaderBKNConversationID] != "conv_lifecycle" || headers[common.HeaderBKNInteractionID] != "int_lifecycle" ||
 				headers[common.HeaderBKNParentOperationID] != "" {
 				t.Error("Function transport lost the lifecycle or supplied an unregistered parent")
@@ -138,7 +142,7 @@ func TestOpenAPIToolCarriesCallerCredentialToExecutionFactory(t *testing.T) {
 		interfaces.CallerRuntimeCredential{Authorization: "Bearer caller-token"})
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://operator/tool-box/box-1/proxy/tool-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" {
+			if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" || headers["Authorization"] != "Bearer caller-token" {
 				t.Fatalf("OpenAPI tool proxy headers = %#v", headers)
 			}
 			return http.StatusOK, []byte(`{"status_code":200,"body":{"ok":true}}`), nil
@@ -157,7 +161,9 @@ func TestBoxMetadataTypeRequiresToolMembership(t *testing.T) {
 	if kind, err := access.GetBoxMetadataType(t.Context(), "box-fn", "fn-1"); err != nil || kind != interfaces.ProxyTargetTypeFunction {
 		t.Fatalf("box kind = %q, %v", kind, err)
 	}
-	if _, err := access.GetBoxMetadataType(t.Context(), "box-fn", "other-tool"); err == nil { t.Fatal("tool outside box was accepted") }
+	if _, err := access.GetBoxMetadataType(t.Context(), "box-fn", "other-tool"); err == nil {
+		t.Fatal("tool outside box was accepted")
+	}
 }
 
 func TestExecuteLogicPropertyToolUsesProxyAsEffectivePrincipal(t *testing.T) {
@@ -173,7 +179,7 @@ func TestExecuteLogicPropertyToolUsesProxyAsEffectivePrincipal(t *testing.T) {
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(),
 		"http://operator/tool-box/box-1/proxy/tool-1", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" ||
+			if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" ||
 				headers[interfaces.HTTPHeaderBKNChildType] != interfaces.PermissionResourceTypeLogicProperty ||
 				headers[interfaces.HTTPHeaderBKNChildID] != "logic-binding-1" ||
 				headers[interfaces.HTTPHeaderBKNExecutionID] != "" {
@@ -318,9 +324,10 @@ func actionProxyContext(targetType, targetID string) context.Context {
 
 func assertActionProxyHeaders(t *testing.T, headers map[string]string, targetID string) {
 	t.Helper()
-	if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" ||
-		headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE] != interfaces.ProxyAccountTypeApp ||
-		headers[interfaces.HTTPHeaderBKNCallerID] != "caller-1" ||
+	if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" ||
+		headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE] != interfaces.ProxyAccountTypeApp ||
+		headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "caller-1" ||
+		headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE] != "user" ||
 		headers[interfaces.HTTPHeaderBKNKnowledgeID] != "kn-1" ||
 		headers[interfaces.HTTPHeaderBKNChildID] != "action-1" ||
 		headers[interfaces.HTTPHeaderBKNProxyVersion] != "8" ||

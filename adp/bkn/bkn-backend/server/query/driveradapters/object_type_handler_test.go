@@ -202,7 +202,7 @@ func TestObjectTypeSchemaIgnoresForgedProxyHeaders(t *testing.T) {
 		"/api/ontology-query/v1/knowledge-networks/kn-1/object-types/ot-1/schema", nil)
 	req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "forged-proxy")
 	req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, "app")
-	req.Header.Set(interfaces.HTTPHeaderBKNCallerID, "forged-caller")
+	req.Header.Set(interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID, "untrusted-proxy")
 	req.Header.Set(interfaces.HTTPHeaderBKNTargetID, "unbound-resource")
 	recorder := httptest.NewRecorder()
 	engine.ServeHTTP(recorder, req)

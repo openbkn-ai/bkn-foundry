@@ -52,7 +52,7 @@ func quotationResource(category string) *interfaces.VegaResource {
 func TestStrictValidationRefusesAMappedFieldTheResourceLacks(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
-	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).
 		Return(quotationResource("table"), nil)
 	service := &objectTypeService{vbs: vbs}
 
@@ -82,7 +82,7 @@ func TestStrictValidationAcceptsMappingsTheResourceCannotJudge(t *testing.T) {
 				// A table judges, so the mapping it holds is the one a table accepts.
 				properties = []*interfaces.DataProperty{mapped("project", "projectName")}
 			}
-			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).
 				Return(resource, nil)
 			service := &objectTypeService{vbs: vbs}
 
@@ -96,7 +96,7 @@ func TestStrictValidationAcceptsMappingsTheResourceCannotJudge(t *testing.T) {
 func TestUpdatingDataPropertiesChecksOnlyTheUpdatedMappings(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
-	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).
 		Return(quotationResource("table"), nil).Times(2)
 	service := &objectTypeService{vbs: vbs}
 	// A stored property went stale; updating another one must not be blocked by it.
@@ -119,7 +119,7 @@ func TestUpdatingDataPropertiesChecksOnlyTheUpdatedMappings(t *testing.T) {
 func TestUpdatingDataPropertiesSkipsTheCheckWhenTheResourceCannotBeRead(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
-	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_quotation", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).
 		Return(nil, errors.New("vega unavailable"))
 	service := &objectTypeService{vbs: vbs}
 

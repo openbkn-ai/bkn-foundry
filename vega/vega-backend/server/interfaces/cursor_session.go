@@ -17,13 +17,10 @@ import (
 type CursorSession struct {
 	mu sync.Mutex
 
-	ID        string
-	AccountID string
-	// QuotaOwnerID may be the trusted caller behind an internal access account.
-	// AccountID remains the authority for cursor continuation and close.
-	QuotaOwnerID string
-	CatalogID    string
-	ResourceIDs  []string
+	ID          string
+	Owner       AccountInfo
+	CatalogID   string
+	ResourceIDs []string
 
 	// Builder 通道保存结构化查询；物理名称、目标类型及版本在每次续页前复核。
 	SQLQuery            *sqlbuilder.SelectBuilder

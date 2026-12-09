@@ -901,7 +901,7 @@ func (rts *relationTypeService) DeleteRelationTypesByIDs(ctx context.Context, tx
 
 	for _, rtID := range rtIDs {
 		docid := interfaces.GenerateConceptDocuemtnID(knID, interfaces.MODULE_TYPE_RELATION_TYPE, rtID, branch)
-		err = rts.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docid)
+		err = rts.vbs.DeleteConceptDatasetDocumentByID(ctx, docid)
 		if err != nil {
 			logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 			span.SetStatus(codes.Error, "删除关系类概念索引失败")
@@ -1076,7 +1076,7 @@ func (rts *relationTypeService) InsertDatasetData(ctx context.Context, relationT
 		}
 	}
 
-	documents := make([]vega_backend.DatasetDocument, 0, len(relationTypes))
+	documents := make([]interfaces.DatasetDocument, 0, len(relationTypes))
 	for _, relationType := range relationTypes {
 		docid := interfaces.GenerateConceptDocuemtnID(relationType.KNID, interfaces.MODULE_TYPE_RELATION_TYPE,
 			relationType.RTID, relationType.Branch)
@@ -1092,7 +1092,7 @@ func (rts *relationTypeService) InsertDatasetData(ctx context.Context, relationT
 		}
 		documents = append(documents, document)
 	}
-	if err := vega_backend.WriteDatasetDocuments(ctx, rts.vbs, interfaces.BKN_DATASET_ID, documents); err != nil {
+	if err := rts.vbs.WriteConceptDatasetDocuments(ctx, documents); err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		span.SetStatus(codes.Error, "关系类概念索引写入失败")
 		return err
@@ -1243,7 +1243,7 @@ func (rts *relationTypeService) SearchRelationTypes(ctx context.Context,
 				},
 				NeedTotal: true,
 			}
-			datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+			datasetResp, err := rts.vbs.QueryConceptDatasetData(ctx, params)
 			if err != nil {
 				logger.Errorf("QueryDatasetData error: %s", err.Error())
 				span.SetStatus(codes.Error, "业务知识网络关系类检索查询总数失败")
@@ -1288,7 +1288,7 @@ func (rts *relationTypeService) SearchRelationTypes(ctx context.Context,
 			NeedTotal:       true,
 			Sort:            sort,
 		}
-		datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		datasetResp, err := rts.vbs.QueryConceptDatasetData(ctx, params)
 		if err != nil {
 			logger.Errorf("QueryResourceData error: %s", err.Error())
 			span.SetStatus(codes.Error, "业务知识网络关系类检索查询失败")
@@ -1372,7 +1372,7 @@ func (rts *relationTypeService) GetTotal(ctx context.Context, filterCondition ma
 		},
 		NeedTotal: true,
 	}
-	datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+	datasetResp, err := rts.vbs.QueryConceptDatasetData(ctx, params)
 	if err != nil {
 		span.SetStatus(codes.Error, "Search total documents count failed")
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_RelationType_InternalError).
@@ -1580,10 +1580,8 @@ func (rts *relationTypeService) validateDependency(ctx context.Context, tx *sql.
 			}
 			lookupCtx := interfaces.WithDependencyBindingScope(ctx, relationType.KNID,
 				interfaces.MODULE_TYPE_RELATION_TYPE, relationType.RTID)
-			_, controlledLookup := interfaces.VerifiedDependencyAccount(lookupCtx, "resource", mappingRules.BackingDataSource.ID,
-				interfaces.OPERATION_TYPE_QUERY_DATA)
-			res, err := rts.vbs.GetResourceSchema(lookupCtx, mappingRules.BackingDataSource.ID,
-				interfaces.OPERATION_TYPE_QUERY_DATA)
+			res, controlledLookup, err := logics.ReadDependencyResourceSchema(lookupCtx, rts.vbs,
+				mappingRules.BackingDataSource.ID, interfaces.OPERATION_TYPE_QUERY_DATA)
 			if err != nil {
 				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.RelationType.InvalidParameter.Detail.BackingDataSourceNotFound", map[string]any{"resource": mappingRules.BackingDataSource.ID})
 				if renderErr != nil {

@@ -44,7 +44,7 @@ func (v *scriptedVega) GetResourceSchema(context.Context, string) (*interfaces.R
 	return &interfaces.ResourceSchemaResponse{}, nil
 }
 
-func (v *scriptedVega) CloseResourceDataCursor(_ context.Context, _, cursor string) error {
+func (v *scriptedVega) CloseResourceDataCursor(_ context.Context, cursor string) error {
 	v.closed = append(v.closed, cursor)
 	return nil
 }

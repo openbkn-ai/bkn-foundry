@@ -114,11 +114,10 @@ func (ots *objectTypeService) validateObjectTypeStrictExternalDeps(ctx context.C
 		case interfaces.DATA_SOURCE_TYPE_RESOURCE:
 			lookupCtx := interfaces.WithDependencyBindingScope(ctx, objectType.KNID,
 				interfaces.MODULE_TYPE_OBJECT_TYPE, objectType.OTID)
-			_, controlledLookup := interfaces.VerifiedDependencyAccount(lookupCtx, "resource", objectType.DataSource.ID,
-				interfaces.OPERATION_TYPE_VIEW_DETAIL)
-			res, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+			res, controlledLookup, err := logics.ReadDependencyResourceSchema(lookupCtx, ots.vbs,
+				objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
 			if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden &&
-				!interfaces.HasVerifiedDependencySources(lookupCtx) && objectType.OTID != "" &&
+				!controlledLookup && objectType.OTID != "" &&
 				ots.canReadMappingSchemaByProxy(ctx, objectType.KNID, objectType.Branch) {
 				// A mapping edit can validate its saved binding through the same schema read as
 				// the editor. A proposed replacement still needs the caller's own resource access.
@@ -904,7 +903,7 @@ func (ots *objectTypeService) GetObjectTypeMappingSchema(ctx context.Context, kn
 	if err != nil {
 		return nil, err
 	}
-	resource, err := ots.vbs.GetResourceSchema(ctx, bound.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	resource, err := ots.vbs.GetResourceSchema(ctx, bound.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL, false)
 	userScoped := true
 	if kind, _ := logics.DependencyErrorKind(err); kind == interfaces.DependencyForbidden {
 		resource, err = ots.readMappingSchemaByProxy(ctx, bound)
@@ -967,8 +966,11 @@ func (ots *objectTypeService) readMappingSchemaByProxy(ctx context.Context, boun
 	}
 	// Drafts can reuse only the exact binding already in the synchronized published snapshot.
 	binding := interfaces.KNProxyBinding{
-		ChildType: interfaces.MODULE_TYPE_OBJECT_TYPE, ChildID: bound.OTID,
-		TargetType: proxyTargetTypeResource, TargetID: bound.DataSource.ID, Operation: interfaces.OPERATION_TYPE_VIEW_DETAIL,
+		ChildType:  interfaces.MODULE_TYPE_OBJECT_TYPE,
+		ChildID:    bound.OTID,
+		TargetType: proxyTargetTypeResource,
+		TargetID:   bound.DataSource.ID,
+		Operation:  interfaces.OPERATION_TYPE_VIEW_DETAIL,
 	}
 	mapping, resolved, err := ots.knProxyResolver().ResolveKNProxyBindings(ctx, bound.KNID, []interfaces.KNProxyBinding{binding})
 	if err != nil {
@@ -987,8 +989,8 @@ func (ots *objectTypeService) readMappingSchemaByProxy(ctx context.Context, boun
 		return nil, denied
 	}
 	proxy := interfaces.AccountInfo{ID: mapping.ProxyAccountID, Type: mapping.ProxyAccountType}
-	resource, err := ots.vbs.GetResourceSchema(context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, proxy),
-		binding.TargetID, binding.Operation)
+	proxyCtx := interfaces.WithProxyAccount(ctx, proxy)
+	resource, err := ots.vbs.GetResourceSchema(proxyCtx, binding.TargetID, binding.Operation, true)
 	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
 	logger.Infof("KN proxy mapping schema read: caller_id=%s kn_id=%s object_type_id=%s proxy_account_id=%s resource_id=%s error=%s",
 		caller.ID, bound.KNID, bound.OTID, proxy.ID, binding.TargetID, common.SafeErrorSummary(err))
@@ -1633,7 +1635,8 @@ func (ots *objectTypeService) checkUpdatedMappedFields(ctx context.Context, obje
 	}
 	lookupCtx := interfaces.WithDependencyBindingScope(ctx, objectType.KNID,
 		interfaces.MODULE_TYPE_OBJECT_TYPE, objectType.OTID)
-	resource, err := ots.vbs.GetResourceSchema(lookupCtx, objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	resource, _, err := logics.ReadDependencyResourceSchema(lookupCtx, ots.vbs,
+		objectType.DataSource.ID, interfaces.OPERATION_TYPE_VIEW_DETAIL)
 	if err != nil || resource == nil {
 		otellog.LogWarn(ctx, fmt.Sprintf("Object type [%s]'s mapped fields were not checked: its resource %s could not be read",
 			objectType.OTID, objectType.DataSource.ID))
@@ -1768,7 +1771,7 @@ func (ots *objectTypeService) DeleteObjectTypesByIDs(ctx context.Context, tx *sq
 
 	for _, otID := range otIDs {
 		docid := interfaces.GenerateConceptDocuemtnID(knID, interfaces.MODULE_TYPE_OBJECT_TYPE, otID, branch)
-		err = ots.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docid)
+		err = ots.vbs.DeleteConceptDatasetDocumentByID(ctx, docid)
 		if err != nil {
 			logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 			span.SetStatus(codes.Error, "删除对象类概念索引失败")
@@ -2067,7 +2070,7 @@ func (ots *objectTypeService) InsertDatasetData(ctx context.Context, objectTypes
 		}
 	}
 
-	documents := make([]vega_backend.DatasetDocument, 0, len(objectTypes))
+	documents := make([]interfaces.DatasetDocument, 0, len(objectTypes))
 	for _, objectType := range objectTypes {
 		docid := interfaces.GenerateConceptDocuemtnID(objectType.KNID, interfaces.MODULE_TYPE_OBJECT_TYPE,
 			objectType.OTID, objectType.Branch)
@@ -2099,7 +2102,7 @@ func (ots *objectTypeService) InsertDatasetData(ctx context.Context, objectTypes
 		}
 		documents = append(documents, document)
 	}
-	if err := vega_backend.WriteDatasetDocuments(ctx, ots.vbs, interfaces.BKN_DATASET_ID, documents); err != nil {
+	if err := ots.vbs.WriteConceptDatasetDocuments(ctx, documents); err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		span.SetStatus(codes.Error, "对象类概念索引写入失败")
 		return err
@@ -2246,7 +2249,7 @@ func (ots *objectTypeService) SearchObjectTypes(ctx context.Context,
 				},
 				NeedTotal: true,
 			}
-			datasetResp, err := ots.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+			datasetResp, err := ots.vbs.QueryConceptDatasetData(ctx, params)
 			if err != nil {
 				logger.Errorf("QueryDatasetData error: %s", err.Error())
 				span.SetStatus(codes.Error, "业务知识网络对象类检索查询总数失败")
@@ -2291,7 +2294,7 @@ func (ots *objectTypeService) SearchObjectTypes(ctx context.Context,
 			NeedTotal:       false,
 			Sort:            sort,
 		}
-		datasetResp, err := ots.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		datasetResp, err := ots.vbs.QueryConceptDatasetData(ctx, params)
 		if err != nil {
 			logger.Errorf("QueryResourceData error: %s", err.Error())
 			span.SetStatus(codes.Error, "业务知识网络对象类检索查询失败")
@@ -2462,7 +2465,7 @@ func (ots *objectTypeService) fetchObjectTypeResources(ctx context.Context,
 	refused := map[string]struct{}{}
 	for start := 0; start < len(ids); start += vegaResourceBatchSize {
 		batch := ids[start:min(start+vegaResourceBatchSize, len(ids))]
-		found, err := ots.vbs.GetResourcesByIDs(ctx, batch)
+		found, err := ots.vbs.GetResourcesByIDs(ctx, batch, false)
 		if err != nil {
 			otellog.LogWarn(ctx, fmt.Sprintf("Batch read of %d vega resources failed, reading them one by one, error: %v",
 				len(batch), err))
@@ -2565,6 +2568,7 @@ func (ots *objectTypeService) readRefusedResourcesByProxy(ctx context.Context, o
 			continue
 		}
 		proxy := interfaces.AccountInfo{ID: mapping.ProxyAccountID, Type: mapping.ProxyAccountType}
+		proxyCtx := interfaces.WithProxyAccount(ctx, proxy)
 
 		// Only a binding this request asked about may be read, whatever the resolver answered.
 		var resourceIDs []string
@@ -2587,8 +2591,7 @@ func (ots *objectTypeService) readRefusedResourcesByProxy(ctx context.Context, o
 
 		for start := 0; start < len(resourceIDs); start += vegaResourceBatchSize {
 			batch := resourceIDs[start:min(start+vegaResourceBatchSize, len(resourceIDs))]
-			found, err := ots.vbs.GetResourcesByIDsAs(ctx, proxy, batch)
-			// Vega's own audit names only the proxy account; this line keeps who the read was for.
+			found, err := ots.vbs.GetResourcesByIDs(proxyCtx, batch, true)
 			if err != nil {
 				logger.Infof("KN proxy resource read: caller_id=%s kn_id=%s proxy_account_id=%s resource_ids=%v result=failed error=%s",
 					caller.ID, knID, proxy.ID, batch, common.SafeErrorSummary(err))
@@ -2882,7 +2885,7 @@ func (ots *objectTypeService) GetTotal(ctx context.Context, filterCondition map[
 		},
 		NeedTotal: true,
 	}
-	datasetResp, err := ots.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+	datasetResp, err := ots.vbs.QueryConceptDatasetData(ctx, params)
 	if err != nil {
 		span.SetStatus(codes.Error, "Search total documents count failed")
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_ObjectType_InternalError).

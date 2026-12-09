@@ -90,6 +90,23 @@ func TestPermissionServiceImplCheckPermission(t *testing.T) {
 		assert.Equal(t, interfaces.OPERATION_TYPE_MODIFY, request.Checks[0].Operation)
 	})
 
+	t.Run("proxy denial is final and preserves the original caller", func(t *testing.T) {
+		access := vmock.NewMockPermissionAccess(gomock.NewController(t))
+		svc := &PermissionServiceImpl{pa: access}
+		caller := interfaces.AccountInfo{ID: "caller", Type: interfaces.ACCESSOR_TYPE_USER}
+		ctx := interfaces.WithProxyAccount(contextWithAccount(caller.ID, caller.Type), interfaces.AccountInfo{ID: "proxy", Type: "app"})
+		resource := interfaces.PermissionResource{ID: "resource-1", Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE}
+		operation := interfaces.OPERATION_TYPE_QUERY_DATA
+		access.EXPECT().CheckPermissions(gomock.Any(), interfaces.PermissionChecksRequest{
+			AccessorID: "proxy",
+			Checks:     []interfaces.PermissionRequirement{{Resource: resource, Operation: operation}},
+		}).Return(interfaces.PermissionChecksResponse{Results: []interfaces.PermissionCheckResult{{
+			ResourceID: resource.ID, ResourceType: resource.Type, Operation: operation, Allowed: false,
+		}}}, nil)
+		assertHTTPStatus(t, svc.CheckPermission(ctx, resource, []string{operation}), http.StatusForbidden)
+		assert.Equal(t, caller, ctx.Value(interfaces.ACCOUNT_INFO_KEY))
+	})
+
 	const diagnostic = "synthetic-private-dependency"
 	const dependencyURL = "http://" + diagnostic + ".invalid"
 	unknownError := errors.New(diagnostic)

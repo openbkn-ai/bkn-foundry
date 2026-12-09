@@ -72,13 +72,15 @@ func Test_knowledgeNetworkService_UpdateKN_RewritesOtherBranchDocuments(t *testi
 		written := map[string]map[string]any{}
 		writes := map[string]int{}
 		failOn := ""
-		vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, docID string, doc map[string]any) error {
-				writes[docID]++
-				if docID == failOn {
+		vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, documents []interfaces.DatasetDocument) error {
+				So(documents, ShouldHaveLength, 1)
+				document := documents[0]
+				writes[document.ID]++
+				if document.ID == failOn {
 					return errors.New("vega unavailable")
 				}
-				written[docID] = doc
+				written[document.ID] = document.Document
 				return nil
 			}).AnyTimes()
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)

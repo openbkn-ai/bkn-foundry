@@ -69,15 +69,15 @@ func TestConceptSyncerQueryAllDatasetEntriesUsesCursor(t *testing.T) {
 	filter := map[string]any{"field": "module_type"}
 
 	gomock.InOrder(
-		vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+		vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 				if params.Paging.Mode != "cursor" || params.Paging.Limit != 1000 || len(params.Sort) != 1 || params.Sort[0].Field != "id" {
 					t.Fatalf("unexpected initial paging request: %#v", params)
 				}
 				return &interfaces.DatasetQueryResponse{Entries: []map[string]any{{"id": "1"}}, Paging: &interfaces.ResourceDataPagingResult{NextCursor: &nextCursor}}, nil
 			}),
-		vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+		vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
+			DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 				if params.Paging.Cursor != nextCursor {
 					t.Fatalf("unexpected continuation request: %#v", params)
 				}
@@ -120,7 +120,7 @@ func TestConceptSyncer_handleKNs(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			err := cs.handleKNs()
 			So(err, ShouldBeNil)
@@ -153,10 +153,10 @@ func TestConceptSyncer_handleKNs(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(datasetResp, nil)
 			// 3. handleKnowledgeNetwork calls several getAllXXXFromDatasetByKnID methods.
 			// Each calls QueryResourceData.
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil).Times(4)
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(datasetResp, nil).Times(4)
 
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
@@ -164,7 +164,7 @@ func TestConceptSyncer_handleKNs(t *testing.T) {
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(map[string]*interfaces.ConceptGroup{}, nil)
 
 			kna.EXPECT().UpdateKNDetail(ctx, nil, knID, branch, gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.handleKNs()
 			So(err, ShouldBeNil)
@@ -188,8 +188,8 @@ func TestConceptSyncer_handleKNs(t *testing.T) {
 				{"id": "kn1", "branch": "main", "update_time": int64(100)},
 				{"id": "kn1", "branch": "dev", "update_time": int64(200)},
 			}
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).
-				DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 					if params.FilterCondition["field"] == "module_type" {
 						return &interfaces.DatasetQueryResponse{Entries: docs}, nil
 					}
@@ -216,7 +216,7 @@ func TestConceptSyncer_handleKNs(t *testing.T) {
 
 		Convey("Failed to get knowledge networks from dataset", func() {
 			kna.EXPECT().GetAllKNs(ctx).Return([]*interfaces.KN{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			err := cs.handleKNs()
 			So(err, ShouldNotBeNil)
@@ -267,14 +267,14 @@ func TestConceptSyncer_handleKnowledgeNetwork(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil).Times(4)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(4)
 
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(map[string]*interfaces.ConceptGroup{}, nil)
 
 			kna.EXPECT().UpdateKNDetail(ctx, nil, knID, branch, gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.handleKnowledgeNetwork(ctx, kn, true)
 			So(err, ShouldBeNil)
@@ -285,7 +285,7 @@ func TestConceptSyncer_handleKnowledgeNetwork(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil).Times(4)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(4)
 
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
@@ -343,8 +343,8 @@ func TestConceptSyncer_handleObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			simpleItems, needUpdate, err := cs.handleObjectTypes(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -403,8 +403,8 @@ func TestConceptSyncer_handleRelationTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			simpleItems, needUpdate, err := cs.handleRelationTypes(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -464,8 +464,8 @@ func TestConceptSyncer_handleActionTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			simpleItems, needUpdate, err := cs.handleActionTypes(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -521,8 +521,8 @@ func TestConceptSyncer_handleConceptGroups(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			simpleItems, needUpdate, err := cs.handleConceptGroups(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -569,14 +569,14 @@ func TestConceptSyncer_insertDatasetDataForKN(t *testing.T) {
 		}
 
 		Convey("Success inserting KN data", func() {
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForKN(ctx, kn)
 			So(err, ShouldBeNil)
 		})
 
 		Convey("Failed to insert KN data", func() {
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error"))
 
 			err := cs.insertDatasetDataForKN(ctx, kn)
 			So(err, ShouldNotBeNil)
@@ -594,8 +594,9 @@ func TestConceptSyncer_insertDatasetDataForKN(t *testing.T) {
 			fullKN.ObjectMetrics = []*interfaces.ObjectMetricRecordV1{{}}
 
 			var written map[string]any
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, _, _ string, doc map[string]any) error {
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, document interfaces.DatasetDocument) error {
+					doc := document.Document
 					written = doc
 					return nil
 				})
@@ -633,7 +634,7 @@ func TestConceptSyncer_getAllKNsFromDataset(t *testing.T) {
 				Entries: []map[string]any{entry},
 			}
 
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(datasetResp, nil)
 
 			kns, err := cs.getAllKNsFromDataset(ctx)
 			So(err, ShouldBeNil)
@@ -641,7 +642,7 @@ func TestConceptSyncer_getAllKNsFromDataset(t *testing.T) {
 		})
 
 		Convey("Failed to query KNs", func() {
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, err := cs.getAllKNsFromDataset(ctx)
 			So(err, ShouldNotBeNil)
@@ -655,7 +656,7 @@ func TestConceptSyncer_getAllKNsFromDataset(t *testing.T) {
 				Entries: []map[string]any{entry},
 			}
 
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(datasetResp, nil)
 
 			_, err := cs.getAllKNsFromDataset(ctx)
 			So(err, ShouldNotBeNil)
@@ -702,7 +703,7 @@ func TestConceptSyncer_insertDatasetDataForKN_WithVector(t *testing.T) {
 		Convey("Success inserting KN data with vector\n", func() {
 			mfs.EXPECT().GetDefaultModel(ctx).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil).AnyTimes()
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil).AnyTimes()
 
 			err := cs.insertDatasetDataForKN(ctx, kn)
 			So(err, ShouldBeNil)
@@ -726,7 +727,7 @@ func TestConceptSyncer_insertDatasetDataForKN_WithVector(t *testing.T) {
 		Convey("Failed when InsertData returns error\n", func() {
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil).AnyTimes()
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error")).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error")).AnyTimes()
 
 			err := cs.insertDatasetDataForKN(ctx, kn)
 			So(err, ShouldNotBeNil)
@@ -772,7 +773,9 @@ func TestConceptSyncer_insertDatasetDataForObjectTypes(t *testing.T) {
 			}
 
 			expectedDocID := interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_OBJECT_TYPE, "ot1", interfaces.MAIN_BRANCH)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, expectedDocID, gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Cond(func(document interfaces.DatasetDocument) bool {
+				return document.ID == expectedDocID
+			})).Return(nil)
 
 			err := cs.insertDatasetDataForObjectTypes(ctx, objectTypes)
 			So(err, ShouldBeNil)
@@ -790,7 +793,7 @@ func TestConceptSyncer_insertDatasetDataForObjectTypes(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error"))
 
 			err := cs.insertDatasetDataForObjectTypes(ctx, objectTypes)
 			So(err, ShouldNotBeNil)
@@ -842,7 +845,7 @@ func TestConceptSyncer_insertDatasetDataForObjectTypes_WithVector(t *testing.T) 
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil).AnyTimes()
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil).AnyTimes()
 
 			err := cs.insertDatasetDataForObjectTypes(ctx, objectTypes)
 			So(err, ShouldBeNil)
@@ -944,7 +947,7 @@ func TestConceptSyncer_insertDatasetDataForRelationTypes(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForRelationTypes(ctx, relationTypes)
 			So(err, ShouldBeNil)
@@ -962,7 +965,7 @@ func TestConceptSyncer_insertDatasetDataForRelationTypes(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error"))
 
 			err := cs.insertDatasetDataForRelationTypes(ctx, relationTypes)
 			So(err, ShouldNotBeNil)
@@ -1014,7 +1017,7 @@ func TestConceptSyncer_insertDatasetDataForRelationTypes_WithVector(t *testing.T
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForRelationTypes(ctx, relationTypes)
 			So(err, ShouldBeNil)
@@ -1116,7 +1119,7 @@ func TestConceptSyncer_insertDatasetDataForActionTypes(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForActionTypes(ctx, actionTypes)
 			So(err, ShouldBeNil)
@@ -1134,7 +1137,7 @@ func TestConceptSyncer_insertDatasetDataForActionTypes(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error"))
 
 			err := cs.insertDatasetDataForActionTypes(ctx, actionTypes)
 			So(err, ShouldNotBeNil)
@@ -1186,7 +1189,7 @@ func TestConceptSyncer_insertDatasetDataForActionTypes_WithVector(t *testing.T) 
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForActionTypes(ctx, actionTypes)
 			So(err, ShouldBeNil)
@@ -1286,7 +1289,7 @@ func TestConceptSyncer_insertDatasetDataForConceptGroups(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForConceptGroups(ctx, conceptGroups)
 			So(err, ShouldBeNil)
@@ -1302,7 +1305,7 @@ func TestConceptSyncer_insertDatasetDataForConceptGroups(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("opensearch error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("opensearch error"))
 
 			err := cs.insertDatasetDataForConceptGroups(ctx, conceptGroups)
 			So(err, ShouldNotBeNil)
@@ -1352,7 +1355,7 @@ func TestConceptSyncer_insertDatasetDataForConceptGroups_WithVector(t *testing.T
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil)
 
 			err := cs.insertDatasetDataForConceptGroups(ctx, conceptGroups)
 			So(err, ShouldBeNil)
@@ -1437,7 +1440,7 @@ func TestConceptSyncer_getAllObjectTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			objectTypes, err := cs.getAllObjectTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -1445,7 +1448,7 @@ func TestConceptSyncer_getAllObjectTypesFromDatasetByKnID(t *testing.T) {
 		})
 
 		Convey("Failed to search object types\n", func() {
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, err := cs.getAllObjectTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1461,7 +1464,7 @@ func TestConceptSyncer_getAllObjectTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			_, err := cs.getAllObjectTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1495,7 +1498,7 @@ func TestConceptSyncer_getAllRelationTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			relationTypes, err := cs.getAllRelationTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -1503,7 +1506,7 @@ func TestConceptSyncer_getAllRelationTypesFromDatasetByKnID(t *testing.T) {
 		})
 
 		Convey("Failed to search relation types\n", func() {
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, err := cs.getAllRelationTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1519,7 +1522,7 @@ func TestConceptSyncer_getAllRelationTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			_, err := cs.getAllRelationTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1553,7 +1556,7 @@ func TestConceptSyncer_getAllActionTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			actionTypes, err := cs.getAllActionTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -1561,7 +1564,7 @@ func TestConceptSyncer_getAllActionTypesFromDatasetByKnID(t *testing.T) {
 		})
 
 		Convey("Failed to search action types\n", func() {
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, err := cs.getAllActionTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1577,7 +1580,7 @@ func TestConceptSyncer_getAllActionTypesFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			_, err := cs.getAllActionTypesFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1611,7 +1614,7 @@ func TestConceptSyncer_getAllConceptGroupsFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			conceptGroups, err := cs.getAllConceptGroupsFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldBeNil)
@@ -1619,7 +1622,7 @@ func TestConceptSyncer_getAllConceptGroupsFromDatasetByKnID(t *testing.T) {
 		})
 
 		Convey("Failed to search concept groups\n", func() {
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, err := cs.getAllConceptGroupsFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1635,7 +1638,7 @@ func TestConceptSyncer_getAllConceptGroupsFromDatasetByKnID(t *testing.T) {
 				TotalCount: new(int64(1)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(response, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(response, nil)
 
 			_, err := cs.getAllConceptGroupsFromDatasetByKnID(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1683,7 +1686,7 @@ func TestConceptSyncer_handleKnowledgeNetwork_Errors(t *testing.T) {
 
 		Convey("Failed to handle relation types\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(nil, errors.New("db error"))
 
 			err := cs.handleKnowledgeNetwork(ctx, kn, true)
@@ -1692,7 +1695,7 @@ func TestConceptSyncer_handleKnowledgeNetwork_Errors(t *testing.T) {
 
 		Convey("Failed to handle action types\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(2)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(2)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(nil, errors.New("db error"))
 
@@ -1702,7 +1705,7 @@ func TestConceptSyncer_handleKnowledgeNetwork_Errors(t *testing.T) {
 
 		Convey("Failed to handle concept groups\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(3)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(3)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(nil, errors.New("db error"))
@@ -1713,7 +1716,7 @@ func TestConceptSyncer_handleKnowledgeNetwork_Errors(t *testing.T) {
 
 		Convey("Failed to update KN detail\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(4)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(4)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(map[string]*interfaces.ConceptGroup{}, nil)
@@ -1725,12 +1728,12 @@ func TestConceptSyncer_handleKnowledgeNetwork_Errors(t *testing.T) {
 
 		Convey("Failed to insert dataset data for KN\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(4)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil).Times(4)
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(map[string]*interfaces.ConceptGroup{}, nil)
 			kna.EXPECT().UpdateKNDetail(ctx, nil, knID, branch, gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("dataset error"))
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("dataset error"))
 
 			err := cs.handleKnowledgeNetwork(ctx, kn, true)
 			So(err, ShouldNotBeNil)
@@ -1764,7 +1767,7 @@ func TestConceptSyncer_handleObjectTypes_Errors(t *testing.T) {
 
 		Convey("Failed to get object types from dataset\n", func() {
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ObjectType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, _, err := cs.handleObjectTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1782,8 +1785,8 @@ func TestConceptSyncer_handleObjectTypes_Errors(t *testing.T) {
 			}
 
 			ota.EXPECT().GetAllObjectTypesByKnID(ctx, knID, branch).Return(objectTypes, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("dataset error"))
 
 			_, _, err := cs.handleObjectTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1817,7 +1820,7 @@ func TestConceptSyncer_handleRelationTypes_Errors(t *testing.T) {
 
 		Convey("Failed to get relation types from dataset\n", func() {
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.RelationType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, _, err := cs.handleRelationTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1835,8 +1838,8 @@ func TestConceptSyncer_handleRelationTypes_Errors(t *testing.T) {
 			}
 
 			rta.EXPECT().GetAllRelationTypesByKnID(ctx, knID, branch).Return(relationTypes, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("dataset error"))
 
 			_, _, err := cs.handleRelationTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1870,7 +1873,7 @@ func TestConceptSyncer_handleActionTypes_Errors(t *testing.T) {
 
 		Convey("Failed to get action types from dataset\n", func() {
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(map[string]*interfaces.ActionType{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, _, err := cs.handleActionTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1888,8 +1891,8 @@ func TestConceptSyncer_handleActionTypes_Errors(t *testing.T) {
 			}
 
 			ata.EXPECT().GetAllActionTypesByKnID(ctx, knID, branch).Return(actionTypes, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("dataset error"))
 
 			_, _, err := cs.handleActionTypes(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1923,7 +1926,7 @@ func TestConceptSyncer_handleConceptGroups_Errors(t *testing.T) {
 
 		Convey("Failed to get concept groups from dataset\n", func() {
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(map[string]*interfaces.ConceptGroup{}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(nil, errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, errors.New("dataset error"))
 
 			_, _, err := cs.handleConceptGroups(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
@@ -1939,11 +1942,20 @@ func TestConceptSyncer_handleConceptGroups_Errors(t *testing.T) {
 			}
 
 			cga.EXPECT().GetAllConceptGroupsByKnID(ctx, knID, branch).Return(conceptGroups, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(errors.New("dataset error"))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{}, TotalCount: new(int64(0))}, nil)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(errors.New("dataset error"))
 
 			_, _, err := cs.handleConceptGroups(ctx, knID, branch)
 			So(err, ShouldNotBeNil)
 		})
+	})
+}
+
+func conceptSyncAccount() gomock.Matcher {
+	return gomock.Cond(func(ctx context.Context) bool {
+		account, ok := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+		_, delegated := interfaces.ProxyAccountFromContext(ctx)
+		return ok && account.ID == interfaces.ADMIN_ACCOUNT_ID && account.Type == interfaces.ADMIN_ACCOUNT_TYPE &&
+			!delegated
 	})
 }

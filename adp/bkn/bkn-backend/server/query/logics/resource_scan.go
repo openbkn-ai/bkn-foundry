@@ -19,18 +19,18 @@ import (
 const resourceScanCursorTTL = 2 * time.Minute
 
 type resourceDataCursorCloser interface {
-	CloseResourceDataCursor(ctx context.Context, resourceID, cursor string) error
+	CloseResourceDataCursor(ctx context.Context, cursor string) error
 }
 
-// CloseResourceDataCursor releases a live scan cursor using its query identity.
-func CloseResourceDataCursor(ctx context.Context, vba interfaces.VegaBackendAccess, resourceID, cursor string) {
+// CloseResourceDataCursor releases a live scan cursor under the original caller's identity.
+func CloseResourceDataCursor(ctx context.Context, vba interfaces.VegaBackendAccess, cursor string) {
 	closer, ok := vba.(resourceDataCursorCloser)
 	if !ok || cursor == "" {
 		return
 	}
 	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	if err := closer.CloseResourceDataCursor(closeCtx, resourceID, cursor); err != nil {
+	if err := closer.CloseResourceDataCursor(closeCtx, cursor); err != nil {
 		logger.Warnf("Failed to close Vega resource cursor after scan")
 	}
 }
@@ -42,7 +42,7 @@ func ScanResourceData(ctx context.Context, vba interfaces.VegaBackendAccess, res
 	params interfaces.ResourceDataQueryParams,
 	visit func(rows []map[string]any) (bool, error)) error {
 	var nextCursor string
-	defer func() { CloseResourceDataCursor(ctx, vba, resourceID, nextCursor) }()
+	defer func() { CloseResourceDataCursor(ctx, vba, nextCursor) }()
 	params.Paging = interfaces.ResourceDataPagingRequest{
 		Mode: interfaces.ResourceDataPagingModeCursor, KeepAliveSec: int(resourceScanCursorTTL / time.Second),
 	}

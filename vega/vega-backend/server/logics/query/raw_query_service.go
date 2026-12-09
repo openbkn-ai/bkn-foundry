@@ -134,19 +134,26 @@ func (rqs *rawQueryService) Execute(ctx context.Context, req *interfaces.RawQuer
 	if req.IsContinuation() {
 		return rqs.executeCursorContinuation(ctx, req)
 	}
-	if req.Paging.Mode == interfaces.PagingModeCursor {
-		switch req.QueryFormat {
-		case interfaces.QueryFormatSQL:
-			return rqs.executeInitialSQLCursor(ctx, req)
-		case interfaces.QueryFormatDSL:
-			return rqs.executeInitialOpenSearchCursor(ctx, req)
-		}
-	}
 	switch req.QueryFormat {
 	case interfaces.QueryFormatSQL:
+		if req.Paging.Mode == interfaces.PagingModeCursor {
+			return rqs.executeInitialSQLCursor(ctx, req)
+		}
 		return rqs.executeInitialSQLQuery(ctx, req)
 	case interfaces.QueryFormatDSL:
-		return rqs.executeInitialDSLQuery(ctx, req)
+		var result *interfaces.RawQueryResponse
+		var err error
+		if req.Paging.Mode == interfaces.PagingModeCursor {
+			result, err = rqs.executeInitialOpenSearchCursor(ctx, req)
+		} else {
+			result, err = rqs.executeInitialDSLQuery(ctx, req)
+		}
+		if err != nil {
+			if resourceID := queryResourceID(req.Query); resourceID != "" {
+				err = withRawQueryErrorResources(err, []string{resourceID})
+			}
+		}
+		return result, err
 	}
 	return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
 		WithErrorDetails("unsupported raw query request")
@@ -178,13 +185,13 @@ func (rqs *rawQueryService) executeInitialSQLQuery(ctx context.Context, req *int
 			totalCount, err = rawQueryTotalCount(counted)
 		}
 		if err != nil {
-			return nil, err
+			return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 		}
 	}
 	options := &rawSQLBuildOptions{offset: req.Paging.Offset, limit: req.Paging.Limit, publicColumns: prepared.publicColumns}
 	result, err := rqs.executeSQLBuilder(ctx, prepared.catalog, prepared.builder, options, req.QueryTimeoutSec)
 	if err != nil {
-		return nil, err
+		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 	}
 	if req.NeedTotal {
 		result.TotalCount = &totalCount
@@ -204,7 +211,7 @@ func (rqs *rawQueryService) executeInitialSQLCursor(ctx context.Context,
 		return nil, err
 	}
 	session, err := rawQueryCursorSessions.create(
-		accountIDFromContext(ctx),
+		cursorOwner(ctx),
 		prepared.catalog.ID,
 		prepared.resourceIDs,
 		req.Paging.Limit,
@@ -212,7 +219,7 @@ func (rqs *rawQueryService) executeInitialSQLCursor(ctx context.Context,
 		req.QueryTimeoutSec,
 	)
 	if err != nil {
-		return nil, cursorSessionCreateError(ctx, err)
+		return nil, withRawQueryErrorResources(cursorSessionCreateError(ctx, err), prepared.resourceIDs)
 	}
 	session.Lock()
 	defer session.Unlock()
@@ -227,7 +234,7 @@ func (rqs *rawQueryService) executeInitialSQLCursor(ctx context.Context,
 
 	if err := rqs.openSQLBuilderCursor(ctx, session, prepared.catalog); err != nil {
 		rawQueryCursorSessions.remove(session.ID)
-		return nil, err
+		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 	}
 	result, err := rqs.executeSQLCursorPage(ctx, session, prepared.warnings)
 	if err != nil {
@@ -235,33 +242,30 @@ func (rqs *rawQueryService) executeInitialSQLCursor(ctx context.Context,
 		// session. Do not retain it until idle expiry.
 		rawQueryCursorSessions.remove(session.ID)
 	}
-	return result, err
+	return result, withRawQueryErrorResources(err, prepared.resourceIDs)
 }
 
 func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
-	session, ok := rawQueryCursorSessions.acquire(req.Paging.Cursor)
-	if !ok || session.ResourceDataParams != nil {
-		if ok {
-			rawQueryCursorSessions.release(session)
-		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_InvalidParameter).
-			WithErrorDetails("cursor not found or expired")
+	session, err := rawQueryCursorSessions.acquireForOwner(req.Paging.Cursor, cursorOwner(ctx), "")
+	if errors.Is(err, errCursorSessionForbidden) {
+		return nil, cursorOwnerMismatch(ctx)
+	}
+	if errors.Is(err, errCursorSessionBusy) {
+		return nil, cursorInUseError(ctx)
+	}
+	if err != nil {
+		return nil, cursorNotFoundError(ctx)
 	}
 	defer rawQueryCursorSessions.release(session)
-	if session.AccountID != accountIDFromContext(ctx) {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
-			WithErrorDetails("cursor does not belong to the current account")
-	}
 	if err := validateCursorResourceBinding(ctx, session, req); err != nil {
-		return nil, err
+		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	queryCtx, cancel := queryExecutionContext(ctx, session.QueryTimeoutSec)
 	defer cancel()
 	var catalog *interfaces.Catalog
 	var resource *interfaces.Resource
 	var warnings []string
-	var err error
 	if session.QueryFormat == interfaces.QueryFormatSQL && session.SQLSourceValidator != nil {
 		catalog, warnings, err = rqs.prepareSQLCursorSources(queryCtx, session)
 	} else if session.QueryFormat == interfaces.QueryFormatDSL {
@@ -281,34 +285,37 @@ func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	}
 	if err != nil {
 		invalidateSourceCursor(session, err)
-		return nil, err
+		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if catalog.ID != session.CatalogID {
 		if session.QueryFormat == interfaces.QueryFormatSQL || session.ReadSession != nil {
 			rawQueryCursorSessions.remove(session.ID)
 		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_ExecuteFailed).
+		err := httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("cursor catalog changed")
+		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if session.QueryFormat == interfaces.QueryFormatSQL {
 		if err := rqs.validateSQLBuilderCursor(queryCtx, session, catalog); err != nil {
 			invalidateSourceCursor(session, err)
-			return nil, err
+			return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 		}
 	}
+	var result *interfaces.RawQueryResponse
 	switch session.QueryFormat {
 	case interfaces.QueryFormatSQL:
-		return rqs.executeSQLCursorPage(queryCtx, session, warnings)
+		result, err = rqs.executeSQLCursorPage(queryCtx, session, warnings)
 	case interfaces.QueryFormatDSL:
 		if session.ReadSession != nil && (catalog.UpdateTime != session.CatalogUpdateTime || catalog.ConnectorType != session.ConnectorType) {
 			rawQueryCursorSessions.remove(session.ID)
-			return nil, sqlBuilderCursorChanged(ctx)
+			return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), session.ResourceIDs)
 		}
-		return rqs.executeOpenSearchCursorPage(queryCtx, session, catalog, resource, warnings)
+		result, err = rqs.executeOpenSearchCursorPage(queryCtx, session, catalog, resource, warnings)
 	default:
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+		err = httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("cursor has unsupported query format")
 	}
+	return result, withRawQueryErrorResources(err, session.ResourceIDs)
 }
 
 func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session *interfaces.CursorSession) (*interfaces.Catalog, []string, error) {
@@ -365,18 +372,20 @@ func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces
 	}
 	resources, warnings, err := rqs.queryResources(ctx, resourceIDs)
 	if err != nil {
-		return nil, err
+		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
 	for _, resource := range resources {
 		if resource.Category == interfaces.ResourceCategoryLogicalView {
-			return rqs.prepareExtendedSQLBuilder(ctx, parsed, resourceIDs, resources, warnings)
+			prepared, err := rqs.prepareExtendedSQLBuilder(ctx, parsed, resourceIDs, resources, warnings)
+			return prepared, withRawQueryErrorResources(err, resourceIDs)
 		}
 	}
 	catalog, err := rqs.catalogForQueryResources(ctx, resources)
 	if err != nil {
-		return nil, err
+		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
-	return rqs.prepareSQLBuilder(ctx, parsed, catalog, resourceIDs, warnings)
+	prepared, err := rqs.prepareSQLBuilder(ctx, parsed, catalog, resourceIDs, warnings)
+	return prepared, withRawQueryErrorResources(err, resourceIDs)
 }
 
 func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *interfaces.CursorSession,
@@ -411,14 +420,6 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 	return withExecutedResourceIDs(result, session.ResourceIDs), nil
 }
 
-func accountIDFromContext(ctx context.Context) string {
-	account, ok := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	if !ok {
-		return ""
-	}
-	return account.ID
-}
-
 func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
 	queryCtx, cancel := queryExecutionContext(ctx, req.QueryTimeoutSec)
 	defer cancel()
@@ -432,7 +433,7 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 			WithErrorDetails("cursor paging does not support OpenSearch aggregation queries")
 	}
 	session, err := rawQueryCursorSessions.create(
-		accountIDFromContext(ctx), catalog.ID, []string{queryResourceID(req.Query)}, req.Paging.Limit, req.Paging.KeepAliveSec, req.QueryTimeoutSec,
+		cursorOwner(ctx), catalog.ID, []string{queryResourceID(req.Query)}, req.Paging.Limit, req.Paging.KeepAliveSec, req.QueryTimeoutSec,
 	)
 	if err != nil {
 		return nil, cursorSessionCreateError(ctx, err)
@@ -793,6 +794,30 @@ func withExecutedResourceIDs(result *interfaces.RawQueryResponse, resourceIDs []
 	}
 	result.ResourceIDs = append([]string(nil), resourceIDs...)
 	return result
+}
+
+type rawQueryResourceError struct {
+	err         error
+	resourceIDs []string
+}
+
+func (e *rawQueryResourceError) Error() string { return e.err.Error() }
+func (e *rawQueryResourceError) Unwrap() error { return e.err }
+
+func withRawQueryErrorResources(err error, resourceIDs []string) error {
+	if err == nil || len(resourceIDs) == 0 {
+		return err
+	}
+	return &rawQueryResourceError{err: err, resourceIDs: append([]string(nil), resourceIDs...)}
+}
+
+// RawQueryErrorResourceIDs returns the targets resolved before the query failed.
+func RawQueryErrorResourceIDs(err error) []string {
+	var target *rawQueryResourceError
+	if errors.As(err, &target) {
+		return target.resourceIDs
+	}
+	return nil
 }
 
 func queryExecutionContext(ctx context.Context, queryTimeoutSec int) (context.Context, context.CancelFunc) {

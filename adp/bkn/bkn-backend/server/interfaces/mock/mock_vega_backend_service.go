@@ -10,10 +10,10 @@
 package mock_interfaces
 
 import (
-	interfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	context "context"
 	reflect "reflect"
 
+	interfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -68,6 +68,34 @@ func (m *MockVegaBackendService) CreateResource(ctx context.Context, req *interf
 func (mr *MockVegaBackendServiceMockRecorder) CreateResource(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateResource", reflect.TypeOf((*MockVegaBackendService)(nil).CreateResource), ctx, req)
+}
+
+// DeleteConceptDatasetDocumentByID mocks base method.
+func (m *MockVegaBackendService) DeleteConceptDatasetDocumentByID(ctx context.Context, docID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteConceptDatasetDocumentByID", ctx, docID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteConceptDatasetDocumentByID indicates an expected call of DeleteConceptDatasetDocumentByID.
+func (mr *MockVegaBackendServiceMockRecorder) DeleteConceptDatasetDocumentByID(ctx, docID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteConceptDatasetDocumentByID", reflect.TypeOf((*MockVegaBackendService)(nil).DeleteConceptDatasetDocumentByID), ctx, docID)
+}
+
+// DeleteConceptDatasetDocumentsByQuery mocks base method.
+func (m *MockVegaBackendService) DeleteConceptDatasetDocumentsByQuery(ctx context.Context, filterCondition map[string]any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteConceptDatasetDocumentsByQuery", ctx, filterCondition)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteConceptDatasetDocumentsByQuery indicates an expected call of DeleteConceptDatasetDocumentsByQuery.
+func (mr *MockVegaBackendServiceMockRecorder) DeleteConceptDatasetDocumentsByQuery(ctx, filterCondition any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteConceptDatasetDocumentsByQuery", reflect.TypeOf((*MockVegaBackendService)(nil).DeleteConceptDatasetDocumentsByQuery), ctx, filterCondition)
 }
 
 // DeleteDatasetDocumentByID mocks base method.
@@ -143,48 +171,48 @@ func (mr *MockVegaBackendServiceMockRecorder) GetResourceByID(ctx, id any) *gomo
 }
 
 // GetResourceSchema mocks base method.
-func (m *MockVegaBackendService) GetResourceSchema(ctx context.Context, id, operation string) (*interfaces.VegaResource, error) {
+func (m *MockVegaBackendService) GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*interfaces.VegaResource, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetResourceSchema", ctx, id, operation)
+	ret := m.ctrl.Call(m, "GetResourceSchema", ctx, id, operation, isProxyReq)
 	ret0, _ := ret[0].(*interfaces.VegaResource)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetResourceSchema indicates an expected call of GetResourceSchema.
-func (mr *MockVegaBackendServiceMockRecorder) GetResourceSchema(ctx, id, operation any) *gomock.Call {
+func (mr *MockVegaBackendServiceMockRecorder) GetResourceSchema(ctx, id, operation, isProxyReq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourceSchema", reflect.TypeOf((*MockVegaBackendService)(nil).GetResourceSchema), ctx, id, operation)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourceSchema", reflect.TypeOf((*MockVegaBackendService)(nil).GetResourceSchema), ctx, id, operation, isProxyReq)
 }
 
 // GetResourcesByIDs mocks base method.
-func (m *MockVegaBackendService) GetResourcesByIDs(ctx context.Context, ids []string) ([]*interfaces.VegaResource, error) {
+func (m *MockVegaBackendService) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetResourcesByIDs", ctx, ids)
+	ret := m.ctrl.Call(m, "GetResourcesByIDs", ctx, ids, isProxyReq)
 	ret0, _ := ret[0].([]*interfaces.VegaResource)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetResourcesByIDs indicates an expected call of GetResourcesByIDs.
-func (mr *MockVegaBackendServiceMockRecorder) GetResourcesByIDs(ctx, ids any) *gomock.Call {
+func (mr *MockVegaBackendServiceMockRecorder) GetResourcesByIDs(ctx, ids, isProxyReq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourcesByIDs", reflect.TypeOf((*MockVegaBackendService)(nil).GetResourcesByIDs), ctx, ids)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourcesByIDs", reflect.TypeOf((*MockVegaBackendService)(nil).GetResourcesByIDs), ctx, ids, isProxyReq)
 }
 
-// GetResourcesByIDsAs mocks base method.
-func (m *MockVegaBackendService) GetResourcesByIDsAs(ctx context.Context, account interfaces.AccountInfo, ids []string) ([]*interfaces.VegaResource, error) {
+// QueryConceptDatasetData mocks base method.
+func (m *MockVegaBackendService) QueryConceptDatasetData(ctx context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetResourcesByIDsAs", ctx, account, ids)
-	ret0, _ := ret[0].([]*interfaces.VegaResource)
+	ret := m.ctrl.Call(m, "QueryConceptDatasetData", ctx, params)
+	ret0, _ := ret[0].(*interfaces.DatasetQueryResponse)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetResourcesByIDsAs indicates an expected call of GetResourcesByIDsAs.
-func (mr *MockVegaBackendServiceMockRecorder) GetResourcesByIDsAs(ctx, account, ids any) *gomock.Call {
+// QueryConceptDatasetData indicates an expected call of QueryConceptDatasetData.
+func (mr *MockVegaBackendServiceMockRecorder) QueryConceptDatasetData(ctx, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourcesByIDsAs", reflect.TypeOf((*MockVegaBackendService)(nil).GetResourcesByIDsAs), ctx, account, ids)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryConceptDatasetData", reflect.TypeOf((*MockVegaBackendService)(nil).QueryConceptDatasetData), ctx, params)
 }
 
 // QueryResourceData mocks base method.
@@ -202,16 +230,58 @@ func (mr *MockVegaBackendServiceMockRecorder) QueryResourceData(ctx, resourceID,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryResourceData", reflect.TypeOf((*MockVegaBackendService)(nil).QueryResourceData), ctx, resourceID, params)
 }
 
-// WriteDatasetDocument mocks base method.
-func (m *MockVegaBackendService) WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any) error {
+// WriteConceptDatasetDocument mocks base method.
+func (m *MockVegaBackendService) WriteConceptDatasetDocument(ctx context.Context, document interfaces.DatasetDocument) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "WriteDatasetDocument", ctx, datasetID, docID, document)
+	ret := m.ctrl.Call(m, "WriteConceptDatasetDocument", ctx, document)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WriteConceptDatasetDocument indicates an expected call of WriteConceptDatasetDocument.
+func (mr *MockVegaBackendServiceMockRecorder) WriteConceptDatasetDocument(ctx, document any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteConceptDatasetDocument", reflect.TypeOf((*MockVegaBackendService)(nil).WriteConceptDatasetDocument), ctx, document)
+}
+
+// WriteConceptDatasetDocuments mocks base method.
+func (m *MockVegaBackendService) WriteConceptDatasetDocuments(ctx context.Context, documents []interfaces.DatasetDocument) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WriteConceptDatasetDocuments", ctx, documents)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WriteConceptDatasetDocuments indicates an expected call of WriteConceptDatasetDocuments.
+func (mr *MockVegaBackendServiceMockRecorder) WriteConceptDatasetDocuments(ctx, documents any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteConceptDatasetDocuments", reflect.TypeOf((*MockVegaBackendService)(nil).WriteConceptDatasetDocuments), ctx, documents)
+}
+
+// WriteDatasetDocument mocks base method.
+func (m *MockVegaBackendService) WriteDatasetDocument(ctx context.Context, datasetID string, document interfaces.DatasetDocument) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WriteDatasetDocument", ctx, datasetID, document)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // WriteDatasetDocument indicates an expected call of WriteDatasetDocument.
-func (mr *MockVegaBackendServiceMockRecorder) WriteDatasetDocument(ctx, datasetID, docID, document any) *gomock.Call {
+func (mr *MockVegaBackendServiceMockRecorder) WriteDatasetDocument(ctx, datasetID, document any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetDocument", reflect.TypeOf((*MockVegaBackendService)(nil).WriteDatasetDocument), ctx, datasetID, docID, document)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetDocument", reflect.TypeOf((*MockVegaBackendService)(nil).WriteDatasetDocument), ctx, datasetID, document)
+}
+
+// WriteDatasetDocuments mocks base method.
+func (m *MockVegaBackendService) WriteDatasetDocuments(ctx context.Context, datasetID string, documents []interfaces.DatasetDocument) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WriteDatasetDocuments", ctx, datasetID, documents)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WriteDatasetDocuments indicates an expected call of WriteDatasetDocuments.
+func (mr *MockVegaBackendServiceMockRecorder) WriteDatasetDocuments(ctx, datasetID, documents any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteDatasetDocuments", reflect.TypeOf((*MockVegaBackendService)(nil).WriteDatasetDocuments), ctx, datasetID, documents)
 }

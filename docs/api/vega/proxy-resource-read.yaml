@@ -1,63 +1,37 @@
 ---
 openapi: 3.1.1
 info:
-  title: VEGA 引擎 · 代理资源读取 API
+  title: VEGA 引擎 · 内部代理资源 API
   version: 0.1.0
   description: |
-    Cluster-internal read endpoints used by ontology-query after it resolves a
-    published knowledge-network model to a physical Vega resource.
+    Cluster-internal endpoints for BKN and ontology-query. Proxied resource
+    operations require the original caller in `X-Account-*` and the proxy account
+    in `X-Proxy-Account-*`. Cursor closure uses the original caller's identity.
+    Ordinary internal resource routes reject proxy headers.
+    Public routes remove proxy-context headers before authenticating the caller.
 
-    Vega is the final policy enforcement point. Before every physical read it
-    verifies that the managed proxy account is active, still belongs to the
-    stated knowledge network, and currently has the exact resource permission
-    in bkn-safe. These checks are not cached.
-
-    Only schema inspection and filtered resource-data queries are exposed. This
-    surface does not provide resource discovery, raw SQL, write, administration,
-    build, or task operations.
-
-    All identity and BKN context headers are trusted workload credentials. They
-    must be supplied only by ontology-query over the cluster-internal network;
-    they are not accepted as end-user authentication on the public API.
+    Proxy routes mirror the ordinary internal resource paths with a `/proxy` prefix.
+    BKN and ontology-query validate published bindings before invoking the proxy
+    routes. Vega checks that managed app proxies are active and applies the ordinary
+    resource permission checks under the proxy account. It derives the resource and
+    operation from the request. BKN selects the
+    account and Dataset ID for its concept-index operations.
 servers:
   - url: /api/vega-backend/in/v1
 security: []
 paths:
   /resources/{id}/schema:
     get:
-      summary: Read a resource schema for strict dependency validation
-      description: |
-        Cluster-internal endpoint used by bkn-backend after it derives a binding target from the
-        candidate model. The caller identity is the effective delegator returned by bkn-safe
-        preflight. Vega rechecks exactly the requested `view_detail` or `query_data` operation and
-        returns only the resource identity, name, category, and schema. It does not expose the unrestricted
-        internal resource detail API.
+      summary: Read a resource schema under the caller's identity
+      description: Vega checks the declared operation using the original caller.
       parameters:
         - $ref: "#/components/parameters/ResourceID"
-        - name: operation
-          in: query
-          required: true
-          schema:
-            type: string
-            enum: [view_detail, query_data]
-        - name: X-Account-ID
-          in: header
-          required: true
-          schema:
-            type: string
-        - name: X-Account-Type
-          in: header
-          required: true
-          schema:
-            type: string
-            const: user
+        - $ref: "#/components/parameters/SchemaOperation"
+        - $ref: "#/components/parameters/AccountID"
+        - $ref: "#/components/parameters/AccountType"
       responses:
         "200":
-          description: The operation-authorized resource schema
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DependencySchemaResponse"
+          $ref: "#/components/responses/ResourceSchema"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -66,39 +40,84 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
-  /proxy/resources/{id}/schema:
+  /proxy/resources/{id}:
     get:
-      summary: Read the minimal schema for a proxied resource
-      description: |
-        Requires `view_detail`. Only an `object_type` child may use this
-        operation. The response deliberately omits resource metadata other than
-        `schema_definition`.
+      summary: Read resource details under a proxy account
+      description: The path accepts comma-separated resource IDs. Vega checks `view_detail` on every returned resource for the proxy account.
       parameters:
         - $ref: "#/components/parameters/ResourceID"
         - $ref: "#/components/parameters/AccountID"
         - $ref: "#/components/parameters/AccountType"
-        - $ref: "#/components/parameters/CallerID"
-        - $ref: "#/components/parameters/CallerType"
-        - $ref: "#/components/parameters/KnowledgeNetworkID"
-        - $ref: "#/components/parameters/ChildType"
-        - $ref: "#/components/parameters/ChildID"
-        - $ref: "#/components/parameters/ProxyVersion"
-        - $ref: "#/components/parameters/TargetType"
-        - $ref: "#/components/parameters/TargetID"
-        - name: x-bkn-operation
-          in: header
-          required: true
-          schema:
-            type: string
-            const: view_detail
-        - $ref: "#/components/parameters/ExecutionID"
+        - $ref: "#/components/parameters/ProxyAccountID"
+        - $ref: "#/components/parameters/ProxyAccountType"
+        - $ref: "#/components/parameters/IgnoreMissing"
       responses:
         "200":
-          description: The authorized resource schema
+          description: Resource details
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SchemaResponse"
+                $ref: "resource.yaml#/components/schemas/BatchResources"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /proxy/resources/query:
+    post:
+      summary: Execute a read-only raw query under a proxy account
+      description: |
+        Vega checks `query_data` on the referenced resources for the proxy account.
+        Concurrent continuation of the same cursor returns 409 `VegaBackend.Query.CursorInUse`.
+      parameters:
+        - $ref: "#/components/parameters/AccountID"
+        - $ref: "#/components/parameters/AccountType"
+        - $ref: "#/components/parameters/ProxyAccountID"
+        - $ref: "#/components/parameters/ProxyAccountType"
+      requestBody:
+        $ref: "raw-query.yaml#/paths/~1resources~1query/post/requestBody"
+      responses:
+        "200":
+          $ref: "raw-query.yaml#/paths/~1resources~1query/post/responses/200"
+        "400":
+          $ref: "raw-query.yaml#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
+        "409":
+          $ref: "raw-query.yaml#/components/responses/Conflict"
+        "429":
+          $ref: "raw-query.yaml#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /proxy/resources/{id}/schema:
+    get:
+      summary: Read a resource schema under a proxy account
+      description: |
+        BKN preflight sends the verified grantor as a `user` proxy. For a managed
+        `app` proxy, BKN validates the published binding before calling Vega. Vega
+        checks the requested `view_detail` or `query_data` operation against the
+        resource in the path and returns the same fields as the ordinary endpoint.
+      parameters:
+        - $ref: "#/components/parameters/ResourceID"
+        - $ref: "#/components/parameters/SchemaOperation"
+        - $ref: "#/components/parameters/AccountID"
+        - $ref: "#/components/parameters/AccountType"
+        - $ref: "#/components/parameters/ProxyAccountID"
+        - $ref: "#/components/parameters/ProxyAccountType"
+      responses:
+        "200":
+          $ref: "#/components/responses/ResourceSchema"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -109,12 +128,15 @@ paths:
           $ref: "#/components/responses/ServiceUnavailable"
   /proxy/resources/{id}/data:
     post:
-      summary: Query data from a proxied resource
+      summary: Query resource data or create or delete Dataset documents under a proxy account
       description: |
-        Requires `query_data`. `object_type`, `relation_type`, and `metric`
-        children may use this operation. `X-HTTP-Method-Override` must be `GET`;
-        write overrides are rejected before authorization and physical access.
-        Cursor queries use `paging.mode=cursor`. A `single` request returns one page. Continue with the latest
+        The proxy account needs `query_data` for `X-HTTP-Method-Override: GET` or
+        `data_write` for `POST` (create a document) and `DELETE` (delete by filter).
+        Create and delete require a Dataset, and delete requires a non-empty filter.
+        Cursor ownership and quota follow the original caller ID and type across
+        direct and delegated reads. A different authorized proxy can continue the
+        same resource cursor for that caller. A `single` request returns one page.
+        Cursor queries use `paging.mode=cursor`. Continue with the latest
         `paging.next_cursor`. A null cursor ends the query. A concurrent
         continuation using the same cursor returns 409 `VegaBackend.Query.CursorInUse`.
         Wait for the other request to finish. If it succeeds, read its results and use
@@ -129,40 +151,45 @@ paths:
         - $ref: "#/components/parameters/ResourceID"
         - $ref: "#/components/parameters/AccountID"
         - $ref: "#/components/parameters/AccountType"
-        - $ref: "#/components/parameters/CallerID"
-        - $ref: "#/components/parameters/CallerType"
-        - $ref: "#/components/parameters/KnowledgeNetworkID"
-        - $ref: "#/components/parameters/ChildType"
-        - $ref: "#/components/parameters/ChildID"
-        - $ref: "#/components/parameters/ProxyVersion"
-        - $ref: "#/components/parameters/TargetType"
-        - $ref: "#/components/parameters/TargetID"
-        - name: x-bkn-operation
-          in: header
-          required: true
-          schema:
-            type: string
-            const: query_data
-        - $ref: "#/components/parameters/ExecutionID"
+        - $ref: "#/components/parameters/ProxyAccountID"
+        - $ref: "#/components/parameters/ProxyAccountType"
         - name: X-HTTP-Method-Override
           in: header
           required: true
           schema:
             type: string
-            const: GET
+            enum: [GET, POST, DELETE]
+        - name: return_result
+          in: query
+          description: Return the result of the delete operation.
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "resource-data.yaml#/components/schemas/ResourceDataQueryParams"
+              anyOf:
+                - $ref: "resource-data.yaml#/components/schemas/ResourceDataQueryParams"
+                - $ref: "resource-data.yaml#/components/schemas/Document"
       responses:
         "200":
-          description: Query result
+          description: Query result, or delete result when return_result is true
           content:
             application/json:
               schema:
-                $ref: "resource-data.yaml#/components/schemas/ListResponse"
+                anyOf:
+                  - $ref: "resource-data.yaml#/components/schemas/ListResponse"
+                  - $ref: "resource-data.yaml#/components/schemas/DeleteByQueryResult"
+        "201":
+          description: Document created
+          content:
+            application/json:
+              schema:
+                $ref: "resource-data.yaml#/components/schemas/IdResponse"
+        "204":
+          description: Delete completed
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -173,12 +200,113 @@ paths:
           $ref: "#/components/responses/NotAcceptable"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "raw-query.yaml#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /proxy/resources/cursors/{cursor}:
+    delete:
+      summary: Close a cursor as its original caller
+      description: |
+        Vega matches the original caller's account ID and type against the cursor
+        owner, including for sessions opened through a proxy.
+      parameters:
+        - name: cursor
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/AccountID"
+        - $ref: "#/components/parameters/AccountType"
+      responses:
+        "204":
+          description: Cursor closed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "raw-query.yaml#/components/responses/NotFound"
+        "409":
+          $ref: "raw-query.yaml#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /proxy/resources/{id}/data/{docid}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceID"
+      - name: docid
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/AccountID"
+      - $ref: "#/components/parameters/AccountType"
+      - $ref: "#/components/parameters/ProxyAccountID"
+      - $ref: "#/components/parameters/ProxyAccountType"
+    put:
+      summary: Create or replace a document in a Dataset
+      description: Requires `data_write` for the proxy account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "resource-data.yaml#/components/schemas/Document"
+      responses:
+        "200":
+          description: Document created or replaced
+          content:
+            application/json:
+              schema:
+                $ref: "resource-data.yaml#/components/schemas/IdResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    delete:
+      summary: Delete documents by ID in a Dataset
+      description: Requires `data_write` for the proxy account.
+      parameters:
+        - $ref: "#/components/parameters/IgnoreMissing"
+      responses:
+        "204":
+          description: Documents deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 components:
   parameters:
+    SchemaOperation:
+      name: operation
+      in: query
+      required: false
+      description: Resource operation whose permission is checked before returning the schema.
+      schema:
+        type: string
+        enum: [view_detail, query_data]
+        default: view_detail
+    IgnoreMissing:
+      name: ignore_missing
+      in: query
+      description: Skip missing entries.
+      schema:
+        type: boolean
+        default: false
     ResourceID:
       name: id
       in: path
@@ -190,82 +318,38 @@ components:
       name: X-Account-ID
       in: header
       required: true
-      description: Active managed proxy account ID
+      description: Original caller ID
       schema:
         type: string
     AccountType:
       name: X-Account-Type
       in: header
       required: true
-      schema:
-        type: string
-        const: app
-    CallerID:
-      name: x-bkn-caller-id
-      in: header
-      required: true
-      description: Original end-user or workload caller ID
-      schema:
-        type: string
-    CallerType:
-      name: x-bkn-caller-type
-      in: header
-      required: true
       description: Original caller account type
       schema:
         type: string
-    KnowledgeNetworkID:
-      name: x-bkn-kn-id
+    ProxyAccountID:
+      name: X-Proxy-Account-ID
       in: header
       required: true
-      description: Knowledge network managed by the proxy account
+      description: Proxy account ID
       schema:
         type: string
-    ChildType:
-      name: x-bkn-child-type
+    ProxyAccountType:
+      name: X-Proxy-Account-Type
       in: header
       required: true
+      description: Managed applications use app and user accounts use user.
       schema:
         type: string
-        enum: [object_type, relation_type, metric]
-    ChildID:
-      name: x-bkn-child-id
-      in: header
-      required: true
-      description: Published knowledge-network child ID
-      schema:
-        type: string
-    ProxyVersion:
-      name: x-bkn-proxy-version
-      in: header
-      required: true
-      description: Current positive version of BKN's knowledge-network-to-proxy mapping, used for trusted-context validation and audit correlation
-      schema:
-        type: integer
-        format: uint64
-        minimum: 1
-    TargetType:
-      name: x-bkn-target-type
-      in: header
-      required: true
-      schema:
-        type: string
-        const: resource
-    TargetID:
-      name: x-bkn-target-id
-      in: header
-      required: true
-      description: Must exactly match the resource ID in the path
-      schema:
-        type: string
-    ExecutionID:
-      name: x-bkn-execution-id
-      in: header
-      required: false
-      description: Optional upstream execution identifier included in the audit event
-      schema:
-        type: string
+        enum: [app, user]
   responses:
+    ResourceSchema:
+      description: The operation-authorized resource schema
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ResourceSchemaResponse"
     BadRequest:
       description: Invalid query body
       content:
@@ -274,8 +358,8 @@ components:
             $ref: "../_shared/errors.yaml#/components/schemas/Error"
     Forbidden:
       description: |
-        The trusted context is invalid, the proxy is inactive or stale, the
-        child-operation pair is not allowed, or the resource policy is absent.
+        The caller or proxy identity is invalid, the proxy is inactive, or
+        the requested resource operation was denied.
       content:
         application/json:
           schema:
@@ -311,17 +395,9 @@ components:
           schema:
             $ref: "../_shared/errors.yaml#/components/schemas/Error"
   schemas:
-    SchemaResponse:
+    ResourceSchemaResponse:
       type: object
-      required: [schema_definition]
-      properties:
-        schema_definition:
-          type: array
-          items:
-            $ref: "resource.yaml#/components/schemas/Property"
-    DependencySchemaResponse:
-      type: object
-      required: [id, name, schema_definition]
+      required: [id, name, category, schema_definition]
       properties:
         id:
           type: string

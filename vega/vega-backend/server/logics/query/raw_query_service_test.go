@@ -602,6 +602,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 
 		assert.Nil(t, prepared)
 		assert.ErrorIs(t, err, denial)
+		assert.Equal(t, []string{"orders", "archive"}, RawQueryErrorResourceIDs(err))
 	})
 	for _, failure := range []string{"different Catalog", "disabled", "missing"} {
 		t.Run("UNION rejects later branch "+failure+" before connector creation", func(t *testing.T) {
@@ -975,7 +976,7 @@ func TestValidateCursorResourceBinding(t *testing.T) {
 		previousManager := rawQueryCursorSessions
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
-		rawSession, err := rawQueryCursorSessions.create("account-1", "catalog-1", nil, 1, 60, 60)
+		rawSession, err := rawQueryCursorSessions.create(cursorTestAccount("account-1"), "catalog-1", nil, 1, 60, 60)
 		require.NoError(t, err)
 		err = validateCursorResourceBinding(context.Background(), rawSession, &interfaces.RawQueryRequest{ResourceDataResourceID: "logic-1"})
 		var httpErr *httperrors.HTTPError
@@ -983,7 +984,7 @@ func TestValidateCursorResourceBinding(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
 		require.NoError(t, validateCursorResourceBinding(context.Background(), rawSession, &interfaces.RawQueryRequest{}))
 
-		session, err := rawQueryCursorSessions.create("account-1", "catalog-1", nil, 1, 60, 60)
+		session, err := rawQueryCursorSessions.create(cursorTestAccount("account-1"), "catalog-1", nil, 1, 60, 60)
 		require.NoError(t, err)
 		bindCursorResource(session, &interfaces.RawQueryRequest{ResourceDataResourceID: "logic-1", ResourceDataUpdateTime: 10})
 
@@ -1133,12 +1134,14 @@ func TestRawQueryServiceExecuteInitialDSLQuery(t *testing.T) {
 		svc.cf = connectorFactory
 		indexConnector.EXPECT().Connect(gomock.Any()).Return(errors.New("connection refused"))
 
-		_, err := svc.executeInitialDSLQuery(context.Background(), &interfaces.RawQueryRequest{
-			Query:  map[string]any{"resource_id": "resource-1"},
-			Paging: interfaces.PagingRequest{Limit: 10},
+		_, err := svc.Execute(context.Background(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatDSL,
+			Query:       map[string]any{"resource_id": "resource-1"},
+			Paging:      interfaces.PagingRequest{Limit: 10},
 		})
 
 		assertHTTPError(t, err, http.StatusInternalServerError)
+		assert.Equal(t, []string{"resource-1"}, RawQueryErrorResourceIDs(err))
 	})
 }
 
@@ -1352,7 +1355,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		session, err := manager.create("account-1", "catalog-1", []string{"resource-1"}, 2, 60, 0)
+		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", []string{"resource-1"}, 2, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
 		session.OpenSearchIndex = "events"
@@ -1414,7 +1417,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		session, err := manager.create("account-1", "catalog-1", []string{"resource-1"}, 2, 60, 0)
+		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", []string{"resource-1"}, 2, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
 		session.OpenSearchIndex = "events"
@@ -1451,7 +1454,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		session, err := manager.create("account-1", "catalog-1", []string{"resource-1"}, 1, 60, 0)
+		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
 		session.OpenSearchIndex = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 1}
@@ -1479,7 +1482,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		session, err := manager.create("account-1", "catalog-1", []string{"resource-1"}, 1, 60, 0)
+		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
 		session.OpenSearchIndex = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 1}
@@ -1508,7 +1511,7 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		session, err := manager.create("account-1", "catalog-1", []string{"resource-1"}, 1, 60, 0)
+		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
 		session.OpenSearchIndex = "events"
@@ -1542,7 +1545,7 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
 			Return(indexConnector, nil)
 		svc := &rawQueryService{cs: mockCS, rs: mockRS, cf: connectorFactory}
-		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "account-1"})
+		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, cursorTestAccount("account-1"))
 		req := &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Cursor: session.ID}}
 		firstErr := make(chan error, 1)
 		go func() { _, err := svc.executeCursorContinuation(ctx, req); firstErr <- err }()
@@ -1554,7 +1557,10 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 
 		_, err = svc.executeCursorContinuation(ctx, req)
 		close(finish)
-		require.Error(t, err)
+		var httpErr *httperrors.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_CursorInUse, httpErr.ErrorCode)
 		require.NoError(t, <-firstErr)
 		_, ok := manager.acquire(session.ID)
 		assert.False(t, ok)
@@ -2017,7 +2023,7 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		token := *result.Paging.NextCursor
 		opened := <-openedContexts
 
-		require.NoError(t, CloseCursorSession(compileTestContext(), "caller", token))
+		require.NoError(t, CloseCursorSession(compileTestContext(), token))
 
 		assert.Empty(t, rawQueryCursorSessions.sessions)
 		assert.ErrorIs(t, opened.ctx.Err(), context.Canceled)
@@ -2683,6 +2689,7 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		foreign := context.WithValue(compileTestContext(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "other-account"})
 		_, err = svc.Execute(foreign, &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: token}})
 		assertHTTPError(t, err, http.StatusForbidden)
+		assert.Empty(t, RawQueryErrorResourceIDs(err))
 		assert.NoError(t, opened.ctx.Err())
 		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusInternalServerError, httperrors.PublicError_InternalServerError)
 		rs.EXPECT().CheckResourcePermission(gomock.Any(), "orders", interfaces.OPERATION_TYPE_QUERY_DATA).Return(failure)
@@ -2705,7 +2712,7 @@ func TestReadSourceCursorPage(t *testing.T) {
 		previousManager := rawQueryCursorSessions
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
-		session, err := rawQueryCursorSessions.create("account", "catalog", nil, 1, 0, 0)
+		session, err := rawQueryCursorSessions.create(cursorTestAccount("account"), "catalog", nil, 1, 0, 0)
 		require.NoError(t, err)
 		t.Cleanup(func() { rawQueryCursorSessions.remove(session.ID) })
 
@@ -3244,7 +3251,8 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT id FROM {{orders}} UNION SELECT id FROM {{virtual}}"})
 		assert.Nil(t, prepared)
-		assert.Same(t, denial, err)
+		assert.ErrorIs(t, err, denial)
+		assert.Equal(t, []string{"orders", "virtual"}, RawQueryErrorResourceIDs(err))
 	})
 	for _, invalid := range []string{"nil result", "nil validator", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog"} {
 		t.Run("reject extension "+invalid, func(t *testing.T) {
@@ -3386,7 +3394,8 @@ func TestRawQueryServiceSQLSourceCursorValidator(t *testing.T) {
 		state.rs.EXPECT().CheckResourcePermission(gomock.Any(), state.virtual.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(denial)
 		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
 		assert.Nil(t, result)
-		assert.Same(t, denial, err)
+		assert.ErrorIs(t, err, denial)
+		assert.Equal(t, []string{state.virtual.ID}, RawQueryErrorResourceIDs(err))
 		assert.Equal(t, 0, state.validatorCalls)
 		assertSQLExtensionCursorReleased(t, state)
 	})
