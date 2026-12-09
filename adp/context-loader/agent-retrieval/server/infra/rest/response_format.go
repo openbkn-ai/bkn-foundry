@@ -9,6 +9,7 @@ package rest
 import (
 	"fmt"
 	"reflect"
+	"sort"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/toon-format/toon-go"
@@ -74,6 +75,42 @@ type toonValueProvider interface {
 	TOONValue() any
 }
 
+// toonLeadKeysProvider names the top-level keys TOON writes first, in the given
+// order; the others follow in key order, as they always do.
+type toonLeadKeysProvider interface {
+	TOONLeadKeys() []string
+}
+
+// leadFirst orders a top-level object with the lead keys it has first.
+func leadFirst(value any, lead []string) any {
+	m, ok := value.(map[string]any)
+	if !ok || len(lead) == 0 {
+		return value
+	}
+	fields := make([]toon.Field, 0, len(m))
+	led := make(map[string]bool, len(lead))
+	for _, key := range lead {
+		if item, ok := m[key]; ok && !led[key] {
+			led[key] = true
+			fields = append(fields, toon.Field{Key: key, Value: item})
+		}
+	}
+	if len(led) == 0 {
+		return value
+	}
+	rest := make([]string, 0, len(m)-len(led))
+	for key := range m {
+		if !led[key] {
+			rest = append(rest, key)
+		}
+	}
+	sort.Strings(rest)
+	for _, key := range rest {
+		fields = append(fields, toon.Field{Key: key, Value: m[key]})
+	}
+	return toon.NewObject(fields...)
+}
+
 // marshalTOON encodes body as TOON.
 // Implement toonValueProvider's response to provide an adapted TOON view;
 // Because other structs only have json tags and no toon tags, they need to be converted into maps through JSON and then encoded to ensure that the field names are consistent with the API contract.
@@ -104,5 +141,8 @@ func marshalTOON(body interface{}) ([]byte, error) {
 	// toon-go renders json.Number through float64, so anything past the IEEE 754
 	// safe range has to become a decimal string before it reaches the encoder.
 	safe, _ := interfaces.TOONSafeValue(m)
+	if provider, ok := body.(toonLeadKeysProvider); ok {
+		safe = leadFirst(safe, provider.TOONLeadKeys())
+	}
 	return toon.Marshal(safe, toon.WithLengthMarkers(true))
 }

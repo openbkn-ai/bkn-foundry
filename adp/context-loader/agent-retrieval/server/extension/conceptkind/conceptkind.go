@@ -89,6 +89,10 @@ type Kind struct {
 	// ScopeFlag is the search_scope switch, for example "include_action_types".
 	// The kind is on unless the request switches it off.
 	ScopeFlag string
+	// Lead writes the kind's list before the core's concept lists in every
+	// answer, for short guidance the Agent should read first and that a client
+	// showing only the start of a long answer must still see.
+	Lead bool
 
 	Pool   PoolProvider
 	Schema SchemaProvider
@@ -105,6 +109,9 @@ func Register(k Kind) {
 		panic("conceptkind: Register needs a Key and a Pool or Schema provider")
 	}
 	kinds.Add(k.Key, k.Capability, k.MinEdition, k)
+	if k.Lead {
+		interfaces.LeadExtraKey(k.Key)
+	}
 }
 
 // Active lists the registered kinds the licence covers, ordered by key.
