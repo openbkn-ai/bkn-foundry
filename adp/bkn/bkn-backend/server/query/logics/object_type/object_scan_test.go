@@ -212,17 +212,15 @@ func TestScanObjectsFailsWhenAContinuationFails(t *testing.T) {
 }
 
 type scanCursorCloser struct {
-	closes     int
-	resourceID string
-	cursor     string
-	proxy      *interfaces.TrustedProxyContext
+	closes int
+	cursor string
+	caller interfaces.AccountInfo
 }
 
-func (v *scanCursorCloser) CloseResourceDataCursor(ctx context.Context, resourceID, cursor string) error {
+func (v *scanCursorCloser) CloseResourceDataCursor(ctx context.Context, cursor string) error {
 	v.closes++
-	v.resourceID = resourceID
 	v.cursor = cursor
-	v.proxy, _ = interfaces.TrustedProxyContextFromContext(ctx)
+	v.caller, _ = ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
 	return ctx.Err()
 }
 
@@ -231,10 +229,9 @@ func (v *scanCursorCloser) assertClosed(t *testing.T, cursor string) {
 	if v.closes != 1 {
 		t.Fatalf("close requests = %d, want 1", v.closes)
 	}
-	if v.resourceID != "resource-1" || v.cursor != cursor || v.proxy == nil ||
-		v.proxy.Binding.TargetID != v.resourceID || v.proxy.Proxy.ID != "test-proxy" {
-		t.Fatalf("closed %q on %q with proxy %#v, want %q on resource-1 under its query proxy",
-			v.cursor, v.resourceID, v.proxy, cursor)
+	owner := interfaces.AccountInfo{ID: "user-1", Type: "user"}
+	if v.cursor != cursor || v.caller != owner {
+		t.Fatalf("closed %q as %#v, want %q as %#v", v.cursor, v.caller, cursor, owner)
 	}
 }
 

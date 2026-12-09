@@ -29,41 +29,43 @@ import (
 // RawQueryByEx handles POST /api/vega-backend/v1/resources/query (External)
 func (r *restHandler) RawQueryByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		_, _ = r.rawQuery(c, caller)
 	}
-	r.rawQuery(c, visitor)
 }
 
 // RawQueryByIn handles POST /api/vega-backend/in/v1/resources/query (Internal)
 func (r *restHandler) RawQueryByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.rawQuery(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	_, _ = r.rawQuery(c, caller)
 }
 
 // CloseCursorByEx releases a cursor created by either query API.
 func (r *restHandler) CloseCursorByEx(c *gin.Context) {
 	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	if err == nil {
+		r.closeCursor(c, caller)
 	}
-	r.closeCursor(c, caller)
 }
 
 // CloseCursorByIn releases a cursor on the internal API.
 func (r *restHandler) CloseCursorByIn(c *gin.Context) {
-	r.closeCursor(c, visitor.GenerateVisitor(c))
+	caller := visitor.GenerateVisitor(c)
+	r.closeCursor(c, caller)
 }
 
 func (r *restHandler) closeCursor(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
-	err := query.CloseCursorSession(ctx, caller.ID, c.Param("cursor"))
+	err := query.CloseCursorSession(ctx, c.Param("cursor"))
 	if err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, errors.VegaBackend_Query_ExecuteFailed)
 		otellog.LogError(ctx, "Close cursor failed", httpErr)
@@ -76,16 +78,14 @@ func (r *restHandler) closeCursor(c *gin.Context, caller hydra.Visitor) {
 	c.Status(http.StatusNoContent)
 }
 
-// sqlQuery is the shared implementation for SQL query
-func (r *restHandler) rawQuery(c *gin.Context, visitor hydra.Visitor) {
+// rawQuery executes the query, writes the response, and returns the resolved resource IDs.
+func (r *restHandler) rawQuery(c *gin.Context, caller hydra.Visitor) ([]string, error) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+	c.Request = c.Request.WithContext(ctx)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
@@ -96,7 +96,7 @@ func (r *restHandler) rawQuery(c *gin.Context, visitor hydra.Visitor) {
 		otellog.LogError(ctx, "Bind raw query request failed", httpErr)
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)
-		return
+		return nil, httpErr
 	}
 
 	// query_timeout_sec takes effect only on the first request; When a new page is created using the cursor session
@@ -107,7 +107,7 @@ func (r *restHandler) rawQuery(c *gin.Context, visitor hydra.Visitor) {
 		otellog.LogError(ctx, "Query timeout is invalid", httpErr)
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)
-		return
+		return nil, httpErr
 	}
 	if !req.IsContinuation() && req.QueryTimeoutSec == 0 {
 		req.QueryTimeoutSec = 60
@@ -115,14 +115,22 @@ func (r *restHandler) rawQuery(c *gin.Context, visitor hydra.Visitor) {
 
 	qs := query.NewRawQueryService(r.appSetting)
 	resp, err := qs.Execute(ctx, &req)
+	var resourceIDs []string
+	if resp != nil {
+		resourceIDs = resp.ResourceIDs
+	}
 	if err != nil {
-		httpErr := httpErrorOrInternal(ctx, err, errors.VegaBackend_Query_ExecuteFailed)
+		if len(resourceIDs) == 0 {
+			resourceIDs = query.RawQueryErrorResourceIDs(err)
+		}
+		httpErr := proxyResourceHTTPError(ctx, err, errors.VegaBackend_Query_ExecuteFailed)
 		otellog.LogError(ctx, "Execute raw query failed", httpErr)
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)
-		return
+		return resourceIDs, err
 	}
 
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
 	rest.ReplyOK(c, http.StatusOK, resp)
+	return resourceIDs, nil
 }

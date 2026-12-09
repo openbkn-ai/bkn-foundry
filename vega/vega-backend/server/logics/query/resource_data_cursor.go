@@ -38,29 +38,25 @@ func (execute ResourceDataPageExecutor) ExecutePage(ctx context.Context,
 	return execute(ctx, params)
 }
 
-func ExecuteInitialResourceDataCursor(ctx context.Context, accountID string, resource *interfaces.Resource,
+func ExecuteInitialResourceDataCursor(ctx context.Context, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteInitialResourceDataCursorWithCategory(ctx, accountID, resource, resource.Category, params, execute)
+	return ExecuteInitialResourceDataCursorWithCategory(ctx, resource, resource.Category, params, execute)
 }
 
 // ExecuteInitialResourceDataCursorWithCategory uses the physical data category
 // when a virtual resource (such as a Derived Logic View) delegates to another
 // connector. This keeps its first page and continuation on the same strategy.
-func ExecuteInitialResourceDataCursorWithCategory(ctx context.Context, accountID string, resource *interfaces.Resource,
+func ExecuteInitialResourceDataCursorWithCategory(ctx context.Context, resource *interfaces.Resource,
 	paginationCategory string, params *interfaces.ResourceDataQueryParams,
 	execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteInitialResourceDataCursorWithCategoryRunner(ctx, accountID, resource, nil, paginationCategory, params, execute)
+	return ExecuteInitialResourceDataCursorWithCategoryRunner(ctx, resource, nil, paginationCategory, params, execute)
 }
 
 // ExecuteInitialResourceDataCursorWithCategoryRunner starts a cursor with a page runner.
-func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, accountID string, resource *interfaces.Resource,
+func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, resource *interfaces.Resource,
 	source *interfaces.Resource, paginationCategory string, params *interfaces.ResourceDataQueryParams,
 	execute ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
-	quotaOwnerID := interfaces.CursorQuotaOwner(ctx)
-	if quotaOwnerID == "" {
-		quotaOwnerID = accountID
-	}
-	session, err := rawQueryCursorSessions.createResourceData(accountID, quotaOwnerID, resource, params)
+	session, err := rawQueryCursorSessions.createResourceData(cursorOwner(ctx), resource, params)
 	if err != nil {
 		return nil, cursorSessionCreateError(ctx, err)
 	}
@@ -79,35 +75,28 @@ func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, acc
 	return result, err
 }
 
-func ExecuteResourceDataCursorContinuation(ctx context.Context, accountID string, resource *interfaces.Resource, cursor string,
+func ExecuteResourceDataCursorContinuation(ctx context.Context, resource *interfaces.Resource, cursor string,
 	execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteResourceDataCursorContinuationWithRunner(ctx, accountID, resource, nil, cursor, execute)
+	return ExecuteResourceDataCursorContinuationWithRunner(ctx, resource, nil, cursor, execute)
 }
 
 // ExecuteResourceDataCursorContinuationWithRunner continues a cursor with a page runner.
-func ExecuteResourceDataCursorContinuationWithRunner(ctx context.Context, accountID string, resource, source *interfaces.Resource,
+func ExecuteResourceDataCursorContinuationWithRunner(ctx context.Context, resource, source *interfaces.Resource,
 	cursor string, execute ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
 	if resource == nil {
 		return nil, cursorNotFoundError(ctx)
 	}
-	session, err := rawQueryCursorSessions.acquireResourceData(cursor, accountID, resource.ID)
+	session, err := rawQueryCursorSessions.acquireForOwner(cursor, cursorOwner(ctx), resource.ID)
 	if errors.Is(err, errCursorSessionBusy) {
 		return nil, cursorInUseError(ctx)
+	}
+	if errors.Is(err, errCursorSessionForbidden) {
+		return nil, cursorOwnerMismatch(ctx)
 	}
 	if err != nil {
 		return nil, cursorNotFoundError(ctx)
 	}
 	defer rawQueryCursorSessions.release(session)
-	if session.ResourceDataParams == nil {
-		return nil, cursorNotFoundError(ctx)
-	}
-	if session.AccountID != accountID {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
-			WithErrorDetails("cursor does not belong to the current account")
-	}
-	if session.ResourceDataResourceID != resource.ID {
-		return nil, cursorNotFoundError(ctx)
-	}
 	if session.ResourceDataUpdateTime != resource.UpdateTime || !sameCursorSource(session.ResourceDataSource, source) {
 		rawQueryCursorSessions.closeSession(session.ID)
 		return nil, cursorNotFoundError(ctx)

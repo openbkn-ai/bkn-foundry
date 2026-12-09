@@ -7,6 +7,7 @@ package vega_backend
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestVegaBackendAccessDraftReadsDataAsTheCaller(t *testing.T) {
 
 func TestVegaBackendAccessDraftReadsSchemaAsTheCaller(t *testing.T) {
 	httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
-	httpClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/resources/resource-1/schema?operation=view_detail", nil, gomock.Any()).
+	httpClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/resources/resource-1/schema", url.Values{"operation": []string{interfaces.PermissionOperationViewDetail}}, gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, _ any, headers map[string]string) (int, []byte, error) {
 			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "user-1" {
 				t.Fatalf("unexpected caller headers: %#v", headers)

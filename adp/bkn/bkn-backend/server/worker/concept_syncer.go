@@ -590,7 +590,7 @@ func (cs *ConceptSyncer) insertDatasetDataForKN(ctx context.Context, kn *interfa
 	// Set document ID
 	doc["_id"] = docid
 
-	err = cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc)
+	err = cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc})
 	if err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		return err
@@ -678,7 +678,7 @@ func (cs *ConceptSyncer) insertDatasetDataForObjectTypes(ctx context.Context, ob
 
 		// Set document ID
 		doc["_id"] = docid
-		if err := cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -766,7 +766,7 @@ func (cs *ConceptSyncer) insertDatasetDataForActionTypes(ctx context.Context, ac
 
 		// Set document ID
 		doc["_id"] = docid
-		if err := cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -841,7 +841,7 @@ func (cs *ConceptSyncer) insertDatasetDataForRelationTypes(ctx context.Context, 
 
 		// Set document ID
 		doc["_id"] = docid
-		if err := cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -906,7 +906,7 @@ func (cs *ConceptSyncer) insertDatasetDataForConceptGroups(ctx context.Context, 
 
 		// Set document ID
 		doc["_id"] = docid
-		if err := cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -971,13 +971,20 @@ func (cs *ConceptSyncer) insertDatasetDataForRiskTypes(ctx context.Context, risk
 
 		// Set document ID
 		doc["_id"] = docid
-		if err := cs.vbs.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, docid, doc); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
 	}
 
 	return nil
+}
+
+// conceptSyncVegaContext identifies the platform actor for concept index I/O.
+func conceptSyncVegaContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{
+		ID: interfaces.ADMIN_ACCOUNT_ID, Type: interfaces.ADMIN_ACCOUNT_TYPE,
+	})
 }
 
 func (cs *ConceptSyncer) queryAllDatasetEntries(ctx context.Context, filterCondition map[string]any) ([]map[string]any, error) {
@@ -988,7 +995,7 @@ func (cs *ConceptSyncer) queryAllDatasetEntries(ctx context.Context, filterCondi
 	}
 	entries := make([]map[string]any, 0)
 	for {
-		response, err := cs.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		response, err := cs.vbs.QueryConceptDatasetData(conceptSyncVegaContext(ctx), params)
 		if err != nil {
 			return nil, err
 		}

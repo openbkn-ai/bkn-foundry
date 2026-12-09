@@ -32,25 +32,25 @@ import (
 
 // CreateDiscoverScheduleByEx handles POST /api/vega-backend/v1/discover-schedules (External).
 func (r *restHandler) CreateDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.createDiscoverSchedule(c, caller)
 	}
-	r.createDiscoverSchedule(c, visitor)
 }
 
 // CreateDiscoverScheduleByIn handles POST /api/vega-backend/in/v1/discover-schedules (Internal).
 func (r *restHandler) CreateDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.createDiscoverSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.createDiscoverSchedule(c, caller)
 }
 
-func (r *restHandler) createDiscoverSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) createDiscoverSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	var req interfaces.DiscoverScheduleRequest
@@ -108,25 +108,25 @@ func (r *restHandler) createDiscoverSchedule(c *gin.Context, visitor hydra.Visit
 
 // ListDiscoverSchedulesByEx handles GET /api/vega-backend/v1/discover-schedules (External).
 func (r *restHandler) ListDiscoverSchedulesByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listDiscoverSchedules(c, caller)
 	}
-	r.listDiscoverSchedules(c, visitor)
 }
 
 // ListDiscoverSchedulesByIn handles GET /api/vega-backend/in/v1/discover-schedules (Internal).
 func (r *restHandler) ListDiscoverSchedulesByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.listDiscoverSchedules(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listDiscoverSchedules(c, caller)
 }
 
-func (r *restHandler) listDiscoverSchedules(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listDiscoverSchedules(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	offset := common.GetQueryOrDefault(c, "offset", interfaces.DEFAULT_OFFSET)
@@ -177,25 +177,25 @@ func (r *restHandler) listDiscoverSchedules(c *gin.Context, visitor hydra.Visito
 
 // GetDiscoverScheduleByEx handles GET /api/vega-backend/v1/discover-schedules/:id (External).
 func (r *restHandler) GetDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.getDiscoverSchedule(c, caller)
 	}
-	r.getDiscoverSchedule(c, visitor)
 }
 
 // GetDiscoverScheduleByIn handles GET /api/vega-backend/in/v1/discover-schedules/:id (Internal).
 func (r *restHandler) GetDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.getDiscoverSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.getDiscoverSchedule(c, caller)
 }
 
-func (r *restHandler) getDiscoverSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) getDiscoverSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -221,25 +221,26 @@ func (r *restHandler) getDiscoverSchedule(c *gin.Context, visitor hydra.Visitor)
 
 // UpdateDiscoverScheduleByEx handles PUT /api/vega-backend/v1/discover-schedules/:id (External).
 func (r *restHandler) UpdateDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
 	if err != nil {
 		return
 	}
-	r.updateDiscoverSchedule(c, visitor)
+	r.updateDiscoverSchedule(c, caller)
 }
 
 // UpdateDiscoverScheduleByIn handles PUT /api/vega-backend/in/v1/discover-schedules/:id (Internal).
 func (r *restHandler) UpdateDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.updateDiscoverSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.updateDiscoverSchedule(c, caller)
 }
 
-func (r *restHandler) updateDiscoverSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) updateDiscoverSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -314,25 +315,25 @@ func (r *restHandler) updateDiscoverSchedule(c *gin.Context, visitor hydra.Visit
 
 // DeleteDiscoverScheduleByEx handles DELETE /api/vega-backend/v1/discover-schedules/:id (External).
 func (r *restHandler) DeleteDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteDiscoverSchedule(c, caller)
 	}
-	r.deleteDiscoverSchedule(c, visitor)
 }
 
 // DeleteDiscoverScheduleByIn handles DELETE /api/vega-backend/in/v1/discover-schedules/:id (Internal).
 func (r *restHandler) DeleteDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteDiscoverSchedule(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteDiscoverSchedule(c, caller)
 }
 
-func (r *restHandler) deleteDiscoverSchedule(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteDiscoverSchedule(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -368,42 +369,41 @@ func (r *restHandler) deleteDiscoverSchedule(c *gin.Context, visitor hydra.Visit
 
 // EnableDiscoverScheduleByEx handles POST /api/vega-backend/v1/discover-schedules/:id/enable (External).
 func (r *restHandler) EnableDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setDiscoverScheduleEnabled(c, caller, true)
 	}
-	r.setDiscoverScheduleEnabled(c, visitor, true)
 }
 
 // EnableDiscoverScheduleByIn handles POST /api/vega-backend/in/v1/discover-schedules/:id/enable (Internal).
 func (r *restHandler) EnableDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.setDiscoverScheduleEnabled(c, visitor, true)
+	caller := visitor.GenerateVisitor(c)
+	r.setDiscoverScheduleEnabled(c, caller, true)
 }
 
 // DisableDiscoverScheduleByEx handles POST /api/vega-backend/v1/discover-schedules/:id/disable (External).
 func (r *restHandler) DisableDiscoverScheduleByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setDiscoverScheduleEnabled(c, caller, false)
 	}
-	r.setDiscoverScheduleEnabled(c, visitor, false)
 }
 
 // DisableDiscoverScheduleByIn handles POST /api/vega-backend/in/v1/discover-schedules/:id/disable (Internal).
 func (r *restHandler) DisableDiscoverScheduleByIn(c *gin.Context) {
-	visitor := visitor.GenerateVisitor(c)
-	r.setDiscoverScheduleEnabled(c, visitor, false)
+	caller := visitor.GenerateVisitor(c)
+	r.setDiscoverScheduleEnabled(c, caller, false)
 }
 
 // setDiscoverScheduleEnabled 封装启用和禁用调度的公共逻辑。
 // 重复设置相同状态时仍通过 update_time 校验读取后的并发更新。
-func (r *restHandler) setDiscoverScheduleEnabled(c *gin.Context, visitor hydra.Visitor, enabled bool) {
+func (r *restHandler) setDiscoverScheduleEnabled(c *gin.Context, caller hydra.Visitor, enabled bool) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")

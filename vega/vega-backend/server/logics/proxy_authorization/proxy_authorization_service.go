@@ -7,52 +7,45 @@ package proxy_authorization
 import (
 	"context"
 	"fmt"
+	"sync"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
+var (
+	paServiceOnce sync.Once
+	paService     interfaces.ProxyAuthorizationService
+)
+
 type proxyAuthorizationService struct {
-	access interfaces.ProxyAuthorizationAccess
+	appSetting *common.AppSetting
+	paa        interfaces.ProxyAuthorizationAccess
 }
 
-func NewProxyAuthorizationService(access interfaces.ProxyAuthorizationAccess) interfaces.ProxyAuthorizationService {
-	return &proxyAuthorizationService{access: access}
+func NewProxyAuthorizationService(appSetting *common.AppSetting,
+	paa interfaces.ProxyAuthorizationAccess) interfaces.ProxyAuthorizationService {
+	paServiceOnce.Do(func() {
+		paService = &proxyAuthorizationService{
+			appSetting: appSetting,
+			paa:        paa,
+		}
+	})
+	return paService
 }
 
-// Authorize rechecks proxy ownership, current state, and exact resource policy for every physical read.
-func (s *proxyAuthorizationService) Authorize(ctx context.Context, request interfaces.ProxyReadContext) error {
-	if s.access == nil {
-		return fmt.Errorf("%w: bkn-safe access is not configured", interfaces.ErrProxyAuthorizationUnavailable)
-	}
-
-	account, err := s.access.GetManagedProxy(ctx, request.ProxyID)
+// GetActiveManagedProxy 检查账号是否为当前启用的 BKN 受管代理。
+func (pas *proxyAuthorizationService) GetManagedProxy(ctx context.Context, proxyID string) (*interfaces.ManagedProxyAccount, error) {
+	account, err := pas.paa.GetManagedProxy(ctx, proxyID)
 	if err != nil {
-		return fmt.Errorf("%w: load managed proxy: %w", interfaces.ErrProxyAuthorizationUnavailable, err)
+		return nil, fmt.Errorf("%w: load managed proxy: %w", interfaces.ErrProxyAuthorizationUnavailable, err)
 	}
-	if !matchesCurrentProxy(account, request) {
-		return interfaces.ErrProxyAuthorizationDenied
+	if account == nil || account.ProxyAccountID != proxyID ||
+		account.AccountType != interfaces.ProxyAccountTypeApp || account.ManagedBy != interfaces.ProxyManagerBKN ||
+		account.ManagedResourceType != interfaces.ProxyManagedResourceTypeKN || account.ManagedResourceID == "" ||
+		account.LifecycleStatus != interfaces.ProxyLifecycleActive || !account.Enabled {
+		return nil, interfaces.ErrProxyAuthorizationDenied
 	}
 
-	allowed, err := s.access.CheckPermission(ctx, request.ProxyID, request.TargetType, request.TargetID, request.Operation)
-	if err != nil {
-		return fmt.Errorf("%w: check resource policy: %w", interfaces.ErrProxyAuthorizationUnavailable, err)
-	}
-	if !allowed {
-		return interfaces.ErrProxyAuthorizationDenied
-	}
-	return nil
-}
-
-func matchesCurrentProxy(account *interfaces.ManagedProxyAccount, request interfaces.ProxyReadContext) bool {
-	// request.ProxyVersion is BKN's KN-to-proxy mapping version and is retained
-	// for trusted-context validation and audit. bkn-safe's account Version is an
-	// independent lifecycle counter, so comparing them would reject valid reads.
-	return account != nil &&
-		account.ProxyAccountID == request.ProxyID &&
-		account.AccountType == interfaces.ProxyAccountTypeApp &&
-		account.ManagedBy == interfaces.ProxyManagerBKN &&
-		account.ManagedResourceType == interfaces.ProxyManagedResourceTypeKN &&
-		account.ManagedResourceID == request.KnowledgeID &&
-		account.LifecycleStatus == interfaces.ProxyLifecycleActive &&
-		account.Enabled
+	return account, nil
 }

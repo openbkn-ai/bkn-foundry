@@ -8,19 +8,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	bkninterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
 
 const (
-	HTTPHeaderBKNCallerID     = "x-bkn-caller-id"
-	HTTPHeaderBKNCallerType   = "x-bkn-caller-type"
-	HTTPHeaderBKNKnowledgeID  = "x-bkn-kn-id"
-	HTTPHeaderBKNChildType    = "x-bkn-child-type"
-	HTTPHeaderBKNChildID      = "x-bkn-child-id"
-	HTTPHeaderBKNProxyVersion = "x-bkn-proxy-version"
-	HTTPHeaderBKNTargetType   = "x-bkn-target-type"
-	HTTPHeaderBKNTargetID     = "x-bkn-target-id"
-	HTTPHeaderBKNOperation    = "x-bkn-operation"
-	HTTPHeaderBKNExecutionID  = "x-bkn-execution-id"
+	HTTP_HEADER_PROXY_ACCOUNT_ID   = bkninterfaces.HTTP_HEADER_PROXY_ACCOUNT_ID
+	HTTP_HEADER_PROXY_ACCOUNT_TYPE = bkninterfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE
+	HTTPHeaderBKNKnowledgeID       = "x-bkn-kn-id"
+	HTTPHeaderBKNChildType         = "x-bkn-child-type"
+	HTTPHeaderBKNChildID           = "x-bkn-child-id"
+	HTTPHeaderBKNProxyVersion      = "x-bkn-proxy-version"
+	HTTPHeaderBKNTargetType        = "x-bkn-target-type"
+	HTTPHeaderBKNTargetID          = "x-bkn-target-id"
+	HTTPHeaderBKNOperation         = "x-bkn-operation"
+	HTTPHeaderBKNExecutionID       = "x-bkn-execution-id"
 
 	ProxyAccountTypeApp = "app"
 

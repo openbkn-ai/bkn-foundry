@@ -75,14 +75,14 @@ func Test_objectDataStatsService_ObjectDataStats(t *testing.T) {
 			ots.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Nil(), "kn2", "main", "bom").
 				Return(objectTypeFixture("bom", "res-2", []string{"bom_material_code"}), nil)
 
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(_ any, q *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).DoAndReturn(
+				func(_ any, q *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 					So(q.Query, ShouldContainSubstring, "{{res-1}}")
 					So(q.Query, ShouldContainSubstring,
 						"COUNT(DISTINCT CASE WHEN `bom_material_code` IS NOT NULL THEN `bom_material_code` END)")
 					return countRow(1000, 1000, true), nil
 				})
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Return(countRow(1200, 1150, true), nil)
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Return(countRow(1200, 1150, true), nil)
 
 			result, err := svc.ObjectDataStats(context.Background(), req)
 			So(err, ShouldBeNil)
@@ -103,7 +103,7 @@ func Test_objectDataStatsService_ObjectDataStats(t *testing.T) {
 				Return(objectTypeFixture("bom", "res-1", []string{"bom_material_code"}), nil)
 			ots.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Nil(), "kn2", "main", "bom").
 				Return(objectTypeFixture("bom", "res-1", []string{"bom_material_code"}), nil)
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Times(2).Return(countRow(1000, 1000, true), nil)
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Times(2).Return(countRow(1000, 1000, true), nil)
 
 			result, err := svc.ObjectDataStats(context.Background(), req)
 			So(err, ShouldBeNil)
@@ -115,8 +115,8 @@ func Test_objectDataStatsService_ObjectDataStats(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
 			ots.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Nil(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).
 				Return(objectTypeFixture("bom", "res-1", []string{"bom_material_code", "bom_version"}), nil)
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(
-				func(_ any, q *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Times(2).DoAndReturn(
+				func(_ any, q *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 					// Every component has to be present: CONCAT_WS would otherwise drop a NULL
 					// component and fold (a, NULL) and (NULL, a) into one key.
 					So(q.Query, ShouldContainSubstring,
@@ -137,7 +137,7 @@ func Test_objectDataStatsService_ObjectDataStats(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
 			ots.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Nil(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).
 				Return(objectTypeFixture("bom", "res-1", []string{"bom_material_code", "bom_version"}), nil)
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Times(2).Return(&interfaces.RawQueryResponse{
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Times(2).Return(&interfaces.RawQueryResponse{
 				Entries: []map[string]any{{"row_count": 10, "keyed_rows": 8, "primary_key_distinct": 7}},
 			}, nil)
 
@@ -153,8 +153,8 @@ func Test_objectDataStatsService_ObjectDataStats(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
 			ots.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Nil(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).
 				Return(objectTypeFixture("bom", "res-1", nil), nil)
-			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(
-				func(_ any, q *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+			vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Times(2).DoAndReturn(
+				func(_ any, q *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 					So(q.Query, ShouldNotContainSubstring, "DISTINCT")
 					return countRow(42, 0, false), nil
 				})
@@ -228,8 +228,8 @@ func Test_objectDataStatsService_AppliesRowFilter(t *testing.T) {
 				Predicate: interfaces.RowFilterPredicate{Kind: "in", Property: "region", Values: []interfaces.RowFilterValue{{Type: "string", String: &east}}},
 			}}, nil
 		})
-	vba.EXPECT().RawQuery(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(
-		func(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+	vba.EXPECT().RawQuery(gomock.Any(), gomock.Any(), false).Times(2).DoAndReturn(
+		func(_ context.Context, req *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 			if !strings.Contains(req.Query, "WHERE `region_code` IN ('east')") {
 				t.Fatalf("stats query misses row filter: %s", req.Query)
 			}

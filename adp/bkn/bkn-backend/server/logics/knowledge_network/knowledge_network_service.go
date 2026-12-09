@@ -1766,7 +1766,7 @@ func (kns *knowledgeNetworkService) deleteKNBranch(ctx context.Context, tx *sql.
 
 	docid := interfaces.GenerateConceptDocuemtnID(knID,
 		interfaces.MODULE_TYPE_KN, knID, branch)
-	err = kns.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docid)
+	err = kns.vbs.DeleteConceptDatasetDocumentByID(ctx, docid)
 	if err != nil {
 		logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
@@ -1781,7 +1781,7 @@ func (kns *knowledgeNetworkService) deleteKNBranch(ctx context.Context, tx *sql.
 			{"field": "branch", "operation": "==", "value": branch, "value_from": "const"},
 		},
 	}
-	err = kns.vbs.DeleteDatasetDocumentsByQuery(ctx, interfaces.BKN_DATASET_ID, filterCondition)
+	err = kns.vbs.DeleteConceptDatasetDocumentsByQuery(ctx, filterCondition)
 	if err != nil {
 		logger.Errorf("DeleteDatasetDocumentsByQuery error: %s", err.Error())
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
@@ -2126,8 +2126,7 @@ func (kns *knowledgeNetworkService) writeNetworkDocument(ctx context.Context, kn
 	if err != nil {
 		return err
 	}
-	err = vega_backend.WriteDatasetDocuments(ctx, kns.vbs, interfaces.BKN_DATASET_ID,
-		[]vega_backend.DatasetDocument{document})
+	err = kns.vbs.WriteConceptDatasetDocuments(ctx, []interfaces.DatasetDocument{document})
 	if err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		return err

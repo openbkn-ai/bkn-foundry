@@ -737,7 +737,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			ota.EXPECT().CheckObjectTypeExistByName(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			ota.EXPECT().CreateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().CreateObjectTypeStatus(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Normal, false, true)
@@ -763,7 +763,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 				[]string{"ot1", "ot2"}, []string{"object_type1", "object_type2"}).Return(nil, nil)
 			ota.EXPECT().CreateObjectTypes(gomock.Any(), gomock.Any(), objectTypes).Return(nil)
 			ota.EXPECT().CreateObjectTypeStatuses(gomock.Any(), gomock.Any(), objectTypes).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(2)).Return(nil)
 			smock.ExpectCommit()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Normal, false, true)
@@ -858,7 +858,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			// The overwrite precheck reads the stored definition; it has no declarations to clear.
 			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, []string{"ot1"}).Return(nil, nil)
 			ota.EXPECT().UpdateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			smock.ExpectCommit()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Overwrite, false, true)
@@ -887,7 +887,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 				}, nil)
 			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
 			ota.EXPECT().UpdateObjectTypes(gomock.Any(), gomock.Any(), objectTypes).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(2)).Return(nil)
 			smock.ExpectCommit()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Overwrite, false, true)
@@ -915,7 +915,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			ota.EXPECT().CheckObjectTypeExistByName(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			ota.EXPECT().CreateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().CreateObjectTypeStatus(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Normal, false, true)
@@ -988,7 +988,7 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 			ota.EXPECT().CheckObjectTypeExistByName(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("", false, nil)
 			ota.EXPECT().CreateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().CreateObjectTypeStatus(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectRollback()
 
 			result, err := service.CreateObjectTypes(ctx, nil, objectTypes, interfaces.ImportMode_Normal, false, true)
@@ -1074,7 +1074,7 @@ func Test_objectTypeService_GetObjectTypeSampleData(t *testing.T) {
 			smock.ExpectBegin()
 			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, []string{"ot1"}).Return([]*interfaces.ObjectType{objectType}, nil)
 			cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]*interfaces.ConceptGroup{}, nil)
-			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource1"}).Return([]*interfaces.VegaResource{{
+			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource1"}, false).Return([]*interfaces.VegaResource{{
 				ID:   "resource1",
 				Name: "resource1",
 				SchemaDefinition: []*interfaces.Property{
@@ -1129,7 +1129,7 @@ func Test_objectTypeService_GetObjectTypeSampleData(t *testing.T) {
 			ota.EXPECT().GetObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, []string{"ot1"}).
 				Return([]*interfaces.ObjectType{objectType}, nil)
 			cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
-			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource1"}).
+			vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource1"}, false).
 				Return([]*interfaces.VegaResource{{ID: "resource1"}}, nil)
 			ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 			smock.ExpectCommit()
@@ -1219,7 +1219,7 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 			}
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			expectImportModeOK()
-			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res1", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).
 				Return(&interfaces.VegaResource{Name: "r1"}, nil)
 			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
 			So(err, ShouldBeNil)
@@ -1240,7 +1240,7 @@ func Test_objectTypeService_ValidateObjectTypes(t *testing.T) {
 			}
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			expectImportModeOK()
-			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_missing", interfaces.OPERATION_TYPE_VIEW_DETAIL).Return(nil, nil)
+			vbs.EXPECT().GetResourceSchema(gomock.Any(), "res_missing", interfaces.OPERATION_TYPE_VIEW_DETAIL, false).Return(nil, nil)
 			err := service.ValidateObjectTypes(ctx, "kn1", interfaces.MAIN_BRANCH, objectTypes, true, nil, interfaces.ImportMode_Normal)
 			So(err, ShouldNotBeNil)
 		})
@@ -1401,7 +1401,7 @@ func TestObjectTypeStrictResourceDependencyErrorMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			vbs := bmock.NewMockVegaBackendService(ctrl)
-			vbs.EXPECT().GetResourceSchema(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
+			vbs.EXPECT().GetResourceSchema(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL, tc.controlled).
 				Return(nil, interfaces.NewDependencyError("vega", "get_resource_schema", tc.kind, 0))
 			service := &objectTypeService{vbs: vbs}
 			ctx := context.Background()
@@ -1433,10 +1433,9 @@ func TestObjectTypeStrictResourceDependencyErrorMapping(t *testing.T) {
 func TestObjectTypeStrictLookupUsesBindingScopedDelegator(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
-	vbs.EXPECT().GetResourceSchema(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
-		DoAndReturn(func(ctx context.Context, _, _ string) (*interfaces.VegaResource, error) {
-			account, ok := interfaces.VerifiedDependencyAccount(ctx, "resource", "resource-1",
-				interfaces.OPERATION_TYPE_VIEW_DETAIL)
+	vbs.EXPECT().GetResourceSchema(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL, true).
+		DoAndReturn(func(ctx context.Context, _, _ string, _ bool) (*interfaces.VegaResource, error) {
+			account, ok := interfaces.ProxyAccountFromContext(ctx)
 			require.True(t, ok)
 			assert.Equal(t, "object-grantor", account.ID)
 			return &interfaces.VegaResource{ID: "resource-1", Name: "orders"}, nil
@@ -1685,7 +1684,7 @@ func TestObjectTypeServiceListSummariesPushesAuthorizationIntoCountAndPage(t *te
 			"kn-1/orders": {ResourceID: "kn-1/orders", Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}},
 		}, nil)
 	ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(2)).Return(nil)
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource-orders"}).Return([]*interfaces.VegaResource{{
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource-orders"}, false).Return([]*interfaces.VegaResource{{
 		ID: "resource-orders", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 	}}, nil)
 
@@ -1733,7 +1732,7 @@ func TestObjectTypeServiceListSummariesFallsBackForWildcardScope(t *testing.T) {
 			"kn-1/visible": {ResourceID: "kn-1/visible", Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}},
 		}, nil)
 	ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(2)).Return(nil)
-	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource-visible"}).Return([]*interfaces.VegaResource{{
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"resource-visible"}, false).Return([]*interfaces.VegaResource{{
 		ID: "resource-visible", LocalIndexStatus: interfaces.ResourceLocalIndexStatusUnavailable,
 	}}, nil)
 
@@ -1797,7 +1796,7 @@ func Test_objectTypeService_UpdateObjectType(t *testing.T) {
 			ota.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Any(), "kn1", interfaces.MAIN_BRANCH, "ot1").Return(nil, nil)
 			ota.EXPECT().UpdateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]*interfaces.ConceptGroup{}, nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 
 			err := service.UpdateObjectType(ctx, nil, objectType, true)
@@ -1898,7 +1897,7 @@ func Test_objectTypeService_UpdateObjectType(t *testing.T) {
 			ota.EXPECT().GetObjectTypeByID(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
 			ota.EXPECT().UpdateObjectType(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]*interfaces.ConceptGroup{}, nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectRollback()
 
 			err := service.UpdateObjectType(ctx, nil, objectType, true)
@@ -1957,7 +1956,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
@@ -2005,7 +2004,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
@@ -2081,7 +2080,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectCommit()
 
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
@@ -2111,7 +2110,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			smock.ExpectBegin()
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 			smock.ExpectCommit()
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldBeNil)
@@ -2162,7 +2161,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs(t *testing.T) {
 			smock.ExpectBegin()
 			ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
 			ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 			cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
 			smock.ExpectCommit()
 
@@ -2219,7 +2218,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectRollback()
 
 			err := service.DeleteObjectTypesByIDs(ctx, nil, knID, branch, otIDs)
@@ -2235,7 +2234,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
 			cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(0), httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectRollback()
 
@@ -2347,7 +2346,7 @@ func Test_objectTypeService_InsertDatasetData(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 
 			err := service.InsertDatasetData(ctx, objectTypes)
 			So(err, ShouldBeNil)
@@ -2365,7 +2364,7 @@ func Test_objectTypeService_InsertDatasetData(t *testing.T) {
 				},
 			}
 
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			err := service.InsertDatasetData(ctx, objectTypes)
 			So(err, ShouldNotBeNil)
@@ -2409,7 +2408,7 @@ func Test_objectTypeService_InsertDatasetData(t *testing.T) {
 
 			mfs.EXPECT().GetDefaultModel(gomock.Any()).Return(&interfaces.SmallModel{ModelID: "model1"}, nil)
 			mfs.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Return(vectors, nil)
-			vbaWithVector.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			vbaWithVector.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 
 			err := serviceWithVector.InsertDatasetData(ctx, objectTypes)
 			So(err, ShouldBeNil)
@@ -2534,7 +2533,7 @@ func Test_objectTypeService_GetTotal(t *testing.T) {
 				TotalCount: new(int64(10)),
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			total, err := service.GetTotal(ctx, filterCondition)
 			So(err, ShouldBeNil)
@@ -2544,7 +2543,7 @@ func Test_objectTypeService_GetTotal(t *testing.T) {
 		Convey("Failed when QueryResourceData fails\n", func() {
 			filterCondition := map[string]any{}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			total, err := service.GetTotal(ctx, filterCondition)
 			So(err, ShouldNotBeNil)
@@ -2554,7 +2553,7 @@ func Test_objectTypeService_GetTotal(t *testing.T) {
 		Convey("Failed when QueryResourceData returns nil response\n", func() {
 			filterCondition := map[string]any{}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, nil)
 
 			total, err := service.GetTotal(ctx, filterCondition)
 			So(err, ShouldBeNil)
@@ -2589,7 +2588,7 @@ func Test_objectTypeService_GetTotalWithLargeOTIDs(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				TotalCount: new(int64(5)),
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
 
 			total, err := service.GetTotalWithLargeOTIDs(ctx, filterCondition, otIDs)
 			So(err, ShouldBeNil)
@@ -2612,9 +2611,9 @@ func Test_objectTypeService_GetTotalWithLargeOTIDs(t *testing.T) {
 		Convey("Omits the total when a batch has no count\n", func() {
 			otIDs := make([]string, interfaces.GET_TOTAL_CONCEPTID_BATCH_SIZE+1)
 			gomock.InOrder(
-				vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).
+				vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
 					Return(&interfaces.DatasetQueryResponse{TotalCount: new(int64(5))}, nil),
-				vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).
+				vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
 					Return(&interfaces.DatasetQueryResponse{}, nil),
 			)
 
@@ -2631,7 +2630,7 @@ func Test_objectTypeService_GetTotalWithLargeOTIDs(t *testing.T) {
 			}
 			otIDs := []string{"ot1"}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			total, err := service.GetTotalWithLargeOTIDs(ctx, filterCondition, otIDs)
 			So(err, ShouldNotBeNil)
@@ -2665,7 +2664,7 @@ func Test_objectTypeService_GetTotalWithOTIDs(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				TotalCount: new(int64(2)),
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			total, err := service.GetTotalWithOTIDs(ctx, filterCondition, otIDs)
 			So(err, ShouldBeNil)
@@ -2680,7 +2679,7 @@ func Test_objectTypeService_GetTotalWithOTIDs(t *testing.T) {
 			}
 			otIDs := []string{"ot1"}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			total, err := service.GetTotalWithOTIDs(ctx, filterCondition, otIDs)
 			So(err, ShouldNotBeNil)
@@ -2729,7 +2728,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2761,7 +2760,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2779,8 +2778,8 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			cga.EXPECT().GetConceptIDsByConceptGroupIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"keep-1", "keep-2"}, nil)
 			nextCursor := "cursor-1"
 			gomock.InOrder(
-				vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
-					DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+				vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 						So(params.Paging, ShouldResemble, interfaces.ResourceDataPagingRequest{Mode: "cursor", Limit: 2})
 						So(params.Sort, ShouldResemble, []*interfaces.SortParams{{Field: "id", Direction: "asc"}})
 						return &interfaces.DatasetQueryResponse{Entries: []map[string]any{
@@ -2788,8 +2787,8 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 							{"id": "keep-1", "name": "keep-1"},
 						}, Paging: &interfaces.ResourceDataPagingResult{NextCursor: &nextCursor}}, nil
 					}),
-				vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).
-					DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+				vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 						So(params.Paging, ShouldResemble, interfaces.ResourceDataPagingRequest{Cursor: nextCursor})
 						return &interfaces.DatasetQueryResponse{Entries: []map[string]any{{"id": "keep-2", "name": "keep-2"}}}, nil
 					}),
@@ -2859,7 +2858,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2897,7 +2896,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2935,8 +2934,8 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(totalResp, nil).Times(1)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(totalResp, nil).Times(1)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2961,8 +2960,8 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(totalResp, nil).Times(1)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(totalResp, nil).Times(1)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil).Times(1)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -2978,7 +2977,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 				NeedTotal: true,
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldNotBeNil)
@@ -2996,7 +2995,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 
 			cga.EXPECT().GetConceptGroupsTotal(gomock.Any(), gomock.Any()).Return(1, nil)
 			cga.EXPECT().GetConceptIDsByConceptGroupIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"ot1"}, nil)
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldNotBeNil)
@@ -3046,7 +3045,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 				Limit:  10,
 			}
 
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldNotBeNil)
@@ -3067,7 +3066,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{entry},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldNotBeNil)
@@ -3088,7 +3087,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{entry},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			// Marshal will fail first, so error should occur
@@ -3125,7 +3124,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{entry},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -3159,7 +3158,7 @@ func Test_objectTypeService_SearchObjectTypes(t *testing.T) {
 			datasetResp := &interfaces.DatasetQueryResponse{
 				Entries: []map[string]any{entry1, entry2},
 			}
-			vbs.EXPECT().QueryResourceData(gomock.Any(), gomock.Any(), gomock.Any()).Return(datasetResp, nil)
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).Return(datasetResp, nil)
 			// processObjectTypeDetails may be called for each object type
 			result, err := service.SearchObjectTypes(ctx, query)
 			So(err, ShouldBeNil)
@@ -4171,7 +4170,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs_DraftKeepsPolicy(t *testing.T
 	smock.ExpectBegin()
 	ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.DRAFT_BRANCH, []string{"ot1"}).Return(int64(1), nil)
 	ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
-	vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
 	cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	smock.ExpectCommit()
 

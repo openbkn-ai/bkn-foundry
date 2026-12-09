@@ -34,29 +34,25 @@ import (
 // ListResourcesByEx handles GET /api/vega-backend/v1/resources (External)
 func (r *restHandler) ListResourcesByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.listResources(c, caller)
 	}
-	r.listResources(c, visitor)
 }
 
 // ListResourcesByIn handles GET /api/vega-backend/in/v1/resources (Internal)
 func (r *restHandler) ListResourcesByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.listResources(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.listResources(c, caller)
 }
 
 // listResources is the shared implementation
-func (r *restHandler) listResources(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) listResources(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
@@ -138,29 +134,25 @@ func (r *restHandler) listResources(c *gin.Context, visitor hydra.Visitor) {
 // CreateResourceByEx handles POST /api/vega-backend/v1/resources (External)
 func (r *restHandler) CreateResourceByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.createResource(c, caller)
 	}
-	r.createResource(c, visitor)
 }
 
 // CreateResourceByIn handles POST /api/vega-backend/in/v1/resources (Internal)
 func (r *restHandler) CreateResourceByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.createResource(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.createResource(c, caller)
 }
 
 // createResource is the shared implementation
-func (r *restHandler) createResource(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) createResource(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
@@ -202,30 +194,27 @@ func (r *restHandler) createResource(c *gin.Context, visitor hydra.Visitor) {
 // GetResourcesByEx handles GET /api/vega-backend/v1/resources/:ids (External)
 func (r *restHandler) GetResourcesByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		_, _ = r.getResources(c, caller)
 	}
-	r.getResources(c, visitor)
 }
 
 // GetResourcesByIn handles GET /api/vega-backend/in/v1/resources/:ids (Internal)
 func (r *restHandler) GetResourcesByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.getResources(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	_, _ = r.getResources(c, caller)
 }
 
-// getResources is the shared implementation
-func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
+// getResources writes the response and returns the requested resource IDs.
+func (r *restHandler) getResources(c *gin.Context, caller hydra.Visitor) ([]string, error) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+	c.Request = c.Request.WithContext(ctx)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
@@ -235,7 +224,7 @@ func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
 			WithErrorDetails("at least one resource id is required")
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)
-		return
+		return nil, httpErr
 	}
 
 	// By default any missing id 404s the whole request (all-or-nothing), for both
@@ -248,10 +237,10 @@ func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
 
 	resources, err := r.rs.GetByIDs(ctx, ids, true)
 	if err != nil {
-		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
+		httpErr := proxyResourceHTTPError(ctx, err, verrors.VegaBackend_Resource_InternalError)
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)
-		return
+		return ids, err
 	}
 
 	if !ignoreMissing && len(resources) != len(ids) {
@@ -268,7 +257,7 @@ func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
 					verrors.VegaBackend_Resource_NotFound).WithErrorDetails(fmt.Sprintf("id %s not found", id))
 				oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 				rest.ReplyError(c, httpErr)
-				return
+				return ids, httpErr
 			}
 		}
 	}
@@ -277,6 +266,61 @@ func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
 	logger.Debug("Handler GetResource Success")
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
 	rest.ReplyOK(c, http.StatusOK, result)
+	return ids, nil
+}
+
+// ========== GetResourceSchema ==========
+
+// GetResourceSchemaByIn 校验指定操作的资源权限并返回 Schema。
+func (r *restHandler) GetResourceSchemaByIn(c *gin.Context) {
+	caller := visitor.GenerateVisitor(c)
+	r.getResourceSchema(c, caller)
+}
+
+func (r *restHandler) getResourceSchema(c *gin.Context, caller hydra.Visitor) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
+	operation := strings.TrimSpace(c.DefaultQuery("operation", interfaces.OPERATION_TYPE_VIEW_DETAIL))
+	if operation != interfaces.OPERATION_TYPE_VIEW_DETAIL && operation != interfaces.OPERATION_TYPE_QUERY_DATA {
+		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID)
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
+	}
+	resourceID := strings.TrimSpace(c.Param("id"))
+	resource, err := r.rs.InternalGetByID(ctx, nil, resourceID)
+	if err != nil {
+		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError_GetFailed)
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
+	}
+	if resource == nil {
+		httpErr := httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
+	}
+
+	if err := r.checkResourcePermission(ctx, resourceID, operation); err != nil {
+		httpErr := proxyResourceHTTPError(ctx, err, verrors.VegaBackend_InternalError_CheckPermissionFailed)
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
+	}
+
+	schema := resource.SchemaDefinition
+	if schema == nil {
+		schema = []*interfaces.Property{}
+	}
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, map[string]any{
+		"id": resource.ID, "name": resource.Name, "category": resource.Category, "schema_definition": schema,
+	})
 }
 
 // ========== UpdateResource ==========
@@ -284,29 +328,25 @@ func (r *restHandler) getResources(c *gin.Context, visitor hydra.Visitor) {
 // UpdateResourceByEx handles PUT /api/vega-backend/v1/resources/:id (External)
 func (r *restHandler) UpdateResourceByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.updateResource(c, caller)
 	}
-	r.updateResource(c, visitor)
 }
 
 // UpdateResourceByIn handles PUT /api/vega-backend/in/v1/resources/:id (Internal)
 func (r *restHandler) UpdateResourceByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.updateResource(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.updateResource(c, caller)
 }
 
 // updateResource is the shared implementation
-func (r *restHandler) updateResource(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
@@ -364,39 +404,39 @@ func resourceErrorForTelemetry(category string, httpErr *httperrors.HTTPError) *
 
 // EnableResourceByEx handles POST /api/vega-backend/v1/resources/:id/enable.
 func (r *restHandler) EnableResourceByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setResourceEnabled(c, caller, true)
 	}
-	r.setResourceEnabled(c, visitor, true)
 }
 
 // EnableResourceByIn handles POST /api/vega-backend/in/v1/resources/:id/enable.
 func (r *restHandler) EnableResourceByIn(c *gin.Context) {
-	r.setResourceEnabled(c, visitor.GenerateVisitor(c), true)
+	caller := visitor.GenerateVisitor(c)
+	r.setResourceEnabled(c, caller, true)
 }
 
 // DisableResourceByEx handles POST /api/vega-backend/v1/resources/:id/disable.
 func (r *restHandler) DisableResourceByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.setResourceEnabled(c, caller, false)
 	}
-	r.setResourceEnabled(c, visitor, false)
 }
 
 // DisableResourceByIn handles POST /api/vega-backend/in/v1/resources/:id/disable.
 func (r *restHandler) DisableResourceByIn(c *gin.Context) {
-	r.setResourceEnabled(c, visitor.GenerateVisitor(c), false)
+	caller := visitor.GenerateVisitor(c)
+	r.setResourceEnabled(c, caller, false)
 }
 
-func (r *restHandler) setResourceEnabled(c *gin.Context, visitor hydra.Visitor, enabled bool) {
+func (r *restHandler) setResourceEnabled(c *gin.Context, caller hydra.Visitor, enabled bool) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{
-		ID: visitor.ID, Type: string(visitor.Type),
-	})
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	id := c.Param("id")
@@ -421,29 +461,25 @@ func (r *restHandler) setResourceEnabled(c *gin.Context, visitor hydra.Visitor, 
 // DeleteResourcesByEx handles DELETE /api/vega-backend/v1/resources/:ids (External)
 func (r *restHandler) DeleteResourcesByEx(c *gin.Context) {
 	// External network interface: Verify token
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.deleteResources(c, caller)
 	}
-	r.deleteResources(c, visitor)
 }
 
 // DeleteResourcesByIn handles DELETE /api/vega-backend/in/v1/resources/:ids (Internal)
 func (r *restHandler) DeleteResourcesByIn(c *gin.Context) {
 	// Internal network interface: user_id is taken from the header
-	visitor := visitor.GenerateVisitor(c)
-	r.deleteResources(c, visitor)
+	caller := visitor.GenerateVisitor(c)
+	r.deleteResources(c, caller)
 }
 
 // deleteResources is the shared implementation
-func (r *restHandler) deleteResources(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) deleteResources(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{
-		ID:   visitor.ID,
-		Type: string(visitor.Type),
-	}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
@@ -492,23 +528,25 @@ func (r *restHandler) deleteResources(c *gin.Context, visitor hydra.Visitor) {
 
 // DiscoverResourceByEx handles POST /api/vega-backend/v1/resources/:id/discover.
 func (r *restHandler) DiscoverResourceByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
-	if err != nil {
-		return
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.discoverResource(c, caller)
 	}
-	r.discoverResource(c, visitor)
 }
 
 // DiscoverResourceByIn handles POST /api/vega-backend/in/v1/resources/:id/discover.
 func (r *restHandler) DiscoverResourceByIn(c *gin.Context) {
-	r.discoverResource(c, visitor.GenerateVisitor(c))
+	caller := visitor.GenerateVisitor(c)
+	r.discoverResource(c, caller)
 }
 
-func (r *restHandler) discoverResource(c *gin.Context, visitor hydra.Visitor) {
+func (r *restHandler) discoverResource(c *gin.Context, caller hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)})
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	resource, err := r.rs.InternalGetByID(ctx, nil, c.Param("id"))

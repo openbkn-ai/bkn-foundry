@@ -221,7 +221,7 @@ func TestUpdateObjectTypeKeepsStoredDeclarations(t *testing.T) {
 			return nil
 		})
 	cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]*interfaces.ConceptGroup{}, nil)
-	vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 	smock.ExpectBegin()
 	smock.ExpectCommit()
 
@@ -358,7 +358,7 @@ func TestUpdateObjectTypeKeepsStoredAliases(t *testing.T) {
 				return nil
 			})
 		cga.EXPECT().GetConceptGroupsByOTIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]*interfaces.ConceptGroup{}, nil)
-		vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
 		smock.ExpectBegin()
 		smock.ExpectCommit()
 		if aliasesJSON == "" {
@@ -457,7 +457,7 @@ func TestObjectTypeVectorTextCarriesAliases(t *testing.T) {
 		"订单\n交易\n客户订单\nraw",
 		"订单\n订货单\nPO\n交易\n客户订单\nraw",
 	}).Return([]*cond.VectorResp{{Vector: []float32{1}}, {Vector: []float32{1}}}, nil)
-	vbs.EXPECT().WriteDatasetDocument(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	require.NoError(t, ots.InsertDatasetData(ctx, []*interfaces.ObjectType{plain, &aliased}))
 }
 

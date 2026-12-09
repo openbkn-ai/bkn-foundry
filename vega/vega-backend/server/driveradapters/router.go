@@ -88,7 +88,7 @@ func NewRestHandler(appSetting *common.AppSetting, auditRecorder operationAuditR
 	lim := local_index.NewLocalIndexManager(appSetting)
 	rds := resource_data.NewResourceDataService(appSetting)
 	rs := resource.NewResourceService(appSetting, ds)
-	pas := proxy_authorization.NewProxyAuthorizationService(logics.PAA)
+	pas := proxy_authorization.NewProxyAuthorizationService(appSetting, logics.PAA)
 	bts := build_task.NewBuildTaskService(appSetting, rs)
 	bss := build_schedule.NewBuildScheduleService(appSetting, bts, rs)
 	suts := semantic_understanding_task.NewSemanticUnderstandingTaskService(appSetting)
@@ -256,15 +256,20 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 	apiInV1 := c.Group("/api/vega-backend/in/v1")
 	apiInV1.Use(rest.PrivateNoCacheMiddleware())
 	{
-		// The proxy surface exposes only schema and data queries, not the full internal resource API.
 		proxyResources := apiInV1.Group("/proxy/resources")
 		{
+			proxyResources.GET("/:id", r.GetResourcesByProxy)
 			proxyResources.GET("/:id/schema", r.GetResourceSchemaByProxy)
 			proxyResources.POST("/:id/data", r.verifyJsonContentType(), r.PostResourceDataByProxy)
+			proxyResources.PUT("/:id/data/:docid", r.verifyJsonContentType(), r.PutResourceDataDocByProxy)
+			proxyResources.DELETE("/:id/data/:docid", r.DeleteResourceDataByProxy)
+			proxyResources.DELETE("/cursors/:cursor", r.CloseCursorByProxy)
+			proxyResources.POST("/query", r.verifyJsonContentType(), r.RawQueryByProxy)
 		}
 
 		// Catalog APIs - Internal
 		catalogs := apiInV1.Group("/catalogs")
+		catalogs.Use(r.rejectProxyHeaders)
 		{
 			catalogs.GET("", r.ListCatalogsByIn)
 			catalogs.POST("", r.verifyJsonContentType(), r.CreateCatalogByIn)
@@ -286,10 +291,11 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 
 		// Resource APIs - Internal
 		resources := apiInV1.Group("/resources")
+		resources.Use(r.rejectProxyHeaders)
 		{
 			resources.GET("", r.ListResourcesByIn)
 			resources.POST("", r.verifyJsonContentType(), r.CreateResourceByIn)
-			resources.GET("/:id/schema", r.GetResourceSchemaForDependency)
+			resources.GET("/:id/schema", r.GetResourceSchemaByIn)
 			resources.GET("/:id", r.GetResourcesByIn) // The ID is the resource ID, and multiple resource ids are separated by commas
 			resources.PUT("/:id", r.verifyJsonContentType(), r.UpdateResourceByIn)
 			resources.DELETE("/:id", r.DeleteResourcesByIn) // The ID is the resource ID, and multiple resource ids are separated by commas

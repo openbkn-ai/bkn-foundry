@@ -88,7 +88,7 @@ func TestCreateConceptGroupsBatchesImportSideEffects(t *testing.T) {
 		})
 	ps.EXPECT().UpsertResourceParents(gomock.Any(), interfaces.RESOURCE_TYPE_CONCEPT_GROUP,
 		interfaces.RESOURCE_TYPE_KN, gomock.Len(2)).Return(nil)
-	vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(2)).Return(nil)
 
 	smock.ExpectBegin()
 	tx, err := db.Begin()
@@ -131,7 +131,7 @@ func TestCreateConceptGroupsBatchesOverwritePermissionAndDatabaseUpdate(t *testi
 	}, nil)
 	ps.EXPECT().RequirePermissions(gomock.Any(), gomock.Len(2)).Return(nil)
 	cga.EXPECT().UpdateConceptGroups(gomock.Any(), gomock.Any(), groups).Return(nil)
-	vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(2)).Return(nil)
 
 	smock.ExpectBegin()
 	tx, err := db.Begin()

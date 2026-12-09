@@ -7,6 +7,8 @@
 package visitor
 
 import (
+	"strings"
+
 	"github.com/gin-gonic/gin"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 
@@ -15,8 +17,8 @@ import (
 
 func GenerateVisitor(c *gin.Context) hydra.Visitor {
 	accountInfo := interfaces.AccountInfo{
-		ID:   c.GetHeader(interfaces.HTTP_HEADER_ACCOUNT_ID),
-		Type: c.GetHeader(interfaces.HTTP_HEADER_ACCOUNT_TYPE),
+		ID:   strings.TrimSpace(c.GetHeader(interfaces.HTTP_HEADER_ACCOUNT_ID)),
+		Type: strings.TrimSpace(c.GetHeader(interfaces.HTTP_HEADER_ACCOUNT_TYPE)),
 	}
 
 	visitor := hydra.Visitor{

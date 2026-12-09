@@ -67,11 +67,13 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 			ats.EXPECT().InsertDatasetData(gomock.Any(), gomock.Any()).Return(nil)
 			riskTypeS.EXPECT().InsertDatasetData(gomock.Any(), gomock.Any()).Return(nil)
 			network := interfaces.GenerateConceptDocuemtnID("kn1", interfaces.MODULE_TYPE_KN, "kn1", "v2")
-			vbs.EXPECT().WriteDatasetDocument(gomock.Any(), interfaces.BKN_DATASET_ID, network, gomock.Any()).Return(nil)
+			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Cond(func(documents []interfaces.DatasetDocument) bool {
+				return len(documents) == 1 && documents[0].ID == network
+			})).Return(nil)
 
 			next := "c1"
-			first := vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+			first := vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 					So(params.FilterCondition["sub_conditions"], ShouldResemble, []map[string]any{
 						{"field": "kn_id", "operation": "==", "value": "kn1", "value_from": "const"},
 						{"field": "branch", "operation": "==", "value": "v2", "value_from": "const"},
@@ -82,14 +84,14 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 						map[string]any{"id": "m1", "module_type": "metric"},
 					), nil
 				})
-			vbs.EXPECT().QueryResourceData(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+			vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
 					So(params.Paging.Cursor, ShouldEqual, "c1")
 					return page(nil, map[string]any{"id": "rt_gone", "module_type": interfaces.MODULE_TYPE_RELATION_TYPE}), nil
 				}).After(first)
 			deleted := []string{}
-			vbs.EXPECT().DeleteDatasetDocumentByID(gomock.Any(), interfaces.BKN_DATASET_ID, gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ string, id string) error {
+			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, id string) error {
 					deleted = append(deleted, id)
 					return nil
 				}).Times(2)

@@ -20,7 +20,7 @@ import (
 
 // GetIndexCapabilitiesByEx handles GET /api/vega-backend/v1/index-capabilities.
 func (r *restHandler) GetIndexCapabilitiesByEx(c *gin.Context) {
-	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
 	if err != nil {
 		return
 	}
@@ -28,7 +28,7 @@ func (r *restHandler) GetIndexCapabilitiesByEx(c *gin.Context) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
 
-	accountInfo := interfaces.AccountInfo{ID: visitor.ID, Type: string(visitor.Type)}
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
 	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
 
 	capabilities, err := r.lim.GetIndexCapabilities(ctx)

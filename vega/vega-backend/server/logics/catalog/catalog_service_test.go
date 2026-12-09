@@ -1113,7 +1113,7 @@ func TestCatalogServiceCreate(t *testing.T) {
 
 		cs := &catalogService{db: db, ca: mockCA, ps: mockPS}
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		_, err = cs.Create(ctx, &interfaces.CatalogRequest{
 			Name:    "internal-catalog",
 			Builtin: true,
@@ -2592,7 +2592,7 @@ func TestCatalogServiceInternalGetByIDs(t *testing.T) {
 func TestCatalogServiceGetByIDs(t *testing.T) {
 	for _, malformed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dynamic batch metadata malformed=%t", malformed), func(t *testing.T) {
-			cs, ca, ps, ums := newS2SCatalogService(t)
+			cs, ca, ps, ums := newCatalogPermissionTestService(t)
 			ctrl := gomock.NewController(t)
 			cf := vmock.NewMockConnectorFactory(ctrl)
 			cs.cf = cf
@@ -2949,7 +2949,7 @@ func TestCatalogServiceList(t *testing.T) {
 
 		cs := &catalogService{ca: mockCA}
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		result, total, err := cs.List(ctx, params)
 
 		require.NoError(t, err)
@@ -3055,7 +3055,7 @@ func TestCatalogServiceListAuthResourcesIncludesInternalForBuiltinAdmin(t *testi
 	ca.EXPECT().ListAuthResourceEntries(gomock.Any(), interfaces.AuthResourceQueryParams{IncludeBuiltin: true}).
 		Return([]*interfaces.AuthResourceEntry{}, int64(3), nil)
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-		interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+		interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 
 	entries, total, err := cs.ListAuthResourceEntries(ctx, params)
 
@@ -3487,7 +3487,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	for _, sensitive := range []bool{false, true} {
 		for _, unknown := range []bool{false, true} {
 			t.Run(fmt.Sprintf("metadata lookup sensitive=%t unknown=%t", sensitive, unknown), func(t *testing.T) {
-				cs, ca, ps, ums := newS2SCatalogService(t)
+				cs, ca, ps, ums := newCatalogPermissionTestService(t)
 				ctrl := gomock.NewController(t)
 				cf := vmock.NewMockConnectorFactory(ctrl)
 				cs.cf = cf
@@ -3513,7 +3513,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 		}
 	}
 	t.Run("protected logical catalog skips connector metadata", func(t *testing.T) {
-		cs, ca, ps, ums := newS2SCatalogService(t)
+		cs, ca, ps, ums := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "logical").Return(&interfaces.Catalog{ID: "logical", Type: interfaces.CatalogTypeLogical}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"logical": {}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
@@ -3521,16 +3521,16 @@ func TestCatalogServiceGetByID(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "logical", got.ID)
 	})
-	t.Run("trusted proxy cannot bypass internal catalog guard", func(t *testing.T) {
-		cs, ca, _, _ := newS2SCatalogService(t)
+	t.Run("proxy account cannot bypass internal catalog guard", func(t *testing.T) {
+		cs, ca, _, _ := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
 
-		_, err := cs.GetByID(interfaces.WithTrustedProxyRead(context.Background()), "c1", false)
+		_, err := cs.GetByID(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), "c1", false)
 		require.Error(t, err)
 	})
 
 	t.Run("built-in admin reads internal catalog through catalog hierarchy", func(t *testing.T) {
-		cs, ca, ps, ums := newS2SCatalogService(t)
+		cs, ca, ps, ums := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
 			Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG,
@@ -3539,7 +3539,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		cat, err := cs.GetByID(ctx, "c1", false)
 		if err != nil {
 			t.Fatalf("built-in admin should access internal catalog, got error: %v", err)
@@ -3549,25 +3549,24 @@ func TestCatalogServiceGetByID(t *testing.T) {
 		}
 	})
 	t.Run("non-admin cannot read internal catalog", func(t *testing.T) {
-		cs, ca, _, _ := newS2SCatalogService(t)
+		cs, ca, _, _ := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
 			Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
 
 		_, err := cs.GetByID(context.Background(), "c1", false)
 		if err == nil {
-			t.Fatalf("internal catalog without S2S marker should be forbidden")
+			t.Fatalf("non-admin access to an internal catalog should be forbidden")
 		}
 	})
-	t.Run("catalog get by idnon internal with marker still authz", func(t *testing.T) {
-		cs, ca, ps, _ := newS2SCatalogService(t)
+	t.Run("rejects a non-internal catalog without account permission", func(t *testing.T) {
+		cs, ca, ps, _ := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
 			Return(&interfaces.Catalog{ID: "c1", Builtin: false}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG,
 			gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{}, nil)
 
-		ctx := interfaces.WithS2SInternalAccess(context.Background())
-		_, err := cs.GetByID(ctx, "c1", false)
+		_, err := cs.GetByID(context.Background(), "c1", false)
 		if err == nil {
 			t.Fatalf("non-internal catalog should still use per-account authorization")
 		}
@@ -3580,7 +3579,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 
 // ===== Internal catalog（系统内部目录） =====
 
-func newS2SCatalogService(t *testing.T) (
+func newCatalogPermissionTestService(t *testing.T) (
 	*catalogService, *vmock.MockCatalogAccess, *vmock.MockPermissionService, *vmock.MockUserMgmtService) {
 	t.Helper()
 
@@ -3732,7 +3731,7 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 		for _, internal := range []bool{false, true} {
 			for _, malformed := range []bool{false, true} {
 				t.Run(fmt.Sprintf("dynamic read protected=%t internal=%t malformed=%t", protected, internal, malformed), func(t *testing.T) {
-					cs, ca, ps, ums := newS2SCatalogService(t)
+					cs, ca, ps, ums := newCatalogPermissionTestService(t)
 					ctrl := gomock.NewController(t)
 					cf := vmock.NewMockConnectorFactory(ctrl)
 					cs.cf = cf

@@ -67,7 +67,7 @@ func TestGetResourceSchemaUsesResolvedDelegatorAndOperation(t *testing.T) {
 	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
 	var gotHeaders map[string]string
 	mockHTTPClient.EXPECT().
-		GetNoUnmarshal(gomock.Any(), "http://vega/resources/resource-1/schema", gomock.Any(), gomock.Any()).
+		GetNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/resource-1/schema", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, params url.Values, headers map[string]string) (int, []byte, error) {
 			gotHeaders = headers
 			assert.Equal(t, interfaces.OPERATION_TYPE_QUERY_DATA, params.Get("operation"))
@@ -77,22 +77,20 @@ func TestGetResourceSchemaUsesResolvedDelegatorAndOperation(t *testing.T) {
 	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 		interfaces.AccountInfo{ID: "current-editor", Type: interfaces.ACCESSOR_TYPE_USER})
-	ctx = interfaces.WithVerifiedDependencySources(ctx, []interfaces.ProxyGrantResolvedSource{{
-		ProxyGrantSourceSpec: interfaces.ProxyGrantSourceSpec{
-			ResourceType: "resource", ResourceID: "resource-1", Operation: interfaces.OPERATION_TYPE_QUERY_DATA,
-			KNID: "kn-1", BindingType: interfaces.MODULE_TYPE_RELATION_TYPE, BindingID: "rt-1",
-		},
-		GrantedBy: "historical-grantor",
-	}})
-	ctx = interfaces.WithDependencyBindingScope(ctx, "kn-1", interfaces.MODULE_TYPE_RELATION_TYPE, "rt-1")
+	ctx = interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{
+		ID: "historical-grantor", Type: interfaces.ACCESSOR_TYPE_USER,
+	})
 
-	resource, err := access.GetResourceSchema(ctx, "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA)
+	resource, err := access.GetResourceSchema(ctx, "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA, true)
 
 	require.NoError(t, err)
 	require.NotNil(t, resource)
 	assert.Equal(t, "orders", resource.Name)
 	assert.Equal(t, "table", resource.Category)
-	assert.Equal(t, "historical-grantor", gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_ID])
+	assert.Equal(t, "current-editor", gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_ID])
+	assert.Equal(t, "historical-grantor", gotHeaders[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+	assert.Equal(t, interfaces.ACCESSOR_TYPE_USER, gotHeaders[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE])
+	assert.NotContains(t, gotHeaders, "x-bkn-verified-grantor-id")
 	assert.Equal(t, interfaces.ACCESSOR_TYPE_USER, gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
 }
 
@@ -112,7 +110,7 @@ func TestGetResourcesByIDsReadsBatchToleratingMissing(t *testing.T) {
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 		interfaces.AccountInfo{ID: "user-1", Type: interfaces.ACCESSOR_TYPE_USER})
 
-	resources, err := access.GetResourcesByIDs(ctx, []string{"r/1", "r2", "r3"})
+	resources, err := access.GetResourcesByIDs(ctx, []string{"r/1", "r2", "r3"}, false)
 
 	require.NoError(t, err)
 	require.Len(t, resources, 2)
@@ -125,6 +123,45 @@ func TestGetResourcesByIDsReadsBatchToleratingMissing(t *testing.T) {
 	assert.Equal(t, "user-1", gotHeaders[interfaces.HTTP_HEADER_ACCOUNT_ID])
 }
 
+func resourceReadTestContext(t *testing.T) context.Context {
+	t.Helper()
+	return context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY,
+		interfaces.AccountInfo{ID: "user-42", Type: interfaces.ACCESSOR_TYPE_USER})
+}
+
+func TestOrdinaryResourceReadsRejectMissingCaller(t *testing.T) {
+	for _, read := range []struct {
+		name string
+		call func(*vegaBackendAccess, context.Context) error
+	}{
+		{"resource details", func(access *vegaBackendAccess, ctx context.Context) error {
+			_, err := access.GetResourcesByIDs(ctx, []string{"resource-1"}, false)
+			return err
+		}},
+		{"resource data", func(access *vegaBackendAccess, ctx context.Context) error {
+			_, err := access.QueryResourceData(ctx, "resource-1", &interfaces.ResourceDataQueryParams{
+				Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
+			}, false)
+			return err
+		}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			access := &vegaBackendAccess{
+				httpClient: rmock.NewMockHTTPClient(gomock.NewController(t)),
+				baseUrl:    "http://vega",
+			}
+			for _, ctx := range []context.Context{
+				t.Context(),
+				context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "requester"}),
+			} {
+				var dependencyErr *interfaces.DependencyError
+				require.ErrorAs(t, read.call(access, ctx), &dependencyErr)
+				require.Equal(t, interfaces.DependencyForbidden, dependencyErr.Kind)
+			}
+		})
+	}
+}
+
 func TestGetResourcesByIDsReportsNonOKStatus(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
@@ -132,7 +169,7 @@ func TestGetResourcesByIDsReportsNonOKStatus(t *testing.T) {
 		Return(http.StatusForbidden, []byte(`{"error_code":"Public.Forbidden"}`), nil)
 
 	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
-	resources, err := access.GetResourcesByIDs(context.Background(), []string{"r1", "r2"})
+	resources, err := access.GetResourcesByIDs(resourceReadTestContext(t), []string{"r1", "r2"}, false)
 
 	require.Error(t, err)
 	assert.Nil(t, resources)
@@ -149,9 +186,9 @@ func TestResourceReadsReportForbiddenAsTypedStatus(t *testing.T) {
 		Return(http.StatusInternalServerError, []byte(`{}`), nil)
 	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
 
-	_, singleErr := access.GetResourceByID(context.Background(), "r1")
-	_, batchErr := access.GetResourcesByIDs(context.Background(), []string{"r1", "r2"})
-	_, failedErr := access.GetResourceByID(context.Background(), "r3")
+	_, singleErr := access.GetResourceByID(resourceReadTestContext(t), "r1")
+	_, batchErr := access.GetResourcesByIDs(resourceReadTestContext(t), []string{"r1", "r2"}, false)
+	_, failedErr := access.GetResourceByID(resourceReadTestContext(t), "r3")
 
 	assert.True(t, interfaces.IsVegaForbidden(singleErr))
 	assert.True(t, interfaces.IsVegaForbidden(batchErr))
@@ -161,15 +198,18 @@ func TestResourceReadsReportForbiddenAsTypedStatus(t *testing.T) {
 	assert.EqualError(t, batchErr, "GetResourcesByIDs returned HTTP 403")
 }
 
-func TestGetResourcesByIDsAsReadsAsTheGivenAccount(t *testing.T) {
+func TestGetResourcesByIDsUsesProxyFromContext(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
-	mockHTTPClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/resources/r1,r2", gomock.Any(), gomock.Any()).
+	mockHTTPClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/r1,r2", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, params url.Values, headers map[string]string) (int, []byte, error) {
 			assert.Equal(t, "true", params.Get("ignore_missing"))
-			// The account named by the call, not the caller in the context.
-			assert.Equal(t, "proxy-1", headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
-			assert.Equal(t, interfaces.KNProxyAccountTypeApp, headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
+			assert.Equal(t, "reader-1", headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
+			assert.Equal(t, interfaces.ACCESSOR_TYPE_USER, headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
+			assert.Equal(t, "proxy-1", headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+			assert.Equal(t, interfaces.KNProxyAccountTypeApp, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE])
+			assert.NotContains(t, headers, "x-bkn-kn-id")
+			assert.NotContains(t, headers, "x-bkn-proxy-version")
 			return http.StatusOK, []byte(`{"entries":[{"id":"r1","name":"brand","local_status":"available",
 				"schema_definition":[{"name":"brand_name","type":"string","features":[{"feature_type":"fulltext"}]}]}]}`), nil
 		})
@@ -177,8 +217,8 @@ func TestGetResourcesByIDsAsReadsAsTheGivenAccount(t *testing.T) {
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 		interfaces.AccountInfo{ID: "reader-1", Type: interfaces.ACCESSOR_TYPE_USER})
 
-	resources, err := access.GetResourcesByIDsAs(ctx,
-		interfaces.AccountInfo{ID: "proxy-1", Type: interfaces.KNProxyAccountTypeApp}, []string{"r1", "r2"})
+	proxy := interfaces.AccountInfo{ID: "proxy-1", Type: interfaces.KNProxyAccountTypeApp}
+	resources, err := access.GetResourcesByIDs(interfaces.WithProxyAccount(ctx, proxy), []string{"r1", "r2"}, true)
 
 	require.NoError(t, err)
 	require.Len(t, resources, 1)
@@ -186,21 +226,24 @@ func TestGetResourcesByIDsAsReadsAsTheGivenAccount(t *testing.T) {
 	assert.Equal(t, interfaces.FieldFeatureType_Fulltext, resources[0].SchemaDefinition[0].Features[0].FeatureType)
 }
 
-func TestGetResourcesByIDsAsNeverFallsBackToAnotherAccount(t *testing.T) {
-	// No expectation on the client: an incomplete account must not reach Vega as anyone.
+func TestGetResourcesByIDsRejectsIncompleteProxy(t *testing.T) {
 	access := &vegaBackendAccess{httpClient: rmock.NewMockHTTPClient(gomock.NewController(t)), baseUrl: "http://vega"}
-	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-		interfaces.AccountInfo{ID: "reader-1", Type: interfaces.ACCESSOR_TYPE_USER})
-
-	for _, account := range []interfaces.AccountInfo{{}, {ID: "proxy-1"}, {Type: interfaces.KNProxyAccountTypeApp}} {
-		_, err := access.GetResourcesByIDsAs(ctx, account, []string{"r1"})
-		require.Error(t, err)
+	for _, proxy := range []interfaces.AccountInfo{
+		{},
+		{ID: "proxy-1"},
+		{Type: interfaces.KNProxyAccountTypeApp},
+	} {
+		ctx := interfaces.WithProxyAccount(resourceReadTestContext(t), proxy)
+		_, err := access.GetResourcesByIDs(ctx, []string{"r1"}, true)
+		var dependencyErr *interfaces.DependencyError
+		require.ErrorAs(t, err, &dependencyErr)
+		require.Equal(t, interfaces.DependencyForbidden, dependencyErr.Kind)
 	}
 }
 
 func TestGetResourcesByIDsSkipsRequestForNoIDs(t *testing.T) {
 	access := &vegaBackendAccess{httpClient: rmock.NewMockHTTPClient(gomock.NewController(t)), baseUrl: "http://vega"}
-	resources, err := access.GetResourcesByIDs(context.Background(), nil)
+	resources, err := access.GetResourcesByIDs(t.Context(), nil, false)
 	require.NoError(t, err)
 	assert.Empty(t, resources)
 }
@@ -221,7 +264,7 @@ func TestGetResourceSchemaRefusesWithoutCallerIdentity(t *testing.T) {
 			interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := access.GetResourceSchema(tc.ctx, "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL)
+			_, err := access.GetResourceSchema(tc.ctx, "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL, false)
 
 			var dependencyErr *interfaces.DependencyError
 			require.ErrorAs(t, err, &dependencyErr)
@@ -259,7 +302,7 @@ func TestGetResourceSchemaClassifiesSafeDependencyErrors(t *testing.T) {
 			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 				interfaces.AccountInfo{ID: "user-1", Type: interfaces.ACCESSOR_TYPE_USER})
 
-			_, err := access.GetResourceSchema(ctx, "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL)
+			_, err := access.GetResourceSchema(ctx, "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL, false)
 
 			var dependencyErr *interfaces.DependencyError
 			require.ErrorAs(t, err, &dependencyErr)
@@ -268,27 +311,6 @@ func TestGetResourceSchemaClassifiesSafeDependencyErrors(t *testing.T) {
 			assert.NotContains(t, err.Error(), "10.0.0.1")
 		})
 	}
-}
-
-func TestGetResourceSchemaRejectsVerifiedSourcesWithoutExactBindingScope(t *testing.T) {
-	mockCtrl := gomock.NewController(t)
-	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
-	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
-	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-		interfaces.AccountInfo{ID: "current-editor", Type: interfaces.ACCESSOR_TYPE_USER})
-	ctx = interfaces.WithVerifiedDependencySources(ctx, []interfaces.ProxyGrantResolvedSource{{
-		ProxyGrantSourceSpec: interfaces.ProxyGrantSourceSpec{
-			ResourceType: "resource", ResourceID: "resource-1", Operation: interfaces.OPERATION_TYPE_VIEW_DETAIL,
-			KNID: "kn-1", BindingType: interfaces.MODULE_TYPE_OBJECT_TYPE, BindingID: "ot-1",
-		},
-		GrantedBy: "historical-grantor",
-	}})
-
-	_, err := access.GetResourceSchema(ctx, "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL)
-
-	var dependencyErr *interfaces.DependencyError
-	require.ErrorAs(t, err, &dependencyErr)
-	assert.Equal(t, interfaces.DependencyInvalidResponse, dependencyErr.Kind)
 }
 
 func TestQueryResourceDataClassifiesValidationErrors(t *testing.T) {
@@ -312,6 +334,8 @@ func TestQueryResourceDataClassifiesValidationErrors(t *testing.T) {
 		{"unknown query error", http.StatusBadRequest,
 			`{"error_code":"VegaBackend.Query.OtherError","error_details":"internal details"}`, false, "", "InternalError"},
 		{"gateway page", http.StatusBadRequest, "<html>gateway details</html>", false, "", "InternalError"},
+		{"permission denied", http.StatusForbidden, "", false, "", "InternalError"},
+		{"dependency timeout", http.StatusGatewayTimeout, "", false, "", "InternalError"},
 		{"server failure", http.StatusBadGateway,
 			`{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"internal details"}`, false, "", "InternalError"},
 	} {
@@ -331,9 +355,9 @@ func TestQueryResourceDataClassifiesValidationErrors(t *testing.T) {
 				Return(test.status, []byte(test.body), nil)
 			access := &vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}
 
-			response, err := access.QueryResourceData(t.Context(), "resource-1", &interfaces.ResourceDataQueryParams{
+			response, err := access.QueryResourceData(resourceReadTestContext(t), "resource-1", &interfaces.ResourceDataQueryParams{
 				Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
-			})
+			}, false)
 			require.Error(t, err)
 			assert.Nil(t, response)
 			spans := recorder.Ended()
@@ -345,7 +369,9 @@ func TestQueryResourceDataClassifiesValidationErrors(t *testing.T) {
 				assert.Equal(t, test.details, validationErr.PublicDetails)
 				assert.EqualError(t, err, "QueryDatasetData returned HTTP 400")
 			} else {
-				assert.NotErrorAs(t, err, &validationErr)
+				var dependencyErr *interfaces.DependencyError
+				require.ErrorAs(t, err, &dependencyErr)
+				assert.Equal(t, test.status, dependencyErr.HTTPStatus)
 				assert.NotContains(t, err.Error(), "details")
 			}
 		})
@@ -377,9 +403,9 @@ func TestQueryResourceDataPreservesLargeIntegers(t *testing.T) {
 		httpClient: mockHTTPClient,
 		baseUrl:    "http://vega",
 	}
-	response, err := access.QueryResourceData(context.Background(), "resource-1", &interfaces.ResourceDataQueryParams{
+	response, err := access.QueryResourceData(resourceReadTestContext(t), "resource-1", &interfaces.ResourceDataQueryParams{
 		Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
-	})
+	}, false)
 	require.NoError(t, err)
 	require.Len(t, response.Entries, 1)
 	assert.Equal(t, new(int64(1)), response.TotalCount)
@@ -412,23 +438,43 @@ func TestQueryResourceDataPreservesLargeIntegers(t *testing.T) {
 	assert.False(t, strings.Contains(string(wire), "e+"))
 }
 
-func TestQueryResourceDataUsesAdminOnlyForInternalConceptDataset(t *testing.T) {
+func TestQueryResourceDataUsesExplicitProxyMode(t *testing.T) {
 	tests := []struct {
-		name          string
-		resourceID    string
-		wantAccountID string
-		wantCallerID  string
+		name         string
+		resourceID   string
+		proxyAccount interfaces.AccountInfo
+		isProxyReq   bool
+		path         string
 	}{
 		{
-			name:          "internal concept dataset",
-			resourceID:    interfaces.BKN_DATASET_ID,
-			wantAccountID: interfaces.ADMIN_ACCOUNT_ID,
-			wantCallerID:  "user-42",
+			name:         "explicit proxy for concept dataset",
+			resourceID:   interfaces.BKN_DATASET_ID,
+			proxyAccount: interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID, Type: interfaces.ADMIN_ACCOUNT_TYPE},
+			isProxyReq:   true,
+			path:         "/proxy/resources/" + interfaces.BKN_DATASET_ID + "/data",
 		},
 		{
-			name:          "ordinary resource",
-			resourceID:    "resource-1",
-			wantAccountID: "user-42",
+			name:       "concept dataset read as caller",
+			resourceID: interfaces.BKN_DATASET_ID,
+			path:       "/resources/" + interfaces.BKN_DATASET_ID + "/data",
+		},
+		{
+			name:       "ordinary resource",
+			resourceID: "resource-1",
+			path:       "/resources/resource-1/data",
+		},
+		{
+			name:         "ordinary request with a proxy in context",
+			resourceID:   "resource-1",
+			proxyAccount: interfaces.AccountInfo{ID: "kn-proxy", Type: interfaces.KNProxyAccountTypeApp},
+			path:         "/resources/resource-1/data",
+		},
+		{
+			name:         "managed proxy for resource read",
+			resourceID:   "resource-1",
+			proxyAccount: interfaces.AccountInfo{ID: "kn-proxy", Type: interfaces.KNProxyAccountTypeApp},
+			isProxyReq:   true,
+			path:         "/proxy/resources/resource-1/data",
 		},
 	}
 
@@ -437,24 +483,74 @@ func TestQueryResourceDataUsesAdminOnlyForInternalConceptDataset(t *testing.T) {
 			mockCtrl := gomock.NewController(t)
 			mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
 			mockHTTPClient.EXPECT().
-				PostNoUnmarshal(gomock.Any(), "http://vega/resources/"+tc.resourceID+"/data", gomock.Any(), gomock.Any()).
+				PostNoUnmarshal(gomock.Any(), "http://vega"+tc.path, gomock.Any(), gomock.Any()).
 				DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
-					assert.Equal(t, tc.wantAccountID, headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
-					assert.Equal(t, tc.wantCallerID, headers[interfaces.HTTP_HEADER_BKN_CALLER_ID])
-					assert.Equal(t, interfaces.ADMIN_ACCOUNT_TYPE, headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
+					assert.Equal(t, "user-42", headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
+					assert.Equal(t, interfaces.ACCESSOR_TYPE_USER, headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE])
+					if tc.isProxyReq {
+						assert.Equal(t, tc.proxyAccount.ID, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+						assert.Equal(t, tc.proxyAccount.Type, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE])
+					} else {
+						assert.NotContains(t, headers, interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID)
+						assert.NotContains(t, headers, interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE)
+					}
+					assert.Equal(t, http.MethodGet, headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE])
+					for name := range headers {
+						assert.False(t, strings.HasPrefix(name, "x-bkn-"), name)
+					}
 					return http.StatusOK, []byte(`{"entries":[],"total_count":0}`), nil
 				})
 
 			access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
-			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-				interfaces.AccountInfo{ID: "user-42", Type: interfaces.ACCESSOR_TYPE_USER})
-
+			ctx := resourceReadTestContext(t)
+			if tc.proxyAccount.ID != "" {
+				ctx = interfaces.WithProxyAccount(ctx, tc.proxyAccount)
+			}
 			_, err := access.QueryResourceData(ctx, tc.resourceID, &interfaces.ResourceDataQueryParams{
 				Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
-			})
+			}, tc.isProxyReq)
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestQueryResourceDataPropagatesVegaProxyDenial(t *testing.T) {
+	mockHTTPClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+	mockHTTPClient.EXPECT().
+		PostNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/ordinary-dataset/data", gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
+			assert.Equal(t, interfaces.ADMIN_ACCOUNT_ID, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+			assert.Equal(t, interfaces.ADMIN_ACCOUNT_TYPE, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE])
+			assert.Equal(t, http.MethodGet, headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE])
+			return http.StatusForbidden, nil, nil
+		})
+	access := &vegaBackendAccess{baseUrl: "http://vega", httpClient: mockHTTPClient}
+	ctx := interfaces.WithProxyAccount(resourceReadTestContext(t), interfaces.AccountInfo{
+		ID: interfaces.ADMIN_ACCOUNT_ID, Type: interfaces.ADMIN_ACCOUNT_TYPE,
+	})
+	_, err := access.QueryResourceData(ctx, "ordinary-dataset", &interfaces.ResourceDataQueryParams{
+		Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
+	}, true)
+	var dependencyErr *interfaces.DependencyError
+	require.ErrorAs(t, err, &dependencyErr)
+	require.Equal(t, interfaces.DependencyForbidden, dependencyErr.Kind)
+}
+
+func TestWriteDatasetDocumentPropagatesVegaProxyDenial(t *testing.T) {
+	mockHTTPClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+	mockHTTPClient.EXPECT().
+		PutNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/"+interfaces.BKN_DATASET_ID+"/data/document-1", gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
+			assert.Equal(t, "kn-proxy", headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+			assert.Equal(t, interfaces.KNProxyAccountTypeApp, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE])
+			return http.StatusForbidden, nil, nil
+		})
+	access := &vegaBackendAccess{baseUrl: "http://vega", httpClient: mockHTTPClient}
+	ctx := interfaces.WithProxyAccount(resourceReadTestContext(t), interfaces.AccountInfo{
+		ID: "kn-proxy", Type: interfaces.KNProxyAccountTypeApp,
+	})
+	err := access.WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, "document-1", map[string]any{"name": "one"}, true)
+	require.ErrorContains(t, err, "returned HTTP 403")
 }
 
 func TestWriteDatasetDocumentUsesSingleDocumentReplace(t *testing.T) {
@@ -467,7 +563,7 @@ func TestWriteDatasetDocumentUsesSingleDocumentReplace(t *testing.T) {
 		PutNoUnmarshal(gomock.Any(), "http://vega/resources/dataset-1/data/document-1", gomock.Any(), document).
 		Return(http.StatusOK, []byte(`{}`), nil)
 
-	require.NoError(t, access.WriteDatasetDocument(context.Background(), "dataset-1", "document-1", document))
+	require.NoError(t, access.WriteDatasetDocument(resourceReadTestContext(t), "dataset-1", "document-1", document, false))
 }
 
 func TestWriteDatasetDocumentUsesExplicitDocumentID(t *testing.T) {
@@ -480,7 +576,7 @@ func TestWriteDatasetDocumentUsesExplicitDocumentID(t *testing.T) {
 		PutNoUnmarshal(gomock.Any(), "http://vega/resources/dataset-1/data/document-1", gomock.Any(), document).
 		Return(http.StatusOK, []byte(`{}`), nil)
 
-	require.NoError(t, access.WriteDatasetDocument(context.Background(), "dataset-1", "document-1", document))
+	require.NoError(t, access.WriteDatasetDocument(resourceReadTestContext(t), "dataset-1", "document-1", document, false))
 }
 
 func TestDeleteDatasetDocumentByIDIsIdempotentWhenDocumentIsMissing(t *testing.T) {
@@ -492,7 +588,7 @@ func TestDeleteDatasetDocumentByIDIsIdempotentWhenDocumentIsMissing(t *testing.T
 		DeleteNoUnmarshal(gomock.Any(), "http://vega/resources/dataset-1/data/document-1", gomock.Any()).
 		Return(http.StatusNotFound, []byte(`{"message":"not found"}`), nil)
 
-	require.NoError(t, access.DeleteDatasetDocumentByID(context.Background(), "dataset-1", "document-1"))
+	require.NoError(t, access.DeleteDatasetDocumentByID(resourceReadTestContext(t), "dataset-1", "document-1", false))
 }
 
 // The admin fallback in buildHeaders would authorize a read as the platform
@@ -516,7 +612,7 @@ func TestRawQueryRefusesWithoutCallerIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := access.RawQuery(tc.ctx, &interfaces.RawQueryRequest{
 				Query: "SELECT 1 FROM {{.r1}}",
-			})
+			}, false)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "identity")
 		})
@@ -546,7 +642,7 @@ func TestRawQueryForwardsCallerIdentityAndSQLContract(t *testing.T) {
 
 	resp, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{
 		Query: "SELECT o.order_id FROM {{.r1}} o",
-	})
+	}, false)
 	require.NoError(t, err)
 
 	// The end user, never the admin constant.
@@ -590,7 +686,7 @@ func TestRawQueryClassifiesRefusalWithoutDetail(t *testing.T) {
 
 			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{
 				Query: "SELECT o.email FROM {{.r1}} o",
-			})
+			}, false)
 			var dependencyErr *interfaces.DependencyError
 			require.ErrorAs(t, err, &dependencyErr)
 			assert.Equal(t, tc.status, dependencyErr.HTTPStatus)
@@ -638,7 +734,7 @@ func TestRawQueryClassifiesStatementTimeoutByElapsedTime(t *testing.T) {
 
 			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{
 				Query: "SELECT count(*) FROM {{.r1}} t", QueryTimeoutSec: tc.timeoutSec,
-			})
+			}, false)
 			var dependencyErr *interfaces.DependencyError
 			require.ErrorAs(t, err, &dependencyErr)
 			assert.Equal(t, tc.kind, dependencyErr.Kind)
@@ -647,17 +743,14 @@ func TestRawQueryClassifiesStatementTimeoutByElapsedTime(t *testing.T) {
 	}
 }
 
-// The account the calling service names is who vega-backend authorizes, so it
-// goes in the x-account-* headers, on the same route RawQuery uses, and the
-// identity in the context -- the business caller -- is not sent at all.
-func TestRawQueryAsRunsUnderTheNamedAccount(t *testing.T) {
+func TestRawQueryUsesProxyFromContext(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
 
 	var gotHeaders map[string]string
 	var gotBody any
 	mockHTTPClient.EXPECT().
-		PostNoUnmarshal(gomock.Any(), "http://vega/resources/query", gomock.Any(), gomock.Any()).
+		PostNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/query", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, body any) (int, []byte, error) {
 			gotHeaders, gotBody = headers, body
 			return http.StatusOK, []byte(`{"columns":[{"name":"id","type":"string"}],"entries":[{"id":"o-1"}]}`), nil
@@ -666,41 +759,41 @@ func TestRawQueryAsRunsUnderTheNamedAccount(t *testing.T) {
 	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 		interfaces.AccountInfo{ID: "user-42", Type: "user"})
-	resp, err := access.RawQueryAs(ctx, interfaces.AccountInfo{ID: "proxy-7", Type: interfaces.KNProxyAccountTypeApp},
-		&interfaces.RawQueryRequest{Query: "SELECT t0.id FROM {{.r1}} t0"})
+	proxy := interfaces.AccountInfo{ID: "proxy-7", Type: interfaces.KNProxyAccountTypeApp}
+	resp, err := access.RawQuery(interfaces.WithProxyAccount(ctx, proxy),
+		&interfaces.RawQueryRequest{Query: "SELECT t0.id FROM {{.r1}} t0"}, true)
 	require.NoError(t, err)
 	require.Len(t, resp.Entries, 1)
 
 	assert.Equal(t, map[string]string{
-		interfaces.CONTENT_TYPE_NAME:        interfaces.CONTENT_TYPE_JSON,
-		interfaces.HTTP_HEADER_ACCOUNT_ID:   "proxy-7",
-		interfaces.HTTP_HEADER_ACCOUNT_TYPE: "app",
+		interfaces.CONTENT_TYPE_NAME:              interfaces.CONTENT_TYPE_JSON,
+		interfaces.HTTP_HEADER_ACCOUNT_ID:         "user-42",
+		interfaces.HTTP_HEADER_ACCOUNT_TYPE:       "user",
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID:   "proxy-7",
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE: "app",
 	}, gotHeaders)
 	sent, ok := gotBody.(*interfaces.RawQueryRequest)
 	require.True(t, ok)
 	assert.Equal(t, interfaces.VEGA_QUERY_FORMAT_SQL, sent.QueryFormat)
 }
 
-// Whose grants a statement reads with is decided by the account, so an
-// incomplete one is a bug in the calling path. It is refused before the
-// network is reached, never replaced by the context's identity or the admin.
-func TestRawQueryAsRefusesWithoutAnAccount(t *testing.T) {
-	for name, account := range map[string]interfaces.AccountInfo{
-		"no account":      {},
-		"no account id":   {Type: interfaces.KNProxyAccountTypeApp},
-		"no account type": {ID: "proxy-7"},
+func TestRawQueryRejectsIncompleteProxyIdentity(t *testing.T) {
+	callerCtx := resourceReadTestContext(t)
+	for name, ctx := range map[string]context.Context{
+		"missing proxy":      callerCtx,
+		"empty proxy":        interfaces.WithProxyAccount(callerCtx, interfaces.AccountInfo{}),
+		"missing proxy ID":   interfaces.WithProxyAccount(callerCtx, interfaces.AccountInfo{Type: interfaces.KNProxyAccountTypeApp}),
+		"missing proxy type": interfaces.WithProxyAccount(callerCtx, interfaces.AccountInfo{ID: "proxy-7"}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			mockCtrl := gomock.NewController(t)
-			// No PostNoUnmarshal expectation: reaching the network is itself the bug.
-			access := &vegaBackendAccess{httpClient: rmock.NewMockHTTPClient(mockCtrl), baseUrl: "http://vega"}
-			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-				interfaces.AccountInfo{ID: "user-42", Type: "user"})
-
-			_, err := access.RawQueryAs(ctx, account,
-				&interfaces.RawQueryRequest{Query: "SELECT 1 FROM {{.r1}}"})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "account")
+			access := &vegaBackendAccess{
+				httpClient: rmock.NewMockHTTPClient(gomock.NewController(t)),
+				baseUrl:    "http://vega",
+			}
+			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{Query: "SELECT 1 FROM {{.r1}}"}, true)
+			var dependencyErr *interfaces.DependencyError
+			require.ErrorAs(t, err, &dependencyErr)
+			require.Equal(t, interfaces.DependencyForbidden, dependencyErr.Kind)
 		})
 	}
 }
@@ -717,7 +810,7 @@ func TestRawQueryRejectsIncompleteRequest(t *testing.T) {
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 		interfaces.AccountInfo{ID: "user-42", Type: "user"})
 
-	_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{})
+	_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{}, false)
 	require.Error(t, err)
 }
 
@@ -766,7 +859,7 @@ func TestRawQueryDoesNotReturnDependencyDetail(t *testing.T) {
 
 			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{
 				Query: statement,
-			})
+			}, false)
 			require.Error(t, err)
 			for _, forbidden := range tc.leakFree {
 				assert.NotContains(t, err.Error(), forbidden)

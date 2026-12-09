@@ -30,6 +30,7 @@ func (r *restHandler) ListAuthorizationResourcesByIn(c *gin.Context) {
 
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
+
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
 	resourceType := strings.TrimSpace(c.Query("resource_type"))

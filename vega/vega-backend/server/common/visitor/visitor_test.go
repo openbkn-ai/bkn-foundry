@@ -20,13 +20,13 @@ import (
 func TestGenerateVisitor(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	t.Run("builds visitor from request headers", func(t *testing.T) {
+	t.Run("builds visitor and trims account headers", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		req := httptest.NewRequest("GET", "/catalogs", nil)
 		req.RemoteAddr = "192.0.2.10:12345"
-		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "account-1")
-		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, string(hydra.VisitorType_User))
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, " account-1\t")
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, " "+string(hydra.VisitorType_User)+" ")
 		req.Header.Set("X-Request-MAC", "00:11:22:33:44:55")
 		req.Header.Set("User-Agent", "vega-test")
 		c.Request = req

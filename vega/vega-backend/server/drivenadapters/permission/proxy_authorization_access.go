@@ -65,12 +65,3 @@ func (a *proxyAuthorizationAccess) GetManagedProxy(ctx context.Context, proxyID 
 	}
 	return &account, nil
 }
-
-func (a *proxyAuthorizationAccess) CheckPermission(
-	ctx context.Context, proxyID, resourceType, resourceID, operation string,
-) (bool, error) {
-	if a == nil || a.safe == nil || a.safe.baseURL == "" {
-		return false, fmt.Errorf("BKN_SAFE_URL is not configured")
-	}
-	return a.safe.checkOne(ctx, proxyID, resourceType, resourceID, operation)
-}

@@ -75,24 +75,29 @@ func recordSpans(t *testing.T) *spanRecorder {
 	return recorder
 }
 
-// recordingVega records which of the two ways a statement was sent to the raw
-// query route: under the caller's own identity (request) or under an account
-// the service named (proxyRequest, proxyAccount).
+// recordingVega records caller and proxy raw queries.
 type recordingVega struct {
 	interfaces.VegaBackendAccess
 	request  *interfaces.RawQueryRequest
 	response *interfaces.RawQueryResponse
 	err      error
 
-	proxyAccount *interfaces.AccountInfo
-	proxyRequest *interfaces.RawQueryRequest
-	proxyErr     error
+	delegationCtx context.Context
+	proxyRequest  *interfaces.RawQueryRequest
+	proxyErr      error
 }
 
-func (v *recordingVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
-	v.request = req
-	if v.err != nil {
-		return nil, v.err
+func (v *recordingVega) RawQuery(ctx context.Context, req *interfaces.RawQueryRequest, isProxyReq bool) (*interfaces.RawQueryResponse, error) {
+	if isProxyReq {
+		v.delegationCtx, v.proxyRequest = ctx, req
+		if v.proxyErr != nil {
+			return nil, v.proxyErr
+		}
+	} else {
+		v.request = req
+		if v.err != nil {
+			return nil, v.err
+		}
 	}
 	if v.response != nil {
 		return v.response, nil
@@ -102,20 +107,8 @@ func (v *recordingVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequ
 
 // GetResourcesByIDs answers nothing, so where a resource lives stays unknown
 // and the statement runs as SQL.
-func (v *recordingVega) GetResourcesByIDs(context.Context, []string) ([]*interfaces.VegaResource, error) {
+func (v *recordingVega) GetResourcesByIDs(context.Context, []string, bool) ([]*interfaces.VegaResource, error) {
 	return nil, nil
-}
-
-func (v *recordingVega) RawQueryAs(_ context.Context, account interfaces.AccountInfo,
-	req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
-	v.proxyAccount, v.proxyRequest = &account, req
-	if v.proxyErr != nil {
-		return nil, v.proxyErr
-	}
-	if v.response != nil {
-		return v.response, nil
-	}
-	return &interfaces.RawQueryResponse{}, nil
 }
 
 // stubProxies answers the proxy mapping lookup the way the knowledge network
@@ -938,8 +931,9 @@ func TestQueryRetriesRefusedCallerUnderProxyAccount(t *testing.T) {
 	if vega.request == nil || vega.proxyRequest == nil {
 		t.Fatal("want the caller's run refused and the statement run again under the proxy")
 	}
-	if want := (interfaces.AccountInfo{ID: "proxy-1", Type: interfaces.KNProxyAccountTypeApp}); *vega.proxyAccount != want {
-		t.Fatalf("ran under %+v, want the proxy account %+v", *vega.proxyAccount, want)
+	if proxy, ok := interfaces.ProxyAccountFromContext(vega.delegationCtx); !ok || proxy != (interfaces.AccountInfo{ID: proxies.mapping.ProxyAccountID, Type: proxies.mapping.ProxyAccountType}) ||
+		vega.delegationCtx.Value(interfaces.ACCOUNT_INFO_KEY) != callerContext().Value(interfaces.ACCOUNT_INFO_KEY) {
+		t.Fatalf("missing caller or resolved proxy in raw query context")
 	}
 	if vega.proxyRequest.Query != vega.request.Query || vega.proxyRequest.Paging != vega.request.Paging {
 		t.Fatalf("proxy ran %+v, want the caller's statement %+v", vega.proxyRequest, vega.request)
@@ -1257,7 +1251,7 @@ type clockedVega struct {
 	advance  func()
 }
 
-func (v *clockedVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (v *clockedVega) RawQuery(_ context.Context, req *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 	v.timeouts = append(v.timeouts, req.QueryTimeoutSec)
 	v.advance()
 	return &interfaces.RawQueryResponse{}, nil

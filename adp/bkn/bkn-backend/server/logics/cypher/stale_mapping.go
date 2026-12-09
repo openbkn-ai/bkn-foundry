@@ -111,7 +111,7 @@ func (s *cypherQueryService) staleMappings(ctx context.Context, compiled *compil
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	resources, err := s.vba.GetResourcesByIDs(ctx, ids)
+	resources, err := s.vba.GetResourcesByIDs(ctx, ids, false)
 	if err != nil {
 		logger.Infof("Cypher could not read the schemas of %d resources to check a failed query's mappings: %s",
 			len(ids), common.SafeErrorSummary(err))

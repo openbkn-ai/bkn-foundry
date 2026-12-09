@@ -12,6 +12,8 @@ import "context"
 //
 //go:generate mockgen -source ../interfaces/resource_data_service.go -destination ../interfaces/mock/mock_resource_data_service.go
 type ResourceDataService interface {
+	// QueryByID authorizes, loads and validates a resource-data request before executing it.
+	QueryByID(ctx context.Context, resourceID string, params *ResourceDataQueryParams) (result *ResourceDataQueryResult, category string, err error)
 	// QueryWithPaging queries resource data and returns cursor paging state when supported.
 	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 	// QuerySourcePage executes one physical resource page after the enclosing view has been authorized.

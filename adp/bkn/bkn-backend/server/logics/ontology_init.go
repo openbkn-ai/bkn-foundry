@@ -43,7 +43,10 @@ func Init(ctx context.Context, appSetting *common.AppSetting, vbs interfaces.Veg
 		logger.Infof("Small model enabled, vector dimension: %d", vectorDim)
 	}
 
-	// Get or create catalog
+	// Bootstrap runs as the built-in administrator for the fixed BKN catalog and dataset.
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{
+		ID: interfaces.ADMIN_ACCOUNT_ID, Type: interfaces.ADMIN_ACCOUNT_TYPE,
+	})
 	catalog, err := vbs.GetCatalogByID(ctx, interfaces.BKN_CATALOG_ID)
 	if err != nil {
 		logger.Errorf("GetCatalogByID err:%v", err)

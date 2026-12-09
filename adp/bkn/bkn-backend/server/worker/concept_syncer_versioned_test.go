@@ -97,12 +97,12 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 				{KNID: "kn_plain", Branch: "main", UpdateTime: 1},
 			}, nil)
 			// Dataset is empty, so every branch looks out of date; only kn_plain is synced.
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
 			expectDefinitionsRead("kn_plain", "main")
 			smock.ExpectBegin()
 			smock.ExpectCommit()
 			kna.EXPECT().UpdateKNDetail(ctx, gomock.Not(gomock.Nil()), "kn_plain", "main", gomock.Any()).Return(nil)
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).Times(1)
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil).Times(1)
 
 			So(cs.handleKNs(), ShouldBeNil)
 			So(knva.locks, ShouldResemble, []string{"kn_plain:exclusive"})
@@ -113,7 +113,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 		Convey("Skips the round when the versioned networks cannot be listed", func() {
 			knva.listErr = errors.New("db down")
 			kna.EXPECT().GetAllKNs(ctx).Return([]*interfaces.KN{{KNID: "kn_plain", Branch: "main"}}, nil)
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
 
 			So(cs.handleKNs(), ShouldNotBeNil)
 		})
@@ -122,7 +122,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 		// under the lock catches it, and neither the row nor the network document is written.
 		Convey("Does not write a network that became versioned during the round", func() {
 			knva.versioned = map[string]bool{"kn1": true}
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
 			expectDefinitionsRead("kn1", "main")
 			smock.ExpectBegin()
 			smock.ExpectRollback()
@@ -137,8 +137,8 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 		// with a version operation waiting for it with FOR UPDATE, so main is locked exclusively,
 		// as version operations and network-row writes do. Other branches lock main in share mode.
 		Convey("Locks main exclusively when writing main and in share mode otherwise", func() {
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
-			vbs.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, gomock.Any(), gomock.Any()).Return(nil).Times(2)
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().WriteConceptDatasetDocument(conceptSyncAccount(), gomock.Any()).Return(nil).Times(2)
 			for _, branch := range []string{"main", "dev"} {
 				expectDefinitionsRead("kn1", branch)
 				smock.ExpectBegin()
@@ -152,7 +152,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 
 		// A branch deleted after it was listed has nothing to write and no document to add.
 		Convey("Skips a branch row that is gone", func() {
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
 			expectDefinitionsRead("kn1", "dev")
 			smock.ExpectBegin()
 			smock.ExpectRollback()
@@ -164,7 +164,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 		})
 
 		Convey("Returns a row write failure without writing the document", func() {
-			vbs.EXPECT().QueryResourceData(ctx, interfaces.BKN_DATASET_ID, gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
+			vbs.EXPECT().QueryConceptDatasetData(conceptSyncAccount(), gomock.Any()).Return(emptyDataset(), nil).AnyTimes()
 			expectDefinitionsRead("kn1", "main")
 			smock.ExpectBegin()
 			smock.ExpectRollback()

@@ -630,20 +630,26 @@ func TestIntegerArithmeticOverflows(t *testing.T) {
 // refuses, recording who read what.
 type accountDataAPI struct {
 	interfaces.VegaBackendAccess
-	mu          sync.Mutex
-	sqlRequest  *interfaces.RawQueryRequest
-	sqlResponse *interfaces.RawQueryResponse
-	api         *fakeDataAPI
-	refused     map[string]bool
-	readers     []string
+	mu           sync.Mutex
+	sqlRequest   *interfaces.RawQueryRequest
+	sqlResponse  *interfaces.RawQueryResponse
+	api          *fakeDataAPI
+	refused      map[string]bool
+	readers      []string
+	readContexts []context.Context
 	// resources is where each resource lives, as vega-backend reports it.
 	resources map[string]*interfaces.VegaResource
 }
 
-func (v *accountDataAPI) QueryResourceDataAs(ctx context.Context, account interfaces.AccountInfo, resourceID string,
-	params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+func (v *accountDataAPI) QueryResourceData(ctx context.Context, resourceID string,
+	params *interfaces.ResourceDataQueryParams, isProxyReq bool) (*interfaces.DatasetQueryResponse, error) {
+	account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	if isProxyReq {
+		account, _ = interfaces.ProxyAccountFromContext(ctx)
+	}
 	v.mu.Lock()
 	v.readers = append(v.readers, account.ID)
+	v.readContexts = append(v.readContexts, ctx)
 	v.mu.Unlock()
 	if v.refused[account.ID] {
 		return nil, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyForbidden, http.StatusForbidden)
@@ -652,7 +658,7 @@ func (v *accountDataAPI) QueryResourceDataAs(ctx context.Context, account interf
 }
 
 // GetResourcesByIDs answers the resources it was given; others stay unknown.
-func (v *accountDataAPI) GetResourcesByIDs(_ context.Context, ids []string) ([]*interfaces.VegaResource, error) {
+func (v *accountDataAPI) GetResourcesByIDs(_ context.Context, ids []string, _ bool) ([]*interfaces.VegaResource, error) {
 	var found []*interfaces.VegaResource
 	for _, id := range ids {
 		if resource, ok := v.resources[id]; ok {
@@ -663,7 +669,7 @@ func (v *accountDataAPI) GetResourcesByIDs(_ context.Context, ids []string) ([]*
 }
 
 // RawQuery serves the SQL fallback.
-func (v *accountDataAPI) RawQuery(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (v *accountDataAPI) RawQuery(_ context.Context, req *interfaces.RawQueryRequest, _ bool) (*interfaces.RawQueryResponse, error) {
 	v.sqlRequest = req
 	if v.sqlResponse != nil {
 		return v.sqlResponse, nil
@@ -734,6 +740,13 @@ func TestBindJoinRetriesRefusedCallerUnderProxyAccount(t *testing.T) {
 	if vega.readers[0] != caller.ID || vega.readers[len(vega.readers)-1] != "proxy-1" {
 		t.Fatalf("readers = %v, want the caller refused and then the proxy", vega.readers)
 	}
+	for i, ctx := range vega.readContexts {
+		proxy, delegated := interfaces.ProxyAccountFromContext(ctx)
+		if ctx.Value(interfaces.ACCOUNT_INFO_KEY) != caller || delegated != (vega.readers[i] != caller.ID) ||
+			(delegated && proxy != (interfaces.AccountInfo{ID: readyProxy().ProxyAccountID, Type: readyProxy().ProxyAccountType})) {
+			t.Fatalf("unexpected identity context for reader %s", vega.readers[i])
+		}
+	}
 	if spans.attrs["cypher.execution_path"] != "proxy" {
 		t.Fatalf("span attrs = %v", spans.attrs)
 	}
@@ -790,8 +803,8 @@ type slowDataAPI struct {
 	accountDataAPI
 }
 
-func (v *slowDataAPI) QueryResourceDataAs(ctx context.Context, _ interfaces.AccountInfo, _ string,
-	_ *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+func (v *slowDataAPI) QueryResourceData(ctx context.Context, _ string,
+	_ *interfaces.ResourceDataQueryParams, _ bool) (*interfaces.DatasetQueryResponse, error) {
 	<-ctx.Done()
 	// A read cut off partway reports a transport failure, not the deadline.
 	return nil, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyTransportKind(ctx.Err()), 0)

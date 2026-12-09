@@ -115,7 +115,7 @@ func (ps *parentAwarePermissionService) DeleteResources(ctx context.Context,
 }
 
 func TestResourceServiceCheckResourcePermission(t *testing.T) {
-	for _, accountID := range []string{interfaces.BuiltinAdminID, "test-user"} {
+	for _, accountID := range []string{interfaces.ADMIN_ACCOUNT_ID, "test-user"} {
 		t.Run(accountID, func(t *testing.T) {
 			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: accountID})
 			for _, operation := range []string{interfaces.OPERATION_TYPE_QUERY_DATA, interfaces.OPERATION_TYPE_DATA_WRITE} {
@@ -163,6 +163,20 @@ func TestResourceServiceCheckResourcePermission(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("managed proxy cannot read built-in resources even when caller is admin", func(t *testing.T) {
+		service, access, permissions, _, _, _, _ := newTestService(t)
+		resource := &interfaces.Resource{ID: "internal-resource", Builtin: true}
+		access.EXPECT().GetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
+		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+		ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{
+			ID: interfaces.ADMIN_ACCOUNT_ID, Type: interfaces.ADMIN_ACCOUNT_TYPE,
+		})
+		ctx = interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{ID: "kn-proxy", Type: interfaces.ProxyAccountTypeApp})
+
+		err := service.CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA)
+		assert.True(t, interfaces.IsPermissionRefusal(err))
+	})
 
 	t.Run("empty id does not read or authorize", func(t *testing.T) {
 		service, access, permissions, _, _, _, _ := newTestService(t)
@@ -505,11 +519,11 @@ func TestResourceServiceGetByID(t *testing.T) {
 		assert.Nil(t, persisted[1].Filterable)
 	})
 
-	t.Run("trusted proxy cannot bypass internal resource guard", func(t *testing.T) {
-		rs, mockRA, _, _ := newS2STestService(t)
+	t.Run("proxy account cannot bypass internal resource guard", func(t *testing.T) {
+		rs, mockRA, _, _ := newResourcePermissionTestService(t)
 		mockRA.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
 
-		_, err := rs.GetByID(interfaces.WithTrustedProxyRead(context.Background()), "r1")
+		_, err := rs.GetByID(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), "r1")
 		require.Error(t, err)
 	})
 
@@ -570,7 +584,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 		}
 	})
 	t.Run("built-in admin reads internal resource through resource hierarchy", func(t *testing.T) {
-		rs, ra, ps, ums := newS2STestService(t)
+		rs, ra, ps, ums := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
 			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
@@ -579,7 +593,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		res, err := rs.GetByID(ctx, "r1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -589,7 +603,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 		}
 	})
 	t.Run("non-admin cannot read internal resource", func(t *testing.T) {
-		rs, ra, _, _ := newS2STestService(t)
+		rs, ra, _, _ := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
 			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
 
@@ -598,8 +612,8 @@ func TestResourceServiceGetByID(t *testing.T) {
 			t.Fatal("expected error")
 		}
 	})
-	t.Run("keeps per-account auth for non-internal resource with S2S marker", func(t *testing.T) {
-		rs, ra, ps, _ := newS2STestService(t)
+	t.Run("rejects a non-internal resource without account permission", func(t *testing.T) {
+		rs, ra, ps, _ := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
 			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-user"}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
@@ -607,7 +621,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 			Return(map[string]interfaces.PermissionResourceOps{}, nil)
 		// 同上：回落到目录，目录也没批。
 
-		_, err := rs.GetByID(interfaces.WithS2SInternalAccess(context.Background()), "r1")
+		_, err := rs.GetByID(context.Background(), "r1")
 		if err == nil {
 			t.Fatal("expected error")
 		}
@@ -652,7 +666,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		require.Len(t, resources, 2)
 		assert.Equal(t, ids, []string{resources[0].ID, resources[1].ID})
 	})
-	t.Run("trusted proxy read still requires resource authorization", func(t *testing.T) {
+	t.Run("proxy read still requires resource authorization", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		want := []*interfaces.Resource{{
 			ID:               "r1",
@@ -663,14 +677,14 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, []string{"r1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"r1": {ResourceID: "r1"}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
-		got, err := rs.GetByIDs(interfaces.WithTrustedProxyRead(context.Background()), []string{"r1"}, false)
+		got, err := rs.GetByIDs(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), []string{"r1"}, false)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 		require.NotNil(t, got[0].ColumnCount)
 		assert.Equal(t, 1, *got[0].ColumnCount)
 	})
 
-	t.Run("trusted proxy read preserves requested order after authorization", func(t *testing.T) {
+	t.Run("proxy read preserves requested order after authorization", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		ids := []string{"r2", "missing", "r1"}
 		mockRA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Resource{
@@ -679,7 +693,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ids, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"r1": {ResourceID: "r1"}, "r2": {ResourceID: "r2"}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
-		got, err := rs.GetByIDs(interfaces.WithTrustedProxyRead(context.Background()), ids, false)
+		got, err := rs.GetByIDs(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), ids, false)
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		assert.Equal(t, []string{"r2", "r1"}, []string{got[0].ID, got[1].ID})
@@ -709,7 +723,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		mockDS.EXPECT().CountDocuments(gomock.Any(), dataset).Return(int64(7), nil)
 
 		resources, err := rs.GetByIDs(
-			interfaces.WithTrustedProxyRead(context.Background()),
+			interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}),
 			[]string{"table-1", "fileset-1", "api-1", "dataset-1"},
 			true,
 		)
@@ -740,7 +754,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		resources, err := rs.GetByIDs(
-			interfaces.WithTrustedProxyRead(context.Background()),
+			interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}),
 			[]string{"table-1", "dataset-1"},
 			false,
 		)
@@ -761,7 +775,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		mockDS.EXPECT().CountDocuments(gomock.Any(), dataset).Return(int64(0), errors.New("count failed"))
 
 		resources, err := rs.GetByIDs(
-			interfaces.WithTrustedProxyRead(context.Background()),
+			interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}),
 			[]string{"dataset-1"},
 			true,
 		)
@@ -948,7 +962,7 @@ func TestResourceServiceList(t *testing.T) {
 		mockRA.EXPECT().ListPermissionRefs(gomock.Any(), interfaces.ResourcesQueryParams{IncludeBuiltin: true}).
 			Return(nil, nil)
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 
 		resources, total, err := rs.List(ctx, interfaces.ResourcesQueryParams{})
 
@@ -1872,7 +1886,7 @@ func TestResourceServiceCreate(t *testing.T) {
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
 			Return(true, &interfaces.Catalog{ID: "cat-internal", Builtin: true}, nil)
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 
 		_, err := rs.Create(ctx, &interfaces.ResourceRequest{
 			CatalogID: "cat-internal",
@@ -2119,7 +2133,7 @@ func TestResourceServiceCreate(t *testing.T) {
 			interfaces.AUTH_RESOURCE_TYPE_CATALOG, gomock.Any()).Return(nil)
 
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		internal := true
 		_, err := rs.Create(ctx, &interfaces.ResourceRequest{
 			CatalogID: "cat-internal",
@@ -4180,7 +4194,7 @@ func TestResourceServiceListAuthResourcesIncludesInternalForBuiltinAdmin(t *test
 	ra.EXPECT().ListAuthResourceEntries(gomock.Any(), interfaces.AuthResourceQueryParams{IncludeBuiltin: true}).
 		Return([]*interfaces.AuthResourceEntry{}, int64(3), nil)
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-		interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+		interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 
 	entries, total, err := rs.ListAuthResourceEntries(ctx, interfaces.AuthResourceQueryParams{})
 
@@ -4190,7 +4204,7 @@ func TestResourceServiceListAuthResourcesIncludesInternalForBuiltinAdmin(t *test
 }
 
 // 删资源时任务在运行中：级联拒绝，资源不删。
-func newS2STestService(t *testing.T) (
+func newResourcePermissionTestService(t *testing.T) (
 	*resourceService, *vmock.MockResourceAccess, *vmock.MockPermissionService, *vmock.MockUserMgmtService) {
 	ctrl := gomock.NewController(t)
 	ra := vmock.NewMockResourceAccess(ctrl)

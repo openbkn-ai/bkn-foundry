@@ -152,7 +152,7 @@ func (s *objectDataStatsService) sideStats(ctx context.Context,
 		return nil, err
 	}
 
-	response, err := s.vba.RawQuery(ctx, &interfaces.RawQueryRequest{
+	req := &interfaces.RawQueryRequest{
 		Query:       statement,
 		QueryFormat: interfaces.VEGA_QUERY_FORMAT_SQL,
 		Paging: interfaces.ResourceDataPagingRequest{
@@ -160,7 +160,8 @@ func (s *objectDataStatsService) sideStats(ctx context.Context,
 			Limit: 1,
 		},
 		QueryTimeoutSec: interfaces.OBJECT_DATA_STATS_TIMEOUT_SEC,
-	})
+	}
+	response, err := s.vba.RawQuery(ctx, req, false)
 	if err != nil {
 		// The statement names physical tables and columns and the dependency's message may quote
 		// it, so only the code travels back.

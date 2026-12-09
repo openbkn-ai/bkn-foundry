@@ -63,10 +63,7 @@ func (ps *PermissionServiceImpl) CheckPermission(ctx context.Context, resource i
 
 func (ps *PermissionServiceImpl) CheckPermissions(ctx context.Context,
 	requirements []interfaces.PermissionRequirement) ([]interfaces.PermissionCheckResult, error) {
-	accountInfo := interfaces.AccountInfo{}
-	if ctx.Value(interfaces.ACCOUNT_INFO_KEY) != nil {
-		accountInfo = ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	}
+	accountInfo := interfaces.AuthorizationAccount(ctx)
 	if accountInfo.ID == "" || accountInfo.Type == "" {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
 			WithErrorDetails("Access denied: missing account ID or type")
@@ -221,10 +218,7 @@ func (ps *PermissionServiceImpl) FilterVisibleResourcesWithOperations(ctx contex
 func (ps *PermissionServiceImpl) filterResources(ctx context.Context, resourceType string, ids []string,
 	visibilityOperations []string, visibilityMatch string,
 	includeOperations bool) (map[string]interfaces.PermissionResourceOps, error) {
-	accountInfo := interfaces.AccountInfo{}
-	if ctx.Value(interfaces.ACCOUNT_INFO_KEY) != nil {
-		accountInfo = ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	}
+	accountInfo := interfaces.AuthorizationAccount(ctx)
 	if accountInfo.ID == "" || accountInfo.Type == "" {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
 			WithErrorDetails("Access denied: missing account ID or type")

@@ -26,6 +26,7 @@ import (
 type cursorSessionManager struct {
 	mu                    sync.Mutex
 	sessions              map[string]*interfaces.CursorSession
+	accountSessionCounts  map[interfaces.AccountInfo]int
 	reclaimRequested      chan struct{}
 	maxSessions           int
 	maxSessionsPerAccount int
@@ -53,8 +54,9 @@ func init() {
 
 func newCursorSessionManager(maxSessions, maxSessionsPerAccount int) *cursorSessionManager {
 	m := &cursorSessionManager{
-		sessions:         make(map[string]*interfaces.CursorSession),
-		reclaimRequested: make(chan struct{}, 1),
+		sessions:             make(map[string]*interfaces.CursorSession),
+		accountSessionCounts: make(map[interfaces.AccountInfo]int),
+		reclaimRequested:     make(chan struct{}, 1),
 	}
 	m.configure(maxSessions, maxSessionsPerAccount)
 	return m
@@ -87,18 +89,16 @@ func (m *cursorSessionManager) register(session *interfaces.CursorSession) (int,
 		m.requestReclaim()
 		return 0, errCursorSessionLimitReached
 	}
-	accountCount := 0
-	for _, existing := range m.sessions {
-		if existing.QuotaOwnerID == session.QuotaOwnerID {
-			accountCount++
-		}
-	}
+	owner := interfaces.AccountInfo{ID: session.Owner.ID, Type: session.Owner.Type}
+	accountCount := m.accountSessionCounts[owner]
 	if accountCount >= m.maxSessionsPerAccount {
 		m.requestReclaim()
 		return 0, errCursorAccountLimitReached
 	}
 
+	session.Owner = owner
 	m.sessions[session.ID] = session
+	m.accountSessionCounts[owner] = accountCount + 1
 	globalThreshold := int(math.Ceil(float64(m.maxSessions) * reclaimThreshold))
 	accountThreshold := int(math.Ceil(float64(m.maxSessionsPerAccount) * reclaimThreshold))
 	if len(m.sessions) >= globalThreshold || accountCount+1 >= accountThreshold {
@@ -107,15 +107,14 @@ func (m *cursorSessionManager) register(session *interfaces.CursorSession) (int,
 	return len(m.sessions), nil
 }
 
-func (m *cursorSessionManager) create(accountID, catalogID string, resourceIDs []string, limit, keepAliveSec, queryTimeoutSec int) (*interfaces.CursorSession, error) {
+func (m *cursorSessionManager) create(owner interfaces.AccountInfo, catalogID string, resourceIDs []string, limit, keepAliveSec, queryTimeoutSec int) (*interfaces.CursorSession, error) {
 	if keepAliveSec == 0 {
 		keepAliveSec = interfaces.DefaultCursorKeepAliveSec
 	}
 	now := time.Now().Unix()
 	session := &interfaces.CursorSession{
 		ID:              uuid.NewV7().String(),
-		AccountID:       accountID,
-		QuotaOwnerID:    accountID,
+		Owner:           owner,
 		CatalogID:       catalogID,
 		ResourceIDs:     append([]string(nil), resourceIDs...),
 		QueryFormat:     interfaces.QueryFormatSQL,
@@ -133,7 +132,7 @@ func (m *cursorSessionManager) create(accountID, catalogID string, resourceIDs [
 	return session, nil
 }
 
-func (m *cursorSessionManager) createResourceData(accountID, quotaOwnerID string, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.CursorSession, error) {
+func (m *cursorSessionManager) createResourceData(owner interfaces.AccountInfo, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.CursorSession, error) {
 	keepAliveSec := params.Paging.KeepAliveSec
 	if keepAliveSec == 0 {
 		keepAliveSec = interfaces.DefaultCursorKeepAliveSec
@@ -141,8 +140,7 @@ func (m *cursorSessionManager) createResourceData(accountID, quotaOwnerID string
 	now := time.Now().Unix()
 	session := &interfaces.CursorSession{
 		ID:                     uuid.NewV7().String(),
-		AccountID:              accountID,
-		QuotaOwnerID:           quotaOwnerID,
+		Owner:                  owner,
 		CatalogID:              resource.CatalogID,
 		ResourceIDs:            []string{resource.ID},
 		ResourceDataResourceID: resource.ID,
@@ -192,35 +190,40 @@ func (m *cursorSessionManager) requestReclaim() {
 	}
 }
 
-// acquire returns a session only when this request obtains exclusive ownership
-// immediately. The session remains registered so it still counts toward the
-// global limit and remains visible to the expiry reclaimer while in use.
-func (m *cursorSessionManager) acquire(cursor string) (*interfaces.CursorSession, bool) {
+// An empty resource ID selects a Raw Query cursor. Resource Data cursors are
+// bound to the requested outer resource. Both fields are immutable after creation.
+func (m *cursorSessionManager) acquireForOwner(cursor string, owner interfaces.AccountInfo, resourceID string) (*interfaces.CursorSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session := m.sessions[cursor]
+	if session == nil {
+		return nil, errCursorSessionNotFound
+	}
+	var boundResource string
+	if session.ResourceDataParams != nil {
+		boundResource = session.ResourceDataResourceID
+	}
+	if boundResource != resourceID {
+		return nil, errCursorSessionNotFound
+	}
+	if err := m.checkCursorOwner(session, owner); err != nil {
+		return nil, err
+	}
 	if err := m.lockActiveSession(session); err != nil {
-		return nil, false
-	}
-	return session, true
-}
-
-func (m *cursorSessionManager) acquireResourceData(cursor, accountID, resourceID string) (*interfaces.CursorSession, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	session := m.sessions[cursor]
-	err := m.lockActiveSession(session)
-	if errors.Is(err, errCursorSessionBusy) {
-		// 只向匹配账号和资源的调用方报告游标正在使用。
-		if session.ResourceDataParams == nil || session.AccountID != accountID || session.ResourceDataResourceID != resourceID ||
-			time.Now().Unix() >= atomic.LoadInt64(&session.ExpiresAtSec) {
-			err = errCursorSessionNotFound
-		}
-	}
-	if err != nil {
 		return nil, err
 	}
 	return session, nil
+}
+
+func (m *cursorSessionManager) checkCursorOwner(session *interfaces.CursorSession, owner interfaces.AccountInfo) error {
+	if session.Owner == owner {
+		return nil
+	}
+	if time.Now().Unix() >= atomic.LoadInt64(&session.ExpiresAtSec) {
+		m.requestReclaim()
+		return errCursorSessionNotFound
+	}
+	return errCursorSessionForbidden
 }
 
 // 调用方持有管理器锁。成功时由调用方释放会话锁。
@@ -228,13 +231,16 @@ func (m *cursorSessionManager) lockActiveSession(session *interfaces.CursorSessi
 	if session == nil {
 		return errCursorSessionNotFound
 	}
-	if !session.TryLock() {
-		return errCursorSessionBusy
-	}
+	locked := session.TryLock()
 	if time.Now().Unix() >= atomic.LoadInt64(&session.ExpiresAtSec) {
 		m.requestReclaim()
-		session.Unlock()
+		if locked {
+			session.Unlock()
+		}
 		return errCursorSessionNotFound
+	}
+	if !locked {
+		return errCursorSessionBusy
 	}
 	return nil
 }
@@ -263,26 +269,20 @@ func (m *cursorSessionManager) closeSession(cursor string) {
 	}
 }
 
-func (m *cursorSessionManager) closeForAccount(accountID, cursor string) error {
+func (m *cursorSessionManager) closeForAccount(owner interfaces.AccountInfo, cursor string) error {
 	m.mu.Lock()
 	session, ok := m.sessions[cursor]
 	if !ok {
 		m.mu.Unlock()
 		return errCursorSessionNotFound
 	}
-	if session.AccountID != accountID {
+	if err := m.checkCursorOwner(session, owner); err != nil {
 		m.mu.Unlock()
-		return errCursorSessionForbidden
+		return err
 	}
-	if !session.TryLock() {
+	if err := m.lockActiveSession(session); err != nil {
 		m.mu.Unlock()
-		return errCursorSessionBusy
-	}
-	if time.Now().Unix() >= atomic.LoadInt64(&session.ExpiresAtSec) {
-		m.requestReclaim()
-		session.Unlock()
-		m.mu.Unlock()
-		return errCursorSessionNotFound
+		return err
 	}
 	defer session.Unlock()
 	m.removeLocked(cursor)
@@ -303,15 +303,24 @@ func closeSQLCursorResources(session *interfaces.CursorSession) {
 	}
 }
 
+func cursorOwner(ctx context.Context) interfaces.AccountInfo {
+	account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	return interfaces.AccountInfo{ID: account.ID, Type: account.Type}
+}
+
+func cursorOwnerMismatch(ctx context.Context) error {
+	return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
+		WithErrorDetails("cursor does not belong to the current account")
+}
+
 // CloseCursorSession releases a cursor owned by the calling account.
-func CloseCursorSession(ctx context.Context, accountID, cursor string) error {
-	err := rawQueryCursorSessions.closeForAccount(accountID, cursor)
+func CloseCursorSession(ctx context.Context, cursor string) error {
+	err := rawQueryCursorSessions.closeForAccount(cursorOwner(ctx), cursor)
 	switch {
 	case errors.Is(err, errCursorSessionNotFound):
 		return cursorNotFoundError(ctx)
 	case errors.Is(err, errCursorSessionForbidden):
-		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
-			WithErrorDetails("cursor does not belong to the current account")
+		return cursorOwnerMismatch(ctx)
 	case errors.Is(err, errCursorSessionBusy):
 		return cursorInUseError(ctx)
 	default:
@@ -330,7 +339,7 @@ func (m *cursorSessionManager) markPageSuccess(session *interfaces.CursorSession
 	atomic.StoreInt64(&session.ExpiresAtSec, now+int64(session.KeepAliveSec))
 }
 
-// 调用方持有会话锁。换发游标使已经消费的页不能用旧游标再次推进。
+// 调用方持有会话锁。换发游标会使旧游标失效，会话继续占用原配额。
 func (m *cursorSessionManager) renewResourceDataCursor(session *interfaces.CursorSession) {
 	nextCursor := uuid.NewV7().String()
 	m.mu.Lock()
@@ -347,6 +356,12 @@ func (m *cursorSessionManager) removeLocked(cursor string) (*interfaces.CursorSe
 		return nil, false
 	}
 	delete(m.sessions, cursor)
+	owner := session.Owner
+	if count := m.accountSessionCounts[owner]; count > 1 {
+		m.accountSessionCounts[owner] = count - 1
+	} else {
+		delete(m.accountSessionCounts, owner)
+	}
 	return session, true
 }
 
@@ -360,7 +375,7 @@ func (m *cursorSessionManager) closeExpiredSessions(nowSec int64) {
 			continue
 		}
 		if nowSec >= atomic.LoadInt64(&session.ExpiresAtSec) {
-			delete(m.sessions, id)
+			m.removeLocked(id)
 			expired = append(expired, session)
 			logger.Debugf("Cursor session expired: catalog_id=%s, active_sessions=%d", session.CatalogID, len(m.sessions))
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ import (
 )
 
 func TestVegaBackendAccessBuildProxyHeadersPropagatesDualPrincipalAndTraceContext(t *testing.T) {
-	convey.Convey("buildProxyHeaders includes trusted dual-principal and BKN trace context headers", t, func() {
+	convey.Convey("buildProxyHeaders includes caller, proxy, and trace headers", t, func() {
 		traceID := trace.TraceID{0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65}
 		spanID := trace.SpanID{0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77}
 		spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
@@ -46,16 +47,18 @@ func TestVegaBackendAccessBuildProxyHeadersPropagatesDualPrincipalAndTraceContex
 
 		convey.So(err, convey.ShouldBeNil)
 		convey.So(headers[interfaces.CONTENT_TYPE_NAME], convey.ShouldEqual, interfaces.CONTENT_TYPE_JSON)
-		convey.So(headers[interfaces.HTTP_HEADER_ACCOUNT_ID], convey.ShouldEqual, "proxy-1")
-		convey.So(headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE], convey.ShouldEqual, "app")
-		convey.So(headers[interfaces.HTTPHeaderBKNCallerID], convey.ShouldEqual, "user-1")
-		convey.So(headers[interfaces.HTTPHeaderBKNCallerType], convey.ShouldEqual, "user")
-		convey.So(headers[interfaces.HTTPHeaderBKNKnowledgeID], convey.ShouldEqual, "kn-1")
-		convey.So(headers[interfaces.HTTPHeaderBKNChildType], convey.ShouldEqual, "object_type")
-		convey.So(headers[interfaces.HTTPHeaderBKNChildID], convey.ShouldEqual, "ot-1")
-		convey.So(headers[interfaces.HTTPHeaderBKNProxyVersion], convey.ShouldEqual, "3")
-		convey.So(headers[interfaces.HTTPHeaderBKNTargetID], convey.ShouldEqual, "resource-1")
-		convey.So(headers[interfaces.HTTPHeaderBKNOperation], convey.ShouldEqual, "query_data")
+		convey.So(headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID], convey.ShouldEqual, "proxy-1")
+		convey.So(headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE], convey.ShouldEqual, "app")
+		convey.So(headers[interfaces.HTTP_HEADER_ACCOUNT_ID], convey.ShouldEqual, "user-1")
+		convey.So(headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE], convey.ShouldEqual, "user")
+		for _, name := range []string{
+			interfaces.HTTPHeaderBKNKnowledgeID, interfaces.HTTPHeaderBKNChildType, interfaces.HTTPHeaderBKNChildID,
+			interfaces.HTTPHeaderBKNProxyVersion, interfaces.HTTPHeaderBKNTargetType, interfaces.HTTPHeaderBKNTargetID,
+			interfaces.HTTPHeaderBKNOperation, interfaces.HTTPHeaderBKNExecutionID,
+		} {
+			_, exists := headers[name]
+			convey.So(exists, convey.ShouldBeFalse)
+		}
 		convey.So(headers[common.HeaderBKNRequestID], convey.ShouldEqual, "req_01JZVALIDREQUESTID000000016")
 		convey.So(headers[common.HeaderLegacyRequestID], convey.ShouldEqual, "req_01JZVALIDREQUESTID000000016")
 		convey.So(headers[common.HeaderTraceparent], convey.ShouldEqual, "00-50515253545556575859606162636465-7071727374757677-01")
@@ -146,34 +149,35 @@ func TestVegaBackendAccessRejectsMissingOrMismatchedProxyContextBeforeIO(t *test
 	}
 }
 
-func TestVegaBackendAccessClosesResourceCursorAsProxy(t *testing.T) {
+func TestVegaBackendAccessClosesResourceCursorAsOriginalCaller(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
 	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
 	ctx := trustedResourceProxyContext(t.Context(), "resource-1")
+	proxy, _ := interfaces.TrustedProxyContextFromContext(ctx)
+	proxy.ProxyVersion = 0
+	proxy.Binding = interfaces.TrustedProxyBinding{}
 	httpClient.EXPECT().DeleteNoUnmarshal(gomock.Any(), "http://vega/resources/cursors/vega-cursor", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string) (int, []byte, error) {
-			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" ||
-				headers[interfaces.HTTPHeaderBKNCallerID] != "user-1" {
+			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "user-1" ||
+				headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE] != "user" ||
+				headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "" ||
+				headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE] != "" {
 				t.Fatalf("unexpected cursor owner headers: %#v", headers)
 			}
 			return http.StatusNoContent, nil, nil
 		})
-	if err := access.CloseResourceDataCursor(ctx, "resource-1", "vega-cursor"); err != nil {
+	if err := access.CloseResourceDataCursor(ctx, "vega-cursor"); err != nil {
 		t.Fatal(err)
-	}
-	if err := access.CloseResourceDataCursor(ctx, "resource-2", "vega-cursor"); err == nil {
-		t.Fatal("mismatched resource binding accepted")
 	}
 }
 
 func TestVegaBackendAccessGetResourceSchemaUsesViewDetailProxyEndpoint(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
-	httpClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/resource-1/schema", nil, gomock.Any()).
+	httpClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/resource-1/schema", url.Values{"operation": []string{interfaces.PermissionOperationViewDetail}}, gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, _ any, headers map[string]string) (int, []byte, error) {
-			if headers[interfaces.HTTPHeaderBKNOperation] != interfaces.PermissionOperationViewDetail ||
-				headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "proxy-1" {
+			if headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID] != "proxy-1" {
 				t.Fatalf("unexpected schema proxy headers: %#v", headers)
 			}
 			return http.StatusOK, []byte(`{"schema_definition":[{"name":"id","type":"string"}]}`), nil

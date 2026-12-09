@@ -5,123 +5,73 @@
 package proxy_authorization
 
 import (
-	"context"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
 
-type fakeProxyAuthorizationAccess struct {
-	account          *interfaces.ManagedProxyAccount
-	accountErr       error
-	allowed          bool
-	permissionErr    error
-	permissionChecks int
-}
-
-func (f *fakeProxyAuthorizationAccess) GetManagedProxy(context.Context, string) (*interfaces.ManagedProxyAccount, error) {
-	return f.account, f.accountErr
-}
-
-func (f *fakeProxyAuthorizationAccess) CheckPermission(context.Context, string, string, string, string) (bool, error) {
-	f.permissionChecks++
-	return f.allowed, f.permissionErr
-}
-
-func TestProxyAuthorizationServiceAuthorize(t *testing.T) {
-	request := interfaces.ProxyReadContext{
-		KnowledgeID: "kn-1", ProxyID: "proxy-1", ProxyVersion: 3,
-		TargetType: interfaces.ProxyTargetTypeResource, TargetID: "resource-1",
-		Operation: interfaces.OPERATION_TYPE_QUERY_DATA,
-	}
+func TestProxyAuthorizationServiceGetManagedProxy(t *testing.T) {
 	active := &interfaces.ManagedProxyAccount{
 		ProxyAccountID: "proxy-1", AccountType: interfaces.ProxyAccountTypeApp,
 		ManagedBy: interfaces.ProxyManagerBKN, ManagedResourceType: interfaces.ProxyManagedResourceTypeKN,
-		ManagedResourceID: "kn-1", LifecycleStatus: interfaces.ProxyLifecycleActive,
-		Enabled: true, Version: 1,
+		ManagedResourceID: "kn-1", LifecycleStatus: interfaces.ProxyLifecycleActive, Enabled: true,
 	}
+	ctx := t.Context()
 
-	t.Run("allows independent BKN mapping and bkn-safe lifecycle versions", func(t *testing.T) {
-		access := &fakeProxyAuthorizationAccess{account: active, allowed: true}
-		err := NewProxyAuthorizationService(access).Authorize(context.Background(), request)
-
+	t.Run("checks the current state on every request", func(t *testing.T) {
+		disabled := *active
+		disabled.Enabled = false
+		disabled.LifecycleStatus = "disabling"
+		access := vmock.NewMockProxyAuthorizationAccess(gomock.NewController(t))
+		gomock.InOrder(
+			access.EXPECT().GetManagedProxy(ctx, "proxy-1").Return(active, nil),
+			access.EXPECT().GetManagedProxy(ctx, "proxy-1").Return(&disabled, nil),
+		)
+		service := &proxyAuthorizationService{paa: access}
+		got, err := service.GetManagedProxy(ctx, "proxy-1")
 		require.NoError(t, err)
-		assert.Equal(t, 1, access.permissionChecks)
+		assert.Equal(t, active, got)
+
+		got, err = service.GetManagedProxy(ctx, "proxy-1")
+		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationDenied)
+		assert.Nil(t, got)
 	})
 
 	for _, test := range []struct {
-		name   string
-		mutate func(*interfaces.ManagedProxyAccount)
+		name    string
+		account *interfaces.ManagedProxyAccount
 	}{
-		{name: "missing proxy", mutate: func(account *interfaces.ManagedProxyAccount) { *account = interfaces.ManagedProxyAccount{} }},
-		{name: "disabled proxy", mutate: func(account *interfaces.ManagedProxyAccount) {
-			account.Enabled = false
-			account.LifecycleStatus = "disabling"
+		{name: "missing proxy"},
+		{name: "missing managed network", account: &interfaces.ManagedProxyAccount{
+			ProxyAccountID: "proxy-1", AccountType: interfaces.ProxyAccountTypeApp,
+			ManagedBy: interfaces.ProxyManagerBKN, ManagedResourceType: interfaces.ProxyManagedResourceTypeKN,
+			LifecycleStatus: interfaces.ProxyLifecycleActive, Enabled: true,
 		}},
-		{name: "different knowledge network", mutate: func(account *interfaces.ManagedProxyAccount) { account.ManagedResourceID = "kn-2" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			account := *active
-			test.mutate(&account)
-			access := &fakeProxyAuthorizationAccess{account: &account, allowed: true}
-			err := NewProxyAuthorizationService(access).Authorize(context.Background(), request)
-
+			access := vmock.NewMockProxyAuthorizationAccess(gomock.NewController(t))
+			access.EXPECT().GetManagedProxy(ctx, "proxy-1").Return(test.account, nil)
+			service := &proxyAuthorizationService{paa: access}
+			got, err := service.GetManagedProxy(ctx, "proxy-1")
 			require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationDenied)
-			assert.Zero(t, access.permissionChecks, "state rejection must happen before the policy check")
+			assert.Nil(t, got)
 		})
 	}
 
-	t.Run("denies missing resource policy", func(t *testing.T) {
-		access := &fakeProxyAuthorizationAccess{account: active, allowed: false}
-		err := NewProxyAuthorizationService(access).Authorize(context.Background(), request)
-
-		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationDenied)
-		assert.Equal(t, 1, access.permissionChecks)
-	})
-
 	t.Run("fails closed when bkn-safe state is unavailable", func(t *testing.T) {
-		access := &fakeProxyAuthorizationAccess{accountErr: errors.New("safe unavailable")}
-		err := NewProxyAuthorizationService(access).Authorize(context.Background(), request)
-
+		cause := errors.New("safe unavailable")
+		access := vmock.NewMockProxyAuthorizationAccess(gomock.NewController(t))
+		access.EXPECT().GetManagedProxy(ctx, "proxy-1").Return(nil, cause)
+		service := &proxyAuthorizationService{paa: access}
+		got, err := service.GetManagedProxy(ctx, "proxy-1")
 		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationUnavailable)
-		assert.Zero(t, access.permissionChecks)
-	})
-
-	t.Run("fails closed when policy check is unavailable", func(t *testing.T) {
-		access := &fakeProxyAuthorizationAccess{account: active, permissionErr: errors.New("safe unavailable")}
-		err := NewProxyAuthorizationService(access).Authorize(context.Background(), request)
-
-		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationUnavailable)
-		assert.Equal(t, 1, access.permissionChecks)
-	})
-
-	t.Run("observes proxy disable immediately", func(t *testing.T) {
-		account := *active
-		access := &fakeProxyAuthorizationAccess{account: &account, allowed: true}
-		service := NewProxyAuthorizationService(access)
-
-		require.NoError(t, service.Authorize(context.Background(), request))
-		account.Enabled = false
-		account.LifecycleStatus = "disabling"
-		err := service.Authorize(context.Background(), request)
-
-		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationDenied)
-		assert.Equal(t, 1, access.permissionChecks, "the disabled proxy must be rejected before another policy check")
-	})
-
-	t.Run("observes resource policy revocation immediately", func(t *testing.T) {
-		access := &fakeProxyAuthorizationAccess{account: active, allowed: true}
-		service := NewProxyAuthorizationService(access)
-
-		require.NoError(t, service.Authorize(context.Background(), request))
-		access.allowed = false
-		err := service.Authorize(context.Background(), request)
-
-		require.ErrorIs(t, err, interfaces.ErrProxyAuthorizationDenied)
-		assert.Equal(t, 2, access.permissionChecks, "each read must re-check the resource policy")
+		assert.ErrorIs(t, err, cause)
+		assert.Nil(t, got)
 	})
 }

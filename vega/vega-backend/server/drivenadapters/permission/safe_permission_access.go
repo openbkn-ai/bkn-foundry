@@ -73,10 +73,6 @@ func uniqueStrings(values []string) []string {
 	return out
 }
 
-func (c *safeClient) checkOne(ctx context.Context, accessorID, rtype, rid, op string) (bool, error) {
-	return c.allowedAll(ctx, accessorID, rtype, rid, []string{op})
-}
-
 func (c *safeClient) allowedAll(ctx context.Context, accessorID, rtype, rid string, ops []string) (bool, error) {
 	if len(ops) == 0 {
 		return true, nil

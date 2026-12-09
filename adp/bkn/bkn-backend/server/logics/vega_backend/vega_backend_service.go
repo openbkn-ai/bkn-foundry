@@ -46,17 +46,12 @@ func (vbs *vegaBackendService) GetResourceByID(ctx context.Context, id string) (
 	return vbs.vba.GetResourceByID(ctx, id)
 }
 
-func (vbs *vegaBackendService) GetResourcesByIDs(ctx context.Context, ids []string) ([]*interfaces.VegaResource, error) {
-	return vbs.vba.GetResourcesByIDs(ctx, ids)
+func (vbs *vegaBackendService) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
+	return vbs.vba.GetResourcesByIDs(ctx, ids, isProxyReq)
 }
 
-func (vbs *vegaBackendService) GetResourcesByIDsAs(ctx context.Context, account interfaces.AccountInfo,
-	ids []string) ([]*interfaces.VegaResource, error) {
-	return vbs.vba.GetResourcesByIDsAs(ctx, account, ids)
-}
-
-func (vbs *vegaBackendService) GetResourceSchema(ctx context.Context, id, operation string) (*interfaces.VegaResource, error) {
-	return vbs.vba.GetResourceSchema(ctx, id, operation)
+func (vbs *vegaBackendService) GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*interfaces.VegaResource, error) {
+	return vbs.vba.GetResourceSchema(ctx, id, operation, isProxyReq)
 }
 
 func (vbs *vegaBackendService) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {
@@ -68,17 +63,104 @@ func (vbs *vegaBackendService) DeleteResource(ctx context.Context, id string) er
 }
 
 func (vbs *vegaBackendService) QueryResourceData(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-	return vbs.vba.QueryResourceData(ctx, resourceID, params)
+	return vbs.vba.QueryResourceData(ctx, resourceID, params, false)
 }
 
-func (vbs *vegaBackendService) WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any) error {
-	return vbs.vba.WriteDatasetDocument(ctx, datasetID, docID, document)
+// QueryConceptDatasetData reads the BKN concept index using its system proxy.
+func (vbs *vegaBackendService) QueryConceptDatasetData(ctx context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+	return vbs.vba.QueryResourceData(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, params, true)
 }
 
-func (vbs *vegaBackendService) DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string) error {
-	return vbs.vba.DeleteDatasetDocumentByID(ctx, datasetID, docID)
+func (vbs *vegaBackendService) WriteDatasetDocument(ctx context.Context, datasetID string, document interfaces.DatasetDocument) error {
+	return vbs.vba.WriteDatasetDocument(ctx, datasetID, document.ID, document.Document, false)
+}
+
+// WriteConceptDatasetDocument writes one document to the BKN concept index using its system proxy.
+func (vbs *vegaBackendService) WriteConceptDatasetDocument(ctx context.Context, document interfaces.DatasetDocument) error {
+	return vbs.vba.WriteDatasetDocument(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, document.ID, document.Document, true)
+}
+
+func (vbs *vegaBackendService) DeleteDatasetDocumentByID(ctx context.Context, datasetID, docID string) error {
+	return vbs.vba.DeleteDatasetDocumentByID(ctx, datasetID, docID, false)
 }
 
 func (vbs *vegaBackendService) DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any) error {
-	return vbs.vba.DeleteDatasetDocumentsByQuery(ctx, datasetID, filterCondition)
+	return vbs.vba.DeleteDatasetDocumentsByQuery(ctx, datasetID, filterCondition, false)
+}
+
+// WriteDatasetDocuments writes a batch under the caller's identity.
+func (vbs *vegaBackendService) WriteDatasetDocuments(ctx context.Context, datasetID string, documents []interfaces.DatasetDocument) error {
+	return vbs.writeDatasetDocuments(ctx, datasetID, documents, false)
+}
+
+// WriteConceptDatasetDocuments writes a batch to the BKN concept index using its system proxy.
+func (vbs *vegaBackendService) WriteConceptDatasetDocuments(ctx context.Context, documents []interfaces.DatasetDocument) error {
+	return vbs.writeDatasetDocuments(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, documents, true)
+}
+
+// DeleteConceptDatasetDocumentByID deletes a BKN concept index document using its system proxy.
+func (vbs *vegaBackendService) DeleteConceptDatasetDocumentByID(ctx context.Context, docID string) error {
+	return vbs.vba.DeleteDatasetDocumentByID(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, docID, true)
+}
+
+// DeleteConceptDatasetDocumentsByQuery deletes matching BKN concept index documents using its system proxy.
+func (vbs *vegaBackendService) DeleteConceptDatasetDocumentsByQuery(ctx context.Context, filterCondition map[string]any) error {
+	return vbs.vba.DeleteDatasetDocumentsByQuery(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, filterCondition, true)
+}
+
+func (vbs *vegaBackendService) writeDatasetDocuments(ctx context.Context,
+	datasetID string, documents []interfaces.DatasetDocument, isProxyReq bool) error {
+	if len(documents) == 0 {
+		return nil
+	}
+	concurrency, concurrent := ctx.Value(datasetWriteExecutorKey{}).(int)
+	if !concurrent || len(documents) == 1 {
+		for _, document := range documents {
+			TrackDatasetWriteAttempt(ctx, datasetID, document.ID)
+			if err := vbs.vba.WriteDatasetDocument(ctx, datasetID, document.ID, document.Document, isProxyReq); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan interfaces.DatasetDocument)
+	workerCount := min(concurrency, len(documents))
+	var workers sync.WaitGroup
+	var firstError error
+	var errorOnce sync.Once
+	for range workerCount {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for document := range jobs {
+				TrackDatasetWriteAttempt(ctx, datasetID, document.ID)
+				err := vbs.vba.WriteDatasetDocument(workerCtx, datasetID, document.ID, document.Document, isProxyReq)
+				if err != nil {
+					errorOnce.Do(func() {
+						firstError = err
+						cancel()
+					})
+					return
+				}
+			}
+		}()
+	}
+
+dispatch:
+	for _, document := range documents {
+		select {
+		case jobs <- document:
+		case <-workerCtx.Done():
+			break dispatch
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	if firstError != nil {
+		return firstError
+	}
+	return ctx.Err()
 }

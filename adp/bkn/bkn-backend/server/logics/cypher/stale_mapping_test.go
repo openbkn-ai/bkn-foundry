@@ -26,7 +26,7 @@ type staleVega struct {
 	lookupErr error
 }
 
-func (v *staleVega) GetResourcesByIDs(context.Context, []string) ([]*interfaces.VegaResource, error) {
+func (v *staleVega) GetResourcesByIDs(context.Context, []string, bool) ([]*interfaces.VegaResource, error) {
 	if v.lookupErr != nil {
 		return nil, v.lookupErr
 	}

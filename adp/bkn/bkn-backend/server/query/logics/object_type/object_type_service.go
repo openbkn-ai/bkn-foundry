@@ -556,9 +556,9 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 		if scan != nil && (err == nil || resps.ResourceCursor != "") {
 			scan.closeCursor = nil
 			if cursor := resps.ResourceCursor; cursor != "" {
-				// Capture the query's proxy binding along with the new cursor.
+				// Capture the original caller along with the new cursor.
 				scan.closeCursor = func() {
-					logics.CloseResourceDataCursor(ctx, ots.vba, objectType.DataSource.ID, cursor)
+					logics.CloseResourceDataCursor(ctx, ots.vba, cursor)
 				}
 			}
 		}

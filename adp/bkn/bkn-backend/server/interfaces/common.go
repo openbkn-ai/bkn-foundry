@@ -23,10 +23,11 @@ const (
 	CONTENT_TYPE_NAME = "Content-Type"
 	CONTENT_TYPE_JSON = "application/json"
 
-	HTTP_HEADER_METHOD_OVERRIDE = "x-http-method-override"
-	HTTP_HEADER_ACCOUNT_ID      = "x-account-id"
-	HTTP_HEADER_ACCOUNT_TYPE    = "x-account-type"
-	HTTP_HEADER_BKN_CALLER_ID   = "x-bkn-caller-id"
+	HTTP_HEADER_METHOD_OVERRIDE    = "x-http-method-override"
+	HTTP_HEADER_ACCOUNT_ID         = "x-account-id"
+	HTTP_HEADER_ACCOUNT_TYPE       = "x-account-type"
+	HTTP_HEADER_PROXY_ACCOUNT_ID   = "x-proxy-account-id"
+	HTTP_HEADER_PROXY_ACCOUNT_TYPE = "x-proxy-account-type"
 	// HTTP_HEADER_EXECUTION_ID is the action execution a cluster caller works for.
 	HTTP_HEADER_EXECUTION_ID = "x-bkn-execution-id"
 
@@ -259,6 +260,25 @@ type AccountInfo struct {
 	ID   string `json:"id" mapstructure:"id"`
 	Type string `json:"type" mapstructure:"type"`
 	Name string `json:"name" mapstructure:"name"`
+}
+
+type proxyAccountKey struct{}
+
+// WithProxyAccount attaches an account resolved for the current delegated operation.
+// The original caller remains in ACCOUNT_INFO_KEY.
+func WithProxyAccount(ctx context.Context, proxy AccountInfo) context.Context {
+	return context.WithValue(ctx, proxyAccountKey{}, proxy)
+}
+
+// ProxyAccountFromContext returns the proxy account attached to this operation.
+func ProxyAccountFromContext(ctx context.Context) (AccountInfo, bool) {
+	proxy, ok := ctx.Value(proxyAccountKey{}).(AccountInfo)
+	return proxy, ok
+}
+
+// WithConceptDatasetProxy attaches the system proxy for BKN concept index operations.
+func WithConceptDatasetProxy(ctx context.Context) context.Context {
+	return WithProxyAccount(ctx, AccountInfo{ID: ADMIN_ACCOUNT_ID, Type: ADMIN_ACCOUNT_TYPE})
 }
 
 type ID struct {

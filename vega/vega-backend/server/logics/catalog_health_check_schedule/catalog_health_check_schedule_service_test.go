@@ -249,7 +249,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		sa.EXPECT().Update(gomock.Any(), current, int64(0)).Return(int64(1), nil)
 
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
-			interfaces.AccountInfo{ID: interfaces.BuiltinAdminID})
+			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		got, err := service.Update(ctx, "catalog-1", &interfaces.CatalogHealthCheckScheduleRequest{Mode: interfaces.CatalogHealthCheckScheduleModeInherit})
 
 		require.NoError(t, err)

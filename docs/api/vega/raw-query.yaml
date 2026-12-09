@@ -88,7 +88,9 @@ paths:
   /resources/cursors/{cursor}:
     delete:
       summary: 提前关闭 Raw Query 或资源数据查询的 cursor
-      description: 仅创建该 cursor 的账号可关闭；成功返回 204。分页执行中返回 409 `VegaBackend.Query.CursorInUse`，可稍后重试。cursor 已关闭或过期时返回 404。
+      description: |
+        Vega 按原始调用账号的 ID 和类型校验归属。归属不符返回 403，成功关闭返回 204。
+        分页执行中返回 409 `VegaBackend.Query.CursorInUse`，可稍后重试。cursor 已关闭或过期时返回 404。
       parameters:
         - name: cursor
           in: path
@@ -258,6 +260,7 @@ components:
         - `VegaBackend.Catalog.IsDisabled`：Catalog 已禁用
         - `VegaBackend.Resource.NotQueryable`：Resource 为 `disabled` 或 `stale`
         - `VegaBackend.Resource.MetadataUnavailable`：其他可查询状态下 Resource 的 `last_discover_status=missing`，或 `schema_definition` 为空
+        - `VegaBackend.Query.CursorInUse`：cursor 正在续页，当前请求可稍后重试
         - `VegaBackend.Query.CursorResourceChanged`：cursor 绑定的 Resource 或 Resource 版本已变化
         - `VegaBackend.Query.ExecuteFailed`：cursor 指向的 Catalog 已变化
 

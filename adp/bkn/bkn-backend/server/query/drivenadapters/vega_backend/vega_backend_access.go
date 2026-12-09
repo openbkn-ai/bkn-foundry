@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
@@ -89,21 +87,11 @@ func (v *vegaBackendAccess) buildProxyHeaders(
 	}
 
 	headers := map[string]string{
-		interfaces.CONTENT_TYPE_NAME:         interfaces.CONTENT_TYPE_JSON,
-		interfaces.HTTP_HEADER_ACCOUNT_ID:    proxy.Proxy.ID,
-		interfaces.HTTP_HEADER_ACCOUNT_TYPE:  proxy.Proxy.Type,
-		interfaces.HTTPHeaderBKNCallerID:     proxy.Caller.ID,
-		interfaces.HTTPHeaderBKNCallerType:   proxy.Caller.Type,
-		interfaces.HTTPHeaderBKNKnowledgeID:  binding.KNID,
-		interfaces.HTTPHeaderBKNChildType:    binding.ChildType,
-		interfaces.HTTPHeaderBKNChildID:      binding.ChildID,
-		interfaces.HTTPHeaderBKNProxyVersion: strconv.FormatInt(proxy.ProxyVersion, 10),
-		interfaces.HTTPHeaderBKNTargetType:   binding.TargetType,
-		interfaces.HTTPHeaderBKNTargetID:     binding.TargetID,
-		interfaces.HTTPHeaderBKNOperation:    binding.Operation,
-	}
-	if executionID := strings.TrimSpace(proxy.ExecutionID); executionID != "" {
-		headers[interfaces.HTTPHeaderBKNExecutionID] = executionID
+		interfaces.CONTENT_TYPE_NAME:              interfaces.CONTENT_TYPE_JSON,
+		interfaces.HTTP_HEADER_ACCOUNT_ID:         proxy.Caller.ID,
+		interfaces.HTTP_HEADER_ACCOUNT_TYPE:       proxy.Caller.Type,
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID:   proxy.Proxy.ID,
+		interfaces.HTTP_HEADER_PROXY_ACCOUNT_TYPE: proxy.Proxy.Type,
 	}
 	return common.MergeTraceHeadersForChildOperation(ctx, headers, "vega.resource.proxy.query", 1), nil
 }
@@ -117,8 +105,7 @@ func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 	var headers map[string]string
 	var err error
 	if readsAsCaller(ctx) {
-		httpURL = fmt.Sprintf("%s/resources/%s/schema?operation=%s", v.baseURL, url.PathEscape(resourceID),
-			interfaces.PermissionOperationViewDetail)
+		httpURL = fmt.Sprintf("%s/resources/%s/schema", v.baseURL, url.PathEscape(resourceID))
 		headers, err = callerHeaders(ctx)
 	} else {
 		headers, err = v.buildProxyHeaders(ctx, resourceID, interfaces.PermissionOperationViewDetail)
@@ -126,7 +113,8 @@ func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	respCode, respData, err := v.httpClient.GetNoUnmarshal(ctx, httpURL, nil, headers)
+	params := url.Values{"operation": []string{interfaces.PermissionOperationViewDetail}}
+	respCode, respData, err := v.httpClient.GetNoUnmarshal(ctx, httpURL, params, headers)
 	logger.Debugf("GetResourceSchema [%s] code [%d] err [%v]", httpURL, respCode, err)
 	if err != nil {
 		return nil, fmt.Errorf("GetResourceSchema http request failed: %w", err)
@@ -189,19 +177,13 @@ func (v *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID st
 	return &response, nil
 }
 
-// CloseResourceDataCursor releases a scan session using the identity that opened it.
-func (v *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, resourceID, cursor string) error {
-	var headers map[string]string
-	var err error
-	if readsAsCaller(ctx) {
-		headers, err = callerHeaders(ctx)
-	} else {
-		headers, err = v.buildProxyHeaders(ctx, resourceID, interfaces.PermissionOperationQueryData)
-	}
+// CloseResourceDataCursor releases a scan session as the original caller.
+func (v *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string) error {
+	httpURL := fmt.Sprintf("%s/resources/cursors/%s", v.baseURL, url.PathEscape(cursor))
+	headers, err := callerHeaders(ctx)
 	if err != nil {
 		return err
 	}
-	httpURL := fmt.Sprintf("%s/resources/cursors/%s", v.baseURL, url.PathEscape(cursor))
 	status, _, err := v.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
 	if err != nil {
 		return err

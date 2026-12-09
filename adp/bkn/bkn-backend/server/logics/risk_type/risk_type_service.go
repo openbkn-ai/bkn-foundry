@@ -577,7 +577,7 @@ func (rts *riskTypeService) DeleteRiskTypesByIDs(ctx context.Context, tx *sql.Tx
 
 	for _, rtID := range rtIDs {
 		docid := interfaces.GenerateConceptDocuemtnID(knID, interfaces.MODULE_TYPE_RISK_TYPE, rtID, branch)
-		err = rts.vbs.DeleteDatasetDocumentByID(ctx, interfaces.BKN_DATASET_ID, docid)
+		err = rts.vbs.DeleteConceptDatasetDocumentByID(ctx, docid)
 		if err != nil {
 			logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 			span.SetStatus(codes.Error, "删除风险类概念索引失败")
@@ -641,7 +641,7 @@ func (rts *riskTypeService) InsertDatasetData(ctx context.Context, riskTypes []*
 		}
 	}
 
-	documents := make([]vega_backend.DatasetDocument, 0, len(riskTypes))
+	documents := make([]interfaces.DatasetDocument, 0, len(riskTypes))
 	for _, riskType := range riskTypes {
 		docid := interfaces.GenerateConceptDocuemtnID(riskType.KNID, interfaces.MODULE_TYPE_RISK_TYPE,
 			riskType.RTID, riskType.Branch)
@@ -653,7 +653,7 @@ func (rts *riskTypeService) InsertDatasetData(ctx context.Context, riskTypes []*
 		}
 		documents = append(documents, document)
 	}
-	if err := vega_backend.WriteDatasetDocuments(ctx, rts.vbs, interfaces.BKN_DATASET_ID, documents); err != nil {
+	if err := rts.vbs.WriteConceptDatasetDocuments(ctx, documents); err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		span.SetStatus(codes.Error, "风险类概念索引写入失败")
 		return err
@@ -740,7 +740,7 @@ func (rts *riskTypeService) SearchRiskTypes(ctx context.Context, query *interfac
 			},
 			NeedTotal: true,
 		}
-		datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		datasetResp, err := rts.vbs.QueryConceptDatasetData(ctx, params)
 		if err != nil {
 			logger.Errorf("QueryResourceData error: %s", err.Error())
 			span.SetStatus(codes.Error, "风险类检索查询总数失败")
@@ -774,7 +774,7 @@ func (rts *riskTypeService) SearchRiskTypes(ctx context.Context, query *interfac
 			NeedTotal:       false,
 			Sort:            sort,
 		}
-		datasetResp, err := rts.vbs.QueryResourceData(ctx, interfaces.BKN_DATASET_ID, params)
+		datasetResp, err := rts.vbs.QueryConceptDatasetData(ctx, params)
 		if err != nil {
 			logger.Errorf("QueryResourceData error: %s", err.Error())
 			span.SetStatus(codes.Error, "风险类检索查询失败")

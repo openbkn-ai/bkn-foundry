@@ -19,6 +19,6 @@ func TestIsBuiltinAdmin(t *testing.T) {
 	userCtx := context.WithValue(context.Background(), ACCOUNT_INFO_KEY, AccountInfo{ID: "user-1"})
 	assert.False(t, IsBuiltinAdmin(userCtx))
 
-	adminCtx := context.WithValue(context.Background(), ACCOUNT_INFO_KEY, AccountInfo{ID: BuiltinAdminID})
+	adminCtx := context.WithValue(context.Background(), ACCOUNT_INFO_KEY, AccountInfo{ID: ADMIN_ACCOUNT_ID})
 	assert.True(t, IsBuiltinAdmin(adminCtx))
 }
