@@ -25,7 +25,26 @@ AFTER_EVAL = [
     SNAPSHOT.with_name("09-kn-event-handling.sql"),
     SNAPSHOT.with_name("10-kn-event-handlings-escalation.sql"),
 ]
-LATEST = AFTER_EVAL[-1]
+BACKEND = ROOT / "migrations/bkn-backend/mariadb"
+
+
+def _version_key(path):
+    return tuple(int(part) for part in path.name.split("."))
+
+
+VERSIONS = sorted(
+    (path for path in BACKEND.iterdir() if path.is_dir() and re.fullmatch(r"\d+\.\d+\.\d+", path.name)),
+    key=_version_key,
+)
+# NEWEST is the version a fresh install and a finished upgrade end at; versions
+# after the eval tables only add scripts of their own.
+NEWEST = VERSIONS[-1]
+LATER_SCRIPTS = [
+    script
+    for version in VERSIONS if _version_key(version) > _version_key(SNAPSHOT.parent)
+    for script in sorted(version.glob("[0-9][0-9]-*.sql"))
+]
+LATEST = (LATER_SCRIPTS or AFTER_EVAL)[-1]
 EVAL_TABLES = {
     "t_bkn_eval_trial_request",
     "t_bkn_eval_suite",
@@ -70,14 +89,14 @@ def test_backend_upgrade_selects_eval_tables(installed_version, last_script):
         "bkn-backend", installed_version, last_script,
     )
     assert pending
-    assert version == "0.2.2"
+    assert version == NEWEST.name
     selected = [Path(path) for _, paths in scripts for path in paths]
     assert UPGRADE in selected
     assert SNAPSHOT not in selected
     if installed_version == "0.2.2":
-        assert selected == [UPGRADE, *AFTER_EVAL]
+        assert selected == [UPGRADE, *AFTER_EVAL, *LATER_SCRIPTS]
     completed, _, pending = ScriptSelector(config, logging.getLogger(__name__)).select_upgrade_scripts(
-        "bkn-backend", "0.2.2", "0.2.2/" + LATEST.name,
+        "bkn-backend", NEWEST.name, f"{LATEST.parent.name}/{LATEST.name}",
     )
     assert completed == []
     assert not pending
@@ -103,9 +122,9 @@ def test_backend_fresh_install_selects_snapshot_with_all_eval_tables():
         repo_path=str(ROOT / "migrations"),
     )
     path, version = ScriptSelector(config, logging.getLogger(__name__)).find_init_sql("bkn-backend")
-    assert Path(path) == SNAPSHOT
-    assert version == "0.2.2"
-    tables = set(re.findall(r"CREATE TABLE(?: IF NOT EXISTS)? (t_bkn_eval_\w+)", SNAPSHOT.read_text()))
+    assert Path(path) == NEWEST / "init.sql"
+    assert version == NEWEST.name
+    tables = set(re.findall(r"CREATE TABLE(?: IF NOT EXISTS)? (t_bkn_eval_\w+)", Path(path).read_text()))
     assert tables == EVAL_TABLES
 
 
@@ -187,6 +206,6 @@ def test_community_migrator_initializes_eval_in_fresh_mariadb():
                 assert cursor.fetchone()["rows_count"] == 0
             cursor.execute("SELECT f_installed_version AS version FROM deploy.t_schema_migration_task "
                            "WHERE f_service_name = 'bkn-backend'")
-            assert cursor.fetchone()["version"] == "0.2.2"
+            assert cursor.fetchone()["version"] == NEWEST.name
     finally:
         connection.close()
