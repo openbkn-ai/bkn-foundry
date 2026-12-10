@@ -627,7 +627,7 @@ func TestEnrichTableMetadataCountFailure(t *testing.T) {
 	}
 }
 
-func TestEnrichTableMetadataDoris(t *testing.T) {
+func TestEnrichTableMetadataPreservesQualifiedSourceAndLargeInteger(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	connector := vmock.NewMockTableConnector(ctrl)
