@@ -301,7 +301,7 @@ func testOpenReadSessionRows(t *testing.T, structured bool, first, second any) {
 	ctrl := gomock.NewController(t)
 	connector := vmock.NewMockTableConnector(ctrl)
 	readConnector := vmock.NewMockTableReadSessionConnector(ctrl)
-	columns := []interfaces.ColumnInfo{{Name: "label", Type: interfaces.DataType_Text}}
+	columns := []interfaces.ColumnInfo{{Name: "label", Type: interfaces.DataType_Text, NativeType: "TEXT"}}
 	gomock.InOrder(
 		readConnector.EXPECT().BeginReadTx(readCtx).
 			DoAndReturn(func(txCtx context.Context) (*sql.Tx, error) { return db.BeginTx(txCtx, nil) }),
@@ -316,8 +316,7 @@ func testOpenReadSessionRows(t *testing.T, structured bool, first, second any) {
 		binaryMode := interfaces.BinaryModeContent
 		params = &interfaces.ResourceDataQueryParams{BinaryMode: &binaryMode}
 	} else {
-		scanColumns := []interfaces.ColumnInfo{{Name: "label", Type: interfaces.DataType_Text, NativeType: "TEXT"}}
-		connector.EXPECT().ScanSQLBuilderRow(gomock.Any(), scanColumns).DoAndReturn(ScanSQLRow).Times(3)
+		connector.EXPECT().ScanSQLBuilderRow(gomock.Any(), columns).DoAndReturn(ScanSQLRow).Times(3)
 	}
 
 	sessionConnector := &tableSessionConnectorMock{connector, readConnector}

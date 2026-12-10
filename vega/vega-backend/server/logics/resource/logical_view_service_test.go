@@ -19,7 +19,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
+	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
 
 type prepareViewService struct {
@@ -27,37 +27,41 @@ type prepareViewService struct {
 	metadataAtPrepare map[string]any
 	sourceMetadata    map[string]any
 	schemaDefinition  []*interfaces.Property
-	decodeDefinition  bool
 }
 
 func (*prepareViewService) ValidateRequest(context.Context, *interfaces.ResourceRequest) error {
 	return nil
 }
 
-func (viewService *prepareViewService) Prepare(_ context.Context, req *interfaces.ResourceRequest) (string, []*interfaces.Property, error) {
+func (viewService *prepareViewService) Prepare(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	viewService.request = req
 	viewService.metadataAtPrepare = req.SourceMetadata
-	if viewService.sourceMetadata != nil {
-		req.SourceMetadata = viewService.sourceMetadata
+	prepared := &interfaces.PreparedLogicalView{
+		LogicalType: interfaces.LogicalType_Derived, Definition: req.LogicalViewDefinition,
+		SourceMetadata: viewService.sourceMetadata, SchemaDefinition: viewService.schemaDefinition,
 	}
-	if viewService.decodeDefinition {
+	if req.LogicalViewDefinition != nil {
 		definition, err := interfaces.DecodeDerivedLogicalViewDefinition(req.LogicalViewDefinition)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		req.LogicalViewDefinition = definition
+		prepared.Definition = definition
 	}
-	if viewService.schemaDefinition != nil {
-		return interfaces.LogicalType_Derived, viewService.schemaDefinition, nil
+	if prepared.SchemaDefinition == nil {
+		prepared.SchemaDefinition = []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}
 	}
-	return interfaces.LogicalType_Derived, []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}, nil
+	return prepared, nil
 }
 
 func (*prepareViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	return nil, errors.New("query is not expected")
 }
 
-func (*prepareViewService) PrepareSQLQuery(context.Context, *sqlbuilder.SelectBuilder, []*interfaces.Resource) (*interfaces.SQLViewQuery, error) {
+func (*prepareViewService) PreviewQueryView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	return nil, errors.New("preview is not expected")
+}
+
+func (*prepareViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return nil, errors.New("SQL preparation is not expected")
 }
 
@@ -72,7 +76,7 @@ func TestLogicalViewServiceEntryPoints(t *testing.T) {
 	SetLogicalViewService(nil)
 	for _, err := range []error{
 		ValidateLogicalViewRequest(ctx, req),
-		func() error { _, _, err := PrepareLogicalView(ctx, req); return err }(),
+		func() error { _, err := PrepareLogicalView(ctx, req); return err }(),
 		func() error {
 			result, err := QueryLogicalViewWithPaging(ctx, view, params)
 			assert.Nil(t, result)
@@ -89,11 +93,11 @@ func TestLogicalViewServiceEntryPoints(t *testing.T) {
 	}}
 	SetLogicalViewService(service)
 	require.NoError(t, ValidateLogicalViewRequest(ctx, req))
-	logicalType, schema, err := PrepareLogicalView(ctx, req)
+	prepared, err := PrepareLogicalView(ctx, req)
 	require.NoError(t, err)
-	assert.Same(t, req, service.request)
-	assert.Equal(t, interfaces.LogicalType_Derived, logicalType)
-	assert.Equal(t, []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}, schema)
+	assert.Equal(t, req, service.request)
+	assert.Equal(t, interfaces.LogicalType_Derived, prepared.LogicalType)
+	assert.Equal(t, []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}, prepared.SchemaDefinition)
 	result, err := QueryLogicalViewWithPaging(ctx, view, params)
 	assert.Nil(t, result)
 	assert.EqualError(t, err, "query is not expected")
@@ -113,7 +117,7 @@ func TestResourceServiceCreateLogicalViewSourceMetadata(t *testing.T) {
 		DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource) error {
 			assert.Equal(t, viewService.sourceMetadata, got.SourceMetadata)
 			assert.Equal(t, interfaces.LogicalType_Derived, got.LogicType)
-			assert.JSONEq(t, `{"source_resource_id":"source-1"}`, got.LogicDefinitionStr)
+			assert.JSONEq(t, `{"source_resource_id":"source-1","source_resource_ids":["source-1"]}`, got.LogicDefinitionStr)
 			return nil
 		})
 
@@ -164,12 +168,11 @@ func TestPrepareLogicalViewRejectsIncompleteSourceMetadata(t *testing.T) {
 			t.Cleanup(func() { SetLogicalViewService(previous) })
 
 			req := &interfaces.ResourceRequest{SourceMetadata: map[string]any{"source_resource": map[string]any{"original_name": "forged"}}}
-			logicalType, fields, err := PrepareLogicalView(context.Background(), req)
+			prepared, err := PrepareLogicalView(context.Background(), req)
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
 			assert.Equal(t, http.StatusInternalServerError, httpErr.HTTPCode)
-			assert.Empty(t, logicalType)
-			assert.Nil(t, fields)
+			assert.Nil(t, prepared)
 			assert.Nil(t, viewService.metadataAtPrepare)
 		})
 	}
@@ -232,7 +235,7 @@ func TestResourceServiceUpdateLogicalViewSourceMetadata(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			viewService := &prepareViewService{decodeDefinition: true, schemaDefinition: tc.schema, sourceMetadata: map[string]any{
+			viewService := &prepareViewService{schemaDefinition: tc.schema, sourceMetadata: map[string]any{
 				"properties":      map[string]any{},
 				"source_resource": map[string]any{"original_name": "current.orders"},
 			}}
@@ -290,7 +293,12 @@ func TestResourceServiceUpdateLogicalViewSourceMetadata(t *testing.T) {
 						assert.Equal(t, viewService.sourceMetadata["source_resource"], got.SourceMetadata["source_resource"])
 						assert.NotContains(t, got.SourceMetadata, "injected")
 						assert.Equal(t, interfaces.LogicalType_Derived, got.LogicType)
-						storedJSON, err := json.Marshal(tc.definition)
+						expected := make(map[string]any, len(tc.definition)+1)
+						for key, value := range tc.definition {
+							expected[key] = value
+						}
+						expected["source_resource_ids"] = []any{tc.definition["source_resource_id"]}
+						storedJSON, err := json.Marshal(expected)
 						require.NoError(t, err)
 						assert.JSONEq(t, string(storedJSON), got.LogicDefinitionStr)
 						return 1, nil
@@ -322,6 +330,50 @@ func TestResourceServiceUpdateLogicalViewSourceMetadata(t *testing.T) {
 	}
 }
 
+func TestResourceServiceUpdateStoresPreparedQueryDefinition(t *testing.T) {
+	ctx := t.Context()
+	views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+	previous := GetLogicalViewService()
+	SetLogicalViewService(views)
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+	rs, ra, permissions, _, _, catalogs, builds := newTestService(t)
+	expectResourceServiceTransaction(t, rs, true)
+	permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	catalogs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
+	builds.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+	ra.EXPECT().GetByID(gomock.Any(), nil, "view").Return(&interfaces.Resource{
+		ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
+		LogicType: interfaces.LogicalType_Query, UpdateTime: 41,
+		LogicDefinitionStr: `{"query_format":"sql","query":"SELECT id FROM {{old}}","source_resource_ids":["old"]}`,
+	}, nil)
+	const query = "SELECT id FROM {{replacement}}"
+	rawDefinition := map[string]any{"query_format": "sql", "query": query, "source_resource_ids": []string{"injected"}}
+	request := &interfaces.ResourceRequest{
+		ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
+		LogicalType: interfaces.LogicalType_Query, LogicalViewDefinition: rawDefinition,
+		ExpectedUpdateTime: 41,
+	}
+	views.EXPECT().Prepare(gomock.Any(), request).Return(&interfaces.PreparedLogicalView{
+		LogicalType: interfaces.LogicalType_Query,
+		Definition: &interfaces.QueryLogicalViewDefinition{
+			QueryFormat: interfaces.QueryFormatSQL, Query: query, SourceResourceIDs: []string{"replacement"},
+		},
+		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+	}, nil)
+	ra.EXPECT().UpdateRowCount(gomock.Any(), gomock.Not(nil), gomock.Any(), gomock.Any()).Return(int64(1), nil)
+	ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), request.ExpectedUpdateTime).
+		DoAndReturn(func(_ context.Context, _ *sql.Tx, stored *interfaces.Resource, _ int64) (int64, error) {
+			assert.JSONEq(t, `{"query_format":"sql","query":"SELECT id FROM {{replacement}}","source_resource_ids":["replacement"]}`, stored.LogicDefinitionStr)
+			require.Len(t, stored.SchemaDefinition, 1)
+			return 1, nil
+		})
+
+	require.NoError(t, rs.Update(ctx, request))
+	assert.Equal(t, []string{"injected"}, rawDefinition["source_resource_ids"])
+	assert.Nil(t, request.SchemaDefinition)
+}
+
 func TestResourceServiceInternalCreateStoresLogicFields(t *testing.T) {
 	previous := GetLogicalViewService()
 	SetLogicalViewService(&prepareViewService{sourceMetadata: map[string]any{"source_resource": map[string]any{"original_name": "orders"}}})
@@ -330,7 +382,7 @@ func TestResourceServiceInternalCreateStoresLogicFields(t *testing.T) {
 	expectResourceServiceTransaction(t, rs, true)
 	ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource) error {
 		assert.Equal(t, interfaces.LogicalType_Derived, got.LogicType)
-		assert.JSONEq(t, `{"source_resource_id":"source-1"}`, got.LogicDefinitionStr)
+		assert.JSONEq(t, `{"source_resource_id":"source-1","source_resource_ids":["source-1"]}`, got.LogicDefinitionStr)
 		return nil
 	})
 	got, err := rs.InternalCreate(t.Context(), &interfaces.ResourceRequest{
@@ -341,4 +393,40 @@ func TestResourceServiceInternalCreateStoresLogicFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, interfaces.LogicalType_Derived, got.LogicalType)
 	require.NotNil(t, got.LogicalViewDefinition)
+}
+
+func TestResourceServicePreview(t *testing.T) {
+	ctx := t.Context()
+	rs := &resourceService{}
+	previous := GetLogicalViewService()
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+	SetLogicalViewService(nil)
+	draft := &interfaces.ResourceRequest{
+		CatalogID: "catalog", Category: interfaces.ResourceCategoryLogicalView, LogicalType: interfaces.LogicalType_Query,
+		LogicalViewDefinition: map[string]any{"query_format": "sql", "query": "SELECT a FROM {{new_table}}"},
+	}
+	_, err := rs.Preview(ctx, draft)
+	var failure *httperrors.HTTPError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, http.StatusNotImplemented, failure.HTTPCode)
+
+	mock := vmock.NewMockLogicalViewService(gomock.NewController(t))
+	SetLogicalViewService(mock)
+	for _, invalid := range []*interfaces.ResourceRequest{
+		{Category: draft.Category, LogicalType: draft.LogicalType},
+		{CatalogID: draft.CatalogID},
+		{CatalogID: draft.CatalogID, Category: interfaces.ResourceCategoryFile},
+		{CatalogID: draft.CatalogID, Category: draft.Category},
+		{CatalogID: draft.CatalogID, Category: draft.Category, LogicalType: interfaces.LogicalType_Composite},
+	} {
+		_, err := rs.Preview(ctx, invalid)
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+	}
+
+	want := &interfaces.ResourcePreview{Entries: []map[string]any{}}
+	mock.EXPECT().PreviewQueryView(ctx, draft).Return(want, nil)
+	got, err := rs.Preview(ctx, draft)
+	require.NoError(t, err)
+	assert.Same(t, want, got)
 }

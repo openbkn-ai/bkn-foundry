@@ -103,6 +103,8 @@ type Order struct {
 	Expr       SqlNode
 	Descending bool
 	Nulls      NullOrder
+	// Implicit marks an order added for stable paging rather than requested by the caller.
+	Implicit bool
 }
 
 func Select(columns ...SqlNode) *SelectBuilder {

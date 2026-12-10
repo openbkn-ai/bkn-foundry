@@ -410,10 +410,10 @@ func (mr *MockTableConnectorMockRecorder) ExecuteQuery(ctx, resource, params any
 }
 
 // ExecuteSQLBuilder mocks base method.
-func (m *MockTableConnector) ExecuteSQLBuilder(arg0 context.Context, arg1 *sqlbuilder.SelectBuilder) (*interfaces.RawQueryResponse, error) {
+func (m *MockTableConnector) ExecuteSQLBuilder(arg0 context.Context, arg1 *sqlbuilder.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ExecuteSQLBuilder", arg0, arg1)
-	ret0, _ := ret[0].(*interfaces.RawQueryResponse)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -2183,10 +2183,10 @@ func (mr *MockIndexConnectorMockRecorder) ExecuteQueryWithDsl(ctx, resource, dsl
 }
 
 // ExecuteRawQuery mocks base method.
-func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.RawQueryResponse, error) {
+func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ExecuteRawQuery", ctx, resource, query)
-	ret0, _ := ret[0].(*interfaces.RawQueryResponse)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

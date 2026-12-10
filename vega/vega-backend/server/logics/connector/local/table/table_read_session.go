@@ -113,7 +113,7 @@ func (s *tableReadSession) beginReadTx(ctx context.Context) error {
 
 // ExecuteSQLBuilder 对一次立即完成的 Builder 查询应用独立超时，覆盖查询和结果读取。
 func ExecuteSQLBuilder(ctx context.Context, connector interfaces.TableConnector,
-	query *sb.SelectBuilder, timeout time.Duration) (*interfaces.RawQueryResponse, error) {
+	query *sb.SelectBuilder, timeout time.Duration) (*interfaces.ResourceDataQueryResult, error) {
 
 	if timeout <= 0 {
 		return connector.ExecuteSQLBuilder(ctx, query)
@@ -233,7 +233,7 @@ func (s *tableReadSession) openRows(ctx context.Context) error {
 		return fmt.Errorf("failed to execute SQL builder query: %w", s.connector.ClassifyQueryError(err))
 	}
 	s.rows = rows
-	s.scanColumns, err = describeSQLRows(s.rows, s.connector, true)
+	s.scanColumns, err = DescribeSQLRows(s.rows, s.connector)
 	if err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (s *tableReadSession) openRows(ctx context.Context) error {
 		if field != nil && field.Type != "" {
 			column.Type = field.Type
 		}
-		s.columns[i] = interfaces.ColumnInfo{Name: column.Name, Type: column.Type}
+		s.columns[i] = column
 	}
 	return nil
 }
@@ -303,12 +303,8 @@ func (s *tableReadSession) Close() error {
 	return errors.Join(rowsErr, txErr)
 }
 
-// DescribeSQLRows 返回结果集列定义并检查列名是否唯一。
+// DescribeSQLRows 返回源端类型和 Vega 类型，并检查列名是否唯一。
 func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]interfaces.ColumnInfo, error) {
-	return describeSQLRows(rows, connector, false)
-}
-
-func describeSQLRows(rows *sql.Rows, connector interfaces.TableConnector, includeNativeType bool) ([]interfaces.ColumnInfo, error) {
 	types, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read result column types: %w", err)
@@ -320,12 +316,11 @@ func describeSQLRows(rows *sql.Rows, connector interfaces.TableConnector, includ
 			return nil, interfaces.NewConditionBuildError("query result contains duplicate column names; use explicit aliases")
 		}
 		names[column.Name()] = true
+		nativeType := column.DatabaseTypeName()
 		columns[i] = interfaces.ColumnInfo{
-			Name: column.Name(),
-			Type: connector.MapType(column.DatabaseTypeName()),
-		}
-		if includeNativeType {
-			columns[i].NativeType = column.DatabaseTypeName()
+			Name:       column.Name(),
+			Type:       connector.MapType(nativeType),
+			NativeType: nativeType,
 		}
 	}
 	return columns, nil

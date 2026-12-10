@@ -16,6 +16,7 @@ info:
     | `fileset` | 物理 | 文件集（计划中） |
     | `metric` | 物理 | 指标（计划中） |
     | `dataset` | 逻辑 | 文档集合（RAG 索引），documents 子资源走 [resource-data.yaml] |
+    | `logical_view` | 逻辑 | 专业版衍生视图，支持字段配置或 SQL 定义 |
 
     `enabled` 和 `status` 相互独立：`enabled=false` 表示该资源不可用于查询或构建；
     `status` 反映资源的生命周期和最近发现结果，取值为 `active` / `deprecated` / `stale`。
@@ -67,6 +68,7 @@ paths:
               - topic
               - index
               - dataset
+              - logical_view
         - name: status
           description: 按状态过滤
           in: query
@@ -155,9 +157,9 @@ paths:
 
         - 请求通过公共绑定函数绑定基础创建字段；未声明字段按默认解码行为忽略。
         - `id` 字段可选；后端在不指定时生成。
-        - `category` 必须为支持的取值之一。**仅 `dataset` 允许通过本 API 创建**；
-          其他类别（`table` / `file` / `fileset` / `metric` / `topic` / `index`）由 discover 任务产出，
-          直接调用本接口创建会返回 400 `VegaBackend.Resource.CategoryNotCreatable`。
+        - 公开创建支持 `dataset` 及专业版的 `logical_view`、`api`。
+          物理类别（`table` / `file` / `fileset` / `metric` / `topic` / `index`）通过探查产出，
+          直接创建会返回 400 `VegaBackend.Resource.CategoryNotCreatable`。
         - `name` 在 catalog 内唯一；冲突返回 409 `VegaBackend.Resource.NameExists`。
         - 创建请求不提供 `status` 参数，服务端统一初始化为 `active`。
           请求携带该字段时，与其他未声明字段一样忽略，不参与状态初始化。
@@ -167,7 +169,12 @@ paths:
           其他违反规则的请求返回 400 `VegaBackend.Dataset.*`（详见错误码族）。Dataset 索引在 Resource
           入库前创建，成功响应中的 `index_name` 是服务端分配的 `vega-dataset-<uuidv7>`。
           新建索引的分片数和副本数遵循 OpenSearch 索引模板及集群默认配置。
-        - 从 0.2.2 起 `api` 与 `logical_view` 类资源属于专业版；社区版创建这两类资源返回 501。
+        - 从 0.2.2 起 `api` 与 `logical_view` 类资源属于专业版。扩展未安装时返回 501；
+          安装扩展但缺少所需版本能力时返回 403。
+        - 创建 自定义 SQL 查询视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
+          服务端按 SELECT 推导并保存公开字段，客户端省略 `schema_definition` 或传 `null`。
+          若推导期间物理来源或 SELECT 引用的源字段发生变化，返回 409 `VegaBackend.Resource.UpdateConflict`。
+          源表的描述和未引用字段的变化不影响本次推导。
       requestBody:
         required: true
         content:
@@ -176,11 +183,14 @@ paths:
               $ref: "#/components/schemas/ResourceRequest"
       responses:
         "201":
-          description: 创建成功
+          description: 创建成功，返回新资源 ID。
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Resource"
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -193,10 +203,98 @@ paths:
           $ref: "#/components/responses/NotAcceptable"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/SQLQueryViewConcurrencyLimited"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "501":
           $ref: "#/components/responses/NotImplemented"
+  /resources/preview:
+    post:
+      operationId: previewResource
+      summary: 按当前 Resource 草稿预览字段和样例行
+      description: |
+        提交完整 Resource 草稿，服务端按 `category` 选择预览方式。名称和
+        `expected_update_time` 可省略。预览只读取样例，不保存草稿。
+        已保存资源的样例由 [Resource Data](resource-data.yaml) 查询，使用 `paging.limit` 控制返回条数。
+        当前支持专业版 自定义 SQL 查询视图，输出字段由 SELECT 推导。
+        创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
+        服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
+        两种草稿都需要对草稿中直接引用的所有资源拥有 `query_data`。
+        不支持预览的类别返回 400，逻辑视图扩展未安装时返回 501。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SQLQueryViewFields"
+                - type: object
+                  required: [catalog_id]
+                  properties:
+                    catalog_id: {type: string, minLength: 1}
+                    id: {type: string, description: 编辑中的资源 ID}
+                    name: {type: string}
+                    description: {type: string}
+                    tags: {type: array, items: {type: string}}
+                    enabled: {type: boolean}
+                    expected_update_time:
+                      type: integer
+                      format: int64
+                      description: 草稿可携带的版本字段，乐观并发校验在保存时执行。
+            examples:
+              sqlQueryView:
+                summary: 预览订单地区码
+                value:
+                  catalog_id: analytics
+                  category: logical_view
+                  logical_type: query
+                  logical_view_definition:
+                    query_format: sql
+                    query: "SELECT SUBSTR(order_no, 1, 2) AS region_code FROM {{orders}}"
+      responses:
+        "200":
+          description: 草稿的字段定义和最多 20 行样例。零行时仍返回字段定义。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_definition, entries]
+                properties:
+                  schema_definition:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Property"
+                  entries:
+                    type: array
+                    maxItems: 20
+                    items: {type: object}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            源资源已禁用、状态为 stale 或缺少可用的 Schema。源 Catalog 或连接器被禁用时也会返回此状态。
+            若推导期间物理来源或 SELECT 引用的源字段发生变化，返回 `VegaBackend.Resource.UpdateConflict`。
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/SQLQueryViewConcurrencyLimited"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "501":
+          description: 当前服务未安装该草稿类别所需的预览扩展。
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
   /resources/{id}:
     parameters:
       - name: id
@@ -214,6 +312,8 @@ paths:
         传 `ignore_missing=true` 可放宽为跳过缺失 id、只返回存在的那些。
         重复 ID 按首次出现的位置去重；`entries` 按请求中的 ID 顺序返回，
         跳过缺失 ID 后仍保持其余条目的相对顺序。
+        有视图 `view_detail` 权限时，可读取 `logical_view_definition`、推导的 `schema_definition` 和直接来源 `source_resources`。
+        已发布视图的结果通过 [Resource Data](resource-data.yaml) 查询，使用视图的 `query_data` 权限。
       parameters:
         - name: ignore_missing
           description: 容忍缺失 ID，跳过而非报 404，默认 false
@@ -311,6 +411,10 @@ paths:
         - PUT 忽略 `source_identifier` 并保留已存标识。
         - 必须传入 `expected_update_time` 进行乐观并发控制。该值应取自最近一次查询响应的
           `update_time`；若资源已被其他请求更新，返回 409 `VegaBackend.Resource.UpdateConflict`。
+        - 自定义 SQL 查询视图更新须提交完整 `logical_view_definition`，包括仅修改名称或描述的请求。
+          调用方需要视图的 `modify` 和草稿源表的 `query_data`。服务端重新推导公开字段，
+          保存时按当时的源表定义重新推导。若推导期间物理来源或 SELECT 引用的源字段发生变化，
+          返回 409 `VegaBackend.Resource.UpdateConflict`。校验失败或发生冲突时保留上次保存的定义。
         - Dataset 已有文档时，不允许通过普通更新改变字段、Feature、embedding 模型或其他索引
           结构；请求返回 409，需通过显式重建流程处理历史数据。
         - Dataset 已有物理索引时，即使没有文档，也不允许通过普通更新改变已有全文字段的
@@ -351,8 +455,12 @@ paths:
           $ref: "#/components/responses/NotAcceptable"
         "409":
           $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/SQLQueryViewConcurrencyLimited"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /resources/{id}/discover:
     parameters:
       - name: id
@@ -513,7 +621,15 @@ components:
       description: |
         资源冲突。常见 errcode：
         - `VegaBackend.Resource.NameExists`：catalog 内 name 已被占用
-        - `VegaBackend.Resource.UpdateConflict`：`expected_update_time` 与当前 `update_time` 不一致
+        - `VegaBackend.Resource.UpdateConflict`：`expected_update_time` 与当前 `update_time` 不一致，或推导 自定义 SQL 查询视图字段时物理来源或引用字段发生变化
+      content:
+        application/json:
+          schema:
+            $ref: "../_shared/errors.yaml#/components/schemas/Error"
+    SQLQueryViewConcurrencyLimited:
+      description: |
+        自定义 SQL 查询视图的预览或保存校验达到全局或物理 Catalog 并发上限。
+        错误码为 `VegaBackend.Query.ConcurrencyLimitExceeded`，可在额度恢复后重试。
       content:
         application/json:
           schema:
@@ -759,6 +875,23 @@ components:
             - topic
             - index
             - dataset
+            - logical_view
+        logical_type:
+          description: 逻辑视图类型。
+          type: string
+        logical_view_definition:
+          description: 逻辑视图定义，其结构由 logical_type 决定。
+          type: [object, array]
+        source_resources:
+          readOnly: true
+          description: 详情中的直接来源。来源不存在或调用者缺少来源的 view_detail 权限时，仅返回 ID。
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string}
+              name: {type: string, description: 来源资源的当前名称}
         built_in:
           description: 是否为平台内置资源；仅内置管理员可见，且必须与所属 Catalog 的 `built_in` 一致
           type: boolean
@@ -907,6 +1040,13 @@ components:
             - topic
             - index
             - dataset
+            - logical_view
+        logical_type:
+          description: 结构化衍生视图使用 derived，自定义查询视图使用 query。
+          type: string
+        logical_view_definition:
+          description: 定义结构由 logical_type 决定。创建和更新仅提交可编辑的定义。
+          type: object
         built_in:
           description: 仅创建时可传；必须与所属 Catalog 的 `built_in` 一致，更新时不可修改
           type: boolean
@@ -930,12 +1070,58 @@ components:
           type: object
           additionalProperties: true
         schema_definition:
-          description: Dataset 创建时必填且非空；PUT 时省略或 null 保留已有字段定义。
+          description: |
+            Dataset 创建时必填且非空，其更新省略或传 null 时保留字段定义。
+            字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图由服务端推导字段，省略本字段或传 null。
           type: [array, "null"]
           items:
             $ref: "#/components/schemas/Property"
         index_config:
           $ref: "#/components/schemas/ResourceIndexConfig"
+      if:
+        properties:
+          category: {const: logical_view}
+      then:
+        oneOf:
+          - $ref: "#/components/schemas/SQLQueryViewFields"
+          - type: object
+            required: [logical_type, logical_view_definition, schema_definition]
+            properties:
+              logical_type: {const: derived}
+              logical_view_definition:
+                type: object
+                required: [source_resource_id]
+                properties:
+                  source_resource_id: {type: string, minLength: 1}
+                  filter_condition:
+                    type: [object, "null"]
+                    description: 固定过滤条件。
+              schema_definition: {type: array, minItems: 1}
+    SQLQueryViewFields:
+      description: 自定义 SQL 查询视图在创建、更新及预览时共用的字段约束。
+      type: object
+      required: [category, logical_type, logical_view_definition]
+      properties:
+        category: {const: logical_view}
+        logical_type: {const: query}
+        schema_definition: {type: "null"}
+        logical_view_definition:
+          $ref: "#/components/schemas/SQLQueryViewDefinition"
+    SQLQueryViewDefinition:
+      description: |
+        保存作者编写的只读 SQL。支持同一物理 Catalog 内的一张或多张表，以及 Vega SQL 支持的
+        衍生视图来源。支持显式投影、WHERE、标量表达式、JOIN、自关联及 UNION。
+        计算列须使用唯一的显式别名，无类型的 NULL 须显式 CAST。
+        定义暂不支持通配符、聚合、分组、作者编写的子查询、SELECT DISTINCT、ORDER BY 和 LIMIT/OFFSET。
+      type: object
+      required: [query_format, query]
+      properties:
+        query_format: {const: sql}
+        query:
+          description: 作者编写的 SQL，表引用使用资源 ID 占位符。
+          type: string
+          minLength: 1
+          example: "SELECT SUBSTR(order_no, 1, 2) AS region_code FROM {{orders}}"
     ResourceIndexConfig:
       description: 本地索引构建配置
       type: object
@@ -1003,7 +1189,10 @@ components:
         category:
           description: 资源类型
           type: string
-          enum: [table, file, fileset, metric, topic, index, dataset]
+          enum: [table, file, fileset, metric, topic, index, dataset, logical_view]
+        logical_type:
+          description: 逻辑视图类型。
+          type: string
         built_in:
           description: 是否为平台内置资源
           type: boolean

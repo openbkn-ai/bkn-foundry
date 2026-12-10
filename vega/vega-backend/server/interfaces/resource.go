@@ -117,8 +117,9 @@ type Resource struct {
 	LogicDefinitionStr string `json:"-"`
 
 	// Fields specific to the logical view
-	LogicalType           string `json:"logical_type,omitempty"`            // Logical types: derived(derived), composite(composite)
-	LogicalViewDefinition any    `json:"logical_view_definition,omitempty"` // Definition shape depends on logical_type
+	LogicalType           string           `json:"logical_type,omitempty"`
+	LogicalViewDefinition any              `json:"logical_view_definition,omitempty"` // Definition shape depends on logical_type
+	SourceResources       []ResourceSource `json:"source_resources,omitempty"`
 
 	APIEffectType string         `json:"api_effect_type,omitempty"`
 	APIDefinition *APIDefinition `json:"api_definition,omitempty"`
@@ -129,6 +130,12 @@ type Resource struct {
 	UpdateTime int64       `json:"update_time"`
 
 	Operations []string `json:"operations"`
+}
+
+// ResourceSource is a direct source displayed in a logical view's detail.
+type ResourceSource struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
 }
 
 // ResourceSummary contains the fields returned by resource list queries.
@@ -249,6 +256,12 @@ type ResourceRequest struct {
 	Validation    *APIResourceValidation `json:"validation,omitempty"`
 
 	ExpectedUpdateTime int64 `json:"expected_update_time,omitempty"`
+}
+
+// ResourcePreview 返回草稿的字段和有界样例；零行时仍包含字段信息。
+type ResourcePreview struct {
+	SchemaDefinition []*Property      `json:"schema_definition"`
+	Entries          []map[string]any `json:"entries"`
 }
 
 // APIResourceValidation 是本次 API Resource 保存前验证的调用参数，不随资源定义保存。

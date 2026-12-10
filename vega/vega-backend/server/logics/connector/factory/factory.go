@@ -312,9 +312,11 @@ func (cf *connectorFactory) ConvertSQLFilterCondition(tp string, condition inter
 		return nil, fmt.Errorf("connector %s is disabled: %w", tp, ErrConnectorDisabled)
 	}
 	converter, ok := connector.(interfaces.TableConnector)
-	if !ok || source == nil || source.Category != interfaces.ResourceCategoryTable {
-		return nil, interfaces.NewConditionBuildError("SQL filter conversion requires a table source and connector")
+	if !ok || source == nil || (source.Category != interfaces.ResourceCategoryTable &&
+		source.Category != interfaces.ResourceCategoryLogicalView) {
+		return nil, interfaces.NewConditionBuildError("SQL filter conversion requires a table connector and a table or logical view source")
 	}
+	// 视图的直接投影列以公开列名携带原生元数据，计算列可以没有对应的源列。
 	columns, err := table.ColumnMetadata(source)
 	if err != nil {
 		return nil, err

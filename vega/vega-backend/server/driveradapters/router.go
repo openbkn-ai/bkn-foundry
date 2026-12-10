@@ -174,6 +174,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 			resources.POST("/:id/disable", r.DisableResourceByEx)
 			resources.POST("/:id/discover", r.DiscoverResourceByEx)
 			resources.POST("/query", r.verifyJsonContentType(), r.RawQueryByEx)
+			resources.POST("/preview", r.verifyJsonContentType(), r.PreviewResourceByEx)
 
 			resources.DELETE("/cursors/:cursor", r.CloseCursorByEx)
 
@@ -303,6 +304,7 @@ func (r *restHandler) RegisterPublic(c *gin.Engine) {
 			resources.POST("/:id/disable", r.DisableResourceByIn)
 			resources.POST("/:id/discover", r.DiscoverResourceByIn)
 			resources.POST("/query", r.verifyJsonContentType(), r.RawQueryByIn)
+			resources.POST("/preview", r.verifyJsonContentType(), r.PreviewResourceByIn)
 
 			resources.DELETE("/cursors/:cursor", r.CloseCursorByIn)
 

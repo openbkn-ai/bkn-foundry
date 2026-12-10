@@ -17,8 +17,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-const defaultResourceTableCursorTimeout = time.Second * 60
-
 // ResourceDataPageExecutor executes one normalized structured resource query.
 // It is supplied by resource_data to keep connector semantics out of this
 // package while sharing CursorSession lifecycle management with Raw Query.
@@ -86,22 +84,37 @@ func ExecuteResourceDataCursorContinuationWithRunner(ctx context.Context, resour
 	if resource == nil {
 		return nil, cursorNotFoundError(ctx)
 	}
-	session, err := rawQueryCursorSessions.acquireForOwner(cursor, cursorOwner(ctx), resource.ID)
-	if errors.Is(err, errCursorSessionBusy) {
-		return nil, cursorInUseError(ctx)
+	session, err := acquireQueryCursor(ctx, cursor)
+	if err == nil {
+		defer rawQueryCursorSessions.release(session)
 	}
-	if errors.Is(err, errCursorSessionForbidden) {
-		return nil, cursorOwnerMismatch(ctx)
+	if err := validateStructuredCursorBinding(ctx, session, resource.ID, err); err != nil {
+		return nil, err
 	}
-	if err != nil {
+	if session.ResourceDataResourceID != resource.ID {
 		return nil, cursorNotFoundError(ctx)
 	}
-	defer rawQueryCursorSessions.release(session)
+	if session.ResourceDataParams == nil {
+		// A SQL cursor can reach this path after its view switches to field configuration.
+		if err := validateCursorResourceBinding(ctx, session, resource.ID, resource.UpdateTime); err != nil {
+			return nil, err
+		}
+		return nil, cursorNotFoundError(ctx)
+	}
 	if session.ResourceDataUpdateTime != resource.UpdateTime || !sameCursorSource(session.ResourceDataSource, source) {
 		rawQueryCursorSessions.closeSession(session.ID)
 		return nil, cursorNotFoundError(ctx)
 	}
 	return executeResourceDataCursorPage(ctx, session, execute)
+}
+
+// validateStructuredCursorBinding uses the immutable binding of structured cursors
+// so that a request for another resource receives the same response even while the cursor is busy.
+func validateStructuredCursorBinding(ctx context.Context, session *interfaces.CursorSession, resourceID string, acquireErr error) error {
+	if session != nil && session.ResourceDataParams != nil && session.ResourceDataResourceID != resourceID {
+		return cursorNotFoundError(ctx)
+	}
+	return acquireErr
 }
 
 func cursorSourceBinding(source *interfaces.Resource) *interfaces.ResourceDataCursorSource {
@@ -243,7 +256,7 @@ func OpenResourceTableCursor(ctx context.Context, session *interfaces.CursorSess
 	resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) error {
 	readParams := *params
 	if readParams.Timeout <= 0 {
-		readParams.Timeout = defaultResourceTableCursorTimeout
+		readParams.Timeout = interfaces.DefaultResourceTableCursorTimeoutSec * time.Second
 	}
 	stream, err := reader.OpenTableRead(ctx, resource, &readParams)
 	if err != nil {
@@ -287,11 +300,11 @@ func ReadResourceCursorPage(ctx context.Context, session *interfaces.CursorSessi
 		return nil, err
 	}
 	session.PageOffset += len(page.Entries)
-	result := &interfaces.ResourceDataQueryResult{Entries: page.Entries, TotalCount: page.TotalCount}
-	for _, column := range page.Columns {
-		result.Columns = append(result.Columns, column.Name)
-	}
-	return result, nil
+	return &interfaces.ResourceDataQueryResult{
+		Columns:    page.Columns,
+		Entries:    page.Entries,
+		TotalCount: page.TotalCount,
+	}, nil
 }
 
 func cursorNotFoundError(ctx context.Context) error {

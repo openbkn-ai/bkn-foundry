@@ -99,7 +99,7 @@ type TableConnector interface {
 	// ExecuteSQLBuilder generates SQL and bound parameters, executes the query,
 	// and reads the complete result before closing its Rows. TotalCount is the
 	// number of returned rows; independent COUNT queries are owned by the service.
-	ExecuteSQLBuilder(context.Context, *sqlbuilder.SelectBuilder) (*RawQueryResponse, error)
+	ExecuteSQLBuilder(context.Context, *sqlbuilder.SelectBuilder) (*ResourceDataQueryResult, error)
 
 	// OpenSQLBuilder generates SQL and bound parameters, executes the query once,
 	// and returns its column metadata without advancing Rows. On success, the
@@ -208,7 +208,7 @@ type IndexConnector interface {
 	// ExecuteQueryWithDsl runs source-native DSL using the Resource's index and schema.
 	ExecuteQueryWithDsl(ctx context.Context, resource *Resource, dsl string) (*ResourceDataQueryResult, error)
 	// ExecuteRawQuery runs a native query using the Resource's index and schema.
-	ExecuteRawQuery(ctx context.Context, resource *Resource, query map[string]any) (*RawQueryResponse, error)
+	ExecuteRawQuery(ctx context.Context, resource *Resource, query map[string]any) (*ResourceDataQueryResult, error)
 
 	// ConvertFilterCondition 使用索引字段定义转换完整条件树，不连接源端。
 	ConvertFilterCondition(filter FilterCondition, properties []*Property) (map[string]any, error)

@@ -385,16 +385,20 @@ func TestMariaDBConnectorExecuteQuery(t *testing.T) {
 				{Name: "payload", Type: payloadType}, {Name: "name", Type: interfaces.DataType_String},
 			}}
 			params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 10}}
+			payloadNativeType := "VARCHAR"
 			var payload any = "data"
 			if preserveBinary {
 				mode := interfaces.BinaryModeContent
 				params.BinaryMode = &mode
 				payload = []byte("data")
+				payloadNativeType = "BLOB"
 			}
-			mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"payload", "name"}).AddRow([]byte("data"), []byte("text")).AddRow(nil, nil))
+			mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+				sqlmock.NewColumn("payload").OfType(payloadNativeType, []byte{}), sqlmock.NewColumn("name").OfType("VARCHAR", ""),
+			).AddRow([]byte("data"), []byte("text")).AddRow(nil, nil))
 			result, err := connector.ExecuteQuery(context.Background(), resource, params)
 			require.NoError(t, err)
-			assert.Equal(t, []string{"payload", "name"}, result.Columns)
+			assert.Equal(t, []interfaces.ColumnInfo{{Name: "payload", Type: payloadType, NativeType: payloadNativeType}, {Name: "name", Type: interfaces.DataType_String, NativeType: "VARCHAR"}}, result.Columns)
 			assert.Equal(t, []map[string]any{{"payload": payload, "name": "text"}, {"payload": nil, "name": nil}}, result.Entries)
 			assert.Nil(t, result.TotalCount)
 			require.NoError(t, mock.ExpectationsWereMet())
@@ -1208,7 +1212,7 @@ func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 				).AddRow([]byte{0xff, 0x00}, []byte("text")).AddRow([]byte{}, []byte{}).AddRow(nil, nil))
 				result, err := connector.ExecuteSQLBuilder(context.Background(), sb.Select(&sb.Column{Name: "payload"}, &sb.Column{Name: "label"}).From(&sb.Table{SourceIdentifier: "orders"}))
 				require.NoError(t, err)
-				assert.Equal(t, []interfaces.ColumnInfo{{Name: "payload", Type: interfaces.DataType_Binary}, {Name: "label", Type: interfaces.DataType_Text}}, result.Columns)
+				assert.Equal(t, []interfaces.ColumnInfo{{Name: "payload", Type: interfaces.DataType_Binary, NativeType: native}, {Name: "label", Type: interfaces.DataType_Text, NativeType: "TEXT"}}, result.Columns)
 				assert.Equal(t, []map[string]any{{"payload": []byte{0xff, 0x00}, "label": "text"}, {"payload": []byte{}, "label": ""}, {"payload": nil, "label": nil}}, result.Entries)
 				wire, err := json.Marshal(result.Entries)
 				require.NoError(t, err)
@@ -1227,7 +1231,7 @@ func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 			).AddRow([]byte{0xff, 0x00}, int64(127)).AddRow([]byte{0}, int64(0)).AddRow(nil, nil))
 			result, err := connector.ExecuteSQLBuilder(context.Background(), sb.Select(&sb.Column{Name: "bits"}, &sb.Column{Name: "flag"}).From(&sb.Table{SourceIdentifier: "orders"}))
 			require.NoError(t, err)
-			assert.Equal(t, []interfaces.ColumnInfo{{Name: "bits", Type: interfaces.DataType_Binary}, {Name: "flag", Type: interfaces.DataType_Integer}}, result.Columns)
+			assert.Equal(t, []interfaces.ColumnInfo{{Name: "bits", Type: interfaces.DataType_Binary, NativeType: "BIT"}, {Name: "flag", Type: interfaces.DataType_Integer, NativeType: "TINYINT"}}, result.Columns)
 			assert.Equal(t, []map[string]any{{"bits": []byte{0xff, 0x00}, "flag": int64(127)}, {"bits": []byte{0}, "flag": int64(0)}, {"bits": nil, "flag": nil}}, result.Entries)
 			wire, err := json.Marshal(result.Entries)
 			require.NoError(t, err)
@@ -1260,7 +1264,7 @@ func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 			).AddRow([]byte("text"), nil))
 			result, err := connector.ExecuteSQLBuilder(context.Background(), sb.Select(&sb.Column{Name: "value"}, &sb.Column{Name: "optional"}).From(&sb.Table{SourceIdentifier: "orders"}))
 			require.NoError(t, err)
-			assert.Equal(t, []interfaces.ColumnInfo{{Name: "value", Type: interfaces.DataType_String}, {Name: "optional", Type: interfaces.DataType_Integer}}, result.Columns)
+			assert.Equal(t, []interfaces.ColumnInfo{{Name: "value", Type: interfaces.DataType_String, NativeType: "VARCHAR"}, {Name: "optional", Type: interfaces.DataType_Integer, NativeType: "INT"}}, result.Columns)
 			assert.Equal(t, []map[string]any{{"value": "text", "optional": nil}}, result.Entries)
 			require.NotNil(t, result.TotalCount)
 			assert.EqualValues(t, 1, *result.TotalCount)
@@ -1325,7 +1329,7 @@ func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 			).AddRow(int64(11), []byte("alice")).AddRow(int64(12), nil)).RowsWillBeClosed()
 			result, err := connector.ExecuteSQLBuilder(context.Background(), query)
 			require.NoError(t, err)
-			assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "name", Type: interfaces.DataType_String}}, result.Columns)
+			assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer, NativeType: "BIGINT"}, {Name: "name", Type: interfaces.DataType_String, NativeType: "VARCHAR"}}, result.Columns)
 			assert.Equal(t, []map[string]any{{"id": int64(11), "name": "alice"}, {"id": int64(12), "name": nil}}, result.Entries)
 			require.NotNil(t, result.TotalCount)
 			assert.EqualValues(t, 2, *result.TotalCount)
@@ -1361,7 +1365,7 @@ func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
 		query := sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{SourceIdentifier: "`orders`"})
 		result, err := connector.ExecuteSQLBuilder(context.Background(), query)
 		require.NoError(t, err)
-		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}}, result.Columns)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer, NativeType: "BIGINT"}}, result.Columns)
 		assert.NotNil(t, result.Entries)
 		assert.Empty(t, result.Entries)
 		require.NotNil(t, result.TotalCount)
@@ -1481,7 +1485,7 @@ func TestMariaDBConnectorOpenSQLBuilder(t *testing.T) {
 		mock.ExpectQuery("SELECT `id` FROM `orders` WHERE (`id` > ?)").WithArgs(int64(1)).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("BIGINT", int64(0))).AddRow(2).RowError(0, unread)).RowsWillBeClosed()
 		rows, columns, err := connector.OpenSQLBuilder(context.Background(), sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{SourceIdentifier: "`orders`"}).Where(&sb.Gt{Left: &sb.Column{Name: "id"}, Right: &sb.Param{Value: json.Number("1")}}))
 		require.NoError(t, err)
-		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: "integer"}}, columns)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: "integer", NativeType: "BIGINT"}}, columns)
 		assert.False(t, rows.Next())
 		assert.ErrorIs(t, rows.Err(), unread)
 		defer func() { assert.NoError(t, rows.Close()) }()

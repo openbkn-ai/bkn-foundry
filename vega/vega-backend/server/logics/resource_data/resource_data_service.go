@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -78,7 +79,7 @@ func (runner *resourceDataPageRunner) executePage(ctx context.Context,
 	var err error
 	if runner.resource.Category == interfaces.ResourceCategoryAPI {
 		if runner.service.cl != nil {
-			release, err := runner.service.acquireQueryPermit(ctx, rate.AcquireParams{CatalogID: runner.resource.CatalogID})
+			release, err := rate.AcquireQueryPermit(ctx, runner.service.cl, rate.AcquireParams{CatalogID: runner.resource.CatalogID})
 			if err != nil {
 				return nil, err
 			}
@@ -126,18 +127,7 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 			cs:         catalog.NewCatalogService(appSetting),
 			rs:         resourcelogic.NewResourceService(appSetting, datasetService),
 			mfs:        model_factory.NewModelFactoryService(appSetting),
-		}
-
-		// Initialize concurrency limiter if enabled
-		if appSetting.RateLimitingSetting.Concurrency.Enabled && appSetting.RateLimitingSetting.Concurrency.Global.MaxConcurrentQueries > 0 {
-			cfg := rate.ConcurrencyConfig{
-				Enabled: appSetting.RateLimitingSetting.Concurrency.Enabled,
-				Global: rate.GlobalConcurrencyConfig{
-					MaxConcurrentQueries: appSetting.RateLimitingSetting.Concurrency.Global.MaxConcurrentQueries,
-				},
-			}
-
-			rdService.(*resourceDataService).cl = rate.NewConcurrencyLimiter(cfg)
+			cl:         rate.QueryConcurrencyLimiter(appSetting.RateLimitingSetting.Concurrency),
 		}
 	})
 	return rdService
@@ -147,7 +137,13 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 // The view service owns its permission check, cursor session, and HTTP mapping of execution errors.
 func (rds *resourceDataService) QuerySourcePage(ctx context.Context, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	return rds.queryWithCursor(ctx, resource, params, nil)
+	result, err := rds.queryWithCursor(ctx, resource, params, nil)
+	// 旧字段配置视图会重命名物理结果的行键，在重命名前使用物理列类型。
+	if err == nil && result != nil && resource.Category == interfaces.ResourceCategoryTable &&
+		resourceQuerySource(resource, params) == interfaces.ResourceQuerySourceSource {
+		normalizeSQLJSONValues(result)
+	}
+	return result, err
 }
 
 func (rds *resourceDataService) queryWithCursor(ctx context.Context, resource *interfaces.Resource,
@@ -198,7 +194,7 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, resource *i
 	}
 
 	if rds.cl != nil {
-		release, acquireErr := rds.acquireQueryPermit(ctx, rate.AcquireParams{
+		release, acquireErr := rate.AcquireQueryPermit(ctx, rds.cl, rate.AcquireParams{
 			CatalogID:            resource.CatalogID,
 			MaxConcurrentQueries: maxConcurrentQueries,
 		})
@@ -532,7 +528,7 @@ func (rds *resourceDataService) QueryByID(ctx context.Context, resourceID string
 		return nil, category, err
 	}
 	result, err := rds.executeQueryWithPaging(ctx, resource, params)
-	if err == nil && result != nil && warning != "" {
+	if err == nil && result != nil && warning != "" && !slices.Contains(result.Warnings, warning) {
 		result.Warnings = append([]string{warning}, result.Warnings...)
 	}
 	return result, category, err
@@ -552,6 +548,13 @@ func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, reso
 	hasSort := len(params.Sort) > 0
 	result, err := rds.queryWithPaging(ctx, resource, params)
 	if err == nil {
+		// SQL JSON 列返回的是源端 JSON 文本。索引和 Dataset 可能返回已解码的字符串。
+		// 结构化衍生视图已在 QuerySourcePage 按源列归一化，返回时行键已经重命名。
+		isQueryView := resource.Category == interfaces.ResourceCategoryLogicalView && resource.LogicalType == interfaces.LogicalType_Query
+		if result != nil && result.QuerySource == interfaces.ResourceQuerySourceSource &&
+			(resource.Category == interfaces.ResourceCategoryTable || isQueryView) {
+			normalizeSQLJSONValues(result)
+		}
 		// 续页由游标执行器根据首请求的排序配置设置。
 		if result != nil && params.Paging.Cursor == "" {
 			result.IsSorted = resource.Category != interfaces.ResourceCategoryAPI && hasSort
@@ -570,6 +573,19 @@ func mapResourceDataQueryError(ctx context.Context, err error) error {
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 		WithErrorDetails("query execution failed")
+}
+
+func normalizeSQLJSONValues(result *interfaces.ResourceDataQueryResult) {
+	for _, column := range result.Columns {
+		if column.Type != interfaces.DataType_Json {
+			continue
+		}
+		for _, entry := range result.Entries {
+			if value, exists := entry[column.Name]; exists {
+				entry[column.Name] = common.JSONSourceValueText(value)
+			}
+		}
+	}
 }
 
 // ValidateAPIResourcePagingMode 校验 API 单页和游标首请求的分页模式。
@@ -746,26 +762,6 @@ func resourceDataCursorSupported(category string) bool {
 		category == interfaces.ResourceCategoryDataset ||
 		category == interfaces.ResourceCategoryFileset ||
 		category == interfaces.ResourceCategoryAPI
-}
-
-func (rds *resourceDataService) acquireQueryPermit(ctx context.Context, params rate.AcquireParams) (rate.ReleaseFunc, error) {
-	release, err := rds.cl.Acquire(params)
-	if err == nil {
-		return release, nil
-	}
-
-	logger.Warnf("Concurrency limit exceeded: catalog=%s, error=%v", params.CatalogID, err)
-	status := http.StatusTooManyRequests
-	details := "Query concurrency limit exceeded, please retry later"
-	var rateErr *rate.RateLimitError
-	if errors.As(err, &rateErr) {
-		status = rateErr.HTTPStatus
-		details = rateErr.Message
-	}
-	httpErr := httperrors.NewHTTPError(ctx, status, verrors.VegaBackend_Query_ConcurrencyLimitExceeded).
-		WithErrorDetails(details)
-	otellog.LogError(ctx, "Concurrency limit exceeded", httpErr)
-	return nil, httpErr
 }
 
 func (rds *resourceDataService) readLocalDocumentPage(ctx context.Context,

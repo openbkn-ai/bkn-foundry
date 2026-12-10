@@ -322,6 +322,21 @@ func (mr *MockResourceServiceMockRecorder) ListAuthResourceEntries(ctx, params a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListAuthResourceEntries", reflect.TypeOf((*MockResourceService)(nil).ListAuthResourceEntries), ctx, params)
 }
 
+// Preview mocks base method.
+func (m *MockResourceService) Preview(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Preview", ctx, req)
+	ret0, _ := ret[0].(*interfaces.ResourcePreview)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Preview indicates an expected call of Preview.
+func (mr *MockResourceServiceMockRecorder) Preview(ctx, req any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockResourceService)(nil).Preview), ctx, req)
+}
+
 // SetEnabled mocks base method.
 func (m *MockResourceService) SetEnabled(ctx context.Context, id string, enabled bool) (*interfaces.Resource, error) {
 	m.ctrl.T.Helper()

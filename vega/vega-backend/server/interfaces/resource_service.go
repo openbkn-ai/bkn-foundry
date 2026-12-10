@@ -17,6 +17,8 @@ import (
 type ResourceService interface {
 	// Create creates a user-defined Dataset or logical view after catalog authorization.
 	Create(ctx context.Context, req *ResourceRequest) (*Resource, error)
+	// Preview 根据当前完整配置预览草稿，不持久化。
+	Preview(ctx context.Context, req *ResourceRequest) (*ResourcePreview, error)
 	// Get retrieves a Resource by ID.
 	GetByID(ctx context.Context, id string) (*Resource, error)
 	// GetByIDs retrieves Resources by IDs. Callers must provide unique IDs;

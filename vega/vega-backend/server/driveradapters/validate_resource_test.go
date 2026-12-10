@@ -19,7 +19,6 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -29,15 +28,19 @@ func (service *validatingViewService) ValidateRequest(context.Context, *interfac
 	return service.err
 }
 
-func (*validatingViewService) Prepare(context.Context, *interfaces.ResourceRequest) (string, []*interfaces.Property, error) {
-	return "", nil, nil
+func (*validatingViewService) Prepare(context.Context, *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+	return nil, errors.New("preparation is not expected")
 }
 
 func (*validatingViewService) QueryWithPaging(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	return nil, errors.New("query is not expected")
 }
 
-func (*validatingViewService) PrepareSQLQuery(context.Context, *sqlbuilder.SelectBuilder, []*interfaces.Resource) (*interfaces.SQLViewQuery, error) {
+func (*validatingViewService) PreviewQueryView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	return nil, errors.New("preview is not expected")
+}
+
+func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return nil, errors.New("SQL preparation is not expected")
 }
 

@@ -210,7 +210,7 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, resource 
 }
 
 // ExecuteRawQuery executes a raw OpenSearch DSL query on the specified index.
-func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.RawQueryResponse, error) {
+func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
 	if resource == nil || strings.TrimSpace(resource.SourceIdentifier) == "" {
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
@@ -218,7 +218,7 @@ func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, resource *int
 }
 
 func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName string, query map[string]any,
-	fieldTypes map[string]string, snapshot bool) (*interfaces.RawQueryResponse, error) {
+	fieldTypes map[string]string, snapshot bool) (*interfaces.ResourceDataQueryResult, error) {
 	aggregationPlan, err := compileRawAggregationPlan(query)
 	if err != nil {
 		return nil, err
@@ -244,7 +244,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		if err != nil {
 			return nil, err
 		}
-		return &interfaces.RawQueryResponse{
+		return &interfaces.ResourceDataQueryResult{
 			Columns:    []interfaces.ColumnInfo{},
 			Entries:    entries,
 			TotalCount: &totalCount,
@@ -255,7 +255,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		return nil, errors.New("index search response has no document list")
 	}
 	if len(searchResp.Hits.Hits) == 0 {
-		return &interfaces.RawQueryResponse{
+		return &interfaces.ResourceDataQueryResult{
 			Columns:    []interfaces.ColumnInfo{},
 			Entries:    []map[string]any{},
 			TotalCount: &totalCount,
@@ -284,8 +284,11 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 	if err != nil {
 		return nil, err
 	}
-	return &interfaces.RawQueryResponse{
-		Columns: columns, Entries: entries, TotalCount: &totalCount, SearchAfter: after,
+	return &interfaces.ResourceDataQueryResult{
+		Columns:     columns,
+		Entries:     entries,
+		TotalCount:  &totalCount,
+		SearchAfter: after,
 	}, nil
 }
 
@@ -296,7 +299,10 @@ func rawHitColumns(source map[string]any, fieldTypes map[string]string) []interf
 		if mappedType, ok := fieldTypes[fieldName]; ok {
 			fieldType = mappedType
 		}
-		columns = append(columns, interfaces.ColumnInfo{Name: fieldName, Type: fieldType})
+		columns = append(columns, interfaces.ColumnInfo{
+			Name: fieldName,
+			Type: fieldType,
+		})
 	}
 	return columns
 }

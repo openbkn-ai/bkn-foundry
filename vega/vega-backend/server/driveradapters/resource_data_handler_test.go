@@ -1343,7 +1343,7 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 		}{
 			{
 				name: "single without total", body: `{}`,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{{"id": json.Number("9007199254740993")}}, Columns: []string{"id"}, Paging: &interfaces.PagingResponse{}},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{{"id": json.Number("9007199254740993")}}, Columns: []interfaces.ColumnInfo{{Name: "id"}}, Paging: &interfaces.PagingResponse{}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[{"id":9007199254740993}],"paging":{"next_cursor":null,"expires_at_sec":null}}`,
 			},
 			{

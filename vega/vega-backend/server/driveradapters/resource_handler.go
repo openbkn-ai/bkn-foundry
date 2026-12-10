@@ -600,3 +600,44 @@ func readResourceDiscoverStrategy(c *gin.Context) (string, error) {
 	}
 	return request.Strategy, nil
 }
+
+// PreviewResourceByEx 对外部草稿预览请求验证调用者身份。
+func (r *restHandler) PreviewResourceByEx(c *gin.Context) {
+	caller, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
+	if err == nil {
+		r.previewResource(c, caller)
+	}
+}
+
+func (r *restHandler) PreviewResourceByIn(c *gin.Context) {
+	caller := visitor.GenerateVisitor(c)
+	r.previewResource(c, caller)
+}
+
+func (r *restHandler) previewResource(c *gin.Context, caller hydra.Visitor) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+
+	accountInfo := interfaces.AccountInfo{ID: caller.ID, Type: string(caller.Type)}
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, accountInfo)
+
+	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
+
+	var req interfaces.ResourceRequest
+	if err := common.BindJSON(c.Request.Body, &req); err != nil {
+		failure := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody)
+		oteltrace.AddHttpAttrs4HttpError(span, failure)
+		rest.ReplyError(c, failure)
+		return
+	}
+	result, err := r.rs.Preview(ctx, &req)
+	if err != nil {
+		failure := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
+		oteltrace.AddHttpAttrs4HttpError(span, failure)
+		rest.ReplyError(c, failure)
+		return
+	}
+
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, result)
+}

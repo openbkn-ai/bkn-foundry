@@ -7,6 +7,7 @@ package resource_data
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -17,7 +18,6 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -30,8 +30,8 @@ func (*queryViewService) ValidateRequest(context.Context, *interfaces.ResourceRe
 	return nil
 }
 
-func (*queryViewService) Prepare(context.Context, *interfaces.ResourceRequest) (string, []*interfaces.Property, error) {
-	return "", nil, nil
+func (*queryViewService) Prepare(context.Context, *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+	return nil, errors.New("preparation is not expected")
 }
 
 func (viewService *queryViewService) QueryWithPaging(_ context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -40,7 +40,11 @@ func (viewService *queryViewService) QueryWithPaging(_ context.Context, resource
 	return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": "row-1"}}, Paging: &interfaces.PagingResponse{}}, nil
 }
 
-func (*queryViewService) PrepareSQLQuery(ctx context.Context, _ *sqlbuilder.SelectBuilder, _ []*interfaces.Resource) (*interfaces.SQLViewQuery, error) {
+func (*queryViewService) PreviewQueryView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	return nil, errors.New("preview is not expected")
+}
+
+func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.QueryFormat, _ any, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented)
 }
 

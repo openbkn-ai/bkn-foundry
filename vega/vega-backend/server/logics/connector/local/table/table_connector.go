@@ -32,8 +32,12 @@ func ScanRows(rows *sql.Rows) (*interfaces.ResourceDataQueryResult, error) {
 	}
 
 	result := &interfaces.ResourceDataQueryResult{
-		Columns: columns,
+		Columns: make([]interfaces.ColumnInfo, len(columns)),
 		Entries: make([]map[string]any, 0),
+	}
+
+	for i, name := range columns {
+		result.Columns[i].Name = name
 	}
 
 	for rows.Next() {
@@ -61,21 +65,23 @@ func ScanRows(rows *sql.Rows) (*interfaces.ResourceDataQueryResult, error) {
 	return result, nil
 }
 
-// NormalizeQueryResult 归一化 JSON 空值，并标记内部查询未请求读取的 Binary。
+// NormalizeQueryResult 补充 JSON 列类型，处理明细 JSON 空值和未请求读取的 Binary。
 func NormalizeQueryResult(result *interfaces.ResourceDataQueryResult,
 	resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) {
-	if result == nil || resource == nil || params == nil || params.Aggregation != nil || len(params.GroupBy) > 0 || params.Having != nil {
+	if result == nil || resource == nil || params == nil {
 		return
 	}
-	selected := make(map[string]bool, len(params.OutputFields))
-	for _, name := range params.OutputFields {
-		selected[name] = true
-	}
-	for _, field := range resource.SchemaDefinition {
-		if field == nil ||
-			(len(selected) > 0 && !selected[field.Name]) {
-			continue
+	fields := StructuredResultFields(resource, params)
+	// 一些驱动通过文本类型传输 JSON，直接投影和分组列沿用资源的 JSON 类型。
+	for i, column := range result.Columns {
+		if field := fields[column.Name]; field != nil && field.Type == interfaces.DataType_Json {
+			result.Columns[i].Type = field.Type
 		}
+	}
+	if !isDetailQuery(params) {
+		return
+	}
+	for _, field := range fields {
 		if field.Type == interfaces.DataType_Json {
 			for _, entry := range result.Entries {
 				if value, exists := entry[field.Name]; exists {

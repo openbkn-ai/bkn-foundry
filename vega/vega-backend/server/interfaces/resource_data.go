@@ -17,6 +17,9 @@ const (
 
 	DEFAULT_DATA_LIMIT = 10
 
+	// DefaultResourceTableCursorTimeoutSec bounds each source operation for a Resource Data table cursor.
+	DefaultResourceTableCursorTimeoutSec = 60
+
 	// Calendar interval constant - Refer to the calendar_interval enumeration definition of OpenSearch
 	CALENDAR_UNIT_MINUTE  = "minute"
 	CALENDAR_UNIT_HOUR    = "hour"
@@ -106,16 +109,25 @@ type ResourceDataQueryParams struct {
 // ResourceDataQueryResult 统一连接器、中间层和逻辑视图的资源数据查询结果。
 // 连接器返回执行结果，上层补充分页和查询来源；不通过请求对象回传结果元数据。
 type ResourceDataQueryResult struct {
-	Columns       []string         `json:"columns,omitempty"`
+	Columns       []ColumnInfo     `json:"columns,omitempty"`
 	Entries       []map[string]any `json:"entries"`
 	TotalCount    *int64           `json:"total_count,omitempty"`
 	Paging        *PagingResponse  `json:"paging,omitempty"`
 	QuerySource   string           `json:"query_source,omitempty"`
 	IsApproximate bool             `json:"is_approximate"`
-	IsSorted      bool             `json:"is_sorted"` // 非 API 资源配置了排序时为 true。
+	IsSorted      bool             `json:"is_sorted"` // 非 API 资源显式排序时为 true。
 	Warnings      []string         `json:"warnings,omitempty"`
 
-	SearchAfter []any `json:"-"` // OpenSearch 下一页的查询位置。
+	SearchAfter []any    `json:"-"` // OpenSearch 下一页的查询位置。
+	ResourceIDs []string `json:"-"` // 本次查询解析到的资源 ID。
+}
+
+// ColumnInfo 描述结果集中的一列。
+type ColumnInfo struct {
+	// NativeType 是源端报告的结果列类型，供行解码和逻辑视图类型推断使用。
+	NativeType string `json:"-"`
+	Name       string `json:"name"`
+	Type       string `json:"type"`
 }
 
 // ResourceValue is the JSON representation of a resource field that needs

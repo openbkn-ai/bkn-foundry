@@ -7,10 +7,37 @@
 package rate
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 )
+
+// AcquireQueryPermit reports concurrency failures using the Resource Data error contract.
+func AcquireQueryPermit(ctx context.Context, limiter ConcurrencyLimiter, params AcquireParams) (ReleaseFunc, *httperrors.HTTPError) {
+	release, err := limiter.Acquire(params)
+	if err == nil {
+		return release, nil
+	}
+
+	logger.Warnf("Concurrency limit exceeded: catalog=%s, error=%v", params.CatalogID, err)
+	status := http.StatusTooManyRequests
+	details := "Query concurrency limit exceeded, please retry later"
+	var rateErr *RateLimitError
+	if errors.As(err, &rateErr) {
+		status = rateErr.HTTPStatus
+		details = rateErr.Message
+	}
+	failure := httperrors.NewHTTPError(ctx, status, verrors.VegaBackend_Query_ConcurrencyLimitExceeded).
+		WithErrorDetails(details)
+	otellog.LogError(ctx, "Concurrency limit exceeded", failure)
+	return nil, failure
+}
 
 // Rate limit error types
 var (
