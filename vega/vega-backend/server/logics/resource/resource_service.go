@@ -1820,7 +1820,8 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context,
 			return false, nil, unsupportedResourceUpdateError(ctx, "logical_type cannot be changed")
 		}
 		// Query view preparation has already validated and set the output filterability.
-		if prepared.LogicalType != interfaces.LogicalType_Query {
+		queryView := prepared.LogicalType == interfaces.LogicalType_Query
+		if !queryView {
 			requestedFilterability := make(map[string]*bool, len(req.SchemaDefinition))
 			for _, property := range req.SchemaDefinition {
 				requestedFilterability[property.Name] = property.Filterable
@@ -1839,6 +1840,11 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context,
 			for j, property := range schema {
 				copy := *property
 				copy.Filterable = nil
+				if queryView {
+					// A query view's field labels and descriptions are presentation metadata.
+					copy.DisplayName = ""
+					copy.Description = ""
+				}
 				comparableSchemas[i][j] = &copy
 			}
 		}

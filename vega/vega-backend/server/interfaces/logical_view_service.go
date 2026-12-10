@@ -375,6 +375,10 @@ type LogicalViewService interface {
 	PreviewQueryView(ctx context.Context, req *ResourceRequest) (*ResourcePreview, error)
 
 	// Prepare resolves the sources and returns the validated view without modifying req.
+	// For SQL query views, it compares req.SchemaDefinition with the inferred output by
+	// count, name, type, and order, and returns SchemaMismatch on a difference.
+	// The returned schema includes the validated display names, descriptions, and
+	// filterability supplied in the request.
 	Prepare(ctx context.Context, req *ResourceRequest) (*PreparedLogicalView, error)
 
 	// QueryWithPaging queries logic-view data and returns cursor paging state when supported.
