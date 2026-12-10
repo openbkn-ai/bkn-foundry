@@ -455,6 +455,14 @@ func TestAlternativesRefusals(t *testing.T) {
 				"(c:teams)<-[:home_team|away_team|hosted_by]-(m) RETURN m.id",
 			"more than 20 choices of relation types",
 		},
+		{
+			// One choice, home_team twice with one hop undirected, cannot be
+			// planned. It has matches, unlike a relation type that cannot
+			// connect the ends, so leaving it out would drop rows: the whole
+			// query is refused, as it is with home_team alone.
+			"MATCH (a:teams)-[:home_team|away_team]-(m:matches)-[:home_team]->(b:teams) RETURN a.code, b.code",
+			"cannot have one of them undirected",
+		},
 	} {
 		_, err := compileAlt(t, tc.query)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
