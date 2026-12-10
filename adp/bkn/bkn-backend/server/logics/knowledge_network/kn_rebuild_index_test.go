@@ -82,8 +82,8 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 					return page(&next,
 						map[string]any{"id": "ot_a", "module_type": interfaces.MODULE_TYPE_OBJECT_TYPE},
 						map[string]any{"id": "ot_gone", "module_type": interfaces.MODULE_TYPE_OBJECT_TYPE},
-						map[string]any{"id": "ot_a/amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
-						map[string]any{"id": "ot_gone/amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
+						map[string]any{"id": "ot_a.amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
+						map[string]any{"id": "ot_gone.amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
 						map[string]any{"id": "m1", "module_type": "metric"},
 					), nil
 				})
@@ -102,7 +102,7 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 			So(service.RebuildBranchIndex(ctx, "kn1", "v2"), ShouldBeNil)
 			So(deleted, ShouldResemble, []string{
 				docID(interfaces.MODULE_TYPE_OBJECT_TYPE, "ot_gone"),
-				docID(interfaces.MODULE_TYPE_DATA_PROPERTY, "ot_gone/amount"),
+				docID(interfaces.MODULE_TYPE_DATA_PROPERTY, "ot_gone.amount"),
 				docID(interfaces.MODULE_TYPE_RELATION_TYPE, "rt_gone"),
 			})
 		})

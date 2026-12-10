@@ -42,8 +42,10 @@ func PropertyDocumentID(knID, branch, otID, property string) string {
 		propertyConceptID(otID, property), branch)
 }
 
+// propertyConceptID joins the object type and the property with a dot, which neither may hold:
+// the id ends up in the path of the Vega document URL, where a slash would split it.
 func propertyConceptID(otID, property string) string {
-	return otID + "/" + property
+	return otID + "." + property
 }
 
 // propertyIndexText is the text a property document is embedded from.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"go.uber.org/mock/gomock"
@@ -65,9 +66,9 @@ func TestWritePropertyIndexReplacesTheDocumentsOfEachObjectType(t *testing.T) {
 					t.Fatalf("documents = %d, want one per named data property", len(documents))
 				}
 				want := map[string]any{
-					"_id":            "kn1-data_property-customer/vip_level-main",
+					"_id":            "kn1-data_property-customer.vip_level-main",
 					"module_type":    interfaces.MODULE_TYPE_DATA_PROPERTY,
-					"id":             "customer/vip_level",
+					"id":             "customer.vip_level",
 					"object_type_id": "customer",
 					"kn_id":          "kn1",
 					"branch":         interfaces.MAIN_BRANCH,
@@ -215,9 +216,18 @@ func TestDeletePropertyIndexWithoutObjectTypesDoesNothing(t *testing.T) {
 
 func TestPropertyDocumentIDs(t *testing.T) {
 	got := PropertyDocumentIDs(wideObjectType("customer", interfaces.DRAFT_BRANCH))
-	want := []string{"kn1-data_property-customer/vip_level-draft", "kn1-data_property-customer/F017-draft"}
+	want := []string{"kn1-data_property-customer.vip_level-draft", "kn1-data_property-customer.F017-draft"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ids = %v, want %v", got, want)
+	}
+}
+
+// The document id is a path segment of the Vega write URL: a slash in it made Vega answer 404.
+func TestPropertyDocumentIDsAreSinglePathSegments(t *testing.T) {
+	for _, id := range PropertyDocumentIDs(wideObjectType("customer", interfaces.MAIN_BRANCH)) {
+		if strings.Contains(id, "/") {
+			t.Fatalf("document id %q holds a slash", id)
+		}
 	}
 }
 
