@@ -122,9 +122,10 @@ func ValidateActionType(ctx context.Context, actionType *interfaces.ActionType, 
 				WithErrorDetails(localizedText)
 		}
 
-		// Without an object type, parameter ValueFrom can only be const or input.
+		// Without an object type, parameter ValueFrom can only be const or input. A tool action
+		// with a condition acts on the condition's object type, whose properties it can take.
 		for _, param := range actionType.Parameters {
-			if param.ValueFrom == interfaces.VALUE_FROM_PROPERTY {
+			if param.ValueFrom == interfaces.VALUE_FROM_PROPERTY && actionType.Condition == nil {
 				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ActionType.InvalidParameter.Detail.PropertyValueRequiresObjectType", nil)
 				if renderErr != nil {
 					logger.Errorf("localized message rendering failed: %v", renderErr)
@@ -206,7 +207,8 @@ func ValidateActionType(ctx context.Context, actionType *interfaces.ActionType, 
 		return err
 	}
 
-	if actionType.Condition != nil {
+	// The condition of a tool action may only name the object type the action acts on.
+	if actionType.Condition != nil && !(actionType.ObjectTypeID == "" && actionType.Condition.OnlyNamesObjectType()) {
 		if strictMode {
 			err = validateActionCondition(ctx, actionType.Condition, actionType.ObjectTypeID)
 			if err != nil {

@@ -216,6 +216,10 @@ func (o *customerObjects) GetObjectPropertyValue(context.Context, *interfaces.Ob
 	return interfaces.Objects{}, errors.New("not used")
 }
 
+func (o *customerObjects) EvaluateLogicProperties(context.Context, string, string, *interfaces.ObjectType, map[string]any, []string) error {
+	return errors.New("not used")
+}
+
 var inSets = map[*cond.CondCfg]map[int]struct{}{}
 
 func inSet(condition *cond.CondCfg) map[int]struct{} {

@@ -28,7 +28,7 @@ var actionTypeEnUS = i18n.I18nMessages{
 		"BknBackend.ActionType.InternalError.GetActionTypesByIDsFailed":                         "Get Action Type By IDS Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"BknBackend.ActionType.InternalError.InsertOpenSearchDataFailed":                        "Insert Action Type Data Into OpenSearch Failed. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ConditionRequiresObjectType":             "A condition on an unbound action type must declare its own object type.",
-		"BknBackend.ActionType.InvalidParameter.Detail.PropertyValueRequiresObjectType":         "An action type without an object_type_id cannot obtain parameter values from data properties.",
+		"BknBackend.ActionType.InvalidParameter.Detail.PropertyValueRequiresObjectType":         "An action type that binds no object type and has no condition on one cannot take parameter values from object properties.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ParameterNameRequired":                   "Action type {{.actionType}} has an unnamed action-resource parameter.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ConditionOperationRequired":              "An action condition requires an operation.",
 		"BknBackend.ActionType.InvalidParameter.Detail.ConditionOperationUnsupported":           "Action-condition operation {{.operation}} is unsupported.",

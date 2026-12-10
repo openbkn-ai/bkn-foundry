@@ -41,6 +41,20 @@ func (m *MockObjectTypeService) EXPECT() *MockObjectTypeServiceMockRecorder {
 	return m.recorder
 }
 
+// EvaluateLogicProperties mocks base method.
+func (m *MockObjectTypeService) EvaluateLogicProperties(ctx context.Context, knID, branch string, objectType *interfaces.ObjectType, object map[string]any, names []string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EvaluateLogicProperties", ctx, knID, branch, objectType, object, names)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// EvaluateLogicProperties indicates an expected call of EvaluateLogicProperties.
+func (mr *MockObjectTypeServiceMockRecorder) EvaluateLogicProperties(ctx, knID, branch, objectType, object, names any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvaluateLogicProperties", reflect.TypeOf((*MockObjectTypeService)(nil).EvaluateLogicProperties), ctx, knID, branch, objectType, object, names)
+}
+
 // GetObjectPropertyValue mocks base method.
 func (m *MockObjectTypeService) GetObjectPropertyValue(ctx context.Context, query *interfaces.ObjectPropertyValueQuery) (interfaces.Objects, error) {
 	m.ctrl.T.Helper()

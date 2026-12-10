@@ -48,8 +48,9 @@ type ObjectTypeEventHandling struct {
 }
 
 // ObjectTypeEventHandlingParameter is the value of an input of an action type that handles
-// events: a constant (value_from const), or the property of the object the event is about that
-// value names (value_from property).
+// events: a constant (value_from const), the property of the object the event is about that value
+// names (value_from property), or the field or hit attribute of the event that value names
+// (value_from event: id, title, severity, occurred_at, object_key, object_name or attributes.<key>).
 type ObjectTypeEventHandlingParameter struct {
 	ValueFrom string `json:"value_from" mapstructure:"value_from"`
 	Value     any    `json:"value" mapstructure:"value"`

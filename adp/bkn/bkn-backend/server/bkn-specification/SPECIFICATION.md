@@ -707,6 +707,10 @@ event:
           value: buyer_id
     - action_type_id: open_ticket
       mode: suggest
+      parameters:
+        event_id:
+          value_from: event
+          value: id
   escalation:
     after_hours: 72
     severity: critical
@@ -731,9 +735,21 @@ event:
 
 | 键 | 必需 | 说明 |
 |----|:----:|------|
-| `action_type_id` | 是 | 处置的行动类 ID：作用于 `subject` 的行动类，不能是记录事件的行动类。同一事件类中不能重复 |
+| `action_type_id` | 是 | 处置的行动类 ID：作用于 `subject` 的行动类，即绑定 `subject` 的行动类，或 `Trigger Condition` 的 `object_type_id` 为 `subject` 的工具调用（§8.9）；不能是记录事件的行动类。同一事件类中不能重复 |
 | `mode` | 是 | `auto`：规则每发现一条新事件，平台对事件关于的对象执行一次，只用于来源为 `rule` 的事件类；`suggest`：只推荐给处理事件的人 |
-| `parameters` | 否 | 行动类输入的取值，按输入名称：`value_from: const` 取 `value` 的固定值，`value_from: property` 取关于对象中名为 `value` 的属性。`auto` 时行动类的每个输入都必须给值 |
+| `parameters` | 否 | 行动类输入的取值，按输入名称，见下表。`auto` 时行动类的每个输入都必须给值 |
+
+`parameters` 中每个输入的 `value_from`：
+
+| `value_from` | `value` | 取值 |
+|--------------|---------|------|
+| `const` | 固定值 | `value` 本身 |
+| `property` | 属性名 | 关于对象的属性：数据属性，或不需要调用方输入的逻辑属性（参数都取自对象属性或固定值）。逻辑属性在执行时按执行身份计算 |
+| `event` | 事件字段 | 事件本身的信息：`id`（事件 ID）、`title`（标题）、`severity`（严重程度）、`occurred_at`（发生时间）、`object_key`（关于对象的主键值）、`object_name`（关于对象的显示名），或 `attributes.<键>`：规则命中时记在事件上、键为 `<键>` 的属性的值文本 |
+
+命中属性随识别规则而定：指标异常记下 `value`、`threshold`、`metric_id`、`metric_version`，有单位与统计周期时还有 `unit`、`period_start`、`period_end`；Cypher 与函数规则记下返回结果中对象与名称以外的列，键为列名；条件规则记下条件引用的属性。
+`event` 的值在平台执行处置时取：自动处置在记录事件时取，升级行动在升级时取（严重程度为升级后的值）。事件没有所取的命中属性时，该处置记为失败。
+命中属性在事件上是文本，执行前按行动类输入的类型转换，数字、整数与布尔值无法转换时处置失败；`occurred_at` 对数字类型的输入给毫秒时间戳，对其他类型给 RFC 3339 时间。
 
 `escalation`：
 
@@ -757,7 +773,7 @@ event:
 - 处置与升级引用的行动类是专业版内容（§8）。包中的行动类在事件类之后读取，校验网络时检查引用。
 - 2.1 包早期写法 `handling_action`（单条处置）读作只有一条的 `handlings`，导出只写 `handlings`；两者同时出现时拒绝。
 
-**拒绝条件**：`kinds` 不是列表、含未知种类或重复；`kinds` 含 `event` 而没有 `### Event`，或有 `### Event` 而 `kinds` 不含 `event`；`### Event` 不是 YAML 块、没有 `event` 键或含未知键；`source` 不是 `rule` / `report`；没有 `subject`、`subject` 是自身或不是网络中的对象类；`severity`、`handling_note`、`id` 超长；`merge_hours` 小于 0；包中写了 `{id}_subject` 关系；`handlings` 超过 10 条、缺 `action_type_id`、`mode` 非法、同一行动类出现两次，或来源为 `report` 的事件类写了 `mode: auto`；`escalation` 的 `after_hours` 不在 (0, 720] 内、`severity` 超长、`severity` 与 `action` 都没写，或来源为 `report` 的事件类写了 `action`；`parameters` 的 `value_from` 不是 `const` / `property` 或缺取值；校验网络时，处置或升级引用的行动类不存在、不作用于 `subject`、是记录事件的行动类、自动执行时有输入未给值，或取值的属性不是 `subject` 的属性。
+**拒绝条件**：`kinds` 不是列表、含未知种类或重复；`kinds` 含 `event` 而没有 `### Event`，或有 `### Event` 而 `kinds` 不含 `event`；`### Event` 不是 YAML 块、没有 `event` 键或含未知键；`source` 不是 `rule` / `report`；没有 `subject`、`subject` 是自身或不是网络中的对象类；`severity`、`handling_note`、`id` 超长；`merge_hours` 小于 0；包中写了 `{id}_subject` 关系；`handlings` 超过 10 条、缺 `action_type_id`、`mode` 非法、同一行动类出现两次，或来源为 `report` 的事件类写了 `mode: auto`；`escalation` 的 `after_hours` 不在 (0, 720] 内、`severity` 超长、`severity` 与 `action` 都没写，或来源为 `report` 的事件类写了 `action`；`parameters` 的 `value_from` 不是 `const` / `property` / `event` 或缺取值，或 `event` 的 `value` 不是上表的事件字段；校验网络时，处置或升级引用的行动类不存在、不作用于 `subject`、是记录事件的行动类、自动执行时有输入未给值，或取值的属性不是 `subject` 的数据属性或不需要调用方输入的逻辑属性。
 
 ---
 
@@ -1064,7 +1080,8 @@ value: Failed
 | `Action Type` | 可选，旧写法，作用同 `action_intent` |
 
 只读第一行。是否绑定由操作类别决定（§8.9）：对象操作与关系操作必须绑定，关系操作绑定的是关系的一端；
-工具调用不绑定，此时表中不写数据行，也不能写 `Trigger Condition`，参数不能取自对象属性。
+工具调用不绑定，此时表中不写数据行。工具调用可以写 `Trigger Condition`，条件须写明 `object_type_id`，表示工具调用作用于这类对象（条件对象类）；
+此时参数可以取自条件对象类的属性。不写 `Trigger Condition` 的工具调用不作用于对象，参数不能取自对象属性。
 
 ### 8.4 影响声明
 
@@ -1108,7 +1125,7 @@ sub_conds:
 |------|------|
 | `object_type_id` | 条件所针对的对象类 |
 | `field` | 属性名；叶子条件必需 |
-| `operation` | 操作符，必需，不区分大小写 |
+| `operation` | 操作符，必需，不区分大小写；工具调用的条件可以只写 `object_type_id`，表示作用于这类对象、没有其他限制 |
 | `sub_conds` | `and` / `or` 的子条件，最多 100 个 |
 | `value_from` | 比较值的来源，可选：缺省或 `const` 为固定值，`property` 为同一对象的另一个属性，`input` 为同一次执行的动态输入；记录事件的行动类（§8.9，2.1）另有 `check_time`（检查时间）与 `check_date`（检查日期） |
 | `value` | 比较值；`value_from` 为 `property` 或 `input` 时写属性名或参数名；为 `check_time`、`check_date` 时写可选的 ISO 8601 偏移量，如 `-PT48H`、`-P3D` |
@@ -1244,7 +1261,7 @@ sub_conds:
 |--------|----------------|---------------------|--------------|
 | `object` | 必须绑定 | 新建（`action_intent: add`）不能写；修改、删除可以写 | 新建时由调用方提供新实例的属性值，不读取已有实例；修改、删除时由调用方明确指定实例的主键 |
 | `relation` | 必须绑定，且是所选关系的一端 | 可以写，作用于 `Bound Object` 一端 | 由调用方明确指定一对起点与终点实例，每次执行一对 |
-| `tool` | 不绑定 | 不能写 | 不涉及对象，只传参数 |
+| `tool` | 不绑定 | 可以写，须写明 `object_type_id`（条件对象类） | 不写条件时不涉及对象，只传参数；写了条件时由调用方明确指定条件对象类的实例。参数取对象属性时每个实例调用一次，各按其实例取值；参数都不取对象属性时所有实例合并为一次调用 |
 | `event` | 必须绑定，且是事件类关于的对象类 | 与 `targets` 二选一 | 不由调用方指定：按计划由平台挑选，见下文 |
 
 条件只校验调用方指定的实例能否执行，不会扫描出一批实例去执行；修改、删除与关系操作在调用方未指定目标时拒绝执行。

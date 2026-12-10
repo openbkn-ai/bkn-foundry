@@ -48,9 +48,13 @@ func ValidateDefinition(action *interfaces.ActionType) error {
 		if action.Condition != nil && action.Condition.ObjectTypeID == "" {
 			return fmt.Errorf("tool operation conditions require their own object type")
 		}
-		for _, parameter := range action.Parameters {
-			if parameter.ValueFrom == interfaces.LOGIC_PARAMS_VALUE_FROM_PROP {
-				return fmt.Errorf("tool operations cannot bind object properties")
+		// With a condition, a tool operation acts on the condition's object type and can take
+		// the properties of each target; without one it has no object to take them from.
+		if action.Condition == nil {
+			for _, parameter := range action.Parameters {
+				if parameter.ValueFrom == interfaces.LOGIC_PARAMS_VALUE_FROM_PROP {
+					return fmt.Errorf("tool operations without a condition cannot bind object properties")
+				}
 			}
 		}
 	case interfaces.ActionOperationEvent:
@@ -102,7 +106,10 @@ func (s *Resolver) Resolve(ctx context.Context, action *interfaces.ActionType, r
 		if !exists {
 			return nil, nil, actionTargetError(ctx, "action condition object type does not exist")
 		}
-		return s.resolveExplicitTargets(ctx, req, &object, action.Condition, action.Parameters)
+		if err := validateActionPropertyBindings(action.Parameters, &object); err != nil {
+			return nil, nil, actionTargetError(ctx, err.Error())
+		}
+		return s.resolveExplicitTargets(ctx, req, &object, ConditionClauses(action.Condition), action.Parameters)
 	case "relation":
 		return s.resolveRelationTarget(ctx, action, req)
 	}
@@ -200,6 +207,16 @@ func (s *Resolver) resolveExplicitTargets(ctx context.Context, req *interfaces.A
 		instances, datas = append(instances, instance), append(datas, data)
 	}
 	return instances, datas, nil
+}
+
+// ConditionClauses is what a target of an action must satisfy: nothing when the condition of a tool
+// action only names the object type it acts on.
+func ConditionClauses(condition *cond.CondCfg) *cond.CondCfg {
+	if condition != nil && condition.ObjectTypeID != "" && condition.Operation == "" && condition.Name == "" &&
+		len(condition.SubConds) == 0 && condition.ValueFrom == "" && condition.Value == nil {
+		return nil
+	}
+	return condition
 }
 
 // mappedObjectInputProperties identifies the only object values consumed by
@@ -358,7 +375,31 @@ func (s *Resolver) loadActionTarget(ctx context.Context, req *interfaces.ActionE
 			return interfaces.ObjectSystemInfo{}, nil, actionTargetError(ctx, "target does not satisfy the action applicability condition")
 		}
 	}
+	// The object query only places the logic properties the action reads; their values are
+	// computed here, for the target that satisfied the condition, as the caller.
+	if logic := logicPropertyNames(object, properties); len(logic) > 0 {
+		if err := s.Objects.EvaluateLogicProperties(ctx, req.KNID, req.Branch, object, data, logic); err != nil {
+			return interfaces.ObjectSystemInfo{}, nil, err
+		}
+	}
 	return interfaces.ObjectSystemInfo{InstanceIdentity: identity, InstanceID: data[interfaces.SYSTEM_PROPERTY_INSTANCE_ID], Display: data[interfaces.SYSTEM_PROPERTY_DISPLAY]}, data, nil
+}
+
+// logicPropertyNames are the names among properties that are logic properties of the object type.
+func logicPropertyNames(object *interfaces.ObjectType, properties []string) []string {
+	logic := make(map[string]bool, len(object.LogicProperties))
+	for _, property := range object.LogicProperties {
+		if property != nil {
+			logic[property.Name] = true
+		}
+	}
+	var names []string
+	for _, name := range properties {
+		if logic[name] {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func evaluateActionTarget(ctx context.Context, data map[string]any, condition *cond.CondCfg, object *interfaces.ObjectType, dynamic map[string]any) error {

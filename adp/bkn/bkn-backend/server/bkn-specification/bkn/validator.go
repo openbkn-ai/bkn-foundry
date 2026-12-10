@@ -325,6 +325,11 @@ func ValidateNetwork(doc *BknNetwork) *ValidationResult {
 			if _, ok := objectIDs[bo]; !ok {
 				appendError(result, t, "Bound Object", "invalid_bound_object_ref", fmt.Sprintf("bound object %q is not a defined object type id", bo))
 			}
+		} else if conditionObject := at.ActsOn(); conditionObject != "" {
+			if _, ok := objectIDs[conditionObject]; !ok {
+				appendError(result, t, "trigger_condition", "invalid_condition_object_ref",
+					fmt.Sprintf("trigger condition object type %q is not a defined object type id", conditionObject))
+			}
 		}
 		for i, ic := range at.ImpactContracts {
 			if ic == nil {
@@ -482,25 +487,17 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 					fmt.Sprintf("%s: action type %q is not a defined action type id", use.Field, use.ActionTypeID))
 				continue
 			}
-			if refusal := EventActionRefusal(ot.Event.Subject, use, strings.TrimSpace(at.BoundObject), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
+			if refusal := EventActionRefusal(ot.Event.Subject, use, at.ActsOn(), at.IsRecognitionAction(), inputParameters(at)); refusal != "" {
 				appendError(result, table, field, "invalid_handling_action", refusal)
 				continue
 			}
 			if subject, ok := objects[ot.Event.Subject]; ok {
-				if refusal := EventActionPropertyRefusal(ot.Event.Subject, use, dataPropertyNames(subject)); refusal != "" {
+				if refusal := EventActionPropertyRefusal(ot.Event.Subject, use, HandlingPropertyNames(subject)); refusal != "" {
 					appendError(result, table, field+".parameters", "invalid_handling_action", refusal)
 				}
 			}
 		}
 	}
-}
-
-func dataPropertyNames(ot *BknObjectType) []string {
-	names := make([]string, 0, len(ot.DataProperties))
-	for _, property := range ot.DataProperties {
-		names = append(names, property.Name)
-	}
-	return names
 }
 
 // inputParameters names the parameters of an action type that its caller gives.
@@ -800,15 +797,21 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 			fmt.Sprintf("action_intent must be one of add, modify, delete, got %q", at.ActionIntent))
 	}
 
+	// A tool action type binds no object type; with a condition that names one, it acts on that
+	// object type, and its parameters can take the properties of the object.
 	bound := strings.TrimSpace(at.BoundObject)
 	if bound == "" {
-		if at.TriggerCondition != nil {
-			appendError(result, table, "trigger_condition", "invalid_action_type", "when bound object is empty, trigger condition must be empty")
+		if at.TriggerCondition != nil && strings.TrimSpace(at.TriggerCondition.ObjectTypeID) == "" {
+			appendError(result, table, "trigger_condition", "invalid_action_type",
+				"when bound object is empty, the trigger condition must name the object type it applies to (object_type_id)")
 		}
-		for _, p := range at.Parameters {
-			if strings.EqualFold(strings.TrimSpace(p.ValueFrom), valueFromProperty) {
-				appendError(result, table, "parameters", "invalid_action_type", "when bound object is empty, parameter value_from must not be property")
-				break
+		if at.ActsOn() == "" {
+			for _, p := range at.Parameters {
+				if strings.EqualFold(strings.TrimSpace(p.ValueFrom), valueFromProperty) {
+					appendError(result, table, "parameters", "invalid_action_type",
+						"parameter value_from property needs an object type: a bound object, or a trigger condition that names one")
+					break
+				}
 			}
 		}
 	}
@@ -838,7 +841,7 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		}
 	}
 
-	if at.TriggerCondition != nil {
+	if at.TriggerCondition != nil && !at.TriggerCondition.OnlyNamesObjectType() {
 		validateActionCondition(result, table, at.TriggerCondition, 0)
 	}
 }

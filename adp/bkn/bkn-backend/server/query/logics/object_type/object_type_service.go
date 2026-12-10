@@ -1309,6 +1309,36 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 
 }
 
+// EvaluateLogicProperties computes the logic properties named on one object a query returned.
+func (ots *objectTypeService) EvaluateLogicProperties(ctx context.Context, knID, branch string,
+	objectType *interfaces.ObjectType, object map[string]any, names []string) error {
+
+	logicProperties := make(map[string]*interfaces.LogicProperty, len(objectType.LogicProperties))
+	for _, property := range objectType.LogicProperties {
+		if property != nil {
+			logicProperties[property.Name] = property
+		}
+	}
+	for _, name := range names {
+		logicProp := logicProperties[name]
+		if logicProp == nil {
+			return logicPropertyEvaluationError(ctx, name, "the object type has no such logic property")
+		}
+		placed, ok := object[name].(interfaces.CypherProperty)
+		if !ok {
+			// The query placed nothing to compute: the caller cannot read every property the
+			// logic property is computed from, so the access plan left it out.
+			return logicPropertyEvaluationError(ctx, name, "the caller cannot read every property it is computed from")
+		}
+		value, err := ots.processLogicProperty(ctx, knID, branch, objectType.OTID, name, placed, logicProp, nil)
+		if err != nil {
+			return err
+		}
+		object[name] = value
+	}
+	return nil
+}
+
 // processLogicProperty handles a single logical property and wraps the original processing logic.
 // logicPropertyFailure is one logic property of one object that could not be evaluated.
 type logicPropertyFailure struct {
