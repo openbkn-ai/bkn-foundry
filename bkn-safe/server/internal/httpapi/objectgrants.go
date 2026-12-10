@@ -1588,8 +1588,9 @@ func authorizeObjectGrantRevoke(c *gin.Context, e *authz.Enforcer, db *gorm.DB, 
 			}
 			allowedEffect = ref.Type == "knowledge_network" || bknChild
 		}
+		manageableSource := ownerProfessionalRule || approvedAllow
 		if record.CreatedBy != c.GetString(ctxAccessorID) || record.Operation == opAuthorize ||
-			!allowedEffect || !(ownerProfessionalRule || approvedAllow) {
+			!allowedEffect || !manageableSource {
 			replyPublicError(c, http.StatusForbidden)
 			return "", false
 		}
