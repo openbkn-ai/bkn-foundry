@@ -39,6 +39,7 @@ def test_community_contract_leaves_out_professional_surface():
     for path in live["paths"]:
         assert not path.startswith((
             "/api/bkn-agent/v1/whatif", "/api/bkn-agent/v1/metric-design", "/api/bkn-agent/v1/business-knowledge",
+            "/api/bkn-agent/v1/handling-inputs",
         )), path
     for schema, names in PAID_SCHEMA_PROPERTIES.items():
         assert names <= live_schemas[schema]["properties"].keys(), schema

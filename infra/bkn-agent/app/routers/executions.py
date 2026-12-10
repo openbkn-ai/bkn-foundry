@@ -100,6 +100,18 @@ def _decode(task) -> ExecutionOut:
     )
 
 
+async def _authorize_structured(
+    structured: extension.StructuredExecution, account: Account, kn_id: str, request: dict
+) -> None:
+    """What a structured run needs of its account: what the execution says, or
+    by default write access to the network's settings, since most of them design
+    something for the network."""
+    if structured.authorize is not None:
+        await structured.authorize(account, kn_id, request)
+    else:
+        await authorize_network_setting(account, kn_id, write=True)
+
+
 async def _owned(session, run_id, account):
     task = await dao.get_task(session, run_id, account_id=account.account_id)
     info = (task.input or {}) if task else {}
@@ -122,7 +134,7 @@ async def _owned(session, run_id, account):
     if structured is not None:
         if task.agent_id != structured.agent_id or not info.get(structured.request_key):
             raise not_found("task", run_id)
-        await authorize_network_setting(account, kn_id, write=True)
+        await _authorize_structured(structured, account, kn_id, info[structured.request_key])
     else:
         await authorize_execution(account, kn_id)
     return task
@@ -261,7 +273,9 @@ async def _execute_impl(
     if structured:
         if account.account_type != "user":
             raise err(403, "BknAgent.Execution.Forbidden")
-        await authorize_network_setting(account, req.context.kn_id, write=True)
+        await _authorize_structured(
+            structured, account, req.context.kn_id, design.model_dump(mode="json")
+        )
     else:
         await authorize_execution(account, req.context.kn_id)
     if structured and (agent.tools or agent.skills):
