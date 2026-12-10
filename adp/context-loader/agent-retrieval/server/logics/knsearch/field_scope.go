@@ -50,6 +50,8 @@ func (s *knSearchService) relevantPropertiesPerObjectType() int {
 //
 // Narrowing errs towards giving more: an object type the search found nothing for, the search
 // failing or timing out, or a client that cannot search properties all leave every property in.
+// With the default small model the search is a knn, which always finds the nearest properties, so
+// a query unrelated to the object type is narrowed too; the omitted names stay in the answer.
 func (s *knSearchService) narrowWideObjectTypes(ctx context.Context, knID, query string,
 	objectTypes []*interfaces.KnSearchObjectType) {
 	wide := make([]string, 0, len(objectTypes))

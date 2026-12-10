@@ -2104,10 +2104,11 @@ func (ots *objectTypeService) InsertDatasetData(ctx context.Context, objectTypes
 		span.SetStatus(codes.Error, "对象类概念索引写入失败")
 		return err
 	}
+	// Property documents only narrow what search_schema gives in full, and the concept syncer
+	// rewrites the ones that are missing or stale, so failing to write them does not fail the
+	// object type write.
 	if err := WritePropertyIndex(ctx, ots.vbs, ots.propertyEmbedder(), objectTypes); err != nil {
-		logger.Errorf("WritePropertyIndex error: %s", err.Error())
-		span.SetStatus(codes.Error, "Write property index failed")
-		return err
+		logger.Warnf("WritePropertyIndex error, left to the concept syncer: %s", err.Error())
 	}
 
 	return nil

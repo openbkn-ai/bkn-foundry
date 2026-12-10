@@ -392,3 +392,22 @@ func TestSearchObjectTypePropertiesReportsAFailedSearch(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+// Property documents only narrow search_schema and the concept syncer rewrites missing ones, so a
+// failure to write them leaves the object type write to succeed.
+func TestInsertDatasetDataSurvivesAPropertyIndexFailure(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	vbs := bmock.NewMockVegaBackendService(ctrl)
+	service := &objectTypeService{
+		appSetting: &common.AppSetting{ServerSetting: common.ServerSetting{DefaultSmallModelEnabled: false}},
+		vbs:        vbs,
+	}
+	vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Cond(func(documents []interfaces.DatasetDocument) bool {
+		return len(documents) == 1 && documents[0].Document["module_type"] != interfaces.MODULE_TYPE_DATA_PROPERTY
+	})).Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(errors.New("version conflict"))
+
+	if err := service.InsertDatasetData(context.Background(), []*interfaces.ObjectType{wideObjectType("ot1", interfaces.MAIN_BRANCH)}); err != nil {
+		t.Fatalf("InsertDatasetData = %v, want the object type written despite the property index", err)
+	}
+}

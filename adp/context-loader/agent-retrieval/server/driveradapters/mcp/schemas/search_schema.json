@@ -60,7 +60,7 @@
           "all"
         ],
         "default": "relevant",
-        "description": "宽对象类（数据属性多的对象类，默认指超过 20 个）给多少字段。relevant（MCP 默认）：只给与 query 相关的属性和主键的完整定义，其余属性只在 omitted_data_properties 里列名字，另给 data_properties_total 表示属性总数；相关属性按名称、显示名、别名和说明的语义判断，没找到相关属性时照旧全给。要用 omitted_data_properties 里的属性时，用 get_object_types 带 ids 和 fields 取它们的定义。all：给全部属性。属性不多的对象类两种取值都全给。"
+        "description": "宽对象类（数据属性多的对象类，默认指超过 20 个）给多少字段。relevant（MCP 默认）：只给与 query 相关的属性和主键的完整定义，其余属性只在 omitted_data_properties 里列名字，另给 data_properties_total 表示属性总数；相关属性按名称、显示名、别名和说明的语义判断，总是取最接近 query 的若干个，query 与这个对象类关系不大时也一样，所以需要的属性不在 data_properties 里时先看 omitted_data_properties；字段检索不可用时照旧全给。要用 omitted_data_properties 里的属性时，用 get_object_types 带 ids 和 fields 取它们的定义。all：给全部属性。属性不多的对象类两种取值都全给。"
       },
       "enable_rerank": {
         "type": "boolean",
