@@ -80,6 +80,16 @@ func evaluateGraph(value PlanGraph, s scope) (any, error) {
 		}
 		return fields, nil
 
+	case PlanGraphChoice:
+		branch, err := branchOf(s)
+		if err != nil {
+			return nil, err
+		}
+		if branch < 0 || branch >= len(node.Values) {
+			return nil, fmt.Errorf("a row of a branched plan names branch %d of %d", branch, len(node.Values))
+		}
+		return evaluateGraph(node.Values[branch], s)
+
 	case PlanGraphCollect:
 		collected := make([]any, 0, len(s.group))
 		for _, row := range s.group {
@@ -237,5 +247,10 @@ func walkGraphColumns(value PlanGraph, visit func(table int, column string)) {
 		}
 	case PlanGraphCollect:
 		walkGraphColumns(node.Argument, visit)
+	case PlanGraphChoice:
+		visit(0, branchColumn)
+		for _, choice := range node.Values {
+			walkGraphColumns(choice, visit)
+		}
 	}
 }

@@ -76,6 +76,9 @@ func Generate(plan *Plan, options GenerateOptions) (string, error) {
 	if len(plan.Totals) > 0 {
 		return generateTotals(plan, dialect, options.DefaultLimit)
 	}
+	if len(plan.Branches) > 0 {
+		return generateBranches(plan, dialect, options)
+	}
 
 	g := &generator{dialect: dialect, plan: plan, conclusions: options.conclusions}
 	g.where, g.semiJoins = splitSemiJoins(plan.Where)
@@ -150,6 +153,9 @@ type generator struct {
 	where     PlanPredicate
 	// conclusions is joined after the semi-joins, when set.
 	conclusions *conclusionJoin
+	// branches, when set, is the derived table a branched plan's rows are
+	// read from: every column the statement names is one of its columns.
+	branches *branchColumns
 }
 
 // splitSemiJoins takes the semi-joins out of a condition. The analyzer only
@@ -239,6 +245,9 @@ func (g *generator) expression(value PlanExpression) string {
 	case PlanAggregate:
 		return g.aggregate(node)
 	case PlanCarriedValue:
+		if g.branches != nil {
+			return g.branches.column(g, carriedTable, node.Alias)
+		}
 		return carriedAlias + "." + g.identifier(node.Alias)
 	case PlanCase:
 		var out strings.Builder
@@ -297,7 +306,7 @@ func (g *generator) expression(value PlanExpression) string {
 // condition writes a condition where a value is being written, as CASE needs
 // one, with the same code that writes WHERE so it reads the same in both.
 func (g *generator) condition(predicate PlanPredicate) string {
-	condition := &generator{dialect: g.dialect, plan: g.plan}
+	condition := &generator{dialect: g.dialect, plan: g.plan, branches: g.branches}
 	if err := condition.writePredicate(predicate, true); err != nil {
 		g.fail(err)
 		return ""
@@ -1010,6 +1019,9 @@ func (g *generator) table(index int) string {
 }
 
 func (g *generator) column(table int, column string) string {
+	if g.branches != nil {
+		return g.branches.column(g, table, column)
+	}
 	return g.plan.Tables[table].Alias + "." + g.identifier(column)
 }
 

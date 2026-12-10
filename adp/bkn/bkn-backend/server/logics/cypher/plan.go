@@ -55,6 +55,16 @@ type Plan struct {
 	// Carried is a carried stage the statement joins; see Query.Carried.
 	Carried *PlanCarried
 
+	// Branches, when set, read the rows of a pattern whose relationships may
+	// be of several relation types (-[:A|B]->): each is the plan of one
+	// choice of relation types, and their matched rows are put together
+	// before Select, GroupBy, Having, Distinct, OrderBy, Skip, Limit and
+	// Totals apply to all of them. Tables, Joins and Where are then the query
+	// as written, each such relationship standing as its first relation type,
+	// for what describes the query; only the branches are read. See
+	// alternatives.go.
+	Branches []PlanBranch
+
 	// SQLOnly marks a plan only the SQL path answers: totals over groups,
 	// CASE and coalesce. The bind-join executor takes no new capabilities.
 	SQLOnly bool
@@ -100,6 +110,11 @@ type PlanTable struct {
 	// It is not a node: it has no object type, no variable and no row policy
 	// of its own, and it is read only through the join it belongs to.
 	Backing bool
+	// BranchOnly marks a table of a branched plan that only one branch reads:
+	// a backing table of one of its relation types, or a node a branch adds
+	// to find no relationship of any type. It is not part of the query as
+	// written.
+	BranchOnly bool
 }
 
 // PlanJoin joins two tables on the key pairs of a relation type.
@@ -115,7 +130,10 @@ type PlanJoin struct {
 	Left           int
 	Right          int
 	RelationTypeID string
-	Direction      Direction
+	// Alternatives are the relation types the relationship may be, first
+	// RelationTypeID, when it may be several; the plan's branches read them.
+	Alternatives []string
+	Direction    Direction
 	// Variable is the relationship's name when the query binds it.
 	Variable string
 	Readings [][]PlanJoinKey
@@ -501,6 +519,16 @@ func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error
 	if query.Union != nil {
 		return compileUnion(query.Union, schema, options)
 	}
+	if hasAlternatives(query.Pattern) {
+		return compileAlternatives(query, schema, options)
+	}
+	return compilePattern(query, schema, options)
+}
+
+// compilePattern plans a query that is one pattern: no UNION, no comparison
+// of two lists, and every relationship planned as one relation type -- the
+// first, where it lists several.
+func compilePattern(query *Query, schema *Schema, options CompileOptions) (*Plan, error) {
 	p := &planner{
 		schema:     schema,
 		parameters: options.Parameters,
@@ -581,6 +609,9 @@ func (p *planner) planPattern(pattern Pattern) error {
 		if err := p.addJoin(edge, edge.Left, edge.Right); err != nil {
 			return err
 		}
+		// A relationship of several relation types stands here as the first;
+		// the join records them all for what describes the query.
+		p.plan.Joins[len(p.plan.Joins)-1].Alternatives = edge.Alternatives
 	}
 	return p.keepRelationshipsDistinct(pattern)
 }
@@ -903,6 +934,12 @@ func (p *planner) relationTypeOf(edge EdgeRef, left, right int) (*interfaces.Rel
 // readings lists the ways an edge may be read: one for a directed pattern,
 // both for an undirected one.
 func (p *planner) readings(direction Direction) []bool {
+	return directionReadings(direction)
+}
+
+// directionReadings lists, as readings does, the ways a direction reads an
+// edge: forwards from its left node, backwards, or both.
+func directionReadings(direction Direction) []bool {
 	switch direction {
 	case Outgoing:
 		return []bool{true}
@@ -2101,6 +2138,11 @@ func (p *planner) planRelationshipCount(aggregate Aggregate, relationship joinVa
 			planned.Keys = append(planned.Keys, PlanAggregateKey{Table: table, Column: column, Property: property})
 		}
 	}
+	if len(join.Alternatives) > 1 {
+		// Two ends linked under two of its relation types are two
+		// relationships: the branch that matched each tells them apart.
+		planned.Keys = append(planned.Keys, PlanAggregateKey{Table: 0, Column: branchColumn})
+	}
 	return planned, nil
 }
 
@@ -2253,6 +2295,9 @@ func (plan *Plan) subPlans() []*Plan {
 	}
 	if plan.Union != nil {
 		subs = append(subs, plan.Union.Parts...)
+	}
+	for _, branch := range plan.Branches {
+		subs = append(subs, branch.Plan)
 	}
 	var walk func(PlanPredicate)
 	walk = func(predicate PlanPredicate) {

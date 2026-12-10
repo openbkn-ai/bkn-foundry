@@ -53,11 +53,14 @@ func patternComponents(plan *Plan) []int {
 }
 
 // patternParts counts the parts of a pattern that neither a relationship nor
-// an equality between their properties connects.
+// an equality between their properties connects. A table only some branches
+// of a branched plan read is no part: see Plan.Branches.
 func patternParts(plan *Plan) int {
 	parts := map[int]bool{}
-	for _, part := range patternComponents(plan) {
-		parts[part] = true
+	for table, part := range patternComponents(plan) {
+		if !plan.Tables[table].BranchOnly {
+			parts[part] = true
+		}
 	}
 	return len(parts)
 }
@@ -96,8 +99,10 @@ func unnarrowedParts(plan *Plan) int {
 		}
 	}
 	open := map[int]bool{}
-	for _, p := range part {
-		if !narrowed[p] {
+	for table, p := range part {
+		// A table only some branches read is part of the relationship they
+		// read it for, never a part of its own.
+		if !narrowed[p] && !plan.Tables[table].BranchOnly {
 			open[p] = true
 		}
 	}

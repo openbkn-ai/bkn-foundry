@@ -384,7 +384,7 @@ components:
             has several (an object type without one is refused). count(r) counts relationship r:
             every row of a MATCH holds one, and in an OPTIONAL MATCH a row with no relationship found
             is not counted (the node that clause introduces needs a primary key); count(DISTINCT r)
-            counts each pair of objects once by both ends' primary keys, so both need one. Cypher has no GROUP BY, and writing one is a syntax error that says
+            counts each pair of objects once by both ends' primary keys (once per relation type when the relationship names several), so both need one. Cypher has no GROUP BY, and writing one is a syntax error that says
             so: aggregating anything groups by everything else the query returns. A grouped or DISTINCT result can only be sorted by a value it
             returns.
 
@@ -396,10 +396,19 @@ components:
             Unsupported. The first mention of a node names its object type; a later
             one may omit the label but must not contradict it.
 
-            A path may contain several relationships. Each names exactly one relation type and
+            A path may contain several relationships. Each names its relation type and
             may be written -[:R]->, <-[:R]- or undirected as -[:R]-; each node names exactly
             one object type and may carry an inline property map, which means the equalities
-            it stands for. The exception: a relationship without a type, -[]- with no variable, is accepted only to count neighbours (degree), as in OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree: it runs once per relation type that reaches t and adds the counts up; the neighbour may leave its label out and appears only in count(y) or count(y.property) (or count(*) under MATCH), never returned, filtered or counted DISTINCT; it sorts by returned columns only, cannot be combined with WITH or UNION, and reads at most 20 relation types.
+            it stands for. A relationship may name several relation types separated by |, as in
+            -[:A|B]->, matching any of them: the query reads each relation type and puts the
+            rows they match together, so two nodes linked under both are two rows, and grouping,
+            aggregates, DISTINCT, ORDER BY, SKIP and LIMIT apply to all of the rows together. A
+            relationship variable is the relationship of the type that matched its row. A
+            listed relation type that cannot connect the two nodes the way the pattern reads it
+            matches nothing, and only none connecting is an error. In an OPTIONAL MATCH, a row
+            is kept with the optional side null only when none of them matches, and the node it
+            introduces needs a primary key. A query's relationships may make at most 20 choices
+            of relation types between them, an OPTIONAL MATCH's counting one more: none found. The exception: a relationship without a type, -[]- with no variable, is accepted only to count neighbours (degree), as in OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree: it runs once per relation type that reaches t and adds the counts up; the neighbour may leave its label out and appears only in count(y) or count(y.property) (or count(*) under MATCH), never returned, filtered or counted DISTINCT; it sorts by returned columns only, cannot be combined with WITH or UNION, and reads at most 20 relation types.
 
             Cypher forbids one MATCH from traversing the same relationship twice, and that
             is enforced: within one MATCH, every pair of hops over one relation type must

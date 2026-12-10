@@ -492,6 +492,16 @@ func graphValueType(plan *Plan, schema *Schema, value PlanGraph) *interfaces.Cyp
 		return &interfaces.CypherValueType{Kind: interfaces.CYPHER_KIND_MAP, Fields: fields}
 	case PlanGraphCollect:
 		return &interfaces.CypherValueType{Kind: interfaces.CYPHER_KIND_LIST, Element: graphValueType(plan, schema, node.Argument)}
+	case PlanGraphChoice:
+		// A relationship of several relation types names none of them; each
+		// value names its own.
+		chosen := graphValueType(plan, schema, node.Values[0])
+		for _, value := range node.Values[1:] {
+			if other := graphValueType(plan, schema, value); other.RelationTypeID != chosen.RelationTypeID {
+				chosen.RelationTypeID = ""
+			}
+		}
+		return chosen
 	default:
 		return &interfaces.CypherValueType{Kind: "string"}
 	}

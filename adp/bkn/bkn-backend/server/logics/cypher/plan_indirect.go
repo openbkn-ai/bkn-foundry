@@ -190,6 +190,11 @@ func optionalBacking(plan *Plan) string {
 			return join.RelationTypeID
 		}
 	}
+	for _, branch := range plan.Branches {
+		if relation := optionalBacking(branch.Plan); relation != "" {
+			return relation
+		}
+	}
 	return ""
 }
 

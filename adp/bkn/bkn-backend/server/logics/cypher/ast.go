@@ -178,10 +178,15 @@ type NodeRef struct {
 // pattern's nodes, so a relationship can connect any two of them rather than
 // only neighbours in a list.
 type EdgeRef struct {
-	Type      string
-	Direction Direction
-	Left      int
-	Right     int
+	Type string
+	// Alternatives are the relation types written when there are several, as
+	// in -[:A|B]->: the relationship is one of any of them. Type is then the
+	// first. Compile plans each choice as a branch of its own and puts the
+	// branches' rows together; see alternatives.go.
+	Alternatives []string
+	Direction    Direction
+	Left         int
+	Right        int
 	// Optional marks a relationship an OPTIONAL MATCH wrote: a node on the
 	// other end of it may be missing without costing the row it hangs off.
 	Optional bool
