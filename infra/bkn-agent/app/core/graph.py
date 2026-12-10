@@ -13,7 +13,8 @@ from app import dao, evidence, observability
 from app.config import config
 from app.core import builtin_tools, context_loader
 from app.core.checkpoint import open_checkpointer
-from app.core.llm import build_chat_model
+from app.core.first_call_thinking import FirstCallThinking
+from app.core.llm import build_chat_model, current_thinking_mode
 from app.core.structured import StructuredOutputError, structured_extract_with_path
 from app.core.prompt import resolve_prompt
 from app.core.agent_settings import instruction_block, shared_limits
@@ -174,6 +175,12 @@ async def stream_chat(
         )
         max_out = limits.max_output_tokens if limits else None
         model = build_chat_model(agent.model, max_output_tokens=max_out)
+        # Under `first` the model above thinks not; this one takes each question's first call.
+        first_thinking = (
+            [FirstCallThinking(build_chat_model(agent.model, max_output_tokens=max_out, thinking="enabled"))]
+            if current_thinking_mode() == "first"
+            else []
+        )
         max_tool_calls = limits.max_tool_calls if limits else None
         tool_calls_left: dict = {}
         tools = apply_tool_call_cap(tools, max_tool_calls, account_id, account_type, tool_calls_left)
@@ -236,6 +243,7 @@ async def stream_chat(
                         checkpointer=checkpointer,
                         # Legacy callers keep the unbounded history they had.
                         middleware=[
+                            *first_thinking,
                             *(
                                 context_middleware(
                                     shared_limits(agent),

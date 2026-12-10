@@ -293,12 +293,32 @@ paths:
       - BknAgentExecution
       summary: Execute
       operationId: execute_api_bkn_agent_v1_executions_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: x-bkn-agent-thinking-mode
+        in: header
+        required: false
+        schema:
+          type: string
+          description: '`enabled` or `disabled` turns the model''s reasoning on or
+            off for the whole run, as for /chat and the task routes; `first` turns
+            it on for the first model call of the question only (deciding what it
+            needs) and off for the reads and the answer after it. Any other value
+            leaves it to the model.'
+          default: ''
+          title: X-Bkn-Agent-Thinking-Mode
+        description: '`enabled` or `disabled` turns the model''s reasoning on or off
+          for the whole run, as for /chat and the task routes; `first` turns it on
+          for the first model call of the question only (deciding what it needs) and
+          off for the reads and the answer after it. Any other value leaves it to
+          the model.'
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/ExecutionRequest'
-        required: true
       responses:
         '200':
           description: 'SSE: meta, reasoning, token, tool_started, tool_finished,
@@ -329,8 +349,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-      security:
-      - HTTPBearer: []
   /api/bkn-agent/v1/me/agents/{agent_id}/setting:
     get:
       tags:

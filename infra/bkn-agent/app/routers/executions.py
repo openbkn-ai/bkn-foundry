@@ -9,10 +9,10 @@ import hashlib
 import logging
 import json
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,7 @@ from app.config import config
 from app.core import builtin_tools
 from app.core.agent_settings import merge
 from app.core.graph import stream_chat, thread_in_use
+from app.core import llm
 from app.core.llm import build_chat_model
 from app.core.public_chat import PublicChat
 from app.db import SessionLocal, get_session
@@ -187,8 +188,23 @@ async def execute(
     req: ExecutionRequest,
     account: Account = Depends(get_execution_account),
     session: AsyncSession = Depends(get_session),
+    thinking_mode: Annotated[str, Header(
+        alias="x-bkn-agent-thinking-mode",
+        description="`enabled` or `disabled` turns the model's reasoning on or off for the whole run, "
+        "as for /chat and the task routes; `first` turns it on for the first model call of the "
+        "question only (deciding what it needs) and off for the reads and the answer after it. "
+        "Any other value leaves it to the model.",
+    )] = "",
 ):
-    return await _execute_impl(req, account, session)
+    # A reasoning model can spend minutes thinking between tool calls. The model is built both while
+    # the run is set up and while it streams, so both see the mode.
+    thinking_token = llm.set_thinking_mode(thinking_mode)
+    try:
+        response = await _execute_impl(req, account, session)
+    finally:
+        llm.reset_thinking_mode(thinking_token)
+    response.body_iterator = llm.with_thinking_mode(response.body_iterator, thinking_mode)
+    return response
 
 
 async def execute_structured(
