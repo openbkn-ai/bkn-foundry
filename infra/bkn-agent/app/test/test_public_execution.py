@@ -925,6 +925,75 @@ def test_real_graph_updates_use_guarded_tool_and_final_answer(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["first", None])
+def test_first_call_of_a_question_thinks_and_the_rest_do_not(monkeypatch, mode):
+    """x-bkn-agent-thinking-mode: first sends each question's first model call (which decides
+    what the question needs) to a model with thinking on, and the reads and answer after it to
+    the one without; without the header no thinking model is built."""
+    from contextlib import asynccontextmanager
+
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.core import graph
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, _, _):
+            async def query(kn_id: str) -> str:
+                """Read the selected network."""
+                return "Network answer"
+
+            tool = StructuredTool.from_function(
+                coroutine=query,
+                name="query",
+                metadata={"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN},
+            )
+
+            async def tools(*args, **kwargs):
+                return [tool]
+
+            saver = MemorySaver()
+
+            @asynccontextmanager
+            async def checkpoint():
+                yield saver
+
+            read = AIMessage(content="", tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": "c1"}])
+            answer = AIMessage(content="Final answer")
+            # The thinking model only ever reads; the other one, used after it, answers. A reply
+            # never meant to be reached ends each list, so `i` counts the replies used.
+            unused = AIMessage(content="unused")
+            thinker = Model(responses=[read, unused])
+            plain = Model(responses=[read, answer, unused] if mode is None else [answer, unused])
+            built = []
+
+            def build(*args, thinking=None, **kwargs):
+                built.append(thinking)
+                return thinker if thinking == "enabled" else plain
+
+            monkeypatch.setattr(graph, "load_tools", tools)
+            monkeypatch.setattr(graph, "build_chat_model", build)
+            monkeypatch.setattr(graph, "open_checkpointer", checkpoint)
+            headers = {**AUTH, **({"x-bkn-agent-thinking-mode": mode} if mode else {})}
+            response = await client.post(URL, json=BODY, headers=headers)
+            events = parse_sse(response.text)
+            assert events[-1][1]["status"] == "succeeded", response.text
+            result = next(data for event, data in events if event == "result")
+            assert result["content"]["answer"] == "Final answer"
+            if mode == "first":
+                assert "enabled" in built
+                assert (thinker.i, plain.i) == (1, 1)
+            else:
+                assert "enabled" not in built
+                assert (thinker.i, plain.i) == (0, 2)
+
+    asyncio.run(run())
+
+
 def test_http_cancel_stops_active_stream_and_persists_terminal(monkeypatch):
     async def run():
         async with environment(monkeypatch) as (client, factory, _):

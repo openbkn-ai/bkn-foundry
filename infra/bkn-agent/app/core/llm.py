@@ -65,9 +65,14 @@ def _record_task_tokens(*candidates: Any) -> None:
     usage["unmetered_calls"] = usage.get("unmetered_calls", 0) + 1
 
 
+# `first` thinks for the first model call of each question and not after: on the agent loop
+# (/chat, /executions) FirstCallThinking switches that call; everywhere else it is `disabled`.
+THINKING_MODES = frozenset({"enabled", "disabled", "first"})
+
+
 def set_thinking_mode(value: str) -> Token:
     normalized = value.strip().lower() if value else ""
-    if normalized not in {"enabled", "disabled"}:
+    if normalized not in THINKING_MODES:
         normalized = ""
     return _thinking_mode.set(normalized)
 
@@ -78,6 +83,25 @@ def reset_thinking_mode(token: Token) -> None:
 
 def current_thinking_mode() -> str:
     return _thinking_mode.get()
+
+
+async def with_thinking_mode(events: AsyncIterator[Any], thinking_mode: str) -> AsyncIterator[Any]:
+    """Runs a stream with its request's thinking mode, which the request's own context no longer
+    holds once the handler has returned. Closing it closes the stream it wraps, which may act on
+    being closed (a public execution records the cancel of a client that went away)."""
+    token = set_thinking_mode(thinking_mode)
+    try:
+        async for event in events:
+            yield event
+    finally:
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            await close()
+        try:
+            reset_thinking_mode(token)
+        except ValueError:
+            # Closed from another context, as on a client disconnect: the value goes with this one.
+            pass
 
 
 def _header_map(metadata: dict[str, Any] | None) -> dict[str, str]:
@@ -246,7 +270,10 @@ def normalize_response_format(rf: Optional[dict[str, Any]]) -> Optional[dict[str
 
 
 def build_chat_model(
-    agent_model: str, streaming: bool = True, max_output_tokens: Optional[int] = None
+    agent_model: str,
+    streaming: bool = True,
+    max_output_tokens: Optional[int] = None,
+    thinking: Optional[str] = None,
 ) -> ChatOpenAI:
     """Every model call goes through mf-model-api (in-cluster /api/private). An
     empty model means the system default, resolved on the mf-model-api side; no
@@ -259,9 +286,15 @@ def build_chat_model(
     max_output_tokens (limits.max_output_tokens) is passed through as the
     OpenAI-compatible max_tokens: a provider default output cap is commonly
     around 4096, which truncates long JSON such as catalog semantic
-    understanding."""
+    understanding.
+
+    thinking (`enabled` / `disabled`) overrides the request's thinking mode for this model. Under
+    `first` the model is built without thinking; the agent loop's first call of a question goes to
+    another one built with it (FirstCallThinking)."""
     kwargs = {"max_tokens": max_output_tokens} if max_output_tokens else {}
-    thinking_mode = current_thinking_mode()
+    thinking_mode = thinking if thinking is not None else current_thinking_mode()
+    if thinking_mode == "first":
+        thinking_mode = "disabled"
     if thinking_mode:
         kwargs["default_headers"] = {"x-bkn-model-thinking-mode": thinking_mode}
     return TraceChatOpenAI(

@@ -1,5 +1,3 @@
-from collections.abc import AsyncIterator
-
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,22 +49,8 @@ async def chat(
     finally:
         llm.reset_thinking_mode(thinking_token)
     return StreamingResponse(
-        _with_thinking_mode(events, thinking_mode),
+        llm.with_thinking_mode(events, thinking_mode),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
-
-async def _with_thinking_mode(events: AsyncIterator[str], thinking_mode: str) -> AsyncIterator[str]:
-    """Runs the stream with the turn's thinking mode, which the request's own context no longer holds
-    once the handler has returned."""
-    token = llm.set_thinking_mode(thinking_mode)
-    try:
-        async for event in events:
-            yield event
-    finally:
-        try:
-            llm.reset_thinking_mode(token)
-        except ValueError:
-            # Closed from another context, as on a client disconnect: the value goes with this one.
-            pass
