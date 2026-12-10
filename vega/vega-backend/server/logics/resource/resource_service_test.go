@@ -3024,10 +3024,45 @@ func TestResourceServiceUpdate(t *testing.T) {
 			LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{
 				QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{source}}",
 			},
+			SchemaDefinition: []*interfaces.Property{{
+				Name: "id", Type: interfaces.DataType_String, Filterable: new(true),
+			}},
 		}
 		err := updateResourceForTest(t, rs, stored, req)
 		failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_UpdateConflict)
 		assert.Equal(t, http.StatusConflict, failure.HTTPCode)
+	})
+
+	t.Run("preserves the saved SQL view when the output schema no longer matches", func(t *testing.T) {
+		viewService := vmock.NewMockLogicalViewService(gomock.NewController(t))
+		previous := GetLogicalViewService()
+		SetLogicalViewService(viewService)
+		t.Cleanup(func() { SetLogicalViewService(previous) })
+
+		rs, _, permissions, _, _, _, _ := newTestService(t)
+		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		storedSchema := []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}
+		stored := &interfaces.Resource{
+			ID: "view", CatalogID: "cat1", Name: "original", Category: interfaces.ResourceCategoryLogicalView,
+			LogicType: interfaces.LogicalType_Query, UpdateTime: 42, Enabled: true, SchemaDefinition: storedSchema,
+		}
+		req := &interfaces.ResourceRequest{
+			CatalogID: stored.CatalogID, Name: "renamed", Category: stored.Category, Enabled: true,
+			LogicalType: interfaces.LogicalType_Query, ExpectedUpdateTime: stored.UpdateTime,
+			LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{
+				QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{source}}",
+			},
+			SchemaDefinition: []*interfaces.Property{{
+				Name: "id", Type: interfaces.DataType_Integer, Filterable: new(false),
+			}},
+		}
+		mismatch := httperrors.NewHTTPError(t.Context(), http.StatusConflict, verrors.VegaBackend_LogicalView_SchemaMismatch)
+		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, mismatch)
+
+		require.Same(t, mismatch, updateResourceForTest(t, rs, stored, req))
+		assert.Equal(t, "original", stored.Name)
+		assert.Equal(t, storedSchema, stored.SchemaDefinition)
+		assert.EqualValues(t, 42, stored.UpdateTime)
 	})
 
 	// Prepare owns definition validation; this test checks propagation and prevents persistence.

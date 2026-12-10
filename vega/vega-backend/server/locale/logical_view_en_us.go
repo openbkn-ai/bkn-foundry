@@ -11,6 +11,7 @@ var logicalViewEnUS = i18n.I18nMessages{
 	Messages: map[string]string{
 		"VegaBackend.LogicalView.InvalidParameter.JoinType":          "Invalid logic view join type. Please check the join type of the logic view definition",
 		"VegaBackend.LogicalView.InvalidParameter.LogicDefinition":   "Invalid logic view definition. Please check the logic view definition",
+		"VegaBackend.LogicalView.SchemaMismatch":                     "The submitted fields do not match the current query output. Preview again before saving",
 		"VegaBackend.LogicalView.InvalidParameter.FieldName":         "Invalid field name. Please check the field name",
 		"VegaBackend.LogicalView.LengthExceeded.FieldName":           "Field name length exceeded. Please shorten the field name",
 		"VegaBackend.LogicalView.LengthExceeded.FieldDisplayName":    "Field display name length exceeded. Please shorten the display name",

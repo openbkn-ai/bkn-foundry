@@ -7,7 +7,7 @@
 // Package errors LogicalView module error code
 package errors
 
-// LogicalView error code (currently all 400 Bad Request: join/ field definition check)
+// LogicalView error codes.
 const (
 	// 400 Bad Request
 	VegaBackend_LogicalView_DefinitionInvalid                  = "VegaBackend.LogicalView.DefinitionInvalid"
@@ -24,6 +24,9 @@ const (
 	VegaBackend_LogicalView_Duplicated_FieldName               = "VegaBackend.LogicalView.Duplicated.FieldName"
 	VegaBackend_LogicalView_Duplicated_FieldDisplayName        = "VegaBackend.LogicalView.Duplicated.FieldDisplayName"
 	VegaBackend_LogicalView_Duplicated_FieldFeatureName        = "VegaBackend.LogicalView.Duplicated.FieldFeatureName"
+
+	// 409 Conflict
+	VegaBackend_LogicalView_SchemaMismatch = "VegaBackend.LogicalView.SchemaMismatch"
 )
 
 var LogicalViewErrCodeList = []string{
@@ -42,4 +45,5 @@ var LogicalViewErrCodeList = []string{
 	VegaBackend_LogicalView_Duplicated_FieldName,
 	VegaBackend_LogicalView_Duplicated_FieldDisplayName,
 	VegaBackend_LogicalView_Duplicated_FieldFeatureName,
+	VegaBackend_LogicalView_SchemaMismatch,
 }

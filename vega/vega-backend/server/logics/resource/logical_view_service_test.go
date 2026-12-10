@@ -349,29 +349,115 @@ func TestResourceServiceUpdateStoresPreparedQueryDefinition(t *testing.T) {
 	}, nil)
 	const query = "SELECT id FROM {{replacement}}"
 	rawDefinition := map[string]any{"query_format": "sql", "query": query, "source_resource_ids": []string{"injected"}}
+	confirmedField := &interfaces.Property{
+		Name: "id", Type: interfaces.DataType_Integer, DisplayName: "Order ID",
+		Description: "Order identifier", Filterable: new(false),
+	}
+	preparedField := *confirmedField
+	preparedFilterable := new(false)
+	preparedField.Filterable = preparedFilterable
+	preparedField.OriginalType = "bigint"
 	request := &interfaces.ResourceRequest{
 		ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
 		LogicalType: interfaces.LogicalType_Query, LogicalViewDefinition: rawDefinition,
-		ExpectedUpdateTime: 41,
+		SchemaDefinition: []*interfaces.Property{confirmedField}, ExpectedUpdateTime: 41,
 	}
 	views.EXPECT().Prepare(gomock.Any(), request).Return(&interfaces.PreparedLogicalView{
 		LogicalType: interfaces.LogicalType_Query,
 		Definition: &interfaces.QueryLogicalViewDefinition{
 			QueryFormat: interfaces.QueryFormatSQL, Query: query, SourceResourceIDs: []string{"replacement"},
 		},
-		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+		SchemaDefinition: []*interfaces.Property{&preparedField},
 	}, nil)
 	ra.EXPECT().UpdateRowCount(gomock.Any(), gomock.Not(nil), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), request.ExpectedUpdateTime).
 		DoAndReturn(func(_ context.Context, _ *sql.Tx, stored *interfaces.Resource, _ int64) (int64, error) {
 			assert.JSONEq(t, `{"query_format":"sql","query":"SELECT id FROM {{replacement}}","source_resource_ids":["replacement"]}`, stored.LogicDefinitionStr)
 			require.Len(t, stored.SchemaDefinition, 1)
+			field := stored.SchemaDefinition[0]
+			assert.Equal(t, "Order ID", field.DisplayName)
+			assert.Equal(t, "Order identifier", field.Description)
+			assert.Equal(t, "bigint", field.OriginalType)
+			assert.Same(t, preparedFilterable, field.Filterable)
+			assert.False(t, field.EffectiveFilterable())
 			return 1, nil
 		})
 
 	require.NoError(t, rs.Update(ctx, request))
 	assert.Equal(t, []string{"injected"}, rawDefinition["source_resource_ids"])
-	assert.Nil(t, request.SchemaDefinition)
+	assert.Empty(t, request.SchemaDefinition[0].OriginalType)
+}
+
+func TestResourceServiceUpdateQueryViewFieldMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		outputType   string
+		wantRowReset bool
+	}{
+		{name: "metadata update preserves row count", outputType: interfaces.DataType_Integer},
+		{name: "output type change clears row count", outputType: interfaces.DataType_String, wantRowReset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+			previous := GetLogicalViewService()
+			SetLogicalViewService(views)
+			t.Cleanup(func() { SetLogicalViewService(previous) })
+
+			rs, ra, permissions, _, _, catalogs, builds := newTestService(t)
+			expectResourceServiceTransaction(t, rs, true)
+			permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			catalogs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
+			count, countTime := int64(6), int64(100)
+			resource := &interfaces.Resource{
+				ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
+				LogicType: interfaces.LogicalType_Query, UpdateTime: 41, RowCount: &count, RowCountTime: &countTime,
+				LogicDefinitionStr: `{"query_format":"sql","query":"SELECT id FROM {{orders}}","source_resource_ids":["orders"]}`,
+				SchemaDefinition: []*interfaces.Property{{
+					Name: "id", Type: interfaces.DataType_Integer, DisplayName: "Old label",
+					Description: "Old description", Filterable: new(true),
+				}},
+			}
+			ra.EXPECT().GetByID(gomock.Any(), nil, "view").Return(resource, nil)
+			field := &interfaces.Property{
+				Name: "id", Type: tc.outputType, DisplayName: "Order ID",
+				Description: "Order identifier", Filterable: new(false),
+			}
+			const query = "SELECT id FROM {{orders}}"
+			req := &interfaces.ResourceRequest{
+				ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
+				LogicalType: interfaces.LogicalType_Query, ExpectedUpdateTime: 41,
+				LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{QueryFormat: interfaces.QueryFormatSQL, Query: query},
+				SchemaDefinition:      []*interfaces.Property{field},
+			}
+			views.EXPECT().Prepare(gomock.Any(), req).Return(&interfaces.PreparedLogicalView{
+				LogicalType: interfaces.LogicalType_Query,
+				Definition: &interfaces.QueryLogicalViewDefinition{
+					QueryFormat: interfaces.QueryFormatSQL, Query: query, SourceResourceIDs: []string{"orders"},
+				},
+				SchemaDefinition: []*interfaces.Property{field},
+			}, nil)
+			if tc.wantRowReset {
+				builds.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+				ra.EXPECT().UpdateRowCount(gomock.Any(), gomock.Not(nil), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
+						assert.Nil(t, got.RowCount)
+						assert.Nil(t, got.RowCountTime)
+						return 1, nil
+					})
+			}
+			ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), req.ExpectedUpdateTime).
+				DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
+					assert.Equal(t, "Order ID", got.SchemaDefinition[0].DisplayName)
+					assert.Equal(t, "Order identifier", got.SchemaDefinition[0].Description)
+					assert.False(t, got.SchemaDefinition[0].EffectiveFilterable())
+					assert.Equal(t, new(int64(6)), got.RowCount)
+					assert.Equal(t, new(int64(100)), got.RowCountTime)
+					return 1, nil
+				})
+
+			require.NoError(t, rs.Update(t.Context(), req))
+		})
+	}
 }
 
 func TestResourceServiceInternalCreateStoresLogicFields(t *testing.T) {
