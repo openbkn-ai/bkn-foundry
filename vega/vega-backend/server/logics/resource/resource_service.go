@@ -1819,15 +1819,18 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context,
 		if prepared.LogicalType != resource.LogicalType {
 			return false, nil, unsupportedResourceUpdateError(ctx, "logical_type cannot be changed")
 		}
-		requestedFilterability := make(map[string]*bool, len(req.SchemaDefinition))
-		for _, property := range req.SchemaDefinition {
-			requestedFilterability[property.Name] = property.Filterable
-		}
-		for _, property := range prepared.SchemaDefinition {
-			if value := requestedFilterability[property.Name]; value != nil {
-				property.Filterable = value
+		// Query view preparation has already validated and set the output filterability.
+		if prepared.LogicalType != interfaces.LogicalType_Query {
+			requestedFilterability := make(map[string]*bool, len(req.SchemaDefinition))
+			for _, property := range req.SchemaDefinition {
+				requestedFilterability[property.Name] = property.Filterable
 			}
-			property.SetDefaultFilterable()
+			for _, property := range prepared.SchemaDefinition {
+				if value := requestedFilterability[property.Name]; value != nil {
+					property.Filterable = value
+				}
+				property.SetDefaultFilterable()
+			}
 		}
 		// Filterability restricts query use without changing materialized data.
 		comparableSchemas := make([][]*interfaces.Property, 2)

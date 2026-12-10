@@ -349,29 +349,43 @@ func TestResourceServiceUpdateStoresPreparedQueryDefinition(t *testing.T) {
 	}, nil)
 	const query = "SELECT id FROM {{replacement}}"
 	rawDefinition := map[string]any{"query_format": "sql", "query": query, "source_resource_ids": []string{"injected"}}
+	confirmedField := &interfaces.Property{
+		Name: "id", Type: interfaces.DataType_Integer, DisplayName: "Order ID",
+		Description: "Order identifier", Filterable: new(false),
+	}
+	preparedField := *confirmedField
+	preparedFilterable := new(false)
+	preparedField.Filterable = preparedFilterable
+	preparedField.OriginalType = "bigint"
 	request := &interfaces.ResourceRequest{
 		ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
 		LogicalType: interfaces.LogicalType_Query, LogicalViewDefinition: rawDefinition,
-		ExpectedUpdateTime: 41,
+		SchemaDefinition: []*interfaces.Property{confirmedField}, ExpectedUpdateTime: 41,
 	}
 	views.EXPECT().Prepare(gomock.Any(), request).Return(&interfaces.PreparedLogicalView{
 		LogicalType: interfaces.LogicalType_Query,
 		Definition: &interfaces.QueryLogicalViewDefinition{
 			QueryFormat: interfaces.QueryFormatSQL, Query: query, SourceResourceIDs: []string{"replacement"},
 		},
-		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+		SchemaDefinition: []*interfaces.Property{&preparedField},
 	}, nil)
 	ra.EXPECT().UpdateRowCount(gomock.Any(), gomock.Not(nil), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), request.ExpectedUpdateTime).
 		DoAndReturn(func(_ context.Context, _ *sql.Tx, stored *interfaces.Resource, _ int64) (int64, error) {
 			assert.JSONEq(t, `{"query_format":"sql","query":"SELECT id FROM {{replacement}}","source_resource_ids":["replacement"]}`, stored.LogicDefinitionStr)
 			require.Len(t, stored.SchemaDefinition, 1)
+			field := stored.SchemaDefinition[0]
+			assert.Equal(t, "Order ID", field.DisplayName)
+			assert.Equal(t, "Order identifier", field.Description)
+			assert.Equal(t, "bigint", field.OriginalType)
+			assert.Same(t, preparedFilterable, field.Filterable)
+			assert.False(t, field.EffectiveFilterable())
 			return 1, nil
 		})
 
 	require.NoError(t, rs.Update(ctx, request))
 	assert.Equal(t, []string{"injected"}, rawDefinition["source_resource_ids"])
-	assert.Nil(t, request.SchemaDefinition)
+	assert.Empty(t, request.SchemaDefinition[0].OriginalType)
 }
 
 func TestResourceServiceInternalCreateStoresLogicFields(t *testing.T) {

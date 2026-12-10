@@ -11,6 +11,7 @@ var logicalViewZhCN = i18n.I18nMessages{
 	Messages: map[string]string{
 		"VegaBackend.LogicalView.InvalidParameter.JoinType":          "不支持的逻辑视图关联类型。请检查逻辑视图join节点join_type配置",
 		"VegaBackend.LogicalView.InvalidParameter.LogicDefinition":   "无效的逻辑视图定义。请检查逻辑视图定义",
+		"VegaBackend.LogicalView.SchemaMismatch":                     "提交的字段列表与当前查询输出不一致。请重新预览后保存",
 		"VegaBackend.LogicalView.InvalidParameter.FieldName":         "无效的字段名称。请检查字段参数",
 		"VegaBackend.LogicalView.LengthExceeded.FieldName":           "字段名称长度超限。请缩短名称",
 		"VegaBackend.LogicalView.LengthExceeded.FieldDisplayName":    "字段显示名称长度超限。请缩短显示名称",

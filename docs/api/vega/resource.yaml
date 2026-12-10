@@ -171,8 +171,10 @@ paths:
           新建索引的分片数和副本数遵循 OpenSearch 索引模板及集群默认配置。
         - 从 0.2.2 起 `api` 与 `logical_view` 类资源属于专业版。扩展未安装时返回 501；
           安装扩展但缺少所需版本能力时返回 403。
-        - 创建 自定义 SQL 查询视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
-          服务端按 SELECT 推导并保存公开字段，客户端省略 `schema_definition` 或传 `null`。
+        - 创建自定义 SQL 查询视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
+          先预览以取得 `schema_definition`，再将完整非空数组随 SQL 一起提交。
+          服务端重新推导输出，逐项核对列数、名称、类型及顺序，并保存业务名称、描述和是否允许过滤。
+          字段结构不一致时返回 409 `VegaBackend.LogicalView.SchemaMismatch`，请重新预览。
           若推导期间物理来源或 SELECT 引用的源字段发生变化，返回 409 `VegaBackend.Resource.UpdateConflict`。
           源表的描述和未引用字段的变化不影响本次推导。
       requestBody:
@@ -218,6 +220,8 @@ paths:
         `expected_update_time` 可省略。预览只读取样例，不保存草稿。
         已保存资源的样例由 [Resource Data](resource-data.yaml) 查询，使用 `paging.limit` 控制返回条数。
         当前支持专业版 自定义 SQL 查询视图，输出字段由 SELECT 推导。
+        请求省略 `schema_definition` 或传 `null`。响应中的字段顺序与 SELECT 输出一致，
+        可将字段数组用于创建或更新请求。
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
         两种草稿都需要对草稿中直接引用的所有资源拥有 `query_data`。
@@ -238,6 +242,7 @@ paths:
                     description: {type: string}
                     tags: {type: array, items: {type: string}}
                     enabled: {type: boolean}
+                    schema_definition: {type: "null"}
                     expected_update_time:
                       type: integer
                       format: int64
@@ -263,8 +268,12 @@ paths:
                 properties:
                   schema_definition:
                     type: array
+                    minItems: 1
                     items:
-                      $ref: "#/components/schemas/Property"
+                      allOf:
+                        - $ref: "#/components/schemas/Property"
+                        - type: object
+                          required: [filterable]
                   entries:
                     type: array
                     maxItems: 20
@@ -395,8 +404,8 @@ paths:
         - `name` 在 catalog 内唯一；改名为已占用值返回 409 `VegaBackend.Resource.NameExists`。
         - `catalog_id` 和 `category` 不可修改，与当前 Resource 不一致时返回 400。
         - PUT 提交 `schema_definition` 时，每个字段必须显式提供布尔值 `filterable`；缺失、null
-          或非布尔值返回 400。省略整个 Schema 时保留已有配置，历史缺失值按类型补齐
-          并随保存持久化。
+          或非布尔值返回 400。对于允许省略整个 Schema 的资源，省略时保留已有配置，
+          历史缺失值按类型补齐并随保存持久化。
           显式 true 还须由源连接器（Table/Index/Fileset）或 Dataset 的 LIM 按主字段真实映射确认支持；
           不支持返回 400 `VegaBackend.InvalidParameter.RequestBody`，在模型请求及资源/物理映射写入前拒绝。
           源字段不能借托管索引能力绕过保存校验，false 不要求连接器可用。
@@ -411,9 +420,10 @@ paths:
         - PUT 忽略 `source_identifier` 并保留已存标识。
         - 必须传入 `expected_update_time` 进行乐观并发控制。该值应取自最近一次查询响应的
           `update_time`；若资源已被其他请求更新，返回 409 `VegaBackend.Resource.UpdateConflict`。
-        - 自定义 SQL 查询视图更新须提交完整 `logical_view_definition`，包括仅修改名称或描述的请求。
-          调用方需要视图的 `modify` 和草稿源表的 `query_data`。服务端重新推导公开字段，
-          保存时按当时的源表定义重新推导。若推导期间物理来源或 SELECT 引用的源字段发生变化，
+        - 自定义 SQL 查询视图更新须提交完整 `logical_view_definition` 和预览后确认的非空
+          `schema_definition`，包括仅修改名称或描述的请求。调用方需要视图的 `modify` 和草稿
+          所有直接来源的 `query_data`。服务端核对重新推导的列数、名称、类型及顺序，结构不一致时返回
+          409 `VegaBackend.LogicalView.SchemaMismatch`。若推导期间物理来源或 SELECT 引用的源字段发生变化，
           返回 409 `VegaBackend.Resource.UpdateConflict`。校验失败或发生冲突时保留上次保存的定义。
         - Dataset 已有文档时，不允许通过普通更新改变字段、Feature、embedding 模型或其他索引
           结构；请求返回 409，需通过显式重建流程处理历史数据。
@@ -1072,7 +1082,8 @@ components:
         schema_definition:
           description: |
             Dataset 创建时必填且非空，其更新省略或传 null 时保留字段定义。
-            字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图由服务端推导字段，省略本字段或传 null。
+            字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图在创建和更新时提交
+            根据预览确认的完整非空字段列表，列名、类型和顺序由 SELECT 决定。
           type: [array, "null"]
           items:
             $ref: "#/components/schemas/Property"
@@ -1083,7 +1094,16 @@ components:
           category: {const: logical_view}
       then:
         oneOf:
-          - $ref: "#/components/schemas/SQLQueryViewFields"
+          - allOf:
+              - $ref: "#/components/schemas/SQLQueryViewFields"
+              - type: object
+                required: [schema_definition]
+                properties:
+                  schema_definition:
+                    type: array
+                    minItems: 1
+                    items:
+                      $ref: "#/components/schemas/SQLQueryViewOutputField"
           - type: object
             required: [logical_type, logical_view_definition, schema_definition]
             properties:
@@ -1104,9 +1124,24 @@ components:
       properties:
         category: {const: logical_view}
         logical_type: {const: query}
-        schema_definition: {type: "null"}
         logical_view_definition:
           $ref: "#/components/schemas/SQLQueryViewDefinition"
+    SQLQueryViewOutputField:
+      description: |
+        SQL 查询视图的输出字段。按预览返回的顺序提交，名称和类型与 SELECT 输出一致。
+        服务端按查询输出保存字段结构，并采用请求中的业务名称、描述和过滤开关。
+      type: object
+      required: [name, type, filterable]
+      properties:
+        name: {type: string, minLength: 1, description: SELECT 输出列名}
+        type: {type: string, minLength: 1, description: Vega 输出字段类型}
+        display_name:
+          type: string
+          description: 业务名称。省略或去除首尾空白后为空时使用输出列名。
+        description: {type: string, description: 字段描述}
+        filterable:
+          type: boolean
+          description: 是否允许过滤。仅支持过滤的类型可以开启。
     SQLQueryViewDefinition:
       description: |
         保存作者编写的只读 SQL。支持同一物理 Catalog 内的一张或多张表，以及 Vega SQL 支持的
