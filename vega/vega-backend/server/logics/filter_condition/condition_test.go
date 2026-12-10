@@ -1259,7 +1259,7 @@ func TestNullCondValid(t *testing.T) {
 func TestBooleanPredicateFieldTypes(t *testing.T) {
 	fields := map[string]*interfaces.Property{
 		"native_boolean":     {Name: "native_boolean", Type: interfaces.DataType_Boolean},
-		"oracle_flag":        {Name: "oracle_flag", Type: interfaces.DataType_Decimal, OriginalType: "number"},
+		"decimal_flag":       {Name: "decimal_flag", Type: interfaces.DataType_Decimal, OriginalType: "number"},
 		"mariadb_flag":       {Name: "mariadb_flag", Type: interfaces.DataType_Integer, OriginalType: "tinyint(1)"},
 		"number_two":         {Name: "number_two", Type: interfaces.DataType_Decimal, OriginalType: "number"},
 		"fractional_number":  {Name: "fractional_number", Type: interfaces.DataType_Decimal, OriginalType: "number"},
@@ -1273,7 +1273,7 @@ func TestBooleanPredicateFieldTypes(t *testing.T) {
 
 	for _, operation := range []string{OperationTrue, OperationFalse} {
 		t.Run(operation, func(t *testing.T) {
-			for _, field := range []string{"native_boolean", "oracle_flag", "mariadb_flag", "number_two", "fractional_number", "unqualified_number", "integer", "tinyint_two", "unsigned_integer"} {
+			for _, field := range []string{"native_boolean", "decimal_flag", "mariadb_flag", "number_two", "fractional_number", "unqualified_number", "integer", "tinyint_two", "unsigned_integer"} {
 				condition, err := NewFilterCondition(context.Background(), &interfaces.FilterCondCfg{Field: field, Operation: operation}, fields)
 				require.NoError(t, err)
 				require.NotNil(t, condition)

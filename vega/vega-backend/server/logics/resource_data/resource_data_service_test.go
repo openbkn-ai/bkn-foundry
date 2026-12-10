@@ -3103,8 +3103,8 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "hana"}, nil)
-		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "hana", gomock.Any()).Return(mockConn, nil)
+			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "test-table"}, nil)
+		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
 		mockConn.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Return(nil, &codedQueryError{258})
@@ -3234,7 +3234,7 @@ func TestResourceDataServiceQueryRejectsUnavailableIndexFields(t *testing.T) {
 	}
 }
 
-func TestResourceDataServiceQueryDoris(t *testing.T) {
+func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 	t.Run("large integer source ranges reach connector", func(t *testing.T) {
 		for _, op := range []string{"range", "out_range", "between"} {
 			ctrl := gomock.NewController(t)
@@ -3249,8 +3249,8 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 			bounds := []any{"-170141183460469231731687303715884105728", "170141183460469231731687303715884105727"}
 			params := &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: &ignore, NeedTotal: true,
 				FilterCondCfg: &interfaces.FilterCondCfg{Field: "wide", Operation: op, Value: bounds}}
-			cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "doris"}, nil)
-			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "doris", gomock.Any()).Return(conn, nil)
+			cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "test-table"}, nil)
+			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(conn, nil)
 			conn.EXPECT().Connect(gomock.Any()).Return(nil)
 			conn.EXPECT().Close(gomock.Any()).Return(nil)
 			conn.EXPECT().ExecuteQuery(gomock.Any(), resource, params).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, prepared *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -3271,17 +3271,16 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 			assert.Equal(t, bounds[1], rows[0]["wide"])
 		}
 	})
-	for _, connectorType := range []string{"doris", "mariadb"} {
+	for _, fieldType := range []string{interfaces.DataType_LargeInteger, interfaces.DataType_String} {
 		for _, indexed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s indexed=%v", connectorType, indexed), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s indexed=%v", fieldType, indexed), func(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				cs := mock_interfaces.NewMockCatalogService(ctrl)
 				cf := mock_interfaces.NewMockConnectorFactory(ctrl)
 				lim := newResourceDataLocalIndexManagerMock(ctrl)
 				service := &resourceDataService{cs: cs, cf: cf, lim: lim}
-				resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_String, OriginalType: "VARCHAR", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword}}}, {Name: "payload", Type: interfaces.DataType_Json}}}
-				if connectorType == "doris" {
-					resource.SchemaDefinition[0].Type = interfaces.DataType_LargeInteger
+				resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: fieldType, OriginalType: "VARCHAR", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword}}}, {Name: "payload", Type: interfaces.DataType_Json}}}
+				if fieldType == interfaces.DataType_LargeInteger {
 					resource.SchemaDefinition[0].OriginalType = "LARGEINT"
 				}
 				if indexed {
@@ -3291,13 +3290,13 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 				params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "wide", Operation: "eq", ValueFrom: "const", Value: "+00100"}}
 				wantValue := "+00100"
 				wantRows := []map[string]any{{"wide": "100", "payload": map[string]any{"id": json.Number("9007199254740993")}}}
-				cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: connectorType}, nil)
+				cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "test-table"}, nil)
 				check := func(prepared *interfaces.ResourceDataQueryParams) {
 					assert.Equal(t, wantValue, prepared.FilterCondCfg.Value)
 					actual, ok := prepared.ActualFilterCond.(*filter_condition.EqualCond)
 					require.True(t, ok)
 					assert.Equal(t, wantValue, actual.Value)
-					if connectorType == "doris" && !indexed {
+					if fieldType == interfaces.DataType_LargeInteger && !indexed {
 						assert.Equal(t, interfaces.DataType_LargeInteger, actual.Lfield.Type)
 					} else {
 						assert.Equal(t, interfaces.DataType_String, actual.Lfield.Type)
@@ -3313,7 +3312,7 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 					})
 				} else {
 					conn := mock_interfaces.NewMockTableConnector(ctrl)
-					cf.EXPECT().CreateConnectorInstance(gomock.Any(), connectorType, gomock.Any()).Return(conn, nil)
+					cf.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(conn, nil)
 					conn.EXPECT().Connect(gomock.Any()).Return(nil)
 					conn.EXPECT().Close(gomock.Any()).Return(nil)
 					conn.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, prepared *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -3331,7 +3330,7 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, new(int64(1)), total)
 				assert.Equal(t, wantRows, rows)
-				if connectorType == "doris" {
+				if fieldType == interfaces.DataType_LargeInteger {
 					assert.Equal(t, "+00100", params.FilterCondCfg.Value)
 				}
 				if indexed {
@@ -3349,7 +3348,7 @@ func TestResourceDataServiceQueryDoris(t *testing.T) {
 			cs := mock_interfaces.NewMockCatalogService(ctrl)
 			service := &resourceDataService{cs: cs, cf: mock_interfaces.NewMockConnectorFactory(ctrl), lim: newResourceDataLocalIndexManagerMock(ctrl)}
 			resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "test-index", SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT"}, {Name: "payload", Type: interfaces.DataType_Json}}}
-			cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "doris"}, nil)
+			cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "test-table"}, nil)
 			rowsResult20, err := service.QuerySourcePage(context.Background(), resource, &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg})
 			var rows []map[string]any
 			var total *int64

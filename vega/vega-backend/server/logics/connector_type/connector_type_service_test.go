@@ -226,14 +226,14 @@ func TestConnectorTypeServiceGetByType(t *testing.T) {
 
 	t.Run("returns unavailable connector metadata without runtime field config", func(t *testing.T) {
 		service, cta, _ := newTestConnectorTypeService(t)
-		connectorType := &interfaces.ConnectorType{Type: "sqlserver", Name: "SQL Server"}
-		mockConnectorAvailability(t, service, map[string]bool{"sqlserver": false}, map[string]licverify.Edition{
-			"sqlserver": licverify.EditionProfessional,
+		connectorType := &interfaces.ConnectorType{Type: "licensed-table", Name: "Licensed table connector"}
+		mockConnectorAvailability(t, service, map[string]bool{"licensed-table": false}, map[string]licverify.Edition{
+			"licensed-table": licverify.EditionProfessional,
 		})
 
-		cta.EXPECT().GetByType(gomock.Any(), "sqlserver").Return(connectorType, nil)
+		cta.EXPECT().GetByType(gomock.Any(), "licensed-table").Return(connectorType, nil)
 
-		got, err := service.GetByType(context.Background(), "sqlserver")
+		got, err := service.GetByType(context.Background(), "licensed-table")
 
 		require.NoError(t, err)
 		assert.Same(t, connectorType, got)

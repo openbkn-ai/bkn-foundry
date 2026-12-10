@@ -64,7 +64,6 @@ type Connector interface {
 }
 
 // TableConnector defines the interface for relational database connectors.
-// Implementations: mysql, mariadb, postgresql, hana, doris, oracle and sqlserver.
 type TableConnector interface {
 	Connector
 
