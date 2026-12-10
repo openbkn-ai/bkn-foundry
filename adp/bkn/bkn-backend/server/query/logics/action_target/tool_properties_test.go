@@ -103,9 +103,17 @@ func TestTargetLogicPropertiesAreEvaluated(t *testing.T) {
 	object := machines()
 	object.ObjectTypeWithKeyField.OTID = "machines"
 	models.EXPECT().GetObjectType(gomock.Any(), "kn", "main", "machines").Return(object, true, nil).AnyTimes()
-	objects.EXPECT().GetObjectsByObjectTypeID(gomock.Any(), gomock.Any()).Return(interfaces.Objects{Datas: []map[string]any{{
-		"machine_id": "MILL-02", "owner_no": interfaces.CypherProperty{Parameters: map[string]any{"id": "MILL-02"}},
-	}}}, nil).Times(2)
+	objects.EXPECT().GetObjectsByObjectTypeID(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, query *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
+			// The logic property is returned for its value; only data properties must be read in
+			// full, or the query refuses the request as one with a property it cannot read.
+			if slices.Contains(query.RequiredFullProperties, "owner_no") || !slices.Contains(query.ObjectQueryInfo.Properties, "owner_no") {
+				t.Fatalf("logic properties are returned, not required in full: %v / %v", query.RequiredFullProperties, query.ObjectQueryInfo.Properties)
+			}
+			return interfaces.Objects{Datas: []map[string]any{{
+				"machine_id": "MILL-02", "owner_no": interfaces.CypherProperty{Parameters: map[string]any{"id": "MILL-02"}},
+			}}}, nil
+		}).Times(2)
 	objects.EXPECT().EvaluateLogicProperties(gomock.Any(), "kn", "main", gomock.Any(), gomock.Any(), []string{"owner_no"}).DoAndReturn(
 		func(_ context.Context, _, _ string, _ *interfaces.ObjectType, data map[string]any, _ []string) error {
 			data["owner_no"] = "E1024"

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
@@ -336,8 +337,10 @@ func (s *Resolver) loadActionTarget(ctx context.Context, req *interfaces.ActionE
 	}
 	query := &interfaces.ObjectQueryBaseOnObjectType{
 		KNID: req.KNID, Branch: req.Branch, ObjectTypeID: object.OTID,
-		ActualCondition:       logics.BuildInstanceIdentitiesCondition([]map[string]any{identity}),
-		CommonQueryParameters: interfaces.CommonQueryParameters{RequiredFullProperties: properties},
+		ActualCondition: logics.BuildInstanceIdentitiesCondition([]map[string]any{identity}),
+		// A logic property is returned, not read in full: the query places it and checks the
+		// properties it is computed from, and it is computed below.
+		CommonQueryParameters: interfaces.CommonQueryParameters{RequiredFullProperties: dataPropertyNames(object, properties)},
 		ObjectQueryInfo:       &interfaces.ObjectQueryInfo{InstanceIdentity: []map[string]any{identity}, Properties: properties},
 		PageQuery:             interfaces.PageQuery{Limit: 2, NeedTotal: true},
 	}
@@ -383,6 +386,21 @@ func (s *Resolver) loadActionTarget(ctx context.Context, req *interfaces.ActionE
 		}
 	}
 	return interfaces.ObjectSystemInfo{InstanceIdentity: identity, InstanceID: data[interfaces.SYSTEM_PROPERTY_INSTANCE_ID], Display: data[interfaces.SYSTEM_PROPERTY_DISPLAY]}, data, nil
+}
+
+// dataPropertyNames are the names among properties that are not logic properties of the object type.
+func dataPropertyNames(object *interfaces.ObjectType, properties []string) []string {
+	logic := logicPropertyNames(object, properties)
+	if len(logic) == 0 {
+		return properties
+	}
+	names := make([]string, 0, len(properties)-len(logic))
+	for _, name := range properties {
+		if !slices.Contains(logic, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // logicPropertyNames are the names among properties that are logic properties of the object type.
