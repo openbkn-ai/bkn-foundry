@@ -94,6 +94,8 @@ Token 可通过 `openbkn auth token` 命令获取。配置保存后，Cursor 会
 
 `get_kn_detail` 在对象类超过 200、或关系类超过 600 的知识网络上只返回导航壳：概念组、两类概念的数量与一条 `notice`，两个概念数组回 `null`（`detail_level=full` 同样如此）。这类网络的全量 Schema 有一兆多，模型读不进去；该规模下先用概念组把范围收敛到 1-3 个分组，再用 `search_schema` 取概念；网络没划概念组时，`notice` 会改为让你直接调 `search_schema`。要按页走完这类网络的全部对象类，用 `get_object_types` 不传 `ids` 列举对象类索引（只有 id/name/comment，默认 50 条一页，响应带 `total_count` 与 `next_offset`），挑好再把 id 传回去取完整定义。
 
+宽对象类（数据属性超过 20 个）在 MCP 的 `search_schema` 里默认只给与问题相关的属性：按语义取至多 12 个，加上主键；省略的属性名列在 `omitted_data_properties`，原有数量在 `data_properties_total`。要补取，用 `get_object_types` 同时传 `ids` 和 `fields`（属性名列表）。传 `field_scope=all` 返回全部属性；REST 接口默认 `all`。相关属性靠概念索引里的字段记录检索，需要默认小模型；索引还没建出字段记录时照常返回全部属性。20 和 12 是默认值，部署时可在 Context Loader 配置的 `concept_search_config.wide_object_type_properties` 与 `relevant_properties_per_object_type` 调整。
+
 除 `list_knowledge_networks`、生命周期工具与网关工具外，其余工具都需要 `kn_id`（知识网络 ID），可用 `openbkn bkn list` 获取。
 
 受管会话先调用 `bkn_start_interaction`：没有当前 Conversation 时传

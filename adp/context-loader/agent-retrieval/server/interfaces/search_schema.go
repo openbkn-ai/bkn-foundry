@@ -41,7 +41,16 @@ type SearchSchemaReq struct {
 	// EnumQuery looks up the enum items of the returned properties by display name or code, for an
 	// enum search_schema does not expand: one over the expansion limit, or any enum in brief mode.
 	EnumQuery *string `json:"enum_query,omitempty"`
+	// FieldScope decides how much of a wide object type's data properties the response carries:
+	// FieldScopeAll every one, FieldScopeRelevant only those the query is about in full, with the
+	// rest by name. Empty means all on REST; the MCP layer defaults it to relevant.
+	FieldScope string `json:"field_scope,omitempty"`
 }
+
+const (
+	FieldScopeAll      = "all"
+	FieldScopeRelevant = "relevant"
+)
 
 // SearchSchemaScope search_schema scope controls
 type SearchSchemaScope struct {

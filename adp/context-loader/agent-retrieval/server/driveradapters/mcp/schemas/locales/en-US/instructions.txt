@@ -26,7 +26,7 @@ Suggested exploration order:
 3. Call search_schema within those groups: pass search_scope={"concept_groups":[chosen group ids]}. It returns object types, relation types, data_source.id, supported condition operations, and physical columns.
    Fall back to searching the whole network - omit concept_groups - when the group list is empty, when the semantics do not tell you which group to pick, or when the question spans more than three groups.
    Omitting the groups is not an error; it just recalls across the whole network and returns more, noisier schema. Narrow it when you can.
-4. Call get_object_types(ids) for a full field mapping, get_relation_types(ids) for mapping rules. Do not start at detail_level=full.
+4. Call get_object_types(ids) for a full field mapping, get_relation_types(ids) for mapping rules. Do not start at detail_level=full. For a wide object type search_schema gives only the relevant properties in full and lists the rest by name in omitted_data_properties; to use one of those, call get_object_types(ids, fields=[names]) for just them.
 5. Pick the query tool based on the task.
 
 Network guidance: the top-level comment from get_kn_detail is the network author's guidance; when it names question routes or a time baseline, answer on its terms.

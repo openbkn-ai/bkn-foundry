@@ -814,103 +814,6 @@ func containsFold(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
 }
 
-// pruneProperties attribute clipping: only retain the properties most relevant to Query.
-func (s *localSearchImpl) pruneProperties(
-	_ context.Context,
-	query string,
-	objectTypes []*interfaces.KnSearchObjectType,
-	config *interfaces.KnSearchConceptRetrievalConfig,
-) []*interfaces.KnSearchObjectType {
-	// Collect all attributes and their scores.
-	type propertyWithScore struct {
-		objIndex  int
-		propIndex int
-		isLogic   bool
-		score     float64
-	}
-
-	var allProperties []propertyWithScore
-
-	for objIdx, obj := range objectTypes {
-		for propIdx, prop := range obj.DataProperties {
-			score := s.calculateRelevanceScore(query, prop.Name, prop.Comment)
-			allProperties = append(allProperties, propertyWithScore{
-				objIndex:  objIdx,
-				propIndex: propIdx,
-				isLogic:   false,
-				score:     score,
-			})
-		}
-		for propIdx, prop := range obj.LogicProperties {
-			score := s.calculateRelevanceScore(query, prop.Name, prop.Comment)
-			allProperties = append(allProperties, propertyWithScore{
-				objIndex:  objIdx,
-				propIndex: propIdx,
-				isLogic:   true,
-				score:     score,
-			})
-		}
-	}
-
-	// Sort by score descending.
-	sort.Slice(allProperties, func(i, j int) bool {
-		return allProperties[i].score > allProperties[j].score
-	})
-
-	// Mark attributes to keep.
-	perObjectDataCount := make(map[int]int)
-	perObjectLogicCount := make(map[int]int)
-	keepDataProps := make(map[int]map[int]bool)
-	keepLogicProps := make(map[int]map[int]bool)
-
-	for i := range objectTypes {
-		keepDataProps[i] = make(map[int]bool)
-		keepLogicProps[i] = make(map[int]bool)
-	}
-
-	globalCount := 0
-	for _, prop := range allProperties {
-		if globalCount >= config.GlobalPropertyTopK {
-			break
-		}
-
-		if prop.isLogic {
-			if perObjectLogicCount[prop.objIndex] < config.PerObjectPropertyTopK {
-				keepLogicProps[prop.objIndex][prop.propIndex] = true
-				perObjectLogicCount[prop.objIndex]++
-				globalCount++
-			}
-		} else {
-			if perObjectDataCount[prop.objIndex] < config.PerObjectPropertyTopK {
-				keepDataProps[prop.objIndex][prop.propIndex] = true
-				perObjectDataCount[prop.objIndex]++
-				globalCount++
-			}
-		}
-	}
-
-	// Apply crop.
-	for objIdx, obj := range objectTypes {
-		var filteredDataProps []*interfaces.KnSearchDataProperty
-		for propIdx, prop := range obj.DataProperties {
-			if keepDataProps[objIdx][propIdx] {
-				filteredDataProps = append(filteredDataProps, prop)
-			}
-		}
-		obj.DataProperties = filteredDataProps
-
-		var filteredLogicProps []*interfaces.KnSearchLogicProperty
-		for propIdx, prop := range obj.LogicProperties {
-			if keepLogicProps[objIdx][propIdx] {
-				filteredLogicProps = append(filteredLogicProps, prop)
-			}
-		}
-		obj.LogicProperties = filteredLogicProps
-	}
-
-	return objectTypes
-}
-
 // fetchSampleData gets sample data.
 func (s *localSearchImpl) fetchSampleData(ctx context.Context, knID string,
 	objectTypes []*interfaces.KnSearchObjectType, schemaBrief bool,
@@ -999,6 +902,7 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 			Lifecycle:            obj.Lifecycle.Inactive(),
 
 			SearchCapabilitiesUnknown: obj.DataSourceMetadataUnavailable,
+			KeyProperties:             obj.PrimaryKeys,
 		}
 
 		if len(obj.DataProperties) > 0 {

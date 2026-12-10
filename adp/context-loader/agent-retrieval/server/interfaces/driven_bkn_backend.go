@@ -531,6 +531,9 @@ type ObjectTypesResp struct {
 	KnID        string        `json:"kn_id"`
 	ObjectTypes []*ObjectType `json:"object_types"`
 	Missing     []string      `json:"missing,omitempty"`
+	// MissingFields lists the names a call asked for in fields that an object type does not have
+	// or the caller may not see.
+	MissingFields []MissingField `json:"missing_fields,omitempty"`
 
 	// The two below appear only when the caller listed instead of naming ids.
 	// TotalCount is how many object types the caller may see in this network, so a
@@ -815,6 +818,36 @@ type BknBackendAccess interface {
 	SearchRelationTypes(ctx context.Context, query *QueryConceptsReq) (releationTypes *RelationTypeConcepts, err error)
 	// GetRelationTypeDetail Get relation type details
 	GetRelationTypeDetail(ctx context.Context, knID string, rtIDs []string, includeDetail bool) ([]*RelationType, error)
+}
+
+// PropertySearchBknBackendAccess finds the data properties of some object types a question is
+// about. search_schema uses it to give a wide object type's relevant properties in full; a client
+// without it leaves every property in.
+type PropertySearchBknBackendAccess interface {
+	SearchObjectTypeProperties(ctx context.Context, knID string, req *PropertySearchReq) (*PropertySearchResp, error)
+}
+
+// PropertySearchReq is the body of bkn-backend's object type property search.
+type PropertySearchReq struct {
+	Query          string   `json:"query"`
+	ObjectTypeIDs  []string `json:"object_type_ids"`
+	LimitPerObject int      `json:"limit_per_object,omitempty"`
+}
+
+// PropertySearchResp lists, per object type, the properties found, best first. An object type
+// without any is left out.
+type PropertySearchResp struct {
+	Entries []*ObjectTypePropertyHits `json:"entries"`
+}
+
+type ObjectTypePropertyHits struct {
+	ObjectTypeID string         `json:"object_type_id"`
+	Properties   []*PropertyHit `json:"properties"`
+}
+
+type PropertyHit struct {
+	Name  string  `json:"name"`
+	Score float64 `json:"score"`
 }
 
 // BranchBknBackendAccess is required when discovery names a non-main

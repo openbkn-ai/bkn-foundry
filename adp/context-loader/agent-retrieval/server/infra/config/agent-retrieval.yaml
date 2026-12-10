@@ -17,6 +17,12 @@ concept_search_config:
   # Most enum items search_schema lists on a property; a larger enum gives its item count, and
   # enum_query looks items up in it.
   enum_expand_limit: 50
+  # Under search_schema field_scope=relevant (the MCP default), an object type with more data
+  # properties than wide_object_type_properties gives in full only the properties found relevant
+  # to the query, at most relevant_properties_per_object_type, and its primary keys; the rest by
+  # name. Raise the second to miss fewer properties, at the cost of a longer answer.
+  wide_object_type_properties: 20
+  relevant_properties_per_object_type: 12
 instance_search_config:
   # Reject instances the reranker scores below this, and return nothing when no candidate clears it.
   # 0 leaves the gate off. Calibrate per deployment: run a few queries the network can answer and a

@@ -35,6 +35,11 @@ func (s *knSearchService) SearchSchema(ctx context.Context, req *interfaces.Sear
 	if err != nil {
 		return nil, err
 	}
+	if req.FieldScope == interfaces.FieldScopeRelevant && resp != nil {
+		if objectTypes, ok := resp.ObjectTypes.([]*interfaces.KnSearchObjectType); ok {
+			s.narrowWideObjectTypes(ctx, knReq.KnID, req.Query, objectTypes)
+		}
+	}
 
 	if err := s.resolveExtraConcepts(ctx, req, scope, resp); err != nil {
 		return nil, err
@@ -89,6 +94,14 @@ func NormalizeSearchSchemaReq(req *interfaces.SearchSchemaReq) (*interfaces.KnSe
 
 	if *req.MaxConcepts <= 0 {
 		return nil, scope, errors.New("max_concepts must be greater than 0")
+	}
+
+	switch req.FieldScope {
+	case "":
+		req.FieldScope = interfaces.FieldScopeAll
+	case interfaces.FieldScopeAll, interfaces.FieldScopeRelevant:
+	default:
+		return nil, scope, errors.New("field_scope must be relevant or all")
 	}
 
 	var enumQuery string

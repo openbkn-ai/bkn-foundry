@@ -6,7 +6,7 @@ Managed lifecycle, for each new user question:
 3. Before replying, finish with the returned interaction_id: completed with answer, else failed/cancelled/handed_off. Copy _meta trace partial_reasons to finish; if _meta is dropped, read the degraded-trace content block.
 
 Exploring and querying:
-- Without a kn_id, call list_knowledge_networks. get_kn_detail gives an overview; search_schema finds object and relation types. Query with the IDs they return; never guess IDs from names.
+- Without a kn_id, call list_knowledge_networks. get_kn_detail gives an overview; search_schema finds object and relation types. Query with the IDs they return; never guess IDs from names. For properties listed by name only in omitted_data_properties, get their definitions with get_object_types(ids, fields).
 - search_instance recalls top matching instances, not all; query_object_instance filters, sorts and pages.
 - Aggregation, counts, rankings, joins: one run_cypher query; never page query_object_instance to count in context. A total must come from a total_count or aggregate under the same filter.
 - Known path of object and relation types: query_instance_subgraph.

@@ -27,6 +27,13 @@
         },
         "description": "要展开的对象类 id（取自 get_kn_detail summary 的 object_types[].id、search_schema，或本工具的列举模式）。支持多个，一次批量取回完整定义。**不传 ids 就是按 offset/limit 列举该网络的对象类索引**——只给 id/name/comment/tags/data_source，其中 comment 只是前 120 字的摘要，不含字段；网络超过 get_kn_detail 的上限时它只回导航壳，那条路拿不到 id，这里是唯一的枚举入口。挑好之后再把 id 传回本工具取完整定义。传了 ids 则 offset/limit 无效。"
       },
+      "fields": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "只取这些属性的定义，按属性名精确匹配，同时适用于数据属性和逻辑属性，对 ids 里的每个对象类都生效；primary_keys 不变。用于 search_schema 只列了名字（omitted_data_properties）的属性。某个对象类没有或你看不到的名字在 missing_fields 返回。只在传了 ids 时有效，不传则返回全部属性。"
+      },
       "offset": {
         "type": "integer",
         "minimum": 0,
@@ -145,6 +152,23 @@
           "type": "string"
         },
         "description": "请求了但未匹配到的 id"
+      },
+      "missing_fields": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "object_type_id": {
+              "type": "string",
+              "description": "对象类 ID。"
+            },
+            "name": {
+              "type": "string",
+              "description": "fields 里的属性名。"
+            }
+          }
+        },
+        "description": "传了 fields 时，各对象类没有或你看不到的属性名。两种情况不区分。"
       },
       "total_count": {
         "type": "integer",

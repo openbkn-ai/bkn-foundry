@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `search_schema` 新增 `field_scope`（`relevant` 或 `all`）。取 `relevant`（MCP 默认）时，数据属性超过 20 个的对象类只保留与问题语义最相关的属性（至多 12 个）和主键；省略的属性名列在 `omitted_data_properties`，原有数量在 `data_properties_total`，`sample_data` 与 `effective_permissions` 也只保留留下的属性。REST 默认 `all`，行为不变。字段记录缺失、检索出错或超时、或者一个属性都没命中时，照常返回全部属性。`get_object_types` 新增 `fields`，与 `ids` 一起传时只返回指定的数据属性与逻辑属性，对象类没有或当前账号看不到的属性名列在 `missing_fields`。两个上限是部署配置 `concept_search_config.wide_object_type_properties`（默认 20）与 `relevant_properties_per_object_type`（默认 12），Helm values 里同名。需要 bkn-backend 已支持数据属性概念索引与属性检索。(#147)
+  - 发布注意：沙箱镜像需要重新构建，并与 Context Loader 配套升级（工具 schema 变化会改变 SDK 工具包指纹）。升级前已建索引的网络由概念同步任务补写字段记录；版本化网络需要重建索引。
 - `/mcp-compact` 上七个直接查询工具的结果在数据前多一段固定的结果说明：工具、知识网络、条数、`output_coverage` 与 `data_coverage`；服务端能确定还有下一页时（`query_object_instance` 有 cursor 或已知总数、`list_knowledge_networks` 已知总数）再给一行可照抄的下一次调用参数。同样的内容放在 `_meta["openbkn.ai/result_control"]`。`/mcp` 不变。(#1780)
 - `run_cypher` 的说明补充：不写关系类的关系可用来数一个节点在所有关系类上的邻居（度数），如 `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`；需要 bkn-backend 已支持该写法。(#1793)
 - 出向 HTTPS 是否校验证书改为可配置：`OUTBOUND_TLS_INSECURE_SKIP_VERIFY`（Helm `outboundTLS.insecureSkipVerify`，默认 `true`，行为不变），以及可选 CA 证书 `OUTBOUND_TLS_CA_FILE`（Helm `outboundTLS.caSecretName` / `caSecretKey`）。(#1936)

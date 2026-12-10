@@ -502,6 +502,8 @@ func TestRegisteredKNProxyResolverIsUsedWithoutOverride(t *testing.T) {
 func TestInsertDatasetDataNeverIndexesTheMarker(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
+	// Property documents are replaced with the object type documents; property_index_test.go covers them.
+	vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 	service := &objectTypeService{appSetting: &common.AppSetting{}, vbs: vbs}
 	objectType := boundObjectType("ot1", "r1", interfaces.MAIN_BRANCH)
 	objectType.DataSourceMetadataUnavailable = true
@@ -524,6 +526,7 @@ func TestInsertDatasetDataNeverIndexesTheMarker(t *testing.T) {
 			}
 			return nil
 		})
+	allowPropertyDocuments(vbs)
 
 	if err := service.InsertDatasetData(context.Background(), []*interfaces.ObjectType{objectType}); err != nil {
 		t.Fatal(err)

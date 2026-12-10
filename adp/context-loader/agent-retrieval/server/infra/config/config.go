@@ -194,6 +194,12 @@ type KnConceptSearchConfig struct {
 	// EnumExpandLimit is the most enum items search_schema lists on a property. A larger enum
 	// gives its value type and item count, and enum_query looks items up in it.
 	EnumExpandLimit int `yaml:"enum_expand_limit" default:"50"`
+	// WideObjectTypeProperties is how many data properties an object type may have and still be
+	// given in full by search_schema under field_scope=relevant.
+	WideObjectTypeProperties int `yaml:"wide_object_type_properties" default:"20"`
+	// RelevantPropertiesPerObjectType is the most properties found relevant to the query that a
+	// narrowed object type gives in full, besides its primary keys.
+	RelevantPropertiesPerObjectType int `yaml:"relevant_properties_per_object_type" default:"12"`
 }
 
 // KnInstanceSearchConfig holds the deployment-calibrated knobs of semantic instance retrieval.

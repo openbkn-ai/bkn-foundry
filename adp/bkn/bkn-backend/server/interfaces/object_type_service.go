@@ -34,6 +34,9 @@ type ObjectTypeService interface {
 	GetObjectTypeSampleData(ctx context.Context, knID string, branch string, otID string, query ObjectTypeSampleDataQueryParams) (*ObjectTypeSampleData, error)
 
 	SearchObjectTypes(ctx context.Context, query *ConceptsQuery) (ObjectTypes, error)
+	// SearchObjectTypeProperties finds the data properties of some object types a query is about,
+	// from their property documents in the concept index.
+	SearchObjectTypeProperties(ctx context.Context, query *PropertySearchQuery) (*PropertySearchResult, error)
 
 	// Get basic object-type information without translation-dependent resources.
 	GetObjectTypesMapByIDs(ctx context.Context, knID string, branch string, otIDs []string, needPropMap bool) (map[string]*ObjectType, error)
@@ -49,6 +52,41 @@ type ObjectTypeService interface {
 	// declarations the overwrite would clear in the collector of ctx (WithClearedDeclarationCollector), and the
 	// definitions it would write for the network check of a deferred save (logics.WithDeferredNetworkRelations).
 	CheckOverwriteDeclarations(ctx context.Context, knID string, branch string, objectTypes []*ObjectType, mode string) error
+}
+
+// PropertySearchQuery asks which data properties of some object types a query is about.
+type PropertySearchQuery struct {
+	KNID   string `json:"-"`
+	Branch string `json:"-"`
+	// Query is the question, matched against each property's name, display name, aliases and
+	// comment by full text, and by vector when the default small model is enabled.
+	Query string `json:"query"`
+	// ObjectTypeIDs are the object types to search within; each is searched on its own.
+	ObjectTypeIDs []string `json:"object_type_ids"`
+	// LimitPerObject caps the properties returned for each object type.
+	LimitPerObject int `json:"limit_per_object"`
+}
+
+const (
+	PropertySearchDefaultLimitPerObject = 12
+	PropertySearchMaxLimitPerObject     = 50
+	PropertySearchMaxObjectTypes        = 50
+)
+
+// PropertySearchResult lists, per object type, the properties found, best first. An object type
+// with none, including one without property documents yet, is left out.
+type PropertySearchResult struct {
+	Entries []*ObjectTypePropertyHits `json:"entries"`
+}
+
+type ObjectTypePropertyHits struct {
+	ObjectTypeID string         `json:"object_type_id"`
+	Properties   []*PropertyHit `json:"properties"`
+}
+
+type PropertyHit struct {
+	Name  string  `json:"name"`
+	Score float64 `json:"score"`
 }
 
 // ObjectTypeMappingSchema is the field metadata needed to edit an object type's mapping.

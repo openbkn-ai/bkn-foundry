@@ -707,6 +707,8 @@ func Test_objectTypeService_CreateObjectTypes(t *testing.T) {
 		ps.EXPECT().DeleteResourceParents(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 		cga := bmock.NewMockConceptGroupAccess(mockCtrl)
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
 		db, smock, _ := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 
@@ -1765,6 +1767,8 @@ func Test_objectTypeService_UpdateObjectType(t *testing.T) {
 		cga := bmock.NewMockConceptGroupAccess(mockCtrl)
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 		db, smock, _ := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 
 		service := &objectTypeService{
@@ -1922,6 +1926,8 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 		ps := bmock.NewMockPermissionService(mockCtrl)
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 		db, smock, _ := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 
 		service := &objectTypeService{
@@ -1957,6 +1963,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
+			allowPropertyDocuments(vbs)
 			smock.ExpectCommit()
 
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
@@ -2005,6 +2012,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
+			allowPropertyDocuments(vbs)
 			smock.ExpectCommit()
 
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
@@ -2111,6 +2119,7 @@ func Test_objectTypeService_UpdateDataProperties(t *testing.T) {
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ota.EXPECT().UpdateDataProperties(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			vbs.EXPECT().WriteConceptDatasetDocuments(gomock.Any(), gomock.Len(1)).Return(nil)
+			allowPropertyDocuments(vbs)
 			smock.ExpectCommit()
 			err := service.UpdateDataProperties(ctx, objectType, dataProperties, false)
 			So(err, ShouldBeNil)
@@ -2162,6 +2171,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs(t *testing.T) {
 			ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
 			ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
 			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), propertyDocumentsFilter(knID, branch, otIDs)).Return(nil)
 			cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(2), nil)
 			smock.ExpectCommit()
 
@@ -2235,6 +2245,7 @@ func Test_objectTypeService_DeleteObjectTypesByIDs(t *testing.T) {
 			ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 			vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+			vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), propertyDocumentsFilter(knID, branch, otIDs)).Return(nil)
 			cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(0), httperrors.NewHTTPError(ctx, 500, berrors.BknBackend_ObjectType_InternalError))
 			smock.ExpectRollback()
 
@@ -2321,6 +2332,8 @@ func Test_objectTypeService_InsertDatasetData(t *testing.T) {
 			},
 		}
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 		service := &objectTypeService{
 			appSetting: appSetting,
@@ -2377,6 +2390,8 @@ func Test_objectTypeService_InsertDatasetData(t *testing.T) {
 				},
 			}
 			vbaWithVector := bmock.NewMockVegaBackendService(mockCtrl)
+			// Property documents are replaced with the object type documents; property_index_test.go covers them.
+			vbaWithVector.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			mfs := bmock.NewMockModelFactoryService(mockCtrl)
 
 			serviceWithVector := &objectTypeService{
@@ -4171,6 +4186,8 @@ func Test_objectTypeService_DeleteObjectTypesByIDs_DraftKeepsPolicy(t *testing.T
 	ota.EXPECT().DeleteObjectTypesByIDs(gomock.Any(), gomock.Any(), "kn1", interfaces.DRAFT_BRANCH, []string{"ot1"}).Return(int64(1), nil)
 	ota.EXPECT().DeleteObjectTypeStatusByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	vbs.EXPECT().DeleteConceptDatasetDocumentByID(gomock.Any(), gomock.Any()).Return(nil)
+	vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(),
+		propertyDocumentsFilter("kn1", interfaces.DRAFT_BRANCH, []string{"ot1"})).Return(nil)
 	cga.EXPECT().DeleteObjectTypesFromGroup(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	smock.ExpectCommit()
 

@@ -11,7 +11,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +24,11 @@ import (
 
 	bknsdk "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/bkn-specification/bkn"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/condition"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/model_factory"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/vega_backend"
 )
 
@@ -358,6 +362,12 @@ func (cs *ConceptSyncer) handleObjectTypes(ctx context.Context, knID string,
 		return []*interfaces.ObjectType{}, false, err
 	}
 
+	// Property documents of the object types whose own document is current. Those of the
+	// object types just written were written with them.
+	if err := cs.syncPropertyIndex(ctx, knID, branch, objectTypesInDB, add_list); err != nil {
+		return []*interfaces.ObjectType{}, false, err
+	}
+
 	arrObjectTypes := make([]*interfaces.ObjectType, 0, len(objectTypesInDB))
 	for _, otInDB := range objectTypesInDB {
 		arrObjectTypes = append(arrObjectTypes, otInDB)
@@ -684,7 +694,98 @@ func (cs *ConceptSyncer) insertDatasetDataForObjectTypes(ctx context.Context, ob
 		}
 	}
 
+	if err := object_type.WritePropertyIndex(conceptSyncVegaContext(ctx), cs.vbs, cs.propertyEmbedder(), objectTypes); err != nil {
+		logger.Errorf("WritePropertyIndex error: %s", err.Error())
+		return err
+	}
 	return nil
+}
+
+// propertyEmbedder embeds property documents with the default small model, or is nil when it is
+// not enabled.
+func (cs *ConceptSyncer) propertyEmbedder() object_type.EmbedFunc {
+	if !cs.appSetting.ServerSetting.DefaultSmallModelEnabled {
+		return nil
+	}
+	return func(ctx context.Context, texts []string) ([]*cond.VectorResp, error) {
+		model, err := cs.getDefaultModel(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return cs.mfs.GetVector(ctx, model, texts)
+	}
+}
+
+// syncPropertyIndex rewrites the property documents of the object types of one branch whose
+// documents are missing or older than the object type, leaving out those in written, whose
+// documents were just written. It fills in the property documents of the object types indexed
+// before property documents existed, and repairs a property write that failed.
+func (cs *ConceptSyncer) syncPropertyIndex(ctx context.Context, knID, branch string,
+	objectTypes map[string]*interfaces.ObjectType, written []*interfaces.ObjectType) error {
+	skip := make(map[string]bool, len(written))
+	for _, objectType := range written {
+		skip[objectType.OTID] = true
+	}
+	candidates := []*interfaces.ObjectType{}
+	for _, otID := range slices.Sorted(maps.Keys(objectTypes)) {
+		objectType := objectTypes[otID]
+		if !skip[otID] && len(object_type.PropertyDocumentIDs(objectType)) > 0 {
+			candidates = append(candidates, objectType)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	indexed, err := cs.getPropertyIndexTimesByKnID(ctx, knID, branch)
+	if err != nil {
+		return err
+	}
+	stale := []*interfaces.ObjectType{}
+	for _, objectType := range candidates {
+		times, ok := indexed[objectType.OTID]
+		if !ok || len(times) != 1 || !times[objectType.UpdateTime] {
+			stale = append(stale, objectType)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	logger.Debugf("Need rewrite property documents of (%d) object types of %s %s", len(stale), knID, branch)
+	return object_type.WritePropertyIndex(conceptSyncVegaContext(ctx), cs.vbs, cs.propertyEmbedder(), stale)
+}
+
+// getPropertyIndexTimesByKnID reads the update_time each property document of one branch carries,
+// by object type. An object type whose documents were all written together has one.
+func (cs *ConceptSyncer) getPropertyIndexTimesByKnID(ctx context.Context, knID, branch string) (map[string]map[int64]bool, error) {
+	filterCondition := map[string]any{
+		"operation": "and",
+		"sub_conditions": []map[string]any{
+			{"field": "kn_id", "operation": "==", "value": knID, "value_from": "const"},
+			{"field": "branch", "operation": "==", "value": branch, "value_from": "const"},
+			{"field": "module_type", "operation": "==", "value": interfaces.MODULE_TYPE_DATA_PROPERTY, "value_from": "const"},
+		},
+	}
+	entries, err := cs.queryAllDatasetEntries(ctx, filterCondition, "object_type_id", "update_time")
+	if err != nil {
+		return nil, err
+	}
+	times := map[string]map[int64]bool{}
+	for _, entry := range entries {
+		otID, _ := entry["object_type_id"].(string)
+		if otID == "" {
+			continue
+		}
+		var updateTime int64
+		if err := mapstructure.WeakDecode(entry["update_time"], &updateTime); err != nil {
+			return nil, err
+		}
+		if times[otID] == nil {
+			times[otID] = map[int64]bool{}
+		}
+		times[otID][updateTime] = true
+	}
+	return times, nil
 }
 
 func (cs *ConceptSyncer) insertDatasetDataForActionTypes(ctx context.Context, actionTypes []*interfaces.ActionType) error {
@@ -987,11 +1088,15 @@ func conceptSyncVegaContext(ctx context.Context) context.Context {
 	})
 }
 
-func (cs *ConceptSyncer) queryAllDatasetEntries(ctx context.Context, filterCondition map[string]any) ([]map[string]any, error) {
+// queryAllDatasetEntries reads every entry matching filterCondition, with outputFields only when
+// some are given.
+func (cs *ConceptSyncer) queryAllDatasetEntries(ctx context.Context, filterCondition map[string]any,
+	outputFields ...string) ([]map[string]any, error) {
 	params := &interfaces.ResourceDataQueryParams{
 		FilterCondition: filterCondition,
 		Sort:            []*interfaces.SortParams{{Field: "id", Direction: "asc"}},
 		Paging:          interfaces.ResourceDataPagingRequest{Mode: "cursor", Limit: conceptSyncPageLimit},
+		OutputFields:    outputFields,
 	}
 	entries := make([]map[string]any, 0)
 	for {

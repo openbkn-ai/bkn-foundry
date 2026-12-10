@@ -203,6 +203,11 @@ paths:
         匹配不到的 ID 原样回填在 `missing` 里，不报错。属性的 `display_name`
         （纯 UI 标签）在本接口也会被去掉。
 
+        **`fields` 只取指定属性**：和 `ids` 一起传时，每个对象类只保留名称（精确匹配）在 `fields`
+        里的数据属性与逻辑属性，`primary_keys` 不变。用来补取 `search_schema` 在宽对象类上省略的属性
+        （`omitted_data_properties`）。对象类没有、或当前账号看不到的属性名列在 `missing_fields`，
+        两种情况不区分。不传 `ids` 时 `fields` 无效。
+
         **不传 `ids` 就是列举对象类索引**：按名称升序返回一页，每条只有
         `id` / `name` / `comment` / `tags` / `data_source`，**没有 `data_properties`、
         `logic_properties`**，`comment` 只保留前 120 个字符。`limit` 默认 50、上限 200，响应带
@@ -490,6 +495,13 @@ components:
           description: |
             要下钻的对象类 ID 列表（取自 `get_kn_detail` 或本接口的列举模式）。也接受
             名称作为兜底匹配。**留空即切换到列举模式**，不再返回 400。
+        fields:
+          type: array
+          items:
+            type: string
+          description: |
+            只返回这些属性（数据属性或逻辑属性，按名称精确匹配），`primary_keys` 不变。仅在传了
+            `ids` 时有效；不传返回全部属性。没有或看不到的属性名列在响应的 `missing_fields`。
         offset:
           type: integer
           minimum: 0
@@ -613,6 +625,18 @@ components:
           items:
             type: string
           description: 请求里没匹配到任何对象类的 ID；全部命中时该字段不返回。
+        missing_fields:
+          type: array
+          items:
+            type: object
+            properties:
+              object_type_id:
+                type: string
+              name:
+                type: string
+          description: |
+            请求的 `fields` 里，某个对象类没有、或当前账号看不到的属性名，按对象类列出。全部找到
+            或没传 `fields` 时该字段不返回。
         total_count:
           type: integer
           description: |

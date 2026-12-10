@@ -139,8 +139,11 @@ const (
 	MAIN_BRANCH = "main"
 
 	// Module types.
-	MODULE_TYPE_KN                     = "knowledge_network"
-	MODULE_TYPE_OBJECT_TYPE            = "object_type"
+	MODULE_TYPE_KN          = "knowledge_network"
+	MODULE_TYPE_OBJECT_TYPE = "object_type"
+	// MODULE_TYPE_DATA_PROPERTY marks the concept index document of one data property of an
+	// object type; see object_type.WritePropertyIndex.
+	MODULE_TYPE_DATA_PROPERTY          = "data_property"
 	MODULE_TYPE_RELATION_TYPE          = "relation_type"
 	MODULE_TYPE_ACTION_TYPE            = "action_type"
 	MODULE_TYPE_CONCEPT_GROUP          = "concept_group"

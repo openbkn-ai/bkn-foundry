@@ -1404,3 +1404,73 @@ func (r *restHandler) SearchObjectTypes(c *gin.Context, visitor hydra.Visitor) {
 	logger.Debug("Handler SearchObjectTypes Success")
 	rest.ReplyOK(c, http.StatusOK, result)
 }
+
+// SearchObjectTypePropertiesByIn finds the data properties of some object types a query is about
+// (internal). Context Loader uses it to give a wide object type's relevant properties in full.
+func (r *restHandler) SearchObjectTypePropertiesByIn(c *gin.Context) {
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
+
+	v := visitor.GenerateVisitor(c)
+	ctx = context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: v.ID, Type: string(v.Type)})
+	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
+
+	knID := c.Param("kn_id")
+	branch, branchOK := r.searchBranch(&ctx, c, knID)
+	if !branchOK {
+		return
+	}
+	span.SetAttributes(attr.Key("kn_id").String(knID), attr.Key("branch").String(branch))
+
+	reply := func(httpErr *httperrors.HTTPError) {
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+	}
+	invalid := func(details string) {
+		reply(httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+			WithErrorDetails(details))
+	}
+
+	query := interfaces.PropertySearchQuery{}
+	if err := c.ShouldBindJSON(&query); err != nil {
+		invalid(err.Error())
+		return
+	}
+	query.KNID, query.Branch = knID, branch
+	query.Query = strings.TrimSpace(query.Query)
+	switch {
+	case query.Query == "":
+		invalid("query is required")
+		return
+	case len(query.ObjectTypeIDs) == 0:
+		invalid("object_type_ids is required")
+		return
+	case len(query.ObjectTypeIDs) > interfaces.PropertySearchMaxObjectTypes:
+		invalid(fmt.Sprintf("object_type_ids takes at most %d ids", interfaces.PropertySearchMaxObjectTypes))
+		return
+	case query.LimitPerObject < 0 || query.LimitPerObject > interfaces.PropertySearchMaxLimitPerObject:
+		invalid(fmt.Sprintf("limit_per_object must be between 1 and %d", interfaces.PropertySearchMaxLimitPerObject))
+		return
+	}
+	if query.LimitPerObject == 0 {
+		query.LimitPerObject = interfaces.PropertySearchDefaultLimitPerObject
+	}
+
+	_, exist, err := r.kns.CheckKNExistByID(ctx, knID, branch)
+	if err != nil {
+		reply(err.(*httperrors.HTTPError))
+		return
+	}
+	if !exist {
+		reply(httperrors.NewHTTPError(ctx, http.StatusNotFound, berrors.BknBackend_KnowledgeNetwork_NotFound))
+		return
+	}
+
+	result, err := r.ots.SearchObjectTypeProperties(ctx, &query)
+	if err != nil {
+		reply(err.(*httperrors.HTTPError))
+		return
+	}
+	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
+	rest.ReplyOK(c, http.StatusOK, result)
+}
