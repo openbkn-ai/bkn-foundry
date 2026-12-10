@@ -86,7 +86,15 @@ WHERE t.team_name = 'Brazil'
 RETURN count(*) AS goals
 ```
 
-- A path may take several hops. A relationship is written `-[:R]->`, `<-[:R]-`, or undirected `-[:R]-`, and names exactly one relation type. A node names exactly one object type where its variable first appears.
+- A path may take several hops. A relationship is written `-[:R]->`, `<-[:R]-`, or undirected `-[:R]-`, and names its relation type. A node names exactly one object type where its variable first appears.
+- **A relationship may name several relation types** separated by `|`, as in `-[:rel_matches_home_team|rel_matches_away_team]->`, matching any of them: the query reads each relation type and puts the rows they match together, so two nodes linked under both are two rows, and grouping, aggregates, DISTINCT, ORDER BY, SKIP and LIMIT apply to all of the rows together. A relationship variable such as `r` is the relationship of the type that matched its row. A listed relation type that cannot connect the two nodes the way the pattern reads it matches nothing, and only none connecting is an error; one written twice counts once. A query's relationships may make at most 20 choices of relation types between them (an OPTIONAL MATCH's counts one more: none of them found).
+
+```cypher
+MATCH (m:matches)-[:rel_matches_home_team|rel_matches_away_team]->(t:teams {team_code: 'PRT'})
+RETURN m.tournament_id AS cup, count(m) AS played
+ORDER BY cup DESC LIMIT 3
+```
+
 - The exception: a relationship without a type, `-[]-` with no variable, is accepted only to count neighbours (degree), as in `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`: it runs once per relation type that reaches t and adds the counts up; the neighbour may leave its label out and appears only in `count(y)` or `count(y.property)` (or `count(*)` under MATCH), never returned, filtered or counted DISTINCT; it sorts by returned columns only, cannot be combined with WITH or UNION, and reads at most 20 relation types.
 - A node may carry inline properties, `(t:teams {team_name: 'Brazil'})`, which mean the same equalities in WHERE.
 - **A variable written twice is the same node.** Several comma-separated paths, or several MATCH clauses, describe one shape: two paths that share a variable meet at that node, and paths that share none combine pairwise. When two parts are neither connected nor narrowed by any condition (every row of one table against every row of another), the query is refused (`Unsupported`); connect them with a relation type or an equality such as `a.code = b.code`, or add a condition to one side, as in `(c:Customer {code: 'A'})`.
@@ -115,6 +123,8 @@ When nothing matches, the row stays and the optional side's columns are null, so
 - OPTIONAL MATCH cannot be the first reading clause of the query; a MATCH must come before it.
 - One OPTIONAL MATCH writes one relationship and introduces one new node, attached to a node an earlier clause found.
 - What it introduces may not be required again by a later MATCH or by the query's WHERE, which would drop the rows it kept.
+
+With several relation types on its relationship (`OPTIONAL MATCH (t)<-[:rel_matches_home_team|rel_matches_away_team]-(m:matches)`), a row gains no null row while any of them matches; only when none does is the row kept with the optional side null. The new node's object type then needs a primary key.
 
 ---
 
@@ -154,7 +164,7 @@ ORDER BY goals DESC LIMIT 10
 
 - **Properties**, optionally renamed with `AS`. Without an alias the column is named after what was written, as in `t.team_name`.
 - **`DISTINCT`** removes duplicate rows.
-- **Aggregates**: `count`, `sum`, `avg`, `min` and `max`, each also in its `DISTINCT` form, plus `count(*)`. `count(n)` counts the rows where node n was found; `count(DISTINCT n)` counts distinct objects by primary key, by all its properties together when it has several; an object type without a primary key cannot be counted this way. `count(r)` counts relationship r: every row of a MATCH holds one, so it equals `count(*)` there, and in an OPTIONAL MATCH a row with no relationship found is not counted (the object type of the node that clause introduces needs a primary key). `count(DISTINCT r)` counts each pair of objects once, by both ends' primary keys, so both object types need one.
+- **Aggregates**: `count`, `sum`, `avg`, `min` and `max`, each also in its `DISTINCT` form, plus `count(*)`. `count(n)` counts the rows where node n was found; `count(DISTINCT n)` counts distinct objects by primary key, by all its properties together when it has several; an object type without a primary key cannot be counted this way. `count(r)` counts relationship r: every row of a MATCH holds one, so it equals `count(*)` there, and in an OPTIONAL MATCH a row with no relationship found is not counted (the object type of the node that clause introduces needs a primary key). `count(DISTINCT r)` counts each pair of objects once, by both ends' primary keys (once per relation type when the relationship names several), so both object types need one.
 - **There is no GROUP BY.** Returning an aggregate groups by every other returned column. Writing GROUP BY is a syntax error.
 - **Arithmetic** `+ - * / %` with parentheses, as in `count(*) * 2`, `sum(o.price * o.qty)` or `count(o.x) * 1.0 / count(*)`.
   - Dividing two integers is refused: Cypher drops the remainder, and SQL databases do not agree on it. Multiply one side by `1.0` for a fractional result.
@@ -416,6 +426,7 @@ Only the basic forms are available there:
 | Form | On datasets and indexes |
 | --- | --- |
 | MATCH, multi-hop relationships, OPTIONAL MATCH | Yes |
+| A relationship of several relation types, `-[:A|B]->` | Yes |
 | Relations that link their ends through a link table, common in networks built from a knowledge base | Yes in MATCH; no in OPTIONAL MATCH, refused naming the relation type |
 | WHERE conditions (comparisons, IN, string matching, IS NULL, arithmetic) | Yes |
 | Returning properties, aggregates (count, sum, avg, min, max), ORDER BY / SKIP / LIMIT | Yes |

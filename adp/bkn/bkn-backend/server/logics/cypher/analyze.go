@@ -8,6 +8,7 @@ package cypher
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -658,16 +659,22 @@ func analyzeRelationship(ctx parsing.IOC_RelationshipPatternContext) (*EdgeRef, 
 		// -[]- : a relationship of any type; see expandUntyped.
 		return edge, nil
 	}
-	names := types.AllOC_RelTypeName()
-	if len(names) != 1 {
-		return nil, unsupportedf(detail, "alternative relationship types",
-			"a relationship maps to exactly one relation type, got %d", len(names))
+	// -[:A|B]-> is a relationship of either type. A type written twice is one
+	// choice, as openCypher reads it.
+	var written []string
+	for _, name := range types.AllOC_RelTypeName() {
+		relationshipType, err := namedIdentifier(name, "relationship type")
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(written, relationshipType) {
+			written = append(written, relationshipType)
+		}
 	}
-	relationshipType, err := namedIdentifier(names[0], "relationship type")
-	if err != nil {
-		return nil, err
+	edge.Type = written[0]
+	if len(written) > 1 {
+		edge.Alternatives = written
 	}
-	edge.Type = relationshipType
 	return edge, nil
 }
 

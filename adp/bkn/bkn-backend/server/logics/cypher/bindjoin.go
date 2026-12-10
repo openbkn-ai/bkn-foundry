@@ -908,6 +908,18 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		// wrong result, such as the groups rather than their totals.
 		return nil, nil, fmt.Errorf("the bind-join executor does not run this query; the SQL path does")
 	}
+	if len(plan.Branches) > 0 {
+		rows, err := runBranches(ctx, plan, schema, read, limits)
+		if err != nil {
+			return nil, nil, err
+		}
+		plan = markConditionValueDates(plan, dateColumnCheck(plan, schema))
+		entries, _, err := finishRows(plan, rows, defaultLimit, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		return bindJoinColumns(plan, schema, entries), entries, nil
+	}
 	plan = throughBackings(plan)
 	plan, err := resolveSemiJoins(ctx, plan, schema, read, limits)
 	if err != nil {
@@ -928,6 +940,50 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		return nil, nil, err
 	}
 	return bindJoinColumns(plan, schema, entries), entries, nil
+}
+
+// runBranches matches the pattern of a branched plan: each branch as a query
+// of its own, sharing one read budget, its rows read as rows of the plan's
+// tables with the branch's number on the first.
+func runBranches(ctx context.Context, plan *Plan, schema *Schema, read dataReader,
+	limits bindJoinLimits) ([]binding, error) {
+	var rows []binding
+	var spent int64
+	for index, branch := range plan.Branches {
+		matched := throughBackings(branch.Plan)
+		matched, err := resolveSemiJoins(ctx, matched, schema, read, limits)
+		if err != nil {
+			return nil, err
+		}
+		matched = markConditionValueDates(matched, dateColumnCheck(matched, schema))
+		executor, err := newBindJoinExecutor(matched, schema, read, limits)
+		if err != nil {
+			return nil, err
+		}
+		executor.rowsRead.Store(spent)
+		found, err := executor.run(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spent = executor.rowsRead.Load()
+		if len(rows)+len(found) > limits.maxRows {
+			return nil, &ReadBudgetError{Limit: limits.maxRows}
+		}
+		for _, local := range found {
+			row := make(binding, len(plan.Tables))
+			for table, values := range local {
+				row[branch.Tables[table]] = values
+			}
+			first := make(map[string]any, len(row[0])+1)
+			for column, value := range row[0] {
+				first[column] = value
+			}
+			first[branchColumn] = index
+			row[0] = first
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
 }
 
 // throughBackings writes each join over an indirect relation as the two inner

@@ -52,6 +52,16 @@
       "en": "variable[^.]{0,60}alias (?:the node|it) is returned as"
     },
     {
+      "name": "a relationship may name several relation types, matching any of them",
+      "zh": "`?\\|`?\\s*写多个[^。]{0,80}任一",
+      "en": "several relation types\\W{0,4}\\s*separated by\\s*`?\\|`?[^.]{0,90}any of them"
+    },
+    {
+      "name": "two nodes linked under two of those relation types are two rows",
+      "zh": "两种关系算两行",
+      "en": "linked under both are two rows"
+    },
+    {
       "name": "a relationship without a type only counts neighbours",
       "zh": "不写关系类的[^。]{0,40}只能用来数邻居",
       "en": "relationship without a type[^.]{0,60}only to count neighbours"

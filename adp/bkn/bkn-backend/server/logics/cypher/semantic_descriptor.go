@@ -207,8 +207,9 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 		descriptor.LimitSource = "explicit"
 	}
 	for index, table := range plan.Tables {
-		if table.Backing {
-			// Part of the relation that reads it, recorded under Relations.
+		if table.Backing || table.BranchOnly {
+			// Part of the relation that reads it, recorded under Relations;
+			// or what only one branch reads to find the query's relations.
 			continue
 		}
 		if strings.TrimSpace(table.ObjectTypeID) == "" {
@@ -231,12 +232,19 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 		case Undirected:
 			direction = "undirected"
 		}
-		descriptor.Relations = append(descriptor.Relations, SemanticQueryRelation{
-			RelationRef: "relation:" + plan.NetworkID + ":" + relation.RelationTypeID,
-			SourceAlias: semanticAlias(plan.Tables[source], source),
-			TargetAlias: semanticAlias(plan.Tables[target], target), Direction: direction,
-			Optional: relation.Optional,
-		})
+		// A relationship of several relation types is recorded once for each.
+		relationTypes := relation.Alternatives
+		if len(relationTypes) == 0 {
+			relationTypes = []string{relation.RelationTypeID}
+		}
+		for _, relationTypeID := range relationTypes {
+			descriptor.Relations = append(descriptor.Relations, SemanticQueryRelation{
+				RelationRef: "relation:" + plan.NetworkID + ":" + relationTypeID,
+				SourceAlias: semanticAlias(plan.Tables[source], source),
+				TargetAlias: semanticAlias(plan.Tables[target], target), Direction: direction,
+				Optional: relation.Optional,
+			})
+		}
 	}
 	if err := appendSemanticPredicates(descriptor, plan, plan.Where, ""); err != nil {
 		return nil, err
@@ -665,7 +673,7 @@ func appendSemanticSemiJoin(descriptor *SemanticQueryDescriptor, plan *Plan, joi
 
 // semanticGraphKind names what a graph value is.
 func semanticGraphKind(value PlanGraph) string {
-	switch value.(type) {
+	switch node := value.(type) {
 	case PlanNodeValue:
 		return "node"
 	case PlanRelationValue:
@@ -678,6 +686,8 @@ func semanticGraphKind(value PlanGraph) string {
 		return "map"
 	case PlanGraphCollect:
 		return "collect"
+	case PlanGraphChoice:
+		return semanticGraphKind(node.Values[0])
 	default:
 		return "graph"
 	}
@@ -719,6 +729,10 @@ func semanticGraphRefs(plan *Plan, value PlanGraph) ([]string, []string) {
 			}
 		case PlanGraphCollect:
 			walk(node.Argument)
+		case PlanGraphChoice:
+			for _, choice := range node.Values {
+				walk(choice)
+			}
 		}
 	}
 	walk(value)

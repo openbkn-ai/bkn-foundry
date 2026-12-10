@@ -86,7 +86,15 @@ WHERE t.team_name = 'Brazil'
 RETURN count(*) AS goals
 ```
 
-- 一条路径可以有多跳；关系可以写成 `-[:R]->`、`<-[:R]-`，或无向的 `-[:R]-`。每条关系必须写明且只写一个关系类，每个节点第一次出现时必须写明且只写一个对象类。
+- 一条路径可以有多跳；关系可以写成 `-[:R]->`、`<-[:R]-`，或无向的 `-[:R]-`。每条关系必须写明关系类，每个节点第一次出现时必须写明且只写一个对象类。
+- **一条关系可以写多个关系类**，用 `|` 写多个，如 `-[:rel_matches_home_team|rel_matches_away_team]->`，匹配其中任一：按每个关系类各查一遍，再把各自匹配到的行合在一起，两端同时有两种关系算两行；分组、聚合、DISTINCT、ORDER BY、SKIP、LIMIT 都作用在合起来的整体上。关系变量（如 `r`）返回的是这一行实际匹配上的那种关系。列出的关系类里，连不上这两端（或方向不符）的不参与匹配，一个都连不上才报错；同一个关系类写两遍只算一次。一条查询里各关系的关系类组合最多 20 种（OPTIONAL MATCH 里的这种关系还要多算一种「都没匹配上」）。
+
+```cypher
+MATCH (m:matches)-[:rel_matches_home_team|rel_matches_away_team]->(t:teams {team_code: 'PRT'})
+RETURN m.tournament_id AS cup, count(m) AS played
+ORDER BY cup DESC LIMIT 3
+```
+
 - 例外：不写关系类的 `-[]-`（不能带变量）只能用来数邻居（度数），如 `OPTIONAL MATCH (t)-[]-(y) RETURN t.id AS id, count(y) AS degree`：按能连到 t 的每个关系类各查一次再把计数相加；邻居可不写标签，只能出现在 `count(y)` 或 `count(y.属性)` 里（MATCH 下还可用 `count(*)`），不能被返回、过滤或用 DISTINCT 计数；排序只能按返回的列，不能与 WITH、UNION 同用，最多读 20 个关系类。
 - 节点可以带内联属性 `(t:teams {team_name: 'Brazil'})`，等价于 WHERE 里的相等条件。
 - **同名变量指同一个节点**。可以用逗号写多条路径，也可以写多个 MATCH，它们描述的是同一个形状；两条路径共享一个变量就是在这个节点处相交，不共享变量则两两组合。只要有两部分既没连起来、又都没有任何条件限制（结果是两张表所有行的两两组合），查询就会被拒（`Unsupported`）；用关系类或 `a.code = b.code` 这类相等条件连起来，或者给其中一边加条件，比如 `(c:Customer {code: 'A'})`。
@@ -115,6 +123,8 @@ ORDER BY goals, team LIMIT 5
 - OPTIONAL MATCH 不能是查询的第一个读取子句，前面必须有 MATCH；
 - 一个 OPTIONAL MATCH 只写一条关系，只引入一个新节点，挂在前面已经找到的节点上；
 - 它引入的节点，不能再被后面的 MATCH 或查询的 WHERE 要求，否则保留下来的行又会被删掉。
+
+关系写多个关系类时（`OPTIONAL MATCH (t)<-[:rel_matches_home_team|rel_matches_away_team]-(m:matches)`），只要有一个关系类匹配上，就不会多出空值行；一个都没匹配上，才保留一行、可选侧为 null。这时新节点的对象类要有主键。
 
 ---
 
@@ -154,7 +164,7 @@ ORDER BY goals DESC LIMIT 10
 
 - **属性**，可以用 `AS` 起别名；不起别名时，列名就是写下的原文，如 `t.team_name`。
 - **`DISTINCT`** 去重。
-- **聚合**：`count`、`sum`、`avg`、`min`、`max`，以及各自的 `DISTINCT` 形式和 `count(*)`。`count(n)` 统计找到节点 n 的行数；`count(DISTINCT n)` 按主键统计不同对象的个数，主键有多个属性时按它们的组合区分，对象类没有主键时不能用。`count(r)` 统计关系 r 的条数：MATCH 里每行都有一条，等同 `count(*)`；OPTIONAL MATCH 里没找到关系的行不计（这时它引入的节点所属对象类须有主键）。`count(DISTINCT r)` 按两端对象的主键组合去重，同一对对象只算一条，两端对象类都须有主键。
+- **聚合**：`count`、`sum`、`avg`、`min`、`max`，以及各自的 `DISTINCT` 形式和 `count(*)`。`count(n)` 统计找到节点 n 的行数；`count(DISTINCT n)` 按主键统计不同对象的个数，主键有多个属性时按它们的组合区分，对象类没有主键时不能用。`count(r)` 统计关系 r 的条数：MATCH 里每行都有一条，等同 `count(*)`；OPTIONAL MATCH 里没找到关系的行不计（这时它引入的节点所属对象类须有主键）。`count(DISTINCT r)` 按两端对象的主键组合去重，同一对对象只算一条（关系写了多个关系类时按关系类分开算），两端对象类都须有主键。
 - **没有 GROUP BY**：只要返回了聚合，就按 RETURN 里其余各列分组。写 GROUP BY 会报语法错误。
 - **算术** `+ - * / %`，可以加括号，如 `count(*) * 2`、`sum(o.price * o.qty)`、`count(o.x) * 1.0 / count(*)`。
   - 两个整数相除会被拒绝：Cypher 会丢掉余数，而各个 SQL 库的做法不一致。要小数结果，把一边乘 `1.0`。
@@ -416,6 +426,7 @@ RETURN h AS source, '主场结果' AS relationType,
 | 写法 | 数据集和索引上 |
 | --- | --- |
 | MATCH、多跳关系、OPTIONAL MATCH | 支持 |
+| 一条关系写多个关系类 `-[:A|B]->` | 支持 |
 | 经关联表（link table）连接两端的关系，知识库构建的网络里常见 | MATCH 里支持；OPTIONAL MATCH 里不支持，会被拒并点名这个关系类 |
 | WHERE 条件（比较、IN、字符串匹配、IS NULL、算术） | 支持 |
 | RETURN 属性、聚合（count、sum、avg、min、max）、ORDER BY / SKIP / LIMIT | 支持 |

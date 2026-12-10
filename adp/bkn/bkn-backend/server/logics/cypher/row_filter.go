@@ -8,6 +8,7 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -36,10 +37,17 @@ func (s *cypherQueryService) applyRowFilters(ctx context.Context, knID string,
 		}
 		subFiltered = append(subFiltered, types...)
 	}
-	if len(plan.Tables) == 0 {
+	if len(plan.Tables) == 0 || len(plan.Branches) > 0 {
 		// A plan made only of others, as an intersection of two lists is,
-		// is filtered in them.
-		return subFiltered, nil
+		// is filtered in them; so is a branched plan, whose branches read
+		// its rows, each the same object types.
+		var filtered []string
+		for _, objectTypeID := range subFiltered {
+			if !slices.Contains(filtered, objectTypeID) {
+				filtered = append(filtered, objectTypeID)
+			}
+		}
+		return filtered, nil
 	}
 	refs := make([]string, 0, len(plan.Tables))
 	seen := make(map[string]struct{}, len(plan.Tables))
