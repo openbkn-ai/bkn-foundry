@@ -115,6 +115,17 @@ func TestPermissionProjectionRoleAndNetworkBoundary(t *testing.T) {
 	if len(result.Entries) != 1 || len(result.Entries[0].Operations) != 1 || result.Entries[0].Operations[0] != "view_detail" {
 		t.Fatalf("result = %s", w.Body.String())
 	}
+	for _, resourceType := range []string{"concept_group", "risk_type"} {
+		seedCatalogOps(t, db, resourceType, "view_detail")
+		body["resources"] = []map[string]string{{"type": resourceType, "id": "kn-1/child"}}
+		if w := adminReq(t, r, http.MethodPost, path, body); w.Code != http.StatusOK {
+			t.Fatalf("%s projection = %d %s", resourceType, w.Code, w.Body.String())
+		}
+		body["resources"] = []map[string]string{{"type": resourceType, "id": "other/child"}}
+		if w := adminReq(t, r, http.MethodPost, path, body); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s cross-network projection = %d %s", resourceType, w.Code, w.Body.String())
+		}
+	}
 	body["resources"] = []map[string]string{{"type": "object_type", "id": "other/orders"}}
 	if w := adminReq(t, r, http.MethodPost, path, body); w.Code != http.StatusBadRequest {
 		t.Fatalf("cross network = %d", w.Code)

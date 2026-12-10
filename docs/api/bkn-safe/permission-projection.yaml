@@ -42,7 +42,7 @@ paths:
                     properties:
                       type:
                         type: string
-                        enum: [knowledge_network, object_type, relation_type, action_type, metric]
+                        enum: [knowledge_network, concept_group, object_type, relation_type, action_type, metric, risk_type]
                       id:
                         type: string
                         description: Concrete resource within network_id; child resources use network/resource.

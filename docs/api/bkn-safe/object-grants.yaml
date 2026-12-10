@@ -231,14 +231,17 @@ paths:
         '500': {$ref: '#/components/responses/InternalError'}
     post:
       operationId: setDelegatedObjectGrant
-      summary: Replace the caller's owner-delegated Professional allow set
+      summary: Replace the caller's owner-delegated Professional operation set
       description: |
         The caller must have a final `authorize` decision on the management
         root, a final view decision on the target resource, and every requested
         operation including its direct runtime requirements. The target may be
-        an enabled user or a custom role. Delegates cannot write deny or
-        authorize, target the public accessor, or change admin, system, legacy,
-        bundle, or an owner-delegated source created by a different user.
+        an enabled user or a custom role. Delegates may write deny on a
+        knowledge network or its registered child resources. Delegates cannot
+        write authorize, target the public accessor, or change admin, system,
+        legacy, bundle, or another caller's owner-delegated source.
+        A delegated view deny that targets the caller or an inherited role
+        of the caller returns 403 with reason delegated_self_view_deny.
         Revoking the caller's later authority prevents new writes but leaves
         previously issued grants effective.
       requestBody:
@@ -256,10 +259,10 @@ paths:
       operationId: revokeDelegatedObjectGrant
       summary: Revoke one owner-delegated Professional grant
       description: |
-        Only an existing `professional_rule` allow written through
-        `owner_delegate` by the caller can establish delegated revoke authority.
-        A missing or protected stable ID returns 403 rather than revealing its
-        lifecycle.
+        Delegates can revoke their own Professional allows and their own
+        owner-delegated Professional denies on a knowledge network or its
+        registered children. A missing or protected stable ID returns 403
+        rather than revealing its lifecycle.
       requestBody:
         required: true
         content:
@@ -275,7 +278,7 @@ paths:
     post:
       operationId: revokeDelegatedObjectGrantBatch
       summary: Atomically revoke caller-owned owner-delegated grants
-      description: All selected records must be ordinary Professional allows created by the caller.
+      description: Every selected source must satisfy the same authority checks as single-grant revocation.
       requestBody:
         required: true
         content:
