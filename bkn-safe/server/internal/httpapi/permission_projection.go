@@ -69,7 +69,7 @@ func registerPermissionProjection(g *gin.RouterGroup, e *authz.Enforcer, db *gor
 		for _, ref := range req.Resources {
 			valid := ref.Type == "knowledge_network" && ref.ID == req.NetworkID
 			switch ref.Type {
-			case "object_type", "relation_type", "action_type", "metric":
+			case "object_type", "relation_type", "action_type", "metric", "concept_group", "risk_type":
 				valid = strings.HasPrefix(ref.ID, req.NetworkID+"/")
 			}
 			if !valid || !isConcreteResourceID(ref.ID) {

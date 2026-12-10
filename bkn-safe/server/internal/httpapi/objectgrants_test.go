@@ -1042,6 +1042,30 @@ func TestObjectGrantsUseKnowledgeNetworkAsChildAuthorizationRoot(t *testing.T) {
 		t.Fatalf("specific child allow did not override parent deny: allowed=%v err=%v", allowed, err)
 	}
 
+	if w := tokReq(t, r, http.MethodPost, "/api/safe/v1/me/object-grants", map[string]any{
+		"accessor_id": "u-mate",
+		"resource":    map[string]any{"type": "object_type", "id": "kn-mine/order"},
+		"operations":  []string{"query_data"},
+		"effect":      authz.EffectDeny,
+	}, "u-owner"); w.Code != http.StatusNoContent {
+		t.Fatalf("delegated child deny = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if allowed, err := e.Check("u-mate", "object_type", "kn-mine/order", "query_data"); err != nil || allowed {
+		t.Fatalf("delegated child deny did not take effect: allowed=%v err=%v", allowed, err)
+	}
+	denyID := oneGrantID(t, e, authz.PolicyFilter{
+		AccessorID: "u-mate", Object: "object_type:kn-mine/order",
+		Operation: "query_data", Effect: authz.EffectDeny,
+	})
+	if w := tokReq(t, r, http.MethodDelete, "/api/safe/v1/me/object-grants", map[string]any{
+		"grant_id": denyID,
+	}, "u-owner"); w.Code != http.StatusNoContent {
+		t.Fatalf("delegated child deny revoke = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if allowed, err := e.Check("u-mate", "object_type", "kn-mine/order", "query_data"); err != nil || !allowed {
+		t.Fatalf("separate allow was not restored: allowed=%v err=%v", allowed, err)
+	}
+
 	if err := db.Create(&model.ResourceParent{
 		ResourceTypeID: "object_type", ResourceID: "kn-mine/hidden",
 		ParentTypeID: "knowledge_network", ParentID: "kn-mine",
@@ -1089,6 +1113,38 @@ func TestObjectGrantsUseKnowledgeNetworkAsChildAuthorizationRoot(t *testing.T) {
 		"operations":  []string{"authorize"},
 	}); w.Code != http.StatusNoContent {
 		t.Fatalf("platform-managed root authorize = %d %s; want 204", w.Code, w.Body.String())
+	}
+}
+
+func TestObjectGrantsDelegatedDenyKeepsOperatorView(t *testing.T) {
+	r, e, db := ownerGrantFixtureWithDB(t)
+	for _, roleID := range []string{"owner-role", "parent-role"} {
+		if err := db.Create(&model.Role{ID: roleID, Name: roleID, Source: model.RoleSourceCustom}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.AssignRole("u-owner", "owner-role"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AssignRole("owner-role", "parent-role"); err != nil {
+		t.Fatal(err)
+	}
+	for _, subject := range []struct{ id, kind string }{
+		{"u-owner", "user"}, {"owner-role", "role"}, {"parent-role", "role"},
+	} {
+		t.Run(subject.id, func(t *testing.T) {
+			w := tokReq(t, r, http.MethodPost, "/api/safe/v1/me/object-grants", map[string]any{
+				"accessor_id": subject.id, "accessor_type": subject.kind,
+				"resource":   map[string]any{"type": "knowledge_network", "id": "kn-mine"},
+				"operations": []string{"view_detail"}, "effect": authz.EffectDeny,
+			}, "u-owner")
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "delegated_self_view_deny") {
+				t.Fatalf("self view deny = %d %s; want a lockout-specific 403", w.Code, w.Body.String())
+			}
+			if ok, err := e.Check("u-owner", "knowledge_network", "kn-mine", "view_detail"); err != nil || !ok {
+				t.Fatalf("operator lost view: allowed=%v err=%v", ok, err)
+			}
+		})
 	}
 }
 
@@ -1150,10 +1206,17 @@ func TestObjectGrantsDisabledOwnerCannotWrite(t *testing.T) {
 
 // The two limits on a delegate, and the boundary of what it owns.
 func TestObjectGrantsOwnerLimits(t *testing.T) {
-	r, e := ownerGrantFixture(t)
+	r, e, db := ownerGrantFixtureWithDB(t)
 	// A second network the owner did NOT create.
 	if err := e.GrantObjectPermission("u-stranger", "knowledge_network", "kn-theirs", "view_detail"); err != nil {
 		t.Fatal(err)
+	}
+
+	seedCatalogOps(t, db, "catalog", "view_detail", "authorize")
+	for _, op := range []string{"view_detail", "authorize"} {
+		if err := e.GrantObjectPermission("u-owner", "catalog", "catalog-mine", op); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	cases := []struct {
@@ -1189,10 +1252,19 @@ func TestObjectGrantsOwnerLimits(t *testing.T) {
 			},
 		},
 		{
-			"cannot write deny",
+			"cannot deny an operation it does not hold",
 			map[string]any{
 				"accessor_id": "u-mate",
 				"resource":    map[string]any{"type": "knowledge_network", "id": "kn-mine"},
+				"operations":  []string{"create"},
+				"effect":      authz.EffectDeny,
+			},
+		},
+		{
+			"cannot deny outside the knowledge network domain",
+			map[string]any{
+				"accessor_id": "u-mate",
+				"resource":    map[string]any{"type": "catalog", "id": "catalog-mine"},
 				"operations":  []string{"view_detail"},
 				"effect":      authz.EffectDeny,
 			},
