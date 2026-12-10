@@ -838,6 +838,9 @@ type PropertySearchReq struct {
 // without any is left out.
 type PropertySearchResp struct {
 	Entries []*ObjectTypePropertyHits `json:"entries"`
+	// Semantic is true when bkn-backend compared meanings with a query vector. False, or absent
+	// from an older bkn-backend, means it matched words only.
+	Semantic bool `json:"semantic"`
 }
 
 type ObjectTypePropertyHits struct {

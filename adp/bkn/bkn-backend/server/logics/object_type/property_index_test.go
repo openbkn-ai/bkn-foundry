@@ -358,6 +358,9 @@ func TestSearchObjectTypePropertiesSearchesEachVisibleObjectTypeOnItsOwn(t *test
 	if !reflect.DeepEqual(result.Entries, want) {
 		t.Fatalf("entries = %#v, want only ot1 with the property the caller may see", result.Entries)
 	}
+	if !result.Semantic {
+		t.Fatal("a search by the query vector is not marked semantic")
+	}
 }
 
 // Without the default small model the search is full text only.
@@ -381,6 +384,10 @@ func TestSearchObjectTypePropertiesWithoutModelMatchesText(t *testing.T) {
 	}
 	if len(result.Entries) != 1 || result.Entries[0].Properties[0].Name != "vip_level" {
 		t.Fatalf("entries = %#v", result.Entries)
+	}
+	// Context Loader reads this to leave such object types whole.
+	if result.Semantic {
+		t.Fatal("a full text search is marked semantic")
 	}
 }
 

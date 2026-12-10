@@ -69,7 +69,7 @@ func hits(objectTypeID string, names ...string) *interfaces.ObjectTypePropertyHi
 func TestNarrowWideObjectTypes_KeepsHitsAndPrimaryKeys(t *testing.T) {
 	wide := wideObjectType("ot_wide", 25)
 	narrow := wideObjectType("ot_narrow", 20)
-	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{
+	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{Semantic: true,
 		Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_wide", "p12", "p03")},
 	}}
 	service := &knSearchService{Logger: infraLogger.DefaultLogger()}
@@ -111,8 +111,8 @@ func TestNarrowWideObjectTypes_KeepsHitsAndPrimaryKeys(t *testing.T) {
 
 func TestNarrowWideObjectTypes_LeavesEveryPropertyWhenSearchGivesNothing(t *testing.T) {
 	cases := map[string]*stubPropertySearchBknBackend{
-		"no hits":       {resp: &interfaces.PropertySearchResp{}},
-		"other entries": {resp: &interfaces.PropertySearchResp{Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_other", "p02")}}},
+		"no hits":       {resp: &interfaces.PropertySearchResp{Semantic: true}},
+		"other entries": {resp: &interfaces.PropertySearchResp{Semantic: true, Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_other", "p02")}}},
 		"search fails":  {err: errors.New("bkn-backend down")},
 	}
 	for name, stub := range cases {
@@ -137,7 +137,7 @@ func TestNarrowWideObjectTypes_LeavesEveryPropertyWhenSearchGivesNothing(t *test
 func TestNarrowWideObjectTypes_HitsCoveringEveryPropertyOmitNothing(t *testing.T) {
 	wide := wideObjectType("ot_wide", 21)
 	names := propertyNames(wide)
-	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{
+	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{Semantic: true,
 		Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_wide", names...)},
 	}}
 	service := &knSearchService{Logger: infraLogger.DefaultLogger()}
@@ -175,7 +175,7 @@ func TestNarrowWideObjectTypes_NoWideObjectTypeMakesNoCall(t *testing.T) {
 // The deployment sets which object types are wide and how many relevant properties one keeps.
 func TestNarrowWideObjectTypes_UsesDeploymentLimits(t *testing.T) {
 	small := wideObjectType("ot_small", 6)
-	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{
+	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{Semantic: true,
 		Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_small", "p04")},
 	}}
 	service := &knSearchService{Logger: infraLogger.DefaultLogger(), FieldScope: config.KnConceptSearchConfig{
@@ -222,7 +222,7 @@ func TestSearchSchema_FieldScope(t *testing.T) {
 		{scope: interfaces.FieldScopeRelevant, wantCalls: 1, wantProps: 2},
 	} {
 		t.Run("scope="+tc.scope, func(t *testing.T) {
-			stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{
+			stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{Semantic: true,
 				Entries: []*interfaces.ObjectTypePropertyHits{hits("ot_wide", "p07")},
 			}}
 			service := &knSearchService{
@@ -253,6 +253,52 @@ func TestSearchSchema_FieldScope(t *testing.T) {
 					t.Fatalf("omitted=%v total=%v, want 23 and 25", omitted, objectType["data_properties_total"])
 				}
 			})
+		})
+	}
+}
+
+// Without the default small model the search matches words only, which misses most properties a
+// question means but does not name: only an object type past the wider threshold is narrowed.
+func TestNarrowWideObjectTypes_WordMatchesNarrowOnlyVeryWideObjectTypes(t *testing.T) {
+	wide := wideObjectType("ot_wide", 30)
+	veryWide := wideObjectType("ot_very_wide", 101)
+	stub := &stubPropertySearchBknBackend{resp: &interfaces.PropertySearchResp{Entries: []*interfaces.ObjectTypePropertyHits{
+		hits("ot_wide", "p02"), hits("ot_very_wide", "p02"),
+	}}}
+	service := &knSearchService{Logger: infraLogger.DefaultLogger()}
+	withStubSearchSchemaBknBackend(stub, func() {
+		service.narrowWideObjectTypes(context.Background(), "kn-001", "q",
+			[]*interfaces.KnSearchObjectType{wide, veryWide})
+	})
+
+	if len(wide.DataProperties) != 30 || wide.OmittedDataProperties != nil {
+		t.Fatalf("30 properties were narrowed on word matches: %v", propertyNames(wide))
+	}
+	if got := propertyNames(veryWide); !stringSlicesEqual(got, []string{"p01", "p02"}) ||
+		veryWide.DataPropertiesTotal != 101 || len(veryWide.OmittedDataProperties) != 99 {
+		t.Fatalf("101 properties: kept %v, total %d, omitted %d", got, veryWide.DataPropertiesTotal,
+			len(veryWide.OmittedDataProperties))
+	}
+}
+
+func TestWideObjectTypePropertiesWithoutVectors_DeploymentValue(t *testing.T) {
+	cases := []struct {
+		name string
+		conf config.KnConceptSearchConfig
+		want int
+	}{
+		{"default", config.KnConceptSearchConfig{}, 100},
+		{"set", config.KnConceptSearchConfig{WideObjectTypePropertiesWithoutVectors: 60}, 60},
+		// Matching words only never narrows more eagerly than matching meanings.
+		{"below the semantic threshold", config.KnConceptSearchConfig{
+			WideObjectTypeProperties: 40, WideObjectTypePropertiesWithoutVectors: 30}, 40},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &knSearchService{FieldScope: tc.conf}
+			if got := service.wideObjectTypePropertiesWithoutVectors(); got != tc.want {
+				t.Fatalf("got %d, want %d", got, tc.want)
+			}
 		})
 	}
 }
