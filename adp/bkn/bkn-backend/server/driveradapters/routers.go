@@ -308,6 +308,7 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	// Object types.
 	apiInV1.POST("/knowledge-networks/:kn_id/object-types", r.verifyJsonContentType(), r.HandleObjectTypeGetOverrideByIn)
 	apiInV1.POST("/knowledge-networks/:kn_id/object-types/validation", r.verifyJsonContentType(), r.ValidateObjectTypesByIn)
+	apiInV1.POST("/knowledge-networks/:kn_id/object-types/properties/search", r.verifyJsonContentType(), r.SearchObjectTypePropertiesByIn)
 	apiInV1.PUT("/knowledge-networks/:kn_id/object-types/:ot_id", r.verifyJsonContentType(), r.UpdateObjectTypeByIn)
 	apiInV1.GET("/knowledge-networks/:kn_id/object-types", r.ListObjectTypesByIn)
 	apiInV1.GET("/knowledge-networks/:kn_id/object-types/:ot_ids/sample-data", r.GetObjectTypeSampleDataByIn)

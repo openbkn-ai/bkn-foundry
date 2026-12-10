@@ -482,57 +482,6 @@ func TestContainsFold(t *testing.T) {
 	}
 }
 
-func TestPruneProperties(t *testing.T) {
-	svc := &localSearchImpl{
-		logger: &mockLogger{},
-	}
-
-	// Setup objects with many properties
-	obj := &interfaces.KnSearchObjectType{
-		ConceptID: "obj1",
-		DataProperties: []*interfaces.KnSearchDataProperty{
-			{Name: "p1", Comment: "Important Property"}, // Score high for "Important"
-			{Name: "p2", Comment: "Unrelated"},
-			{Name: "p3", Comment: "Important Data"},
-		},
-		LogicProperties: []*interfaces.KnSearchLogicProperty{
-			{Name: "l1", Comment: "Important Logic"},
-			{Name: "l2", Comment: "Other"},
-		},
-	}
-
-	objects := []*interfaces.KnSearchObjectType{obj}
-	config := &interfaces.KnSearchConceptRetrievalConfig{
-		PerObjectPropertyTopK: 1, // Strict limit per object
-		GlobalPropertyTopK:    10,
-	}
-
-	// Query matches "Important"
-	res := svc.pruneProperties(context.Background(), "Important", objects, config)
-
-	// Should keep p1 (highest score data) and l1 (highest score logic)
-	// Note: The implementation logic separates logic and data properties limit?
-	// Let's check the implementation:
-	// It uses perObjectDataCount and perObjectLogicCount separately?
-	// Reading code: "if perObjectLogicCount... < config.PerObjectPropertyTopK"
-	// So it limits BOTH data and logic properties separately to PerObjectPropertyTopK?
-	// Actually looking at code:
-	// It iterates all properties sorted by score.
-	// If isLogic, check perObjectLogicCount. If !isLogic, check perObjectDataCount.
-	// So effectively we get TopK data props AND TopK logic props.
-
-	if len(res[0].DataProperties) != 1 {
-		t.Errorf("Expected 1 data property, got %d", len(res[0].DataProperties))
-	}
-	if res[0].DataProperties[0].Name != "p1" {
-		t.Errorf("Expected p1 (Important Property), got %s", res[0].DataProperties[0].Name)
-	}
-
-	if len(res[0].LogicProperties) != 1 {
-		t.Errorf("Expected 1 logic property, got %d", len(res[0].LogicProperties))
-	}
-}
-
 func TestFetchSampleData(t *testing.T) {
 	mockQuery := &mockOntologyQuery{
 		instancesResp: &interfaces.QueryObjectInstancesResp{

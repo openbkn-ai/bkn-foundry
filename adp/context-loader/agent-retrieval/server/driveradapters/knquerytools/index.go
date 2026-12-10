@@ -219,6 +219,8 @@ type knDrillReq struct {
 type getObjectTypesReq struct {
 	knDrillReq
 	Branch string `json:"branch" form:"branch"`
+	// Fields narrows each named object type to these properties; ignored without ids.
+	Fields []string `json:"fields" form:"fields"`
 }
 
 type getRelationTypesReq struct {
@@ -299,10 +301,14 @@ func (h *knQueryToolsHandler) GetObjectTypes(c *gin.Context) {
 		}
 		objectpermission.TrimObjectTypesToIndexBackedOps(matched)
 	}
+	var missingFields []interfaces.MissingField
+	if fields := interfaces.NormalizeFieldNames(req.Fields); len(req.IDs) > 0 && len(fields) > 0 {
+		missingFields = interfaces.SelectObjectTypeFields(matched, fields)
+	}
 
 	// Property declarations are search_schema's to surface (#2260).
 	interfaces.OmitPropertyDeclarations(matched)
-	resp := &interfaces.ObjectTypesResp{KnID: knID, ObjectTypes: matched,
+	resp := &interfaces.ObjectTypesResp{KnID: knID, ObjectTypes: matched, MissingFields: missingFields,
 		TotalCount: totalCount, NextOffset: nextOffset, Notice: notice}
 	if len(req.IDs) == 0 {
 		// Measured in the format this reply is written in.

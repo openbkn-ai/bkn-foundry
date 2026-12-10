@@ -179,6 +179,15 @@ type KnSearchObjectType struct {
 	Tags           []string                `json:"tags,omitempty"`
 	DataSource     *ResourceInfo           `json:"data_source,omitempty"`
 	DataProperties []*KnSearchDataProperty `json:"data_properties,omitempty"`
+	// OmittedDataProperties names, in definition order, the data properties search_schema left
+	// out of data_properties for a wide object type (field_scope=relevant); get_object_types
+	// with fields returns their definitions. DataPropertiesTotal counts every data property and
+	// is set with it.
+	OmittedDataProperties []string `json:"omitted_data_properties,omitempty"`
+	DataPropertiesTotal   int      `json:"data_properties_total,omitzero"`
+	// KeyProperties are the primary keys, which a narrowed object type keeps in full. Brief mode
+	// drops primary_keys from the response, so they are carried here, off the wire.
+	KeyProperties []string `json:"-"`
 	// IndexOperations is the index-derived operator list shared by this object type's indexed
 	// properties, lifted here so it is not repeated on every one of them. A property that has
 	// it carries indexed=true instead of its own condition_operations; a property whose

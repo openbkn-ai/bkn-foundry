@@ -1775,16 +1775,13 @@ func (ots *objectTypeService) DeleteObjectTypesByIDs(ctx context.Context, tx *sq
 		if err != nil {
 			logger.Errorf("DeleteDatasetDocumentByID error: %s", err.Error())
 			span.SetStatus(codes.Error, "删除对象类概念索引失败")
-
-			// Vega returns ordinary errors. Normalize them to HTTPError before propagating.
-			// Otherwise handler type assertions panic before headers are written and the gateway reports 502.
-			var httpErr *httperrors.HTTPError
-			if errors.As(err, &httpErr) {
-				return httpErr
-			}
-			return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-				berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())
+			return conceptIndexDeleteError(ctx, err)
 		}
+	}
+	if err = DeletePropertyIndex(ctx, ots.vbs, knID, branch, otIDs); err != nil {
+		logger.Errorf("DeletePropertyIndex error: %s", err.Error())
+		span.SetStatus(codes.Error, "Delete property index failed")
+		return conceptIndexDeleteError(ctx, err)
 	}
 
 	// Delete this object relations from the concept-to-group relation table.
@@ -2107,8 +2104,29 @@ func (ots *objectTypeService) InsertDatasetData(ctx context.Context, objectTypes
 		span.SetStatus(codes.Error, "对象类概念索引写入失败")
 		return err
 	}
+	// Property documents only narrow what search_schema gives in full, and the concept syncer
+	// rewrites the ones that are missing or stale, so failing to write them does not fail the
+	// object type write.
+	if err := WritePropertyIndex(ctx, ots.vbs, ots.propertyEmbedder(), objectTypes); err != nil {
+		logger.Warnf("WritePropertyIndex error, left to the concept syncer: %s", err.Error())
+	}
 
 	return nil
+}
+
+// propertyEmbedder embeds property documents with the default small model, or is nil when it is
+// not enabled.
+func (ots *objectTypeService) propertyEmbedder() EmbedFunc {
+	if !ots.appSetting.ServerSetting.DefaultSmallModelEnabled {
+		return nil
+	}
+	return func(ctx context.Context, texts []string) ([]*cond.VectorResp, error) {
+		model, err := ots.mfs.GetDefaultModel(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return ots.mfs.GetVector(ctx, model, texts)
+	}
 }
 
 // type vectorFunc func(ctx context.Context, words []string) ([]cond.VectorResp, error)
@@ -3329,6 +3347,18 @@ func objectTypeUpdateError(ctx context.Context, err error) error {
 	if errors.Is(err, common.ErrRowNotFound) {
 		return httperrors.NewHTTPError(ctx, http.StatusNotFound,
 			berrors.BknBackend_ObjectType_ObjectTypeNotFound).WithErrorDetails(err.Error())
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())
+}
+
+// conceptIndexDeleteError normalizes a concept index delete failure to an HTTPError. Vega returns
+// ordinary errors, and a handler's type assertion would otherwise panic before headers are written,
+// which the gateway reports as 502.
+func conceptIndexDeleteError(ctx context.Context, err error) error {
+	var httpErr *httperrors.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 		berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())

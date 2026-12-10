@@ -60,6 +60,8 @@ type KnSearchService interface {
 type knSearchService struct {
 	Logger      interfaces.Logger
 	LocalSearch interfaces.IKnSearchLocalService
+	// FieldScope holds the deployment's field_scope=relevant limits; zero values take the defaults.
+	FieldScope config.KnConceptSearchConfig
 }
 
 var (
@@ -76,6 +78,7 @@ func NewKnSearchService() KnSearchService {
 		ksService = &knSearchService{
 			Logger:      logger,
 			LocalSearch: NewLocalSearchService(),
+			FieldScope:  conf.ConceptSearchConfig,
 		}
 	})
 	return ksService

@@ -72,6 +72,11 @@ func buildSearchSchemaReqFromMCP(req mcp.CallToolRequest, authCtx *interfaces.Ac
 		brief := true
 		schemaReq.SchemaBrief = &brief
 	}
+	// An agent reads the response into its context, so a wide object type gives the properties
+	// the query is about in full and the rest by name unless it asks for all.
+	if schemaReq.FieldScope == "" {
+		schemaReq.FieldScope = interfaces.FieldScopeRelevant
+	}
 
 	schemaReq.XKnID = getKnIDFromHeader(req)
 	if authCtx != nil {
@@ -506,6 +511,8 @@ type knObjectTypesArgs struct {
 	Branch string `json:"branch"`
 	Offset int    `json:"offset"`
 	Limit  int    `json:"limit"`
+	// Fields narrows each named object type to these properties; ignored without ids.
+	Fields []string `json:"fields"`
 }
 
 func (a *knDrillArgs) resolveKnID(req mcp.CallToolRequest) string {
@@ -591,12 +598,16 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, schemaAccess interfac
 			objectpermission.TrimObjectTypesToIndexBackedOps(matched)
 
 		}
+		var missingFields []interfaces.MissingField
+		if fields := interfaces.NormalizeFieldNames(args.Fields); len(args.IDs) > 0 && len(fields) > 0 {
+			missingFields = interfaces.SelectObjectTypeFields(matched, fields)
+		}
 		// A listed page is complete for what it asked: nothing was requested by name,
 		// so nothing can be missing from it.
 		// Property declarations are search_schema's to surface (#2260).
 		interfaces.OmitPropertyDeclarations(matched)
 		complete := len(args.IDs) == 0 || len(matched) == len(args.IDs)
-		resp := &interfaces.ObjectTypesResp{KnID: knID, ObjectTypes: matched,
+		resp := &interfaces.ObjectTypesResp{KnID: knID, ObjectTypes: matched, MissingFields: missingFields,
 			TotalCount: totalCount, NextOffset: nextOffset, Notice: notice}
 		if len(args.IDs) == 0 {
 			// Measured on what the caller reads -- the text and the structuredContent

@@ -318,6 +318,8 @@ func TestConceptSyncer_handleObjectTypes(t *testing.T) {
 
 		ota := bmock.NewMockObjectTypeAccess(mockCtrl)
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 		cs := &ConceptSyncer{
 			appSetting: appSetting,
@@ -747,6 +749,8 @@ func TestConceptSyncer_insertDatasetDataForObjectTypes(t *testing.T) {
 			},
 		}
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 		cs := &ConceptSyncer{
 			appSetting: appSetting,
@@ -813,6 +817,8 @@ func TestConceptSyncer_insertDatasetDataForObjectTypes_WithVector(t *testing.T) 
 			},
 		}
 		vbs := bmock.NewMockVegaBackendService(mockCtrl)
+		// Property documents are replaced with the object type documents; property_index_test.go covers them.
+		vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 		mfs := bmock.NewMockModelFactoryService(mockCtrl)
 
 		cs := &ConceptSyncer{

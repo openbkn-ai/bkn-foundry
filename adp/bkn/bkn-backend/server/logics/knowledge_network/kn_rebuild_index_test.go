@@ -43,7 +43,8 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 		kna.EXPECT().GetKNByID(gomock.Any(), "kn1", "v2").Return(&interfaces.KN{KNID: "kn1", KNName: "kn", Branch: "v2"}, nil)
 		cga.EXPECT().ListConceptGroups(gomock.Any(), gomock.Any()).Return(nil, nil)
 		ota.EXPECT().ListObjectTypes(gomock.Any(), nil, gomock.Any()).Return([]*interfaces.ObjectType{
-			{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot_a"}, KNID: "kn1", Branch: "v2"},
+			{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{OTID: "ot_a",
+				DataProperties: []*interfaces.DataProperty{{Name: "amount"}}}, KNID: "kn1", Branch: "v2"},
 		}, nil)
 		rta.EXPECT().ListRelationTypes(gomock.Any(), gomock.Any()).Return(nil, nil)
 		ata.EXPECT().ListActionTypes(gomock.Any(), gomock.Any()).Return(nil, nil)
@@ -81,6 +82,8 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 					return page(&next,
 						map[string]any{"id": "ot_a", "module_type": interfaces.MODULE_TYPE_OBJECT_TYPE},
 						map[string]any{"id": "ot_gone", "module_type": interfaces.MODULE_TYPE_OBJECT_TYPE},
+						map[string]any{"id": "ot_a.amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
+						map[string]any{"id": "ot_gone.amount", "module_type": interfaces.MODULE_TYPE_DATA_PROPERTY},
 						map[string]any{"id": "m1", "module_type": "metric"},
 					), nil
 				})
@@ -94,11 +97,12 @@ func Test_knowledgeNetworkService_RebuildBranchIndex(t *testing.T) {
 				func(_ context.Context, id string) error {
 					deleted = append(deleted, id)
 					return nil
-				}).Times(2)
+				}).Times(3)
 
 			So(service.RebuildBranchIndex(ctx, "kn1", "v2"), ShouldBeNil)
 			So(deleted, ShouldResemble, []string{
 				docID(interfaces.MODULE_TYPE_OBJECT_TYPE, "ot_gone"),
+				docID(interfaces.MODULE_TYPE_DATA_PROPERTY, "ot_gone.amount"),
 				docID(interfaces.MODULE_TYPE_RELATION_TYPE, "rt_gone"),
 			})
 		})

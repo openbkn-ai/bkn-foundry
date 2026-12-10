@@ -393,6 +393,36 @@ func (b *bknBackendAccess) SearchObjectTypes(ctx context.Context, query *interfa
 	return objectTypes, nil
 }
 
+// SearchObjectTypeProperties finds the data properties of some object types a question is about.
+func (b *bknBackendAccess) SearchObjectTypeProperties(ctx context.Context, knID string,
+	req *interfaces.PropertySearchReq) (*interfaces.PropertySearchResp, error) {
+	src := fmt.Sprintf("%s/in/v1/knowledge-networks/%s/object-types/properties/search", b.baseURL, url.PathEscape(knID))
+	header := common.GetHeaderForChildOperation(ctx, "bkn.object_type.property_search", 1)
+	header["Content-Type"] = "application/json"
+	respCode, respBody, err := b.httpClient.PostNoUnmarshal(ctx, src, header, req)
+	if err != nil {
+		b.logger.WithContext(ctx).Errorf("[BknBackendAccess] SearchObjectTypeProperties request failed, err: %v", err)
+		return nil, infraErr.DefaultHTTPError(ctx, respCode,
+			fmt.Sprintf("[BknBackendAccess] SearchObjectTypeProperties request failed, err: %v", err))
+	}
+	if respCode < http.StatusOK || respCode >= http.StatusMultipleChoices {
+		var baseError httperrors.BaseError
+		if err := jsoncodec.Unmarshal(respBody, &baseError); err != nil {
+			return nil, infraErr.DefaultHTTPError(ctx, respCode,
+				fmt.Sprintf("[BknBackendAccess] SearchObjectTypeProperties failed with status %d", respCode))
+		}
+		return nil, infraErr.NewHTTPError(ctx, respCode, infraErr.ErrExtCommonExternalServerError, baseError)
+	}
+	resp := &interfaces.PropertySearchResp{}
+	if len(respBody) == 0 {
+		return resp, nil
+	}
+	if err := jsoncodec.Unmarshal(respBody, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
 // pathIDList writes ids as one path segment, each escaped on its own and then
 // joined by the comma the batch endpoints split on. Ids and network ids reach
 // this adapter from callers, and one holding a % or a control character written

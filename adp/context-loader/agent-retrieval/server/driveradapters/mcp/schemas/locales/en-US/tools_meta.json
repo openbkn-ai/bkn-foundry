@@ -12,7 +12,7 @@
   "search_schema": {
     "title": "Explore Schema",
     "group_title": "Knowledge network concept search",
-    "description": "Explore schema by natural language. Returns relevant object types, relation types, condition operations, and data source metadata for downstream query tools. Object types come first. Prefer passing search_scope.concept_groups to narrow recall (group ids and their semantics come from get_kn_detail); search the whole network only when the semantics do not tell you which group to pick."
+    "description": "Explore schema by natural language. Returns relevant object types, relation types, condition operations, and data source metadata for downstream query tools. Object types come first. Prefer passing search_scope.concept_groups to narrow recall (group ids and their semantics come from get_kn_detail); search the whole network only when the semantics do not tell you which group to pick. For a wide object type (by default, more than 20 data properties) only the properties the query is about and the primary keys come in full by default, and the others by name in omitted_data_properties; fetch those with get_object_types and fields, or pass field_scope=all for every property."
   },
   "search_instance": {
     "title": "Instance Semantic Search",
@@ -77,7 +77,7 @@
   "get_object_types": {
     "title": "Object Type Detail",
     "group_title": "Knowledge network concept search",
-    "description": "Fetch full object type definitions by id (data_properties carry mapped_field/condition_operations, logic_properties carry data_source/parameters). For progressive drill-down: call get_kn_detail (summary) for the object ids first, then expand only the ones you need. ids takes several at once; ids that match nothing come back under missing. **Leave ids out to list the network's object type index** by offset/limit: id, name, comment, tags and data source, without fields and with only the first 120 characters of each comment (50 per page, 200 at most; a page past about 30,000 characters is cut short; the response carries total_count and next_offset). A network past get_kn_detail's caps answers with its navigation shell, and this is the only way to the ids from there -- name them back here for the definitions.",
+    "description": "Fetch full object type definitions by id (data_properties carry mapped_field/condition_operations, logic_properties carry data_source/parameters). For progressive drill-down: call get_kn_detail (summary) for the object ids first, then expand only the ones you need. ids takes several at once; ids that match nothing come back under missing. Pass fields to get only those properties, such as the ones search_schema listed by name in omitted_data_properties; names an object type does not have or you may not see come back in missing_fields. **Leave ids out to list the network's object type index** by offset/limit: id, name, comment, tags and data source, without fields and with only the first 120 characters of each comment (50 per page, 200 at most; a page past about 30,000 characters is cut short; the response carries total_count and next_offset). A network past get_kn_detail's caps answers with its navigation shell, and this is the only way to the ids from there -- name them back here for the definitions.",
     "gateway": {
       "summary": "Full definition of object types by ID, or one page of them when given no ID.",
       "use_when": "You need an object type's fields and filters, or want to walk the network's object types.",

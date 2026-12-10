@@ -61,6 +61,10 @@ paths:
         （引用了值类型的属性不能自己声明单位，单位只写在值类型里）；枚举与非枚举值类型都适用。
         精简模式不输出；读取值类型失败时不输出，属性保留 `value_type`。
 
+        **`field_scope`**：宽对象类（默认指数据属性超过 20 个）在 `field_scope=relevant` 时只返回与问题
+        相关的属性和主键，省略的属性名在 `omitted_data_properties`，原有数量在 `data_properties_total`；
+        不传时为 `all`，返回全部属性。
+
         **`filterable`**：`data_properties[].filterable` 只在为 `false` 时出现，表示绑定资源能返回该属性、
         但拒绝按它过滤（JSON 字段默认如此）。这时按类型推断的比较算子都不能用，查询条件和 Cypher 的 WHERE
         里都不要写它，取回值后再比对。精简模式同样输出；取自 bkn-backend 对象类详情，读不到时不输出。
@@ -259,6 +263,20 @@ components:
             超过展开上限（默认 50 项）的大字典，以及精简模式下的所有枚举。不传时这些枚举只给
             `value_type` 与 `enum_count`。命中超过展开上限时只列前面一部分，另给 `enum_match_count`
             表示命中总数。
+        field_scope:
+          type: string
+          enum: [all, relevant]
+          default: all
+          description: |
+            对象类数据属性的返回范围。`all`（REST 默认）返回全部数据属性。`relevant`（MCP
+            默认）只对数据属性超过 20 个的对象类收窄：按语义取与 `query` 最相关的至多 12 个，
+            加上主键；其余属性名列在 `omitted_data_properties`，`data_properties_total`
+            给出原有数量，`sample_data` 与 `effective_permissions` 也只保留留下的属性。
+            要看被省略的属性，调 `get_object_types` 并传 `fields`。
+
+            收窄依赖概念索引里的字段记录。启用默认小模型时按向量取最接近的属性，总会选出
+            若干个，`query` 与该对象类关系不大时也一样；没有字段记录、检索出错或超时、
+            或者一个属性都没检索到时，该对象类照常返回全部属性。
 
     SearchSchemaScope:
       type: object

@@ -33,7 +33,7 @@ ContextLoader 知识网络查询工具集使用指南。
    默认精简（schema_brief=true，省约 70%，够写查询）；要属性备注/主键/标签的完整 Schema 才传 schema_brief=false。
    回退：概念组清单为空、凭语义判断不出该选哪个、或问题跨越三个以上分组时，不传 concept_groups 直接全网检索。
    不传分组不会报错，只是召回范围是整网，返回更大也更杂——能选就选。
-4. 要某对象完整字段映射再 get_object_types(ids)，要关系 mapping_rules 再 get_relation_types(ids)。别一上来就 detail_level=full。
+4. 要某对象完整字段映射再 get_object_types(ids)，要关系 mapping_rules 再 get_relation_types(ids)。别一上来就 detail_level=full。宽对象类在 search_schema 里只给相关属性的完整定义，其余属性名列在 omitted_data_properties；要用其中的属性时 get_object_types(ids, fields=[属性名]) 只取这几个。
 5. 按查询类型选工具（见下）。
 
 网络说明：get_kn_detail 顶层的 comment 是网络作者写的说明；写了问答路由或时间基线时，优先照它的口径作答。

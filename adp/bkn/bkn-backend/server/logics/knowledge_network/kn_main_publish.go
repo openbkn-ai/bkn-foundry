@@ -17,6 +17,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 )
 
@@ -296,6 +297,9 @@ func conceptDocumentIDs(kn *interfaces.KN, withNetwork bool) map[string]struct{}
 	}
 	for _, item := range kn.ObjectTypes {
 		add(interfaces.MODULE_TYPE_OBJECT_TYPE, item.OTID)
+		for _, id := range object_type.PropertyDocumentIDs(item) {
+			set[id] = struct{}{}
+		}
 		// The relation types the kinds keep, which a package does not carry.
 		for _, id := range logics.OwnedRelationTypeIDs(item) {
 			add(interfaces.MODULE_TYPE_RELATION_TYPE, id)
@@ -488,6 +492,7 @@ var conceptModuleTypes = map[string]bool{
 	interfaces.MODULE_TYPE_RELATION_TYPE: true,
 	interfaces.MODULE_TYPE_ACTION_TYPE:   true,
 	interfaces.MODULE_TYPE_RISK_TYPE:     true,
+	interfaces.MODULE_TYPE_DATA_PROPERTY: true,
 }
 
 // DeleteBranchIndex deletes every concept index document of one branch.

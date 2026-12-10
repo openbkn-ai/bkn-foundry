@@ -53,6 +53,15 @@
         "default": true,
         "description": "是否返回精简 Schema（MCP 默认 true）。精简版保留写查询所需的 data_source.id 与属性 name/type，省去属性 comment、主键、标签，体积约省 70%；需要属性备注、主键或标签时显式传 false。注意：condition_operations 不受本开关影响——MCP 面两种模式下都只列**索引带来的**算子（match / multi_match / knn，取决于该字段建没建全文/向量索引，从属性类型推不出来），同一份列表不在每个属性上重复：共用它的属性带 indexed=true，对象类上只给一次 index_operations；能力不同的属性才自带 condition_operations；两者都没有的字段没建索引。比较算子（==、!=、in、like、range 等）按属性 type 自行判断，服务端不下发，详见 query_object_instance 的 condition 说明。"
       },
+      "field_scope": {
+        "type": "string",
+        "enum": [
+          "relevant",
+          "all"
+        ],
+        "default": "relevant",
+        "description": "宽对象类（数据属性多的对象类，默认指超过 20 个）给多少字段。relevant（MCP 默认）：只给与 query 相关的属性和主键的完整定义，其余属性只在 omitted_data_properties 里列名字，另给 data_properties_total 表示属性总数；相关属性按名称、显示名、别名和说明的语义判断，总是取最接近 query 的若干个，query 与这个对象类关系不大时也一样，所以需要的属性不在 data_properties 里时先看 omitted_data_properties；字段检索不可用时照旧全给。要用 omitted_data_properties 里的属性时，用 get_object_types 带 ids 和 fields 取它们的定义。all：给全部属性。属性不多的对象类两种取值都全给。"
+      },
       "enable_rerank": {
         "type": "boolean",
         "default": true,
@@ -113,6 +122,17 @@
                 "additionalProperties": true
               },
               "description": "数据属性 [{name, type, indexed}]；indexed=true 表示该属性支持所在对象类 index_operations 里的算子（match / knn 等）；能力与对象类不同的属性自带 condition_operations；两者都没有的属性没建索引，不能用 match / knn 过滤。filterable=false 表示数据源能返回该属性、但不能按它过滤：比较算子都不能用，条件、filters 和 Cypher 的 WHERE 里都不要写它，取回值后再比对。属性声明了时另带 semantic（业务语义，如 event_time / status / location）；非精简模式还带 aliases、required、unit、crs、timezone，未声明的不出现；unit 来自属性本身或其引用的值类型（引用了值类型的属性，单位只写在值类型里，枚举与非枚举值类型都会带出）。取值是枚举的属性带 value_type 与 enum：enum 是 [{value, display, deprecated}]，数据里存的是 value，筛选时用 value；deprecated=true 的是停用的旧编码，存量数据仍有，按含义筛选时要一起带上（如「已撤销」写 IN ('C', 'X')）。枚举没有展开时（超过上限，或精简模式）只给 enum_count 表示总项数，enum 只列 enum_query 查到的项；查到的项超过上限时只列前面一部分，另给 enum_match_count 表示查到的总数，这时换更具体的词再查，别拿不全的编码去筛选。"
+            },
+            "omitted_data_properties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "field_scope=relevant 时，宽对象类没放进 data_properties 的数据属性名，按定义顺序排列。要用其中的属性，先用 get_object_types 带 ids 和 fields 取它们的定义。没有省略时不带这个键。"
+            },
+            "data_properties_total": {
+              "type": "integer",
+              "description": "对象类的数据属性总数，只在有 omitted_data_properties 时出现。"
             },
             "index_operations": {
               "type": "array",
