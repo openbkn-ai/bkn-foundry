@@ -34,7 +34,7 @@ func TestCursorSessionManagerAcquire(t *testing.T) {
 		require.NoError(t, err)
 		atomic.StoreInt64(&session.ExpiresAtSec, 0)
 
-		got, err := manager.acquireForOwner(session.ID, cursorTestAccount("account-2"), "")
+		got, err := manager.acquireForOwner(session.ID, cursorTestAccount("account-2"))
 		require.ErrorIs(t, err, errCursorSessionNotFound)
 		assert.Nil(t, got)
 	})
@@ -66,7 +66,7 @@ func TestCursorSessionManagerAcquire(t *testing.T) {
 
 		session.Lock()
 		defer session.Unlock()
-		got, err := manager.acquireForOwner(session.ID, session.Owner, "")
+		got, err := manager.acquireForOwner(session.ID, session.Owner)
 		assert.ErrorIs(t, err, errCursorSessionNotFound)
 		assert.Nil(t, got)
 		assert.ErrorIs(t, manager.closeForAccount(session.Owner, session.ID), errCursorSessionNotFound)

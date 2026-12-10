@@ -59,6 +59,17 @@ func (e *SourceReadForbiddenError) Error() string {
 }
 func (e *SourceReadForbiddenError) Unwrap() error { return e.Cause }
 
+// SourceRelationNotFoundError marks a source table or view that the connector could not resolve.
+type SourceRelationNotFoundError struct{ Cause error }
+
+// NewSourceRelationNotFoundError keeps the source failure available for internal diagnostics.
+func NewSourceRelationNotFoundError(cause error) *SourceRelationNotFoundError {
+	return &SourceRelationNotFoundError{Cause: cause}
+}
+
+func (e *SourceRelationNotFoundError) Error() string { return "source relation not found" }
+func (e *SourceRelationNotFoundError) Unwrap() error { return e.Cause }
+
 // SourceMemoryLimitError 表示源数据库达到内存限制，原始错误仅通过错误链保留。
 type SourceMemoryLimitError struct{ Cause error }
 

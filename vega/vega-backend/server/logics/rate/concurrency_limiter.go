@@ -17,8 +17,27 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"golang.org/x/sync/semaphore"
 )
+
+var (
+	queryLimiterOnce sync.Once
+	queryLimiter     ConcurrencyLimiter
+)
+
+// QueryConcurrencyLimiter shares the process-wide query permits across services.
+func QueryConcurrencyLimiter(cfg common.ConcurrencyConfig) ConcurrencyLimiter {
+	queryLimiterOnce.Do(func() {
+		if cfg.Enabled && cfg.Global.MaxConcurrentQueries > 0 {
+			queryLimiter = NewConcurrencyLimiter(ConcurrencyConfig{
+				Enabled: true,
+				Global:  GlobalConcurrencyConfig{MaxConcurrentQueries: cfg.Global.MaxConcurrentQueries},
+			})
+		}
+	})
+	return queryLimiter
+}
 
 // ConcurrencyLimiter provides two-level concurrency control.
 // Global level protects VEGA service, Catalog level protects downstream services.

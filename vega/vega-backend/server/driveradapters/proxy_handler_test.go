@@ -256,12 +256,12 @@ func TestProxyResourceReadAudit(t *testing.T) {
 			} else {
 				engine.POST("/api/vega-backend/in/v1/proxy/resources/query", handler.RawQueryByProxy)
 				service := vmock.NewMockRawQueryService(gomock.NewController(t))
-				var response *interfaces.RawQueryResponse
+				var response *interfaces.ResourceDataQueryResult
 				if tc.resultErr == nil {
-					response = &interfaces.RawQueryResponse{ResourceIDs: resourceIDs}
+					response = &interfaces.ResourceDataQueryResult{ResourceIDs: resourceIDs}
 				}
 				service.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(
-					func(ctx context.Context, _ *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+					func(ctx context.Context, _ *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 						assert.Equal(t, interfaces.AccountInfo{ID: "caller-1", Type: interfaces.ACCESSOR_TYPE_USER}, ctx.Value(interfaces.ACCOUNT_INFO_KEY))
 						return response, tc.resultErr
 					})

@@ -14,7 +14,6 @@ import (
 	reflect "reflect"
 
 	interfaces "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	sqlbuilder "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -81,13 +80,12 @@ func (m *MockLogicalViewService) EXPECT() *MockLogicalViewServiceMockRecorder {
 }
 
 // Prepare mocks base method.
-func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.ResourceRequest) (string, []*interfaces.Property, error) {
+func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Prepare", ctx, req)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].([]*interfaces.Property)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
+	ret0, _ := ret[0].(*interfaces.PreparedLogicalView)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Prepare indicates an expected call of Prepare.
@@ -96,19 +94,34 @@ func (mr *MockLogicalViewServiceMockRecorder) Prepare(ctx, req any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Prepare", reflect.TypeOf((*MockLogicalViewService)(nil).Prepare), ctx, req)
 }
 
-// PrepareSQLQuery mocks base method.
-func (m *MockLogicalViewService) PrepareSQLQuery(ctx context.Context, query *sqlbuilder.SelectBuilder, resources []*interfaces.Resource) (*interfaces.SQLViewQuery, error) {
+// PrepareQuerySources mocks base method.
+func (m *MockLogicalViewService) PrepareQuerySources(ctx context.Context, format interfaces.QueryFormat, query any, resources []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PrepareSQLQuery", ctx, query, resources)
-	ret0, _ := ret[0].(*interfaces.SQLViewQuery)
+	ret := m.ctrl.Call(m, "PrepareQuerySources", ctx, format, query, resources)
+	ret0, _ := ret[0].(*interfaces.PreparedQuerySources)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// PrepareSQLQuery indicates an expected call of PrepareSQLQuery.
-func (mr *MockLogicalViewServiceMockRecorder) PrepareSQLQuery(ctx, query, resources any) *gomock.Call {
+// PrepareQuerySources indicates an expected call of PrepareQuerySources.
+func (mr *MockLogicalViewServiceMockRecorder) PrepareQuerySources(ctx, format, query, resources any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareSQLQuery", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareSQLQuery), ctx, query, resources)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareQuerySources", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareQuerySources), ctx, format, query, resources)
+}
+
+// PreviewQueryView mocks base method.
+func (m *MockLogicalViewService) PreviewQueryView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PreviewQueryView", ctx, req)
+	ret0, _ := ret[0].(*interfaces.ResourcePreview)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PreviewQueryView indicates an expected call of PreviewQueryView.
+func (mr *MockLogicalViewServiceMockRecorder) PreviewQueryView(ctx, req any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PreviewQueryView", reflect.TypeOf((*MockLogicalViewService)(nil).PreviewQueryView), ctx, req)
 }
 
 // QueryWithPaging mocks base method.

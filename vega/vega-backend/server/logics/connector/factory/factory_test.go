@@ -784,6 +784,38 @@ func TestConnectorFactoryConvertSQLFilterCondition(t *testing.T) {
 		require.NoError(t, err)
 		assert.Same(t, want, got)
 	})
+	t.Run("logical view filters resolve against published columns", func(t *testing.T) {
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
+		connector.EXPECT().GetEnabled().Return(true)
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"table": connector}}
+		view := &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView,
+			SchemaDefinition: []*interfaces.Property{{Name: "region_code", Type: interfaces.DataType_String}}}
+		condition := &filter_condition.AndCond{}
+		want := &sqlbuilder.Eq{Left: &sqlbuilder.Column{Name: "region_code"}, Right: &sqlbuilder.Param{Value: "CN"}}
+		connector.EXPECT().ConvertFilterCondition(condition, view.SchemaDefinition, gomock.Nil()).Return(want, nil)
+		got, err := cf.ConvertSQLFilterCondition("table", condition, view)
+		require.NoError(t, err)
+		assert.Same(t, want, got)
+	})
+	t.Run("direct view projection passes native metadata under its published alias", func(t *testing.T) {
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
+		connector.EXPECT().GetEnabled().Return(true)
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"table": connector}}
+		field := &interfaces.Property{Name: "active", OriginalType: "number", Type: interfaces.DataType_Decimal}
+		column := interfaces.TableColumnMeta{Name: "active", Type: "number", NumPrecision: 1, NumScale: 0}
+		view := &interfaces.Resource{
+			Category:         interfaces.ResourceCategoryLogicalView,
+			SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata:   map[string]any{"columns": []interfaces.TableColumnMeta{column}},
+		}
+		condition := &filter_condition.AndCond{}
+		want := &sqlbuilder.Eq{Left: &sqlbuilder.Column{Name: "active"}, Right: &sqlbuilder.Param{Value: 1}}
+		connector.EXPECT().ConvertFilterCondition(condition, view.SchemaDefinition,
+			map[string]interfaces.TableColumnMeta{"active": column}).Return(want, nil)
+		got, err := cf.ConvertSQLFilterCondition("table", condition, view)
+		require.NoError(t, err)
+		assert.Same(t, want, got)
+	})
 	t.Run("literal source names do not require column metadata", func(t *testing.T) {
 		connector := mariadb.NewMySQLConnector()
 		connector.SetEnabled(true)

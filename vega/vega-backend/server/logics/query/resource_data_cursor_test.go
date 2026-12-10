@@ -705,6 +705,19 @@ func TestExecuteResourceDataCursorContinuationWithRunnerRejectsChangedSource(t *
 }
 
 func TestExecuteInitialResourceDataCursor(t *testing.T) {
+	t.Run("a proxy account alone cannot open a cursor", func(t *testing.T) {
+		ctx := interfaces.WithProxyAccount(t.Context(), interfaces.AccountInfo{ID: "proxy", Type: "app"})
+		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
+		result, err := ExecuteInitialResourceDataCursor(ctx, resource, &interfaces.ResourceDataQueryParams{
+			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
+		}, func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			t.Error("cursor without the original account must fail before reading data")
+			return nil, errors.New("unexpected data read")
+		})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusForbidden)
+	})
+
 	t.Run("shares quota across proxies and binds cursor to caller ID and type", func(t *testing.T) {
 		previousManager := rawQueryCursorSessions
 		manager := newCursorSessionManager(4, 1)

@@ -130,7 +130,17 @@ func (r *restHandler) rawQuery(c *gin.Context, caller hydra.Visitor) ([]string, 
 		return resourceIDs, err
 	}
 
+	body := gin.H{"columns": resp.Columns, "entries": resp.Entries}
+	if resp.TotalCount != nil {
+		body["total_count"] = *resp.TotalCount
+	}
+	if resp.Paging != nil {
+		body["paging"] = resp.Paging
+	}
+	if len(resp.Warnings) > 0 {
+		body["warnings"] = resp.Warnings
+	}
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
-	rest.ReplyOK(c, http.StatusOK, resp)
+	rest.ReplyOK(c, http.StatusOK, body)
 	return resourceIDs, nil
 }

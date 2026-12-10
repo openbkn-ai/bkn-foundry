@@ -1215,3 +1215,47 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 		})
 	}
 }
+
+func TestRestHandlerPreviewResource(t *testing.T) {
+	engine, _, rs := setupResourceHandlerTest(t)
+	const path = "/api/vega-backend/in/v1/resources/preview"
+	const draft = `{"id":"view","catalog_id":"sales","category":"logical_view","logical_type":"query","name":"regions","tags":["orders"],"description":"draft","enabled":true,"logical_view_definition":{"query_format":"sql","query":"SELECT 1 AS v FROM {{orders}}"}}`
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "author")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		return recorder
+	}
+	t.Run("invalid body", func(t *testing.T) {
+		assert.Equal(t, http.StatusBadRequest, post("{").Code)
+	})
+	t.Run("forwards the complete draft and returns metadata for an empty page", func(t *testing.T) {
+		rs.EXPECT().Preview(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+				assert.Equal(t, "author", ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo).ID)
+				assert.Equal(t, "view", req.ID)
+				assert.Equal(t, "sales", req.CatalogID)
+				assert.Equal(t, interfaces.ResourceCategoryLogicalView, req.Category)
+				assert.Equal(t, interfaces.LogicalType_Query, req.LogicalType)
+				assert.Equal(t, "regions", req.Name)
+				assert.Equal(t, []string{"orders"}, req.Tags)
+				assert.Equal(t, "draft", req.Description)
+				assert.True(t, req.Enabled)
+				def, err := interfaces.DecodeQueryLogicalViewDefinition(req.LogicalViewDefinition)
+				require.NoError(t, err)
+				assert.Equal(t, interfaces.QueryFormatSQL, def.QueryFormat)
+				assert.Equal(t, "SELECT 1 AS v FROM {{orders}}", def.Query)
+				return &interfaces.ResourcePreview{SchemaDefinition: []*interfaces.Property{{Name: "v", Type: "integer"}}, Entries: []map[string]any{}}, nil
+			})
+		res := post(draft)
+		require.Equal(t, http.StatusOK, res.Code)
+		assert.Contains(t, res.Body.String(), `"schema_definition"`)
+		assert.Contains(t, res.Body.String(), `"entries":[]`)
+	})
+	t.Run("reports unavailable preview implementation", func(t *testing.T) {
+		rs.EXPECT().Preview(gomock.Any(), gomock.Any()).Return(nil, httperrors.NewHTTPError(t.Context(), http.StatusNotImplemented, httperrors.PublicError_NotImplemented))
+		assert.Equal(t, http.StatusNotImplemented, post(draft).Code)
+	})
+}

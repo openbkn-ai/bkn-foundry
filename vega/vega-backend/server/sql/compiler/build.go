@@ -149,7 +149,7 @@ func (b *treeBuilder) selectQuery(ctx g.ISelectQueryContext) *sb.SelectBuilder {
 			expr = &sb.Alias{Expr: expr, Name: identifier(item.Identifier())}
 		} else if _, column := expr.(*sb.Column); !column && expr != nil {
 			name := b.projectionName(item.Expression(), expr)
-			expr = &sb.Alias{Expr: expr, Name: name}
+			expr = &sb.Alias{Expr: expr, Name: name, Implicit: true}
 		}
 		query.Columns(expr)
 	}

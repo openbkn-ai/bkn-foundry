@@ -4,6 +4,8 @@
 
 package sqlbuilder
 
+import "bytes"
+
 const (
 	Add      ArithmeticOperator = "+"
 	Subtract ArithmeticOperator = "-"
@@ -73,14 +75,27 @@ type Param struct {
 	Value any
 }
 
+// DeepCopy 复制参数节点，但将驱动值视为整体，保留精确小数等类型的私有表示。
+func (p *Param) DeepCopy() any {
+	if p == nil {
+		return (*Param)(nil)
+	}
+	if data, ok := p.Value.([]byte); ok {
+		return &Param{Value: bytes.Clone(data)}
+	}
+	return &Param{Value: p.Value}
+}
+
 // Star 表示 * 或 alias.*，只能用于允许通配符的位置。
 type Star struct {
 	Qualifier string
 }
 
 type Alias struct {
-	Expr SqlNode
-	Name string
+	// Implicit distinguishes a compiler-generated label from an authored output name.
+	Implicit bool
+	Expr     SqlNode
+	Name     string
 }
 
 type Eq struct {
@@ -185,6 +200,12 @@ type Function struct {
 	Distinct bool
 }
 
+// BinaryLength 返回二进制值的字节数。NativeType 供方言选择表达式，不作为 SQL 文本输出。
+type BinaryLength struct {
+	Expr       SqlNode
+	NativeType string
+}
+
 // Case 同时表达简单 CASE 与搜索 CASE；Operand=nil 表示搜索 CASE。
 // Else=nil 表示省略 ELSE，显式 ELSE NULL 使用 &Param{Value:nil}。
 type Case struct {
@@ -249,6 +270,8 @@ func (*Arithmetic) sqlNode() {}
 func (*Unary) sqlNode() {}
 
 func (*Function) sqlNode() {}
+
+func (*BinaryLength) sqlNode() {}
 
 func (*Case) sqlNode() {}
 

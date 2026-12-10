@@ -8,6 +8,7 @@ package resource
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 
@@ -41,24 +42,36 @@ func ValidateLogicalViewRequest(ctx context.Context, req *interfaces.ResourceReq
 }
 
 // PrepareLogicalView prepares a view request with the registered service.
-func PrepareLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (string, []*interfaces.Property, error) {
-	if lvs := GetLogicalViewService(); lvs != nil {
-		req.SourceMetadata = nil
-		logicalType, fields, err := lvs.Prepare(ctx, req)
-		if err != nil {
-			return "", nil, err
-		}
-		if logicalType == interfaces.LogicalType_Derived {
-			sourceResource, ok := req.SourceMetadata["source_resource"].(map[string]any)
-			if !ok || len(sourceResource) == 0 {
-				return "", nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-					verrors.VegaBackend_Resource_InternalError).
-					WithErrorDetails("logical view service did not provide source_resource metadata")
-			}
-		}
-		return logicalType, fields, nil
+func PrepareLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+	lvs := GetLogicalViewService()
+	if lvs == nil {
+		return nil, logicalViewServiceUnavailable(ctx)
 	}
-	return "", nil, logicalViewServiceUnavailable(ctx)
+	draft := *req
+	draft.SourceMetadata = nil
+	prepared, err := lvs.Prepare(ctx, &draft)
+	if err != nil {
+		return nil, err
+	}
+	if prepared == nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("logical view service did not provide a prepared definition")
+	}
+	switch prepared.LogicalType {
+	case interfaces.LogicalType_Derived:
+		source, ok := prepared.SourceMetadata["source_resource"].(map[string]any)
+		if !ok || len(source) == 0 {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails("logical view service did not provide source_resource metadata")
+		}
+	case interfaces.LogicalType_Query:
+		definition, ok := prepared.Definition.(*interfaces.QueryLogicalViewDefinition)
+		if !ok || definition == nil || len(definition.SourceResourceIDs) == 0 || slices.Contains(definition.SourceResourceIDs, "") {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails("logical view service did not provide source resource IDs")
+		}
+	}
+	return prepared, nil
 }
 
 // QueryLogicalViewWithPaging queries a view with the registered service.

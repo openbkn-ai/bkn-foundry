@@ -48,16 +48,23 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 		service := vmock.NewMockRawQueryService(ctrl)
 		service.EXPECT().
 			Execute(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.RawQueryRequest{})).
-			DoAndReturn(func(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+			DoAndReturn(func(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 				totalCount := int64(0)
 				assert.Equal(t, interfaces.QueryFormatSQL, req.QueryFormat)
 
 				assert.Equal(t, 60, req.QueryTimeoutSec)
 				assert.True(t, req.NeedTotal)
-				return &interfaces.RawQueryResponse{
-					Columns:    []interfaces.ColumnInfo{{Name: "id", Type: "string"}},
-					Entries:    []map[string]any{{"id": "1"}},
-					TotalCount: &totalCount,
+				return &interfaces.ResourceDataQueryResult{
+					Columns:       []interfaces.ColumnInfo{{Name: "id", Type: "string", NativeType: "varchar"}},
+					Entries:       []map[string]any{{"id": "1"}},
+					TotalCount:    &totalCount,
+					IsSorted:      true,
+					IsApproximate: true,
+					QuerySource:   interfaces.ResourceQuerySourceSource,
+					ResourceIDs:   []string{"table-id"},
+					SearchAfter:   []any{"1"},
+					Warnings:      []string{"deprecated resource"},
+					Paging:        &interfaces.PagingResponse{NextCursor: new("cursor-1"), ExpiresAtSec: new(int64(10))},
 				}, nil
 			})
 		engine := setupRawQueryHandlerTest(t)
@@ -73,9 +80,13 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 		engine.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
-		assert.Contains(t, w.Body.String(), `"columns"`)
-		assert.Contains(t, w.Body.String(), `"entries"`)
-		assert.Contains(t, w.Body.String(), `"total_count":0`)
+		assert.JSONEq(t, `{
+			"columns":[{"name":"id","type":"string"}],
+			"entries":[{"id":"1"}],
+			"total_count":0,
+			"warnings":["deprecated resource"],
+			"paging":{"next_cursor":"cursor-1","expires_at_sec":10}
+		}`, w.Body.String())
 	})
 
 	t.Run("omits total count when not requested", func(t *testing.T) {
@@ -84,9 +95,9 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 		service := vmock.NewMockRawQueryService(ctrl)
 		service.EXPECT().
 			Execute(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.RawQueryRequest{})).
-			DoAndReturn(func(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+			DoAndReturn(func(_ context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 				assert.False(t, req.NeedTotal)
-				return &interfaces.RawQueryResponse{
+				return &interfaces.ResourceDataQueryResult{
 					Columns: []interfaces.ColumnInfo{},
 					Entries: []map[string]any{},
 				}, nil
@@ -104,7 +115,7 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 		engine.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
-		assert.NotContains(t, w.Body.String(), `"total_count"`)
+		assert.JSONEq(t, `{"columns":[],"entries":[]}`, w.Body.String())
 	})
 
 	t.Run("rejects invalid query timeout", func(t *testing.T) {

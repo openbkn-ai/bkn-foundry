@@ -46,11 +46,7 @@ func convertValue(v any, preserveBinary bool) any {
 }
 
 // scanQueryRows 保留所选 Binary 内容，其他字节值转为字符串；总数由调用方按接口契约设置。
-func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, binaryContentColumns map[string]bool) (*interfaces.ResourceDataQueryResult, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, fmt.Errorf("failed to read result columns: %w", err)
-	}
+func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo, binaryContentColumns map[string]bool) (*interfaces.ResourceDataQueryResult, error) {
 	result := &interfaces.ResourceDataQueryResult{
 		Columns: columns,
 		Entries: make([]map[string]any, 0),
@@ -68,7 +64,7 @@ func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, binaryContentColumns ma
 
 		entry := make(map[string]any)
 		for i, column := range columns {
-			entry[column] = convertValue(values[i], binaryContentColumns[column])
+			entry[column.Name] = convertValue(values[i], binaryContentColumns[column.Name])
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -84,6 +80,8 @@ func (*MariaDBConnector) ClassifyQueryError(err error) error {
 	var driverErr *mysql.MySQLError
 	if errors.As(err, &driverErr) {
 		switch driverErr.Number {
+		case 1146: // ER_NO_SUCH_TABLE
+			return interfaces.NewSourceRelationNotFoundError(err)
 		case 1054: // ER_BAD_FIELD_ERROR
 			return interfaces.NewDriverUnknownColumnError(interfaces.MySQLUnknownColumn(driverErr.Message), err)
 		case 1052, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221,
@@ -101,12 +99,12 @@ func (c *MariaDBConnector) ExecuteQuery(ctx context.Context, resource *interface
 	if err != nil {
 		return nil, err
 	}
-	rows, _, err := c.OpenSQLBuilder(ctx, query)
+	rows, columns, err := c.OpenSQLBuilder(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result, err := c.scanQueryRows(rows, table.QueryBinaryContentColumns(resource, params))
+	result, err := c.scanQueryRows(rows, columns, table.QueryBinaryContentColumns(resource, params))
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan query rows: %w", err)
 	}
@@ -221,7 +219,7 @@ func (c *MariaDBConnector) buildSelectBuilder(resource *interfaces.Resource, par
 				switch {
 				case params.BinaryMode != nil && *params.BinaryMode == interfaces.BinaryModeContent:
 				case params.BinaryMode != nil && *params.BinaryMode == interfaces.BinaryModeMetadata:
-					expr = &sb.Function{Name: "OCTET_LENGTH", Args: []sb.SqlNode{expr}}
+					expr = &sb.BinaryLength{Expr: expr, NativeType: field.OriginalType}
 				default:
 					expr = &sb.Literal{Value: nil}
 				}
@@ -337,9 +335,9 @@ func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
 }
 
 // ExecuteSQLBuilder 执行已完成资源授权和来源解析的查询，在执行时生成 SQL 和参数。
-// 结果沿用 RawQueryResponse；TotalCount 是本次返回行数，API 分页和会话由调用层负责。
+// TotalCount 是本次返回行数，API 分页和会话由调用层负责。
 // SQL 服务统一消费 Builder 入口，由连接器生成源端 SQL 和参数。
-func (c *MariaDBConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.SelectBuilder) (*interfaces.RawQueryResponse, error) {
+func (c *MariaDBConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 	rows, columns, err := c.OpenSQLBuilder(ctx, query)
 	if err != nil {
 		return nil, err
@@ -352,12 +350,12 @@ func (c *MariaDBConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.Sele
 			binaryColumns[column.Name] = true
 		}
 	}
-	result, err := c.scanQueryRows(rows, binaryColumns)
+	result, err := c.scanQueryRows(rows, columns, binaryColumns)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan SQL builder query rows: %w", c.ClassifyQueryError(err))
 	}
-	total := int64(len(result.Entries))
-	return &interfaces.RawQueryResponse{Columns: columns, Entries: result.Entries, TotalCount: &total}, nil
+	result.TotalCount = new(int64(len(result.Entries)))
+	return result, nil
 }
 
 // OpenSQLBuilder 只执行一次 SQL，不提前扫描结果；成功后 Rows 的所有权交给调用方。
@@ -581,6 +579,10 @@ func render(node sb.SqlNode) (string, []any, error) {
 	case *sb.Function:
 		if n != nil {
 			return functionSql(*n)
+		}
+	case *sb.BinaryLength:
+		if n != nil {
+			return functionSql(sb.Function{Name: "OCTET_LENGTH", Args: []sb.SqlNode{n.Expr}})
 		}
 	case *sb.Case:
 		if n != nil {

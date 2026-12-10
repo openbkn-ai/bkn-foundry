@@ -218,12 +218,16 @@ func TestRawQueryRequestJSON(t *testing.T) {
 			assert.Equal(t, string(request.QueryFormat), body["query_format"])
 			assert.Contains(t, body, "query")
 			assert.NotContains(t, body, "input_dialect")
+			assert.NotContains(t, body, "ExpectedSQLSource")
+			assert.NotContains(t, body, "expected_sql_source")
+			assert.NotContains(t, body, "resource_data_resource_id")
+			assert.NotContains(t, body, "resource_data_update_time")
 		})
 	}
 }
 
-func TestRawQueryResponseDoesNotExposeLegacyPagingState(t *testing.T) {
-	response := RawQueryResponse{
+func TestResourceDataQueryResultDoesNotExposeLegacyPagingState(t *testing.T) {
+	response := ResourceDataQueryResult{
 		SearchAfter: []any{"internal"},
 	}
 	encoded, err := jsoncodec.Marshal(response)
@@ -235,13 +239,13 @@ func TestRawQueryResponseDoesNotExposeLegacyPagingState(t *testing.T) {
 	assert.NotContains(t, string(encoded), "need_total")
 }
 
-func TestRawQueryResponseOptionalTotalCount(t *testing.T) {
-	withoutTotal, err := jsoncodec.Marshal(RawQueryResponse{})
+func TestResourceDataQueryResultOptionalTotalCount(t *testing.T) {
+	withoutTotal, err := jsoncodec.Marshal(ResourceDataQueryResult{})
 	require.NoError(t, err)
 	assert.NotContains(t, string(withoutTotal), "total_count")
 
 	totalCount := int64(0)
-	withTotal, err := jsoncodec.Marshal(RawQueryResponse{TotalCount: &totalCount})
+	withTotal, err := jsoncodec.Marshal(ResourceDataQueryResult{TotalCount: &totalCount})
 	require.NoError(t, err)
 	assert.Contains(t, string(withTotal), `"total_count":0`)
 }

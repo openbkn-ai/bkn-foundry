@@ -57,12 +57,12 @@ func (c *PostgresqlConnector) ExecuteQuery(ctx context.Context, resource *interf
 	if err != nil {
 		return nil, err
 	}
-	rows, _, err := c.OpenSQLBuilder(ctx, query)
+	rows, columns, err := c.OpenSQLBuilder(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result, err := c.scanQueryRows(rows, resource, params)
+	result, err := c.scanQueryRows(rows, columns, resource, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan query rows: %w", err)
 	}
@@ -173,7 +173,7 @@ func (c *PostgresqlConnector) buildSelectBuilder(resource *interfaces.Resource, 
 				switch {
 				case params.BinaryMode != nil && *params.BinaryMode == interfaces.BinaryModeContent:
 				case params.BinaryMode != nil && *params.BinaryMode == interfaces.BinaryModeMetadata:
-					expr = &sb.Function{Name: "OCTET_LENGTH", Args: []sb.SqlNode{expr}}
+					expr = &sb.BinaryLength{Expr: expr, NativeType: field.OriginalType}
 				default:
 					expr = &sb.Literal{Value: nil}
 				}
@@ -333,12 +333,8 @@ func queryColumnTypes(resource *interfaces.Resource, params *interfaces.Resource
 }
 
 // scanQueryRows 复用原始字段类型和聚合别名信息，保留带时区值与二进制内容。
-func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	origTypeMap := queryColumnTypes(resource, params)
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, fmt.Errorf("failed to read result columns: %w", err)
-	}
 	result := &interfaces.ResourceDataQueryResult{
 		Columns: columns,
 		Entries: make([]map[string]any, 0),
@@ -354,7 +350,7 @@ func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, resource *interfaces
 		}
 		entry := make(map[string]any, len(columns))
 		for i, column := range columns {
-			entry[column] = convertValue(values[i], column, origTypeMap, binaryColumns[column])
+			entry[column.Name] = convertValue(values[i], column.Name, origTypeMap, binaryColumns[column.Name])
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -369,6 +365,8 @@ func (*PostgresqlConnector) ClassifyQueryError(err error) error {
 	var driverErr *pq.Error
 	if errors.As(err, &driverErr) {
 		switch string(driverErr.Code) {
+		case "42P01": // undefined_table
+			return interfaces.NewSourceRelationNotFoundError(err)
 		case "42703":
 			return interfaces.NewDriverUnknownColumnError(interfaces.PostgresUnknownColumn(driverErr.Message), err)
 		case "42601", "42701", "42702", "42803", "42804", "42846", "42883", "42P10", "42P18",
@@ -470,13 +468,16 @@ func readStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {
 
 // ExecuteSQLBuilder 消费一次 Builder 结果，保留 bytea 原始字节和 NUMERIC 文本精度。
 // TotalCount 为本次返回行数；独立 COUNT 和 API 分页由查询服务负责。
-func (c *PostgresqlConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.SelectBuilder) (*interfaces.RawQueryResponse, error) {
+func (c *PostgresqlConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 	rows, columns, err := c.OpenSQLBuilder(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result := &interfaces.RawQueryResponse{Columns: columns, Entries: make([]map[string]any, 0)}
+	result := &interfaces.ResourceDataQueryResult{
+		Columns: columns,
+		Entries: make([]map[string]any, 0),
+	}
 	for rows.Next() {
 		values, destinations := make([]any, len(columns)), make([]any, len(columns))
 		for i := range values {

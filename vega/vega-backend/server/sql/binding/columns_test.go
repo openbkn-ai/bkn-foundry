@@ -161,11 +161,33 @@ func TestBindColumns(t *testing.T) {
 			&sb.Regex{Expr: &sb.Column{Name: "label"}, Pattern: &sb.Column{Name: "missing"}},
 			&sb.Contains{Expr: &sb.Column{Name: "label"}, Value: &sb.Column{Name: "missing"}},
 			&sb.Interval{Value: &sb.Column{Name: "missing"}, Unit: sb.IntervalDay},
+			&sb.BinaryLength{Expr: &sb.Column{Name: "missing"}, NativeType: "blob"},
 		} {
 			query := sb.Select(expression).From(&sb.Table{ResourceID: "a"})
 			var failure *interfaces.SourceQueryInvalidParameterError
 			require.ErrorAs(t, BindColumns(query, columnTestResources()), &failure)
 		}
+	})
+	t.Run("binary length binds the public field in both SQL dialects", func(t *testing.T) {
+		resources := columnTestResources()
+		resources["a"].SchemaDefinition = []*interfaces.Property{
+			{Name: "payload", OriginalName: "native_payload", Type: interfaces.DataType_Binary},
+		}
+		query := sb.Select(&sb.Alias{
+			Name: "payload",
+			Expr: &sb.BinaryLength{Expr: &sb.Column{Name: "payload"}, NativeType: "blob"},
+		}).From(&sb.Table{ResourceID: "a", SourceIdentifier: "a"})
+		require.NoError(t, BindColumns(query, resources))
+
+		mariaSQL, mariaArgs, err := mariadb.ToSql(query)
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT OCTET_LENGTH(`native_payload`) AS `payload` FROM a", mariaSQL)
+		assert.Empty(t, mariaArgs)
+
+		pgSQL, pgArgs, err := postgresql.ToSql(query)
+		require.NoError(t, err)
+		assert.Equal(t, `SELECT OCTET_LENGTH("native_payload") AS "payload" FROM a`, pgSQL)
+		assert.Empty(t, pgArgs)
 	})
 	t.Run("nil query and missing resource metadata are safe input failures", func(t *testing.T) {
 		for _, query := range []*sb.SelectBuilder{nil, sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: "missing"})} {

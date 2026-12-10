@@ -42,10 +42,10 @@ func (m *MockRawQueryService) EXPECT() *MockRawQueryServiceMockRecorder {
 }
 
 // Execute mocks base method.
-func (m *MockRawQueryService) Execute(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
+func (m *MockRawQueryService) Execute(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Execute", ctx, req)
-	ret0, _ := ret[0].(*interfaces.RawQueryResponse)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -54,4 +54,19 @@ func (m *MockRawQueryService) Execute(ctx context.Context, req *interfaces.RawQu
 func (mr *MockRawQueryServiceMockRecorder) Execute(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Execute", reflect.TypeOf((*MockRawQueryService)(nil).Execute), ctx, req)
+}
+
+// InternalExecuteSQL mocks base method.
+func (m *MockRawQueryService) InternalExecuteSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InternalExecuteSQL", ctx, req)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InternalExecuteSQL indicates an expected call of InternalExecuteSQL.
+func (mr *MockRawQueryServiceMockRecorder) InternalExecuteSQL(ctx, req any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalExecuteSQL", reflect.TypeOf((*MockRawQueryService)(nil).InternalExecuteSQL), ctx, req)
 }

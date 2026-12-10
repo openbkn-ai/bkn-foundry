@@ -9,6 +9,8 @@ package interfaces
 import (
 	"fmt"
 	"strings"
+
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
 const (
@@ -81,35 +83,15 @@ func (r RawQueryContract) Validate() error {
 		return err
 	}
 
-	switch r.Paging.Mode {
-	case "", PagingModeSingle:
-		// Single paging owns no cursor session. KeepAliveSec is therefore
-		// intentionally ignored for forward-compatible clients.
-	case PagingModeCursor:
-		if r.Paging.Limit == 0 {
-			return fmt.Errorf("paging.limit is required for cursor paging")
-		}
-		if r.Paging.KeepAliveSec != 0 && (r.Paging.KeepAliveSec < MinCursorKeepAliveSec || r.Paging.KeepAliveSec > MaxCursorKeepAliveSec) {
-			return fmt.Errorf("paging.keep_alive_sec must be between %d and %d when provided", MinCursorKeepAliveSec, MaxCursorKeepAliveSec)
-		}
-		if r.QueryFormat == QueryFormatDSL {
-			query := r.Query.(map[string]any)
-			sort, ok := query["sort"].([]any)
-			if !ok || len(sort) == 0 {
-				return fmt.Errorf("sort is required for DSL cursor paging")
-			}
-		}
-	default:
-		return fmt.Errorf("paging.mode must be either %q or %q", PagingModeSingle, PagingModeCursor)
+	if err := r.Paging.ValidateInitial(); err != nil {
+		return err
 	}
-	if r.Paging.Offset < 0 {
-		return fmt.Errorf("paging.offset must not be negative")
-	}
-	if r.Paging.Limit < 0 || r.Paging.Limit > MaxPageLimit {
-		return fmt.Errorf("paging.limit must be between %d and %d when provided", MinPageLimit, MaxPageLimit)
-	}
-	if r.Paging.Mode == PagingModeCursor && r.Paging.Limit < MinPageLimit {
-		return fmt.Errorf("paging.limit must be between %d and %d for cursor paging", MinPageLimit, MaxPageLimit)
+	if r.QueryFormat == QueryFormatDSL && r.Paging.Mode == PagingModeCursor {
+		query := r.Query.(map[string]any)
+		sort, ok := query["sort"].([]any)
+		if !ok || len(sort) == 0 {
+			return fmt.Errorf("sort is required for DSL cursor paging")
+		}
 	}
 	if r.QueryFormat == QueryFormatDSL {
 		query := r.Query.(map[string]any)
@@ -120,6 +102,37 @@ func (r RawQueryContract) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+// ValidateInitial checks the paging parameters for a first-page query.
+func (p PagingRequest) ValidateInitial() error {
+	if p.Cursor != "" {
+		return fmt.Errorf("paging.cursor is only allowed on continuation")
+	}
+	switch p.Mode {
+	case "", PagingModeSingle:
+		// Single paging owns no cursor session. KeepAliveSec is therefore
+		// intentionally ignored for forward-compatible clients.
+	case PagingModeCursor:
+		if p.Limit == 0 {
+			return fmt.Errorf("paging.limit is required for cursor paging")
+		}
+		if p.KeepAliveSec != 0 && (p.KeepAliveSec < MinCursorKeepAliveSec || p.KeepAliveSec > MaxCursorKeepAliveSec) {
+			return fmt.Errorf("paging.keep_alive_sec must be between %d and %d when provided", MinCursorKeepAliveSec, MaxCursorKeepAliveSec)
+		}
+	default:
+		return fmt.Errorf("paging.mode must be either %q or %q", PagingModeSingle, PagingModeCursor)
+	}
+	if p.Offset < 0 {
+		return fmt.Errorf("paging.offset must not be negative")
+	}
+	if p.Limit < 0 || p.Limit > MaxPageLimit {
+		return fmt.Errorf("paging.limit must be between %d and %d when provided", MinPageLimit, MaxPageLimit)
+	}
+	if p.Mode == PagingModeCursor && p.Limit < MinPageLimit {
+		return fmt.Errorf("paging.limit must be between %d and %d for cursor paging", MinPageLimit, MaxPageLimit)
+	}
 	return nil
 }
 
@@ -141,6 +154,10 @@ func (p PagingRequest) Normalized() PagingRequest {
 func (r RawQueryContract) validateQueryShape() error {
 	switch r.QueryFormat {
 	case QueryFormatSQL:
+		// In-process callers may supply a builder. HTTP decoding produces a SQL string.
+		if builder, ok := r.Query.(*sb.SelectBuilder); ok && builder != nil {
+			return nil
+		}
 		query, ok := r.Query.(string)
 		if !ok || strings.TrimSpace(query) == "" {
 			return fmt.Errorf("query must be a non-empty SQL string")

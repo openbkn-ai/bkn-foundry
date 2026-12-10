@@ -534,12 +534,14 @@ func TestPostgresqlConnectorExecuteQueryQuotesCalendarIntervalIdentifiers(t *tes
 	}
 	expectedQuery := `SELECT TO_CHAR(DATE_TRUNC('day', "createdAt"), 'YYYY-MM-DD') AS "createdAt", COUNT("id") AS "__value" FROM "public"."events" GROUP BY TO_CHAR(DATE_TRUNC('day', "createdAt"), 'YYYY-MM-DD') ORDER BY "createdAt" ASC NULLS FIRST LIMIT 20`
 	mock.ExpectQuery(expectedQuery).WithoutArgs().
-		WillReturnRows(sqlmock.NewRows([]string{"createdAt", "__value"}).AddRow("2024-01-01", 1))
+		WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("createdAt").OfType("TEXT", ""), sqlmock.NewColumn("__value").OfType("INT8", int64(0)),
+		).AddRow("2024-01-01", 1))
 
 	mock.ExpectQuery(`SELECT COUNT(*) FROM (SELECT TO_CHAR(DATE_TRUNC('day', "createdAt"), 'YYYY-MM-DD') AS "createdAt", COUNT("id") AS "__value" FROM "public"."events" GROUP BY TO_CHAR(DATE_TRUNC('day', "createdAt"), 'YYYY-MM-DD')) AS "_resource_total"`).WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	result, err := connector.ExecuteQuery(context.Background(), resource, params)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"createdAt", "__value"}, result.Columns)
+	assert.Equal(t, []interfaces.ColumnInfo{{Name: "createdAt", Type: interfaces.DataType_Text, NativeType: "TEXT"}, {Name: "__value", Type: interfaces.DataType_Integer, NativeType: "INT8"}}, result.Columns)
 	assert.Equal(t, new(int64(1)), result.TotalCount)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -565,11 +567,13 @@ func TestPostgresqlConnectorExecuteQueryAliasesGroupByFields(t *testing.T) {
 	expectedQuery := "SELECT \"group_key\" AS \"groupKey\", COUNT(\"id\") AS \"__value\" " +
 		"FROM \"public\".\"events\" GROUP BY \"group_key\" ORDER BY \"groupKey\" ASC NULLS FIRST LIMIT 20"
 	mock.ExpectQuery(expectedQuery).
-		WillReturnRows(sqlmock.NewRows([]string{"groupKey", "__value"}).AddRow("priority", 1))
+		WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("groupKey").OfType("TEXT", ""), sqlmock.NewColumn("__value").OfType("INT8", int64(0)),
+		).AddRow("priority", 1))
 
 	result, err := connector.ExecuteQuery(context.Background(), resource, params)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"groupKey", "__value"}, result.Columns)
+	assert.Equal(t, []interfaces.ColumnInfo{{Name: "groupKey", Type: interfaces.DataType_Text, NativeType: "TEXT"}, {Name: "__value", Type: interfaces.DataType_Integer, NativeType: "INT8"}}, result.Columns)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -696,6 +700,32 @@ func TestPostgresqlConnectorConnectionString(t *testing.T) {
 
 // TestPostgresqlConnectorExecuteSQLBuilder 验证真正执行 $n 参数、二进制内容及源错误分类。
 func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
+	t.Run("computed timestamps retain their native types", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		connector := &PostgresqlConnector{db: db, connected: true}
+		query := sb.Select(
+			&sb.Alias{Expr: &sb.Function{Name: "COALESCE", Args: []sb.SqlNode{&sb.Column{Name: "local_ts"}}}, Name: "local_value"},
+			&sb.Alias{Expr: &sb.Function{Name: "COALESCE", Args: []sb.SqlNode{&sb.Column{Name: "instant"}}}, Name: "zoned_value"},
+		).From(&sb.Table{SourceIdentifier: "events"})
+		stamp := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+		mock.ExpectQuery(`SELECT COALESCE("local_ts") AS "local_value", COALESCE("instant") AS "zoned_value" FROM events`).
+			WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+				sqlmock.NewColumn("local_value").OfType("TIMESTAMP", time.Time{}),
+				sqlmock.NewColumn("zoned_value").OfType("TIMESTAMPTZ", time.Time{}),
+			).AddRow(stamp, stamp)).RowsWillBeClosed()
+
+		result, err := connector.ExecuteSQLBuilder(t.Context(), query)
+		require.NoError(t, err)
+		assert.Equal(t, []interfaces.ColumnInfo{
+			{Name: "local_value", Type: interfaces.DataType_Timestamp, NativeType: "TIMESTAMP"},
+			{Name: "zoned_value", Type: interfaces.DataType_Timestamp, NativeType: "TIMESTAMPTZ"},
+		}, result.Columns)
+		assert.Equal(t, []map[string]any{{"local_value": stamp, "zoned_value": stamp}}, result.Entries)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("SQL money source projections return decimal text and preserve nulls", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
@@ -705,7 +735,7 @@ func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
 		mock.ExpectQuery(`SELECT * FROM (SELECT CAST("amount" AS NUMERIC) AS "amount" FROM "public"."payments") AS "payments"`).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("amount").OfType("NUMERIC", "")).AddRow([]byte("92233720368547758.07")).AddRow([]byte("-0.001")).AddRow(nil)).RowsWillBeClosed()
 		result, err := connector.ExecuteSQLBuilder(t.Context(), query)
 		require.NoError(t, err)
-		assert.Equal(t, []interfaces.ColumnInfo{{Name: "amount", Type: interfaces.DataType_Decimal}}, result.Columns)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: "amount", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC"}}, result.Columns)
 		assert.Equal(t, []map[string]any{{"amount": "92233720368547758.07"}, {"amount": "-0.001"}, {"amount": nil}}, result.Entries)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

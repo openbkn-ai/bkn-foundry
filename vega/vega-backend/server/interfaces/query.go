@@ -8,6 +8,8 @@ package interfaces
 import (
 	"context"
 	"fmt"
+
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
 const (
@@ -22,11 +24,6 @@ type RawQueryRequest struct {
 	Paging          PagingRequest `json:"paging,omitempty"`
 	QueryTimeoutSec int           `json:"query_timeout_sec,omitempty"` // Query timeout time (in seconds), default 60, minimum 1, maximum 3600
 	NeedTotal       bool          `json:"need_total,omitempty"`        // Whether to return the complete total
-
-	// These fields are service-internal bindings supplied by a Logic View when
-	// it delegates to Raw Query; they are never accepted from HTTP payloads.
-	ResourceDataResourceID string `json:"-"`
-	ResourceDataUpdateTime int64  `json:"-"`
 }
 
 func (r RawQueryRequest) Contract() RawQueryContract {
@@ -54,29 +51,29 @@ func (r *RawQueryRequest) NormalizePaging() {
 	}
 }
 
-// RawQueryResponse SQL query response
-type RawQueryResponse struct {
-	Columns     []ColumnInfo     `json:"columns"`               // Column information
-	Entries     []map[string]any `json:"entries"`               // Query result
-	TotalCount  *int64           `json:"total_count,omitempty"` // Total number of items; "nil" indicates no request
-	Warnings    []string         `json:"warnings,omitempty"`    // Non-blocking alerts (such as deprecated resource hit alerts)
-	Paging      *PagingResponse  `json:"paging,omitempty"`
-	SearchAfter []any            `json:"-"` // OpenSearch internal cursor state
-	ResourceIDs []string         `json:"-"` // Resolved resources used by the executed query.
-}
-
-// ColumnInfo column information
-type ColumnInfo struct {
-	// NativeType 保存结果集的原生类型，供连接器解码行使用，不参与 JSON 输出。
-	NativeType string `json:"-"`
-	Name       string `json:"name"` // "List"
-	Type       string `json:"type"` // Column type
-}
-
 //go:generate mockgen -source ../interfaces/query.go -destination ../interfaces/mock/mock_query.go
 
-// RawQueryService SQL query service interface
+// SQLExecutionRequest carries a bound SQL query and its physical sources from a trusted service.
+// The caller authorizes use of any underlying sources on behalf of the requested resource.
+// An initial request supplies the source metadata used to bind its query.
+// A continuation carries only its paging cursor and the resource ID and version.
+type SQLExecutionRequest struct {
+	Query                  *sb.SelectBuilder
+	Sources                []*Resource
+	DraftSources           []*Resource // Authorized direct resources for draft results and error messages.
+	Paging                 PagingRequest
+	QueryTimeoutSec        int
+	NeedTotal              bool
+	ResourceDataResourceID string
+	ResourceDataUpdateTime int64
+	CursorValidator        SQLQueryCursorValidator
+}
+
+// RawQueryService runs public Raw Query requests and bound SQL from trusted callers.
 type RawQueryService interface {
-	// Execute executes SQL queries
-	Execute(ctx context.Context, req *RawQueryRequest) (*RawQueryResponse, error)
+	// Execute parses and authorizes a public SQL or DSL request.
+	Execute(ctx context.Context, req *RawQueryRequest) (*ResourceDataQueryResult, error)
+
+	// InternalExecuteSQL reads bound SQL or continues a resource data SQL cursor.
+	InternalExecuteSQL(ctx context.Context, req *SQLExecutionRequest) (*ResourceDataQueryResult, error)
 }

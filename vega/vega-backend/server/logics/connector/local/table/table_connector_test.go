@@ -41,7 +41,7 @@ func TestScanRows(t *testing.T) {
 		got, err := ScanRows(rows)
 
 		require.NoError(t, err)
-		assert.Equal(t, []string{"id", "name"}, got.Columns)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id"}, {Name: "name"}}, got.Columns)
 		assert.Equal(t, new(int64(2)), got.TotalCount)
 		assert.Equal(t, []map[string]any{
 			{"id": int64(1), "name": "alice"},
@@ -105,6 +105,26 @@ func TestNormalizeQueryResult(t *testing.T) {
 			}
 		}
 	})
+	t.Run("group field uses the declared JSON type with a text wire type", func(t *testing.T) {
+		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+			{Name: "doc", Type: interfaces.DataType_Json},
+			{Name: "count_alias", Type: interfaces.DataType_Json},
+		}}
+		result := &interfaces.ResourceDataQueryResult{
+			Columns: []interfaces.ColumnInfo{
+				{Name: "doc", Type: interfaces.DataType_Text, NativeType: "LONGTEXT"},
+				{Name: "count_alias", Type: interfaces.DataType_Integer, NativeType: "BIGINT"},
+			},
+		}
+		NormalizeQueryResult(result, resource, &interfaces.ResourceDataQueryParams{
+			GroupBy:     []*interfaces.GroupByItem{{Property: "doc"}},
+			Aggregation: &interfaces.Aggregation{Property: "*", Aggr: "count", Alias: "count_alias"},
+		})
+		assert.Equal(t, []interfaces.ColumnInfo{
+			{Name: "doc", Type: interfaces.DataType_Json, NativeType: "LONGTEXT"},
+			{Name: "count_alias", Type: interfaces.DataType_Integer, NativeType: "BIGINT"},
+		}, result.Columns)
+	})
 	metadata := interfaces.BinaryModeMetadata
 	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
 		{Name: "id", Type: interfaces.DataType_Integer},
@@ -124,7 +144,7 @@ func TestNormalizeQueryResult(t *testing.T) {
 		{name: "having", params: interfaces.ResourceDataQueryParams{Having: &interfaces.HavingClause{Field: "count(*)"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := &interfaces.ResourceDataQueryResult{Columns: []string{"id", "blob", "other"}, TotalCount: new(int64(3)), Entries: []map[string]any{
+			result := &interfaces.ResourceDataQueryResult{Columns: []interfaces.ColumnInfo{{Name: "id"}, {Name: "blob"}, {Name: "other"}}, TotalCount: new(int64(3)), Entries: []map[string]any{
 				{"id": 1, "blob": nil, "other": []any{1, 2}},
 				{"id": 2, "blob": nil, "other": []any{}},
 				{"id": 3, "blob": nil, "other": nil},
@@ -152,7 +172,7 @@ func TestNormalizeQueryResult(t *testing.T) {
 		assert.Empty(t, result.Columns)
 	})
 	t.Run("returned binary NULL remains NULL when requested", func(t *testing.T) {
-		result := &interfaces.ResourceDataQueryResult{Columns: []string{"blob"}, Entries: []map[string]any{{"blob": nil}}}
+		result := &interfaces.ResourceDataQueryResult{Columns: []interfaces.ColumnInfo{{Name: "blob"}}, Entries: []map[string]any{{"blob": nil}}}
 		NormalizeQueryResult(result, resource, &interfaces.ResourceDataQueryParams{BinaryMode: &metadata})
 		assert.Contains(t, result.Entries[0], "blob")
 		assert.Nil(t, result.Entries[0]["blob"])

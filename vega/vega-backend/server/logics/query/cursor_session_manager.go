@@ -34,6 +34,7 @@ type cursorSessionManager struct {
 
 const defaultCursorMaxSessions = 1000
 const defaultCursorMaxSessionsPerAccount = 100
+const reclaimThreshold = 0.8
 
 var errCursorSessionLimitReached = errors.New("cursor session limit reached")
 var errCursorAccountLimitReached = errors.New("account cursor session limit reached")
@@ -80,7 +81,9 @@ func (m *cursorSessionManager) configure(maxSessions, perAccount int) {
 }
 
 func (m *cursorSessionManager) register(session *interfaces.CursorSession) (int, error) {
-	const reclaimThreshold = 0.8
+	if session.Owner.ID == "" {
+		return 0, errCursorSessionForbidden
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,26 +193,40 @@ func (m *cursorSessionManager) requestReclaim() {
 	}
 }
 
-// An empty resource ID selects a Raw Query cursor. Resource Data cursors are
-// bound to the requested outer resource. Both fields are immutable after creation.
-func (m *cursorSessionManager) acquireForOwner(cursor string, owner interfaces.AccountInfo, resourceID string) (*interfaces.CursorSession, error) {
+// acquireQueryCursor retrieves a cursor using the current account.
+func acquireQueryCursor(ctx context.Context, cursor string) (*interfaces.CursorSession, error) {
+	session, err := rawQueryCursorSessions.acquireForOwner(cursor, cursorOwner(ctx))
+	switch {
+	case errors.Is(err, errCursorSessionForbidden):
+		return nil, cursorOwnerMismatch(ctx)
+	case errors.Is(err, errCursorSessionBusy):
+		return session, cursorInUseError(ctx)
+	case err != nil:
+		return nil, cursorNotFoundError(ctx)
+	default:
+		return session, nil
+	}
+}
+
+// acquireForOwner locks the owner's cursor. When it returns a busy error with a
+// session, the caller may inspect only fields that are immutable after registration.
+func (m *cursorSessionManager) acquireForOwner(cursor string, owner interfaces.AccountInfo) (*interfaces.CursorSession, error) {
+	if owner.ID == "" {
+		return nil, errCursorSessionForbidden
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session := m.sessions[cursor]
 	if session == nil {
 		return nil, errCursorSessionNotFound
 	}
-	var boundResource string
-	if session.ResourceDataParams != nil {
-		boundResource = session.ResourceDataResourceID
-	}
-	if boundResource != resourceID {
-		return nil, errCursorSessionNotFound
-	}
 	if err := m.checkCursorOwner(session, owner); err != nil {
 		return nil, err
 	}
 	if err := m.lockActiveSession(session); err != nil {
+		if errors.Is(err, errCursorSessionBusy) {
+			return session, err
+		}
 		return nil, err
 	}
 	return session, nil
@@ -315,7 +332,11 @@ func cursorOwnerMismatch(ctx context.Context) error {
 
 // CloseCursorSession releases a cursor owned by the calling account.
 func CloseCursorSession(ctx context.Context, cursor string) error {
-	err := rawQueryCursorSessions.closeForAccount(cursorOwner(ctx), cursor)
+	owner := cursorOwner(ctx)
+	if owner.ID == "" {
+		return cursorOwnerMismatch(ctx)
+	}
+	err := rawQueryCursorSessions.closeForAccount(owner, cursor)
 	switch {
 	case errors.Is(err, errCursorSessionNotFound):
 		return cursorNotFoundError(ctx)

@@ -423,6 +423,8 @@ func (b *pgSQLBuffer) writeNode(node sb.SqlNode) {
 		}
 		b.function(*n)
 		b.havingAliases = aliases
+	case *sb.BinaryLength:
+		b.function(sb.Function{Name: "OCTET_LENGTH", Args: []sb.SqlNode{n.Expr}})
 	case *sb.Case:
 		if len(n.WhenParts) == 0 {
 			b.fail("CASE requires a WHEN branch")

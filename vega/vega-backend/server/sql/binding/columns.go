@@ -509,13 +509,10 @@ func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 	if column, ok := node.(*sb.Column); ok {
 		return scope.column(column)
 	}
-	if function, ok := node.(*sb.Function); ok {
-		switch function.Name {
-		case "COUNT", "SUM", "AVG", "MIN", "MAX":
-			// 聚合内部引用输入行字段，不能把同名输出别名再次替换成整个聚合。
-			scope.outputs = nil
-			scope.preferOutput = false
-		}
+	if IsAggregateFunction(node) {
+		// 聚合内部引用输入行字段，不能把同名输出别名再次替换成整个聚合。
+		scope.outputs = nil
+		scope.preferOutput = false
 	}
 	fields, err := expressionFields(node)
 	if err != nil {
@@ -529,6 +526,40 @@ func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 		*field = bound
 	}
 	return node, nil
+}
+
+// IsAggregateFunction reports whether this node calls an aggregate recognized by the SQL compiler.
+func IsAggregateFunction(node sb.SqlNode) bool {
+	function, ok := node.(*sb.Function)
+	if !ok {
+		return false
+	}
+	switch function.Name {
+	case "COUNT", "SUM", "AVG", "MIN", "MAX":
+		return true
+	default:
+		return false
+	}
+}
+
+// WalkExpression visits each node of a scalar expression, including nested function arguments.
+func WalkExpression(node sb.SqlNode, visit func(sb.SqlNode) error) error {
+	if node == nil {
+		return nil
+	}
+	if err := visit(node); err != nil {
+		return err
+	}
+	fields, err := expressionFields(node)
+	if err != nil {
+		return err
+	}
+	for _, field := range fields {
+		if err := WalkExpression(*field, visit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func expressionFields(node sb.SqlNode) ([]*sb.SqlNode, error) {
@@ -578,6 +609,8 @@ func expressionFields(node sb.SqlNode) ([]*sb.SqlNode, error) {
 	case *sb.Arithmetic:
 		fields = []*sb.SqlNode{&expression.Left, &expression.Right}
 	case *sb.Unary:
+		fields = []*sb.SqlNode{&expression.Expr}
+	case *sb.BinaryLength:
 		fields = []*sb.SqlNode{&expression.Expr}
 	case *sb.Function:
 		if expression.Name == "COUNT" && len(expression.Args) == 1 {
