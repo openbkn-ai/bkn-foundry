@@ -84,6 +84,20 @@ func (mr *MockVegaBackendAccessMockRecorder) DeleteDatasetDocumentByID(ctx, data
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDatasetDocumentByID", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteDatasetDocumentByID), ctx, datasetID, docID, isProxyReq)
 }
 
+// DeleteDatasetDocumentsByIDs mocks base method.
+func (m *MockVegaBackendAccess) DeleteDatasetDocumentsByIDs(ctx context.Context, datasetID string, docIDs []string, isProxyReq bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteDatasetDocumentsByIDs", ctx, datasetID, docIDs, isProxyReq)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteDatasetDocumentsByIDs indicates an expected call of DeleteDatasetDocumentsByIDs.
+func (mr *MockVegaBackendAccessMockRecorder) DeleteDatasetDocumentsByIDs(ctx, datasetID, docIDs, isProxyReq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDatasetDocumentsByIDs", reflect.TypeOf((*MockVegaBackendAccess)(nil).DeleteDatasetDocumentsByIDs), ctx, datasetID, docIDs, isProxyReq)
+}
+
 // DeleteDatasetDocumentsByQuery mocks base method.
 func (m *MockVegaBackendAccess) DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any, isProxyReq bool) error {
 	m.ctrl.T.Helper()

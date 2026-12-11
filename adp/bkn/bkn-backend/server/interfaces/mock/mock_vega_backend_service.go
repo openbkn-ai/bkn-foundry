@@ -84,6 +84,20 @@ func (mr *MockVegaBackendServiceMockRecorder) DeleteConceptDatasetDocumentByID(c
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteConceptDatasetDocumentByID", reflect.TypeOf((*MockVegaBackendService)(nil).DeleteConceptDatasetDocumentByID), ctx, docID)
 }
 
+// DeleteConceptDatasetDocumentsByIDs mocks base method.
+func (m *MockVegaBackendService) DeleteConceptDatasetDocumentsByIDs(ctx context.Context, docIDs []string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteConceptDatasetDocumentsByIDs", ctx, docIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteConceptDatasetDocumentsByIDs indicates an expected call of DeleteConceptDatasetDocumentsByIDs.
+func (mr *MockVegaBackendServiceMockRecorder) DeleteConceptDatasetDocumentsByIDs(ctx, docIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteConceptDatasetDocumentsByIDs", reflect.TypeOf((*MockVegaBackendService)(nil).DeleteConceptDatasetDocumentsByIDs), ctx, docIDs)
+}
+
 // DeleteConceptDatasetDocumentsByQuery mocks base method.
 func (m *MockVegaBackendService) DeleteConceptDatasetDocumentsByQuery(ctx context.Context, filterCondition map[string]any) error {
 	m.ctrl.T.Helper()

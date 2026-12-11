@@ -103,6 +103,11 @@ func (vbs *vegaBackendService) DeleteConceptDatasetDocumentByID(ctx context.Cont
 	return vbs.vba.DeleteDatasetDocumentByID(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, docID, true)
 }
 
+// DeleteConceptDatasetDocumentsByIDs deletes a batch of BKN concept documents using its system proxy.
+func (vbs *vegaBackendService) DeleteConceptDatasetDocumentsByIDs(ctx context.Context, docIDs []string) error {
+	return vbs.vba.DeleteDatasetDocumentsByIDs(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, docIDs, true)
+}
+
 // DeleteConceptDatasetDocumentsByQuery deletes matching BKN concept index documents using its system proxy.
 func (vbs *vegaBackendService) DeleteConceptDatasetDocumentsByQuery(ctx context.Context, filterCondition map[string]any) error {
 	return vbs.vba.DeleteDatasetDocumentsByQuery(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, filterCondition, true)

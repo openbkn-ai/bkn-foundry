@@ -459,6 +459,8 @@ type KNVersionAccess interface {
 	TouchDefinitionRevision(ctx context.Context, tx *sql.Tx, kind, knID, branch, id string) error
 	// DefinitionRevisions returns the revisions of the given definitions by id.
 	DefinitionRevisions(ctx context.Context, kind, knID, branch string, ids []string) (map[string]string, error)
+	// DefinitionRevisionsInTx reads the revisions under the caller's transaction.
+	DefinitionRevisionsInTx(ctx context.Context, tx *sql.Tx, kind, knID, branch string, ids []string) (map[string]string, error)
 }
 
 // Kinds of definitions that carry a revision, the value compared with If-Match.

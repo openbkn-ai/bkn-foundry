@@ -127,7 +127,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 			smock.ExpectBegin()
 			smock.ExpectRollback()
 
-			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "main"}, true)
+			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "main"}, true, nil)
 			So(err, ShouldBeNil)
 			So(knva.locks, ShouldResemble, []string{"kn1:exclusive"})
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
@@ -144,7 +144,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 				smock.ExpectBegin()
 				smock.ExpectCommit()
 				kna.EXPECT().UpdateKNDetail(ctx, gomock.Not(gomock.Nil()), "kn1", branch, gomock.Any()).Return(nil)
-				So(cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: branch}, true), ShouldBeNil)
+				So(cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: branch}, true, nil), ShouldBeNil)
 			}
 			So(knva.locks, ShouldResemble, []string{"kn1:exclusive", "kn1:share"})
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
@@ -158,7 +158,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 			smock.ExpectRollback()
 			kna.EXPECT().UpdateKNDetail(ctx, gomock.Not(gomock.Nil()), "kn1", "dev", gomock.Any()).Return(common.ErrRowNotFound)
 
-			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "dev"}, true)
+			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "dev"}, true, nil)
 			So(err, ShouldBeNil)
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
@@ -170,7 +170,7 @@ func TestConceptSyncer_VersionedNetworks(t *testing.T) {
 			smock.ExpectRollback()
 			kna.EXPECT().UpdateKNDetail(ctx, gomock.Not(gomock.Nil()), "kn1", "main", gomock.Any()).Return(errors.New("db error"))
 
-			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "main"}, true)
+			err := cs.handleKnowledgeNetwork(ctx, &interfaces.KN{KNID: "kn1", Branch: "main"}, true, nil)
 			So(err, ShouldNotBeNil)
 			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
