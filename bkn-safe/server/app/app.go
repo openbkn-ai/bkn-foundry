@@ -26,9 +26,15 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -269,8 +275,10 @@ func (a *App) RegisterIdentityProvider(factory func(federation.Runtime) (*federa
 // Addr is the configured listen address.
 func (a *App) Addr() string { return a.cfg.HTTPAddr }
 
-// Run closes the extension registry and serves until the listener fails.
-// Registering an extension after this point panics, by design.
+// Run closes the extension registry and serves until the listener fails or
+// SIGTERM or an interrupt arrives; then it lets the requests in flight
+// finish and returns nil, so the audit runtime and the notification queue
+// are flushed. Registering an extension after this point panics, by design.
 func (a *App) Run() error {
 	a.started = true
 	// Enterprise Setup calls happen between Boot and Run. Checking here lets a
@@ -288,10 +296,6 @@ func (a *App) Run() error {
 	defer cancel()
 	defer a.auditRuntime.Close()
 	if a.notifier != nil {
-		// Like the audit runtime above, this runs when the listener stops
-		// with an error. SIGTERM ends the process without it, losing only
-		// what was queued in the last moments: the queue drains in
-		// milliseconds while bkn-notify is up.
 		defer func() {
 			if err := a.notifier.Shutdown(context.Background()); err != nil {
 				slog.Warn("notification publisher shutdown", "error", err)
@@ -307,9 +311,43 @@ func (a *App) Run() error {
 	}
 
 	r := httpapi.New(a.deps)
+	ln, err := net.Listen("tcp", a.cfg.HTTPAddr)
+	if err != nil {
+		return err
+	}
+	stop, release := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer release()
 	slog.Info("bkn-safe listening", "addr", a.cfg.HTTPAddr)
-	err := r.Run(a.cfg.HTTPAddr)
-	return err
+	return serve(stop, &http.Server{Handler: r.Handler(), ReadHeaderTimeout: readHeaderTimeout}, ln)
+}
+
+const (
+	// shutdownTimeout bounds the wait for requests in flight after a stop
+	// signal; Kubernetes kills the Pod 30 seconds after SIGTERM, and the
+	// audit and notification flushes come after this wait.
+	shutdownTimeout = 10 * time.Second
+	// readHeaderTimeout drops a client that never finishes its headers.
+	readHeaderTimeout = 30 * time.Second
+)
+
+// serve runs srv on ln until it fails or stop ends. After a stop it closes
+// the listener, waits up to shutdownTimeout for the requests in flight, and
+// returns nil: a stop is a clean exit.
+func serve(stop context.Context, srv *http.Server, ln net.Listener) error {
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	select {
+	case err := <-served:
+		return err
+	case <-stop.Done():
+	}
+	slog.Info("bkn-safe shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
 }
 
 func (a *App) ensureAuthorizationMigrationReady(ctx context.Context) error {
