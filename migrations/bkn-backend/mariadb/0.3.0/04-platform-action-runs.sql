@@ -22,4 +22,4 @@ CREATE TABLE IF NOT EXISTS t_action_schedule_run (
   COMMENT = 'Durable scheduled action triggers and governance continuation';
 
 ALTER TABLE t_kn_event_handling
-  ADD COLUMN IF NOT EXISTS f_governance_request_id VARCHAR(128) NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS f_governance_request_id VARCHAR(128) NOT NULL DEFAULT '' AFTER f_next_at;
