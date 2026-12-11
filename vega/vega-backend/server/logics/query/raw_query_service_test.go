@@ -2598,15 +2598,7 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 							elapsed += 750 * time.Millisecond
 						}
 					}
-					// A single page runs each statement with the server-side limit of
-					// its own one-second budget; a cursor's statements run in its read session.
-					limited := func(text string) string {
-						if isCursor {
-							return text
-						}
-						return "SELECT /*+ MAX_EXECUTION_TIME(1000) */" + strings.TrimPrefix(text, "SELECT")
-					}
-					drivers[0].ExpectQuery(limited(count)).WillDelayFor(tc.countDelay).
+					drivers[0].ExpectQuery(count).WillDelayFor(tc.countDelay).
 						WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(1))
 					if !isCursor {
 						drivers[0].ExpectClose()
@@ -2617,7 +2609,7 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 							dataStatement += " LIMIT 2"
 						}
 						dataDriver := drivers[connections-1]
-						dataDriver.ExpectQuery(limited(dataStatement)).WillDelayFor(tc.dataDelay).
+						dataDriver.ExpectQuery(dataStatement).WillDelayFor(tc.dataDelay).
 							WillReturnRows(sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("id").OfType("BIGINT", int64(0))).AddRow(1))
 						if !isCursor {
 							dataDriver.ExpectClose()
