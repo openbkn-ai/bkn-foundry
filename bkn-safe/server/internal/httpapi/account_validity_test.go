@@ -88,32 +88,69 @@ func TestCreateTimedUserRollsBackWhenExpiryWriteFails(t *testing.T) {
 }
 
 func TestAdminReadsExpiredAccount(t *testing.T) {
-	r, _, db, _ := newAdminServer(t)
+	r, enforcer, db, _ := newAdminServer(t)
 	user := model.User{ID: "temporary-user", Account: "temporary", Enabled: true, Source: model.SourceLocal}
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Use(&testAccountPolicy{deadlines: map[string]time.Time{user.ID: time.Now().Add(-time.Second)}}); err != nil {
+	policy := &testAccountPolicy{deadlines: map[string]time.Time{}}
+	if err := db.Use(policy); err != nil {
 		t.Fatal(err)
 	}
+	if err := enforcer.Grant(user.ID, "*", "*"); err != nil {
+		t.Fatal(err)
+	}
+	check := map[string]any{
+		"accessor_id": user.ID,
+		"checks": []map[string]any{{
+			"resource":  map[string]string{"type": "knowledge_network", "id": "network-1"},
+			"operation": "view_detail",
+		}},
+	}
+	response := adminReq(t, r, http.MethodPost, "/api/safe/v1/authz/checks", check)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"allowed":true`) {
+		t.Fatalf("expected granted access before expiry: %d %s", response.Code, response.Body.String())
+	}
+	policy.deadlines[user.ID] = time.Now().Add(-time.Second)
 	for _, path := range []string{"/api/safe/v1/admin/users/temporary-user", "/api/safe/v1/admin/users?account=temporary"} {
 		response := adminReq(t, r, http.MethodGet, path, nil)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"expired"`) {
 			t.Fatalf("expected expired status: %d %s", response.Code, response.Body.String())
 		}
 	}
-	response := tokReq(t, r, http.MethodGet, "/api/safe/v1/me", nil, user.ID)
+	response = tokReq(t, r, http.MethodGet, "/api/safe/v1/me", nil, user.ID)
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("active token for expired account: %d %s", response.Code, response.Body.String())
 	}
-	response = adminReq(t, r, http.MethodPost, "/api/safe/v1/authz/checks", map[string]any{
-		"accessor_id": user.ID,
-		"checks": []map[string]any{{
-			"resource":  map[string]string{"type": "knowledge_network", "id": "network-1"},
-			"operation": "view_detail",
-		}},
-	})
+	response = adminReq(t, r, http.MethodPost, "/api/safe/v1/authz/checks", check)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"allowed":false`) {
 		t.Fatalf("authorization granted for expired account: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestValidityFieldsRejectedWhenPolicyMissing(t *testing.T) {
+	r, _, db, _ := newAdminServer(t)
+	for _, body := range []map[string]any{
+		{"account": "temporary", "password": "temporary-123!", "validity_days": 7},
+		{"account": "temporary", "password": "temporary-123!", "expires_at": nil},
+	} {
+		response := adminReq(t, r, http.MethodPost, "/api/safe/v1/admin/users", body)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("expected rejected create: %d %s", response.Code, response.Body.String())
+		}
+	}
+	var count int64
+	if err := db.Model(&model.User{}).Where("account = ?", "temporary").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("unexpected created account: count=%d err=%v", count, err)
+	}
+	response := adminReq(t, r, http.MethodPut, "/api/safe/v1/admin/users/"+adminSub, map[string]any{
+		"name": "changed", "validity_days": 7,
+	})
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("expected rejected update: %d %s", response.Code, response.Body.String())
+	}
+	var admin model.User
+	if err := db.First(&admin, "id = ?", adminSub).Error; err != nil || admin.Name == "changed" {
+		t.Fatalf("unexpected updated account: %+v err=%v", admin, err)
 	}
 }

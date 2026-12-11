@@ -264,6 +264,11 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 				}
 				return users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
 					var current model.User
+					// Serialize renewal with the expiry worker on this user row.
+					// Both paths lock users first, then read the expiry and revoke
+					// sessions. Holding the lock until commit prevents a worker
+					// with a stale expiry from revoking a newly renewed session.
+					// Hydra calls have bounded timeouts in RevokeUserSessions.
 					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
 						return err
 					}
@@ -370,8 +375,12 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 var errExpirySessionRevocation = errors.New("expired account session revocation failed")
 
 func parseUserDeadline(c *gin.Context, policy identity.AccountPolicy, days, expiresAt json.RawMessage) (bool, *time.Time, bool) {
-	if policy == nil || (len(days) == 0 && len(expiresAt) == 0) {
+	if len(days) == 0 && len(expiresAt) == 0 {
 		return false, nil, true
+	}
+	if policy == nil {
+		replyPublicError(c, http.StatusBadRequest)
+		return false, nil, false
 	}
 	if !policy.CanManage() {
 		replyPublicError(c, http.StatusForbidden)
