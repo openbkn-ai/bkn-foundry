@@ -316,9 +316,16 @@ func ValidateNetwork(doc *BknNetwork) *ValidationResult {
 		validateActionTypeDeep(result, t, at)
 		if at.IsRecognitionAction() {
 			validateRecognitionAction(result, t, at, objectTypes, recorded)
-		} else if conditionTakesCheckTime(at.TriggerCondition) {
-			appendError(result, t, "trigger_condition", "invalid_action_condition",
-				"check_time and check_date are the time of a recognition action's check: only operation_config.type event takes them")
+		} else {
+			if conditionTakesCheckTime(at.TriggerCondition) {
+				appendError(result, t, "trigger_condition", "invalid_action_condition",
+					"check_time and check_date are the time of a recognition action's check: only operation_config.type event takes them")
+			}
+			if at.OperationConfig != nil && at.OperationConfig.Targets != nil {
+				if err := checkApplicabilityTargets(at); err != nil {
+					appendError(result, t, "operation_config.targets", "invalid_applicability_targets", err.Error())
+				}
+			}
 		}
 		bo := strings.TrimSpace(at.BoundObject)
 		if bo != "" {

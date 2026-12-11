@@ -46,7 +46,15 @@ func (s *Selector) byCypher(ctx context.Context, knID, branch string, cypher *in
 	for _, builtIn := range []string{interfaces.ActionValueFromCheckTime, interfaces.ActionValueFromCheckDate} {
 		parameters[builtIn], _ = clock.Value(builtIn, nil)
 	}
-	result, err := s.Rules.QueryCypher(ctx, knID, branch, &interfaces.CypherQueryRequest{Query: cypher.Query, Parameters: parameters})
+	return queryCypher(ctx, s.Rules, knID, branch, cypher.Query, parameters, subject)
+}
+
+// queryCypher runs a read-only query of the network as the account in ctx, and reads its rows as
+// the objects of subject it returns: a column of subject nodes, or a key column with their primary
+// keys.
+func queryCypher(ctx context.Context, rules interfaces.EventRuleAccess, knID, branch, query string,
+	parameters map[string]any, subject *interfaces.ObjectType) (*Selection, error) {
+	result, err := rules.QueryCypher(ctx, knID, branch, &interfaces.CypherQueryRequest{Query: query, Parameters: parameters})
 	if err != nil {
 		return nil, dependencyFailed(err, "the Cypher query failed")
 	}
@@ -179,9 +187,16 @@ func (s *Selector) byFunction(ctx context.Context, function *interfaces.ActionFu
 	if err != nil {
 		return nil, &SelectionError{Reason: "targets.function: " + err.Error()}
 	}
+	return callTableFunction(ctx, s.Tools, function, arguments, subject)
+}
+
+// callTableFunction calls a table function as the account in ctx, with arguments, and reads the
+// objects of subject it returns by their key column.
+func callTableFunction(ctx context.Context, tools interfaces.AgentOperatorAccess, function *interfaces.ActionFunctionTargets,
+	arguments map[string]any, subject *interfaces.ObjectType) (*Selection, error) {
 	callCtx, cancel := context.WithTimeout(ctx, time.Duration(eventFunctionTimeoutSeconds+5)*time.Second)
 	defer cancel()
-	result, err := s.Tools.ExecuteTool(callCtx, function.BoxID, function.ToolID, interfaces.ToolExecutionRequest{
+	result, err := tools.ExecuteTool(callCtx, function.BoxID, function.ToolID, interfaces.ToolExecutionRequest{
 		Body: arguments, Timeout: eventFunctionTimeoutSeconds,
 	})
 	if err != nil {

@@ -18,10 +18,14 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 )
 
-// Resolver loads explicitly requested action targets through the existing object API.
+// Resolver loads explicitly requested action targets through the existing object API. Tools
+// calls the applicability function of an action that has one.
 type Resolver struct {
 	Models  interfaces.OntologyManagerAccess
 	Objects interfaces.ObjectTypeService
+	// Rules and Tools run the applicability query or function of an action that has one.
+	Rules interfaces.EventRuleAccess
+	Tools interfaces.AgentOperatorAccess
 }
 
 func actionTargetError(ctx context.Context, detail string) error {
@@ -68,8 +72,13 @@ func ValidateDefinition(action *interfaces.ActionType) error {
 	default:
 		return fmt.Errorf("unsupported action operation %q", cfg.Type)
 	}
-	if cfg.Type != interfaces.ActionOperationEvent && (cfg.EventClass != "" || cfg.Targets != nil) {
-		return fmt.Errorf("event_class and targets require a record-event operation")
+	if cfg.Type != interfaces.ActionOperationEvent && cfg.EventClass != "" {
+		return fmt.Errorf("event_class requires a record-event operation")
+	}
+	if cfg.Type != interfaces.ActionOperationEvent && cfg.Targets != nil {
+		if err := validateApplicabilityDefinition(action); err != nil {
+			return err
+		}
 	}
 	if cfg.Type != "relation" && (cfg.RelationTypeID != "" || cfg.RelationOperation != "" || cfg.AnchorRole != "" || cfg.OtherObjectCondition != nil) {
 		return fmt.Errorf("relation fields require a relation operation")
@@ -110,7 +119,14 @@ func (s *Resolver) Resolve(ctx context.Context, action *interfaces.ActionType, r
 		if err := validateActionPropertyBindings(action.Parameters, &object); err != nil {
 			return nil, nil, actionTargetError(ctx, err.Error())
 		}
-		return s.resolveExplicitTargets(ctx, req, &object, ConditionClauses(action.Condition), action.Parameters)
+		instances, datas, err := s.resolveExplicitTargets(ctx, req, &object, ConditionClauses(action.Condition), action.Parameters)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := s.checkApplicability(ctx, action, req, &object, instances); err != nil {
+			return nil, nil, err
+		}
+		return instances, datas, nil
 	case "relation":
 		return s.resolveRelationTarget(ctx, action, req)
 	}
@@ -180,7 +196,14 @@ func (s *Resolver) Resolve(ctx context.Context, action *interfaces.ActionType, r
 	if len(req.InstanceIdentities) == 0 {
 		return nil, nil, actionTargetError(ctx, "modify and delete require explicit _instance_identities")
 	}
-	return s.resolveExplicitTargets(ctx, req, &object, action.Condition, action.Parameters)
+	instances, datas, err := s.resolveExplicitTargets(ctx, req, &object, action.Condition, action.Parameters)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.checkApplicability(ctx, action, req, &object, instances); err != nil {
+		return nil, nil, err
+	}
+	return instances, datas, nil
 }
 
 // resolveExplicitTargets loads caller-supplied identities and enforces the

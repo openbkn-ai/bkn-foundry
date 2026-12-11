@@ -1089,7 +1089,8 @@ func parseActionCondition(sectionText string) *ActionCondCfg {
 	if err := yaml.Unmarshal([]byte(yamlContent), &cond); err != nil {
 		return nil
 	}
-	if cond.Operation == "" && cond.Field == "" && len(cond.SubConds) == 0 {
+	// A condition that only names an object type is kept: a tool action acts on that object type.
+	if cond.Operation == "" && cond.Field == "" && len(cond.SubConds) == 0 && strings.TrimSpace(cond.ObjectTypeID) == "" {
 		return nil
 	}
 	return &cond

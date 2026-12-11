@@ -378,11 +378,18 @@ func typedKeyValue(subject *interfaces.ObjectType, property, text string) any {
 // with another property becomes a comparison of two fields.
 func (s *Selector) byCondition(ctx context.Context, knID, branch string, condition *cond.CondCfg,
 	subject *interfaces.ObjectType, clock CheckClock, limit int) (*Selection, error) {
-	if err := validateTargetCondition(condition, subject); err != nil {
-		return nil, &SelectionError{Reason: err.Error()}
-	}
 	resolved, err := resolveEventCondition(condition, clock)
 	if err != nil {
+		return nil, &SelectionError{Reason: err.Error()}
+	}
+	return s.scanByCondition(ctx, knID, branch, condition, resolved, subject, limit)
+}
+
+// scanByCondition selects the objects of subject that meet resolved, the condition as the object
+// query reads it, page by page. The properties condition reads become the targets' attributes.
+func (s *Selector) scanByCondition(ctx context.Context, knID, branch string, condition, resolved *cond.CondCfg,
+	subject *interfaces.ObjectType, limit int) (*Selection, error) {
+	if err := validateTargetCondition(condition, subject); err != nil {
 		return nil, &SelectionError{Reason: err.Error()}
 	}
 	if s.Queries != nil {

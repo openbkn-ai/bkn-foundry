@@ -189,3 +189,42 @@ func TestInputBindingsComeOnlyWithAnEvent(t *testing.T) {
 		t.Fatalf("status %d, body %s", w.Code, w.Body.String())
 	}
 }
+
+// applicabilityScheduler is an action scheduler that can try the applicability of actions.
+type applicabilityScheduler struct {
+	trialScheduler
+	inputs map[string]any
+}
+
+func (s *applicabilityScheduler) TrialApplicability(_ context.Context, _, branch string, action *interfaces.ActionType,
+	inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
+	s.branch, s.action, s.inputs = branch, action, inputs
+	return &interfaces.ActionTrialResponse{Applicable: &interfaces.EventTrialResult{Subject: action.ObjectTypeID, Hits: []interfaces.EventHit{}}}, nil
+}
+
+func TestATrialOfAnotherActionTriesWhatItAppliesTo(t *testing.T) {
+	scheduler := &applicabilityScheduler{}
+	r := &restHandler{ass: scheduler, actionReadPermissions: &actionLogReadPermissionStub{}}
+	c, w := trialContext("/api/ontology-query/v1/knowledge-networks/kn-1/action-trial?branch=draft")
+	c.Request = httptest.NewRequest(http.MethodPost, c.Request.URL.String(), strings.NewReader(
+		`{"id":"close_order","action_type":"modify","object_type_id":"purchase_order",`+
+			`"operation_config":{"type":"object","targets":{"function":{"box_id":"b","tool_id":"t"}}},`+
+			`"trial_inputs":{"region":"east"}}`))
+	r.trialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
+	if w.Code != http.StatusOK || scheduler.branch != "draft" || scheduler.inputs["region"] != "east" {
+		t.Fatalf("status = %d, branch = %q, inputs = %v, body = %s", w.Code, scheduler.branch, scheduler.inputs, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"applicable":{"subject":"purchase_order"`) {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+
+	// A scheduler that cannot try applicability says so.
+	r = &restHandler{ass: &trialScheduler{}, actionReadPermissions: &actionLogReadPermissionStub{}}
+	c, w = trialContext("/api/ontology-query/v1/knowledge-networks/kn-1/action-trial")
+	c.Request = httptest.NewRequest(http.MethodPost, c.Request.URL.String(), strings.NewReader(
+		`{"id":"close_order","action_type":"modify","object_type_id":"purchase_order","operation_config":{"type":"object"}}`))
+	r.trialAction(c, hydra.Visitor{ID: "editor", Type: hydra.VisitorType_User})
+	if w.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d", w.Code)
+	}
+}

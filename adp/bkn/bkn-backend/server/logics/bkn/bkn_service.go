@@ -95,7 +95,7 @@ func (bs *bknService) ExportToTar(ctx context.Context, knID string, branch strin
 				WithErrorDetails(found)
 		}
 		bknNetwork.BknSpec = bknsdk.BknSpecV3
-	} else if spec == interfaces.BKN_EXPORT_SPEC_21 || (spec == interfaces.BKN_EXPORT_SPEC_AUTO && bknsdk.HasEventClasses(bknNetwork)) {
+	} else if spec == interfaces.BKN_EXPORT_SPEC_21 || (spec == interfaces.BKN_EXPORT_SPEC_AUTO && (bknsdk.HasEventClasses(bknNetwork) || bknsdk.HasApplicabilityTargets(bknNetwork))) {
 		bknNetwork.BknSpec = bknsdk.BknSpecV21
 	}
 

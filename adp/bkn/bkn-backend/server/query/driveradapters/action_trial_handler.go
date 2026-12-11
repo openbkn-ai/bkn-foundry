@@ -5,9 +5,11 @@
 package driveradapters
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -45,7 +47,8 @@ func (r *restHandler) TrialActionByEx(c *gin.Context) {
 
 // trialAction selects what an action type definition, saved or not, would act on now, without
 // recording or executing anything. Trying needs what saving needs: the network's modify
-// permission. Only record-event actions can be tried in this version.
+// permission. Besides the definition, the body may hold trial_inputs: values for the inputs of an
+// action that is not a record-event action, which its condition or applicability function reads.
 func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 	ctx, span := oteltrace.StartServerSpan(c)
 	defer span.End()
@@ -65,13 +68,26 @@ func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 		rest.ReplyError(c, httpErr)
 	}
 
-	action := interfaces.ActionType{}
-	if err := common.BindJSON(c.Request.Body, &action); err != nil {
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
 		reply(httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
 			WithErrorDetails(fmt.Sprintf("Binding Parameter Failed: %s", err.Error())))
 		return
 	}
-	result, err := r.tryAction(ctx, knID, branch, &action)
+	action := interfaces.ActionType{}
+	// trial_inputs stand for the inputs a caller would give the action; they are not part of it.
+	var trial struct {
+		Inputs map[string]any `json:"trial_inputs"`
+	}
+	if err := common.BindJSON(bytes.NewReader(body), &action); err == nil {
+		err = common.BindJSON(bytes.NewReader(body), &trial)
+	}
+	if err != nil {
+		reply(httperrors.NewHTTPError(ctx, http.StatusBadRequest, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
+			WithErrorDetails(fmt.Sprintf("Binding Parameter Failed: %s", err.Error())))
+		return
+	}
+	result, err := r.tryActionWithInputs(ctx, knID, branch, &action, trial.Inputs)
 	if err != nil {
 		reply(err)
 		return
@@ -83,6 +99,13 @@ func (r *restHandler) trialAction(c *gin.Context, visitor hydra.Visitor) {
 // tryAction selects what action would act on now, as the account in ctx, once that account may
 // modify the network.
 func (r *restHandler) tryAction(ctx context.Context, knID, branch string, action *interfaces.ActionType) (*interfaces.ActionTrialResponse, error) {
+	return r.tryActionWithInputs(ctx, knID, branch, action, nil)
+}
+
+// tryActionWithInputs is tryAction with the inputs a caller would give the action. A record-event
+// action is tried by its check; any other action by what it applies to.
+func (r *restHandler) tryActionWithInputs(ctx context.Context, knID, branch string, action *interfaces.ActionType,
+	inputs map[string]any) (*interfaces.ActionTrialResponse, error) {
 	if r.actionReadPermissions == nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, oerrors.OntologyQuery_InternalError_CheckPermissionFailed).
 			WithErrorDetails("action permission service is not configured")
@@ -102,6 +125,14 @@ func (r *restHandler) tryAction(ctx context.Context, knID, branch string, action
 	// What the platform keeps on a saved action type has no part in a trial.
 	action.ExecutionSubject, action.RuleVersion = nil, ""
 
+	if action.OperationConfig != nil && action.OperationConfig.Type != interfaces.ActionOperationEvent {
+		applicability, ok := r.ass.(interfaces.ApplicabilityTrialService)
+		if !ok {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
+				WithErrorDetails("trials of action applicability are not available")
+		}
+		return applicability.TrialApplicability(ctx, knID, branch, action, inputs)
+	}
 	trials, ok := r.ass.(interfaces.ActionTrialService)
 	if !ok {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, oerrors.OntologyQuery_ActionExecution_InvalidParameter).
