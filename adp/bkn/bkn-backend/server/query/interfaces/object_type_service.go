@@ -17,4 +17,8 @@ type ObjectTypeService interface {
 	// maxObjects+1 objects; more than maxObjects means the match set exceeds it.
 	ScanObjectsByObjectTypeID(ctx context.Context, query *ObjectQueryBaseOnObjectType, maxObjects int) (Objects, error)
 	GetObjectPropertyValue(ctx context.Context, query *ObjectPropertyValueQuery) (Objects, error)
+	// EvaluateLogicProperties computes the logic properties named on an object a query of
+	// objectType returned, in place of the parameters the query placed for them. The caller of
+	// ctx reads what the statements read; a property that needs an input from a caller fails.
+	EvaluateLogicProperties(ctx context.Context, knID, branch string, objectType *ObjectType, object map[string]any, names []string) error
 }

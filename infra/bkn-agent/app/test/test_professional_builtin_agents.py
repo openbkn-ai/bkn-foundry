@@ -32,6 +32,7 @@ PAID = (
     "analysis_writer",
     "object_metric_designer",
     "business_knowledge_assistant",
+    "handling_inputs_assistant",
     "business_provenance_claim_attribution",
     "business_provenance_optimizer",
     "bkn-project-requirements",

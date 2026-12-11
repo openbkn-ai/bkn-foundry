@@ -8,6 +8,7 @@ package bkn
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -41,12 +42,65 @@ const (
 	EventHandlingSuggest = "suggest"
 )
 
-// Where the value of a bound input of a handling action is from: a constant, or a property of the
-// object the event is about.
+// Where the value of a bound input of a handling action is from: a constant, a property of the
+// object the event is about, or the event itself.
 const (
 	EventHandlingFromConst    = "const"
 	EventHandlingFromProperty = "property"
+	EventHandlingFromEvent    = "event"
 )
+
+// The fields of an event a bound input takes with value_from event. EventAttributePrefix names a
+// hit attribute instead: attributes.<key> takes the key (the text of the value) of the attribute
+// the check recorded on the event under that key.
+const (
+	EventFieldID         = "id"
+	EventFieldTitle      = "title"
+	EventFieldSeverity   = "severity"
+	EventFieldOccurredAt = "occurred_at"
+	EventFieldObjectKey  = "object_key"
+	EventFieldObjectName = "object_name"
+	EventAttributePrefix = "attributes."
+)
+
+// EventFields are the fields of an event a bound input can take, besides its hit attributes.
+var EventFields = []string{EventFieldID, EventFieldTitle, EventFieldSeverity, EventFieldOccurredAt, EventFieldObjectKey, EventFieldObjectName}
+
+// MetricEventAttributes are the keys of the hit attributes a metric recognition basis records on
+// an event. unit, period_start and period_end are there only when the metric has them.
+var MetricEventAttributes = []string{"value", "threshold", "metric_id", "metric_version", "unit", "period_start", "period_end"}
+
+// EventValueProblem says what is wrong with the name of the event value a bound input takes, or ""
+// when it names a field of the event or a hit attribute.
+func EventValueProblem(name string) string {
+	if key, ok := strings.CutPrefix(name, EventAttributePrefix); ok {
+		if strings.TrimSpace(key) == "" {
+			return "names no attribute after " + EventAttributePrefix
+		}
+		return ""
+	}
+	for _, field := range EventFields {
+		if name == field {
+			return ""
+		}
+	}
+	return fmt.Sprintf("takes %q, which is not a field of an event: use one of %s, or %s<key> for an attribute the check recorded",
+		name, strings.Join(EventFields, ", "), EventAttributePrefix)
+}
+
+// EventAttributeKey is the key of the hit attribute a bound input takes, or "" when it takes no
+// attribute.
+func EventAttributeKey(parameter EventHandlingParameter) string {
+	if parameter.ValueFrom != EventHandlingFromEvent {
+		return ""
+	}
+	name, _ := parameter.Value.(string)
+	key, _ := strings.CutPrefix(name, EventAttributePrefix)
+	if key == name {
+		return ""
+	}
+	return key
+}
 
 // Limits of an event class, the platform's own.
 const (
@@ -348,7 +402,7 @@ func EventActionProblem(event *ObjectTypeEvent) string {
 }
 
 // TrimHandlingParameters trims the names of bound inputs, where their values are from and the
-// properties they name.
+// properties and event values they name.
 func TrimHandlingParameters(parameters map[string]EventHandlingParameter) map[string]EventHandlingParameter {
 	if len(parameters) == 0 {
 		return nil
@@ -356,8 +410,8 @@ func TrimHandlingParameters(parameters map[string]EventHandlingParameter) map[st
 	trimmed := make(map[string]EventHandlingParameter, len(parameters))
 	for name, parameter := range parameters {
 		parameter.ValueFrom = strings.TrimSpace(parameter.ValueFrom)
-		if property, ok := parameter.Value.(string); ok && parameter.ValueFrom == EventHandlingFromProperty {
-			parameter.Value = strings.TrimSpace(property)
+		if name, ok := parameter.Value.(string); ok && (parameter.ValueFrom == EventHandlingFromProperty || parameter.ValueFrom == EventHandlingFromEvent) {
+			parameter.Value = strings.TrimSpace(name)
 		}
 		trimmed[strings.TrimSpace(name)] = parameter
 	}
@@ -372,13 +426,22 @@ func HandlingParameterProblem(parameters map[string]EventHandlingParameter) stri
 		switch {
 		case name == "":
 			return "an input needs its name"
-		case parameter.ValueFrom != EventHandlingFromConst && parameter.ValueFrom != EventHandlingFromProperty:
-			return fmt.Sprintf("value_from of input %s must be %s or %s", name, EventHandlingFromConst, EventHandlingFromProperty)
+		case parameter.ValueFrom != EventHandlingFromConst && parameter.ValueFrom != EventHandlingFromProperty &&
+			parameter.ValueFrom != EventHandlingFromEvent:
+			return fmt.Sprintf("value_from of input %s must be %s, %s or %s", name, EventHandlingFromConst, EventHandlingFromProperty, EventHandlingFromEvent)
 		case parameter.ValueFrom == EventHandlingFromConst && parameter.Value == nil:
 			return fmt.Sprintf("input %s needs a value", name)
 		case parameter.ValueFrom == EventHandlingFromProperty:
 			if property, _ := parameter.Value.(string); property == "" {
 				return fmt.Sprintf("input %s needs the name of the property it takes", name)
+			}
+		case parameter.ValueFrom == EventHandlingFromEvent:
+			value, _ := parameter.Value.(string)
+			if value == "" {
+				return fmt.Sprintf("input %s needs the name of the event field it takes", name)
+			}
+			if problem := EventValueProblem(value); problem != "" {
+				return fmt.Sprintf("input %s %s", name, problem)
 			}
 		}
 	}
@@ -394,15 +457,72 @@ func sortedParameterNames(parameters map[string]EventHandlingParameter) []string
 	return names
 }
 
+// ActionActsOn names the object type an action type acts on: the object type it binds, or, for a
+// tool action type, which binds none, the object type of its condition. "" when it acts on none.
+func ActionActsOn(boundObject, conditionObject string) string {
+	if bound := strings.TrimSpace(boundObject); bound != "" {
+		return bound
+	}
+	return strings.TrimSpace(conditionObject)
+}
+
+// ActsOn names the object type the action type acts on (ActionActsOn).
+func (at *BknActionType) ActsOn() string {
+	if at == nil {
+		return ""
+	}
+	conditionObject := ""
+	if at.TriggerCondition != nil {
+		conditionObject = at.TriggerCondition.ObjectTypeID
+	}
+	return ActionActsOn(at.BoundObject, conditionObject)
+}
+
+// OnlyNamesObjectType reports whether a condition names the object type it applies to and nothing
+// else: a tool action type with it acts on that object type, with no further limit.
+func (cfg *ActionCondCfg) OnlyNamesObjectType() bool {
+	return cfg != nil && strings.TrimSpace(cfg.ObjectTypeID) != "" && strings.TrimSpace(cfg.Operation) == "" &&
+		strings.TrimSpace(cfg.Field) == "" && len(cfg.SubConds) == 0 && strings.TrimSpace(cfg.ValueFrom) == "" && cfg.Value == nil
+}
+
+// HandlingPropertyNames are the properties of an object type a bound input of a handling action
+// can take: its data properties, and its logic properties that need no input from a caller, since
+// nobody gives one when an event is handled.
+func HandlingPropertyNames(ot *BknObjectType) []string {
+	names := make([]string, 0, len(ot.DataProperties)+len(ot.LogicProperties))
+	for _, property := range ot.DataProperties {
+		names = append(names, property.Name)
+	}
+	for _, property := range ot.LogicProperties {
+		if property != nil && !LogicPropertyAsksForInput(property.Parameters) {
+			names = append(names, property.Name)
+		}
+	}
+	return names
+}
+
+// LogicPropertyAsksForInput reports whether a logic property takes a parameter from its caller.
+func LogicPropertyAsksForInput(parameters []Parameter) bool {
+	for _, parameter := range parameters {
+		if strings.EqualFold(strings.TrimSpace(parameter.ValueFrom), "input") {
+			return true
+		}
+	}
+	return false
+}
+
 // EventActionRefusal says why an action type cannot be used as the class uses it, or "" when it
-// can. The action type must act on the class's subject and must not record events; one the
-// platform runs by itself has each of its inputs given, since nobody is there to give them.
-func EventActionRefusal(subject string, use EventActionUse, boundObject string, recordsEvents bool, inputs []string) string {
+// can. The action type must act on the class's subject (ActionActsOn) and must not record events;
+// one the platform runs by itself has each of its inputs given, since nobody is there to give them.
+func EventActionRefusal(subject string, use EventActionUse, actsOn string, recordsEvents bool, inputs []string) string {
 	switch {
 	case recordsEvents:
 		return fmt.Sprintf("%s: action type %q records events; an action type that handles events acts on the subject", use.Field, use.ActionTypeID)
-	case boundObject != subject:
-		return fmt.Sprintf("%s: action type %q acts on %q; the events are about %q", use.Field, use.ActionTypeID, boundObject, subject)
+	case actsOn == "":
+		return fmt.Sprintf("%s: action type %q acts on no object type; the events are about %q: "+
+			"bind it to %q, or, for a tool action type, give it a condition on %q", use.Field, use.ActionTypeID, subject, subject, subject)
+	case actsOn != subject:
+		return fmt.Sprintf("%s: action type %q acts on %q; the events are about %q", use.Field, use.ActionTypeID, actsOn, subject)
 	}
 	asked := make(map[string]bool, len(inputs))
 	for _, input := range inputs {
@@ -422,7 +542,7 @@ func EventActionRefusal(subject string, use EventActionUse, boundObject string, 
 		}
 		if len(missing) > 0 {
 			return fmt.Sprintf("%s: action type %q asks for input (%s), which nobody gives when it runs by itself: "+
-				"give each a constant or a property of the object", use.Field, use.ActionTypeID, strings.Join(missing, ", "))
+				"give each a constant, a property of the object or a value of the event", use.Field, use.ActionTypeID, strings.Join(missing, ", "))
 		}
 	}
 	return ""
@@ -442,6 +562,20 @@ func EventActionPropertyRefusal(subject string, use EventActionUse, properties [
 		}
 		if property, _ := parameter.Value.(string); !have[property] {
 			return fmt.Sprintf("%s: input %q takes property %q, which %q does not have", use.Field, name, property, subject)
+		}
+	}
+	return ""
+}
+
+// EventAttributeRefusal says which bound input of the use takes a hit attribute that the rule of
+// the class does not record, or "" when none does. recorded are the keys the rule records, known
+// before it runs only for a metric rule (MetricEventAttributes).
+func EventAttributeRefusal(use EventActionUse, recorded []string) string {
+	for _, name := range sortedParameterNames(use.Parameters) {
+		key := EventAttributeKey(use.Parameters[name])
+		if key != "" && !slices.Contains(recorded, key) {
+			return fmt.Sprintf("%s: input %q takes attribute %q, which the rule of the class does not record; it records %s",
+				use.Field, name, key, strings.Join(recorded, ", "))
 		}
 	}
 	return ""

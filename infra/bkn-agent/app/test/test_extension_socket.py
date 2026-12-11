@@ -224,3 +224,127 @@ def test_a_structured_execution_runs_through_the_public_execution_path(monkeypat
                 assert gone.status_code == 404
 
     asyncio.run(run())
+
+
+def test_a_structured_execution_may_name_what_its_account_needs(monkeypatch):
+    """An execution's own check replaces the default (write access to the network's settings),
+    when a run starts and when its account reads it again; a refusal ends the request."""
+    seen = []
+    allow = {"value": True}
+
+    async def authorize(account, kn_id, request):
+        seen.append((account.account_id, kn_id, request["scope"], request["message"]))
+        if not allow["value"]:
+            from app.errors import err
+
+            raise err(403, "BknAgent.Execution.Forbidden")
+
+    structured = dataclasses.replace(STRUCTURED, authorize=authorize)
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (_, factory, calls):
+            async with factory() as session:
+                session.add(AgentRow(
+                    f_agent_id=AGENT_ID, f_name="Probe", f_mode="chat", f_prompt_id=None,
+                    f_tools=[], f_skills=[], f_status="published", f_create_user="admin",
+                    f_update_user="admin", f_create_time=1, f_update_time=1,
+                ))
+                await session.commit()
+
+            async def chat(session, agent, req, account_id, account_type, *, public, system_extension):
+                await dao.touch_thread(session, req.thread_id, agent.agent_id, account_id)
+
+                async def events():
+                    yield "event: structured\ndata: " + json.dumps({"content": {"title": "T"}}) + "\n\n"
+                    yield "event: done\ndata: {}\n\n"
+
+                return events()
+
+            checked = []
+
+            async def no_network_check(*args, **kwargs):
+                checked.append(args)
+
+            monkeypatch.setattr(executions, "stream_chat", chat)
+            monkeypatch.setattr(executions, "authorize_network_setting", no_network_check)
+            router = APIRouter()
+
+            @router.post("/probe-design/executions")
+            async def probe(
+                req: _Design,
+                account: Account = Depends(get_public_account),
+                session: AsyncSession = Depends(get_session),
+            ):
+                execution = ExecutionRequest(
+                    agent_id=AGENT_ID, client_request_id=req.client_request_id, thread_id=req.thread_id,
+                    message=req.message, context=ExecutionScope(kn_id=req.scope.kn_id),
+                )
+                return await executions.execute_structured(execution, account, session, structured, req)
+
+            extension.Registry().add_structured_execution(structured)
+            extension.Registry().add_router(router, tags=["Probe"])
+            served = FastAPI()
+            served.include_router(executions.router, prefix=API_PREFIX)
+            _include_extension_routes(served)
+            served.dependency_overrides = app.dependency_overrides
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=served), base_url="http://test") as client:
+                body = {"client_request_id": "r-1", "scope": {"kn_id": "network-1"}, "message": "Name it"}
+                response = await client.post(f"{API_PREFIX}/probe-design/executions", json=body, headers=AUTH)
+                assert response.status_code == 200, response.text
+                run_id = parse_sse(response.text)[0][1]["run_id"]
+                assert (await client.get(f"{API_PREFIX}/executions/{run_id}", headers=AUTH)).status_code == 200
+                assert seen == [("user-1", "network-1", {"kn_id": "network-1"}, "Name it")] * 2
+                assert checked == []
+
+                allow["value"] = False
+                refused = await client.get(f"{API_PREFIX}/executions/{run_id}", headers=AUTH)
+                assert refused.status_code == 403
+                body = {**body, "client_request_id": "r-2"}
+                refused = await client.post(f"{API_PREFIX}/probe-design/executions", json=body, headers=AUTH)
+                assert refused.status_code == 403
+                async with factory() as session:
+                    assert await session.get(TaskRow, run_id) is not None
+
+    asyncio.run(run())
+
+
+def test_a_structured_execution_without_its_own_check_needs_write_access_to_the_network(monkeypatch):
+    async def run():
+        async with environment(monkeypatch, stream=False) as (_, factory, calls):
+            async with factory() as session:
+                session.add(AgentRow(
+                    f_agent_id=AGENT_ID, f_name="Probe", f_mode="chat", f_prompt_id=None,
+                    f_tools=[], f_skills=[], f_status="published", f_create_user="admin",
+                    f_update_user="admin", f_create_time=1, f_update_time=1,
+                ))
+                await session.commit()
+            checked = []
+
+            async def network_check(account, kn_id, *, write):
+                checked.append((kn_id, write))
+
+            monkeypatch.setattr(executions, "authorize_network_setting", network_check)
+
+            async def chat(session, agent, req, account_id, account_type, *, public, system_extension):
+                await dao.touch_thread(session, req.thread_id, agent.agent_id, account_id)
+
+                async def events():
+                    yield "event: structured\ndata: " + json.dumps({"content": {"title": "T"}}) + "\n\n"
+                    yield "event: done\ndata: {}\n\n"
+
+                return events()
+
+            monkeypatch.setattr(executions, "stream_chat", chat)
+            extension.Registry().add_structured_execution(STRUCTURED)
+            extension.Registry().add_router(_probe_router(), tags=["Probe"])
+            served = FastAPI()
+            served.include_router(executions.router, prefix=API_PREFIX)
+            _include_extension_routes(served)
+            served.dependency_overrides = app.dependency_overrides
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=served), base_url="http://test") as client:
+                body = {"client_request_id": "r-1", "scope": {"kn_id": "network-1"}, "message": "Name it"}
+                response = await client.post(f"{API_PREFIX}/probe-design/executions", json=body, headers=AUTH)
+                assert response.status_code == 200, response.text
+                assert checked == [("network-1", True)]
+
+    asyncio.run(run())

@@ -90,9 +90,10 @@ class StructuredExecution:
     """An entry that runs one built-in Agent through the public execution path
     and ends in one validated object, such as the metric designer's proposal.
 
-    The run designs something for a network: it needs a user account with write
-    access to the network's settings, never an execution credential, and its
-    Agent mounts no tools or Skills. The model answers in ``schema(request)``
+    The run designs something for a network: it needs a user account, never an
+    execution credential, with write access to the network's settings unless
+    ``authorize`` says what the run needs instead; its Agent mounts no tools or
+    Skills. The model answers in ``schema(request)``
     with ``instructions(request)`` appended to its system prompt; the answer is
     checked with ``validate`` and, when that raises ``error``, mended once with
     ``repair``. The checked object is kept on the run's result under
@@ -123,6 +124,10 @@ class StructuredExecution:
     schema_error: Callable[[], Exception]
     # The checked object -> the run's answer text.
     summary: Callable[[dict], str]
+    # (account, kn_id, request) -> raises an HTTP error unless the account may run the request,
+    # given as its JSON form (what the run keeps under ``request_key``). Asked when a run starts
+    # and whenever its account reads or cancels it. None: write access to the network's settings.
+    authorize: Optional[Callable[[Any, str, dict], Awaitable[None]]] = None
 
 
 class Registry:

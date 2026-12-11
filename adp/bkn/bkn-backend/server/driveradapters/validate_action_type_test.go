@@ -1144,3 +1144,32 @@ func TestActionLikePatternValidation(t *testing.T) {
 		}
 	}
 }
+
+// A tool action with a condition acts on the condition's object type: its parameters can take the
+// properties of the object, and the condition may name only the object type.
+func TestValidateActionTypeToolActsOnConditionObjectType(t *testing.T) {
+	ctx := context.Background()
+	tool := func(condition *interfaces.ActionCondCfg) *interfaces.ActionType {
+		return &interfaces.ActionType{
+			ActionTypeWithKeyField: interfaces.ActionTypeWithKeyField{
+				ATID: "create_ticket", ATName: "create_ticket", ActionType: interfaces.ACTION_TYPE_MODIFY,
+				Condition: condition, OperationConfig: &interfaces.ActionOperationConfig{Type: "tool"},
+				ActionSource: interfaces.ActionSource{Type: interfaces.ACTION_SOURCE_TYPE_TOOL, BoxID: "box", ToolID: "tool"},
+				Parameters: []interfaces.Parameter{
+					{Name: "machine", Type: "string", ValueFrom: interfaces.VALUE_FROM_PROPERTY, Value: "machine_id"},
+					{Name: "note", Type: "string", ValueFrom: interfaces.VALUE_FROM_INPUT},
+				},
+			},
+		}
+	}
+	if err := ValidateActionType(ctx, tool(&interfaces.ActionCondCfg{ObjectTypeID: "machines"}), true); err != nil {
+		t.Fatalf("a tool action whose condition only names its object type takes the object's properties: %v", err)
+	}
+	clause := &interfaces.ActionCondCfg{ObjectTypeID: "machines", Field: "line", Operation: cond.OperationEq, Value: "L1"}
+	if err := ValidateActionType(ctx, tool(clause), true); err != nil {
+		t.Fatalf("a tool action with a condition clause takes the object's properties: %v", err)
+	}
+	if err := ValidateActionType(ctx, tool(nil), true); err == nil {
+		t.Fatal("a tool action without a condition has no object to take a property from")
+	}
+}

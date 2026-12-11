@@ -170,6 +170,13 @@ type ActionCondCfg struct {
 	NameField *ViewField `json:"-" mapstructure:"-"`
 }
 
+// OnlyNamesObjectType reports whether the condition names the object type it applies to and
+// nothing else: a tool action with it acts on that object type, with no further limit.
+func (cfg *ActionCondCfg) OnlyNamesObjectType() bool {
+	return cfg != nil && cfg.ObjectTypeID != "" && cfg.Field == "" && cfg.Operation == "" &&
+		len(cfg.SubConds) == 0 && cfg.ValueFrom == "" && cfg.Value == nil && len(cfg.RemainCfg) == 0
+}
+
 type ActionAffect struct {
 	ObjectTypeID string           `json:"object_type_id,omitempty" mapstructure:"object_type_id"` // Object type affected by the action
 	ObjectType   SimpleObjectType `json:"object_type,omitempty" mapstructure:"object_type"`

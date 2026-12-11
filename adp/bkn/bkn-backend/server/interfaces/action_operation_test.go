@@ -174,3 +174,25 @@ func TestNormalizeActionStringConstantsBeforeSave(t *testing.T) {
 		t.Fatalf("numeric constant changed: %v", action.Parameters[3].Value)
 	}
 }
+
+func TestToolOperationTakesConditionObjectProperties(t *testing.T) {
+	property := Parameter{Name: "machine", Type: "string", ValueFrom: "property", Value: "machine_id"}
+	tool := func(condition *ActionCondCfg) *ActionType {
+		return &ActionType{ActionTypeWithKeyField: ActionTypeWithKeyField{
+			OperationConfig: &ActionOperationConfig{Type: ActionOperationTool}, Condition: condition,
+			Parameters: []Parameter{property},
+		}}
+	}
+	if err := ValidateActionOperation(tool(&ActionCondCfg{ObjectTypeID: "machines"})); err != nil {
+		t.Fatalf("a tool operation with a condition takes the properties of its object type: %v", err)
+	}
+	if err := ValidateActionOperation(tool(nil)); err == nil {
+		t.Fatal("a tool operation without a condition has no object to take a property from")
+	}
+	if !(&ActionCondCfg{ObjectTypeID: "machines"}).OnlyNamesObjectType() {
+		t.Fatal("a condition with only object_type_id names only the object type")
+	}
+	if (&ActionCondCfg{ObjectTypeID: "machines", Field: "line", Operation: "==", Value: "L1"}).OnlyNamesObjectType() {
+		t.Fatal("a condition with a clause names more than the object type")
+	}
+}
