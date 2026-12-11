@@ -77,6 +77,9 @@ const (
 // with none, including one without property documents yet, is left out.
 type PropertySearchResult struct {
 	Entries []*ObjectTypePropertyHits `json:"entries"`
+	// Semantic is true when the search compared meanings with the query vector, and false when the
+	// deployment has no default small model and the search matched words only.
+	Semantic bool `json:"semantic"`
 }
 
 type ObjectTypePropertyHits struct {

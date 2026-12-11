@@ -21,6 +21,12 @@ const (
 	// a question needed about 19 times in 20 where 8 did 5 times in 6, and the names of the rest stay
 	// in the answer.
 	defaultRelevantPropertiesPerObjectType = 12
+	// defaultWideObjectTypePropertiesWithoutVectors replaces defaultWideObjectTypeProperties when the
+	// property search matched words only. On a real wide object type whose properties carry English
+	// names and boilerplate comments, a Chinese question matched only its id columns, so word matches
+	// narrow only an object type too wide to give whole: past 100 properties the definitions run to
+	// about 15 KB, where the names alone are about 1.5 KB.
+	defaultWideObjectTypePropertiesWithoutVectors = 100
 	// propertySearchTimeout bounds the property search; past it every property is given.
 	propertySearchTimeout = 5 * time.Second
 )
@@ -30,6 +36,16 @@ func (s *knSearchService) wideObjectTypeProperties() int {
 		return s.FieldScope.WideObjectTypeProperties
 	}
 	return defaultWideObjectTypeProperties
+}
+
+// wideObjectTypePropertiesWithoutVectors is never below wideObjectTypeProperties: matching words
+// only does not make narrowing more eager.
+func (s *knSearchService) wideObjectTypePropertiesWithoutVectors() int {
+	limit := defaultWideObjectTypePropertiesWithoutVectors
+	if s.FieldScope.WideObjectTypePropertiesWithoutVectors > 0 {
+		limit = s.FieldScope.WideObjectTypePropertiesWithoutVectors
+	}
+	return max(limit, s.wideObjectTypeProperties())
 }
 
 func (s *knSearchService) relevantPropertiesPerObjectType() int {
@@ -52,6 +68,8 @@ func (s *knSearchService) relevantPropertiesPerObjectType() int {
 // failing or timing out, or a client that cannot search properties all leave every property in.
 // With the default small model the search is a knn, which always finds the nearest properties, so
 // a query unrelated to the object type is narrowed too; the omitted names stay in the answer.
+// Without it the search matches words only, and only an object type with more than
+// wideObjectTypePropertiesWithoutVectors() data properties is narrowed.
 func (s *knSearchService) narrowWideObjectTypes(ctx context.Context, knID, query string,
 	objectTypes []*interfaces.KnSearchObjectType) {
 	wide := make([]string, 0, len(objectTypes))
@@ -76,6 +94,10 @@ func (s *knSearchService) narrowWideObjectTypes(ctx context.Context, knID, query
 		s.Logger.WithContext(ctx).Warnf("[SearchSchema] property search failed, giving every property of %v: %v", wide, err)
 		return
 	}
+	wideLimit := s.wideObjectTypeProperties()
+	if !resp.Semantic {
+		wideLimit = s.wideObjectTypePropertiesWithoutVectors()
+	}
 	relevant := map[string][]string{}
 	for _, entry := range resp.Entries {
 		if entry == nil {
@@ -88,7 +110,8 @@ func (s *knSearchService) narrowWideObjectTypes(ctx context.Context, knID, query
 		}
 	}
 	for _, objectType := range objectTypes {
-		if objectType == nil || !slices.Contains(wide, objectType.ConceptID) {
+		if objectType == nil || !slices.Contains(wide, objectType.ConceptID) ||
+			len(objectType.DataProperties) <= wideLimit {
 			continue
 		}
 		if names := relevant[objectType.ConceptID]; len(names) > 0 {
