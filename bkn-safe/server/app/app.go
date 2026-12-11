@@ -278,6 +278,11 @@ func (a *App) Run() error {
 	defer a.auditRuntime.Close()
 	go a.enforcer.RunPolicyRefresh(ctx, a.cfg.Authz.PolicyRefreshInterval)
 	go a.deps.OAuthAccessOrigins.Run(ctx, a.cfg.OAuth.ReconcileInterval)
+	if worker, ok := a.db.Plugins["account-access-policy"].(interface {
+		Run(context.Context, *gorm.DB, func(context.Context, string) error)
+	}); ok && a.deps.Hydra != nil {
+		go worker.Run(ctx, a.db, a.deps.Hydra.RevokeUserSessions)
+	}
 
 	r := httpapi.New(a.deps)
 	slog.Info("bkn-safe listening", "addr", a.cfg.HTTPAddr)

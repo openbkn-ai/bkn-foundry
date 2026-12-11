@@ -63,6 +63,7 @@ type UserDetail struct {
 	Roles       []string  `json:"roles"`
 	Departments []string  `json:"departments"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	*AccountValidity
 }
 
 // GetUser returns a user's detail, or gorm.ErrRecordNotFound.

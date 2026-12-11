@@ -435,7 +435,7 @@ func doLogin(c *gin.Context, p *auth.Provider, accessStore accesslog.Recorder) {
 			data.Account = account
 			data.Error = localizedAuthMessage(c, "InvalidCredentials")
 			if errors.Is(err, auth.ErrUserDisabled) {
-				data.Error = localizedAuthMessage(c, "UserDisabled")
+				data.Error = localizedAuthMessage(c, unavailableAccountMessage(err))
 			}
 			renderHTMLStatus(c, http.StatusUnauthorized, loginPage, data)
 			return
@@ -500,7 +500,7 @@ func doChangePassword(c *gin.Context, p *auth.Provider, accessStore accesslog.Re
 		if errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrUserDisabled) {
 			recordLogin(c, p, accessStore, nil, account, "failure", loginFailureCode(err))
 			if errors.Is(err, auth.ErrUserDisabled) {
-				reRender("UserDisabled")
+				reRender(unavailableAccountMessage(err))
 			} else {
 				reRender("CurrentPasswordInvalid")
 			}
@@ -554,6 +554,13 @@ func loginFailureCode(err error) string {
 	return "invalid_credentials"
 }
 
+func unavailableAccountMessage(err error) string {
+	if errors.Is(err, auth.ErrUserExpired) {
+		return "UserExpired"
+	}
+	return "UserDisabled"
+}
+
 // firstPartyClients are the platform's own seeded login entry-point clients
 // (see charts/bkn-safe client-seed-job). Consent is implied for them — the
 // consent screen only makes sense for third-party clients asking the user to
@@ -585,7 +592,7 @@ func showConsent(c *gin.Context, p *auth.Provider) {
 		redirectTo, err := p.Consent(c.Request.Context(), challenge, c.ClientIP(), auth.ClientTypeWeb, false)
 		if err != nil {
 			if errors.Is(err, auth.ErrUserDisabled) {
-				replyLocalizedAuthText(c, http.StatusUnauthorized, authMessagePrefix+"UserDisabled")
+				replyLocalizedAuthText(c, http.StatusUnauthorized, authMessagePrefix+unavailableAccountMessage(err))
 				return
 			}
 			slog.Error("consent: first-party auto-accept failed", "err", err)
@@ -624,7 +631,7 @@ func doConsent(c *gin.Context, p *auth.Provider) {
 	}
 	if err != nil {
 		if errors.Is(err, auth.ErrUserDisabled) {
-			replyLocalizedAuthText(c, http.StatusUnauthorized, authMessagePrefix+"UserDisabled")
+			replyLocalizedAuthText(c, http.StatusUnauthorized, authMessagePrefix+unavailableAccountMessage(err))
 			return
 		}
 		slog.Error("consent: decision failed", "err", err)

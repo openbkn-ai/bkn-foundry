@@ -56,6 +56,8 @@ var ErrManagedLoginDisabled = fmt.Errorf("%w: managed account login disabled", E
 // ErrUserDisabled is returned when the account exists but is disabled.
 var ErrUserDisabled = errors.New("user disabled")
 
+var ErrUserExpired = fmt.Errorf("%w: account expired", ErrUserDisabled)
+
 // ErrAccountAlreadyExists indicates a user creation rejected by the unique
 // account constraint, including a concurrent creation of the same account.
 var ErrAccountAlreadyExists = errors.New("account already exists")
@@ -79,6 +81,16 @@ type UserStore struct {
 
 // NewUserStore builds a local user store.
 func NewUserStore(db *gorm.DB) *UserStore { return &UserStore{db: db} }
+
+func (s *UserStore) AccountPolicy() identity.AccountPolicy {
+	return identity.InstalledAccountPolicy(s.db)
+}
+
+func (s *UserStore) InTransaction(ctx context.Context, run func(*UserStore, *gorm.DB) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return run(NewUserStore(tx), tx)
+	})
+}
 
 // Verify checks account+password against the local store. Returns
 // ErrInvalidCredentials on any mismatch and ErrUserDisabled for disabled users.
@@ -108,7 +120,21 @@ func (s *UserStore) Verify(ctx context.Context, account, password string) (*mode
 	if !u.Enabled {
 		return nil, ErrUserDisabled
 	}
+	if err := s.CheckAccountAccess(ctx, u.ID); err != nil {
+		return nil, err
+	}
 	return &u, nil
+}
+
+func (s *UserStore) CheckAccountAccess(ctx context.Context, id string) error {
+	allowed, err := identity.AccountAccess(s.db.WithContext(ctx), id)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return ErrUserExpired
+	}
+	return nil
 }
 
 // CreateLocalUser creates a local user with a bcrypt-hashed password. The
@@ -192,6 +218,11 @@ func (s *UserStore) DeleteUser(ctx context.Context, id string) error {
 		}
 		if err := identity.CleanupUser(tx, id); err != nil {
 			return err
+		}
+		if policy := identity.InstalledAccountPolicy(tx); policy != nil {
+			if err := policy.SetDeadline(tx, id, nil); err != nil {
+				return err
+			}
 		}
 		return tx.Where("member_id = ?", id).Delete(&model.GroupMember{}).Error
 	})

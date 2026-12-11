@@ -44,6 +44,7 @@ type UserSummary struct {
 	DepartmentNames []string  `json:"department_names"`
 	RoleIDs         []string  `json:"role_ids"`
 	RoleNames       []string  `json:"role_names"`
+	*AccountValidity
 }
 
 // userSummaryCols selects the scalar user fields for list queries.

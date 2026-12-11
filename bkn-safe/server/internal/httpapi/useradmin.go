@@ -6,14 +6,17 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/identity"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/auth"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -40,14 +43,16 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 	// departments (department_ids). -> { id }
 	g.POST("/users", RequirePermission(e, "admin-user", "create"), func(c *gin.Context) {
 		var req struct {
-			ID            string   `json:"id"`
-			Account       string   `json:"account" binding:"required"`
-			Name          string   `json:"name"`
-			Email         string   `json:"email"`
-			Telephone     string   `json:"telephone"`
-			Password      string   `json:"password"` // optional: omitted → generated, returned once as initial_password
-			AccountType   string   `json:"account_type"`
-			DepartmentIDs []string `json:"department_ids"` // optional: initial department membership
+			ID            string          `json:"id"`
+			Account       string          `json:"account" binding:"required"`
+			Name          string          `json:"name"`
+			Email         string          `json:"email"`
+			Telephone     string          `json:"telephone"`
+			Password      string          `json:"password"` // optional: omitted → generated, returned once as initial_password
+			AccountType   string          `json:"account_type"`
+			DepartmentIDs []string        `json:"department_ids"` // optional: initial department membership
+			ValidityDays  json.RawMessage `json:"validity_days"`
+			ExpiresAt     json.RawMessage `json:"expires_at"`
 		}
 		if !bind(c, &req) {
 			return
@@ -62,6 +67,11 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 		}
 		setAuditOperation(c, "create", req.Account, targetName)
 		ctx := c.Request.Context()
+		policy := users.AccountPolicy()
+		_, deadline, ok := parseUserDeadline(c, policy, req.ValidityDays, req.ExpiresAt)
+		if !ok {
+			return
+		}
 		// Validate departments BEFORE creating the user, so an unknown id fails
 		// the request without leaving an orphaned user behind.
 		if err := dir.DepartmentsExist(ctx, req.DepartmentIDs); errors.Is(err, directory.ErrUnknownDepartment) {
@@ -91,7 +101,25 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 			ID: req.ID, Account: req.Account, Name: req.Name, Email: req.Email,
 			Telephone: req.Telephone, Enabled: true, AccountType: at,
 		}
-		if err := users.CreateLocalUser(ctx, u, req.Password); err != nil {
+		create := func() error {
+			if deadline == nil {
+				return users.CreateLocalUser(ctx, u, req.Password)
+			}
+			if u.ID == seed.AdminUserID || u.AccountType == model.AccountTypeApp {
+				return identity.ErrExternalIdentity
+			}
+			return users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
+				if err := store.CreateLocalUser(ctx, u, req.Password); err != nil {
+					return err
+				}
+				return policy.SetDeadline(tx, u.ID, deadline)
+			})
+		}
+		if err := create(); err != nil {
+			if errors.Is(err, identity.ErrExternalIdentity) {
+				replyPublicError(c, http.StatusForbidden)
+				return
+			}
 			if errors.Is(err, auth.ErrAccountAlreadyExists) {
 				replyPublicErrorDetails(c, http.StatusConflict, gin.H{"reason": "account_already_exists"})
 				return
@@ -143,18 +171,31 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 	// leave memberships untouched.
 	g.PUT("/users/:id", func(c *gin.Context) {
 		var req struct {
-			Name          *string   `json:"name"`
-			Email         *string   `json:"email"`
-			Telephone     *string   `json:"telephone"`
-			Enabled       *bool     `json:"enabled"`
-			AccountType   *string   `json:"account_type"`
-			DepartmentIDs *[]string `json:"department_ids"`
+			Name          *string         `json:"name"`
+			Email         *string         `json:"email"`
+			Telephone     *string         `json:"telephone"`
+			Enabled       *bool           `json:"enabled"`
+			AccountType   *string         `json:"account_type"`
+			DepartmentIDs *[]string       `json:"department_ids"`
+			ValidityDays  json.RawMessage `json:"validity_days"`
+			ExpiresAt     json.RawMessage `json:"expires_at"`
 		}
 		if !bind(c, &req) {
 			return
 		}
 		requiredOp := adminUserUpdatePermissionOp(req.Name, req.Email, req.Telephone, req.Enabled, req.AccountType, req.DepartmentIDs)
 		if !authorizePermission(c, e, "admin-user", requiredOp) {
+			return
+		}
+		policy := users.AccountPolicy()
+		changeDeadline, deadline, ok := parseUserDeadline(c, policy, req.ValidityDays, req.ExpiresAt)
+		if !ok {
+			return
+		}
+		if changeDeadline && requiredOp != "edit" && !authorizePermission(c, e, "admin-user", "edit") {
+			return
+		}
+		if changeDeadline && req.Enabled != nil && requiredOp != "toggle" && !authorizePermission(c, e, "admin-user", "toggle") {
 			return
 		}
 		ctx := c.Request.Context()
@@ -182,7 +223,7 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 		if req.AccountType != nil {
 			fields["account_type"] = *req.AccountType
 		}
-		if len(fields) == 0 && req.DepartmentIDs == nil {
+		if len(fields) == 0 && req.DepartmentIDs == nil && !changeDeadline {
 			replyPublicError(c, http.StatusBadRequest)
 			return
 		}
@@ -206,7 +247,7 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 				serverError(c, err)
 				return
 			}
-			if user.Enabled == *req.Enabled && len(fields) == 1 && req.DepartmentIDs == nil {
+			if user.Enabled == *req.Enabled && len(fields) == 1 && req.DepartmentIDs == nil && !changeDeadline {
 				// A cleanup retry does not create a second account-state fact.
 				suppressAuditOperation(c)
 			}
@@ -216,8 +257,48 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 				return
 			}
 		}
-		if len(fields) > 0 {
-			err := users.UpdateUser(ctx, id, fields)
+		if len(fields) > 0 || changeDeadline {
+			update := func() error {
+				if !changeDeadline {
+					return users.UpdateUser(ctx, id, fields)
+				}
+				return users.InTransaction(ctx, func(store *auth.UserStore, tx *gorm.DB) error {
+					var current model.User
+					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; err != nil {
+						return err
+					}
+					if id == seed.AdminUserID || current.Source != model.SourceLocal || current.AccountType == model.AccountTypeApp || (req.AccountType != nil && *req.AccountType == string(model.AccountTypeApp)) {
+						return identity.ErrExternalIdentity
+					}
+					managed, err := managedproxy.IsManaged(ctx, tx, id)
+					if err != nil {
+						return err
+					}
+					if managed {
+						return managedproxy.ErrManagedAccount
+					}
+					old, err := policy.Deadline(tx, id)
+					if err != nil {
+						return err
+					}
+					if old != nil && !time.Now().Before(*old) {
+						if sessions == nil || sessions.RevokeUserSessions(ctx, id) != nil {
+							return errExpirySessionRevocation
+						}
+					}
+					if len(fields) > 0 {
+						if err := store.UpdateUser(ctx, id, fields); err != nil {
+							return err
+						}
+					}
+					return policy.SetDeadline(tx, id, deadline)
+				})
+			}
+			err := update()
+			if errors.Is(err, errExpirySessionRevocation) {
+				replyPublicError(c, http.StatusServiceUnavailable)
+				return
+			}
 			if errors.Is(err, managedproxy.ErrManagedAccount) || errors.Is(err, identity.ErrExternalIdentity) {
 				replyPublicError(c, http.StatusForbidden)
 				return
@@ -284,6 +365,24 @@ func registerUserAdmin(g *gin.RouterGroup, users *auth.UserStore, e *authz.Enfor
 		}
 		c.Status(http.StatusNoContent)
 	})
+}
+
+var errExpirySessionRevocation = errors.New("expired account session revocation failed")
+
+func parseUserDeadline(c *gin.Context, policy identity.AccountPolicy, days, expiresAt json.RawMessage) (bool, *time.Time, bool) {
+	if policy == nil || (len(days) == 0 && len(expiresAt) == 0) {
+		return false, nil, true
+	}
+	if !policy.CanManage() {
+		replyPublicError(c, http.StatusForbidden)
+		return false, nil, false
+	}
+	changed, deadline, err := policy.ParseDeadline(days, expiresAt, time.Now())
+	if err != nil {
+		replyPublicError(c, http.StatusBadRequest)
+		return false, nil, false
+	}
+	return changed, deadline, true
 }
 
 func revokeUserSessions(c *gin.Context, sessions UserSessionRevoker, id string) bool {
