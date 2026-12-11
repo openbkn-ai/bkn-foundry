@@ -30,6 +30,7 @@ data:
       enum_expand_limit: {{ .Values.service.concept_search_config.enum_expand_limit | default 50 }}
       wide_object_type_properties: {{ .Values.service.concept_search_config.wide_object_type_properties | default 20 }}
       relevant_properties_per_object_type: {{ .Values.service.concept_search_config.relevant_properties_per_object_type | default 12 }}
+      wide_object_type_properties_without_vectors: {{ .Values.service.concept_search_config.wide_object_type_properties_without_vectors | default 100 }}
     instance_search_config:
       min_reranker_score: {{ .Values.service.instance_search_config.min_reranker_score }}
       min_object_type_score_ratio: {{ .Values.service.instance_search_config.min_object_type_score_ratio }}

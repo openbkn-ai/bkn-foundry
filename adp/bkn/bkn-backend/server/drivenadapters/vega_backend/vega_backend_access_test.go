@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -886,5 +887,24 @@ func TestRawQuerySourceUnsupported(t *testing.T) {
 		if got := rawQuerySourceUnsupported(tc.status, []byte(tc.body)); got != tc.want {
 			t.Errorf("%d %s: got %v, want %v", tc.status, tc.body, got, tc.want)
 		}
+	}
+}
+
+func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			access := &vegaBackendAccess{baseUrl: "http://vega", httpClient: httpClient}
+			ctx := interfaces.WithConceptDatasetProxy(resourceReadTestContext(t))
+			httpClient.EXPECT().DeleteNoUnmarshal(gomock.Any(),
+				"http://vega/proxy/resources/"+interfaces.BKN_DATASET_ID+"/data/doc-a,doc%3Fb?ignore_missing=true",
+				gomock.Any()).Return(status, nil, nil)
+			err := access.DeleteDatasetDocumentsByIDs(ctx, interfaces.BKN_DATASET_ID, []string{"doc-a", "doc?b"}, true)
+			if status == http.StatusNoContent {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "returned HTTP 404")
+			}
+		})
 	}
 }

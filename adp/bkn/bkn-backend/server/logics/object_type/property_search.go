@@ -71,6 +71,7 @@ func (ots *objectTypeService) SearchObjectTypeProperties(ctx context.Context,
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 			berrors.BknBackend_ObjectType_InternalError).WithErrorDetails(err.Error())
 	}
+	result.Semantic = vectorizer != nil
 
 	hits := make([]*interfaces.ObjectTypePropertyHits, len(visibleIDs))
 	group, groupCtx := errgroup.WithContext(ctx)

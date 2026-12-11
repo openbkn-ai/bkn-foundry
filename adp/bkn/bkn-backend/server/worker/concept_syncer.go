@@ -54,6 +54,7 @@ type ConceptSyncer struct {
 	db   *sql.DB
 
 	cachedDefaultModel *interfaces.SmallModel
+	cleanupAfter       knBranch // Last branch given a cleanup batch.
 }
 
 // getDefaultModel caches the model for the current sync round. The syncer
@@ -129,7 +130,7 @@ func (cs *ConceptSyncer) Start() {
 	}
 }
 
-// handleKNs processes business knowledge-network details. TODO: add object, relation, and action-type details and update the concept index.
+// handleKNs synchronizes non-versioned knowledge networks with their concept index.
 func (cs *ConceptSyncer) handleKNs() error {
 	defer func() {
 		if rerr := recover(); rerr != nil {
@@ -162,6 +163,7 @@ func (cs *ConceptSyncer) handleKNs() error {
 		return err
 	}
 
+	var cleanup []conceptCleanupScope
 	for _, knInDB := range knsInDB {
 		need_update := false
 		knInDataset, exist := knsInDataset[knBranch{knInDB.KNID, knInDB.Branch}]
@@ -181,37 +183,39 @@ func (cs *ConceptSyncer) handleKNs() error {
 			need_update = true
 		}
 
-		err := cs.handleKnowledgeNetwork(ctx, knInDB, need_update)
+		err := cs.handleKnowledgeNetwork(ctx, knInDB, need_update, &cleanup)
 		if err != nil {
 			logger.Errorf("Failed to handle knowledge network %s (%s %s): %v", knInDB.KNName, knInDB.KNID, knInDB.Branch, err)
 			continue
 		}
 	}
 
+	cs.reconcileConceptOrphans(ctx, cleanup)
+
 	logger.Info("handle KNs completed")
 	return nil
 }
 
 // handleKnowledgeNetwork processes one knowledge network.
-func (cs *ConceptSyncer) handleKnowledgeNetwork(ctx context.Context, kn *interfaces.KN, need_update bool) error {
+func (cs *ConceptSyncer) handleKnowledgeNetwork(ctx context.Context, kn *interfaces.KN, need_update bool, cleanup *[]conceptCleanupScope) error {
 	logger.Debugf("Handle knowledge network: %s (%s %s), %s", kn.KNName, kn.KNID, kn.Branch)
 
 	// Get the object-type list.
-	objectTypes, ot_need_update, err := cs.handleObjectTypes(ctx, kn.KNID, kn.Branch)
+	objectTypes, ot_need_update, otOrphans, err := cs.handleObjectTypes(ctx, kn.KNID, kn.Branch)
 	if err != nil {
 		logger.Errorf("Failed to handle object types %s %s: %v", kn.KNID, kn.Branch, err)
 		return err
 	}
 
 	// Get the relation-type list.
-	relationTypes, rt_need_update, err := cs.handleRelationTypes(ctx, kn.KNID, kn.Branch)
+	relationTypes, rt_need_update, rtOrphans, err := cs.handleRelationTypes(ctx, kn.KNID, kn.Branch)
 	if err != nil {
 		logger.Errorf("Failed to handle relation types %s %s: %v", kn.KNID, kn.Branch, err)
 		return err
 	}
 
 	// Get the action-type list.
-	actionTypes, at_need_update, err := cs.handleActionTypes(ctx, kn.KNID, kn.Branch)
+	actionTypes, at_need_update, atOrphans, err := cs.handleActionTypes(ctx, kn.KNID, kn.Branch)
 	if err != nil {
 		logger.Errorf("Failed to handle action types %s %s: %v", kn.KNID, kn.Branch, err)
 		return err
@@ -227,6 +231,13 @@ func (cs *ConceptSyncer) handleKnowledgeNetwork(ctx context.Context, kn *interfa
 	if err != nil {
 		logger.Errorf("Failed to handle risk types %s %s: %v", kn.KNID, kn.Branch, err)
 		return err
+	}
+
+	if cleanup != nil && len(otOrphans)+len(rtOrphans)+len(atOrphans) > 0 {
+		*cleanup = append(*cleanup, conceptCleanupScope{
+			branch:     knBranch{kn.KNID, kn.Branch},
+			candidates: slices.Concat(otOrphans, rtOrphans, atOrphans),
+		})
 	}
 
 	if !need_update && !ot_need_update && !rt_need_update && !at_need_update && !cg_need_update && !rtRisk_need_update {
@@ -328,17 +339,17 @@ func (cs *ConceptSyncer) writeKNDetail(ctx context.Context, kn *interfaces.KN) (
 
 // handleObjectTypes gets object types for a knowledge network.
 func (cs *ConceptSyncer) handleObjectTypes(ctx context.Context, knID string,
-	branch string) ([]*interfaces.ObjectType, bool, error) {
+	branch string) ([]*interfaces.ObjectType, bool, []conceptOrphan, error) {
 
 	logger.Debugf("Handle object types for knowledge network %s %s", knID, branch)
 	objectTypesInDB, err := cs.ota.GetAllObjectTypesByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.ObjectType{}, false, err
+		return []*interfaces.ObjectType{}, false, nil, err
 	}
 
 	objectTypesInDataset, err := cs.getAllObjectTypesFromDatasetByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.ObjectType{}, false, err
+		return []*interfaces.ObjectType{}, false, nil, err
 	}
 
 	need_update := false
@@ -350,7 +361,6 @@ func (cs *ConceptSyncer) handleObjectTypes(ctx context.Context, knID string,
 		} else if otInDB.UpdateTime != otInDataset.UpdateTime {
 			add_list = append(add_list, otInDB)
 		}
-		// TODO: Should data present in the dataset but absent from the database be deleted from the dataset?
 	}
 	if len(add_list) > 0 {
 		logger.Debugf("Need add (%d) object types to dataset", len(add_list))
@@ -359,13 +369,13 @@ func (cs *ConceptSyncer) handleObjectTypes(ctx context.Context, knID string,
 
 	err = cs.insertDatasetDataForObjectTypes(ctx, add_list)
 	if err != nil {
-		return []*interfaces.ObjectType{}, false, err
+		return []*interfaces.ObjectType{}, false, nil, err
 	}
 
 	// Property documents of the object types whose own document is current. Those of the
 	// object types just written were written with them.
 	if err := cs.syncPropertyIndex(ctx, knID, branch, objectTypesInDB, add_list); err != nil {
-		return []*interfaces.ObjectType{}, false, err
+		return []*interfaces.ObjectType{}, false, nil, err
 	}
 
 	arrObjectTypes := make([]*interfaces.ObjectType, 0, len(objectTypesInDB))
@@ -374,21 +384,21 @@ func (cs *ConceptSyncer) handleObjectTypes(ctx context.Context, knID string,
 	}
 
 	logger.Debugf("Handle object types for knowledge network %s %s done", knID, branch)
-	return arrObjectTypes, need_update, nil
+	return arrObjectTypes, need_update, findConceptOrphans(interfaces.MODULE_TYPE_OBJECT_TYPE, objectTypesInDB, objectTypesInDataset), nil
 }
 
 // handleRelationTypes gets relation types for a knowledge network.
 func (cs *ConceptSyncer) handleRelationTypes(ctx context.Context, knID string,
-	branch string) ([]*interfaces.RelationType, bool, error) {
+	branch string) ([]*interfaces.RelationType, bool, []conceptOrphan, error) {
 	logger.Debugf("Handle relation types for knowledge network %s %s", knID, branch)
 	relationTypesInDB, err := cs.rta.GetAllRelationTypesByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.RelationType{}, false, err
+		return []*interfaces.RelationType{}, false, nil, err
 	}
 
 	relationTypesInDataset, err := cs.getAllRelationTypesFromDatasetByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.RelationType{}, false, err
+		return []*interfaces.RelationType{}, false, nil, err
 	}
 
 	need_update := false
@@ -408,7 +418,7 @@ func (cs *ConceptSyncer) handleRelationTypes(ctx context.Context, knID string,
 
 	err = cs.insertDatasetDataForRelationTypes(ctx, add_list)
 	if err != nil {
-		return []*interfaces.RelationType{}, false, err
+		return []*interfaces.RelationType{}, false, nil, err
 	}
 
 	arrRelationTypes := make([]*interfaces.RelationType, 0, len(relationTypesInDB))
@@ -417,21 +427,21 @@ func (cs *ConceptSyncer) handleRelationTypes(ctx context.Context, knID string,
 	}
 
 	logger.Debugf("Handle relation types for knowledge network %s %s done", knID, branch)
-	return arrRelationTypes, need_update, nil
+	return arrRelationTypes, need_update, findConceptOrphans(interfaces.MODULE_TYPE_RELATION_TYPE, relationTypesInDB, relationTypesInDataset), nil
 }
 
 // handleActionTypes gets action types for a knowledge network.
 func (cs *ConceptSyncer) handleActionTypes(ctx context.Context, knID string,
-	branch string) ([]*interfaces.ActionType, bool, error) {
+	branch string) ([]*interfaces.ActionType, bool, []conceptOrphan, error) {
 	logger.Debugf("Handle action types for knowledge network %s %s", knID, branch)
 	actionTypesInDB, err := cs.ata.GetAllActionTypesByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.ActionType{}, false, err
+		return []*interfaces.ActionType{}, false, nil, err
 	}
 
 	actionTypesInDataset, err := cs.getAllActionTypesFromDatasetByKnID(ctx, knID, branch)
 	if err != nil {
-		return []*interfaces.ActionType{}, false, err
+		return []*interfaces.ActionType{}, false, nil, err
 	}
 
 	need_update := false
@@ -451,7 +461,7 @@ func (cs *ConceptSyncer) handleActionTypes(ctx context.Context, knID string,
 
 	err = cs.insertDatasetDataForActionTypes(ctx, add_list)
 	if err != nil {
-		return []*interfaces.ActionType{}, false, err
+		return []*interfaces.ActionType{}, false, nil, err
 	}
 
 	arrActionTypes := make([]*interfaces.ActionType, 0, len(actionTypesInDB))
@@ -460,7 +470,7 @@ func (cs *ConceptSyncer) handleActionTypes(ctx context.Context, knID string,
 	}
 
 	logger.Debugf("Handle action types for knowledge network %s %s done", knID, branch)
-	return arrActionTypes, need_update, nil
+	return arrActionTypes, need_update, findConceptOrphans(interfaces.MODULE_TYPE_ACTION_TYPE, actionTypesInDB, actionTypesInDataset), nil
 }
 
 // handleRiskTypes gets risk types for a knowledge network.

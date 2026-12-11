@@ -77,8 +77,10 @@ service:
     enum_expand_limit: 50
     # search_schema field_scope=relevant: an object type with more data properties than the first
     # gives in full at most the second number of properties relevant to the query, plus primary keys.
+    # Without the default small model, narrowing waits for an object type wider than the third.
     wide_object_type_properties: 20
     relevant_properties_per_object_type: 12
+    wide_object_type_properties_without_vectors: 100
   instance_search_config:
     # 0 keeps the relevance gate off. See agent-retrieval.yaml for how to calibrate it.
     min_reranker_score: 0

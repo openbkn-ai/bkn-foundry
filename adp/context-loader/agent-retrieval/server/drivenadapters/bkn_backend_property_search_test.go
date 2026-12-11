@@ -29,14 +29,14 @@ func TestSearchObjectTypePropertiesPostsToTheNetwork(t *testing.T) {
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(),
 		"http://bkn-backend/api/bkn-backend/in/v1/knowledge-networks/kn%2F1/object-types/properties/search",
 		gomock.Any(), req).
-		Return(200, []byte(`{"entries":[{"object_type_id":"ot_order","properties":[{"name":"amount","score":0.9}]}]}`), nil)
+		Return(200, []byte(`{"entries":[{"object_type_id":"ot_order","properties":[{"name":"amount","score":0.9}]}],"semantic":true}`), nil)
 
 	resp, err := client.SearchObjectTypeProperties(context.Background(), "kn/1", req)
 	if err != nil {
 		t.Fatalf("SearchObjectTypeProperties: %v", err)
 	}
 	if len(resp.Entries) != 1 || resp.Entries[0].ObjectTypeID != "ot_order" ||
-		len(resp.Entries[0].Properties) != 1 || resp.Entries[0].Properties[0].Name != "amount" {
+		len(resp.Entries[0].Properties) != 1 || resp.Entries[0].Properties[0].Name != "amount" || !resp.Semantic {
 		t.Fatalf("resp = %+v", resp)
 	}
 }

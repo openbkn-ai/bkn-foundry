@@ -200,6 +200,10 @@ type KnConceptSearchConfig struct {
 	// RelevantPropertiesPerObjectType is the most properties found relevant to the query that a
 	// narrowed object type gives in full, besides its primary keys.
 	RelevantPropertiesPerObjectType int `yaml:"relevant_properties_per_object_type" default:"12"`
+	// WideObjectTypePropertiesWithoutVectors replaces WideObjectTypeProperties when the deployment
+	// has no default small model. The property search then matches words only, which misses most
+	// properties a question means but does not name, so narrowing waits for a much wider object type.
+	WideObjectTypePropertiesWithoutVectors int `yaml:"wide_object_type_properties_without_vectors" default:"100"`
 }
 
 // KnInstanceSearchConfig holds the deployment-calibrated knobs of semantic instance retrieval.
