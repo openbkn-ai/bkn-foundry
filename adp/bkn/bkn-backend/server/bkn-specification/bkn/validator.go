@@ -474,6 +474,14 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 	for _, ot := range doc.ObjectTypes {
 		objects[ot.ID] = ot
 	}
+	// A metric rule records fixed hit attributes, so what its class's inputs take from them is
+	// checked here; what the other rules record is known only when they run.
+	metricClasses := make(map[string]bool)
+	for _, at := range doc.ActionTypes {
+		if at.IsRecognitionAction() && at.OperationConfig.Targets != nil && at.OperationConfig.Targets.Metric != nil {
+			metricClasses[strings.TrimSpace(at.OperationConfig.EventClass)] = true
+		}
+	}
 	for _, ot := range doc.ObjectTypes {
 		if !ot.IsEventClass() || ot.Event == nil || ValidateEventClass(ot) != nil {
 			continue
@@ -493,6 +501,11 @@ func validateEventHandlingActions(result *ValidationResult, doc *BknNetwork) {
 			}
 			if subject, ok := objects[ot.Event.Subject]; ok {
 				if refusal := EventActionPropertyRefusal(ot.Event.Subject, use, HandlingPropertyNames(subject)); refusal != "" {
+					appendError(result, table, field+".parameters", "invalid_handling_action", refusal)
+				}
+			}
+			if metricClasses[ot.ID] {
+				if refusal := EventAttributeRefusal(use, MetricEventAttributes); refusal != "" {
 					appendError(result, table, field+".parameters", "invalid_handling_action", refusal)
 				}
 			}
@@ -841,7 +854,9 @@ func validateActionTypeDeep(result *ValidationResult, table string, at *BknActio
 		}
 	}
 
-	if at.TriggerCondition != nil && !at.TriggerCondition.OnlyNamesObjectType() {
+	// Only a tool action's condition may name the object type it acts on alone; a bound action's
+	// condition has a clause, as importing it requires.
+	if at.TriggerCondition != nil && !(strings.TrimSpace(at.BoundObject) == "" && at.TriggerCondition.OnlyNamesObjectType()) {
 		validateActionCondition(result, table, at.TriggerCondition, 0)
 	}
 }

@@ -131,6 +131,36 @@ func TestToolActionTypeDeepValidation(t *testing.T) {
 	}
 	errs = codes(ticketTool(&ActionCondCfg{Field: "line", Operation: "==", Value: "L1"}))
 	assert.Contains(t, errs, "when bound object is empty, the trigger condition must name the object type it applies to (object_type_id)")
+
+	// A bound action's condition needs a clause, as importing it does.
+	bound := ticketTool(&ActionCondCfg{ObjectTypeID: "machines"})
+	bound.BoundObject = "machines"
+	assert.Contains(t, codes(bound), "operation must not be empty")
+}
+
+// An input of a class whose rule is a metric anomaly takes only an attribute the rule records;
+// what other rules record is known when they run.
+func TestMetricRuleClassTakesOnlyRecordedAttributes(t *testing.T) {
+	recognition := func(targets *ActionEventTargets) *BknActionType {
+		return &BknActionType{
+			BknActionTypeFrontmatter: BknActionTypeFrontmatter{Type: "action_type", ID: "find_scrap", Name: "find_scrap"},
+			OperationConfig:          &ActionOperationConfig{Type: ActionOperationEvent, EventClass: "scrap_alert", Targets: targets},
+		}
+	}
+	network := func(targets *ActionEventTargets, attribute string) *BknNetwork {
+		doc := handlingNetwork(ticketTool(&ActionCondCfg{ObjectTypeID: "machines"}),
+			map[string]EventHandlingParameter{"event": {ValueFrom: EventHandlingFromEvent, Value: "attributes." + attribute}})
+		doc.ActionTypes = append(doc.ActionTypes, recognition(targets))
+		return doc
+	}
+	metric := &ActionEventTargets{Metric: &ActionMetricTargets{MetricID: "scrap_rate", Version: 1, Operator: ">", Value: 0.3}}
+	assert.Empty(t, handlingErrors(network(metric, "threshold")))
+	errs := handlingErrors(network(metric, "line"))
+	if assert.Len(t, errs, 1) {
+		assert.Contains(t, errs[0], `takes attribute "line", which the rule of the class does not record`)
+	}
+	cypher := &ActionEventTargets{Cypher: &ActionCypherTargets{}}
+	assert.Empty(t, handlingErrors(network(cypher, "line")))
 }
 
 func TestEventAttributeRefusal(t *testing.T) {
