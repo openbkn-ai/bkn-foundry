@@ -25,6 +25,8 @@ import (
 const (
 	publishPath = "/api/notify/in/v1/notifications"
 	closePath   = "/api/notify/in/v1/notifications/close"
+	// maxErrorBody is how much of an error response the drop log keeps.
+	maxErrorBody = 200
 )
 
 // Reasons a request is dropped, as they appear in the log.
@@ -62,6 +64,8 @@ type request struct {
 	path   string
 	body   []byte
 	header http.Header
+	// what names the request in the drop log: the kind, or the closed key.
+	what string
 }
 
 type client struct {
@@ -96,7 +100,7 @@ func newClient(cfg Config, l limits) *client {
 		source:  cfg.Source,
 		http:    httpClient,
 		limits:  l,
-		drops:   &dropLog{log: log, every: l.logEvery, counts: map[string]int{}},
+		drops:   &dropLog{log: log, every: l.logEvery, counts: map[string]int{}, detail: map[string]string{}},
 		queue:   make(chan request, l.queue),
 		stop:    stop,
 		abort:   abort,
@@ -105,7 +109,23 @@ func newClient(cfg Config, l limits) *client {
 	for i := 0; i < l.workers; i++ {
 		go c.work()
 	}
+	go c.flushDrops()
 	return c
+}
+
+// flushDrops logs the drops counted since the last line once per interval,
+// so a burst that ends is still reported in full.
+func (c *client) flushDrops() {
+	ticker := time.NewTicker(c.limits.logEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			c.drops.flush()
+		case <-c.stop.Done():
+			return
+		}
+	}
 }
 
 type wireAction struct {
@@ -160,7 +180,7 @@ func (c *client) Publish(ctx context.Context, n Notification) error {
 		if err != nil {
 			return fmt.Errorf("notify: encode notification: %w", err)
 		}
-		c.enqueue(request{path: publishPath, body: body, header: header})
+		c.enqueue(request{path: publishPath, body: body, header: header, what: n.Kind})
 	}
 	return nil
 }
@@ -180,7 +200,7 @@ func (c *client) CloseReminder(ctx context.Context, dedupKey string, opts ...Clo
 		if err != nil {
 			return fmt.Errorf("notify: encode close request: %w", err)
 		}
-		c.enqueue(request{path: closePath, body: body, header: header})
+		c.enqueue(request{path: closePath, body: body, header: header, what: "close " + dedupKey})
 	}
 	return nil
 }
@@ -190,13 +210,13 @@ func (c *client) enqueue(r request) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.closed {
-		c.drops.add(dropShutdown)
+		c.drops.add(dropShutdown, r.what)
 		return
 	}
 	select {
 	case c.queue <- r:
 	default:
-		c.drops.add(dropQueueFull)
+		c.drops.add(dropQueueFull, r.what)
 	}
 }
 
@@ -204,7 +224,7 @@ func (c *client) work() {
 	defer c.workers.Done()
 	for r := range c.queue {
 		if c.stop.Err() != nil {
-			c.drops.add(dropShutdown)
+			c.drops.add(dropShutdown, r.what)
 			continue
 		}
 		c.deliver(r)
@@ -219,22 +239,23 @@ func (c *client) deliver(r request) {
 		if err == nil {
 			return
 		}
+		detail := r.what + ": " + err.Error()
 		if !retry {
-			c.drops.add(dropRejected)
+			c.drops.add(dropRejected, detail)
 			return
 		}
 		if c.stop.Err() != nil {
-			c.drops.add(dropShutdown)
+			c.drops.add(dropShutdown, detail)
 			return
 		}
 		if attempt == c.limits.retries {
-			c.drops.add(dropFailed)
+			c.drops.add(dropFailed, detail)
 			return
 		}
 		select {
 		case <-time.After(c.limits.backoff << attempt):
 		case <-c.stop.Done():
-			c.drops.add(dropShutdown)
+			c.drops.add(dropShutdown, detail)
 			return
 		}
 	}
@@ -255,16 +276,18 @@ func (c *client) send(r request) (retry bool, err error) {
 	if err != nil {
 		return true, err
 	}
+	// The start of an error body says which rule a request broke.
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
-	switch {
-	case resp.StatusCode < 300:
+	if resp.StatusCode < 300 {
 		return false, nil
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		return true, fmt.Errorf("status %d", resp.StatusCode)
-	default:
-		return false, fmt.Errorf("status %d", resp.StatusCode)
 	}
+	err = fmt.Errorf("status %d", resp.StatusCode)
+	if text := strings.TrimSpace(strings.ToValidUTF8(string(head), "")); text != "" {
+		err = fmt.Errorf("status %d: %s", resp.StatusCode, text)
+	}
+	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, err
 }
 
 // Shutdown stops taking requests and waits for the queue to drain, for at
@@ -326,13 +349,16 @@ type dropLog struct {
 	every  time.Duration
 	mu     sync.Mutex
 	counts map[string]int
+	// detail is the last dropped request of each reason and why.
+	detail map[string]string
 	last   map[string]time.Time
 }
 
-func (d *dropLog) add(reason string) {
+func (d *dropLog) add(reason, detail string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.counts[reason]++
+	d.detail[reason] = detail
 	if d.last == nil {
 		d.last = map[string]time.Time{}
 	}
@@ -341,8 +367,7 @@ func (d *dropLog) add(reason string) {
 		return
 	}
 	d.last[reason] = now
-	d.log.Warnf("bkn-notify: dropped %d notification request(s): %s", d.counts[reason], reason)
-	d.counts[reason] = 0
+	d.write(reason)
 }
 
 // flush logs the counts not logged yet.
@@ -351,8 +376,12 @@ func (d *dropLog) flush() {
 	defer d.mu.Unlock()
 	for reason, count := range d.counts {
 		if count > 0 {
-			d.log.Warnf("bkn-notify: dropped %d notification request(s): %s", count, reason)
-			d.counts[reason] = 0
+			d.write(reason)
 		}
 	}
+}
+
+func (d *dropLog) write(reason string) {
+	d.log.Warnf("bkn-notify: dropped %d notification request(s): %s; last: %s", d.counts[reason], reason, d.detail[reason])
+	d.counts[reason] = 0
 }

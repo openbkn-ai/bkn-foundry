@@ -29,6 +29,8 @@ type fakeNotify struct {
 	t      *testing.T
 	status func(n int) int
 	block  chan struct{}
+	// reply is the response body; {} when empty.
+	reply string
 
 	mu       sync.Mutex
 	requests []fakeRequest
@@ -63,7 +65,11 @@ func (f *fakeNotify) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = f.status(n)
 	}
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{}`))
+	reply := f.reply
+	if reply == "" {
+		reply = `{}`
+	}
+	_, _ = w.Write([]byte(reply))
 }
 
 func (f *fakeNotify) got() []fakeRequest {
@@ -324,15 +330,48 @@ func TestGivesUpAfterThreeRetries(t *testing.T) {
 }
 
 func TestDoesNotRetryRejections(t *testing.T) {
-	f := &fakeNotify{status: func(int) int { return http.StatusBadRequest }}
+	f := &fakeNotify{status: func(int) int { return http.StatusBadRequest },
+		reply: `{"error_code":"Notify.InvalidParameter.Link","message":"` + strings.Repeat("x", 300) + `"}`}
 	c, log := start(t, f, fastLimits())
 	_ = c.Publish(context.Background(), failed())
 	_ = c.Shutdown(context.Background())
 	if f.calls.Load() != 1 {
 		t.Fatalf("calls = %d, want 1", f.calls.Load())
 	}
-	if lines := log.all(); len(lines) != 1 || !strings.Contains(lines[0], "rejected") {
+	// The line says which notification and which rule, and keeps the
+	// response short.
+	lines := log.all()
+	if len(lines) != 1 || !strings.Contains(lines[0], "rejected; last: vega-backend.build_task.failed: status 400: {\"error_code\":\"Notify.InvalidParameter.Link\"") {
+		t.Fatalf("log = %v", lines)
+	}
+	if strings.Count(lines[0], "x") > maxErrorBody {
+		t.Errorf("log kept %d bytes of the body", strings.Count(lines[0], "x"))
+	}
+}
+
+func TestDropCountsAreLoggedWithoutANewDrop(t *testing.T) {
+	f := &fakeNotify{block: make(chan struct{})}
+	l := fastLimits()
+	l.queue, l.workers, l.logEvery = 1, 1, 50*time.Millisecond
+	c, log := start(t, f, l)
+	ctx := context.Background()
+	_ = c.Publish(ctx, failed())
+	waitFor(t, func() bool { return f.calls.Load() == 1 })
+	_ = c.Publish(ctx, failed())
+	for i := 0; i < 3; i++ {
+		_ = c.CloseReminder(ctx, "req-1:created")
+	}
+	// The first drop is logged at once; the other two by the next interval.
+	waitFor(t, func() bool { return len(log.all()) == 2 })
+	lines := log.all()
+	if !strings.Contains(lines[0], "dropped 1 notification request(s): queue_full; last: close req-1:created") ||
+		!strings.Contains(lines[1], "dropped 2 notification request(s): queue_full") {
 		t.Errorf("log = %v", lines)
+	}
+	close(f.block)
+	_ = c.Shutdown(ctx)
+	if got := len(log.all()); got != 2 {
+		t.Errorf("log after shutdown = %v", log.all())
 	}
 }
 
