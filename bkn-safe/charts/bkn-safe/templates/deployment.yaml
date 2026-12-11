@@ -46,7 +46,7 @@ spec:
                 name: {{ .Release.Name }}-instance-id
             - secretRef:
                 name: {{ .Release.Name }}-secrets
-          {{- if or .Values.auditPublisher.enabled .Values.extraEnv .Values.bundledDeps.ssoTokenHook.enabled }}
+          {{- if or .Values.auditPublisher.enabled .Values.extraEnv .Values.bundledDeps.ssoTokenHook.enabled (.Values.bknNotify).url }}
           env:
           {{- if .Values.bundledDeps.ssoTokenHook.enabled }}
           {{- /* Preserve explicit extraEnv from existing manual deployments,
@@ -89,6 +89,10 @@ spec:
                 secretKeyRef:
                   name: {{ required "auditPublisher.credentialsSecretName is required" .Values.auditPublisher.credentialsSecretName | quote }}
                   key: {{ required "auditPublisher.passwordSecretKey is required" .Values.auditPublisher.passwordSecretKey | quote }}
+          {{- end }}
+          {{- with (.Values.bknNotify).url }}
+            - name: BKN_NOTIFY_URL
+              value: {{ . | quote }}
           {{- end }}
           {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

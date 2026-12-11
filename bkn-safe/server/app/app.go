@@ -50,6 +50,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/permissionrequest"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/seed"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 )
 
 // Options configures Boot. The zero value is what the community entry point
@@ -68,6 +69,9 @@ type App struct {
 	deps         httpapi.Deps
 	licSvc       *license.Service
 	auditRuntime *audit.KafkaRuntime
+	// notifier publishes in-app notifications; nil while BKN_NOTIFY_URL is
+	// empty.
+	notifier notify.Publisher
 	// freshAuthorizationStore is captured before AutoMigrate creates the
 	// Casbin/marker schema. An old but empty store must still run the explicit
 	// offline migration and therefore is never inferred as fresh later.
@@ -198,12 +202,18 @@ func Boot(opts Options) (*App, error) {
 		entitlement.SetGate(license.Gate(licSvc))
 	}
 
+	var notifier notify.Publisher
+	if url := os.Getenv("BKN_NOTIFY_URL"); url != "" {
+		notifier = notify.NewPublisher(notify.Config{BaseURL: url, Source: permissionrequest.NotifySource, Logger: slogWarner{}})
+	}
+
 	return &App{
 		cfg:                     cfg,
 		db:                      db,
 		enforcer:                enforcer,
 		licSvc:                  licSvc,
 		auditRuntime:            auditRuntime,
+		notifier:                notifier,
 		freshAuthorizationStore: freshAuthorizationStore,
 		deps: httpapi.Deps{
 			Enforcer:                      enforcer,
@@ -225,6 +235,7 @@ func Boot(opts Options) (*App, error) {
 			AuthorizationResources:        authorizationResources,
 			PermissionRequestResources:    permissionRequestResources,
 			RowFilterPublishedObjectTypes: rowFilterPublishedObjectTypes,
+			Notifier:                      notifier,
 		},
 	}, nil
 }
@@ -276,6 +287,13 @@ func (a *App) Run() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer a.auditRuntime.Close()
+	if a.notifier != nil {
+		defer func() {
+			if err := a.notifier.Shutdown(context.Background()); err != nil {
+				slog.Warn("notification publisher shutdown", "error", err)
+			}
+		}()
+	}
 	go a.enforcer.RunPolicyRefresh(ctx, a.cfg.Authz.PolicyRefreshInterval)
 	go a.deps.OAuthAccessOrigins.Run(ctx, a.cfg.OAuth.ReconcileInterval)
 	if worker, ok := a.db.Plugins["account-access-policy"].(interface {
@@ -309,4 +327,11 @@ func dynamicRegistration(cfg *config.Config, hydraAdmin *auth.HydraAdmin) *httpa
 		AllowedRedirectOrigins: reg.AllowedRedirectOrigins,
 		RatePerMinute:          reg.RatePerMinute,
 	}
+}
+
+// slogWarner sends the notify client's dropped-request summaries to slog.
+type slogWarner struct{}
+
+func (slogWarner) Warnf(template string, args ...interface{}) {
+	slog.Warn(fmt.Sprintf(template, args...))
 }
