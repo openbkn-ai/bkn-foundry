@@ -246,6 +246,24 @@ CREATE TABLE IF NOT EXISTS t_action_schedule (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin COMMENT = 'Action schedule for cron-based execution';
 
 
+CREATE TABLE IF NOT EXISTS t_action_schedule_run (
+  f_schedule_id VARCHAR(40) NOT NULL,
+  f_due_at BIGINT NOT NULL,
+  f_snapshot MEDIUMTEXT NOT NULL,
+  f_status VARCHAR(16) NOT NULL DEFAULT 'queued',
+  f_next_at BIGINT NOT NULL,
+  f_fence VARCHAR(36) NOT NULL DEFAULT '',
+  f_execution_id VARCHAR(40) NOT NULL DEFAULT '',
+  f_governance_request_id VARCHAR(128) NOT NULL DEFAULT '',
+  f_reason VARCHAR(1000) NOT NULL DEFAULT '',
+  PRIMARY KEY (f_schedule_id, f_due_at),
+  KEY idx_action_schedule_run_due (f_status, f_next_at),
+  CONSTRAINT fk_action_schedule_run_schedule FOREIGN KEY (f_schedule_id)
+    REFERENCES t_action_schedule (f_id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin
+  COMMENT = 'Durable scheduled action triggers and governance continuation';
+
+
 -- Risk Type
 CREATE TABLE IF NOT EXISTS t_risk_type (
   f_id VARCHAR(128) NOT NULL DEFAULT '' COMMENT '风险类ID',
@@ -582,6 +600,7 @@ CREATE TABLE IF NOT EXISTS t_kn_event_handling (
   f_status VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'queued 待执行|started 已开始执行|needs_person 需人工发起|failed 未能执行',
   f_attempts INT NOT NULL DEFAULT 0 COMMENT '已尝试次数',
   f_next_at BIGINT(20) NOT NULL DEFAULT 0 COMMENT '下次尝试时间',
+  f_governance_request_id VARCHAR(128) NOT NULL DEFAULT '',
   f_execution_id VARCHAR(40) NOT NULL DEFAULT '' COMMENT '行动执行ID',
   f_message VARCHAR(1000) NOT NULL DEFAULT '' COMMENT '未能执行或需人工发起的原因',
   f_create_time BIGINT(20) NOT NULL DEFAULT 0 COMMENT '创建时间',
