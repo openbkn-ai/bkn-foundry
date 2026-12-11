@@ -126,8 +126,8 @@ components:
       maxLength: 1024
       description: |
         Studio in-app path without the Studio route root: one leading `/`, no
-        scheme, no backslash, no control character, no `..` segment (encoded
-        ones included).
+        scheme, no backslash, no control character, no `..` segment, and no
+        leading `//` (encoded ones included).
       example: /vega/build-tasks/task-7
     Publication:
       type: object

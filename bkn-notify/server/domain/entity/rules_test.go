@@ -99,14 +99,14 @@ func TestPublicationOptionalFields(t *testing.T) {
 }
 
 func TestValidateLink(t *testing.T) {
-	good := []string{"/", "/vega/tasks/1", "/a/b?x=1#frag", "/a/%E4%BB%BB%E5%8A%A1", "/a/..b/c", "/a?next=../x"}
+	good := []string{"/", "/vega/tasks/1", "/a/b?x=1#frag", "/a/%E4%BB%BB%E5%8A%A1", "/a/..b/c", "/a?next=../x", "/a/x%2Fy", "/a?next=//x"}
 	for _, link := range good {
 		if err := ValidateLink(link); err != nil {
 			t.Errorf("%q rejected: %v", link, err)
 		}
 	}
 	bad := []string{
-		"", "vega/tasks", "//evil.example", "https://evil.example", "javascript:alert(1)",
+		"", "vega/tasks", "//evil.example", "/%2f%2fevil.example", "/%2F/evil.example", "https://evil.example", "javascript:alert(1)",
 		"/a/../b", "/..", "/a/%2e%2e/b", "/a/%2E%2e", "/a/x%2F..%2Fy", "/a\\b", "/a%5Cb",
 		"/a\tb", "/a%0Ab", "/a%zz", "/a\x7f", "/" + strings.Repeat("a", MaxLink),
 	}

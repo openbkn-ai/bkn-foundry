@@ -271,6 +271,11 @@ func ValidateLink(link string) error {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
+	// An encoded slash may also turn the start into "//", another host once a
+	// page decodes the path before navigating.
+	if decoded, err := url.PathUnescape(path); err != nil || strings.HasPrefix(decoded, "//") {
+		return invalid("link", ReasonLink)
+	}
 	for _, segment := range strings.Split(path, "/") {
 		decoded, err := url.PathUnescape(segment)
 		if err != nil {
