@@ -82,6 +82,8 @@ type VegaBackendAccess interface {
 
 	// DeleteDatasetDocumentByID deletes a document by ID from dataset
 	DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string, isProxyReq bool) error
+	// DeleteDatasetDocumentsByIDs deletes a batch and tolerates missing documents.
+	DeleteDatasetDocumentsByIDs(ctx context.Context, datasetID string, docIDs []string, isProxyReq bool) error
 
 	// DeleteDatasetDocumentsByQuery deletes documents by query condition from dataset
 	DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any, isProxyReq bool) error

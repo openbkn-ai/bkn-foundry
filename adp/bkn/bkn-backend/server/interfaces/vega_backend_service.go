@@ -36,5 +36,6 @@ type VegaBackendService interface {
 	WriteConceptDatasetDocument(ctx context.Context, document DatasetDocument) error
 	WriteConceptDatasetDocuments(ctx context.Context, documents []DatasetDocument) error
 	DeleteConceptDatasetDocumentByID(ctx context.Context, docID string) error
+	DeleteConceptDatasetDocumentsByIDs(ctx context.Context, docIDs []string) error
 	DeleteConceptDatasetDocumentsByQuery(ctx context.Context, filterCondition map[string]any) error
 }

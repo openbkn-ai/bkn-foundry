@@ -495,17 +495,42 @@ func (vba *vegaBackendAccess) DeleteResource(ctx context.Context, id string) err
 }
 
 func (vba *vegaBackendAccess) DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string, isProxyReq bool) error {
-	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset document by ID")
+	return vba.deleteDatasetDocuments(ctx, datasetID, url.PathEscape(docID), isProxyReq, false)
+}
+
+func (vba *vegaBackendAccess) DeleteDatasetDocumentsByIDs(ctx context.Context, datasetID string, docIDs []string, isProxyReq bool) error {
+	if len(docIDs) == 0 {
+		return nil
+	}
+	encodedIDs := make([]string, 0, len(docIDs))
+	for _, id := range docIDs {
+		// The batch endpoint splits commas and trims whitespace after decoding the path.
+		if id == "" || strings.TrimSpace(id) != id || strings.Contains(id, ",") {
+			return fmt.Errorf("invalid document ID for Vega batch deletion")
+		}
+		encodedIDs = append(encodedIDs, url.PathEscape(id))
+	}
+	return vba.deleteDatasetDocuments(ctx, datasetID, strings.Join(encodedIDs, ","), isProxyReq, true)
+}
+
+func (vba *vegaBackendAccess) deleteDatasetDocuments(ctx context.Context, datasetID, encodedIDs string, isProxyReq, ignoreMissing bool) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset documents by ID")
 	defer span.End()
 
 	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
-	span.SetAttributes(attr.Key("doc_id").String(docID))
+	if !ignoreMissing {
+		docID, _ := url.PathUnescape(encodedIDs)
+		span.SetAttributes(attr.Key("doc_id").String(docID))
+	}
 
 	headers, err := vba.buildHeaders(ctx, isProxyReq)
 	if err != nil {
 		return err
 	}
-	httpUrl := vba.resourceDataURL(datasetID, isProxyReq) + "/" + url.PathEscape(docID)
+	httpUrl := vba.resourceDataURL(datasetID, isProxyReq) + "/" + encodedIDs
+	if ignoreMissing {
+		httpUrl += "?ignore_missing=true"
+	}
 	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
 		HttpUrl:    httpUrl,
 		HttpMethod: http.MethodDelete,
@@ -522,11 +547,11 @@ func (vba *vegaBackendAccess) DeleteDatasetDocumentByID(ctx context.Context, dat
 
 	// Whole-network deletion is replayable. A document already absent from the
 	// index is the desired result, not a reason to strand the business row.
-	if respCode != http.StatusNoContent && respCode != http.StatusOK && respCode != http.StatusNotFound {
+	if respCode != http.StatusNoContent && respCode != http.StatusOK && (ignoreMissing || respCode != http.StatusNotFound) {
 		err := fmt.Errorf("DeleteDatasetDocumentByID returned HTTP %d", respCode)
 		common.LogSafeError(ctx, "DeleteDatasetDocumentByID failed", err)
 		logger.Debugf("DeleteDatasetDocumentByID response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 204, 200 or 404")
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http unexpected response status")
 		return err
 	}
 

@@ -404,6 +404,10 @@ func (va *versionAccess) TouchDefinitionRevision(ctx context.Context, tx *sql.Tx
 }
 
 func (va *versionAccess) DefinitionRevisions(ctx context.Context, kind, knID, branch string, ids []string) (map[string]string, error) {
+	return va.DefinitionRevisionsInTx(ctx, nil, kind, knID, branch, ids)
+}
+
+func (va *versionAccess) DefinitionRevisionsInTx(ctx context.Context, tx *sql.Tx, kind, knID, branch string, ids []string) (map[string]string, error) {
 	revisions := map[string]string{}
 	if len(ids) == 0 {
 		return revisions, nil
@@ -416,7 +420,7 @@ func (va *versionAccess) DefinitionRevisions(ctx context.Context, kind, knID, br
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := va.db.QueryContext(ctx, "SELECT f_id, f_revision FROM "+table+" WHERE f_kn_id = ? AND f_branch = ? AND f_id IN (?"+
+	rows, err := va.q(tx).QueryContext(ctx, "SELECT f_id, f_revision FROM "+table+" WHERE f_kn_id = ? AND f_branch = ? AND f_id IN (?"+
 		strings.Repeat(", ?", len(ids)-1)+")", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list the revisions of %s: %w", kind, err)

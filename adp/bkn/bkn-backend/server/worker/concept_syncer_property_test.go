@@ -85,7 +85,7 @@ func TestConceptSyncerRewritesMissingAndStalePropertyDocuments(t *testing.T) {
 		})
 	vbs.EXPECT().WriteConceptDatasetDocuments(conceptSyncAccount(), gomock.Len(5)).Return(nil)
 
-	_, needUpdate, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH)
+	_, needUpdate, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestConceptSyncerLeavesCurrentPropertyDocuments(t *testing.T) {
 	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), isModuleType(interfaces.MODULE_TYPE_DATA_PROPERTY)).
 		Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{{"object_type_id": "ot1", "update_time": float64(10)}}}, nil)
 
-	if _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err != nil {
+	if _, _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -127,7 +127,7 @@ func TestConceptSyncerSkipsPropertyReadWithoutProperties(t *testing.T) {
 	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), isModuleType(interfaces.MODULE_TYPE_OBJECT_TYPE)).
 		Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{{"id": "ot1", "update_time": int64(10)}}}, nil)
 
-	if _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err != nil {
+	if _, _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -145,7 +145,7 @@ func TestConceptSyncerReportsAFailedPropertyRead(t *testing.T) {
 	vbs.EXPECT().QueryConceptDatasetData(gomock.Any(), isModuleType(interfaces.MODULE_TYPE_DATA_PROPERTY)).
 		Return(nil, errors.New("down"))
 
-	if _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err == nil {
+	if _, _, _, err := cs.handleObjectTypes(context.Background(), "kn1", interfaces.MAIN_BRANCH); err == nil {
 		t.Fatal("want an error")
 	}
 }
