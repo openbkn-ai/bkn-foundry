@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -34,9 +35,19 @@ func ApplicabilityTargets(action *interfaces.ActionType) *interfaces.ActionEvent
 	return action.OperationConfig.Targets
 }
 
+// The bounds bkn-backend sets when it saves an applicability query or function
+// (interfaces/action_event.go); a trial keeps to them as well.
+const (
+	applicabilityQueryMax     = 16 << 10
+	applicabilityParameterMax = 32
+)
+
+var applicabilityParameterName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
 // validateApplicabilityDefinition checks the targets of an action that is not a record-event
 // action: a Cypher query or a function, in place of the condition of an action on existing
-// objects.
+// objects. It makes the checks bkn-backend makes when it saves them, so a trial refuses what
+// saving would.
 func validateApplicabilityDefinition(action *interfaces.ActionType) error {
 	cfg := action.OperationConfig
 	targets := cfg.Targets
@@ -57,8 +68,12 @@ func validateApplicabilityDefinition(action *interfaces.ActionType) error {
 	}
 	path, parameters := "targets.function", map[string]interfaces.ActionTargetParameter(nil)
 	if targets.Cypher != nil {
-		if strings.TrimSpace(targets.Cypher.Query) == "" {
+		query := strings.TrimSpace(targets.Cypher.Query)
+		if query == "" {
 			return fmt.Errorf("targets.cypher.query is required")
+		}
+		if len(query) > applicabilityQueryMax {
+			return fmt.Errorf("targets.cypher.query exceeds %d bytes", applicabilityQueryMax)
 		}
 		path, parameters = "targets.cypher", targets.Cypher.Parameters
 	} else {
@@ -67,15 +82,31 @@ func validateApplicabilityDefinition(action *interfaces.ActionType) error {
 		}
 		parameters = targets.Function.Parameters
 	}
+	if len(parameters) > applicabilityParameterMax {
+		return fmt.Errorf("%s takes at most %d parameters", path, applicabilityParameterMax)
+	}
+	// An event handling may bind an input to a constant or a property before the action runs
+	// (applicabilityArguments), so the input need only be one of the action's parameters.
+	declared := make(map[string]bool, len(action.Parameters))
+	for _, parameter := range action.Parameters {
+		declared[parameter.Name] = true
+	}
 	for name, parameter := range parameters {
+		if !applicabilityParameterName.MatchString(name) {
+			return fmt.Errorf("%s.parameters: name %q must be letters, digits and _", path, name)
+		}
 		switch parameter.ValueFrom {
 		case cond.ValueFrom_Const:
 			if parameter.Value == nil {
 				return fmt.Errorf("%s.parameters.%s has no value", path, name)
 			}
 		case interfaces.LOGIC_PARAMS_VALUE_FROM_INPUT:
-			if input, ok := parameter.Value.(string); !ok || input == "" {
+			input, ok := parameter.Value.(string)
+			if !ok || input == "" {
 				return fmt.Errorf("%s.parameters.%s takes the name of an input of the action", path, name)
+			}
+			if !declared[input] {
+				return fmt.Errorf("%s.parameters.%s takes %q, which is not a parameter of the action", path, name, input)
 			}
 		default:
 			return fmt.Errorf("%s.parameters.%s: value_from must be const or input", path, name)

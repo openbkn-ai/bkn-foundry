@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -210,6 +211,37 @@ func TestApplicabilityDefinition(t *testing.T) {
 		if err := ValidateDefinition(action); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// What saving refuses, a trial refuses too.
+	bounds := map[string]func(*interfaces.ActionType){
+		"exceeds 16384 bytes": func(a *interfaces.ActionType) {
+			withOverdueQuery(a).OperationConfig.Targets.Cypher.Query = "MATCH (o) RETURN o // " + strings.Repeat("x", 16<<10)
+		},
+		"at most 32 parameters": func(a *interfaces.ActionType) {
+			for index := range 31 {
+				a.OperationConfig.Targets.Function.Parameters["p"+strconv.Itoa(index)] = interfaces.ActionTargetParameter{ValueFrom: "const", Value: 1}
+			}
+		},
+		"must be letters, digits and _": func(a *interfaces.ActionType) {
+			a.OperationConfig.Targets.Function.Parameters["due-days"] = interfaces.ActionTargetParameter{ValueFrom: "const", Value: 3}
+		},
+		"not a parameter of the action": func(a *interfaces.ActionType) {
+			a.OperationConfig.Targets.Function.Parameters["region"] = interfaces.ActionTargetParameter{ValueFrom: "input", Value: "zone"}
+		},
+	}
+	for reason, change := range bounds {
+		action := closeOrder()
+		change(action)
+		if err := ValidateDefinition(action); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%s: %v", reason, err)
+		}
+	}
+	atBound := closeOrder()
+	for index := range 30 {
+		atBound.OperationConfig.Targets.Function.Parameters["p"+strconv.Itoa(index)] = interfaces.ActionTargetParameter{ValueFrom: "const", Value: 1}
+	}
+	if err := ValidateDefinition(atBound); err != nil {
+		t.Errorf("32 parameters: %v", err)
 	}
 	tool := notifyOwner()
 	tool.Condition = &cond.CondCfg{ObjectTypeID: "purchase_order", Name: "status", Operation: "==", Value: "open"}
