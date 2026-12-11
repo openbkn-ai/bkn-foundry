@@ -10,6 +10,8 @@ package logics
 import (
 	"database/sql"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
+
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
@@ -31,10 +33,17 @@ var (
 	RA    interfaces.ResourceAccess
 	SUTA  interfaces.SemanticUnderstandingTaskAccess
 	UMA   interfaces.UserMgmtAccess
+
+	// NP publishes in-app notifications; nil while they are off.
+	NP notify.Publisher
 )
 
 func SetDB(db *sql.DB) {
 	DB = db
+}
+
+func SetNotifyPublisher(np notify.Publisher) {
+	NP = np
 }
 
 func SetAuthAccess(aa interfaces.AuthAccess) {

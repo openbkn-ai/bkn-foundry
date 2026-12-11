@@ -12,6 +12,11 @@ bknSafe:
   # Idle connections kept to bkn-safe (BKN_SAFE_MAX_IDLE_CONNS). Empty uses the built-in 128.
   maxIdleConns: ""
 
+# bkn-notify in-cluster address (BKN_NOTIFY_URL), e.g. http://bkn-notify:8080.
+# Empty turns task notifications off.
+bknNotify:
+  url: ""
+
 # 节点选择器
 nodeSelector: {}
 

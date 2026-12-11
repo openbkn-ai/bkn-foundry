@@ -90,6 +90,10 @@ spec:
           - name: BKN_SAFE_MAX_IDLE_CONNS
             value: {{ .Values.bknSafe.maxIdleConns | quote }}
           {{- end }}
+          {{- if (.Values.bknNotify).url }}
+          - name: BKN_NOTIFY_URL
+            value: {{ .Values.bknNotify.url | quote }}
+          {{- end }}
           {{- if .Values.auditPublisher.enabled }}
           - name: VEGA_AUDIT_KAFKA_ENABLED
             value: "true"

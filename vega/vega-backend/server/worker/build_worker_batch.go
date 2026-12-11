@@ -152,6 +152,7 @@ func (bbw *batchBuildWorker) completeFullBuildTask(ctx context.Context, resource
 			return fmt.Errorf("commit build task config failure: %w", err)
 		}
 		committed = true
+		bbw.bts.InternalNotifyFinished(ctx, buildTask.ID)
 		return fmt.Errorf("%w: %s", errBuildTaskMarkedFailed, detail)
 	}
 
@@ -188,6 +189,7 @@ func (bbw *batchBuildWorker) completeFullBuildTask(ctx context.Context, resource
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 	committed = true
+	bbw.bts.InternalNotifyFinished(ctx, buildTask.ID)
 	resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
 	resource.LocalIndexName = indexName
 	resource.SyncMark = syncMark

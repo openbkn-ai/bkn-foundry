@@ -24,6 +24,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
 	_ "go.uber.org/automaxprocs"
 
@@ -48,6 +49,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/tasknotify"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/worker"
 )
 
@@ -120,6 +122,13 @@ func (app *App) start() error {
 	app.workerManager.Stop()
 	close(app.stop)
 
+	// Workers have stopped publishing; send what is still queued.
+	if logics.NP != nil {
+		if err := logics.NP.Shutdown(context.Background()); err != nil {
+			logger.Warnf("Notification publisher shutdown: %v", err)
+		}
+	}
+
 	app.otelProviders.Shutdown(context.Background())
 
 	logger.Info("Server Exited")
@@ -174,6 +183,11 @@ func Boot(_ Options) (*App, error) {
 	logics.SetResourceAccess(resource.NewResourceAccess(appSetting))
 	logics.SetBknAgentAccess(bkn_agent.NewBknAgentAccess(appSetting))
 	logics.SetSemanticUnderstandingTaskAccess(semantic_understanding_task.NewSemanticUnderstandingTaskAccess(appSetting))
+	// Notifications are off when BKN_NOTIFY_URL is empty. Set before the
+	// worker manager builds the task services that publish.
+	if url := os.Getenv("BKN_NOTIFY_URL"); url != "" {
+		logics.SetNotifyPublisher(notify.NewPublisher(notify.Config{BaseURL: url, Source: tasknotify.Source}))
+	}
 
 	gate, refresh := entitlement.GateWithRunner()
 	entitlement.SetGate(gate)
