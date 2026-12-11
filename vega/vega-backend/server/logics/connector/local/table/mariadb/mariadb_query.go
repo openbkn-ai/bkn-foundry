@@ -370,7 +370,14 @@ func (c *MariaDBConnector) OpenSQLBuilder(ctx context.Context, query *sb.SelectB
 	if err := c.Connect(ctx); err != nil {
 		return nil, nil, fmt.Errorf("failed to connect for SQL builder query: %w", c.ClassifyQueryError(err))
 	}
-	rows, err := c.db.QueryContext(ctx, statement.Text, statement.Args...)
+	text := c.withTimeLimit(ctx, statement.Text)
+	rows, err := c.db.QueryContext(ctx, text, statement.Args...)
+	var syntax *mysql.MySQLError
+	if err != nil && text != statement.Text && errors.As(err, &syntax) && syntax.Number == 1064 {
+		// A server that is not what the connector type says rejects the limit's
+		// syntax; the query itself still runs, only without the server-side limit.
+		rows, err = c.db.QueryContext(ctx, statement.Text, statement.Args...)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to execute SQL builder query: %w", c.ClassifyQueryError(err))
 	}
@@ -427,6 +434,32 @@ func (c *MariaDBConnector) openReadSession(ctx context.Context, query, count *sb
 
 	session, err := table.OpenReadSession(ctx, c, statement, countStatement, resource, params, nil, nil, timeout)
 	return session, c.ClassifyQueryError(err)
+}
+
+// withTimeLimit has the server stop a SELECT when the caller's deadline passes.
+// The deadline only cancels the client side: the driver drops the connection,
+// while the server keeps running the statement until it finishes, so queries
+// given up on piled up in the database for minutes. MariaDB takes the limit as
+// SET STATEMENT max_statement_time, MySQL as the MAX_EXECUTION_TIME hint, which
+// MariaDB reads as a comment.
+func (c *MariaDBConnector) withTimeLimit(ctx context.Context, text string) string {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return text
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return text
+	}
+	if c.GetType() == "mysql" {
+		trimmed := strings.TrimLeft(text, " \t\r\n")
+		if len(trimmed) < 6 || !strings.EqualFold(trimmed[:6], "SELECT") {
+			return text
+		}
+		ms := max(remaining.Milliseconds(), 1)
+		return fmt.Sprintf("SELECT /*+ MAX_EXECUTION_TIME(%d) */%s", ms, trimmed[6:])
+	}
+	return fmt.Sprintf("SET STATEMENT max_statement_time=%d FOR %s", int64(math.Ceil(remaining.Seconds())), text)
 }
 
 func readStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {

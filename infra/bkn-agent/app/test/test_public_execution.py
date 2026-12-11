@@ -1729,6 +1729,7 @@ async def _run_closing_turn(
     tool_result="partial data",
     tool_name="query",
     runs=None,
+    build=None,
 ):
     from langgraph.checkpoint.memory import MemorySaver
 
@@ -1763,7 +1764,7 @@ async def _run_closing_turn(
             yield saver
 
         monkeypatch.setattr(graph, "load_tools", tools)
-        monkeypatch.setattr(graph, "build_chat_model", lambda *args, **kwargs: model)
+        monkeypatch.setattr(graph, "build_chat_model", build or (lambda *args, **kwargs: model))
         monkeypatch.setattr(graph, "open_checkpointer", checkpoint)
         response = await client.post(URL, json=BODY, headers=AUTH)
         events = parse_sse(response.text)
@@ -1811,7 +1812,7 @@ def test_closing_call_gets_budgeted_tool_results(monkeypatch):
 
     class Model(base):
         def _generate(self, messages, *args, **kwargs):
-            seen.append([m for m in messages if isinstance(m, ToolMessage)])
+            seen.append(messages)
             return super()._generate(messages, *args, **kwargs)
 
     model = Model(responses=[call("a"), call("b"), call("c"), AIMessage(content="Closing")])
@@ -1821,7 +1822,7 @@ def test_closing_call_gets_budgeted_tool_results(monkeypatch):
     )
 
     assert events[-1][1]["status"] == "succeeded", events
-    closing = seen[-1]
+    closing = [m for m in seen[-1] if "[Result of the tool call" in m.content]
     # Every raw result is in the saved thread, but the closing call, like the
     # loop's calls, sees them capped or replaced, never in full.
     assert len(closing) == 3
@@ -1829,10 +1830,70 @@ def test_closing_call_gets_budgeted_tool_results(monkeypatch):
     assert any("omitted to save context" in m.content for m in closing)
     # The interrupted call's fill does not take the kept slot: the newest real
     # result is still visible, truncated, as it was to the loop's last call.
-    real = [m for m in closing if m.status != "error"]
+    real = [m for m in closing if "outcome is unavailable" not in m.content]
     assert "Result truncated" in real[-1].content
     saved = [m for m in messages if isinstance(m, ToolMessage) and m.status != "error"]
     assert all(m.content == "x" * 3000 for m in saved)
+
+
+def test_closing_call_sees_the_tool_history_as_text(monkeypatch):
+    # Given structured tool calls and no tools to call, DeepSeek wrote its own
+    # tool-call markup as the closing answer.
+    base = type(_closing_model([]))
+    seen = []
+
+    class Model(base):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super()._generate(messages, *args, **kwargs)
+
+    def call(call_id):
+        return AIMessage(
+            content="Checking the network.",
+            tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": call_id}],
+        )
+
+    model = Model(responses=[call("a"), call("b"), AIMessage(content="Closing")])
+    events, messages = asyncio.run(
+        _run_closing_turn(monkeypatch, model, {"max_turns": 1}, tool_result="42 rows")
+    )
+
+    assert events[-1][1]["status"] == "succeeded", events
+    closing = seen[-1]
+    assert not any(isinstance(m, ToolMessage) for m in closing)
+    assert not any(isinstance(m, AIMessage) and m.tool_calls for m in closing)
+    text = "\n".join(str(m.content) for m in closing)
+    assert '[Result of the tool call query {"kn_id": "network-1"}]\n42 rows' in text
+    assert "Checking the network." in text
+    # The saved thread keeps its structured calls for the next turn.
+    assert any(isinstance(m, ToolMessage) for m in messages)
+
+
+def test_closing_call_does_not_think(monkeypatch):
+    # A thinking closing call spent the time the loop left it and lost the
+    # answer to the overall timeout.
+    def call(call_id):
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": call_id}],
+        )
+
+    loop = _closing_model([call("a"), call("b")])
+    closing = _closing_model([AIMessage(content="Closing answer")])
+    built = []
+
+    def build(*args, **kwargs):
+        built.append(kwargs.get("thinking"))
+        return closing if kwargs.get("thinking") == "disabled" else loop
+
+    events, _ = asyncio.run(
+        _run_closing_turn(monkeypatch, loop, {"max_turns": 1}, build=build)
+    )
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")
+    assert result["content"]["answer"] == "Closing answer"
+    assert built.count("disabled") == 1
 
 
 def test_empty_final_message_gets_a_closing_answer(monkeypatch):

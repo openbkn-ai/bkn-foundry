@@ -183,10 +183,20 @@ func (s *Schema) ResolveLabel(label string) (*interfaces.ObjectType, error) {
 		return byID, nil
 	case hasName:
 		return byName, nil
-	default:
-		return nil, fmt.Errorf("unknown label %q in knowledge network %q%s",
-			label, s.KNID, s.suggestObjectTypes(label))
 	}
+	if ot, ok := s.objectTypesByID[s.prefixed(label)]; ok {
+		return ot, nil
+	}
+	return nil, fmt.Errorf("unknown label %q in knowledge network %q%s",
+		label, s.KNID, s.suggestObjectTypes(label))
+}
+
+// prefixed is a token with the network's id in front. Ids are often written
+// that way (supply_ontology_hand_salesorder in supply_ontology_hand), and a
+// model writing a query tends to drop the prefix; the id it meant is then the
+// exact prefixed one, so it resolves instead of costing a failed call.
+func (s *Schema) prefixed(token string) string {
+	return s.KNID + "_" + token
 }
 
 // ResolveRelationType maps a Cypher relationship type to a relation type.
@@ -218,6 +228,9 @@ func (s *Schema) ResolveRelationType(name string,
 	}
 	switch len(named) {
 	case 0:
+		if rt, ok := s.relationTypesByID[s.prefixed(name)]; ok {
+			return rt, nil
+		}
 		return nil, fmt.Errorf("unknown relationship type %q in knowledge network %q", name, s.KNID)
 	case 1:
 		return named[0], nil

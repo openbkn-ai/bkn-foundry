@@ -25,6 +25,11 @@ from langchain_core.messages import HumanMessage
 # LOW_MIN calls left.
 LOW_SHARE = 0.25
 LOW_MIN = 3
+# Calls into a run at which the model is asked to answer with what it has. A
+# large budget is rarely spent on finding the answer: on the VM, questions that
+# needed 8 to 15 calls ran on to 26 to 32, re-checking a zero, an empty result or
+# a tie they already had, and a reminder at the top of the prompt did not stop it.
+SETTLE_AFTER = 12
 
 
 def budget_instruction(max_tool_calls: int | None) -> str:
@@ -48,7 +53,14 @@ def budget_note(max_tool_calls: int, used: int) -> str | None:
     """What the model is told about the calls left; None while plenty are."""
     left = max_tool_calls - used
     if left > low_mark(max_tool_calls):
-        return None
+        if used < SETTLE_AFTER:
+            return None
+        return (
+            f"[Platform note, not from the user] {used} tool calls have been made in this run."
+            " If what you have answers the question, answer now. Query only what the answer"
+            " still lacks; an empty, zero or tied result is a result, so do not query again to"
+            " double-check it."
+        )
     if left <= 0:
         return (
             f"[Platform note, not from the user] The {max_tool_calls} tool calls of this run are"
@@ -63,7 +75,8 @@ def budget_note(max_tool_calls: int, used: int) -> str | None:
 
 
 class ToolBudgetNotice(AgentMiddleware):
-    """Ends a model request with the calls left, once few are (see budget_note)."""
+    """Ends a model request with the calls left once few are, or with a reminder to
+    answer once many have been made (see budget_note)."""
 
     def __init__(self, max_tool_calls: int, budget: dict):
         super().__init__()

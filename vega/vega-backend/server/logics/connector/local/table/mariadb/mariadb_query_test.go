@@ -6,6 +6,7 @@ package mariadb
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -1522,4 +1523,56 @@ func TestClassifyQueryErrorUnknownColumnName(t *testing.T) {
 		detail, _ := interfaces.RequestSideQueryError(err)
 		assert.Equal(t, "query references an unknown column", detail)
 	}
+}
+
+// A deadline only cancels the client: the server kept running statements given
+// up on for minutes, so the deadline also goes to the server as its own limit.
+func TestMariaDBConnectorSQLBuilderPassesTheDeadlineToTheServer(t *testing.T) {
+	query := sb.Select(&sb.Column{Name: "value"}).From(&sb.Table{SourceIdentifier: "orders"})
+	run := func(t *testing.T, connector *MariaDBConnector, mock sqlmock.Sqlmock, ctx context.Context) {
+		t.Helper()
+		result, err := connector.ExecuteSQLBuilder(ctx, query)
+		require.NoError(t, err)
+		assert.Len(t, result.Entries, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
+	open := func(t *testing.T, matcher sqlmock.QueryMatcher) (*sql.DB, sqlmock.Sqlmock) {
+		t.Helper()
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		return db, mock
+	}
+	soon := func(t *testing.T) context.Context {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	value := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"value"}).AddRow(int64(1)) }
+
+	t.Run("MariaDB stops the statement at the deadline", func(t *testing.T) {
+		db, mock := open(t, sqlmock.QueryMatcherRegexp)
+		mock.ExpectQuery(`^SET STATEMENT max_statement_time=30 FOR SELECT `).WillReturnRows(value())
+		run(t, &MariaDBConnector{db: db, connected: true}, mock, soon(t))
+	})
+
+	t.Run("MySQL takes the limit as a hint", func(t *testing.T) {
+		db, mock := open(t, sqlmock.QueryMatcherRegexp)
+		mock.ExpectQuery(`^SELECT /\*\+ MAX_EXECUTION_TIME\(\d+\) \*/ `).WillReturnRows(value())
+		run(t, &MariaDBConnector{connectorType: "mysql", db: db, connected: true}, mock, soon(t))
+	})
+
+	t.Run("no deadline, no limit", func(t *testing.T) {
+		db, mock := open(t, sqlmock.QueryMatcherRegexp)
+		mock.ExpectQuery(`^SELECT `).WillReturnRows(value())
+		run(t, &MariaDBConnector{db: db, connected: true}, mock, context.Background())
+	})
+
+	t.Run("a server that rejects the limit still answers", func(t *testing.T) {
+		db, mock := open(t, sqlmock.QueryMatcherRegexp)
+		mock.ExpectQuery(`^SET STATEMENT `).WillReturnError(&mysql.MySQLError{Number: 1064, Message: "syntax"})
+		mock.ExpectQuery(`^SELECT `).WillReturnRows(value())
+		run(t, &MariaDBConnector{db: db, connected: true}, mock, soon(t))
+	})
 }
