@@ -129,6 +129,11 @@ paths:
         UNION / UNION ALL 按位置组合各分支，使用首分支列名；整体排序及分页作用于组合结果。
         分支局部排序与 LIMIT 使用括号限定；UNION DISTINCT 与 UNION 同义。全部分支必须通过资源权限与同物理 Catalog 校验。
 
+        SQL 可引用的逻辑视图仅限基于物理表的已保存衍生视图。来源表必须与该视图的 `catalog_id` 一致。
+        首次执行发现跨目录来源时，返回 400 `VegaBackend.LogicalView.DefinitionInvalid`，
+        `error_details.reason` 为 `source_catalog_mismatch`。续页复核发现跨目录来源时，
+        终止游标会话并返回 409 `VegaBackend.Query.ExecuteFailed`。
+
         **PostgreSQL money 来源的字段范围**：资源 schema 含 `money` 列时，来源会按已探查字段投影，
         并将 money 转换为 numeric；`SELECT *`、限定通配符和显式字段引用均只能访问资源
         `schema_definition` 中记录的源字段。源表新增列后，须先重新探查资源，再重新发起查询；
@@ -212,6 +217,7 @@ components:
       description: |
         请求参数 / 请求体非法。常见 errcode：
         - `VegaBackend.InvalidParameter.RequestBody`：body schema 不合法
+        - `VegaBackend.LogicalView.DefinitionInvalid`：首次执行时发现已保存的衍生视图定义失效，来源跨目录时 `error_details.reason` 为 `source_catalog_mismatch`
         - `VegaBackend.Query.InvalidParameter`：`query_format` 或 paging 参数非法，
           SQL 引用不存在或大小写不符的公开字段、歧义字段、重复来源别名、越界位置引用，函数参数或分组用法非法，
           或 SQL 违反只读策略。公开字段绑定识别到未知字段时，`error_details` 为
@@ -262,7 +268,7 @@ components:
         - `VegaBackend.Resource.MetadataUnavailable`：其他可查询状态下 Resource 的 `last_discover_status=missing`，或 `schema_definition` 为空
         - `VegaBackend.Query.CursorInUse`：cursor 正在续页，当前请求可稍后重试
         - `VegaBackend.Query.CursorResourceChanged`：cursor 绑定的 Resource 或 Resource 版本已变化
-        - `VegaBackend.Query.ExecuteFailed`：cursor 指向的 Catalog 已变化
+        - `VegaBackend.Query.ExecuteFailed`：cursor 所用的 Catalog 或来源元数据已变化，或续页发现衍生视图的来源表跨目录。需重新发起查询
 
         Resource 条件同时出现时，判断优先级为 `disabled`、`stale`、`missing`、空 schema。
       content:

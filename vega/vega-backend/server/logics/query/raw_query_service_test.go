@@ -3235,8 +3235,9 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
 		virtual, _ := sqlExtensionTestResources()
 		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
-		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_LogicalView_DefinitionInvalid).
-			WithMetadata(map[string]any{"Fields": "customer_id"}).
+		metadata := map[string]any{"FieldName": "customer_id", "FieldFeatureType": "keyword"}
+		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType).
+			WithMetadata(metadata).
 			WithErrorDetails(map[string]any{"fields": []string{"customer_id"}, "reason": "source_field_mismatch"})
 		registerSQLTestPreparer(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 			return nil, failure
@@ -3249,7 +3250,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		var response map[string]any
 		require.NoError(t, json.Unmarshal([]byte(err.Error()), &response))
 		assert.Equal(t, failure.ErrorCode, response["error_code"])
-		assert.Equal(t, map[string]any{"Fields": "customer_id"}, response["metadata"])
+		assert.Equal(t, metadata, response["metadata"])
 		assert.Equal(t, map[string]any{"fields": []any{"customer_id"}, "reason": "source_field_mismatch"}, response["error_details"])
 		assert.Contains(t, response["description"], "customer_id")
 	})

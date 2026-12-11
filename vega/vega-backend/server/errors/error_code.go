@@ -119,7 +119,6 @@ func init() {
 	httperrors.Register(BuildScheduleErrCodeList)
 	httperrors.Register(DiscoverTaskErrCodeList)
 	httperrors.Register(QueryErrCodeList)
-	httperrors.Register(LogicalViewErrCodeList)
 	httperrors.Register(DatasetErrCodeList)
 	httperrors.Register(DiscoverScheduleErrCodeList)
 	httperrors.Register(SemanticUnderstandingTaskErrCodeList)

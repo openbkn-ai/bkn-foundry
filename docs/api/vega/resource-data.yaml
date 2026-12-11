@@ -68,6 +68,9 @@ paths:
         最新响应的 `paging.next_cursor` 续页，末页的 `paging.next_cursor` 为 null。
         续页请求的账号 ID 和类型须与创建游标时记录的账号一致，否则返回 403。
 
+        逻辑视图的数据查询和续页都校验直接来源与展开后的底层来源是否属于视图的 `catalog_id`。
+        跨目录视图的查询会被拒绝，包括已保存的旧定义。将定义改为本目录来源并保存后可重新查询。
+
         - 普通资源数据游标在成功取页后换发，重用已消费的游标返回 404。同一游标有请求正在执行时，
           并发续页返回 409 `VegaBackend.Query.CursorInUse`。正在执行的请求成功后，使用其返回的新游标。
           请求失败且原游标仍有效时，可用原游标重试。原游标失效且拿不到成功响应时，从首屏重新查询。
@@ -346,6 +349,7 @@ components:
         - `VegaBackend.InvalidParameter.OverrideMethod`：POST 缺/错 Override 头
         - `VegaBackend.InvalidParameter.RequestBody`：body schema / 必填字段不合法
         - `VegaBackend.InvalidParameter.FilterCondition`：filter_condition 解析失败
+        - `VegaBackend.LogicalView.DefinitionInvalid`：已保存的视图定义失效，来源跨目录时 `error_details.reason` 为 `source_catalog_mismatch`
         - `VegaBackend.Resource.QueryValueExceedsKeywordLimit`：精确查询值超过索引长度上限，metadata 包含 field 和 limit
         - `VegaBackend.Resource.QueryTimeOutOfRange`：相对时间边界超出当前索引字段支持范围，metadata 包含 field、field_type、interval 和 unit；固定条件与追加条件均返回 400
         - `VegaBackend.Resource.InternalError.InvalidCategory`：写/删/单条 GET 操作针对非 dataset resource
@@ -390,6 +394,8 @@ components:
 
         自定义 SQL 查询视图开始执行前发现资源版本已变化，或续页时发现游标所绑定的资源或版本不匹配，
         返回 409 `VegaBackend.Query.CursorResourceChanged`。需要重新发起查询。
+        自定义 SQL 查询视图续页时发现来源跨目录，返回 409 `VegaBackend.Query.ExecuteFailed` 并终止游标会话。
+        将视图定义改为本目录来源并保存后，从首屏重新查询。
       content:
         application/json:
           schema:

@@ -40,8 +40,6 @@ func Register() {
 		i18n.RegisterI18n(&errorcodeZhCN)
 		i18n.RegisterI18n(&indexCapabilityEnUS)
 		i18n.RegisterI18n(&indexCapabilityZhCN)
-		i18n.RegisterI18n(&logicalViewEnUS)
-		i18n.RegisterI18n(&logicalViewZhCN)
 		i18n.RegisterI18n(&resourceEnUS)
 		i18n.RegisterI18n(&resourceZhCN)
 		i18n.RegisterI18n(&semanticUnderstandingTaskEnUS)
