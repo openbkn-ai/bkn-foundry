@@ -36,12 +36,14 @@ func TestEvaluateLogicPropertiesComputesPlacedProperties(t *testing.T) {
 }
 
 // A logic property the query did not place, because the caller cannot read what it is computed
-// from, fails rather than passing nothing to the action.
+// from, fails rather than passing nothing to the action: as a property unavailable to the caller
+// (400), not as a fault of the service.
 func TestEvaluateLogicPropertiesRefusesAnUnplacedProperty(t *testing.T) {
 	service, _, _ := newCypherLogicService(t, fullPropertyAccessStub{})
 	object := cypherLogicObjectType()
 	err := service.EvaluateLogicProperties(context.Background(), "kn1", "main", &object, map[string]any{"id": "123"}, []string{"logic_prop1"})
-	if httpErrorOf(t, err).HTTPCode != http.StatusInternalServerError {
+	refused := httpErrorOf(t, err)
+	if refused.HTTPCode != http.StatusBadRequest || refused.Metadata["reason"] != "property_unavailable" {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -1327,8 +1327,9 @@ func (ots *objectTypeService) EvaluateLogicProperties(ctx context.Context, knID,
 		placed, ok := object[name].(interfaces.CypherProperty)
 		if !ok {
 			// The query placed nothing to compute: the caller cannot read every property the
-			// logic property is computed from, so the access plan left it out.
-			return logicPropertyEvaluationError(ctx, name, "the caller cannot read every property it is computed from")
+			// logic property is computed from, so the access plan left it out. It is refused as
+			// the plan refuses a property the caller cannot use, without saying which case it is.
+			return unavailableOperationPropertyError(ctx)
 		}
 		value, err := ots.processLogicProperty(ctx, knID, branch, objectType.OTID, name, placed, logicProp, nil)
 		if err != nil {
