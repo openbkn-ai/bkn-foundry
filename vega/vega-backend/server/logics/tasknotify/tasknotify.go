@@ -20,7 +20,10 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/locale"
 )
+
+func init() { locale.Register() }
 
 // Source is vega-backend's name in bkn-notify, its Helm chart name.
 const Source = "vega-backend"
@@ -33,17 +36,13 @@ type Object struct {
 	Tab string
 	// CompletedToo also notifies a manual task's completion.
 	CompletedToo bool
-	zh, en       string
 }
 
 // The task objects that notify.
 var (
-	BuildTask = Object{Name: "build_task", Tab: "index-build", CompletedToo: true,
-		zh: "索引构建任务", en: "Index build task"}
-	DiscoverTask = Object{Name: "discover_task", Tab: "discover", CompletedToo: true,
-		zh: "数据发现任务", en: "Discovery task"}
-	SemanticUnderstandingTask = Object{Name: "semantic_understanding_task", Tab: "semantic-understanding",
-		zh: "语义理解任务", en: "Semantic understanding task"}
+	BuildTask                 = Object{Name: "build_task", Tab: "index-build", CompletedToo: true}
+	DiscoverTask              = Object{Name: "discover_task", Tab: "discover", CompletedToo: true}
+	SemanticUnderstandingTask = Object{Name: "semantic_understanding_task", Tab: "semantic-understanding"}
 )
 
 // Task is what a notification needs from a finished task.
@@ -90,13 +89,11 @@ func Notification(object Object, task Task) (notify.Notification, bool) {
 	if task.CatalogName != "" {
 		params["catalog_name"] = task.CatalogName
 	}
-	action := notify.Action{ID: "view_task", FallbackLabel: "查看任务", Link: link}
+	actionID := "view_task"
 	if task.Status == statusFailed {
-		action = notify.Action{ID: "view_failure", FallbackLabel: "查看失败原因", Link: link}
+		actionID = "view_failure"
 	}
-	if i18n.DefaultLanguage == i18n.AmericanEnglish {
-		action.FallbackLabel = map[string]string{"view_task": "View task", "view_failure": "View failure"}[action.ID]
-	}
+	action := notify.Action{ID: actionID, FallbackLabel: text("VegaBackend.Notify.Action."+actionID, nil), Link: link}
 	return notify.Notification{
 		Kind: Source + "." + object.Name + "." + task.Status,
 		// A failed or stopped task can start again with the same ID, so the
@@ -117,24 +114,21 @@ func title(object Object, task Task) string {
 	if name == "" {
 		name = task.CatalogName
 	}
-	if i18n.DefaultLanguage == i18n.AmericanEnglish {
-		text := object.en + " completed"
-		if task.Status == statusFailed {
-			text = object.en + " failed"
-		}
-		if name != "" {
-			text += ": " + name
-		}
-		return text
+	return text("VegaBackend.Notify.Title."+task.Status, map[string]any{
+		"Task": text("VegaBackend.Notify.Task."+object.Name, nil),
+		"Name": name,
+	})
+}
+
+// text renders fallback text in the deployment's default language, which
+// the locale tests keep complete; a gap falls back to the message ID.
+func text(id string, data map[string]any) string {
+	rendered, err := i18n.Render(i18n.DefaultLanguage, id, data)
+	if err != nil {
+		logger.Warnf("render notification text %s: %v", id, err)
+		return id
 	}
-	text := object.zh + "完成"
-	if task.Status == statusFailed {
-		text = object.zh + "失败"
-	}
-	if name != "" {
-		text += "：" + name
-	}
-	return text
+	return rendered
 }
 
 // Publish sends task's notification when the rules call for one. It must be

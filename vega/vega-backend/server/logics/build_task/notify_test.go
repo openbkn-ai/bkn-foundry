@@ -69,6 +69,17 @@ func TestMarkCompletedNotifiesManualTasksOnly(t *testing.T) {
 	assert.Equal(t, "vega-backend.build_task.completed", published[0].Kind)
 }
 
+func TestKeysBuildsDoNotNotify(t *testing.T) {
+	svc, bta, recorder := notifyingService(t)
+	for _, status := range []string{"completed", "failed"} {
+		task := finishedTask(status, "manual")
+		task.ExecuteType = interfaces.BuildTaskExecuteTypeKeys
+		bta.EXPECT().GetByID(gomock.Any(), "task-1").Return(task, nil)
+		svc.InternalNotifyFinished(context.Background(), "task-1")
+	}
+	assert.Empty(t, recorder.Published())
+}
+
 func TestNoNotificationWithoutAStateChange(t *testing.T) {
 	svc, bta, recorder := notifyingService(t)
 	bta.EXPECT().MarkFailed(gomock.Any(), nil, "task-1", "boom", gomock.Any(), gomock.Any()).Return(false, nil)

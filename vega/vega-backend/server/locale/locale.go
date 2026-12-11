@@ -44,6 +44,8 @@ func Register() {
 		i18n.RegisterI18n(&resourceZhCN)
 		i18n.RegisterI18n(&semanticUnderstandingTaskEnUS)
 		i18n.RegisterI18n(&semanticUnderstandingTaskZhCN)
+		i18n.RegisterI18n(&taskNotifyEnUS)
+		i18n.RegisterI18n(&taskNotifyZhCN)
 
 		if err := i18n.ValidateMessageBundles(); err != nil {
 			panic(err)

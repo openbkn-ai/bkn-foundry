@@ -733,6 +733,12 @@ func (bts *buildTaskService) InternalNotifyFinished(ctx context.Context, id stri
 		logger.Warnf("skip notification for build task %s: %v", id, err)
 		return
 	}
+	// A keys build follows writes to the data, such as an action's: it is
+	// the system keeping the index in step, retried by its caller, and
+	// nobody started it in the task management page.
+	if task.ExecuteType == interfaces.BuildTaskExecuteTypeKeys {
+		return
+	}
 	notice := tasknotify.Task{ID: task.ID, Status: task.Status, TriggerType: task.TriggerType,
 		FinishTime: task.FinishTime, Creator: task.Creator}
 	if _, ok := tasknotify.Notification(tasknotify.BuildTask, notice); !ok {
