@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  namespace: {{ .Release.Namespace }}
+data:
+  NOTIFY_HTTP_ADDR: ":{{ .Values.service.ports.port }}"
+  {{- $rds := .Values.depServices.rds }}
+  NOTIFY_DB_TYPE: {{ $rds.type | default "MariaDB" | quote }}
+  NOTIFY_DB_HOST: {{ required "depServices.rds.host is required" $rds.host | quote }}
+  NOTIFY_DB_PORT: {{ $rds.port | default 3306 | toString | quote }}
+  NOTIFY_DB_USER: {{ required "depServices.rds.user is required" $rds.user | quote }}
+  NOTIFY_DB_NAME: {{ .Values.config.db.name | quote }}
+  NOTIFY_DB_MAX_OPEN_CONNS: {{ .Values.config.db.maxOpenConns | toString | quote }}
+  {{- $hydra := index .Values.depServices "hydra-admin" }}
+  NOTIFY_HYDRA_ADMIN_URL: {{ printf "%s://%s:%v" ($hydra.protocol | default "http") $hydra.host $hydra.port | quote }}
+  {{- $safe := index .Values.depServices "bkn-safe" }}
+  NOTIFY_BKN_SAFE_URL: {{ printf "%s://%s:%v" ($safe.protocol | default "http") $safe.host $safe.port | quote }}
+  NOTIFY_RETENTION_DAYS: {{ .Values.config.retentionDays | toString | quote }}
+  NOTIFY_TRASH_RETENTION_DAYS: {{ .Values.config.trashRetentionDays | toString | quote }}
+  NOTIFY_CLEAN_INTERVAL: {{ .Values.config.cleanInterval | quote }}
+  NOTIFY_CLEAN_BATCH: {{ .Values.config.cleanBatch | toString | quote }}
+  NOTIFY_SUMMARY_TOKEN_CACHE_TTL: {{ .Values.config.summaryTokenCacheTTL | quote }}
+  NOTIFY_METRIC_SOURCES: {{ join "," .Values.config.metricSources | quote }}
+  NOTIFY_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
