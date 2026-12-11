@@ -80,10 +80,14 @@ type EventRuleAccess interface {
 	RecordRuleCheck(ctx context.Context, knID, executionID string, check *EventRuleCheckRequest) (*EventRuleCheckResult, error)
 }
 
-// ActionTrialResponse is what trying an action type found. Only record-event actions can be
-// tried in this version.
+// ActionTrialResponse is what trying an action type found: what a record-event action would
+// record, or what an action on existing objects applies to now.
 type ActionTrialResponse struct {
 	Event *EventTrialResult `json:"event,omitempty"`
+	// Applicable lists the objects an action that modifies or deletes objects, or a tool action
+	// on an object type, applies to now: those that meet its condition, or those its applicability
+	// function returns. Each hit's attributes are the properties its condition reads.
+	Applicable *EventTrialResult `json:"applicable,omitempty"`
 }
 
 // EventTrialResult is what a record-event action would record if it checked now: at most
@@ -100,6 +104,13 @@ type EventTrialResult struct {
 // ActionTrialService tries an action type definition without saving or executing it.
 type ActionTrialService interface {
 	TrialAction(ctx context.Context, knID, branch string, action *ActionType) (*ActionTrialResponse, error)
+}
+
+// ApplicabilityTrialService tries the applicability of an action type that is not a record-event
+// action, as the account in ctx: the objects it applies to now. inputs stand for the inputs a
+// caller would give, which its condition or its applicability function may read.
+type ApplicabilityTrialService interface {
+	TrialApplicability(ctx context.Context, knID, branch string, action *ActionType, inputs map[string]any) (*ActionTrialResponse, error)
 }
 
 // TargetIdentityKey is the identity key of an action target: the value of its single key as text,

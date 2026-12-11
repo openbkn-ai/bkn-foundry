@@ -37,7 +37,8 @@ func WriteNetworkToTar(doc *BknNetwork, w io.Writer) error {
 	// Only a network that declares bkn_spec 3.0 is written under 3.0, and only one that declares 2.1
 	// or 3.0 carries event classes; every other network is written exactly as before.
 	opts := serializeOptionsFor(doc.BknSpec)
-	// A 2.0 package has no recognition actions, as it has no event classes: they are left out.
+	// A 2.0 package has no recognition actions, as it has no event classes, and no operation_config
+	// targets: those action types are left out.
 	if !opts.eventClasses {
 		doc = withoutRecognitionActions(doc)
 	}

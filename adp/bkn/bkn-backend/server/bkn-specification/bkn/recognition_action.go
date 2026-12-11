@@ -87,21 +87,25 @@ func checkActionOperationSpec(at *BknActionType, opts parseOptions) error {
 		return nil
 	}
 	recognition := cfg.Type == ActionOperationEvent
-	if !opts.eventClasses() && (recognition || cfg.EventClass != "" || cfg.Targets != nil) {
+	if !opts.eventClasses() && (recognition || cfg.EventClass != "") {
 		return specErrorf("action type %s: operation_config.type event records the events of an event class, which come with bkn_spec 2.1; declare bkn_spec: \"2.1\" in network.bkn", at.ID)
 	}
-	if !recognition && (cfg.EventClass != "" || cfg.Targets != nil) {
-		return specErrorf("action type %s: event_class and targets belong to operation_config.type event", at.ID)
+	if !opts.eventClasses() && cfg.Targets != nil {
+		return specErrorf("action type %s: operation_config.targets come with bkn_spec 2.1; declare bkn_spec: \"2.1\" in network.bkn", at.ID)
+	}
+	if !recognition && cfg.EventClass != "" {
+		return specErrorf("action type %s: event_class belongs to operation_config.type event", at.ID)
 	}
 	return nil
 }
 
-// withoutRecognitionActions is the network without its recognition actions, which a 2.0 package
-// cannot hold. The network itself is not changed.
+// withoutRecognitionActions is the network without the action types a 2.0 package cannot hold:
+// its recognition actions, and the actions whose applicability query or function is in their targets.
+// The network itself is not changed.
 func withoutRecognitionActions(doc *BknNetwork) *BknNetwork {
 	kept := make([]*BknActionType, 0, len(doc.ActionTypes))
 	for _, at := range doc.ActionTypes {
-		if !at.IsRecognitionAction() {
+		if !at.IsRecognitionAction() && at.ApplicabilityTargets() == nil {
 			kept = append(kept, at)
 		}
 	}

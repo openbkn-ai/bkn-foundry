@@ -1248,20 +1248,20 @@ sub_conds:
 | `anchor_role` | 关系操作可选，`source` 或 `target`：`Bound Object` 是关系的起点还是终点 |
 | `other_object_condition` | 关系操作可选，对关系另一端实例的条件，结构同 `Trigger Condition`（§8.5） |
 | `event_class` | 记录事件必需，所记录的事件类 ID（§6.9） |
-| `targets` | 记录事件可选，按查询、函数或指标异常挑选对象，见下文「记录事件」 |
+| `targets` | 2.1 起可选。记录事件按查询、函数或指标异常挑选对象，见下文「记录事件」；对象操作的修改、删除与写了条件对象类的工具调用写 `cypher` 或 `function`，作为适用规则，见下文「适用规则」 |
 
 **解析行为。** 小节中必须有 YAML 块，且块中必须有 `operation_config` 键，否则拒绝。字段按上表严格识别，
 写了未列出的字段（包括嵌套条件中的字段）即拒绝，2.x 与 3.0 都是如此。非关系操作写了关系字段同样拒绝；
-不是记录事件的操作写了 `event_class` 或 `targets` 同样拒绝。`type: event` 从 2.1 起有效：不声明版本或声明 `2.0` 的包写了它即拒绝，
+不是记录事件的操作写了 `event_class` 同样拒绝。`type: event` 与 `targets` 从 2.1 起有效：不声明版本或声明 `2.0` 的包写了它们即拒绝，
 错误信息提示声明 `bkn_spec: "2.1"`。
 
 **三类操作：**
 
 | `type` | `Bound Object` | `Trigger Condition` | 执行时的目标 |
 |--------|----------------|---------------------|--------------|
-| `object` | 必须绑定 | 新建（`action_intent: add`）不能写；修改、删除可以写 | 新建时由调用方提供新实例的属性值，不读取已有实例；修改、删除时由调用方明确指定实例的主键 |
+| `object` | 必须绑定 | 新建（`action_intent: add`）不能写；修改、删除可以写，或改写适用规则（二选一） | 新建时由调用方提供新实例的属性值，不读取已有实例；修改、删除时由调用方明确指定实例的主键 |
 | `relation` | 必须绑定，且是所选关系的一端 | 可以写，作用于 `Bound Object` 一端 | 由调用方明确指定一对起点与终点实例，每次执行一对 |
-| `tool` | 不绑定 | 可以写，须写明 `object_type_id`（条件对象类） | 不写条件时不涉及对象，只传参数；写了条件时由调用方明确指定条件对象类的实例。参数取对象属性时每个实例调用一次，各按其实例取值；参数都不取对象属性时所有实例合并为一次调用 |
+| `tool` | 不绑定 | 可以写，须写明 `object_type_id`（条件对象类）；写了适用规则时只写 `object_type_id` | 不写条件时不涉及对象，只传参数；写了条件时由调用方明确指定条件对象类的实例。参数取对象属性时每个实例调用一次，各按其实例取值；参数都不取对象属性时所有实例合并为一次调用 |
 | `event` | 必须绑定，且是事件类关于的对象类 | 与 `targets` 二选一 | 不由调用方指定：按计划由平台挑选，见下文 |
 
 条件只校验调用方指定的实例能否执行，不会扫描出一批实例去执行；修改、删除与关系操作在调用方未指定目标时拒绝执行。
@@ -1275,6 +1275,39 @@ sub_conds:
   执行时它们取关系起点与终点实例的主键值。两端对象类都只能有一个主键，参数类型须与主键类型兼容；复合主键的对象类不能用于关系操作。
 - `Trigger Condition` 约束 `Bound Object` 一端，`other_object_condition` 约束另一端；条件中的 `value_from: property` 只在各自一端取值。
 - 影响须写在 `Impact Contracts`，不能写 `Affect Object` 的数据行（§8.4）。
+
+**适用规则（2.1）。** 对象操作的修改、删除，以及写了条件对象类的工具调用，可以用只读的 Cypher 查询或网络中的
+Cypher 函数代替条件，指明可以操作哪些对象：
+
+- 写在 `targets` 下，`cypher` 与 `function` 二选一，不能写 `metric`。新建对象与关系操作不能写适用规则。
+  - `cypher`：字段为 `query` 与 `parameters`。查询不超过 16 KB，返回一列该对象类的节点，或返回 `key` 列给出主键，结果形状与记录事件相同。
+  - `function`：字段为 `box_id`、`tool_id`、`parameters`。函数以表返回对象，`key` 列是对象的主键（单主键）或身份 JSON（复合主键）。
+- 对象操作写了适用规则就不写 `Trigger Condition`；工具调用的 `Trigger Condition` 只写 `object_type_id`，不写条件子句。
+- 每次执行以调用方身份运行一次查询或调用一次函数，调用方指定的实例都要在返回结果里，否则整个执行被拒绝；
+  返回结果被截断且缺少某个实例时同样拒绝，因为无法判断。
+- `parameters` 的每个键是参数名（字母、数字与下划线，最多 32 个），值写 `value_from` 与 `value`：`const` 为固定值；
+  `input` 的 `value` 是 `Parameter Binding` 中一个 `ValueFrom` 为 `input` 的参数名，执行时取调用方为它填写的值。
+  查询中以 `$参数名` 引用。没有 `check_time`、`check_date`：它们是记录事件检查的时间。
+  事件处置自动执行时没有调用方：处置为该参数绑定了固定值就取这个值，绑定到对象属性时拒绝执行。
+- 导出为 2.0 时不含带适用规则的行动类：只去掉规则会放宽它的适用范围。
+- 网络校验的错误码为 `invalid_applicability_targets`。平台保存时不运行查询、也不核对函数是否可用；执行时查询失败或函数不可用会拒绝执行。
+
+```yaml
+operation_config:
+  type: object
+  targets:
+    cypher:
+      query: MATCH (o:purchase_order)-[:supplied_by]->(s:supplier) WHERE s.region = $region AND o.overdue_days >= $days RETURN o
+      parameters:
+        days:
+          value_from: const
+          value: 3
+        region:
+          value_from: input
+          value: region
+```
+
+用函数时把 `cypher` 换成 `function`，写 `box_id`、`tool_id` 与同样的 `parameters`。
 
 **严格导入的额外校验。** 严格导入（`strict_mode=true`）时，对象操作还会核对：`Bound Object` 存在，
 `property` 参数引用的属性存在且类型与参数兼容（整数可以传给 `number` 参数），条件字段与引用的类型（§8.5）。
