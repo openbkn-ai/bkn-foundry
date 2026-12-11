@@ -39,8 +39,20 @@ def test_the_prompt_states_the_budget_and_nothing_without_one():
     assert tool_budget.budget_middleware(0, {}) == []
 
 
+def test_many_calls_into_a_run_the_model_is_asked_to_answer():
+    # On the VM, questions answered within 15 calls ran on to 32, re-checking a
+    # zero or a tie they already had.
+    assert tool_budget.budget_note(100, tool_budget.SETTLE_AFTER - 1) is None
+    note = tool_budget.budget_note(100, tool_budget.SETTLE_AFTER)
+    assert f"{tool_budget.SETTLE_AFTER} tool calls have been made" in note
+    assert "answer now" in note
+    assert "an empty, zero or tied result is a result" in note
+    # Once few calls are left, the count of the calls left takes over.
+    assert "25 of the 100 tool calls" in tool_budget.budget_note(100, 75)
+
+
 def test_the_note_starts_at_a_quarter_left_and_says_when_none_are():
-    assert tool_budget.budget_note(40, 29) is None
+    assert "tool calls have been made" in tool_budget.budget_note(40, 29)
     assert "10 of the 40 tool calls" in tool_budget.budget_note(40, 30)
     assert "1 of the 40 tool calls" in tool_budget.budget_note(40, 39)
     assert "The 40 tool calls of this run are used up" in tool_budget.budget_note(40, 40)

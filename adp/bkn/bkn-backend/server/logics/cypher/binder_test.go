@@ -100,6 +100,8 @@ func TestResolveLabel(t *testing.T) {
 		// Its name is another object type's id, which is the collision the
 		// id-first rule has to report rather than pick a side on.
 		objectType("ot_shadow", "ot_order", resource("res_shadow", "shadow")),
+		// An id carrying the network's id (kn_test) as a prefix.
+		objectType("kn_test_invoice", "发票", resource("res_invoice", "invoices")),
 	}}
 	schema := testSchema(t, src)
 
@@ -113,6 +115,8 @@ func TestResolveLabel(t *testing.T) {
 		{name: "by name", label: "Customer", wantOT: "ot_customer"},
 		{name: "id wins but collision is reported", label: "ot_order", wantErr: "ambiguous"},
 		{name: "unknown", label: "Invoice", wantErr: `unknown label "Invoice"`},
+		{name: "id without the network prefix", label: "invoice", wantOT: "kn_test_invoice"},
+		{name: "prefix alone is not enough", label: "voice", wantErr: `unknown label "voice"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ot, err := schema.ResolveLabel(tc.label)
@@ -156,8 +160,14 @@ func TestResolveRelationType(t *testing.T) {
 	}, relationTypes: []*interfaces.RelationType{
 		relationType("rt_placed", "PLACED"),
 		relationType("rt_shadow", "rt_placed"),
+		relationType("kn_test_billed", "开票"),
 	}}
 	schema := testSchema(t, src)
+
+	// An id written without the network's prefix resolves to the prefixed id.
+	if rt, err := schema.ResolveRelationType("billed", connectsAny); err != nil || rt.RTID != "kn_test_billed" {
+		t.Fatalf("ResolveRelationType without the network prefix = %v, %v", rt, err)
+	}
 
 	if rt, err := schema.ResolveRelationType("PLACED", connectsAny); err != nil || rt.RTID != "rt_placed" {
 		t.Fatalf("ResolveRelationType by name = %v, %v", rt, err)

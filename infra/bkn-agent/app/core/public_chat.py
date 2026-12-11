@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 
 from app.commons.i18n import build_error_content
@@ -153,6 +153,37 @@ class PublicChat:
             for call in pending.values()
         ]
 
+    @classmethod
+    def written_out(cls, messages: list) -> list:
+        """The history with its tool calls and results written out as text.
+
+        The closing call binds no tools. Given a history of structured tool
+        calls and nothing to call, some models (DeepSeek among them) answer by
+        writing their own tool-call markup as text, and that markup became the
+        answer. Plain text leaves them no call format to continue.
+        """
+        calls = {}
+        out = []
+        for message in messages:
+            if isinstance(message, AIMessage):
+                calls.update({call["id"]: call for call in message.tool_calls})
+                text = cls.text(message.content)
+                if text:
+                    out.append(AIMessage(content=text))
+            elif isinstance(message, ToolMessage):
+                call = calls.get(message.tool_call_id) or {}
+                name = call.get("name") or message.name or "tool"
+                args = json.dumps(call.get("args") or {}, ensure_ascii=False)
+                out.append(
+                    HumanMessage(
+                        content=f"[Result of the tool call {name} {args}]\n"
+                        + cls.text(message.content)
+                    )
+                )
+            else:
+                out.append(message)
+        return out
+
     async def finalize(
         self, graph, cfg: dict, model, system_prompt: str, limits: AgentLimits
     ):
@@ -169,15 +200,17 @@ class PublicChat:
         fills = self.interrupted_messages(messages)
         # Only real results count against the budget; the fills for interrupted
         # calls would otherwise take kept slots from them.
-        sent = [
-            *budget_messages(
-                messages,
-                limits.data_result_chars,
-                limits.schema_result_chars,
-                limits.keep_tool_results,
-            ),
-            *fills,
-        ]
+        sent = self.written_out(
+            [
+                *budget_messages(
+                    messages,
+                    limits.data_result_chars,
+                    limits.schema_result_chars,
+                    limits.keep_tool_results,
+                ),
+                *fills,
+            ]
+        )
         final = None
         async for chunk in model.astream(
             [

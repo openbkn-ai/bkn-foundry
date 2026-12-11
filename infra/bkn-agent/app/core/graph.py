@@ -339,8 +339,15 @@ async def stream_chat(
                                     raise
                                 out_of_steps = True
                             if public and (out_of_steps or not public.final):
+                                # The closing call only words what was found, in
+                                # the time the loop left it: thinking first could
+                                # spend all of it and lose the answer to the
+                                # overall timeout.
+                                closing_model = build_chat_model(
+                                    agent.model, max_output_tokens=max_out, thinking="disabled"
+                                )
                                 async for content in public.finalize(
-                                    graph, cfg, model, system_prompt, shared_limits(agent)
+                                    graph, cfg, closing_model, system_prompt, shared_limits(agent)
                                 ):
                                     answer_parts.append(content)
                                     public.answer.append(content)
