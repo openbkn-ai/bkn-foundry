@@ -1,0 +1,81 @@
+# bkn-notify is stateless; replicas share the database and each runs the
+# daily cleanup, which is safe to run twice.
+replicaCount: 1
+
+image:
+  registry: ghcr.io/openbkn-ai
+  repository: bkn-notify
+  tag: "__VERSION__"
+  pullPolicy: IfNotPresent
+  name: bkn-notify
+
+service:
+  type: ClusterIP
+  ports:
+    port: 8080
+    targetPort: 8080
+
+# Only the user API is routed. The internal API (/api/notify/in/v1) must never
+# be added here: it does not authenticate its callers.
+ingress:
+  enabled: true
+  ingressClass: class-443
+  annotations: {}
+  paths:
+    - /api/notify/v1
+
+# Platform dependencies, overridden by the installer. The tables live in the
+# shared openbkn database and come from data-migrator.
+depServices:
+  rds:
+    host: mariadb-mariadb-master.resource.svc.cluster.local.
+    port: 3330
+    user: root
+    password: ""
+    type: MariaDB
+  hydra-admin:
+    # Introspect against bkn-safe's paired Hydra service.
+    host: bkn-safe-hydra-admin
+    port: 4445
+    protocol: http
+  bkn-safe:
+    # Introspects the API keys (bak_…) people issue in bkn-safe.
+    host: bkn-safe
+    port: 3000
+    protocol: http
+
+config:
+  db:
+    name: openbkn
+    maxOpenConns: 20
+  # Days a notification is kept after it is created, and after it is deleted.
+  retentionDays: 90
+  trashRetentionDays: 30
+  cleanInterval: 24h
+  cleanBatch: 1000
+  # How long a verified token is trusted on the unread summary, which the bell
+  # polls; 0 turns the cache off. Other routes always verify.
+  summaryTokenCacheTTL: 30s
+  # Sources kept as metric labels; any other source is counted as "other".
+  metricSources:
+    - vega-backend
+    - bkn-safe
+    - agent-retrieval
+    - bkn-project
+    - eval-runtime
+    - bkn-agent
+    - bkn-governance
+    - workshop
+  logLevel: info
+
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+nodeSelector: {}

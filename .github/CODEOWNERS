@@ -17,6 +17,7 @@
 
 # ── Identity service replacement ─────────────────────────────
 bkn-safe/**                                @sh00tg0a1
+bkn-notify/**                              @sh00tg0a1
 
 # ── ADP (Application Delivery Platform) ─────────────────────
 adp/bkn/**                                 @kenlee1988 @Flynn-Zh @Yana-tao
