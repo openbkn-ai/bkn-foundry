@@ -1743,7 +1743,7 @@ func TestResourceServiceCreate(t *testing.T) {
 				},
 			}}
 		invalid := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
-			verrors.VegaBackend_LogicalView_InvalidParameter_LogicDefinition).
+			verrors.VegaBackend_InvalidParameter_RequestBody).
 			WithErrorDetails("field created: invalid datetime value 2026-10-19")
 		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, invalid)
 		rs, _, _, _, _, _, _ := newTestService(t)
@@ -3056,7 +3056,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				Name: "id", Type: interfaces.DataType_Integer, Filterable: new(false),
 			}},
 		}
-		mismatch := httperrors.NewHTTPError(t.Context(), http.StatusConflict, verrors.VegaBackend_LogicalView_SchemaMismatch)
+		mismatch := httperrors.NewHTTPError(t.Context(), http.StatusConflict, verrors.VegaBackend_Resource_UpdateConflict).
+			WithErrorDetails("submitted fields differ from the current SQL output")
 		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, mismatch)
 
 		require.Same(t, mismatch, updateResourceForTest(t, rs, stored, req))
@@ -3079,7 +3080,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 				},
 			}}
 		invalid := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
-			verrors.VegaBackend_LogicalView_InvalidParameter_LogicDefinition).
+			verrors.VegaBackend_InvalidParameter_RequestBody).
 			WithErrorDetails("field created: invalid datetime value 2026-10-19")
 		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, invalid)
 		rs, _, permissions, _, _, _, _ := newTestService(t)

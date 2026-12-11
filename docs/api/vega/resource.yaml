@@ -171,6 +171,7 @@ paths:
           新建索引的分片数和副本数遵循 OpenSearch 索引模板及集群默认配置。
         - 从 0.2.2 起 `api` 与 `logical_view` 类资源属于专业版。扩展未安装时返回 501；
           安装扩展但缺少所需版本能力时返回 403。
+        - 所有逻辑视图的直接来源及展开后的底层来源都必须属于视图的 `catalog_id`。
         - 创建自定义 SQL 查询视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
           先预览以取得 `schema_definition`，再将完整非空数组随 SQL 一起提交。
           服务端重新推导输出，逐项核对列数、名称、类型及顺序，并保存业务名称、描述和是否允许过滤。
@@ -225,6 +226,7 @@ paths:
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
         两种草稿都需要对草稿中直接引用的所有资源拥有 `query_data`。
+        直接来源和展开后的底层来源须属于草稿的 `catalog_id`。
         不支持预览的类别返回 400，逻辑视图扩展未安装时返回 501。
       requestBody:
         required: true
@@ -420,6 +422,8 @@ paths:
         - PUT 忽略 `source_identifier` 并保留已存标识。
         - 必须传入 `expected_update_time` 进行乐观并发控制。该值应取自最近一次查询响应的
           `update_time`；若资源已被其他请求更新，返回 409 `VegaBackend.Resource.UpdateConflict`。
+        - 逻辑视图的 `catalog_id` 固定。可替换本目录内的来源。已有跨目录视图可通过更新定义，
+          将不在本目录的来源全部替换后恢复查询。
         - 自定义 SQL 查询视图更新须提交完整 `logical_view_definition` 和预览后确认的非空
           `schema_definition`，包括仅修改名称或描述的请求。调用方需要视图的 `modify` 和草稿
           所有直接来源的 `query_data`。服务端核对重新推导的列数、名称、类型及顺序，结构不一致时返回
@@ -591,6 +595,7 @@ components:
       description: |
         请求参数 / 请求体非法。常见 errcode：
         - `VegaBackend.InvalidParameter.RequestBody`：body schema 不合法
+        - `VegaBackend.LogicalView.InvalidParameter.LogicDefinition`：逻辑视图草稿定义无效，例如来源不在目标目录
         - `VegaBackend.Resource.InvalidParameter.*`：具体字段非法
         - `VegaBackend.Resource.QueryTimeOutOfRange`：相对时间边界超出当前索引字段支持范围；metadata 包含 field、field_type、interval 和 unit
         - `VegaBackend.Resource.Duplicated.FieldFeatureType`：同一字段存在多个相同类型的特征
@@ -1144,7 +1149,7 @@ components:
           description: 是否允许过滤。仅支持过滤的类型可以开启。
     SQLQueryViewDefinition:
       description: |
-        保存作者编写的只读 SQL。支持同一物理 Catalog 内的一张或多张表，以及 Vega SQL 支持的
+        保存作者编写的只读 SQL。支持视图所在物理 Catalog 内的一张或多张表，以及 Vega SQL 支持的
         衍生视图来源。支持显式投影、WHERE、标量表达式、JOIN、自关联及 UNION。
         计算列须使用唯一的显式别名，无类型的 NULL 须显式 CAST。
         定义暂不支持通配符、聚合、分组、作者编写的子查询、SELECT DISTINCT、ORDER BY 和 LIMIT/OFFSET。
