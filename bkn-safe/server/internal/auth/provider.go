@@ -192,6 +192,13 @@ func (p *Provider) Consent(ctx context.Context, challenge, loginIP, clientType s
 	if !u.Enabled {
 		return "", ErrUserDisabled
 	}
+	if policy, ok := p.users.(interface {
+		CheckAccountAccess(context.Context, string) error
+	}); ok {
+		if err := policy.CheckAccountAccess(ctx, u.ID); err != nil {
+			return "", err
+		}
+	}
 	ext := ExtClaims(u, loginIP, clientType)
 	return p.hydra.AcceptConsent(ctx, cr, ext, IDTokenClaims(u, cr.RequestedScope), remember)
 }

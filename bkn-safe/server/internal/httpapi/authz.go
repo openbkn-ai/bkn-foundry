@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/identity"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/decisionlog"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/directory"
@@ -1082,7 +1083,10 @@ func activeAccount(c *gin.Context, db *gorm.DB, id string) (bool, error) {
 		Where("id = ? AND enabled = ?", id, true).Count(&count).Error; err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if count == 0 {
+		return false, nil
+	}
+	return identity.AccountAccess(db.WithContext(c.Request.Context()), id)
 }
 
 func uniqueStrings(values []string) []string {

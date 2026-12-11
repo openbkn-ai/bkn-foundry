@@ -16,6 +16,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/identity"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/managedproxy"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/model"
 )
@@ -150,6 +151,13 @@ func (s *APIKeyStore) Verify(ctx context.Context, plaintext string) (*VerifiedKe
 		return nil, err
 	}
 	if !owner.Enabled {
+		return nil, ErrAPIKeyInvalid
+	}
+	allowed, err := identity.AccountAccess(s.db.WithContext(ctx), owner.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, ErrAPIKeyInvalid
 	}
 	if owner.AccountType == model.AccountTypeApp {

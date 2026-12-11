@@ -240,7 +240,12 @@ func registerOwnerVisibleDirectoryReads(g *gin.RouterGroup, dir *directory.Servi
 				c.JSON(http.StatusOK, gin.H{"users": []granteeCandidate{projectGranteeCandidate(*u)}, "total": 1})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"users": []*directory.UserSummary{u}, "total": 1})
+			users := []directory.UserSummary{*u}
+			if err := dir.AdminUsersValidity(ctx, users); err != nil {
+				serverError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"users": users, "total": 1})
 			return
 		}
 		users, total, err := dir.ListUsers(ctx, directory.UserListFilter{
@@ -267,6 +272,10 @@ func registerOwnerVisibleDirectoryReads(g *gin.RouterGroup, dir *directory.Servi
 			c.JSON(http.StatusOK, gin.H{"users": out, "total": len(out)})
 			return
 		}
+		if err := dir.AdminUsersValidity(ctx, users); err != nil {
+			serverError(c, err)
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"users": users, "total": total})
 	})
 
@@ -286,6 +295,10 @@ func registerOwnerVisibleDirectoryReads(g *gin.RouterGroup, dir *directory.Servi
 		}
 		if isOwnerDirectoryRead(c) {
 			c.JSON(http.StatusOK, granteeCandidate{ID: d.ID, Account: d.Account, Name: d.Name})
+			return
+		}
+		if err := dir.AdminUserValidity(c.Request.Context(), d); err != nil {
+			serverError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, d)
