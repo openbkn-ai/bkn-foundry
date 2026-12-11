@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"gorm.io/gorm"
 
@@ -237,5 +238,58 @@ func TestNotificationsOff(t *testing.T) {
 	}
 	if len(f.recorder.Published()) != 0 {
 		t.Fatal("published while notifications are off")
+	}
+}
+
+func TestEnglishDefaultLanguage(t *testing.T) {
+	previous := i18n.DefaultLanguage
+	i18n.DefaultLanguage = i18n.AmericanEnglish
+	t.Cleanup(func() { i18n.DefaultLanguage = previous })
+	f := newNotifyFixture(t)
+	req := f.create(t)
+	if _, err := f.service.Decide(t.Context(), req.ID, DecisionInput{ReviewerID: "reviewer-one", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	published := f.recorder.Published()
+	if len(published) != 2 {
+		t.Fatalf("published = %+v", published)
+	}
+	if got := published[0].FallbackTitle + " | " + published[0].Actions[0].FallbackLabel; got != "张三 requests access to 订单网络 | Review" {
+		t.Errorf("reminder text = %q", got)
+	}
+	if got := published[1].FallbackTitle + " | " + published[1].Actions[0].FallbackLabel; got != "Access request approved: 订单网络 | View request" {
+		t.Errorf("result text = %q", got)
+	}
+}
+
+func TestAppAccountRequesterGetsNoResult(t *testing.T) {
+	f := newNotifyFixture(t)
+	if err := f.db.Model(&model.User{}).Where("id = ?", "requester").Update("account_type", model.AccountTypeApp).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := f.create(t)
+	if _, err := f.service.Decide(t.Context(), req.ID, DecisionInput{ReviewerID: "reviewer-one", Decision: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.recorder.Published()); got != 1 {
+		t.Errorf("published %d notifications, want the reminder only", got)
+	}
+	if closed := f.recorder.Closed(); len(closed) != 1 {
+		t.Errorf("closed = %+v, the reminder must still close", closed)
+	}
+}
+
+func TestOperationsParamLeavesOutEmptyOperations(t *testing.T) {
+	for _, tc := range []struct {
+		in   []string
+		want string
+	}{
+		{[]string{""}, ""},
+		{nil, ""},
+		{[]string{"view_detail", "", "query_data"}, "view_detail,query_data"},
+	} {
+		if got := operationsParam(tc.in); got != tc.want {
+			t.Errorf("operationsParam(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

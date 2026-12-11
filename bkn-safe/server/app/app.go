@@ -288,6 +288,10 @@ func (a *App) Run() error {
 	defer cancel()
 	defer a.auditRuntime.Close()
 	if a.notifier != nil {
+		// Like the audit runtime above, this runs when the listener stops
+		// with an error. SIGTERM ends the process without it, losing only
+		// what was queued in the last moments: the queue drains in
+		// milliseconds while bkn-notify is up.
 		defer func() {
 			if err := a.notifier.Shutdown(context.Background()); err != nil {
 				slog.Warn("notification publisher shutdown", "error", err)
