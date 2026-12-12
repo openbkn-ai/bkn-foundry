@@ -202,6 +202,7 @@ type SemanticUnderstandingResourceQuality struct {
 	FieldEffective    int  `json:"field_effective"`
 }
 
+/* Catalog 任务暂不支持，保留旧 Agent 输入结构。
 // SemanticUnderstandingCatalogAgentInput is the audited payload sent to the
 // catalog semantic-understanding agent.
 type SemanticUnderstandingCatalogAgentInput struct {
@@ -252,6 +253,7 @@ type SemanticUnderstandingCatalogAgentInputOptions struct {
 	ApplyMode           string  `json:"apply_mode"`
 	ConfidenceThreshold float64 `json:"confidence_threshold"`
 }
+*/
 
 type SemanticUnderstandingTaskQueryParams struct {
 	PaginationQueryParams
@@ -304,20 +306,21 @@ type SemanticUnderstandingResourceResultField struct {
 	Confidence  *float64 `json:"confidence,omitempty"`
 }
 
+/* Catalog 任务暂不支持，保留旧结果和应用详情结构。
 type SemanticUnderstandingCatalogResult struct {
 	LogicalViews         []SemanticUnderstandingCatalogLogicalView  `json:"logical_views"`
 	ObsoleteLogicalViews []SemanticUnderstandingCatalogObsoleteView `json:"obsolete_logical_views"`
 }
 
 type SemanticUnderstandingCatalogLogicalView struct {
-	Action                string                       `json:"action"`
-	TargetResourceID      string                       `json:"target_resource_id"`
-	Name                  string                       `json:"name"`
-	SourceIdentifier      string                       `json:"source_identifier"`
-	Description           string                       `json:"description"`
-	SourceResources       []string                     `json:"source_resources"`
-	LogicalViewDefinition []*LogicalViewDefinitionNode `json:"logical_view_definition"`
-	Confidence            *float64                     `json:"confidence,omitempty"`
+	Action                string          `json:"action"`
+	TargetResourceID      string          `json:"target_resource_id"`
+	Name                  string          `json:"name"`
+	SourceIdentifier      string          `json:"source_identifier"`
+	Description           string          `json:"description"`
+	SourceResources       []string        `json:"source_resources"`
+	LogicalViewDefinition json.RawMessage `json:"logical_view_definition"`
+	Confidence            *float64        `json:"confidence,omitempty"`
 }
 
 type SemanticUnderstandingCatalogObsoleteView struct {
@@ -331,6 +334,7 @@ type SemanticUnderstandingCatalogApplyDetail struct {
 	UpdatedResourceIDs []string `json:"updated_resource_ids,omitempty"`
 	StaledResourceIDs  []string `json:"staled_resource_ids,omitempty"`
 }
+*/
 
 type SemanticUnderstandingSkippedApplyDetail struct {
 	Reason              string  `json:"reason"`

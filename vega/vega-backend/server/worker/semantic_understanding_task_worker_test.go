@@ -1142,10 +1142,7 @@ func TestSemanticUnderstandingTaskWorkerApplyCatalogResult(t *testing.T) {
 		ApplyMode:           interfaces.SemanticUnderstandingApplyModeForce,
 		ConfidenceThreshold: 0.75,
 	}
-	logicDefinition := []*interfaces.LogicalViewDefinitionNode{
-		{ID: "source", Type: interfaces.LogicalViewDefinitionNodeType_Resource},
-		{ID: "output", Type: interfaces.LogicalViewDefinitionNodeType_Output, Inputs: []string{"source"}},
-	}
+	const logicDefinition = `[{"id":"source","type":"resource"},{"id":"output","type":"output","inputs":["source"]}]`
 	catalogService.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).
 		Return(&interfaces.Catalog{ID: "catalog-1", Builtin: true}, nil)
 
@@ -1163,7 +1160,9 @@ func TestSemanticUnderstandingTaskWorkerApplyCatalogResult(t *testing.T) {
 			assert.Equal(t, "customer_order_summary", req.SourceIdentifier)
 			assert.Equal(t, "summary view", req.Description)
 			assert.Equal(t, interfaces.ResourceCategoryLogicalView, req.Category)
-			assert.Equal(t, logicDefinition, req.LogicalViewDefinition)
+			encoded, err := jsoncodec.Marshal(req.LogicalViewDefinition)
+			require.NoError(t, err)
+			assert.JSONEq(t, logicDefinition, string(encoded))
 			require.NotNil(t, req.Builtin)
 			assert.True(t, *req.Builtin)
 			return &interfaces.Resource{ID: "view-1"}, nil

@@ -14,6 +14,7 @@ info:
     | `topic` | 物理 | 消息队列 topic（计划中） |
     | `file` | 物理 | 单文件 |
     | `fileset` | 物理 | 文件集（计划中） |
+    | `api` | 物理 | 专业版 HTTP API 资源 |
     | `metric` | 物理 | 指标（计划中） |
     | `dataset` | 逻辑 | 文档集合（RAG 索引），documents 子资源走 [resource-data.yaml] |
     | `logical_view` | 逻辑 | 专业版衍生视图，支持字段配置或 SQL 定义 |
@@ -64,6 +65,7 @@ paths:
               - table
               - file
               - fileset
+              - api
               - metric
               - topic
               - index
@@ -155,7 +157,8 @@ paths:
         创建 Resource。`catalog_id` 必填且 catalog 必须存在；不存在返回 404
         `VegaBackend.Resource.CatalogNotFound`。
 
-        - 请求通过公共绑定函数绑定基础创建字段；未声明字段按默认解码行为忽略。
+        - 请求统一按 `ResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
+          绑定后按 `category` 校验适用配置，其他类别的专属字段和 `expected_update_time` 不参与创建。
         - `id` 字段可选；后端在不指定时生成。
         - 公开创建支持 `dataset` 及专业版的 `logical_view`、`api`。
           物理类别（`table` / `file` / `fileset` / `metric` / `topic` / `index`）通过探查产出，
@@ -171,9 +174,11 @@ paths:
           新建索引的分片数和副本数遵循 OpenSearch 索引模板及集群默认配置。
         - 从 0.2.2 起 `api` 与 `logical_view` 类资源属于专业版。扩展未安装时返回 501；
           安装扩展但缺少所需版本能力时返回 403。
-        - 所有逻辑视图的直接来源及展开后的底层来源都必须属于视图的 `catalog_id`。
-        - 创建自定义 SQL 查询视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
-          先预览以取得 `schema_definition`，再将完整非空数组随 SQL 一起提交。
+        - 创建 API 资源需要 `api_effect_type=read`、`api_definition` 和非空 `schema_definition`。
+        - 逻辑视图的直接来源须属于视图的 `catalog_id`。自定义 SQL 查询视图和复合视图的每个来源
+          须为可在源库执行 SQL 的物理表（`category=table`）。
+        - 创建自定义 SQL 查询视图或复合视图需要目标 Catalog 的 `resource_manage` 和所有直接来源的 `query_data`。
+          先预览以取得 `schema_definition`，再将完整非空数组随视图定义一起提交。
           服务端重新推导输出，逐项核对列数、名称、类型及顺序，并保存业务名称、描述和是否允许过滤。
           字段结构不一致时返回 409 `VegaBackend.LogicalView.SchemaMismatch`，请重新预览。
           若推导期间物理来源或 SELECT 引用的源字段发生变化，返回 409 `VegaBackend.Resource.UpdateConflict`。
@@ -183,7 +188,17 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ResourceRequest"
+              allOf:
+                - $ref: "#/components/schemas/ResourceRequest"
+                - if:
+                    properties:
+                      category: {const: api}
+                  then:
+                    required: [api_effect_type, api_definition, schema_definition]
+                    properties:
+                      api_effect_type: {const: read}
+                      api_definition: {type: object}
+                      schema_definition: {type: array, minItems: 1}
       responses:
         "201":
           description: 创建成功，返回新资源 ID。
@@ -220,36 +235,61 @@ paths:
         提交完整 Resource 草稿，服务端按 `category` 选择预览方式。名称和
         `expected_update_time` 可省略。预览只读取样例，不保存草稿。
         已保存资源的样例由 [Resource Data](resource-data.yaml) 查询，使用 `paging.limit` 控制返回条数。
-        当前支持专业版 自定义 SQL 查询视图，输出字段由 SELECT 推导。
-        请求省略 `schema_definition` 或传 `null`。响应中的字段顺序与 SELECT 输出一致，
-        可将字段数组用于创建或更新请求。
+        专业版逻辑视图按 `logical_type` 选择预览方式。
+        `derived` 提交非空的 `schema_definition`，服务端按当前字段映射和固定过滤读取样例。
+        `query` 和 `composite` 省略 `schema_definition` 或传 `null`，分别从 SELECT
+        和 Join 或 Union 的组合结果推导字段。响应保留输出字段顺序，可用于创建或更新。
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
-        两种草稿都需要对草稿中直接引用的所有资源拥有 `query_data`。
-        直接来源和展开后的底层来源须属于草稿的 `catalog_id`。
+        草稿直接引用的所有来源均须属于草稿的 `catalog_id`，调用方须拥有来源的 `query_data` 权限。
+        `derived` 接受一个物理 Table 或 Index；`query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
         不支持预览的类别返回 400，逻辑视图扩展未安装时返回 501。
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              allOf:
+              type: object
+              required: [catalog_id, category, logical_type, logical_view_definition]
+              properties:
+                catalog_id: {type: string, minLength: 1}
+                category: {const: logical_view}
+                logical_type: {type: string, enum: [derived, query, composite]}
+                logical_view_definition: {type: object}
+                id: {type: string, description: 编辑中的资源 ID}
+                name: {type: string}
+                description: {type: string}
+                tags: {type: array, items: {type: string}}
+                enabled: {type: boolean}
+                schema_definition:
+                  description: 衍生视图的字段映射。自定义 SQL 查询视图和复合视图省略或传 null。
+                expected_update_time:
+                  type: integer
+                  format: int64
+                  description: 草稿可携带的版本字段，乐观并发校验在保存时执行。
+              oneOf:
+                - $ref: "#/components/schemas/DerivedViewFields"
                 - $ref: "#/components/schemas/SQLQueryViewFields"
-                - type: object
-                  required: [catalog_id]
-                  properties:
-                    catalog_id: {type: string, minLength: 1}
-                    id: {type: string, description: 编辑中的资源 ID}
-                    name: {type: string}
-                    description: {type: string}
-                    tags: {type: array, items: {type: string}}
-                    enabled: {type: boolean}
-                    schema_definition: {type: "null"}
-                    expected_update_time:
-                      type: integer
-                      format: int64
-                      description: 草稿可携带的版本字段，乐观并发校验在保存时执行。
+                - $ref: "#/components/schemas/CompositeViewFields"
+              if:
+                properties:
+                  logical_type: {enum: [query, composite]}
+              then:
+                additionalProperties: true
+                properties:
+                  schema_definition: {type: "null"}
             examples:
+              derivedView:
+                summary: 预览带固定过滤的订单投影
+                value:
+                  catalog_id: sales
+                  category: logical_view
+                  logical_type: derived
+                  logical_view_definition:
+                    source_resource_id: orders
+                    filter_condition: {field: status, operation: eq, value: shipped}
+                  schema_definition:
+                    - {name: order_id, original_name: order_no, type: integer, display_name: 订单号}
               sqlQueryView:
                 summary: 预览订单地区码
                 value:
@@ -259,6 +299,26 @@ paths:
                   logical_view_definition:
                     query_format: sql
                     query: "SELECT SUBSTR(order_no, 1, 2) AS region_code FROM {{orders}}"
+              compositeView:
+                summary: 预览当期与归档订单合并后的样例
+                value:
+                  catalog_id: sales
+                  category: logical_view
+                  logical_type: composite
+                  logical_view_definition:
+                    id: combined-orders
+                    type: union_all
+                    inputs:
+                      - id: current-orders
+                        type: resource
+                        resource_id: current
+                        columns:
+                          - {source_field: order_id, output_field: order_id}
+                      - id: archive-orders
+                        type: resource
+                        resource_id: archive
+                        columns:
+                          - {source_field: order_no, output_field: order_id}
       responses:
         "200":
           description: 草稿的字段定义和最多 20 行样例。零行时仍返回字段定义。
@@ -401,7 +461,8 @@ paths:
     put:
       summary: 更新资源
       description: |
-        更新 Resource。请求通过公共绑定函数绑定 ResourceRequest；未声明字段按默认解码行为忽略。
+        更新 Resource。请求统一按 `ResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
+        绑定后按 `category` 校验适用配置，其他类别的专属字段不参与更新。
 
         - `name` 在 catalog 内唯一；改名为已占用值返回 409 `VegaBackend.Resource.NameExists`。
         - `catalog_id` 和 `category` 不可修改，与当前 Resource 不一致时返回 400。
@@ -418,13 +479,13 @@ paths:
         - PUT 中的 `enabled` 不可修改；请使用 `POST /resources/{id}/enable` 或 `/disable`。
         - PUT 请求不提供 `status` 参数，更新元数据时保留原生命周期状态。
           请求携带该字段时，与其他未声明字段一样忽略；历史非法状态不可经普通 PUT 修正。
-        - PUT 中的 `schema`、`source_metadata` 由内部流程管理。
-        - PUT 忽略 `source_identifier` 并保留已存标识。
+        - PUT 忽略 `schema`、`source_metadata` 和 `source_identifier`，由内部流程维护这些字段。
         - 必须传入 `expected_update_time` 进行乐观并发控制。该值应取自最近一次查询响应的
           `update_time`；若资源已被其他请求更新，返回 409 `VegaBackend.Resource.UpdateConflict`。
-        - 逻辑视图的 `catalog_id` 固定。可替换本目录内的来源。已有跨目录视图可通过更新定义，
-          将不在本目录的来源全部替换后恢复查询。
-        - 自定义 SQL 查询视图更新须提交完整 `logical_view_definition` 和预览后确认的非空
+        - 逻辑视图的 `catalog_id` 固定。可替换本目录内符合视图类型要求的来源。自定义 SQL 查询视图和复合视图
+          的每个来源须为可在源库执行 SQL 的物理表（`category=table`）。已有跨目录视图可通过更新定义，
+          将跨目录来源全部替换为本目录内符合要求的资源后恢复查询。
+        - 自定义 SQL 查询视图与复合视图更新须提交完整 `logical_view_definition` 和预览后确认的非空
           `schema_definition`，包括仅修改名称或描述的请求。调用方需要视图的 `modify` 和草稿
           所有直接来源的 `query_data`。服务端核对重新推导的列数、名称、类型及顺序，结构不一致时返回
           409 `VegaBackend.LogicalView.SchemaMismatch`。若推导期间物理来源或 SELECT 引用的源字段发生变化，
@@ -447,6 +508,8 @@ paths:
                   required:
                     - expected_update_time
                   properties:
+                    expected_update_time:
+                      minimum: 1
                     schema_definition:
                       type: [array, "null"]
                       items:
@@ -886,6 +949,7 @@ components:
             - table
             - file
             - fileset
+            - api
             - metric
             - topic
             - index
@@ -895,8 +959,13 @@ components:
           description: 逻辑视图类型。
           type: string
         logical_view_definition:
-          description: 逻辑视图定义，其结构由 logical_type 决定。
+          description: 逻辑视图定义，其结构由 logical_type 决定。复合视图返回已保存的操作树。
           type: [object, array]
+        api_effect_type:
+          description: API 资源的用途。
+          const: read
+        api_definition:
+          $ref: "#/components/schemas/APIDefinition"
         source_resources:
           readOnly: true
           description: 详情中的直接来源。来源不存在或调用者缺少来源的 view_detail 权限时，仅返回 ID。
@@ -1007,7 +1076,11 @@ components:
       description: |
         创建 / 更新请求体。与 `Resource` 实体相比，去掉了后端计算 / 时间戳 / 操作者
         创建和更新请求均不声明 status；创建时由服务端统一初始化为 active，更新元数据时保留原状态。
-        未声明的外层及 Property 字段（包括 status）沿用公共绑定的忽略行为。
+        公共绑定会检查已声明字段的类型，忽略未声明的外层及 Property 字段（包括 status）。
+        只有逻辑视图读取 `logical_type` 和 `logical_view_definition`，只有 API 资源读取
+        `api_effect_type`、`api_definition` 和 `validation`。其他类别不使用这些字段。
+        API 资源由服务端管理 `schema`、`source_metadata` 和 `source_identifier`，请求中的这些字段和 `index_config` 均被忽略。
+        逻辑视图也会忽略请求中的 `index_config`。
       type: object
       required:
         - catalog_id
@@ -1023,7 +1096,6 @@ components:
           description: 仅 PUT 使用的必填乐观锁版本，取自最近一次查询响应的 `update_time`
           type: integer
           format: int64
-          minimum: 1
         catalog_id:
           description: 所属 catalog ID（必填）
           type: string
@@ -1051,17 +1123,24 @@ components:
             - table
             - file
             - fileset
+            - api
             - metric
             - topic
             - index
             - dataset
             - logical_view
         logical_type:
-          description: 结构化衍生视图使用 derived，自定义查询视图使用 query。
+          description: 结构化衍生视图使用 derived，自定义查询视图使用 query，复合视图使用 composite。
           type: string
         logical_view_definition:
-          description: 定义结构由 logical_type 决定。创建和更新仅提交可编辑的定义。
-          type: object
+          description: 仅逻辑视图使用，由逻辑视图服务按 logical_type 校验定义类型和内容。创建和更新仅提交可编辑的定义。
+        api_effect_type:
+          description: API 资源的用途为 `read`。更新时可省略、传 null 或空字符串以保留当前值。
+          type: [string, "null"]
+        api_definition:
+          $ref: "#/components/schemas/APIDefinition"
+        validation:
+          $ref: "#/components/schemas/APIResourceValidation"
         built_in:
           description: 仅创建时可传；必须与所属 Catalog 的 `built_in` 一致，更新时不可修改
           type: boolean
@@ -1087,8 +1166,8 @@ components:
         schema_definition:
           description: |
             Dataset 创建时必填且非空，其更新省略或传 null 时保留字段定义。
-            字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图在创建和更新时提交
-            根据预览确认的完整非空字段列表，列名、类型和顺序由 SELECT 决定。
+            字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图与复合视图在创建和更新时提交
+            根据预览确认的完整非空字段列表，列名、类型和顺序由视图定义的输出决定。
           type: [array, "null"]
           items:
             $ref: "#/components/schemas/Property"
@@ -1109,22 +1188,273 @@ components:
                     minItems: 1
                     items:
                       $ref: "#/components/schemas/SQLQueryViewOutputField"
-          - type: object
-            required: [logical_type, logical_view_definition, schema_definition]
-            properties:
-              logical_type: {const: derived}
-              logical_view_definition:
-                type: object
-                required: [source_resource_id]
+          - allOf:
+              - $ref: "#/components/schemas/CompositeViewFields"
+              - type: object
+                required: [schema_definition]
                 properties:
-                  source_resource_id: {type: string, minLength: 1}
-                  filter_condition:
-                    type: [object, "null"]
-                    description: 固定过滤条件。
-              schema_definition: {type: array, minItems: 1}
+                  schema_definition:
+                    type: array
+                    minItems: 1
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Property"
+                        - type: object
+                          required: [filterable]
+          - $ref: "#/components/schemas/DerivedViewFields"
+      else:
+        if:
+          properties:
+            category: {const: api}
+        then:
+          properties:
+            api_effect_type: {enum: [read, "", null]}
+            api_definition:
+              if: {type: object}
+              then:
+                required: [request, response, success_rule]
+                properties:
+                  request:
+                    type: object
+                    required: [method, path]
+                    properties:
+                      method: {enum: [GET, POST, PUT, PATCH, DELETE, OPTIONS]}
+                      path: {type: string, minLength: 1}
+                  response:
+                    type: object
+                    required: [content_type, statuses]
+                    properties:
+                      content_type: {const: application/json}
+                      statuses:
+                        type: object
+                        minProperties: 1
+                        additionalProperties:
+                          type: object
+                          required: [description, schema]
+                          properties:
+                            description: {type: string, minLength: 1}
+                            schema: {type: [object, boolean]}
+                  success_rule:
+                    type: object
+                    required: [http_status]
+                    properties:
+                      http_status:
+                        type: array
+                        minItems: 1
+                        uniqueItems: true
+                        items:
+                          type: integer
+                          minimum: 200
+                          maximum: 599
+                          not: {enum: [204, 205, 304]}
+            schema_definition:
+              if: {type: array}
+              then:
+                minItems: 1
+                items:
+                  required: [original_name]
+                  properties:
+                    original_name: {type: string, minLength: 1}
+                    features: {maxItems: 0}
+    APIDefinition:
+      description: |
+        API 资源的 HTTP 操作、成功响应和分页规则。更新时省略或传 null 会保留已存定义。
+        完整替换时提交变量值，详情响应省略敏感变量的值。
+      type: [object, "null"]
+      properties:
+        request:
+          type: [object, "null"]
+          properties:
+            method: {type: string}
+            path: {type: string, description: 相对目录基址的请求路径。}
+            headers:
+              type: [object, "null"]
+              additionalProperties: {type: string}
+            parameters:
+              type: [array, "null"]
+              items:
+                type: [object, "null"]
+                properties:
+                  name: {}
+                  value: {}
+                  default_value: {}
+                  required: {}
+            body:
+              type: [object, "null"]
+              description: JSON 请求体构造定义。
+        response:
+          type: [object, "null"]
+          properties:
+            content_type: {type: string}
+            statuses:
+              type: [object, "null"]
+              description: 响应匹配按具体状态码、状态类别（如 2XX）、default 的顺序进行。
+              additionalProperties:
+                type: [object, "null"]
+                properties:
+                  description: {type: string}
+                  schema: {description: JSON Schema 文档，采用对象或布尔值。}
+                  headers: {type: [object, "null"]}
+                  result_rows:
+                    type: [string, "null"]
+                    description: 成功响应必填的行数组路径。空字符串表示响应正文根节点。
+                  result_total:
+                    type: [string, "null"]
+                    description: 响应正文中总数的可选路径。
+        success_rule:
+          type: [object, "null"]
+          properties:
+            http_status:
+              type: [array, "null"]
+              items: {}
+            body_filter_condition: {type: [object, "null"]}
+        variables:
+          type: [object, "null"]
+          additionalProperties:
+            type: [object, "null"]
+            properties:
+              value: {}
+              sensitive: {type: boolean}
+        paging_rule:
+          type: [object, "null"]
+          description: default_limit 须为正整数且不超过 max_limit。
+          properties:
+            mode: {type: string, description: 上游使用 offset 或 page。}
+            default_limit: {type: integer, format: int64}
+            max_limit: {type: integer, format: int64}
+            page_base:
+              type: [integer, "null"]
+              description: page 模式必填，取 0 或 1。offset 模式省略或传 null。
+    APIResourceValidation:
+      description: API 定义或字段映射需要验证时使用的样例参数，服务端不保存该对象。
+      type: [object, "null"]
+      properties:
+        filter_condition:
+          description: 执行 API 验证时使用的原始过滤条件树，采用对象格式。
+        paging:
+          description: 执行 API 验证时仅支持单页，不接受 cursor。offset 和 limit 须为非负整数。
+          type: [object, "null"]
+          properties:
+            mode: {type: [string, "null"]}
+            offset: {type: [integer, "null"]}
+            limit: {type: [integer, "null"]}
+            keep_alive_sec: {type: [integer, "null"]}
+            cursor: {type: [string, "null"]}
+    DerivedViewFields:
+      description: 结构化衍生视图创建、更新和预览共用的来源及字段映射。
+      type: object
+      additionalProperties: true
+      required: [category, logical_type, logical_view_definition, schema_definition]
+      properties:
+        category: {const: logical_view}
+        logical_type: {const: derived}
+        logical_view_definition:
+          type: object
+          required: [source_resource_id]
+          properties:
+            source_resource_id: {type: string, pattern: "\\S"}
+            filter_condition:
+              type: [object, "null"]
+              description: 以来源公开字段名表达的固定过滤条件。
+        schema_definition:
+          type: array
+          minItems: 1
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Property"
+              - type: object
+                additionalProperties: true
+                required: [name, original_name, type, display_name]
+                properties:
+                  name: {minLength: 1}
+                  original_name: {minLength: 1}
+                  type: {minLength: 1}
+                  display_name: {pattern: "\\S"}
+    CompositeViewFields:
+      description: 单层复合视图创建、更新及预览共用的定义。
+      type: object
+      additionalProperties: true
+      required: [category, logical_type, logical_view_definition]
+      properties:
+        category: {const: logical_view}
+        logical_type: {const: composite}
+        logical_view_definition:
+          $ref: "#/components/schemas/CompositeViewDefinition"
+    CompositeViewDefinition:
+      oneOf:
+        - $ref: "#/components/schemas/CompositeJoinDefinition"
+        - $ref: "#/components/schemas/CompositeUnionDefinition"
+    CompositeJoinDefinition:
+      description: |
+        一次等值 Join。输出按左侧、右侧拼接，名称须唯一且至少有一列。
+        连接键可引用任一侧未投影的来源公开字段，多组键按 AND 连接。
+      type: object
+      additionalProperties: false
+      required: [id, type, left, right, "on"]
+      properties:
+        id: {type: string, minLength: 1, description: 定义内唯一的稳定节点 ID}
+        type: {type: string, enum: [inner_join, left_join]}
+        left:
+          $ref: "#/components/schemas/CompositeResourceNode"
+        right:
+          $ref: "#/components/schemas/CompositeResourceNode"
+        "on":
+          type: array
+          minItems: 1
+          items:
+            type: object
+            additionalProperties: false
+            required: [left_field, right_field]
+            properties:
+              left_field: {type: string, minLength: 1}
+              right_field: {type: string, minLength: 1}
+        filter_condition:
+          type: [object, "null"]
+          description: 按 Join 输出字段过滤连接后的结果。
+    CompositeUnionDefinition:
+      description: |
+        两个或更多输入按列位置合并。各输入列数相同且至少一列，对应位置的输出名须相同且类型兼容。
+        union 对合并后的投影整行去重，union_all 保留重复行。
+      type: object
+      additionalProperties: false
+      required: [id, type, inputs]
+      properties:
+        id: {type: string, minLength: 1, description: 定义内唯一的稳定节点 ID}
+        type: {type: string, enum: [union, union_all]}
+        inputs:
+          type: array
+          minItems: 2
+          items:
+            $ref: "#/components/schemas/CompositeResourceNode"
+        filter_condition:
+          type: [object, "null"]
+          description: 按 Union 输出字段过滤合并后的结果。
+    CompositeResourceNode:
+      description: 复合视图所在目录下可在源库执行 SQL 的物理表（`category=table`）。
+      type: object
+      additionalProperties: false
+      required: [id, type, resource_id, columns]
+      properties:
+        id: {type: string, minLength: 1, description: 定义内唯一的稳定节点 ID}
+        type: {const: resource}
+        resource_id: {type: string, minLength: 1}
+        columns:
+          description: 按数组顺序投影。仅参与 Join 键匹配的左侧或右侧可以给空数组。
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [source_field, output_field]
+            properties:
+              source_field: {type: string, minLength: 1, description: 来源中的公开字段名}
+              output_field: {type: string, minLength: 1, description: 对上层公开的输出名}
+        filter_condition:
+          type: [object, "null"]
+          description: 按来源公开字段过滤，随后投影并参与组合。
     SQLQueryViewFields:
       description: 自定义 SQL 查询视图在创建、更新及预览时共用的字段约束。
       type: object
+      additionalProperties: true
       required: [category, logical_type, logical_view_definition]
       properties:
         category: {const: logical_view}
@@ -1149,8 +1479,8 @@ components:
           description: 是否允许过滤。仅支持过滤的类型可以开启。
     SQLQueryViewDefinition:
       description: |
-        保存作者编写的只读 SQL。支持视图所在物理 Catalog 内的一张或多张表，以及 Vega SQL 支持的
-        衍生视图来源。支持显式投影、WHERE、标量表达式、JOIN、自关联及 UNION。
+        保存作者编写的只读 SQL。可引用视图所在物理 Catalog 内可在源库执行 SQL 的一张或多张物理表
+        （`category=table`）。支持显式投影、WHERE、标量表达式、JOIN、自关联及 UNION。
         计算列须使用唯一的显式别名，无类型的 NULL 须显式 CAST。
         定义暂不支持通配符、聚合、分组、作者编写的子查询、SELECT DISTINCT、ORDER BY 和 LIMIT/OFFSET。
       type: object
@@ -1229,10 +1559,13 @@ components:
         category:
           description: 资源类型
           type: string
-          enum: [table, file, fileset, metric, topic, index, dataset, logical_view]
+          enum: [table, file, fileset, api, metric, topic, index, dataset, logical_view]
         logical_type:
           description: 逻辑视图类型。
           type: string
+        api_effect_type:
+          description: API 资源的用途。
+          const: read
         built_in:
           description: 是否为平台内置资源
           type: boolean

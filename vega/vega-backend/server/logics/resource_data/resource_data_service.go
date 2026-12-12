@@ -138,10 +138,10 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 func (rds *resourceDataService) QuerySourcePage(ctx context.Context, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	result, err := rds.queryWithCursor(ctx, resource, params, nil)
-	// 旧字段配置视图会重命名物理结果的行键，在重命名前使用物理列类型。
+	// 在视图重命名结果行键前，按物理列类型处理源端 JSON。
 	if err == nil && result != nil && resource.Category == interfaces.ResourceCategoryTable &&
 		resourceQuerySource(resource, params) == interfaces.ResourceQuerySourceSource {
-		normalizeSQLJSONValues(result)
+		NormalizeSQLJSONValues(result)
 	}
 	return result, err
 }
@@ -548,12 +548,10 @@ func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, reso
 	hasSort := len(params.Sort) > 0
 	result, err := rds.queryWithPaging(ctx, resource, params)
 	if err == nil {
-		// SQL JSON 列返回的是源端 JSON 文本。索引和 Dataset 可能返回已解码的字符串。
-		// 结构化衍生视图已在 QuerySourcePage 按源列归一化，返回时行键已经重命名。
-		isQueryView := resource.Category == interfaces.ResourceCategoryLogicalView && resource.LogicalType == interfaces.LogicalType_Query
+		// 索引和 Dataset 可能返回已解码的字符串，逻辑视图由扩展处理实际查询通道。
 		if result != nil && result.QuerySource == interfaces.ResourceQuerySourceSource &&
-			(resource.Category == interfaces.ResourceCategoryTable || isQueryView) {
-			normalizeSQLJSONValues(result)
+			resource.Category == interfaces.ResourceCategoryTable {
+			NormalizeSQLJSONValues(result)
 		}
 		// 续页由游标执行器根据首请求的排序配置设置。
 		if result != nil && params.Paging.Cursor == "" {
@@ -575,7 +573,9 @@ func mapResourceDataQueryError(ctx context.Context, err error) error {
 		WithErrorDetails("query execution failed")
 }
 
-func normalizeSQLJSONValues(result *interfaces.ResourceDataQueryResult) {
+// NormalizeSQLJSONValues 原地归一化 SQL 结果中 JSON 列的顶层 null，保留其他 JSON 文本。
+// 调用方应在重命名结果行键之前使用对应的字段类型。
+func NormalizeSQLJSONValues(result *interfaces.ResourceDataQueryResult) {
 	for _, column := range result.Columns {
 		if column.Type != interfaces.DataType_Json {
 			continue

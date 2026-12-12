@@ -1091,7 +1091,7 @@ func TestResourceDataServiceQueryWithPagingLogicalViewMetadata(t *testing.T) {
 	}
 }
 
-func TestResourceDataServiceQueryWithPagingNormalizesSQLJSONNull(t *testing.T) {
+func TestResourceDataServiceQueryWithPagingPreservesExtensionJSONValues(t *testing.T) {
 	for _, scenario := range []struct {
 		name   string
 		params interfaces.ResourceDataQueryParams
@@ -1115,7 +1115,7 @@ func TestResourceDataServiceQueryWithPagingNormalizesSQLJSONNull(t *testing.T) {
 			registerMockLogicalViewService(t, views)
 			view := &interfaces.Resource{
 				ID: "json-view", Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
-				LogicalType: interfaces.LogicalType_Query,
+				LogicalType: "query",
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "doc", Type: interfaces.DataType_Json},
 					{Name: "label", Type: interfaces.DataType_String},
@@ -1140,12 +1140,8 @@ func TestResourceDataServiceQueryWithPagingNormalizesSQLJSONNull(t *testing.T) {
 			}, nil)
 			result, err := (&resourceDataService{rs: rs}).QueryWithPaging(t.Context(), view, &scenario.params)
 			require.NoError(t, err)
-			var jsonNull any
-			if scenario.source == interfaces.ResourceQuerySourceLocalIndex {
-				jsonNull = "null"
-			}
 			assert.Equal(t, []map[string]any{
-				{"doc": jsonNull, "label": "null", "total": int64(2)},
+				{"doc": "null", "label": "null", "total": int64(2)},
 				{"doc": nil, "total": int64(3)},
 				{"doc": `"null"`},
 				{"doc": `{"nested":null}`},
@@ -1156,6 +1152,30 @@ func TestResourceDataServiceQueryWithPagingNormalizesSQLJSONNull(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalizeSQLJSONValues(t *testing.T) {
+	result := &interfaces.ResourceDataQueryResult{
+		Columns: []interfaces.ColumnInfo{
+			{Name: "doc", Type: interfaces.DataType_Json},
+			{Name: "label", Type: interfaces.DataType_String},
+		},
+		Entries: []map[string]any{
+			{"doc": " null ", "label": "null"},
+			{"doc": nil},
+			{"doc": `"null"`},
+			{"doc": `{"nested":null}`},
+			{},
+		},
+	}
+	NormalizeSQLJSONValues(result)
+	assert.Equal(t, []map[string]any{
+		{"doc": nil, "label": "null"},
+		{"doc": nil},
+		{"doc": `"null"`},
+		{"doc": `{"nested":null}`},
+		{},
+	}, result.Entries)
 }
 
 func TestResourceDataServicePreservesRenamedDerivedTextNull(t *testing.T) {
@@ -1169,7 +1189,7 @@ func TestResourceDataServicePreservesRenamedDerivedTextNull(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			view := &interfaces.Resource{
-				ID: "derived-view", Category: interfaces.ResourceCategoryLogicalView, LogicalType: interfaces.LogicalType_Derived,
+				ID: "derived-view", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "derived",
 				Enabled: true, Status: interfaces.ResourceStatusActive,
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "published_doc", OriginalName: "doc", Type: interfaces.DataType_Json},

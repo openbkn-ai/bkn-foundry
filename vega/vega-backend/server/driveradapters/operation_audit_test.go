@@ -573,7 +573,7 @@ func TestOperationAuditRenameRealHandlers(t *testing.T) {
 						return err
 					})
 				} else {
-					body = `{"name":"New Name","expected_update_time":1,"category":"dataset","schema_definition":[{"name":"title","type":"string"}]}`
+					body = `{"catalog_id":"catalog-1","name":"New Name","expected_update_time":1,"category":"dataset","schema_definition":[{"name":"title","type":"string"}]}`
 					resources := vmock.NewMockResourceService(ctrl)
 					h.rs = resources
 
