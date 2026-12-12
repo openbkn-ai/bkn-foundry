@@ -86,8 +86,18 @@ func (s *TraceQueryService) countColdSpans(ctx context.Context, ids []string, co
 		return counts, nil
 	}
 	sources, err := s.coldSpans.ReadColdSpans(ctx, ids)
-	if err != nil || len(sources) == 0 {
-		return counts, err
+	if err != nil {
+		matched, catalogErr := s.coldSpans.ListColdSpanTraceIDs(ctx, ids)
+		if catalogErr != nil {
+			return nil, errors.Join(err, catalogErr)
+		}
+		for _, id := range matched {
+			delete(counts, id)
+		}
+		return counts, nil
+	}
+	if len(sources) == 0 {
+		return counts, nil
 	}
 	cold := map[string][]string{}
 	for _, source := range sources {
@@ -99,6 +109,12 @@ func (s *TraceQueryService) countColdSpans(ctx context.Context, ids []string, co
 			return nil, errors.New("invalid cold Span identity")
 		}
 		cold[id.Trace] = append(cold[id.Trace], id.Span)
+	}
+	withoutColdCounts := func() map[string]int {
+		for id := range cold {
+			delete(counts, id)
+		}
+		return counts
 	}
 	filters := map[string]any{}
 	for id, spans := range cold {
@@ -113,7 +129,7 @@ func (s *TraceQueryService) countColdSpans(ctx context.Context, ids []string, co
 	}
 	raw, err := s.traceQueryPort.SearchTraces(ctx, q)
 	if err != nil {
-		return nil, err
+		return withoutColdCounts(), nil
 	}
 	var result struct {
 		TimedOut bool `json:"timed_out"`
@@ -131,12 +147,13 @@ func (s *TraceQueryService) countColdSpans(ctx context.Context, ids []string, co
 		} `json:"aggregations"`
 	}
 	if json.Unmarshal(raw, &result) != nil || result.TimedOut || result.Shards.Failed != 0 || len(result.Aggregations.Overlap.Buckets) != len(cold) {
-		return nil, ErrSpanPageIncomplete
+		return withoutColdCounts(), nil
 	}
 	for id, spans := range cold {
 		overlap, ok := result.Aggregations.Overlap.Buckets[id]
 		if !ok || overlap.Unique.Value < 0 || overlap.Unique.Value > len(spans) {
-			return nil, ErrSpanPageIncomplete
+			delete(counts, id)
+			continue
 		}
 		counts[id] = max(counts[id], overlap.Unique.Value) + len(spans) - overlap.Unique.Value
 	}

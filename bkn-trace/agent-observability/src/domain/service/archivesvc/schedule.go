@@ -33,8 +33,9 @@ func (service *Service) RunSchedule(ctx context.Context, schedule Schedule) {
 	}
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
+	warnedCleanup := map[observabilityvo.ArchiveKind]time.Time{}
 	for ctx.Err() == nil {
-		service.submitScheduled(ctx, schedule)
+		service.submitScheduled(ctx, schedule, warnedCleanup)
 		select {
 		case <-ctx.Done():
 			return
@@ -43,7 +44,7 @@ func (service *Service) RunSchedule(ctx context.Context, schedule Schedule) {
 	}
 }
 
-func (service *Service) submitScheduled(ctx context.Context, schedule Schedule) {
+func (service *Service) submitScheduled(ctx context.Context, schedule Schedule, warnedCleanup map[observabilityvo.ArchiveKind]time.Time) {
 	now := service.now().UTC()
 	if now.Hour() < schedule.HourUTC {
 		return
@@ -60,7 +61,12 @@ func (service *Service) submitScheduled(ctx context.Context, schedule Schedule) 
 		_, err := service.submitArchive(submitCtx, entry.kind, day)
 		cancel()
 		switch {
-		case err == nil, errors.Is(err, errArchiveAlreadyScheduled), errors.Is(err, ErrNothingToArchive), errors.Is(err, ErrArchiveBusy), errors.Is(err, ErrCleanupRequired), errors.Is(err, context.Canceled):
+		case errors.Is(err, ErrCleanupRequired):
+			if !warnedCleanup[entry.kind].Equal(day) {
+				slog.WarnContext(ctx, "scheduled archive blocked by unfinished cleanup", "archive_kind", entry.kind)
+				warnedCleanup[entry.kind] = day
+			}
+		case err == nil, errors.Is(err, errArchiveAlreadyScheduled), errors.Is(err, ErrNothingToArchive), errors.Is(err, ErrArchiveBusy), errors.Is(err, context.Canceled):
 		default:
 			slog.WarnContext(ctx, "scheduled archive submission failed", "archive_kind", entry.kind, "error_type", fmt.Sprintf("%T", err))
 		}

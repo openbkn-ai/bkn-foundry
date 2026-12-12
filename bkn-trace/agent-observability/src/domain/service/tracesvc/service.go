@@ -25,6 +25,7 @@ type TraceQueryService struct {
 
 type ColdSpanReader interface {
 	ReadColdSpans(context.Context, []string) ([]json.RawMessage, error)
+	ListColdSpanTraceIDs(context.Context, []string) ([]string, error)
 }
 
 // SetColdSpanReader installs the archive reader before serving requests.

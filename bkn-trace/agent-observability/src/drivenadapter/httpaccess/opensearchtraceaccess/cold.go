@@ -64,7 +64,7 @@ type coldBatchRef struct {
 	Bytes     int      `json:"byte_length"`
 }
 
-type ColdSweepResult struct{ Scanned, Linked, Archived, Oversized int }
+type ColdSweepResult struct{ Scanned, Linked, Archived, Oversized, Invalid int }
 
 type LinkedTraceLookup func(context.Context, []string) (map[string]bool, error)
 
@@ -87,11 +87,15 @@ func (store *ColdSpanStore) Sweep(ctx context.Context, before time.Time, linked 
 		return result, err
 	}
 	err = store.client.ScanFrozenSpans(ctx, store.hotIndex, query, func(raw []byte) error {
-		records, err := decodeColdPage(raw, before)
+		records, invalid, err := decodeColdPage(raw, before)
 		if err != nil {
 			return err
 		}
-		result.Scanned += len(records)
+		result.Scanned += len(records) + invalid
+		result.Invalid += invalid
+		if len(records) == 0 {
+			return nil
+		}
 		ids := map[string]struct{}{}
 		for _, record := range records {
 			ids[record.TraceID] = struct{}{}
@@ -140,12 +144,13 @@ func (store *ColdSpanStore) Sweep(ctx context.Context, before time.Time, linked 
 	return result, err
 }
 
-func decodeColdPage(raw []byte, before time.Time) ([]coldSpan, error) {
+func decodeColdPage(raw []byte, before time.Time) ([]coldSpan, int, error) {
 	var page archiveSearchResponse
 	if json.Unmarshal(raw, &page) != nil || page.Hits == nil || page.Hits.Hits == nil || len(*page.Hits.Hits) > coldPageSize {
-		return nil, archivesvc.ErrIncompleteCandidates
+		return nil, 0, archivesvc.ErrIncompleteCandidates
 	}
 	records := make([]coldSpan, 0, len(*page.Hits.Hits))
+	invalid := 0
 	for _, hit := range *page.Hits.Hits {
 		var span struct {
 			TraceID string `json:"traceId"`
@@ -153,26 +158,33 @@ func decodeColdPage(raw []byte, before time.Time) ([]coldSpan, error) {
 			Start   string `json:"startTime"`
 		}
 		if json.Unmarshal(hit.Source, &span) != nil || span.TraceID == "" || span.SpanID == "" {
-			return nil, archivesvc.ErrIncompleteCandidates
+			invalid++
+			continue
 		}
 		at, err := time.Parse(time.RFC3339Nano, span.Start)
-		if err != nil || !at.Before(before) {
-			return nil, archivesvc.ErrIncompleteCandidates
+		if err != nil {
+			invalid++
+			continue
+		}
+		if !at.Before(before) {
+			return nil, 0, archivesvc.ErrIncompleteCandidates
 		}
 		routing := hit.Routing
 		if len(hit.Fields.Routing) > 1 || len(hit.Fields.Routing) == 1 && routing != "" && hit.Fields.Routing[0] != routing {
-			return nil, archivesvc.ErrIncompleteCandidates
+			invalid++
+			continue
 		}
 		if len(hit.Fields.Routing) == 1 {
 			routing = hit.Fields.Routing[0]
 		}
 		doc := opensearch.FrozenDocument{Index: hit.Index, ID: hit.ID, SeqNo: hit.SeqNo, PrimaryTerm: hit.PrimaryTerm, Routing: routing}
 		if !validFrozenTraceDocument(doc) {
-			return nil, archivesvc.ErrIncompleteCandidates
+			invalid++
+			continue
 		}
 		records = append(records, coldSpan{Document: doc, TraceID: span.TraceID, Source: hit.Source})
 	}
-	return records, nil
+	return records, invalid, nil
 }
 
 func (store *ColdSpanStore) archiveBatch(ctx context.Context, records []coldSpan) error {
@@ -228,7 +240,7 @@ func (store *ColdSpanStore) readBatch(ctx context.Context, ref coldBatchRef) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	body, err := io.ReadAll(io.LimitReader(reader, int64(ref.Bytes)+1))
 	if err != nil {
 		return nil, err
@@ -241,7 +253,7 @@ func (store *ColdSpanStore) readBatch(ctx context.Context, ref coldBatchRef) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer zipper.Close()
+	defer func() { _ = zipper.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(zipper, coldBatchBytes+1))
 	if err != nil {
 		return nil, err
@@ -265,6 +277,66 @@ func (store *ColdSpanStore) readBatch(ctx context.Context, ref coldBatchRef) ([]
 	return records, nil
 }
 
+// ListColdSpanTraceIDs reads only the catalog. It identifies which counts must
+// be omitted when the archive bytes cannot be read for a batch of Trace IDs.
+func (store *ColdSpanStore) ListColdSpanTraceIDs(ctx context.Context, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query, err := json.Marshal(map[string]any{
+		"size":  0,
+		"query": map[string]any{"terms": map[string]any{"trace_ids": ids}},
+		"aggs": map[string]any{"matched": map[string]any{"terms": map[string]any{
+			"field": "trace_ids", "include": ids, "size": len(ids), "shard_size": len(ids),
+		}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := store.client.SearchBounded(ctx, store.catalog, query)
+	if coldCatalogMissing(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		TimedOut *bool `json:"timed_out"`
+		Shards   *struct {
+			Failed *int `json:"failed"`
+		} `json:"_shards"`
+		Aggregations struct {
+			Matched *struct {
+				Other   *int `json:"sum_other_doc_count"`
+				Buckets *[]struct {
+					ID string `json:"key"`
+				} `json:"buckets"`
+			} `json:"matched"`
+		} `json:"aggregations"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.TimedOut == nil || *result.TimedOut || result.Shards == nil || result.Shards.Failed == nil || *result.Shards.Failed != 0 || result.Aggregations.Matched == nil || result.Aggregations.Matched.Other == nil || *result.Aggregations.Matched.Other != 0 || result.Aggregations.Matched.Buckets == nil {
+		return nil, archivesvc.ErrIncompleteCandidates
+	}
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	matched := make([]string, 0, len(*result.Aggregations.Matched.Buckets))
+	for _, bucket := range *result.Aggregations.Matched.Buckets {
+		if !allowed[bucket.ID] {
+			return nil, archivesvc.ErrIncompleteCandidates
+		}
+		delete(allowed, bucket.ID)
+		matched = append(matched, bucket.ID)
+	}
+	return matched, nil
+}
+
+func coldCatalogMissing(err error) bool {
+	var status *opensearch.StatusError
+	return errors.As(err, &status) && status.StatusCode == http.StatusNotFound
+}
+
 // ReadColdSpans is called after reading hot spans. An archiver publishes the
 // catalog before deleting hot copies, so a read crossing cleanup sees both or one.
 func (store *ColdSpanStore) ReadColdSpans(ctx context.Context, traceIDs []string) ([]json.RawMessage, error) {
@@ -276,8 +348,7 @@ func (store *ColdSpanStore) ReadColdSpans(ctx context.Context, traceIDs []string
 		return nil, err
 	}
 	raw, err := store.client.SearchBounded(ctx, store.catalog, query)
-	var status *opensearch.StatusError
-	if errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+	if coldCatalogMissing(err) {
 		return nil, nil
 	}
 	if err != nil {

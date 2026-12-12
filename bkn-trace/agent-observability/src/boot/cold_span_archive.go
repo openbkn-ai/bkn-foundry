@@ -23,7 +23,7 @@ func runColdSpanArchive(ctx context.Context, cold *opensearchtraceaccess.ColdSpa
 		runCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
 		err := locks.WithKindLock(runCtx, "cold_span", func() error {
 			result, err := cold.Sweep(runCtx, time.Now().UTC().AddDate(0, 0, -days), linked)
-			slog.InfoContext(runCtx, "cold Span archive sweep finished", "scanned", result.Scanned, "linked", result.Linked, "archived", result.Archived, "oversized", result.Oversized, "completed", err == nil)
+			slog.InfoContext(runCtx, "cold Span archive sweep finished", "scanned", result.Scanned, "linked", result.Linked, "archived", result.Archived, "oversized", result.Oversized, "invalid", result.Invalid, "completed", err == nil)
 			return err
 		})
 		cancel()

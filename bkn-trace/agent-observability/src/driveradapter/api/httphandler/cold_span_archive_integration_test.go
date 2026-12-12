@@ -124,8 +124,11 @@ func TestColdSpanLateLinkRealStores(t *testing.T) {
 	put("linked-control", linkedTrace, "", old)
 	seedFact("recent-control", linkedTrace, "linked-control", now)
 	put("recent-control", "77777777777777777777777777777777", "", now)
+	if _, err := search.IndexSearchableDocument(ctx, prefix, "missing-span-id", []byte(fmt.Sprintf(`{"traceId":%q,"startTime":%q}`, trace, old.Format(time.RFC3339Nano)))); err != nil {
+		t.Fatal(err)
+	}
 	result, err := cold.Sweep(ctx, now.AddDate(0, 0, -30), database.LookupLinkedTraceIDs)
-	if err != nil || result.Scanned != 3 || result.Linked != 1 || result.Archived != 2 {
+	if err != nil || result.Scanned != 4 || result.Linked != 1 || result.Archived != 2 || result.Invalid != 1 {
 		t.Fatalf("cold sweep: %+v err=%v", result, err)
 	}
 	for _, id := range []string{"cold-root", "cold-child"} {
@@ -133,10 +136,19 @@ func TestColdSpanLateLinkRealStores(t *testing.T) {
 			t.Fatalf("cold Span is still in hot index: %s %v", id, err)
 		}
 	}
-	for _, id := range []string{"linked-control", "recent-control"} {
+	for _, id := range []string{"linked-control", "recent-control", "missing-span-id"} {
 		if _, err := search.GetDocument(ctx, prefix, id); err != nil {
 			t.Fatalf("control Span removed: %s %v", id, err)
 		}
+	}
+	matched, err := cold.ListColdSpanTraceIDs(ctx, []string{trace, linkedTrace})
+	if err != nil || len(matched) != 1 || matched[0] != trace {
+		t.Fatalf("catalog-only lookup did not isolate the affected trace: %+v err=%v", matched, err)
+	}
+	// Keep the corrupt control online through the sweep, then remove the isolated
+	// fixture before exercising the ordinary Span browser's validation rules.
+	if _, err := search.IndexSearchableDocument(ctx, prefix, "missing-span-id", []byte(`{"traceId":"nonfixture"}`)); err != nil {
+		t.Fatal(err)
 	}
 	put("hot-child", trace, "cold-child", now)
 	seedFact("late-association", trace, "hot-child", now.AddDate(0, 0, -9))

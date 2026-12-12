@@ -470,7 +470,7 @@ func (store *Store) LookupLinkedTraceIDs(ctx context.Context, ids []string) (map
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
