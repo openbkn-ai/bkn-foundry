@@ -32,6 +32,17 @@ type TraceTechnicalStore interface {
 	Purge(context.Context, []Candidate) error
 }
 
+// Production core stores can guard technical cleanup with the same SQL source
+// fence used for interaction cleanup. Other implementations keep their existing
+// synchronous contract.
+type guardedBatchTraceCoreCleanup interface {
+	PurgeTraceArchiveCore(context.Context, []Candidate, func(context.Context, []Candidate, func([]string) ([]string, error)) error) error
+}
+
+type guardedBatchTraceTechnicalCleanup interface {
+	PurgeArchiveBatch(context.Context, []Candidate, func([]string) ([]string, error)) error
+}
+
 func (source TraceBundleSource) Freeze(ctx context.Context, kind observabilityvo.ArchiveKind, archiveRange observabilityvo.ArchiveRange) ([]Candidate, error) {
 	batch, err := source.FreezeBatch(ctx, kind, archiveRange)
 	if err != nil {
@@ -53,6 +64,13 @@ func (source TraceBundleSource) Count(ctx context.Context, kind observabilityvo.
 
 func (source TraceBundleSource) Purge(ctx context.Context, kind observabilityvo.ArchiveKind, candidates []Candidate) error {
 	if source.Technical != nil {
+		if core, ok := source.Core.(guardedBatchTraceCoreCleanup); ok {
+			technical, ok := source.Technical.(guardedBatchTraceTechnicalCleanup)
+			if !ok {
+				return ErrIncompleteCandidates
+			}
+			return core.PurgeTraceArchiveCore(ctx, candidates, technical.PurgeArchiveBatch)
+		}
 		if err := source.Technical.Purge(ctx, candidates); err != nil {
 			return err
 		}

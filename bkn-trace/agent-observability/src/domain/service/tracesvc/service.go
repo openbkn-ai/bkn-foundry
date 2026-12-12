@@ -20,6 +20,17 @@ import (
 
 type TraceQueryService struct {
 	traceQueryPort tracequeryport.TraceQueryPort
+	coldSpans      ColdSpanReader
+}
+
+type ColdSpanReader interface {
+	ReadColdSpans(context.Context, []string) ([]json.RawMessage, error)
+	ListColdSpanTraceIDs(context.Context, []string) ([]string, error)
+}
+
+// SetColdSpanReader installs the archive reader before serving requests.
+func (s *TraceQueryService) SetColdSpanReader(reader ColdSpanReader) {
+	s.coldSpans = reader
 }
 
 const DefaultTraceGraphSpanLimit = 1000
@@ -90,7 +101,7 @@ func (s *TraceQueryService) CountSpansByTraceIDs(ctx context.Context, traceIDs [
 	for _, bucket := range response.Aggregations.ByTrace.Buckets {
 		counts[bucket.Key] = int(bucket.SpanCount.Value)
 	}
-	return counts, nil
+	return s.countColdSpans(ctx, unique, counts)
 }
 
 func (s *TraceQueryService) GetTraceGraphByTraceID(ctx context.Context, traceID string) (oteltracevo.TraceGraphResponse, bool, error) {
@@ -123,10 +134,19 @@ func (s *TraceQueryService) GetTraceGraphByTraceID(ctx context.Context, traceID 
 	if err != nil {
 		return oteltracevo.TraceGraphResponse{}, false, err
 	}
-	if len(spans) == 0 {
+	cold, err := s.readColdTrace(ctx, traceID)
+	if err != nil {
+		return oteltracevo.TraceGraphResponse{}, false, err
+	}
+	if len(spans) == 0 && len(cold) == 0 {
 		return oteltracevo.TraceGraphResponse{}, false, nil
 	}
-	spans = deduplicateSpanRecords(spans)
+	spans = deduplicateSpanRecords(append(spans, cold...))
+	// Apply the graph limit after ordering the union, so a cold root is not omitted
+	// when the hot part alone reaches the legacy graph limit.
+	if len(cold) > 0 {
+		sortSpanRecords(spans)
+	}
 	// Deduplication must not disguise a raw-record window that may hide later Spans.
 	truncated := metadata.windowIncomplete
 	if len(spans) > DefaultTraceGraphSpanLimit {
@@ -196,35 +216,31 @@ func parseSpanSearchResult(result opensearchvo.SearchResult, traceID string) ([]
 	metadata.windowIncomplete = !exhausted && (metadata.rawCount >= DefaultTraceGraphSpanLimit+1 || response.Hits.Total.Value > metadata.rawCount)
 	var records []spanRecord
 	for _, hit := range response.Hits.Hits {
-		var traceData oteltracevo.TraceData
-		if err := json.Unmarshal(hit.Source, &traceData); err == nil && len(traceData.ResourceSpans) > 0 {
-			metadata.legacyEnvelope = true
-			records = append(records, spansFromTraceData(traceData, traceID)...)
-			continue
-		}
-		var flatSpan ss4oFlatSpan
-		if err := json.Unmarshal(hit.Source, &flatSpan); err == nil && isSS4OFlatSpan(flatSpan, traceID) {
-			records = append(records, spanRecord{
-				Span: oteltracevo.Span{
-					TraceID:           flatSpan.TraceID,
-					SpanID:            flatSpan.SpanID,
-					ParentSpanID:      flatSpan.ParentSpanID,
-					Name:              flatSpan.Name,
-					Kind:              flatSpan.Kind,
-					StartTimeUnixNano: rfc3339ToNanoString(flatSpan.StartTime),
-					EndTimeUnixNano:   rfc3339ToNanoString(flatSpan.EndTime),
-					Status:            flatSpan.Status,
-				},
-				ServiceName: flatSpan.Resource["service.name"],
-			})
-			continue
-		}
-		var span oteltracevo.Span
-		if err := json.Unmarshal(hit.Source, &span); err == nil && isOTLPSpan(span, traceID) {
-			records = append(records, spanRecord{Span: span})
-		}
+		items, legacy := spanRecordsFromSource(hit.Source, traceID)
+		metadata.legacyEnvelope = metadata.legacyEnvelope || legacy
+		records = append(records, items...)
 	}
 	return records, metadata, nil
+}
+
+func spanRecordsFromSource(source json.RawMessage, traceID string) ([]spanRecord, bool) {
+	var traceData oteltracevo.TraceData
+	if err := json.Unmarshal(source, &traceData); err == nil && len(traceData.ResourceSpans) > 0 {
+		return spansFromTraceData(traceData, traceID), true
+	}
+	var flatSpan ss4oFlatSpan
+	if err := json.Unmarshal(source, &flatSpan); err == nil && isSS4OFlatSpan(flatSpan, traceID) {
+		return []spanRecord{{Span: oteltracevo.Span{
+			TraceID: flatSpan.TraceID, SpanID: flatSpan.SpanID, ParentSpanID: flatSpan.ParentSpanID,
+			Name: flatSpan.Name, Kind: flatSpan.Kind, StartTimeUnixNano: rfc3339ToNanoString(flatSpan.StartTime),
+			EndTimeUnixNano: rfc3339ToNanoString(flatSpan.EndTime), Status: flatSpan.Status,
+		}, ServiceName: flatSpan.Resource["service.name"]}}, false
+	}
+	var span oteltracevo.Span
+	if err := json.Unmarshal(source, &span); err == nil && isOTLPSpan(span, traceID) {
+		return []spanRecord{{Span: span}}, false
+	}
+	return nil, false
 }
 
 func isSS4OFlatSpan(span ss4oFlatSpan, traceID string) bool {
@@ -267,7 +283,7 @@ func deduplicateSpanRecords(records []spanRecord) []spanRecord {
 	return unique
 }
 
-func buildTraceGraph(traceID string, records []spanRecord, truncated bool) oteltracevo.TraceGraphResponse {
+func sortSpanRecords(records []spanRecord) {
 	sort.SliceStable(records, func(i, j int) bool {
 		left, _ := parseNano(records[i].Span.StartTimeUnixNano)
 		right, _ := parseNano(records[j].Span.StartTimeUnixNano)
@@ -276,6 +292,10 @@ func buildTraceGraph(traceID string, records []spanRecord, truncated bool) otelt
 		}
 		return left < right
 	})
+}
+
+func buildTraceGraph(traceID string, records []spanRecord, truncated bool) oteltracevo.TraceGraphResponse {
+	sortSpanRecords(records)
 
 	response := oteltracevo.TraceGraphResponse{
 		TraceID: traceID,

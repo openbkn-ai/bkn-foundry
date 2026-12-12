@@ -322,6 +322,18 @@ spec:
             - name: BKN_TRACE_ADMISSION_STORAGE_POOL_THRESHOLD
               value: {{ .Values.observability.admissionBudget.storagePoolThreshold | quote }}
             {{- $archive := default (dict) .Values.observability.archive }}
+            {{- $schedule := default (dict) $archive.schedule }}
+            - name: BKN_OBSERVABILITY_ARCHIVE_SCHEDULE_LOGS_ENABLED
+              value: {{ default false $schedule.logsEnabled | quote }}
+            - name: BKN_OBSERVABILITY_ARCHIVE_SCHEDULE_TRACES_ENABLED
+              value: {{ default false $schedule.tracesEnabled | quote }}
+            - name: BKN_OBSERVABILITY_ARCHIVE_SCHEDULE_HOUR_UTC
+              value: {{ if hasKey $schedule "hourUTC" }}{{ $schedule.hourUTC | quote }}{{ else }}"2"{{ end }}
+            {{- $cold := default (dict) $archive.coldSpans }}
+            - name: BKN_OBSERVABILITY_COLD_SPAN_READS
+              value: {{ default false $cold.readEnabled | quote }}
+            - name: BKN_OBSERVABILITY_COLD_SPAN_RETENTION_DAYS
+              value: {{ default 0 $cold.retentionDays | quote }}
             {{- $logLimits := default (dict) $archive.logLimits }}
             - name: BKN_OBSERVABILITY_LOG_ARCHIVE_MAX_CANDIDATES
               value: {{ if hasKey $logLimits "maxCandidates" }}{{ $logLimits.maxCandidates | int64 | quote }}{{ else }}"10000"{{ end }}

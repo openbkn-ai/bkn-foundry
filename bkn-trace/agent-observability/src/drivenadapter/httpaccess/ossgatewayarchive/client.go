@@ -142,6 +142,10 @@ func (client *Client) TraceArchiveManifestRef(jobID string) string {
 	return fmt.Sprintf("%s/%s/manifest.json", client.config.Prefix, jobID)
 }
 
+func (client *Client) ColdSpanObjectRef(digest string) string {
+	return client.config.Prefix + "/technical-spans/v1/" + digest + ".json.gz"
+}
+
 func (client *Client) PutArchiveObject(ctx context.Context, key string, content []byte) error {
 	return client.upload(ctx, key, content)
 }

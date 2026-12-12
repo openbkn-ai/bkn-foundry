@@ -46,7 +46,7 @@ func (s *TraceQueryService) SupportsSpanBrowsing() bool {
 func validSpanKey(v string) bool {
 	return v != "" && len(v) <= 128 && utf8.ValidString(v) && !strings.ContainsAny(v, "\x00\r\n")
 }
-func (s *TraceQueryService) ListTraceSpanPage(ctx context.Context, traceID, after string) (SpanPage, error) {
+func (s *TraceQueryService) listHotTraceSpanPage(ctx context.Context, traceID, after string) (SpanPage, error) {
 	page := SpanPage{TraceID: traceID, Entries: []oteltracevo.TraceGraphNode{}, Sort: "span_id_asc", Consistency: "live"}
 	if after != "" && !validSpanKey(after) {
 		return page, ErrSpanPageCursor

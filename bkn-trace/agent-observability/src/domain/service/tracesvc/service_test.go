@@ -8,6 +8,7 @@ package tracesvc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -80,6 +81,26 @@ func TestCountSpansByTraceIDsUsesOneAggregationQuery(t *testing.T) {
 	if !strings.Contains(query, `"size":0`) || !strings.Contains(query, `"terms":{"traceId.keyword":["trace_a","trace_b"]}`) ||
 		!strings.Contains(query, `"field":"spanId.keyword"`) || !strings.Contains(query, `"execution_hint":"map"`) {
 		t.Fatalf("expected one bounded terms aggregation query, got %s", query)
+	}
+}
+
+type failingColdSpanReader struct{}
+
+func (failingColdSpanReader) ReadColdSpans(context.Context, []string) ([]json.RawMessage, error) {
+	return nil, errors.New("fixture object unavailable")
+}
+
+func (failingColdSpanReader) ListColdSpanTraceIDs(context.Context, []string) ([]string, error) {
+	return []string{"cold"}, nil
+}
+
+func TestCountSpansByTraceIDsKeepsUnrelatedHotCountOnColdFailure(t *testing.T) {
+	port := &fakeTracePort{result: opensearchvo.SearchResult(`{"aggregations":{"by_trace":{"buckets":[{"key":"cold","span_count":{"value":1}},{"key":"hot","span_count":{"value":4}}]}}}`)}
+	service := New(port)
+	service.SetColdSpanReader(failingColdSpanReader{})
+	counts, err := service.CountSpansByTraceIDs(context.Background(), []string{"cold", "hot"})
+	if err != nil || len(counts) != 1 || counts["hot"] != 4 {
+		t.Fatalf("cold failure must omit only the incomplete count: %+v, %v", counts, err)
 	}
 }
 

@@ -339,6 +339,10 @@ func (c *Client) IndexDocument(ctx context.Context, index string, documentID str
 	return c.putDocument(ctx, index, documentID, body, nil)
 }
 
+func (c *Client) IndexSearchableDocument(ctx context.Context, index, id string, body []byte) ([]byte, error) {
+	return c.putDocument(ctx, index, id, body, &opensearchapi.IndexParams{Refresh: opensearchapi.RefreshWaitFor})
+}
+
 func (c *Client) IndexDocumentVersion(
 	ctx context.Context, index, documentID string, version uint64, body []byte,
 ) ([]byte, error) {
