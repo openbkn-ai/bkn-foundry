@@ -79,6 +79,7 @@ type restHandler struct {
 	projectionGrantVerifier *bkntrace.ProjectionGrantVerifier
 	cqs                     interfaces.CypherQueryService
 	odss                    interfaces.ObjectDataStatsService
+	versionOps              *knVersionOperations // nil uses the service-wide set
 }
 
 func NewRestHandler(appSetting *common.AppSetting, recorder operationAuditRecorder) RestHandler {
