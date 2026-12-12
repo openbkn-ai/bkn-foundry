@@ -33,6 +33,7 @@ const (
 	BknBackend_KNVersion_VersionNotDeprecatable = "BknBackend.KNVersion.VersionNotDeprecatable"
 	BknBackend_KNVersion_VersionProtected       = "BknBackend.KNVersion.VersionProtected"
 	BknBackend_KNVersion_IdempotencyKeyReused   = "BknBackend.KNVersion.IdempotencyKeyReused"
+	BknBackend_KNVersion_OperationNotFound      = "BknBackend.KNVersion.OperationNotFound"
 	BknBackend_KNVersion_InvalidParameter       = "BknBackend.KNVersion.InvalidParameter"
 	BknBackend_KNVersion_InternalError          = "BknBackend.KNVersion.InternalError"
 )
@@ -55,6 +56,7 @@ var KNVersionErrCodeList = []string{
 	BknBackend_KNVersion_VersionNotDeprecatable,
 	BknBackend_KNVersion_VersionProtected,
 	BknBackend_KNVersion_IdempotencyKeyReused,
+	BknBackend_KNVersion_OperationNotFound,
 	BknBackend_KNVersion_InvalidParameter,
 	BknBackend_KNVersion_InternalError,
 }
