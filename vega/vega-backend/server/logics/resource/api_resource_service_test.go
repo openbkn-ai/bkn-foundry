@@ -19,30 +19,39 @@ import (
 
 func TestResourceServicePreviewAPI(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		edit       bool
-		missing    bool
-		permission bool
-		catalogID  string
-		status     int
+		name          string
+		edit          bool
+		missing       bool
+		permission    bool
+		draftBuiltin  *bool
+		savedBuiltin  bool
+		savedCategory string
+		catalogID     string
+		status        int
 	}{
 		{name: "extension unavailable", status: http.StatusNotImplemented},
 		{name: "create requires catalog manage", status: http.StatusForbidden},
+		{name: "create rejects built_in different from its catalog", permission: true, draftBuiltin: new(true), status: http.StatusBadRequest},
 		{name: "create forwards an authorized draft", permission: true, status: http.StatusOK},
 		{name: "edit requires modify and query", edit: true, status: http.StatusForbidden},
 		{name: "missing edit resource", edit: true, missing: true, permission: true, status: http.StatusNotFound},
-		{name: "edit rejects a different catalog", edit: true, permission: true, catalogID: "other", status: http.StatusBadRequest},
-		{name: "edit delegates the saved API definition", edit: true, permission: true, catalogID: "api-catalog", status: http.StatusOK},
+		{name: "edit rejects a different catalog", edit: true, permission: true, catalogID: "other", savedCategory: interfaces.ResourceCategoryAPI, status: http.StatusBadRequest},
+		{name: "edit rejects a built-in resource for a regular user", edit: true, permission: true, catalogID: "api-catalog", savedCategory: interfaces.ResourceCategoryAPI, savedBuiltin: true, status: http.StatusForbidden},
+		{name: "edit rejects a saved non-API resource in the same catalog", edit: true, permission: true, catalogID: "api-catalog", savedCategory: interfaces.ResourceCategoryTable, status: http.StatusBadRequest},
+		{name: "edit delegates the saved API definition", edit: true, permission: true, catalogID: "api-catalog", savedCategory: interfaces.ResourceCategoryAPI, status: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
+			ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "test-user", Type: "user"})
 			previous := GetAPIResourceService()
 			t.Cleanup(func() { SetAPIResourceService(previous) })
 			SetAPIResourceService(nil)
 			ctrl := gomock.NewController(t)
 			ra, ps, cs := vmock.NewMockResourceAccess(ctrl), vmock.NewMockPermissionService(ctrl), vmock.NewMockCatalogService(ctrl)
 			rs := &resourceService{ra: ra, ps: ps, cs: cs}
-			draft := &interfaces.ResourceRequest{CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead}
+			draft := &interfaces.ResourceRequest{
+				CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead,
+				Builtin: tc.draftBuiltin,
+			}
 			want := &interfaces.ResourcePreview{APIPreview: &interfaces.APIResourcePreviewInfo{StatusCode: http.StatusOK, State: "ready"}}
 			if tc.status != http.StatusNotImplemented {
 				extension := vmock.NewMockAPIResourceService(ctrl)
@@ -60,7 +69,7 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 					if tc.permission {
 						if !tc.missing {
 							current = &interfaces.Resource{
-								ID: draft.ID, CatalogID: tc.catalogID, Category: draft.Category,
+								ID: draft.ID, CatalogID: tc.catalogID, Category: tc.savedCategory, Builtin: tc.savedBuiltin,
 								LogicType: interfaces.APIEffectRead, LogicDefinitionStr: `{"request":{"method":"GET","path":"orders"}}`,
 							}
 						}
