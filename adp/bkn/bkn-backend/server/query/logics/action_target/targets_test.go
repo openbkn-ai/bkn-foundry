@@ -6,6 +6,7 @@ package action_target
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"go.uber.org/mock/gomock"
 )
@@ -171,5 +173,71 @@ func TestResolveRejectsEmptySearchValuesBeforeEvaluatingTargets(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestResolveStringPrimaryKeyMappedToInteger(t *testing.T) {
+	const key = "9007199254740993"
+	for _, tc := range []struct {
+		name        string
+		values      []any
+		mappedType  string
+		lookups     int
+		errorDetail string
+	}{
+		{name: "numeric identity from query", values: []any{json.Number(key)}, mappedType: "integer", lookups: 1},
+		{name: "existing string caller", values: []any{key}, mappedType: "integer", lookups: 1},
+		{name: "same instance cannot execute twice", values: []any{json.Number(key), key}, mappedType: "integer", lookups: 2, errorDetail: "duplicate"},
+		{name: "fraction rejected", values: []any{json.Number("1.25")}, mappedType: "integer", errorDetail: "incompatible type"},
+		{name: "unrelated string mapping stays strict", values: []any{json.Number(key)}, mappedType: "string", errorDetail: "incompatible type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			objects := omock.NewMockObjectTypeService(ctrl)
+			object := interfaces.ObjectType{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+				OTID: "inventory", PrimaryKeys: []string{"id"},
+				DataProperties: []cond.DataProperty{{Name: "id", Type: "string", MappedField: cond.Field{Type: tc.mappedType}}},
+			}}
+			models.EXPECT().GetObjectType(gomock.Any(), "kn", "main", "inventory").Return(object, true, nil)
+			raw := map[string]any{"id": int64(9007199254740993)}
+			for _, value := range tc.values[:tc.lookups] {
+				expected := value
+				objects.EXPECT().GetObjectsByObjectTypeID(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, q *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
+						if got := q.ObjectQueryInfo.InstanceIdentity[0]["id"]; got != expected {
+							t.Fatalf("lookup identity = %v (%T), want %v (%T)", got, got, expected, expected)
+						}
+						return interfaces.Objects{Datas: []map[string]any{raw}}, nil
+					})
+			}
+			action := &interfaces.ActionType{ActionType: "modify", ObjectTypeID: "inventory",
+				OperationConfig: &interfaces.ActionOperationConfig{Type: "object"},
+				Parameters:      []interfaces.Parameter{{Name: "object_key", Type: "string", ValueFrom: "property", Value: "id"}},
+			}
+			req := &interfaces.ActionExecutionRequest{KNID: "kn", Branch: "main"}
+			for _, value := range tc.values {
+				req.InstanceIdentities = append(req.InstanceIdentities, map[string]any{"id": value})
+			}
+			instances, datas, err := (&Resolver{Models: models, Objects: objects}).Resolve(context.Background(), action, req)
+			if tc.errorDetail != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.errorDetail) {
+					t.Fatalf("want %q error, got %v", tc.errorDetail, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := instances[0].InstanceIdentity["id"]; got != key {
+				t.Fatalf("resolved identity = %v (%T), want string %s", got, got, key)
+			}
+			if got := datas[0]["id"]; got != key || logics.ValidateActionValue(action.Parameters[0].Type, got) != nil {
+				t.Fatalf("object_key property = %v (%T), want string %s", got, got, key)
+			}
+			if _, ok := raw["id"].(int64); !ok {
+				t.Fatalf("original row was changed: %#v", raw)
+			}
+		})
 	}
 }

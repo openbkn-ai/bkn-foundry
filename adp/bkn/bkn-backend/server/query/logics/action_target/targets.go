@@ -8,8 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
@@ -219,15 +223,15 @@ func (s *Resolver) resolveExplicitTargets(ctx context.Context, req *interfaces.A
 	datas := make([]map[string]any, 0, len(req.InstanceIdentities))
 	seen := make(map[string]bool)
 	for _, identity := range req.InstanceIdentities {
-		encoded, err := json.Marshal(identity)
-		if err != nil || seen[string(encoded)] {
-			return nil, nil, actionTargetError(ctx, "duplicate or invalid action target identity")
-		}
-		seen[string(encoded)] = true
 		instance, data, err := s.loadActionTarget(ctx, req, object, identity, condition, targetProperties(object, condition, parameters))
 		if err != nil {
 			return nil, nil, err
 		}
+		encoded, err := json.Marshal(instance.InstanceIdentity)
+		if err != nil || seen[string(encoded)] {
+			return nil, nil, actionTargetError(ctx, "duplicate or invalid action target identity")
+		}
+		seen[string(encoded)] = true
 		instances, datas = append(instances, instance), append(datas, data)
 	}
 	return instances, datas, nil
@@ -346,16 +350,21 @@ func (s *Resolver) loadActionTarget(ctx context.Context, req *interfaces.ActionE
 	if len(object.PrimaryKeys) == 0 || len(identity) != len(object.PrimaryKeys) {
 		return interfaces.ObjectSystemInfo{}, nil, actionTargetError(ctx, "target identity must contain exactly the object primary keys")
 	}
+	normalizedIdentity := maps.Clone(identity)
 	for _, key := range object.PrimaryKeys {
-		for _, property := range object.DataProperties {
-			if property.Name == key {
-				if err := logics.ValidateActionValue(property.Type, identity[key]); err != nil {
-					return interfaces.ObjectSystemInfo{}, nil, actionTargetError(ctx, "target primary key has an incompatible type")
-				}
-			}
-		}
 		if identity[key] == nil {
 			return interfaces.ObjectSystemInfo{}, nil, actionTargetError(ctx, "target identity is missing a primary key value")
+		}
+		for _, property := range object.DataProperties {
+			if property.Name != key {
+				continue
+			}
+			if keyText, ok := mappedIntegerKeyText(property, identity[key]); ok {
+				normalizedIdentity[key] = keyText
+			} else if err := logics.ValidateActionValue(property.Type, identity[key]); err != nil {
+				return interfaces.ObjectSystemInfo{}, nil, actionTargetError(ctx, "target primary key has an incompatible type")
+			}
+			break
 		}
 	}
 	query := &interfaces.ObjectQueryBaseOnObjectType{
@@ -408,7 +417,41 @@ func (s *Resolver) loadActionTarget(ctx context.Context, req *interfaces.ActionE
 			return interfaces.ObjectSystemInfo{}, nil, err
 		}
 	}
-	return interfaces.ObjectSystemInfo{InstanceIdentity: identity, InstanceID: data[interfaces.SYSTEM_PROPERTY_INSTANCE_ID], Display: data[interfaces.SYSTEM_PROPERTY_DISPLAY]}, data, nil
+	// Preserve raw values during lookup and applicability checks. Property
+	// parameters use the model type for primary keys backed by integer fields.
+	actionData := maps.Clone(data)
+	for _, property := range object.DataProperties {
+		if _, isPrimaryKey := normalizedIdentity[property.Name]; !isPrimaryKey {
+			continue
+		}
+		if keyText, ok := mappedIntegerKeyText(property, data[property.Name]); ok {
+			actionData[property.Name] = keyText
+			normalizedIdentity[property.Name] = keyText
+		}
+	}
+	return interfaces.ObjectSystemInfo{InstanceIdentity: normalizedIdentity, InstanceID: data[interfaces.SYSTEM_PROPERTY_INSTANCE_ID], Display: data[interfaces.SYSTEM_PROPERTY_DISPLAY]}, actionData, nil
+}
+
+func mappedIntegerKeyText(property cond.DataProperty, value any) (string, bool) {
+	switch strings.ToLower(property.Type) {
+	case "string", "text", "keyword":
+	default:
+		return "", false
+	}
+	switch strings.ToLower(property.MappedField.Type) {
+	case "integer", "int", "int8", "int16", "int32", "int64", "long", "short", "uint", "uint64":
+	default:
+		return "", false
+	}
+	if value == nil || logics.ValidateActionValue("integer", value) != nil {
+		return "", false
+	}
+	switch number := reflect.ValueOf(value); number.Kind() {
+	case reflect.Float32, reflect.Float64:
+		return strconv.FormatFloat(number.Float(), 'f', 0, 64), true
+	default:
+		return fmt.Sprint(value), true
+	}
 }
 
 // dataPropertyNames are the names among properties that are not logic properties of the object type.
