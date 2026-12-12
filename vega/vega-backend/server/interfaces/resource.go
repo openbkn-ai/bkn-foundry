@@ -258,10 +258,25 @@ type ResourceRequest struct {
 	ExpectedUpdateTime int64 `json:"expected_update_time,omitempty"`
 }
 
-// ResourcePreview 返回草稿的字段和有界样例；零行时仍包含字段信息。
+// ResourcePreview 返回草稿的字段和有界样例。API 样例不足时返回可供作者处理的状态。
 type ResourcePreview struct {
-	SchemaDefinition []*Property      `json:"schema_definition"`
-	Entries          []map[string]any `json:"entries"`
+	SchemaDefinition []*Property                   `json:"schema_definition"`
+	Entries          []map[string]any              `json:"entries"`
+	APIDefinition    *APIResourcePreviewDefinition `json:"api_definition,omitempty"`
+	APIPreview       *APIResourcePreviewInfo       `json:"api_preview,omitempty"`
+}
+
+// APIResourcePreviewDefinition contains the candidate response contract without request or credential data.
+type APIResourcePreviewDefinition struct {
+	Response *HTTPResponsesDefinition `json:"response"`
+}
+
+// APIResourcePreviewInfo describes the observed response and any remaining authoring choice.
+type APIResourcePreviewInfo struct {
+	StatusCode           int      `json:"status_code"`
+	ContentType          string   `json:"content_type"`
+	State                string   `json:"state"`
+	ResultRowsCandidates []string `json:"result_rows_candidates,omitempty"`
 }
 
 // APIResourceValidation 是本次 API Resource 保存前验证的调用参数，不随资源定义保存。

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mohae/deepcopy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
@@ -28,6 +29,47 @@ func GetAPIResourceService() interfaces.APIResourceService {
 func apiResourceServiceUnavailable(ctx context.Context) error {
 	return httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented).
 		WithErrorDetails("API resource service is unavailable")
+}
+
+func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+	service := GetAPIResourceService()
+	if service == nil {
+		return nil, apiResourceServiceUnavailable(ctx)
+	}
+	if req.ID == "" {
+		allowed, catalog, err := rs.cs.CheckCatalogPermission(ctx, req.CatalogID,
+			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
+		}
+		if catalog == nil || (req.Builtin != nil && *req.Builtin) != catalog.Builtin {
+			return nil, invalidAPIResourceError(ctx, "resource built_in must match its catalog built_in value")
+		}
+		return service.Preview(ctx, nil, req)
+	}
+	if err := rs.ps.CheckPermission(ctx, interfaces.PermissionResource{
+		Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ID: req.ID,
+	}, []string{interfaces.OPERATION_TYPE_MODIFY, interfaces.OPERATION_TYPE_QUERY_DATA}); err != nil {
+		return nil, err
+	}
+	current, err := rs.InternalGetByID(ctx, nil, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+	}
+	if current.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+			WithErrorDetails("built-in resources are restricted to the built-in administrator")
+	}
+	if current.CatalogID != req.CatalogID || current.Category != interfaces.ResourceCategoryAPI {
+		return nil, invalidAPIResourceError(ctx, "preview requires the saved API resource in its catalog")
+	}
+	return service.Preview(ctx, current, req)
 }
 
 // PrepareAPIResourceCreate 将 API 保存准备委托给扩展。
