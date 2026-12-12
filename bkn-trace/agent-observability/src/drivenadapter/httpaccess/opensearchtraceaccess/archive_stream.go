@@ -18,7 +18,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/bkn-trace/agent-observability/src/infra/opensearch"
 )
 
-type streamedTraceDocument struct {
+type frozenTraceDocument struct {
 	Document opensearch.FrozenDocument `json:"document"`
 	TraceID  string                    `json:"trace_id"`
 }
@@ -50,7 +50,8 @@ func (store *ArchiveStore) StreamArchiveTechnical(ctx context.Context, interacti
 		allowed[id] = true
 	}
 	seen := make(map[frozenDocumentKey]bool)
-	documents := make([]streamedTraceDocument, 0)
+	hotKeys := make(map[technicalSpanKey]bool)
+	documents := make([]frozenTraceDocument, 0)
 	var after []json.RawMessage
 	exactTotal, checkpointSize := -1, 0
 	size := 64
@@ -101,6 +102,9 @@ func (store *ArchiveStore) StreamArchiveTechnical(ctx context.Context, interacti
 			if json.Unmarshal(hit.Source, &trace) != nil || !allowed[trace.ID] || trace.Span == "" || len(hit.Sort) != 2 {
 				return nil, archivesvc.ErrIncompleteCandidates
 			}
+			if store.cold != nil {
+				hotKeys[technicalSpanKey{TraceID: trace.ID, SpanID: trace.Span}] = true
+			}
 			var sortTrace, sortSpan string
 			if json.Unmarshal(hit.Sort[0], &sortTrace) != nil || json.Unmarshal(hit.Sort[1], &sortSpan) != nil || sortTrace != trace.ID || sortSpan != trace.Span {
 				return nil, archivesvc.ErrIncompleteCandidates
@@ -122,7 +126,7 @@ func (store *ArchiveStore) StreamArchiveTechnical(ctx context.Context, interacti
 				return nil, archivesvc.ErrIncompleteCandidates
 			}
 			seen[key] = true
-			record := streamedTraceDocument{Document: doc, TraceID: trace.ID}
+			record := frozenTraceDocument{Document: doc, TraceID: trace.ID}
 			recordJSON, err := json.Marshal(record)
 			if err != nil {
 				return nil, err
@@ -152,6 +156,27 @@ func (store *ArchiveStore) StreamArchiveTechnical(ctx context.Context, interacti
 			return nil, archivesvc.ErrIncompleteCandidates
 		}
 	}
+	cold, err := store.readColdArchiveSpans(ctx, ids, hotKeys)
+	if errors.Is(err, ErrColdSpanBudget) {
+		return nil, &archivesvc.PayloadBudgetError{InteractionID: interactionID, Stage: "technical_cold_read", Actual: coldReadBytes + 1, Limit: coldReadBytes, Unit: "bytes", AtLeast: true}
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i, raw := range cold {
+		if len(documents) > 0 || i > 0 {
+			if _, err = io.WriteString(output, ","); err != nil {
+				return nil, err
+			}
+		}
+		compact, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = output.Write(compact); err != nil {
+			return nil, err
+		}
+	}
 	frozen := make([]opensearch.FrozenDocument, 0, len(documents))
 	for _, document := range documents {
 		frozen = append(frozen, document.Document)
@@ -163,6 +188,11 @@ func (store *ArchiveStore) StreamArchiveTechnical(ctx context.Context, interacti
 	if _, err := fmt.Fprintf(output, `],"technical_trace_records":%s`, data); err != nil {
 		return nil, err
 	}
+	if len(cold) > 0 {
+		if _, err = fmt.Fprintf(output, `,"technical_cold_span_count":%d`, len(cold)); err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(documents)
 }
 
@@ -170,11 +200,10 @@ func (store *ArchiveStore) PurgeArchiveTechnical(ctx context.Context, records js
 	if len(records) == 0 {
 		return nil
 	}
-	var checkpoint []streamedTraceDocument
+	var checkpoint []frozenTraceDocument
 	if len(records) > maxTechnicalArchiveCheckpoint+1 || json.Unmarshal(records, &checkpoint) != nil || checkpoint == nil || len(checkpoint) > archivesvc.MaxTraceArchiveTechnicalDocuments {
 		return archivesvc.ErrIncompleteCandidates
 	}
-	documents := make([]opensearch.FrozenDocument, 0, len(checkpoint))
 	seen := make(map[frozenDocumentKey]bool, len(checkpoint))
 	for _, record := range checkpoint {
 		doc := record.Document
@@ -183,8 +212,19 @@ func (store *ArchiveStore) PurgeArchiveTechnical(ctx context.Context, records js
 			return archivesvc.ErrIncompleteCandidates
 		}
 		seen[key] = true
-		if !slices.Contains(shared, record.TraceID) {
-			documents = append(documents, doc)
+	}
+	return store.deleteUnsharedFrozenDocuments(ctx, checkpoint, shared)
+}
+
+func (store *ArchiveStore) deleteUnsharedFrozenDocuments(ctx context.Context, records []frozenTraceDocument, shared []string) error {
+	sharedIDs := make(map[string]bool, len(shared))
+	for _, id := range shared {
+		sharedIDs[id] = true
+	}
+	documents := make([]opensearch.FrozenDocument, 0, len(records))
+	for _, record := range records {
+		if !sharedIDs[record.TraceID] {
+			documents = append(documents, record.Document)
 		}
 	}
 	return store.client.DeleteFrozenDocuments(ctx, documents)

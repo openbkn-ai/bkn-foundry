@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -49,7 +48,7 @@ func (c *Client) SearchBounded(ctx context.Context, index string, query []byte, 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("opensearch bounded search failed with status %d", resp.StatusCode)
+		return nil, &StatusError{Operation: "bounded search", StatusCode: resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if contextErr := ctx.Err(); contextErr != nil {

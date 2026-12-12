@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -272,40 +273,69 @@ func (source *TraceArchiveSource) PurgeStreamedArchiveCore(ctx context.Context, 
 	if source.revisionInputs || purgeTechnical == nil || len(traceIDs) > archivesvc.MaxTraceArchiveTechnicalDocuments {
 		return archivesvc.ErrIncompleteCandidates
 	}
-	return source.purge(ctx, []archivesvc.Candidate{candidate}, func(tx *sql.Tx) error {
-		var shared []string
-		if len(traceIDs) != 0 {
-			args := make([]any, 0, len(traceIDs)+1)
-			for _, id := range traceIDs {
-				args = append(args, id)
-			}
-			args = append(args, candidate.ID)
-			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT trace_id FROM bkn_trace_operation_call_facts
-				WHERE trace_id IN (?`+strings.Repeat(",?", len(traceIDs)-1)+`) AND interaction_id<>?`, args...)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				shared = append(shared, id)
-			}
-			err = rows.Err()
-			_ = rows.Close()
-			if err != nil {
-				return err
-			}
+	return source.PurgeTraceArchiveCore(ctx, []archivesvc.Candidate{candidate}, func(ctx context.Context, _ []archivesvc.Candidate, sharedTraceIDs func([]string) ([]string, error)) error {
+		shared, err := sharedTraceIDs(traceIDs)
+		if err != nil {
+			return err
 		}
 		return purgeTechnical(ctx, shared)
 	})
 }
 
-func (source *TraceArchiveSource) purge(ctx context.Context, candidates []archivesvc.Candidate, beforeDelete func(*sql.Tx) error) error {
+// PurgeTraceArchiveCore verifies and locks the whole frozen SQL selection before
+// releasing any Span. Only those verified interactions can be excluded from the
+// lookup of live references, so technical cleanup can stay batched.
+func (source *TraceArchiveSource) PurgeTraceArchiveCore(ctx context.Context, candidates []archivesvc.Candidate, purgeTechnical func(context.Context, []archivesvc.Candidate, func([]string) ([]string, error)) error) error {
+	return source.purge(ctx, candidates, func(tx *sql.Tx, verified []archivesvc.Candidate) error {
+		interactionIDs := make([]any, 0, len(verified))
+		for _, candidate := range verified {
+			interactionIDs = append(interactionIDs, candidate.ID)
+		}
+		return purgeTechnical(ctx, verified, func(traceIDs []string) ([]string, error) {
+			return findSharedArchiveTraceIDs(ctx, tx, interactionIDs, traceIDs)
+		})
+	})
+}
+
+func findSharedArchiveTraceIDs(ctx context.Context, tx *sql.Tx, interactionIDs []any, traceIDs []string) ([]string, error) {
+	if len(traceIDs) == 0 {
+		return nil, nil
+	}
+	if len(interactionIDs) == 0 || len(interactionIDs) > archivesvc.MaxTraceArchiveCandidates {
+		return nil, archivesvc.ErrIncompleteCandidates
+	}
+	var shared []string
+	for batch := range slices.Chunk(traceIDs, 500) {
+		args := make([]any, 0, len(batch)+len(interactionIDs))
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		args = append(args, interactionIDs...)
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT trace_id FROM bkn_trace_operation_call_facts
+			WHERE trace_id IN (?`+strings.Repeat(",?", len(batch)-1)+`) AND interaction_id NOT IN (?`+strings.Repeat(",?", len(interactionIDs)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			shared = append(shared, id)
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return shared, nil
+}
+
+func (source *TraceArchiveSource) purge(ctx context.Context, candidates []archivesvc.Candidate, beforeDelete func(*sql.Tx, []archivesvc.Candidate) error) error {
 	var options *sql.TxOptions
-	if source.revisionInputs {
+	if source.revisionInputs || beforeDelete != nil {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
 	tx, err := source.store.db.BeginTx(ctx, options)
@@ -313,6 +343,7 @@ func (source *TraceArchiveSource) purge(ctx context.Context, candidates []archiv
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	verified := make([]archivesvc.Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		var id string
 		var version uint64
@@ -363,15 +394,21 @@ func (source *TraceArchiveSource) purge(ctx context.Context, candidates []archiv
 		if err := verifyFrozenSQLSource(candidate, version, currentIntegrity); err != nil {
 			return err
 		}
-		if beforeDelete != nil {
-			if err := beforeDelete(tx); err != nil {
-				return err
-			}
-		}
 		if source.revisionInputs {
 			if err := verifyRevisionArchiveForPurge(ctx, tx, id, candidate.Payload); err != nil {
 				return err
 			}
+		}
+		verified = append(verified, candidate)
+	}
+	if beforeDelete != nil && len(verified) != 0 {
+		if err := beforeDelete(tx, verified); err != nil {
+			return err
+		}
+	}
+	for _, candidate := range verified {
+		id := candidate.ID
+		if source.revisionInputs {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM bkn_trace_revision_inputs WHERE interaction_id=?`, id); err != nil {
 				return err
 			}
@@ -418,4 +455,28 @@ func verifyAnswerArtifactArchive(tx *sql.Tx, ctx context.Context, manifest *sess
 		return blocked
 	}
 	return nil
+}
+
+func (store *Store) LookupLinkedTraceIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	found := make(map[string]bool)
+	if len(ids) == 0 {
+		return found, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := store.db.QueryContext(ctx, `SELECT DISTINCT trace_id FROM bkn_trace_operation_call_facts WHERE trace_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		found[id] = true
+	}
+	return found, rows.Err()
 }

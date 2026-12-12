@@ -223,10 +223,24 @@ func (service *Service) count(ctx context.Context, kind observabilityvo.ArchiveK
 
 // Submit records an archive run and returns at once; the worker executes it.
 func (service *Service) Submit(ctx context.Context, kind observabilityvo.ArchiveKind) (RunView, error) {
+	return service.submitArchive(ctx, kind, time.Time{})
+}
+
+func (service *Service) submitArchive(ctx context.Context, kind observabilityvo.ArchiveKind, scheduleDay time.Time) (RunView, error) {
 	if !kind.Valid() {
 		return RunView{}, fmt.Errorf("invalid archive request")
 	}
 	return service.submit(ctx, kind, func(run *Run) error {
+		if !scheduleDay.IsZero() {
+			runs, _ := service.runStore()
+			last, found, err := runs.LatestRun(ctx, kind)
+			if err != nil {
+				return err
+			}
+			if found && !last.CreatedAt.Before(scheduleDay) {
+				return errArchiveAlreadyScheduled
+			}
+		}
 		if pending, err := service.hasIncompleteCleanup(ctx, kind); err != nil {
 			return err
 		} else if pending {

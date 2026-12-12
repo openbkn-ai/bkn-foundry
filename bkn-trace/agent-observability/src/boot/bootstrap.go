@@ -109,6 +109,14 @@ func NewApp() (_ *App, err error) {
 	openSearchConfig := conf.NewOpenSearchConfig()
 	evidenceConfig := conf.NewEvidenceConfig()
 	observabilityConfig := conf.NewObservabilityConfig()
+	archiveSchedule, err := conf.ReadArchiveSchedule()
+	if err != nil {
+		return nil, err
+	}
+	coldSpanConfig, err := conf.ReadColdSpanConfig()
+	if err != nil {
+		return nil, err
+	}
 	resolverConfig := conf.NewBusinessResolverConfig()
 	docs.SwaggerInfo.BasePath = APIBasePath
 
@@ -147,6 +155,9 @@ func NewApp() (_ *App, err error) {
 	coreConfig, err := conf.NewCoreConfig()
 	if err != nil {
 		return nil, err
+	}
+	if (archiveSchedule.Enabled() || coldSpanConfig.RetentionDays > 0) && coreConfig.Store != "mariadb" {
+		return nil, errors.New("scheduled archive requires a MariaDB core store")
 	}
 	kafkaConfig, err := conf.NewKafkaConsumerConfig()
 	if err != nil {
@@ -561,13 +572,20 @@ func NewApp() (_ *App, err error) {
 		BaseURL: observabilityConfig.ArchiveObjectStoreURL, StorageID: observabilityConfig.ArchiveObjectStorageID,
 		Prefix: observabilityConfig.ArchiveObjectPrefix,
 	})
+	var coldSpans *opensearchtraceaccess.ColdSpanStore
+	if coldSpanConfig.ReadEnabled {
+		coldSpans = opensearchtraceaccess.NewColdSpanStore(openSearchClient, openSearchConfig.TraceIndex, archiveObjectStore)
+		traceQueryService.SetColdSpanReader(coldSpans)
+	}
 	archiveSource := archivesvc.Router{}
 	if databaseStore, ok := sessionStore.(*mariadbsessionstore.Store); ok {
+		technical := opensearchtraceaccess.NewArchiveStore(openSearchClient, openSearchConfig.TraceIndex)
+		technical.SetColdSpanReader(coldSpans)
 		archiveSource.Trace = archivesvc.TraceBundleSource{
-			Core:      mariadbsessionstore.NewTraceArchiveSource(databaseStore),
-			Technical: opensearchtraceaccess.NewArchiveStore(openSearchClient, openSearchConfig.TraceIndex),
+			Core: mariadbsessionstore.NewTraceArchiveSource(databaseStore), Technical: technical,
 		}
 	}
+
 	if openSearchConfig.LogIndex != "" {
 		archiveSource.Log = opensearchconversationaudit.NewArchiveSource(openSearchClient, openSearchConfig.LogIndex)
 	}
@@ -626,6 +644,22 @@ func NewApp() (_ *App, err error) {
 		defer app.workers.Done()
 		archiveService.RunWorker(workerContext, 5*time.Second)
 	}()
+	if archiveSchedule.Enabled() {
+		app.workers.Add(1)
+		go func() {
+			defer app.workers.Done()
+			archiveService.RunSchedule(workerContext, archiveSchedule)
+		}()
+	}
+	if coldSpanConfig.RetentionDays > 0 {
+		linked := sessionStore.(*mariadbsessionstore.Store).LookupLinkedTraceIDs
+		locks := archiveStore.(archivesvc.KindLockStore)
+		app.workers.Add(1)
+		go func() {
+			defer app.workers.Done()
+			runColdSpanArchive(workerContext, coldSpans, linked, locks, coldSpanConfig.RetentionDays)
+		}()
+	}
 	if captureController != nil {
 		app.workers.Add(1)
 		go func() {

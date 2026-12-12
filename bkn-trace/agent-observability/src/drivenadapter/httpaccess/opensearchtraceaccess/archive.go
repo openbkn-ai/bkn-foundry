@@ -23,10 +23,15 @@ import (
 type ArchiveStore struct {
 	client *opensearch.Client
 	index  string
+	cold   *ColdSpanStore
 }
 
 func NewArchiveStore(client *opensearch.Client, index string) *ArchiveStore {
 	return &ArchiveStore{client: client, index: index}
+}
+
+func (store *ArchiveStore) SetColdSpanReader(cold *ColdSpanStore) {
+	store.cold = cold
 }
 
 type archiveSearchResponse struct {
@@ -181,6 +186,29 @@ func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.C
 		byTrace[source.TraceID] = append(byTrace[source.TraceID], hit.Source)
 		recordsByTrace[source.TraceID] = append(recordsByTrace[source.TraceID], document)
 	}
+	coldByTrace := map[string][]json.RawMessage{}
+	if store.cold != nil {
+		hotKeys := map[technicalSpanKey]bool{}
+		for _, sources := range byTrace {
+			for _, raw := range sources {
+				if key, valid := readTechnicalSpanKey(raw); valid {
+					hotKeys[key] = true
+				}
+			}
+		}
+		cold, err := store.readColdArchiveSpans(ctx, ids, hotKeys)
+		if errors.Is(err, ErrColdSpanBudget) {
+			return nil, archiveBudgetError(candidates, "technical_cold_read", coldReadBytes+1, coldReadBytes, true)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, raw := range cold {
+			key, _ := readTechnicalSpanKey(raw)
+			coldByTrace[key.TraceID] = append(coldByTrace[key.TraceID], raw)
+			bytesByTrace[key.TraceID] += len(raw) + 1
+		}
+	}
 	result := make([]archivesvc.Candidate, 0, len(candidates))
 	outputBytes := 0
 	for _, candidate := range candidates {
@@ -210,6 +238,15 @@ func (store *ArchiveStore) Enrich(ctx context.Context, candidates []archivesvc.C
 		for _, id := range ids {
 			technical = append(technical, byTrace[id]...)
 			records = append(records, recordsByTrace[id]...)
+		}
+		for _, id := range ids {
+			technical = append(technical, coldByTrace[id]...)
+		}
+		if len(technical) > len(records) {
+			payload["technical_cold_span_count"], err = json.Marshal(len(technical) - len(records))
+			if err != nil {
+				return nil, err
+			}
 		}
 		payload["technical_trace_ids"], err = json.Marshal(ids)
 		if err != nil {
@@ -261,8 +298,16 @@ func validFrozenTraceDocument(d opensearch.FrozenDocument) bool {
 }
 
 func (store *ArchiveStore) Purge(ctx context.Context, candidates []archivesvc.Candidate) error {
-	documents := make([]opensearch.FrozenDocument, 0)
-	seen := map[frozenDocumentKey]opensearch.FrozenDocument{}
+	return store.purge(ctx, candidates, nil)
+}
+
+func (store *ArchiveStore) PurgeArchiveBatch(ctx context.Context, candidates []archivesvc.Candidate, sharedTraceIDs func([]string) ([]string, error)) error {
+	return store.purge(ctx, candidates, sharedTraceIDs)
+}
+
+func (store *ArchiveStore) purge(ctx context.Context, candidates []archivesvc.Candidate, sharedTraceIDs func([]string) ([]string, error)) error {
+	var records []frozenTraceDocument
+	seen := map[frozenDocumentKey]frozenTraceDocument{}
 	// Validate every frozen candidate before making any destructive request.
 	for _, candidate := range candidates {
 		ids, err := traceIDs(candidate.Payload)
@@ -270,8 +315,9 @@ func (store *ArchiveStore) Purge(ctx context.Context, candidates []archivesvc.Ca
 			return err
 		}
 		var payload struct {
-			Records *[]opensearch.FrozenDocument `json:"technical_trace_records"`
-			Sources *[]json.RawMessage           `json:"technical_traces"`
+			Records   *[]opensearch.FrozenDocument `json:"technical_trace_records"`
+			Sources   *[]json.RawMessage           `json:"technical_traces"`
+			ColdCount int                          `json:"technical_cold_span_count"`
 		}
 		if err := json.Unmarshal(candidate.Payload, &payload); err != nil {
 			return fmt.Errorf("decode frozen technical trace cleanup: %w", err)
@@ -279,35 +325,54 @@ func (store *ArchiveStore) Purge(ctx context.Context, candidates []archivesvc.Ca
 		if len(ids) == 0 && payload.Records == nil && payload.Sources == nil {
 			continue
 		}
-		if payload.Records == nil || payload.Sources == nil || len(*payload.Records) != len(*payload.Sources) {
+		if payload.Records == nil || payload.Sources == nil || payload.ColdCount < 0 || len(*payload.Records) != len(*payload.Sources)-payload.ColdCount {
 			return fmt.Errorf("%w: technical trace cleanup requires frozen document metadata; legacy cleanup was not attempted", archivesvc.ErrIncompleteCandidates)
 		}
-		allowed := map[string]struct{}{}
+		allowed := make(map[string]bool, len(ids))
 		for _, id := range ids {
-			allowed[id] = struct{}{}
+			allowed[id] = true
 		}
-		for i, d := range *payload.Records {
+		for _, raw := range (*payload.Sources)[len(*payload.Records):] {
+			key, valid := readTechnicalSpanKey(raw)
+			if !valid || !allowed[key.TraceID] {
+				return archivesvc.ErrIncompleteCandidates
+			}
+		}
+		for i, doc := range *payload.Records {
 			var source struct {
 				TraceID string `json:"traceId"`
 			}
 			if json.Unmarshal((*payload.Sources)[i], &source) != nil {
-				return fmt.Errorf("%w: invalid frozen technical trace source", archivesvc.ErrIncompleteCandidates)
+				return fmt.Errorf("%w: invalid technical trace archive source", archivesvc.ErrIncompleteCandidates)
 			}
-			if _, ok := allowed[source.TraceID]; !ok || !validFrozenTraceDocument(d) {
+			if !allowed[source.TraceID] || !validFrozenTraceDocument(doc) {
 				return fmt.Errorf("%w: invalid frozen technical trace cleanup selection", archivesvc.ErrIncompleteCandidates)
 			}
-			key := frozenDocumentKey{d.Index, d.ID, d.Routing}
+			key := frozenDocumentKey{doc.Index, doc.ID, doc.Routing}
 			if previous, ok := seen[key]; ok {
-				if *previous.SeqNo != *d.SeqNo || *previous.PrimaryTerm != *d.PrimaryTerm {
+				if previous.TraceID != source.TraceID || *previous.Document.SeqNo != *doc.SeqNo || *previous.Document.PrimaryTerm != *doc.PrimaryTerm {
 					return fmt.Errorf("%w: conflicting frozen technical trace versions", archivesvc.ErrIncompleteCandidates)
 				}
 				continue
 			}
-			seen[key] = d
-			documents = append(documents, d)
+			record := frozenTraceDocument{Document: doc, TraceID: source.TraceID}
+			seen[key] = record
+			records = append(records, record)
 		}
 	}
-	return store.client.DeleteFrozenDocuments(ctx, documents)
+	var shared []string
+	if sharedTraceIDs != nil && len(records) != 0 {
+		ids := make(map[string]struct{})
+		for _, record := range records {
+			ids[record.TraceID] = struct{}{}
+		}
+		var err error
+		shared, err = sharedTraceIDs(sortedKeys(ids))
+		if err != nil {
+			return err
+		}
+	}
+	return store.deleteUnsharedFrozenDocuments(ctx, records, shared)
 }
 
 type archivePayload struct {

@@ -165,6 +165,14 @@ observability:
     ossGatewayURL: ""
     storageID: ""
     prefix: observability-archive
+    schedule:
+      # Opt in by data kind. Scheduled runs use the same cutoffs as manual runs.
+      logsEnabled: false
+      tracesEnabled: false
+      hourUTC: 2
+    coldSpans:
+      readEnabled: false
+      retentionDays: 0
     logLimits:
       maxCandidates: 10000
       maxPayloadBytes: 10485760
