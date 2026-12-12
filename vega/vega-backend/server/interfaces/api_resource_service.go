@@ -10,6 +10,9 @@ import "context"
 //
 //go:generate mockgen -source ../interfaces/api_resource_service.go -destination ../interfaces/mock/mock_api_resource_service.go
 type APIResourceService interface {
+	// Preview uses an authorized draft to sample an upstream API without touching Resource storage.
+	// Current is nil for a create draft and private saved metadata for an edit draft.
+	Preview(ctx context.Context, current *Resource, req *ResourceRequest) (*ResourcePreview, error)
 	// PrepareCreate 接受 Core 已分配标识和审计字段的候选对象，返回验证通过的存储副本。
 	PrepareCreate(ctx context.Context, candidate *Resource, req *ResourceRequest) (*Resource, error)
 	// PrepareUpdate 接受已加载的存储对象，完成 API 权限、验证及保护后返回存储副本。

@@ -243,17 +243,23 @@ paths:
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
         草稿直接引用的所有来源均须属于草稿的 `catalog_id`，调用方须拥有来源的 `query_data` 权限。
         `derived` 接受一个物理 Table 或 Index；`query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
-        不支持预览的类别返回 400，逻辑视图扩展未安装时返回 501。
+        API 草稿使用 `category=api` 和 `api_effect_type=read`。服务端通过目标 Catalog 执行一次有界读取。
+        新建草稿需要 Catalog 的 `resource_manage`，编辑草稿携带资源 `id` 并需要该资源的 `modify` 和 `query_data`。
+        `api_definition.response`、响应 JSON Schema 和资源 `schema_definition` 可以省略，服务端根据样例提出候选。
+        编辑草稿省略整个 `api_definition` 时使用已存请求；提交替换定义时按资源写入规则提供所需变量。
+        可通过 `validation` 传入单页样例条件和分页。作者可在观察到的状态项中设置 `result_rows` 后再次预览，
+        空字符串表示响应根节点。
+        不支持预览的类别返回 400，对应扩展未安装时返回 501。
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [catalog_id, category, logical_type, logical_view_definition]
+              required: [catalog_id, category]
               properties:
                 catalog_id: {type: string, minLength: 1}
-                category: {const: logical_view}
+                category: {type: string, enum: [logical_view, api]}
                 logical_type: {type: string, enum: [derived, query, composite]}
                 logical_view_definition: {type: object}
                 id: {type: string, description: 编辑中的资源 ID}
@@ -261,24 +267,69 @@ paths:
                 description: {type: string}
                 tags: {type: array, items: {type: string}}
                 enabled: {type: boolean}
+                api_effect_type: {const: read}
+                api_definition:
+                  $ref: "#/components/schemas/APIDefinition"
+                validation:
+                  $ref: "#/components/schemas/APIResourceValidation"
                 schema_definition:
-                  description: 衍生视图的字段映射。自定义 SQL 查询视图和复合视图省略或传 null。
+                  description: 衍生视图必填字段映射，API 草稿可省略以推导字段。自定义 SQL 查询视图和复合视图省略或传 null。
+                  type: [array, "null"]
+                  items:
+                    $ref: "#/components/schemas/Property"
                 expected_update_time:
                   type: integer
                   format: int64
                   description: 草稿可携带的版本字段，乐观并发校验在保存时执行。
-              oneOf:
-                - $ref: "#/components/schemas/DerivedViewFields"
-                - $ref: "#/components/schemas/SQLQueryViewFields"
-                - $ref: "#/components/schemas/CompositeViewFields"
               if:
                 properties:
-                  logical_type: {enum: [query, composite]}
+                  category: {const: logical_view}
               then:
                 additionalProperties: true
+                required: [logical_type, logical_view_definition]
+                oneOf:
+                  - $ref: "#/components/schemas/DerivedViewFields"
+                  - $ref: "#/components/schemas/SQLQueryViewFields"
+                  - $ref: "#/components/schemas/CompositeViewFields"
+                if:
+                  properties:
+                    logical_type: {enum: [query, composite]}
+                then:
+                  additionalProperties: true
+                  properties:
+                    schema_definition: {type: "null"}
+              else:
+                additionalProperties: true
+                required: [api_effect_type]
                 properties:
-                  schema_definition: {type: "null"}
+                  api_definition:
+                    type: [object, "null"]
+                    additionalProperties: true
+                    required: [request]
+                    properties:
+                      request:
+                        type: object
+                        additionalProperties: true
+                        required: [method, path]
+                        properties:
+                          method: {type: string, minLength: 1}
+                          path: {type: string, minLength: 1}
+                if:
+                  not: {required: [id]}
+                then:
+                  additionalProperties: true
+                  required: [api_definition]
+                  properties:
+                    api_definition: {type: object}
             examples:
+              apiResource:
+                summary: 根据订单 API 的响应推导字段和映射
+                value:
+                  catalog_id: sales-api
+                  category: api
+                  api_effect_type: read
+                  api_definition:
+                    request: {method: GET, path: orders}
               derivedView:
                 summary: 预览带固定过滤的订单投影
                 value:
@@ -321,7 +372,9 @@ paths:
                           - {source_field: order_no, output_field: order_id}
       responses:
         "200":
-          description: 草稿的字段定义和最多 20 行样例。零行时仍返回字段定义。
+          description: |
+            草稿的字段定义和最多 20 行样例。API 预览额外返回观察状态和候选契约，
+            路径不明确或样例不足时字段列表可能为空。作者确认后用既有资源接口保存。
           content:
             application/json:
               schema:
@@ -330,7 +383,6 @@ paths:
                 properties:
                   schema_definition:
                     type: array
-                    minItems: 1
                     items:
                       allOf:
                         - $ref: "#/components/schemas/Property"
@@ -340,6 +392,45 @@ paths:
                     type: array
                     maxItems: 20
                     items: {type: object}
+                  api_definition:
+                    description: API 预览推导的响应定义，只包含响应部分。
+                    type: object
+                    required: [response]
+                    properties:
+                      response:
+                        type: object
+                        required: [content_type, statuses]
+                        properties:
+                          content_type: {type: string}
+                          statuses:
+                            type: object
+                            additionalProperties:
+                              type: object
+                              properties:
+                                description: {type: string}
+                                schema: {type: [object, boolean]}
+                                result_rows: {type: string}
+                                result_total: {type: string}
+                  api_preview:
+                    description: API 预览观察结果及下一步操作。
+                    type: object
+                    required: [status_code, content_type, state]
+                    properties:
+                      status_code: {type: integer}
+                      content_type: {type: string}
+                      state:
+                        type: string
+                        enum: [ready, choose_result_rows, provide_schema]
+                        description: 候选可确认、需要选择行路径，或需要提供字段定义。
+                      result_rows_candidates:
+                        type: array
+                        items: {type: string}
+                if:
+                  not: {required: [api_preview]}
+                then:
+                  additionalProperties: true
+                  properties:
+                    schema_definition: {minItems: 1}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -362,6 +453,18 @@ paths:
           $ref: "#/components/responses/InternalServerError"
         "501":
           description: 当前服务未安装该草稿类别所需的预览扩展。
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "502":
+          description: API 预览的上游调用失败或响应无法解析。
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
+        "504":
+          description: API 预览的上游调用超时。
           content:
             application/json:
               schema:

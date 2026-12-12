@@ -2764,6 +2764,21 @@ func (mr *MockAPIConnectorMockRecorder) Ping(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ping", reflect.TypeOf((*MockAPIConnector)(nil).Ping), ctx)
 }
 
+// Preview mocks base method.
+func (m *MockAPIConnector) Preview(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourcePreview, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Preview", ctx, resource, params)
+	ret0, _ := ret[0].(*interfaces.ResourcePreview)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Preview indicates an expected call of Preview.
+func (mr *MockAPIConnectorMockRecorder) Preview(ctx, resource, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockAPIConnector)(nil).Preview), ctx, resource, params)
+}
+
 // SetEnabled mocks base method.
 func (m *MockAPIConnector) SetEnabled(arg0 bool) {
 	m.ctrl.T.Helper()

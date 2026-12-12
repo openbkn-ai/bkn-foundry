@@ -110,15 +110,19 @@ func (rs *resourceService) Preview(ctx context.Context, req *interfaces.Resource
 	if req == nil || strings.TrimSpace(req.CatalogID) == "" {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_CatalogID)
 	}
-	if req.Category != interfaces.ResourceCategoryLogicalView {
+	switch req.Category {
+	case interfaces.ResourceCategoryAPI:
+		return rs.previewAPIResource(ctx, req)
+	case interfaces.ResourceCategoryLogicalView:
+		service := GetLogicalViewService()
+		if service == nil {
+			return nil, logicalViewServiceUnavailable(ctx)
+		}
+		return service.PreviewLogicalView(ctx, req)
+	default:
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
 			WithErrorDetails("resource category does not support draft preview")
 	}
-	service := GetLogicalViewService()
-	if service == nil {
-		return nil, logicalViewServiceUnavailable(ctx)
-	}
-	return service.PreviewLogicalView(ctx, req)
 }
 
 // Create creates a new Resource.
