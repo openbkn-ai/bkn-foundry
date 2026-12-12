@@ -25,6 +25,7 @@ var knVersionZhCN = i18n.I18nMessages{
 		"BknBackend.KNVersion.VersionNotDeprecatable": "只有历史版本可以废止。",
 		"BknBackend.KNVersion.VersionProtected":       "运行版本与草稿的来源版本不能清理。",
 		"BknBackend.KNVersion.IdempotencyKeyReused":   "该 Idempotency-Key 已用于其他操作或其他版本。",
+		"BknBackend.KNVersion.OperationNotFound":      "未找到该版本操作：它可能已结束超过一小时，或服务已重启。请查看版本状态确认结果。",
 		"BknBackend.KNVersion.InvalidParameter":       "版本请求参数不合法，请查看错误详情。",
 		"BknBackend.KNVersion.InternalError":          "版本管理内部错误。请重试；若问题持续，请联系管理员。",
 	},

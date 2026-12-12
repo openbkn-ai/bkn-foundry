@@ -25,6 +25,7 @@ var knVersionEnUS = i18n.I18nMessages{
 		"BknBackend.KNVersion.VersionNotDeprecatable": "Only a history version can be deprecated.",
 		"BknBackend.KNVersion.VersionProtected":       "The running version and the version the draft is based on cannot be purged.",
 		"BknBackend.KNVersion.IdempotencyKeyReused":   "The Idempotency-Key was already used for a different operation or version.",
+		"BknBackend.KNVersion.OperationNotFound":      "The version operation was not found: it may have ended more than an hour ago, or the service restarted. Check the versioning state for its result.",
 		"BknBackend.KNVersion.InvalidParameter":       "Invalid version request parameter. Check the error details.",
 		"BknBackend.KNVersion.InternalError":          "Internal error in knowledge network versioning. Try again; contact an administrator if the problem persists.",
 	},

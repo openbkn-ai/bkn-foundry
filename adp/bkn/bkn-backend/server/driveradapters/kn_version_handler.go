@@ -37,6 +37,7 @@ func (r *restHandler) registerKNVersionRoutes(apiV1 *gin.RouterGroup) {
 	}{
 		{http.MethodPost, "/versioning", r.enableKNVersioning},
 		{http.MethodGet, "/versioning", r.getKNVersioning},
+		{http.MethodGet, "/versioning/operations/:key", r.getKNVersionOperation},
 		{http.MethodGet, "/versions", r.listKNVersions},
 		{http.MethodPost, "/versions", r.publishKNVersion},
 		{http.MethodGet, "/versions/events", r.listKNVersionEvents},
@@ -137,12 +138,11 @@ func (r *restHandler) enableKNVersioning(c *gin.Context, ctx context.Context) {
 	if req.IdempotencyKey, ok = idempotencyKey(c); !ok {
 		return
 	}
-	state, err := r.kvs.Enable(ctx, c.Param("kn_id"), &req)
-	if err != nil {
-		replyKNVersionError(c, err)
-		return
-	}
-	rest.ReplyOK(c, http.StatusCreated, state)
+	knID := c.Param("kn_id")
+	r.replyKNVersionOperation(c, ctx, req.IdempotencyKey, func(ctx context.Context) knVersionOutcome {
+		state, err := r.kvs.Enable(ctx, knID, &req)
+		return knVersionOutcome{status: http.StatusCreated, body: state, err: err}
+	})
 }
 
 func (r *restHandler) buildKNDraftIndex(c *gin.Context, ctx context.Context) {
@@ -228,12 +228,11 @@ func (r *restHandler) publishKNVersion(c *gin.Context, ctx context.Context) {
 	if req.IdempotencyKey, ok = idempotencyKey(c); !ok {
 		return
 	}
-	result, err := r.kvs.Publish(ctx, c.Param("kn_id"), &req)
-	if err != nil {
-		replyKNVersionError(c, err)
-		return
-	}
-	rest.ReplyOK(c, http.StatusCreated, result)
+	knID := c.Param("kn_id")
+	r.replyKNVersionOperation(c, ctx, req.IdempotencyKey, func(ctx context.Context) knVersionOutcome {
+		result, err := r.kvs.Publish(ctx, knID, &req)
+		return knVersionOutcome{status: http.StatusCreated, body: result, err: err}
+	})
 }
 
 func (r *restHandler) activateKNVersion(c *gin.Context, ctx context.Context) {
