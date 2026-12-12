@@ -79,7 +79,7 @@ func TestBuildCatalogSemanticUnderstandingInput(t *testing.T) {
 				Description:      "订单统计逻辑视图",
 				Status:           interfaces.ResourceStatusActive,
 				Category:         interfaces.ResourceCategoryLogicalView,
-				LogicalViewDefinition:  []*interfaces.LogicalViewDefinitionNode{{ID: "hidden"}},
+				LogicalViewDefinition:  json.RawMessage(`[{"id":"hidden"}]`),
 			},
 			{
 				ID:               "resource-1",

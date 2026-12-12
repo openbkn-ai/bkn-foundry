@@ -68,13 +68,14 @@ paths:
         最新响应的 `paging.next_cursor` 续页，末页的 `paging.next_cursor` 为 null。
         续页请求的账号 ID 和类型须与创建游标时记录的账号一致，否则返回 403。
 
-        逻辑视图的数据查询和续页都校验直接来源与展开后的底层来源是否属于视图的 `catalog_id`。
-        跨目录视图的查询会被拒绝，包括已保存的旧定义。将定义改为本目录来源并保存后可重新查询。
+        逻辑视图的数据查询和续页都校验直接来源是否属于视图的 `catalog_id`。自定义 SQL 查询视图
+        和复合视图的每个来源须为可在源库执行 SQL 的物理表（`category=table`）。服务端拒绝查询
+        来源跨目录或类别不受支持的视图。将定义改为本目录内符合要求的来源并保存后可重新查询。
 
         - 普通资源数据游标在成功取页后换发，重用已消费的游标返回 404。同一游标有请求正在执行时，
           并发续页返回 409 `VegaBackend.Query.CursorInUse`。正在执行的请求成功后，使用其返回的新游标。
           请求失败且原游标仍有效时，可用原游标重试。原游标失效且拿不到成功响应时，从首屏重新查询。
-        - 自定义 SQL 查询视图沿用 SQL 读会话的游标。还有下一页时，响应返回同一个游标值。
+        - 自定义 SQL 查询视图和复合视图沿用 SQL 读会话的游标。还有下一页时，响应返回同一个游标值。
           每次成功取页都会推进会话，再次提交同一游标会读取下一页。同一游标有请求正在执行时，
           并发续页返回 409 `VegaBackend.Query.CursorInUse`。
           客户端应顺序续页。如果上次请求的结果丢失且无法确认读取位置，从首屏重新查询。
@@ -392,9 +393,9 @@ components:
         因此同时满足多个条件时，以列表中靠前的条件为准。元数据不可用时，调用方应
         重新探查并刷新资源字段；`missing` 资源还需要先恢复源端对象。
 
-        自定义 SQL 查询视图开始执行前发现资源版本已变化，或续页时发现游标所绑定的资源或版本不匹配，
+        自定义 SQL 查询视图或复合视图开始执行前发现资源版本已变化，或续页时发现游标所绑定的资源或版本不匹配，
         返回 409 `VegaBackend.Query.CursorResourceChanged`。需要重新发起查询。
-        自定义 SQL 查询视图续页时发现来源跨目录，返回 409 `VegaBackend.Query.ExecuteFailed` 并终止游标会话。
+        自定义 SQL 查询视图或复合视图续页时发现底层 SQL 表跨目录，返回 409 `VegaBackend.Query.ExecuteFailed` 并终止游标会话。
         将视图定义改为本目录来源并保存后，从首屏重新查询。
       content:
         application/json:
@@ -595,7 +596,7 @@ components:
           description: |
             Binary 字段的返回形式。省略时按 `metadata` 处理并返回字节长度；`content` 返回
             Base64 编码内容与字节长度。cursor 续页不得重复传递。
-            自定义 SQL 查询视图的 Oracle `LONG RAW` 输出列使用 `metadata` 模式时返回 400。
+            自定义 SQL 查询视图和复合视图的 Oracle `LONG RAW` 输出列使用 `metadata` 模式时返回 400。
           type: string
           enum: [metadata, content]
           default: metadata
@@ -613,7 +614,7 @@ components:
           $ref: "#/components/schemas/Aggregation"
         group_by:
           description: |
-            自定义 SQL 查询视图支持按公开字段分组，传入 `group_by.calendar_interval` 时返回 HTTP 400。
+            自定义 SQL 查询视图和复合视图支持按公开字段分组，传入 `group_by.calendar_interval` 时返回 HTTP 400。
             索引分组使用同一 PIT 的 composite 分页，保留 NULL/缺失键及多维 NULL 组合，
             输出真正的 JSON null；空字符串、0、-1 和字符串 "NULL" 保持独立。
             所有索引分组都要求源端支持 OpenSearch PIT 创建、搜索及关闭 API，
@@ -640,7 +641,7 @@ components:
           items:
             $ref: "#/components/schemas/GroupByItem"
         having:
-          description: 自定义 SQL 查询视图传入此参数时返回 HTTP 400。
+          description: 自定义 SQL 查询视图和复合视图传入此参数时返回 HTTP 400。
           $ref: "#/components/schemas/HavingClause"
     SortField:
       type: object
@@ -744,7 +745,7 @@ components:
           description: |
             文档条目。table、index 等外部数据源已声明的 `json` 字段以普通字符串返回，
             包括 table 本地索引查询。字段类型元数据仍为 `json`。
-            表源及 自定义 SQL 查询视图的 JSON 列在明细、分组和聚合结果中统一将顶层 JSON null
+            表源、自定义 SQL 查询视图和复合视图的 JSON 列在明细、分组和聚合结果中统一将顶层 JSON null
             与 SQL NULL 返回为 null。带引号的 JSON 字符串 "null" 和空字符串保留原有内容。
             分组在源端完成。两个分组键可以在响应中同为 null，各自的行和计数仍保留。
             除上述空值归一化外，源端 JSON 文本不转换为对象、数组或数值。

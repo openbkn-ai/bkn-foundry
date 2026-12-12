@@ -22,10 +22,16 @@ import (
 
 // ValidateCreateResourceRequest 统一校验创建请求及当前允许手动创建的资源类别。
 func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
-	if err := ValidateResourceRequest(ctx, req); err != nil {
+	if err := validateResourceRequestBase(ctx, req); err != nil {
 		return err
 	}
 	if err := validateCreateResourceCategory(ctx, req.Category); err != nil {
+		return err
+	}
+	if err := validateResourceCatalogID(ctx, req.CatalogID); err != nil {
+		return err
+	}
+	if err := validateResourceRequestSchema(ctx, req); err != nil {
 		return err
 	}
 	if req.Category == interfaces.ResourceCategoryAPI && (req.APIEffectType != interfaces.APIEffectRead || req.APIDefinition == nil || len(req.SchemaDefinition) == 0) {
@@ -42,10 +48,30 @@ func ValidateUpdateResourceRequest(ctx context.Context, req *interfaces.Resource
 			WithErrorDetails(fmt.Sprintf("path id %q != body id %q", pathID, req.ID))
 	}
 	req.ID = pathID
-	if err := ValidateResourceRequest(ctx, req); err != nil {
+	if err := validateResourceRequestBase(ctx, req); err != nil {
+		return err
+	}
+	if err := validateResourceCatalogID(ctx, req.CatalogID); err != nil {
+		return err
+	}
+	if req.Category == "" {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
+			WithErrorDetails("category is required")
+	}
+	if err := validateResourceCategoryQueryParam(ctx, req.Category); err != nil {
+		return err
+	}
+	if err := validateResourceRequestSchema(ctx, req); err != nil {
 		return err
 	}
 	return validateExpectedUpdateTime(ctx, req.ExpectedUpdateTime)
+}
+
+func validateResourceCatalogID(ctx context.Context, catalogID string) error {
+	if strings.TrimSpace(catalogID) == "" {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_CatalogID)
+	}
+	return nil
 }
 
 func ValidateResourceRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
@@ -72,23 +98,11 @@ func validateResourceRequestBase(ctx context.Context, req *interfaces.ResourceRe
 }
 
 func validateResourceRequestSchema(ctx context.Context, req *interfaces.ResourceRequest) error {
-	if req.Category != interfaces.ResourceCategoryLogicalView && (req.LogicalType != "" || req.LogicalViewDefinition != nil) {
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-			WithErrorDetails("logical view definition fields are only accepted for logical view resources")
-	}
-	if req.Category != interfaces.ResourceCategoryAPI && (req.APIEffectType != "" || req.APIDefinition != nil) {
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-			WithErrorDetails("API definition fields are only accepted for API resources")
-	}
-	if req.Category != interfaces.ResourceCategoryAPI && req.Validation != nil {
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-			WithErrorDetails("validation is only accepted for API resources")
-	}
 	switch req.Category {
 	case interfaces.ResourceCategoryAPI:
-		if req.APIEffectType != "" && req.APIEffectType != interfaces.APIEffectRead || req.IndexConfig != nil {
+		if req.APIEffectType != "" && req.APIEffectType != interfaces.APIEffectRead {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-				WithErrorDetails("API resource effect, category fields or local-index configuration are invalid")
+				WithErrorDetails("API resource effect type is invalid")
 		}
 		return validateSchemaProperties(ctx, req.SchemaDefinition, false)
 	case interfaces.ResourceCategoryLogicalView:

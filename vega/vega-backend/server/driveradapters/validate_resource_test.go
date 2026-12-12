@@ -36,8 +36,16 @@ func (*validatingViewService) QueryWithPaging(context.Context, *interfaces.Resou
 	return nil, errors.New("query is not expected")
 }
 
-func (*validatingViewService) PreviewQueryView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (*validatingViewService) PreviewLogicalView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
 	return nil, errors.New("preview is not expected")
+}
+
+func (*validatingViewService) DescribeLogicalView(*interfaces.Resource) interfaces.LogicalViewDetail {
+	return interfaces.LogicalViewDetail{}
+}
+
+func (*validatingViewService) LogicalViewChangedForBuild(*interfaces.Resource, *interfaces.PreparedLogicalView) bool {
+	return false
 }
 
 func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {

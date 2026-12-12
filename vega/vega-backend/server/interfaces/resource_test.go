@@ -51,56 +51,6 @@ func TestResourceLocalStateJSON(t *testing.T) {
 	}
 }
 
-func TestDerivedLogicalViewDefinitionJSON(t *testing.T) {
-	precise, err := DecodeDerivedLogicalViewDefinition(map[string]any{
-		"source_resource_id": "source",
-		"filter_condition":   map[string]any{"value": json.Number("9007199254740993")},
-	})
-	if err != nil {
-		t.Fatalf("decode precise filter: %v", err)
-	}
-	condition := precise.FilterCondition.(map[string]any)
-	if condition["value"] != json.Number("9007199254740993") {
-		t.Fatalf("filter value lost precision: %v", condition["value"])
-	}
-	var request ResourceRequest
-	err = json.Unmarshal([]byte(`{"category":"logical_view","logical_view_definition":{"source_resource_id":"source","distinct":false}}`), &request)
-	if err != nil {
-		t.Fatalf("decode generic definition: %v", err)
-	}
-	if definition, err := DecodeDerivedLogicalViewDefinition(request.LogicalViewDefinition); err != nil || definition == nil || definition.SourceResourceID != "source" {
-		t.Fatalf("expected derived definition to ignore distinct: definition=%+v, err=%v", definition, err)
-	}
-	if err := jsoncodec.Unmarshal([]byte(`{"logical_view_definition":{"source_resource_id":"source","distinct":false}}`), &request); err != nil {
-		t.Fatalf("decode generic definition: %v", err)
-	}
-	if definition, err := DecodeDerivedLogicalViewDefinition(request.LogicalViewDefinition); err != nil || definition == nil || definition.SourceResourceID != "source" {
-		t.Fatalf("expected derived conversion to ignore distinct: definition=%+v, err=%v", definition, err)
-	}
-	if _, err := DecodeDerivedLogicalViewDefinition([]any{map[string]any{"type": "resource"}}); err == nil {
-		t.Fatal("derived conversion must reject composite arrays")
-	}
-	for _, raw := range []any{
-		map[string]any{},
-		map[string]any{"source_resource_id": ""},
-		map[string]any{"source_resource_id": "  "},
-		map[string]any{"source_resource_id": false, "distinct": false},
-	} {
-		if _, err := DecodeDerivedLogicalViewDefinition(raw); err == nil {
-			t.Fatalf("derived conversion must reject missing or invalid source_resource_id: %#v", raw)
-		}
-	}
-	err = json.Unmarshal([]byte(`{"category":"logical_view","logical_view_definition":{"source_resource_id":"source"}}`), &request)
-	definition, decodeErr := DecodeDerivedLogicalViewDefinition(request.LogicalViewDefinition)
-	if err != nil || decodeErr != nil || definition.SourceResourceID != "source" {
-		t.Fatalf("decode derived definition: definition=%+v, err=%v", request.LogicalViewDefinition, err)
-	}
-	encoded, err := json.Marshal(&Resource{LogicalViewDefinition: request.LogicalViewDefinition})
-	if err != nil || !strings.Contains(string(encoded), `"logical_view_definition":{"source_resource_id":"source"}`) {
-		t.Fatalf("encode derived definition: %s, err=%v", encoded, err)
-	}
-}
-
 func TestResourceSummaryJSONOmitsScale(t *testing.T) {
 	typ := reflect.TypeOf(ResourceSummary{})
 	for i := 0; i < typ.NumField(); i++ {

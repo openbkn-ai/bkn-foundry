@@ -40,8 +40,16 @@ func (viewService *queryViewService) QueryWithPaging(_ context.Context, resource
 	return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": "row-1"}}, Paging: &interfaces.PagingResponse{}}, nil
 }
 
-func (*queryViewService) PreviewQueryView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (*queryViewService) PreviewLogicalView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
 	return nil, errors.New("preview is not expected")
+}
+
+func (*queryViewService) DescribeLogicalView(*interfaces.Resource) interfaces.LogicalViewDetail {
+	return interfaces.LogicalViewDetail{}
+}
+
+func (*queryViewService) LogicalViewChangedForBuild(*interfaces.Resource, *interfaces.PreparedLogicalView) bool {
+	return false
 }
 
 func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.QueryFormat, _ any, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {

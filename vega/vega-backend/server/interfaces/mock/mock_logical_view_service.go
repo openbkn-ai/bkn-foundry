@@ -79,6 +79,34 @@ func (m *MockLogicalViewService) EXPECT() *MockLogicalViewServiceMockRecorder {
 	return m.recorder
 }
 
+// DescribeLogicalView mocks base method.
+func (m *MockLogicalViewService) DescribeLogicalView(view *interfaces.Resource) interfaces.LogicalViewDetail {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DescribeLogicalView", view)
+	ret0, _ := ret[0].(interfaces.LogicalViewDetail)
+	return ret0
+}
+
+// DescribeLogicalView indicates an expected call of DescribeLogicalView.
+func (mr *MockLogicalViewServiceMockRecorder) DescribeLogicalView(view any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DescribeLogicalView", reflect.TypeOf((*MockLogicalViewService)(nil).DescribeLogicalView), view)
+}
+
+// LogicalViewChangedForBuild mocks base method.
+func (m *MockLogicalViewService) LogicalViewChangedForBuild(current *interfaces.Resource, prepared *interfaces.PreparedLogicalView) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LogicalViewChangedForBuild", current, prepared)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// LogicalViewChangedForBuild indicates an expected call of LogicalViewChangedForBuild.
+func (mr *MockLogicalViewServiceMockRecorder) LogicalViewChangedForBuild(current, prepared any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LogicalViewChangedForBuild", reflect.TypeOf((*MockLogicalViewService)(nil).LogicalViewChangedForBuild), current, prepared)
+}
+
 // Prepare mocks base method.
 func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	m.ctrl.T.Helper()
@@ -109,19 +137,19 @@ func (mr *MockLogicalViewServiceMockRecorder) PrepareQuerySources(ctx, format, q
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareQuerySources", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareQuerySources), ctx, format, query, resources)
 }
 
-// PreviewQueryView mocks base method.
-func (m *MockLogicalViewService) PreviewQueryView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+// PreviewLogicalView mocks base method.
+func (m *MockLogicalViewService) PreviewLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PreviewQueryView", ctx, req)
+	ret := m.ctrl.Call(m, "PreviewLogicalView", ctx, req)
 	ret0, _ := ret[0].(*interfaces.ResourcePreview)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// PreviewQueryView indicates an expected call of PreviewQueryView.
-func (mr *MockLogicalViewServiceMockRecorder) PreviewQueryView(ctx, req any) *gomock.Call {
+// PreviewLogicalView indicates an expected call of PreviewLogicalView.
+func (mr *MockLogicalViewServiceMockRecorder) PreviewLogicalView(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PreviewQueryView", reflect.TypeOf((*MockLogicalViewService)(nil).PreviewQueryView), ctx, req)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PreviewLogicalView", reflect.TypeOf((*MockLogicalViewService)(nil).PreviewLogicalView), ctx, req)
 }
 
 // QueryWithPaging mocks base method.

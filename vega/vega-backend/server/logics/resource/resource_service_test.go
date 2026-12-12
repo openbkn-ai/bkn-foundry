@@ -865,9 +865,9 @@ func TestResourceUpdateUsesFeatureSemanticsForEverySupportedCategory(t *testing.
 func TestValidateResourceUpdateScopeRejectsLogicTypeChange(t *testing.T) {
 	resource := &interfaces.Resource{
 		CatalogID: "catalog-1", Category: interfaces.ResourceCategoryLogicalView,
-		LogicalType: interfaces.LogicalType_Derived,
+		LogicalType: "derived",
 	}
-	for _, logicalType := range []string{"", interfaces.LogicalType_Composite} {
+	for _, logicalType := range []string{"", "composite"} {
 		changed, _, err := (&resourceService{}).validateResourceUpdateScope(context.Background(), resource,
 			&interfaces.ResourceRequest{
 				CatalogID: "catalog-1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: logicalType,
@@ -1304,19 +1304,14 @@ func TestValidateKeywordConfig(t *testing.T) {
 }
 
 func TestJSONNumbersEqual(t *testing.T) {
-	stored := map[string]any{
+	stored := json.RawMessage(`{"source_resource_id":"source-1","filter_condition":{"operation":"eq","value":1}}`)
+	prepared := map[string]any{
 		"source_resource_id": "source-1",
-		"filter_condition":   map[string]any{"operation": "eq", "value": float64(1)},
-	}
-	prepared := &interfaces.DerivedLogicalViewDefinition{
-		SourceResourceID: "source-1",
-		FilterCondition:  map[string]any{"operation": "eq", "value": json.Number("1.0")},
+		"filter_condition":   map[string]any{"operation": "eq", "value": json.Number("1.0")},
 	}
 	assert.True(t, common.JSONNumbersEqual(stored, prepared))
-	assert.False(t, common.JSONNumbersEqual(stored, &interfaces.DerivedLogicalViewDefinition{
-		SourceResourceID: "source-2",
-		FilterCondition:  prepared.FilterCondition,
-	}))
+	prepared["source_resource_id"] = "source-2"
+	assert.False(t, common.JSONNumbersEqual(stored, prepared))
 	assert.False(t, common.JSONNumbersEqual(
 		map[string]any{"filter_condition": map[string]any{"value": json.Number("9007199254740993")}},
 		map[string]any{"filter_condition": map[string]any{"value": json.Number("9007199254740992")}},
@@ -1546,25 +1541,27 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 
 func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 	for _, internal := range []bool{false, true} {
-		for _, missingMetadata := range []bool{false, true} {
-			t.Run(map[bool]string{false: "user", true: "internal"}[internal]+map[bool]string{false: " invalid schema", true: " missing snapshot"}[missingMetadata], func(t *testing.T) {
+		for _, missingSchema := range []bool{false, true} {
+			t.Run(map[bool]string{false: "user", true: "internal"}[internal]+map[bool]string{false: " invalid schema", true: " missing schema"}[missingSchema], func(t *testing.T) {
 				view := vmock.NewMockLogicalViewService(gomock.NewController(t))
 				previous := GetLogicalViewService()
 				SetLogicalViewService(view)
 				t.Cleanup(func() { SetLogicalViewService(previous) })
+				prepareError := httperrors.NewHTTPError(t.Context(), http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
+					WithErrorDetails("schema_definition is required")
 				view.EXPECT().Prepare(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
 					assert.Nil(t, req.SourceMetadata)
-					prepared := &interfaces.PreparedLogicalView{
-						LogicalType: interfaces.LogicalType_Derived,
+					if missingSchema {
+						return nil, prepareError
+					}
+					return &interfaces.PreparedLogicalView{
+						LogicalType: "derived",
+						Definition:  json.RawMessage(`{"source_resource_id":"source-id"}`),
 						SchemaDefinition: []*interfaces.Property{{Name: "body", Features: []interfaces.PropertyFeature{
 							{FeatureName: "first", FeatureType: interfaces.PropertyFeatureType_Keyword},
 							{FeatureName: "second", FeatureType: interfaces.PropertyFeatureType_Keyword},
 						}}},
-					}
-					if !missingMetadata {
-						prepared.SourceMetadata = map[string]any{"source_resource": map[string]any{"id": "source-id"}}
-					}
-					return prepared, nil
+					}, nil
 				})
 				rs, _, _, _, _, _, _ := newTestService(t)
 				req := &interfaces.ResourceRequest{CatalogID: "cat1", ID: "", Category: interfaces.ResourceCategoryLogicalView, SourceMetadata: map[string]any{"injected": true}}
@@ -1578,11 +1575,10 @@ func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 				assert.Nil(t, got)
 				var failure *httperrors.HTTPError
 				require.ErrorAs(t, err, &failure)
-				if missingMetadata {
-					assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
-				} else {
-					assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+				if missingSchema {
+					assert.ErrorIs(t, err, prepareError)
 				}
+				assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 			})
 		}
 	}
@@ -1625,6 +1621,11 @@ func TestResourceServiceCreate(t *testing.T) {
 				if outcome == "explicit source identifier" || outcome == "explicit resource ID" {
 					req.SourceIdentifier = "client-source"
 				}
+				req.Schema = "client-schema"
+				req.SourceMetadata = map[string]any{"client": true}
+				req.IndexConfig = &interfaces.ResourceIndexConfig{}
+				req.LogicalType = "foreign-type"
+				req.LogicalViewDefinition = map[string]any{"foreign": true}
 				req.APIDefinition.Variables = map[string]interfaces.CatalogVariable{"credential": {Value: "fixture-private-value", Sensitive: true}}
 				cs.EXPECT().CheckCatalogPermission(gomock.Any(), req.CatalogID, []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).Return(true, apiResourceLifecycleCatalog(), nil)
 				ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
@@ -1636,8 +1637,10 @@ func TestResourceServiceCreate(t *testing.T) {
 					if outcome == "extension failure" {
 						extensionErr = httperrors.NewHTTPError(t.Context(), http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed)
 					}
-					extension.EXPECT().PrepareCreate(gomock.Any(), gomock.Any(), req).DoAndReturn(func(_ context.Context, candidate *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
-						assert.Same(t, req, received)
+					extension.EXPECT().PrepareCreate(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, candidate *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+						assert.Empty(t, candidate.Schema)
+						assert.Nil(t, candidate.SourceMetadata)
+						assert.Nil(t, candidate.IndexConfig)
 						assert.NotEmpty(t, candidate.ID)
 						if req.ID != "" {
 							assert.Equal(t, req.ID, candidate.ID)
@@ -1652,7 +1655,7 @@ func TestResourceServiceCreate(t *testing.T) {
 						}
 						prepared = deepcopy.Copy(candidate).(*interfaces.Resource)
 						prepared.APIEffectType = interfaces.APIEffectRead
-						definition := *req.APIDefinition
+						definition := *received.APIDefinition
 						definition.Variables = map[string]interfaces.CatalogVariable{"credential": {Value: "ENC:fixture-protected", Sensitive: true}}
 						prepared.APIDefinition = &definition
 						prepared.Status = interfaces.ResourceStatusActive
@@ -1674,6 +1677,9 @@ func TestResourceServiceCreate(t *testing.T) {
 					ra.EXPECT().Create(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				}
 				got, err := rs.Create(t.Context(), req)
+				assert.Equal(t, "client-schema", req.Schema)
+				assert.NotNil(t, req.IndexConfig)
+				assert.Equal(t, "foreign-type", req.LogicalType)
 				if success {
 					require.NoError(t, err)
 					assert.Equal(t, got.ID, got.SourceIdentifier)
@@ -1737,7 +1743,7 @@ func TestResourceServiceCreate(t *testing.T) {
 		SetLogicalViewService(viewService)
 		t.Cleanup(func() { SetLogicalViewService(previous) })
 		req := &interfaces.ResourceRequest{CatalogID: "cat1", Name: "view", Category: interfaces.ResourceCategoryLogicalView,
-			LogicalType: interfaces.LogicalType_Derived, LogicalViewDefinition: map[string]any{
+			LogicalType: "derived", LogicalViewDefinition: map[string]any{
 				"source_resource_id": "source", "filter_condition": map[string]any{
 					"field": "created", "operation": ">=", "value": "2026-10-19",
 				},
@@ -2786,6 +2792,13 @@ func TestResourceServiceUpdate(t *testing.T) {
 				if outcome == "metadata" {
 					raw.SourceIdentifier = "legacy-source"
 					req.SourceIdentifier = "client-source"
+					raw.Schema = "stored-schema"
+					raw.SourceMetadata = map[string]any{"stored": true}
+					req.Schema = "client-schema"
+					req.SourceMetadata = map[string]any{"client": true}
+					req.IndexConfig = &interfaces.ResourceIndexConfig{}
+					req.LogicalType = "foreign-type"
+					req.LogicalViewDefinition = map[string]any{"foreign": true}
 				}
 				if outcome == "prepared definition" {
 					req.APIDefinition = apiResourceLifecycleRequest().APIDefinition
@@ -2816,8 +2829,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 						if outcome == "extension failure" {
 							extensionErr = httperrors.NewHTTPError(t.Context(), http.StatusGatewayTimeout, verrors.VegaBackend_Query_ExecuteFailed)
 						}
-						extension.EXPECT().PrepareUpdate(gomock.Any(), raw, req).DoAndReturn(func(_ context.Context, current *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
-							assert.Same(t, req, received)
+						extension.EXPECT().PrepareUpdate(gomock.Any(), raw, gomock.Any()).DoAndReturn(func(_ context.Context, current *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
 							assert.Nil(t, current.IndexConfig)
 							assert.Equal(t, "ENC:fixture-protected", current.APIDefinition.Variables["credential"].Value)
 							if extensionErr != nil {
@@ -2828,7 +2840,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 								prepared.SourceIdentifier = received.SourceIdentifier
 							}
 							if outcome == "prepared definition" {
-								prepared.APIDefinition = req.APIDefinition
+								prepared.APIDefinition = received.APIDefinition
 								encoded, err := json.Marshal(prepared.APIDefinition)
 								require.NoError(t, err)
 								expectedRaw = "\n" + string(encoded) + " "
@@ -2845,6 +2857,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 					ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(42)).DoAndReturn(func(_ context.Context, _ *sql.Tx, prepared *interfaces.Resource, _ int64) (int64, error) {
 						assert.Nil(t, prepared.IndexConfig)
 						assert.Equal(t, raw.SourceIdentifier, prepared.SourceIdentifier)
+						assert.Equal(t, raw.Schema, prepared.Schema)
+						assert.Equal(t, raw.SourceMetadata, prepared.SourceMetadata)
 						assert.Equal(t, expectedRaw, prepared.LogicDefinitionStr, "Core must retain the extension's exact protected storage definition")
 						assert.Equal(t, interfaces.APIEffectRead, prepared.LogicType)
 						assert.Equal(t, "renamed", prepared.Name)
@@ -3016,14 +3030,12 @@ func TestResourceServiceUpdate(t *testing.T) {
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		stored := &interfaces.Resource{
 			ID: "view", CatalogID: "cat1", Name: "original", Category: interfaces.ResourceCategoryLogicalView,
-			LogicType: interfaces.LogicalType_Query, UpdateTime: 42, Enabled: true,
+			LogicType: "query", UpdateTime: 42, Enabled: true,
 		}
 		req := &interfaces.ResourceRequest{
 			CatalogID: stored.CatalogID, Name: "renamed", Category: stored.Category, Enabled: true,
-			LogicalType: interfaces.LogicalType_Query, ExpectedUpdateTime: 41,
-			LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{
-				QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{source}}",
-			},
+			LogicalType: "query", ExpectedUpdateTime: 41,
+			LogicalViewDefinition: map[string]any{"query_format": "sql", "query": "SELECT id FROM {{source}}"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id", Type: interfaces.DataType_String, Filterable: new(true),
 			}},
@@ -3044,14 +3056,12 @@ func TestResourceServiceUpdate(t *testing.T) {
 		storedSchema := []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}
 		stored := &interfaces.Resource{
 			ID: "view", CatalogID: "cat1", Name: "original", Category: interfaces.ResourceCategoryLogicalView,
-			LogicType: interfaces.LogicalType_Query, UpdateTime: 42, Enabled: true, SchemaDefinition: storedSchema,
+			LogicType: "query", UpdateTime: 42, Enabled: true, SchemaDefinition: storedSchema,
 		}
 		req := &interfaces.ResourceRequest{
 			CatalogID: stored.CatalogID, Name: "renamed", Category: stored.Category, Enabled: true,
-			LogicalType: interfaces.LogicalType_Query, ExpectedUpdateTime: stored.UpdateTime,
-			LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{
-				QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{source}}",
-			},
+			LogicalType: "query", ExpectedUpdateTime: stored.UpdateTime,
+			LogicalViewDefinition: map[string]any{"query_format": "sql", "query": "SELECT id FROM {{source}}"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id", Type: interfaces.DataType_Integer, Filterable: new(false),
 			}},
@@ -3074,7 +3084,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 		SetLogicalViewService(viewService)
 		t.Cleanup(func() { SetLogicalViewService(previous) })
 		req := &interfaces.ResourceRequest{CatalogID: "cat1", Name: "view", Category: interfaces.ResourceCategoryLogicalView,
-			LogicalType: interfaces.LogicalType_Derived, LogicalViewDefinition: map[string]any{
+			LogicalType: "derived", LogicalViewDefinition: map[string]any{
 				"source_resource_id": "source", "filter_condition": map[string]any{
 					"field": "created", "operation": ">=", "value": "2026-10-19",
 				},
@@ -3086,7 +3096,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 		rs, _, permissions, _, _, _, _ := newTestService(t)
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		stored := &interfaces.Resource{ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
-			LogicalType: interfaces.LogicalType_Derived, Name: "original"}
+			LogicalType: "derived", Name: "original"}
 		err := updateResourceForTest(t, rs, stored, req)
 		assert.Same(t, invalid, err)
 		assert.Equal(t, "original", stored.Name)
@@ -4739,7 +4749,20 @@ func TestResourceServiceReadsRawLogicFields(t *testing.T) {
 		for _, path := range []string{"detail", "details", "internal-detail", "internal-details", "catalog", "enable", "enable-noop"} {
 			t.Run(category+"/"+path, func(t *testing.T) {
 				rs, ra, ps, _, ums, _, _ := newTestService(t)
-				raw := &interfaces.Resource{ID: "r1", Category: category, LogicType: interfaces.LogicalType_Derived, LogicDefinitionStr: stored}
+				raw := &interfaces.Resource{ID: "r1", Category: category, LogicType: "derived", LogicDefinitionStr: stored}
+				if category == interfaces.ResourceCategoryLogicalView &&
+					(path == "detail" || path == "details" || path == "enable" || path == "enable-noop") {
+					views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+					previous := GetLogicalViewService()
+					SetLogicalViewService(views)
+					t.Cleanup(func() { SetLogicalViewService(previous) })
+					views.EXPECT().DescribeLogicalView(gomock.Any()).DoAndReturn(func(view *interfaces.Resource) interfaces.LogicalViewDetail {
+						assert.Equal(t, json.RawMessage(stored), view.LogicalViewDefinition)
+						return interfaces.LogicalViewDetail{
+							Definition: json.RawMessage(stored), SourceResourceIDs: []string{"source-1"},
+						}
+					})
+				}
 				var got *interfaces.Resource
 				var err error
 				if path == "detail" || path == "details" {
@@ -4796,14 +4819,10 @@ func TestResourceServiceReadsRawLogicFields(t *testing.T) {
 				assert.NotContains(t, string(encoded), `"logic_type"`)
 				assert.NotContains(t, string(encoded), "LogicDefinitionStr")
 				if category == interfaces.ResourceCategoryLogicalView {
-					assert.Equal(t, interfaces.LogicalType_Derived, got.LogicalType)
-					require.NotNil(t, got.LogicalViewDefinition)
-					definition, err := interfaces.DecodeDerivedLogicalViewDefinition(got.LogicalViewDefinition)
-					require.NoError(t, err)
-					assert.Equal(t, json.Number("9007199254740993"), definition.FilterCondition.(map[string]any)["value"])
+					assert.Equal(t, "derived", got.LogicalType)
+					assert.Equal(t, json.RawMessage(stored), got.LogicalViewDefinition)
 					assert.Contains(t, string(encoded), `"logical_type":"derived"`)
 					assert.Contains(t, string(encoded), "9007199254740993")
-					assert.Equal(t, []string{"source-1"}, logicalViewSourceIDs(got))
 					if path == "detail" || path == "details" {
 						assert.Equal(t, []interfaces.ResourceSource{{ID: "source-1"}}, got.SourceResources)
 					}
@@ -4820,13 +4839,18 @@ func TestResourceServiceReadsRawLogicFields(t *testing.T) {
 
 func TestResourceQueryViewSourcesInDetail(t *testing.T) {
 	rs, ra, ps, _, ums, _, _ := newTestService(t)
+	views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+	previous := GetLogicalViewService()
+	SetLogicalViewService(views)
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+	views.EXPECT().DescribeLogicalView(gomock.Any()).DoAndReturn(describeQueryViewFixture)
 	resource := &interfaces.Resource{
 		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
-		LogicalType: interfaces.LogicalType_Query,
-		LogicalViewDefinition: &interfaces.QueryLogicalViewDefinition{
-			QueryFormat:       interfaces.QueryFormatSQL,
-			Query:             "SELECT 1 AS value FROM {{orders}} CROSS JOIN {{restricted}} CROSS JOIN {{deleted}}",
-			SourceResourceIDs: []string{"orders", "restricted", "deleted"},
+		LogicalType: "query",
+		LogicalViewDefinition: map[string]any{
+			"query_format":        "sql",
+			"query":               "SELECT 1 AS value FROM {{orders}} CROSS JOIN {{restricted}} CROSS JOIN {{deleted}}",
+			"source_resource_ids": []string{"orders", "restricted", "deleted"},
 		},
 		SourceMetadata: map[string]any{
 			"properties": map[string]any{},
@@ -4863,12 +4887,79 @@ func TestResourceQueryViewSourcesInDetail(t *testing.T) {
 	assert.Contains(t, string(body), `"source_resources":[{"id":"orders","name":"Renamed Orders"},{"id":"restricted"},{"id":"deleted"}]`)
 }
 
+func TestResourceCompositeViewSourcesInDetail(t *testing.T) {
+	rs, ra, ps, _, ums, _, _ := newTestService(t)
+	definition := json.RawMessage(`{"id":"root","type":"left_join","left":{"id":"orders","type":"resource","resource_id":"table","columns":[{"source_field":"order_id","output_field":"order_id"}]},"right":{"id":"same-source","type":"resource","resource_id":"table","columns":[]},"on":[{"left_field":"parent_id","right_field":"order_id"}]}`)
+	views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+	previous := GetLogicalViewService()
+	SetLogicalViewService(views)
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+	views.EXPECT().DescribeLogicalView(gomock.Any()).DoAndReturn(func(view *interfaces.Resource) interfaces.LogicalViewDetail {
+		assert.Equal(t, definition, view.LogicalViewDefinition)
+		return interfaces.LogicalViewDetail{Definition: definition, SourceResourceIDs: []string{"table", "table"}}
+	})
+	resource := &interfaces.Resource{
+		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
+		LogicalType: "composite", LogicalViewDefinition: definition,
+		SourceMetadata: map[string]any{"columns": []map[string]any{{"name": "private_column"}}},
+	}
+	require.NoError(t, encodeResourceLogicFields(resource))
+	assert.Contains(t, resource.LogicDefinitionStr, `"columns":[]`)
+	ra.EXPECT().GetByIDs(gomock.Any(), []string{"view"}).Return(map[string]*interfaces.Resource{"view": resource}, nil)
+	ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
+		[]string{"view"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
+		Return(map[string]interfaces.PermissionResourceOps{"view": {}}, nil)
+	ra.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"table"}).
+		Return(map[string]*interfaces.ResourceSummary{"table": {ID: "table", Name: "Private"}}, nil)
+	ps.EXPECT().FilterVisibleResources(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
+		[]string{"table"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
+		Return(nil, nil)
+	ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
+
+	got, err := rs.GetByIDs(t.Context(), []string{"view"}, false)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, definition, got[0].LogicalViewDefinition)
+	assert.Equal(t, []interfaces.ResourceSource{{ID: "table"}}, got[0].SourceResources)
+	assert.Nil(t, got[0].SourceMetadata)
+}
+
+func TestResourceLogicalViewDetailWithoutExtension(t *testing.T) {
+	previous := GetLogicalViewService()
+	SetLogicalViewService(nil)
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+	rs, ra, ps, _, ums, _, _ := newTestService(t)
+	const stored = `{"private_definition":"internal only"}`
+	resource := &interfaces.Resource{
+		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
+		LogicType: "query", LogicDefinitionStr: stored,
+		SourceMetadata: map[string]any{
+			"properties": map[string]any{"row_count": 6},
+			"sql_inputs": map[string]any{"private": "private table"},
+		},
+	}
+	ra.EXPECT().GetByID(gomock.Any(), nil, "view").Return(resource, nil)
+	ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
+		[]string{"view"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
+		Return(map[string]interfaces.PermissionResourceOps{"view": {}}, nil)
+	ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
+
+	got, err := rs.GetByID(t.Context(), "view")
+	require.NoError(t, err)
+	assert.Equal(t, "query", got.LogicalType)
+	assert.Nil(t, got.LogicalViewDefinition)
+	assert.Empty(t, got.SourceResources)
+	assert.Equal(t, map[string]any{"properties": map[string]any{"row_count": 6}}, got.SourceMetadata)
+	assert.Equal(t, json.RawMessage(stored), resource.LogicalViewDefinition)
+	assert.Contains(t, resource.SourceMetadata, "sql_inputs")
+}
+
 func TestResourceServiceListsRawLogicType(t *testing.T) {
 	for _, internal := range []bool{false, true} {
 		t.Run(fmt.Sprint(internal), func(t *testing.T) {
 			rs, ra, ps, _, ums, _, _ := newTestService(t)
 			summaries := []*interfaces.ResourceSummary{
-				{ID: "view", Category: interfaces.ResourceCategoryLogicalView, LogicType: interfaces.LogicalType_Derived},
+				{ID: "view", Category: interfaces.ResourceCategoryLogicalView, LogicType: "derived"},
 				{ID: "api", Category: interfaces.ResourceCategoryAPI, LogicType: "read"},
 			}
 			params := interfaces.ResourcesQueryParams{PaginationQueryParams: interfaces.PaginationQueryParams{Limit: -1}}
@@ -4887,7 +4978,7 @@ func TestResourceServiceListsRawLogicType(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Len(t, got, 2)
-			assert.Equal(t, interfaces.LogicalType_Derived, got[0].LogicalType)
+			assert.Equal(t, "derived", got[0].LogicalType)
 			assert.Empty(t, got[1].LogicalType)
 			assert.Equal(t, interfaces.APIEffectRead, got[1].APIEffectType)
 			assert.Empty(t, got[0].APIEffectType)
@@ -4912,13 +5003,13 @@ func TestResourceServiceSemanticUpdateEncodesLogicFields(t *testing.T) {
 			const stored = `{ "stored": 1 }`
 			resource := &interfaces.Resource{
 				Category: category, LogicType: "stored-type", LogicDefinitionStr: stored,
-				LogicalType:           interfaces.LogicalType_Derived,
+				LogicalType:           "derived",
 				LogicalViewDefinition: map[string]any{"value": json.Number("9007199254740993"), "enabled": false, "count": 0},
 			}
 			ra.EXPECT().UpdateSemanticMetadata(gomock.Any(), nil, resource, int64(2)).
 				DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
 					if category == interfaces.ResourceCategoryLogicalView {
-						assert.Equal(t, interfaces.LogicalType_Derived, got.LogicType)
+						assert.Equal(t, "derived", got.LogicType)
 						assert.Equal(t, `{"count":0,"enabled":false,"value":9007199254740993}`, got.LogicDefinitionStr)
 					} else {
 						assert.Equal(t, "stored-type", got.LogicType)
@@ -4935,9 +5026,9 @@ func TestResourceServiceSemanticUpdateEncodesLogicFields(t *testing.T) {
 		errText    string
 	}{
 		{"missing definition", nil, "logical_view_definition is required"},
-		{"nil pointer", (*interfaces.DerivedLogicalViewDefinition)(nil), "logical_view_definition is required"},
+		{"nil pointer", (*json.RawMessage)(nil), "logical_view_definition is required"},
 		{"nil map", map[string]any(nil), "logical_view_definition is required"},
-		{"nil slice", []*interfaces.LogicalViewDefinitionNode(nil), "logical_view_definition is required"},
+		{"nil slice", []any(nil), "logical_view_definition is required"},
 		{"JSON null", json.RawMessage(" \nnull\t"), "logical_view_definition is required"},
 		{"encoding failure", make(chan int), "unsupported type"},
 	} {
@@ -4946,7 +5037,7 @@ func TestResourceServiceSemanticUpdateEncodesLogicFields(t *testing.T) {
 			ra.EXPECT().UpdateSemanticMetadata(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView,
 				LogicType: "stored-type", LogicDefinitionStr: "stored-definition",
-				LogicalType: interfaces.LogicalType_Derived, LogicalViewDefinition: tc.definition}
+				LogicalType: "derived", LogicalViewDefinition: tc.definition}
 			require.ErrorContains(t, rs.InternalUpdateSemanticMetadata(t.Context(), nil, resource, 2), tc.errText)
 			assert.Equal(t, "stored-type", resource.LogicType)
 			assert.Equal(t, "stored-definition", resource.LogicDefinitionStr)
@@ -4986,11 +5077,11 @@ func TestResourceServiceReadsCompositeAndEmptyStoredDefinitions(t *testing.T) {
 			rs, ra, _, _, _, _, _ := newTestService(t)
 			ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{
 				Category:  interfaces.ResourceCategoryLogicalView,
-				LogicType: interfaces.LogicalType_Composite, LogicDefinitionStr: stored,
+				LogicType: "composite", LogicDefinitionStr: stored,
 			}, nil)
 			got, err := rs.InternalGetByID(t.Context(), nil, "r1")
 			require.NoError(t, err)
-			assert.Equal(t, interfaces.LogicalType_Composite, got.LogicalType)
+			assert.Equal(t, "composite", got.LogicalType)
 			assert.Equal(t, stored, got.LogicDefinitionStr)
 			if strings.HasPrefix(stored, "[") {
 				encoded, err := json.Marshal(got.LogicalViewDefinition)
@@ -5109,9 +5200,9 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 					req.SchemaDefinition = []*interfaces.Property{&requested}
 				}
 				if tc.category == interfaces.ResourceCategoryLogicalView {
-					stored.LogicType = interfaces.LogicalType_Derived
+					stored.LogicType = "derived"
 					stored.LogicDefinitionStr = `{"source_resource_id":"source-1"}`
-					req.LogicalType = interfaces.LogicalType_Derived
+					req.LogicalType = "derived"
 					req.LogicalViewDefinition = map[string]any{"source_resource_id": "source-1"}
 					viewService := &prepareViewService{sourceMetadata: map[string]any{"source_resource": map[string]any{"id": "source-1"}}, schemaDefinition: req.SchemaDefinition}
 					previous := GetLogicalViewService()

@@ -188,13 +188,13 @@ func TestResourceAccessGetByID(t *testing.T) {
 		defer cleanup()
 		values := resourceRowValues(sampleResource())
 		values[5] = interfaces.ResourceCategoryLogicalView
-		values[22] = interfaces.LogicalType_Derived
+		values[22] = "derived"
 		values[23] = `{"source_resource_id":"source-1","filter_condition":{"field":"amount","operation":">","value":9007199254740993}}`
 		mock.ExpectQuery(regexp.QuoteMeta(resourceSelectSQL("f_id = ?"))).
 			WithArgs("resource-1").WillReturnRows(resourceRows().AddRow(values...))
 		got, err := access.GetByID(context.Background(), nil, "resource-1")
 		require.NoError(t, err)
-		assert.Equal(t, interfaces.LogicalType_Derived, got.LogicType)
+		assert.Equal(t, "derived", got.LogicType)
 		assert.Equal(t, values[23], got.LogicDefinitionStr)
 		assert.Empty(t, got.LogicalType)
 		assert.Nil(t, got.LogicalViewDefinition)
@@ -212,7 +212,7 @@ func TestResourceAccessGetByID(t *testing.T) {
 		defer cleanup()
 		values := resourceRowValues(sampleResource())
 		values[5] = interfaces.ResourceCategoryLogicalView
-		values[22] = interfaces.LogicalType_Composite
+		values[22] = "composite"
 		values[23] = `[{"id":"source","type":"resource"}]`
 		mock.ExpectQuery(regexp.QuoteMeta(resourceSelectSQL("f_id = ?"))).
 			WithArgs("resource-1").WillReturnRows(resourceRows().AddRow(values...))
@@ -542,7 +542,7 @@ func TestResourceAccessUpdate(t *testing.T) {
 		defer cleanup()
 		res := sampleResource()
 		res.Category = interfaces.ResourceCategoryLogicalView
-		res.LogicType = interfaces.LogicalType_Derived
+		res.LogicType = "derived"
 		res.LogicDefinitionStr = `{"source_resource_id":"source-1"}`
 		res.SourceMetadata = map[string]any{
 			"properties":      map[string]any{},
@@ -554,7 +554,7 @@ func TestResourceAccessUpdate(t *testing.T) {
 			WithArgs(res.Name, `"pii","core"`, res.Description,
 				`[{"name":"id","display_name":"","type":"integer","description":"","original_name":"","original_type":"","original_description":"","features":[],"attributes":{}}]`,
 				`{"primary_key_fields":["id"],"incremental_fields":["updated_at","id"],"default_fulltext_analyzer":"ik_max_word","default_embedding_model":"embedding"}`,
-				interfaces.LogicalType_Derived, definition,
+				"derived", definition,
 				res.Updater.ID, res.Updater.Type, res.UpdateTime, metadata, res.ID, res.UpdateTime).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		rows, err := access.Update(context.Background(), nil, res, res.UpdateTime)
