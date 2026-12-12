@@ -94,5 +94,25 @@ class MetricSnapshotHelmTest(unittest.TestCase):
         self.assertIn("actionGovernance.oauthClientID is required", failure.exception.stderr)
 
 
+class IngressHelmTest(unittest.TestCase):
+    chart = MetricSnapshotHelmTest.chart
+
+    def render(self, *arguments):
+        return subprocess.run(
+            [os.environ.get("HELM_BIN", "helm"), "template", "ingress-test",
+             str(self.chart), "--show-only", "templates/ingress.yaml", *arguments],
+            check=True, capture_output=True, text=True,
+        ).stdout
+
+    def test_the_proxy_waits_as_long_as_the_server(self):
+        # Enabling versioning and publishing index a whole network in one request (#3640).
+        rendered = self.render()
+        self.assertIn('nginx.ingress.kubernetes.io/proxy-read-timeout: "600"', rendered)
+        self.assertIn('nginx.ingress.kubernetes.io/proxy-send-timeout: "600"', rendered)
+        rendered = self.render("--set", "config.server.writeTimeOut=900,config.server.readTimeOut=120")
+        self.assertIn('nginx.ingress.kubernetes.io/proxy-read-timeout: "900"', rendered)
+        self.assertIn('nginx.ingress.kubernetes.io/proxy-send-timeout: "120"', rendered)
+
+
 if __name__ == "__main__":
     unittest.main()
