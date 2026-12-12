@@ -78,6 +78,9 @@ type LogicalViewService interface {
 	LogicalViewChangedForBuild(current *Resource, prepared *PreparedLogicalView) bool
 
 	// QueryWithPaging queries logic-view data and returns cursor paging state when supported.
+	// For SQL results, the implementation must normalize top-level JSON null literals
+	// in JSON columns to nil on every page, including cursor continuations. Other JSON
+	// text is preserved.
 	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 
 	// PrepareQuerySources 根据查询格式展开视图并检查视图策略和字段可见性。
