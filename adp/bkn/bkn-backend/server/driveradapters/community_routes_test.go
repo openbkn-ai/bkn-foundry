@@ -55,6 +55,7 @@ func TestRegisterCommunityMountsTheCommunityRoutes(t *testing.T) {
 		"GET /api/bkn-backend/v1/knowledge-networks/:kn_id/action-types",
 		"GET /api/bkn-backend/v1/knowledge-networks/:kn_id/capabilities",
 		"GET /api/bkn-backend/v1/knowledge-networks/:kn_id/versions",
+		"GET /api/bkn-backend/v1/knowledge-networks/:kn_id/versioning/operations/:key",
 		"GET /api/bkn-backend/in/v1/knowledge-networks/:kn_id/versioning",
 	} {
 		i := sort.SearchStrings(all, route)
