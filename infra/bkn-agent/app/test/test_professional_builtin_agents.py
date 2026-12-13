@@ -33,14 +33,21 @@ PAID = (
     "object_metric_designer",
     "business_knowledge_assistant",
     "handling_inputs_assistant",
+    "task_analysis_assistant",
     "business_provenance_claim_attribution",
     "business_provenance_optimizer",
     "bkn-project-requirements",
 )
 # The paid Agents served from Enterprise only.
-ENTERPRISE_PAID = ("business_provenance_claim_attribution", "business_provenance_optimizer")
+ENTERPRISE_PAID = (
+    "task_analysis_assistant",
+    "business_provenance_claim_attribution",
+    "business_provenance_optimizer",
+)
 # The paid Agents a client runs through POST /executions.
-RUN_THROUGH_EXECUTIONS = ("eval_assistant", "graph_explorer", "analysis_writer")
+RUN_THROUGH_EXECUTIONS = (
+    "eval_assistant", "graph_explorer", "analysis_writer", "task_analysis_assistant",
+)
 ADMIN = "/api/bkn-agent/v1/admin/agents"
 INTERNAL = "/api/bkn-agent/v1"
 # The seeded owner, so only the edition can refuse an internal call.

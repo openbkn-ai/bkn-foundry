@@ -162,11 +162,14 @@ async def _use_builtin(factory, tools):
         await session.commit()
 
 
-def _chat_calling(*names, invalid=False):
-    """A stand-in for stream_chat that calls the run's tools like the model would."""
+def _chat_calling(*names, invalid=False, runs=None):
+    """A stand-in for stream_chat that calls the run's tools like the model would;
+    each run it sees goes into `runs`."""
 
     async def chat(session, agent, req, account_id, account_type, *, public):
         run = builtin_tools.current()
+        if runs is not None:
+            runs.append(run)
         mounted = builtin_tools.tools_for(agent.tools[0]) if run else []
         for tool in mounted:
             if tool.name in names:
@@ -189,7 +192,8 @@ def test_execution_returns_the_providers_fragment(monkeypatch):
     async def run():
         async with environment(monkeypatch) as (client, factory, calls):
             await _use_builtin(factory, [{"type": "builtin", "provider": "test_canvas"}])
-            monkeypatch.setattr(executions, "stream_chat", _chat_calling("show_instances"))
+            runs = []
+            monkeypatch.setattr(executions, "stream_chat", _chat_calling("show_instances", runs=runs))
             body = {**BODY, "context": {"kn_id": "network-1", "canvas": CANVAS}}
             response = await client.post(URL, json=body, headers=AUTH)
             events = parse_sse(response.text)
@@ -197,6 +201,8 @@ def test_execution_returns_the_providers_fragment(monkeypatch):
             result = dict(events)["result"]["content"]
             assert result["canvas_result"] == {"canvas_id": "c1", "actions": ["show_instances"]}
             run_id = events[0][1]["run_id"]
+            # The provider's tools know the run they belong to.
+            assert [r.run_id for r in runs] == [run_id]
             stored = (await client.get(f"{URL}/{run_id}", headers=AUTH)).json()
             assert stored["result"]["canvas_result"]["actions"] == ["show_instances"]
 

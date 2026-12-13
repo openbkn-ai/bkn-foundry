@@ -42,6 +42,9 @@ class Run:
     account_type: str
     # Whatever the provider's tools share during this execution.
     state: dict[str, Any] = field(default_factory=dict)
+    # The execution's run_id, for what the tools record to name the run that
+    # wrote it; empty outside an execution.
+    run_id: str = ""
 
 
 @dataclass(frozen=True)
