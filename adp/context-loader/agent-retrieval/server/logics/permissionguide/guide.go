@@ -26,6 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
@@ -64,6 +65,7 @@ type Guide struct {
 	pathTemplate string
 	schemas      interfaces.ObjectSchemaAccess
 	objectTypes  ObjectTypeReader
+	publisher    notify.Publisher
 	now          func() time.Time
 
 	mu      sync.Mutex
@@ -76,11 +78,22 @@ type visibility struct {
 	expires  time.Time
 }
 
+// Option configures a Guide.
+type Option func(*Guide)
+
+// WithPublisher sends refusals that carry a request link to the caller as
+// in-app notifications too (see NotifyRefusal). Without it NotifyRefusal does
+// nothing.
+func WithPublisher(publisher notify.Publisher) Option {
+	return func(g *Guide) { g.publisher = publisher }
+}
+
 // New returns a Guide. schemas answers whether the caller may view an object
 // type (ontology-query's /schema requires view_detail); objectTypes supplies
 // its display name.
-func New(cfg config.PermissionRequestConfig, schemas interfaces.ObjectSchemaAccess, objectTypes ObjectTypeReader) *Guide {
-	return &Guide{
+func New(cfg config.PermissionRequestConfig, schemas interfaces.ObjectSchemaAccess, objectTypes ObjectTypeReader,
+	opts ...Option) *Guide {
+	g := &Guide{
 		disabled:     cfg.Disabled,
 		pathTemplate: strings.TrimSpace(cfg.PathTemplate),
 		schemas:      schemas,
@@ -88,6 +101,10 @@ func New(cfg config.PermissionRequestConfig, schemas interfaces.ObjectSchemaAcce
 		now:          time.Now,
 		visible:      map[string]visibility{},
 	}
+	for _, opt := range opts {
+		opt(g)
+	}
+	return g
 }
 
 // ForObjectTypeError returns guidance when err is a permission refusal of a

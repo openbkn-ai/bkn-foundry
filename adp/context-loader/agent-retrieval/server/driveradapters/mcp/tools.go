@@ -126,7 +126,8 @@ func handleSearchInstance(knSearchService knsearch.KnSearchService,
 // handleQueryObjectInstance handles query_object_instance tool calls.
 //
 // A refusal or a masked / row-filtered result carries permission_guidance so
-// the agent can say what was withheld and where to request access.
+// the agent can say what was withheld and where to request access. A refusal
+// with a request link also reaches the caller as an in-app notification.
 func handleQueryObjectInstance(ontologyQuery interfaces.DrivenOntologyQuery,
 	guide *permissionguide.Guide) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -159,8 +160,9 @@ func handleQueryObjectInstance(ontologyQuery interfaces.DrivenOntologyQuery,
 
 		resp, err := ontologyQuery.QueryObjectInstances(ctx, queryReq)
 		if err != nil {
-			return toolErrorWithPermissionGuidance(err,
-				guide.ForObjectTypeError(ctx, err, queryReq.KnID, queryReq.OtID)), nil
+			guidance := guide.ForObjectTypeError(ctx, err, queryReq.KnID, queryReq.OtID)
+			guide.NotifyRefusal(ctx, guidance)
+			return toolErrorWithPermissionGuidance(err, guidance), nil
 		}
 		bkntrace.EmitQueryObjectInstanceEvents(ctx, nil, queryReq, resp)
 		resp.ObjectConcept = nil
@@ -305,8 +307,9 @@ func handleGetLogicPropertiesValues(service interfaces.IKnLogicPropertyResolverS
 
 		resp, err := service.ResolveLogicProperties(ctx, resolveReq)
 		if err != nil {
-			return toolErrorWithPermissionGuidance(err,
-				guide.ForObjectTypeDenial(ctx, err, resolveReq.KnID, resolveReq.OtID)), nil
+			guidance := guide.ForObjectTypeDenial(ctx, err, resolveReq.KnID, resolveReq.OtID)
+			guide.NotifyRefusal(ctx, guidance)
+			return toolErrorWithPermissionGuidance(err, guidance), nil
 		}
 		resp.PermissionGuidance = guide.ForObjectQuery(ctx, resolveReq.KnID, resolveReq.OtID,
 			resolveReq.Properties, resp.EffectivePermissions, false)
@@ -373,8 +376,10 @@ func handleRunCypher(svc kncypher.KnCypherService,
 
 		resp, err := svc.RunCypher(ctx, cypherReq)
 		if err != nil {
-			return toolErrorWithPermissionGuidances(err, permissionGuidancesForObjectImpacts(ctx, guide,
-				cypherReq.KnID, cypherPermissionImpactsFromError(err))), nil
+			guidance := permissionGuidancesForObjectImpacts(ctx, guide,
+				cypherReq.KnID, cypherPermissionImpactsFromError(err))
+			guide.NotifyRefusal(ctx, guidance...)
+			return toolErrorWithPermissionGuidances(err, guidance), nil
 		}
 		resp.PermissionGuidance = permissionGuidancesForObjectImpacts(ctx, guide, cypherReq.KnID, resp.PermissionImpacts)
 		resp.PermissionImpacts = nil

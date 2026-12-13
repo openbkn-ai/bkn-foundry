@@ -98,6 +98,10 @@ info:
     不给链接也不给名称。路径模板和开关由部署配置
     `permission_request.path_template` / `permission_request.disabled` 决定，
     社区版没有申请流程时应关闭。空结果或空值本身不代表权限不足。
+    `query_object_instance`、`get_logic_properties_values`、`run_cypher` 被拒且指引带
+    申请链接时，部署配置了 bkn-notify（`BKN_NOTIFY_URL`）的服务另外给调用者发一条站内
+    通知 `agent-retrieval.object_type.access_denied`，链接是不含 Studio 路由根路径的同一
+    申请页；同一用户缺少同一项权限每个 UTC 日最多一条。结果被收窄的成功调用不发通知。
 
     **Knowledge-network versions**: knowledge-network drafts and versions are Professional. While the licence
     covers them, the input schema of every tool that takes `kn_id` also lists the optional arguments

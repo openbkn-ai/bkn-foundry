@@ -59,6 +59,10 @@ spec:
               - name: BKN_SAFE_URL
                 value: {{ . | quote }}
             {{- end }}
+            {{- with (.Values.bknNotify | default dict).url }}
+              - name: BKN_NOTIFY_URL
+                value: {{ . | quote }}
+            {{- end }}
             {{- if .Values.mcpExtensionManifestURL }}
               - name: CONTEXT_LOADER_EXTENSION_MANIFEST_URL
                 value: {{ .Values.mcpExtensionManifestURL | quote }}

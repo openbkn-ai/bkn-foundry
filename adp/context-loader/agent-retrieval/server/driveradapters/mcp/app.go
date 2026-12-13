@@ -22,6 +22,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/notification"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kncypher"
 	logicsKlp "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knlogicpropertyresolver"
 	logicsKqs "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knquerysubgraph"
@@ -145,7 +146,8 @@ func newMCPServerForProfile(
 
 	bknBackend := drivenadapters.NewBknBackendAccess()
 	schemaAccess := drivenadapters.NewObjectSchemaAccess()
-	guide := permissionguide.New(config.NewConfigLoader().PermissionRequest, schemaAccess, bknBackend)
+	guide := permissionguide.New(config.NewConfigLoader().PermissionRequest, schemaAccess, bknBackend,
+		permissionguide.WithPublisher(notification.Publisher()))
 
 	knSearchService := knsearch.NewKnSearchService()
 	b.add(toolKeySearchSchema, handleSearchSchema(knSearchService))
