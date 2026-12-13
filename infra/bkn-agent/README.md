@@ -250,6 +250,8 @@ The API serves `studio_smart_qa`, `eval_assistant`, `cypher_generation`, `graph_
 "context": {"kn_id": "network-01", "kn_version": "draft", "draft_revision": 128}
 ```
 
+`context.workshop_task` (`{"app_id": ..., "task_id": ...}`) names the Workshop task a run analyses. Only the Enterprise edition's Workshop task tools read it, as the graph explorer's tools read `context.canvas`: other Agents ignore it, and one that is not an object is read as no task. Unset, it stays out of the run's record; a thread stays about the task it began with, or about none (409 otherwise). It is not in the published Community contract.
+
 Include the first turn's `thread_id` from `meta` on follow-up turns; use a new thread when switching networks or network versions. Requests cannot override the model, tools, Skill, or Prompt. The new entry point always uses the shared Prompt; the old API's personal and request overrides remain compatible.
 
 SSE events are `meta/token/tool_started/tool_finished/usage/result/terminal`, with a `run_id` and monotonically increasing sequence number. Tool events reference a real call ID; parameters and results are size-limited and redacted. The result is written to the existing `t_agent_task` before a successful terminal event is sent; GET can recover the committed result. Missing actual usage is explicitly marked unavailable. See the [OpenAPI contract](../../docs/api/bkn-agent/bkn-agent.yaml) for endpoint and error details.

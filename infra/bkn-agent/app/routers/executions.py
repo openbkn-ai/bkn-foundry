@@ -316,7 +316,7 @@ async def _execute_impl(
     )
     # Unset optional scope stays out of the record, so the fingerprint and the
     # thread's context check match requests made before these fields existed.
-    for name in ("purpose", "kn_version", "draft_revision"):
+    for name in ("purpose", "kn_version", "draft_revision", "workshop_task"):
         if getattr(req.context, name) is None:
             request_data["context"].pop(name, None)
     design_data = design.model_dump(mode="json") if structured else None
