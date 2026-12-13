@@ -3,10 +3,10 @@
 The request models also serve the Professional distribution, which plugs into
 this service through the ``openbkn.ee`` entry point group (app/extension.py), so
 they keep what only Professional serves: the ``toolbox`` and ``mcp`` tool
-references, which Community refuses on save, Skill mounts on a run and the Eval
-root-cause purpose of an execution. The published contract describes the
-Community service and leaves those out; the running service's own schema is not
-changed. The routes the paid editions add (the what-ifs, the metric designer)
+references, which Community refuses on save, Skill mounts on a run, the Eval
+root-cause purpose of an execution and the Workshop task it analyses. The
+published contract describes the Community service and leaves those out; the
+running service's own schema is not changed. The routes the paid editions add (the what-ifs, the metric designer)
 are not in this app at all: the enterprise distribution registers them.
 """
 
@@ -24,8 +24,9 @@ PAID_SCHEMA_PROPERTIES = {
     "ChatRequest": _SKILLS,
     "InvokeRequest": _SKILLS,
     "RunRequest": _SKILLS,
-    # purpose takes only eval_root_cause, which serves the Eval assistant.
-    "ExecutionScope": frozenset({"purpose"}),
+    # purpose takes only eval_root_cause, which serves the Eval assistant;
+    # workshop_task is read only by the Enterprise edition's Workshop task tools.
+    "ExecutionScope": frozenset({"purpose", "workshop_task"}),
 }
 
 _SCHEMA_REF = "#/components/schemas/"

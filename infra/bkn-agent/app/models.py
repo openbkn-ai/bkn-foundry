@@ -432,11 +432,16 @@ class ExecutionScope(BaseModel):
     # Read by an Agent that mounts the graph_explorer builtin provider, as an empty
     # canvas when absent or not valid; other Agents ignore it.
     canvas: Optional[dict[str, Any]] = None
+    # The Workshop task the run analyses: its app and task. Read by an Agent that
+    # mounts the Enterprise edition's workshop_task builtin provider, as no task
+    # when absent or not valid; other Agents ignore it. Unset, it stays out of the
+    # run's record, so a thread begun without it goes on as before.
+    workshop_task: Optional[dict[str, Any]] = None
 
-    @field_validator("canvas", mode="before")
+    @field_validator("canvas", "workshop_task", mode="before")
     @classmethod
-    def _canvas_or_none(cls, value: Any) -> Any:
-        """A canvas that is not an object is read as absent rather than refused."""
+    def _object_or_none(cls, value: Any) -> Any:
+        """A canvas or task that is not an object is read as absent rather than refused."""
         return value if isinstance(value, dict) else None
 
     # Which definitions of the network the run reads. Both are sent to Context

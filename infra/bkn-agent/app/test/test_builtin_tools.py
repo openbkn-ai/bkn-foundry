@@ -162,11 +162,14 @@ async def _use_builtin(factory, tools):
         await session.commit()
 
 
-def _chat_calling(*names, invalid=False):
-    """A stand-in for stream_chat that calls the run's tools like the model would."""
+def _chat_calling(*names, invalid=False, runs=None):
+    """A stand-in for stream_chat that calls the run's tools like the model would;
+    each run it sees goes into `runs`."""
 
     async def chat(session, agent, req, account_id, account_type, *, public):
         run = builtin_tools.current()
+        if runs is not None:
+            runs.append(run)
         mounted = builtin_tools.tools_for(agent.tools[0]) if run else []
         for tool in mounted:
             if tool.name in names:
@@ -189,7 +192,8 @@ def test_execution_returns_the_providers_fragment(monkeypatch):
     async def run():
         async with environment(monkeypatch) as (client, factory, calls):
             await _use_builtin(factory, [{"type": "builtin", "provider": "test_canvas"}])
-            monkeypatch.setattr(executions, "stream_chat", _chat_calling("show_instances"))
+            runs = []
+            monkeypatch.setattr(executions, "stream_chat", _chat_calling("show_instances", runs=runs))
             body = {**BODY, "context": {"kn_id": "network-1", "canvas": CANVAS}}
             response = await client.post(URL, json=body, headers=AUTH)
             events = parse_sse(response.text)
@@ -197,6 +201,8 @@ def test_execution_returns_the_providers_fragment(monkeypatch):
             result = dict(events)["result"]["content"]
             assert result["canvas_result"] == {"canvas_id": "c1", "actions": ["show_instances"]}
             run_id = events[0][1]["run_id"]
+            # The provider's tools know the run they belong to.
+            assert [r.run_id for r in runs] == [run_id]
             stored = (await client.get(f"{URL}/{run_id}", headers=AUTH)).json()
             assert stored["result"]["canvas_result"]["actions"] == ["show_instances"]
 
@@ -241,6 +247,73 @@ def test_provider_context_never_refuses_the_question(monkeypatch):
                     "canvas_id": "",
                     "actions": ["show_instances"],
                 }
+
+    asyncio.run(run())
+
+
+class TaskContext(BaseModel):
+    model_config = {"extra": "forbid"}
+    app_id: str = ""
+    task_id: str = ""
+
+
+TASK_PROVIDER = builtin_tools.Provider(
+    name="test_task",
+    tool_names=frozenset({"submit_analysis"}),
+    context_key="workshop_task",
+    context_model=TaskContext,
+    factory=lambda run: [_tool("submit_analysis", run)],
+    result_key="task_result",
+    result=lambda run: {"task_id": run.context.task_id, "actions": run.state.get("calls", [])},
+)
+
+TASK = {"app_id": "a1", "task_id": "t1"}
+
+
+def test_a_provider_reads_the_workshop_task_and_never_refuses_one_not_valid(monkeypatch):
+    async def run():
+        builtin_tools.register(TASK_PROVIDER)
+        try:
+            async with environment(monkeypatch) as (client, factory, calls):
+                await _use_builtin(factory, [{"type": "builtin", "provider": "test_task"}])
+                monkeypatch.setattr(executions, "stream_chat", _chat_calling("submit_analysis"))
+                body = {**BODY, "context": {"kn_id": "network-1", "workshop_task": TASK}}
+                events = parse_sse((await client.post(URL, json=body, headers=AUTH)).text)
+                assert events[-1][1]["status"] == "succeeded", events
+                result = dict(events)["result"]["content"]
+                assert result["task_result"] == {"task_id": "t1", "actions": ["submit_analysis"]}
+                assert result["context"]["workshop_task"] == TASK
+
+                # A task that is not an object, or not one the provider reads, is no task.
+                for request_id, task in (("request-2", "t1"), ("request-3", {"task_id": "t1", "unknown": 1})):
+                    context = {"kn_id": "network-1", "workshop_task": task}
+                    sent = {**BODY, "client_request_id": request_id, "context": context}
+                    events = parse_sse((await client.post(URL, json=sent, headers=AUTH)).text)
+                    assert events[-1][1]["status"] == "succeeded", events
+                    assert dict(events)["result"]["content"]["task_result"]["task_id"] == ""
+        finally:
+            builtin_tools._providers.pop(TASK_PROVIDER.name, None)
+
+    asyncio.run(run())
+
+
+def test_a_run_without_a_workshop_task_keeps_its_record_and_its_thread(monkeypatch):
+    async def run():
+        async with environment(monkeypatch) as (client, factory, calls):
+            events = parse_sse((await client.post(URL, json=BODY, headers=AUTH)).text)
+            assert events[-1][1]["status"] == "succeeded", events
+            # Left out, as runs before the field existed recorded them.
+            assert "workshop_task" not in dict(events)["result"]["content"]["context"]
+            thread_id = events[0][1]["thread_id"]
+            next_turn = {**BODY, "client_request_id": "request-2", "thread_id": thread_id}
+            assert (await client.post(URL, json=next_turn, headers=AUTH)).status_code == 200
+            # A thread stays about the task it began with, or about none.
+            about_a_task = {
+                **next_turn,
+                "client_request_id": "request-3",
+                "context": {**BODY["context"], "workshop_task": TASK},
+            }
+            assert (await client.post(URL, json=about_a_task, headers=AUTH)).status_code == 409
 
     asyncio.run(run())
 
