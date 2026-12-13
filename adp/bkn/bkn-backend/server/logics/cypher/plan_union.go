@@ -8,6 +8,7 @@ package cypher
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -44,8 +45,10 @@ func limitExceeded(query *Query) bool {
 	return false
 }
 
-// compileUnion plans each part on its own. The parts must return the same
-// columns in the same order, as openCypher asks, and return values: a
+// compileUnion plans each part on its own. The parts must return as many
+// columns as the first, which names them: a later part's columns take those
+// names by position, as SQL's do, so 'b' AS kind, count(*) can follow
+// 'a' AS kind, count(*) AS n. The parts must return values: a
 // constant, such as 'open' AS kind, is one, while nodes, relationships and
 // collect are not. Each part keeps its ORDER BY, SKIP and LIMIT, so the query
 // returns at most what its parts do together.
@@ -61,6 +64,9 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 	plan := &Plan{NetworkID: schema.KNID, Branch: schema.Branch, Union: union}
 	var rows int64
 	for i, part := range node.Parts {
+		if i > 0 {
+			part = namesForRepeatedColumns(part, node.Parts[0])
+		}
 		sub, err := Compile(part, schema, CompileOptions{Parameters: options.Parameters})
 		if err != nil {
 			return nil, err
@@ -76,9 +82,10 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 			}
 		}
 		if i > 0 {
-			if want, got := unionColumns(union.Parts[0]), unionColumns(sub); want != got {
+			if want, got := unionColumns(union.Parts[0]), unionColumns(sub); !unionColumnsAgree(want, got) {
 				return nil, planErrorf(position, "every part of a UNION returns the same columns in the same order: "+
-					"the first returns %s, this one %s; name them alike with AS", want, got)
+					"the first returns (%s), this one (%s); name them alike with AS",
+					strings.Join(want, ", "), strings.Join(got, ", "))
 			}
 		}
 		plan.Properties = append(plan.Properties, sub.Properties...)
@@ -100,7 +107,7 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 // unionColumns names the columns a part returns, in order: the totals when
 // it counts over groups, the list items when it compares two lists, and its
 // selected columns otherwise.
-func unionColumns(plan *Plan) string {
+func unionColumns(plan *Plan) []string {
 	var names []string
 	switch {
 	case plan.Intersection != nil:
@@ -116,7 +123,46 @@ func unionColumns(plan *Plan) string {
 			names = append(names, column.Alias)
 		}
 	}
-	return "(" + strings.Join(names, ", ") + ")"
+	return names
+}
+
+// namesForRepeatedColumns gives a later part's columns that share a name --
+// the same property returned twice without AS -- the first part's names for
+// their positions, which they take in the result anyway.
+func namesForRepeatedColumns(part, first *Query) *Query {
+	if len(part.Return) != len(first.Return) {
+		return part
+	}
+	count := map[string]int{}
+	for _, projection := range part.Return {
+		count[projection.Alias]++
+	}
+	renamed := *part
+	renamed.Return = slices.Clone(part.Return)
+	changed := false
+	for j := range renamed.Return {
+		if count[renamed.Return[j].Alias] > 1 {
+			renamed.Return[j].Alias = first.Return[j].Alias
+			changed = true
+		}
+	}
+	if !changed {
+		return part
+	}
+	return &renamed
+}
+
+// unionColumnsAgree tells whether a later part's columns can take the first
+// part's names by position: there are as many, and they are not the first's
+// names in another order, which would put each value under another's name.
+func unionColumnsAgree(first, later []string) bool {
+	if len(first) != len(later) {
+		return false
+	}
+	if slices.Equal(first, later) {
+		return true
+	}
+	return !slices.Equal(slices.Sorted(slices.Values(first)), slices.Sorted(slices.Values(later)))
 }
 
 // semanticUnionDescriptor describes a UNION by its first part, which names

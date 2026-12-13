@@ -1425,6 +1425,8 @@ func (s *cypherQueryService) queryUnion(ctx context.Context, query interfaces.Cy
 		}
 		if i == 0 {
 			result.Columns, result.ValueTypes = got.Columns, got.ValueTypes
+		} else {
+			renameUnionColumns(got, result.Columns)
 		}
 		// A part that wrote no LIMIT and filled the default may have more
 		// rows, as a query on its own would say.
@@ -1451,6 +1453,25 @@ func (s *cypherQueryService) queryUnion(ctx context.Context, query interfaces.Cy
 		}
 	}
 	return result, nil
+}
+
+// renameUnionColumns puts a later part's values under the first part's
+// column names, by position, where the part named its columns otherwise.
+func renameUnionColumns(got *interfaces.CypherQueryResult, names []interfaces.RawQueryColumn) {
+	if len(got.Columns) != len(names) {
+		return
+	}
+	for j, column := range got.Columns {
+		if column.Name == names[j].Name {
+			continue
+		}
+		for _, entry := range got.Entries {
+			if value, present := entry[column.Name]; present {
+				delete(entry, column.Name)
+				entry[names[j].Name] = value
+			}
+		}
+	}
 }
 
 // querySum runs a count split by relation type (UnionSum): each part as the

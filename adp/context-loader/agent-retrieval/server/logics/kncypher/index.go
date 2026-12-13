@@ -15,6 +15,8 @@ package kncypher
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -124,6 +126,7 @@ func (s *knCypherService) RunCypher(ctx context.Context, req *RunCypherReq) (*in
 	rowCount := 0
 	if resp != nil {
 		rowCount = len(resp.Entries)
+		resp.Notes = append(resp.Notes, nullFigureNotes(resp)...)
 	}
 	emitRunCypherEvents(ctx, nil, knID, query, rowCount, resp.TraceDescriptor)
 	return resp, nil
@@ -161,4 +164,57 @@ func classifyRunCypherFailure(err error) bkntrace.RunCypherFailure {
 		failure.Stage, failure.Code = "vega_execution", "RUN_CYPHER_VEGA_FAILED"
 	}
 	return failure
+}
+
+// numericColumnTypes are the column types a figure comes back in.
+var numericColumnTypes = map[string]bool{
+	"integer": true, "long": true, "float": true, "double": true, "decimal": true, "number": true,
+}
+
+// nullFigureNotes names each numeric column that is null in some rows, or 0
+// in all of them. A null
+// figure means nothing was recorded -- a sum over a property with no values, or
+// a difference with one side missing -- and a reader who takes it for 0 reports
+// a count or total the data never gave. Within a UNION, one part's figure can
+// be null beside the others' values, so the rows are counted, not only the
+// column as a whole. A figure that is 0 everywhere reads like a query that
+// went wrong, and a reader who doubts it asks again in other ways; saying it
+// is what the data records answers that doubt.
+func nullFigureNotes(resp *interfaces.CypherQueryResp) []string {
+	if len(resp.Entries) == 0 {
+		return nil
+	}
+	var notes []string
+	for _, column := range resp.Columns {
+		if !numericColumnTypes[strings.ToLower(column.Type)] {
+			continue
+		}
+		nulls, zeros := 0, 0
+		for _, entry := range resp.Entries {
+			switch value := entry[column.Name]; {
+			case value == nil:
+				nulls++
+			case isZero(value):
+				zeros++
+			}
+		}
+		switch {
+		case nulls > 0:
+			notes = append(notes, fmt.Sprintf(
+				"%s is null in %d of %d rows: nothing was recorded there, which is not 0",
+				column.Name, nulls, len(resp.Entries)))
+		case zeros == len(resp.Entries):
+			notes = append(notes, fmt.Sprintf(
+				"%s is 0 in all %d rows: that is what the data records, not a failed query",
+				column.Name, len(resp.Entries)))
+		}
+	}
+	return notes
+}
+
+// isZero tells whether a figure is 0, however it was decoded: a number, or a
+// decimal kept as text such as "0.000".
+func isZero(value any) bool {
+	f, err := strconv.ParseFloat(fmt.Sprint(value), 64)
+	return err == nil && f == 0
 }
