@@ -336,17 +336,55 @@ func (g *Guide) canRequest(ctx context.Context) bool {
 	return ok && auth != nil && auth.AccountID != "" && auth.AccountType == interfaces.AccessorTypeUser
 }
 
+// Query keys of the request dialog's prefill values.
+const (
+	prefillOperations = "operations"
+	prefillProperties = "properties"
+	prefillReason     = "reason"
+	prefillSource     = "source"
+)
+
+// prefillValue is one query value Studio reads to prefill the request
+// dialog, already escaped for the query string.
+type prefillValue struct {
+	key   string
+	value string
+}
+
 // requestPath fills the route template and appends the values Studio uses to
 // prefill the request dialog: the operations or properties to request, a
 // default reason and source=agent for audit.
 func (g *Guide) requestPath(ctx context.Context, knID, otID, name string,
 	shortfall interfaces.PermissionShortfall) string {
+	return requestRoute(g.pathTemplate, knID, otID, shortfall.Scope, prefill(ctx, name, shortfall))
+}
+
+// requestRoute fills template with the escaped IDs and the scope code and
+// appends values in order.
+func requestRoute(template, knID, otID string, scope interfaces.PermissionRequestScope,
+	values []prefillValue) string {
 	path := strings.NewReplacer(
 		"{kn_id}", url.PathEscape(knID),
 		"{ot_id}", url.PathEscape(otID),
-		"{scope_code}", scopeCodes[shortfall.Scope],
-	).Replace(g.pathTemplate)
+		"{scope_code}", scopeCodes[scope],
+	).Replace(template)
+	if len(values) == 0 {
+		return path
+	}
+	params := make([]string, len(values))
+	for i, value := range values {
+		params[i] = value.key + "=" + value.value
+	}
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + strings.Join(params, "&")
+}
 
+// prefill returns the dialog's prefill values for shortfall, with the reason
+// in the request language.
+func prefill(ctx context.Context, name string, shortfall interfaces.PermissionShortfall) []prefillValue {
 	if name == "" {
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.PermissionGuidanceUnnamedObjectType", map[string]any{})
 		if renderErr != nil {
@@ -354,17 +392,17 @@ func (g *Guide) requestPath(ctx context.Context, knID, otID, name string,
 		}
 		name = localizedText
 	}
-	var params []string
+	var values []prefillValue
 	switch shortfall.Scope {
 	case interfaces.PermissionScopeGrant:
-		params = append(params, "operations="+escapedList(shortfall.Operations))
+		values = append(values, prefillValue{prefillOperations, escapedList(shortfall.Operations)})
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.PermissionGuidanceReasonGrant", map[string]any{"Arg1": name})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		params = append(params, "reason="+queryEscape(localizedText))
+		values = append(values, prefillValue{prefillReason, queryEscape(localizedText)})
 	case interfaces.PermissionScopePropertyGrants:
-		params = append(params, "properties="+escapedList(shortfall.Properties))
+		values = append(values, prefillValue{prefillProperties, escapedList(shortfall.Properties)})
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.PermissionGuidanceListSeparator", map[string]any{})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
@@ -373,21 +411,15 @@ func (g *Guide) requestPath(ctx context.Context, knID, otID, name string,
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		params = append(params, "reason="+queryEscape(localizedText))
+		values = append(values, prefillValue{prefillReason, queryEscape(localizedText)})
 	case interfaces.PermissionScopeRowFilter:
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail.PermissionGuidanceReasonRowFilter", map[string]any{"Arg1": name})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		params = append(params, "reason="+queryEscape(localizedText))
+		values = append(values, prefillValue{prefillReason, queryEscape(localizedText)})
 	}
-	params = append(params, "source=agent")
-
-	separator := "?"
-	if strings.Contains(path, "?") {
-		separator = "&"
-	}
-	return path + separator + strings.Join(params, "&")
+	return append(values, prefillValue{prefillSource, "agent"})
 }
 
 // queryEscape escapes a query value with %20 for spaces, which both
