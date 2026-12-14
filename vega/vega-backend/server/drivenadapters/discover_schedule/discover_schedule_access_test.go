@@ -56,31 +56,33 @@ func TestDiscoverScheduleAccessGetByID(t *testing.T) {
 }
 
 func TestDiscoverScheduleAccessList(t *testing.T) {
-	t.Run("returns schedules with filters", func(t *testing.T) {
+	t.Run("applies all filters to the total and the requested page", func(t *testing.T) {
 		access, mock, cleanup := newDiscoverScheduleAccessMock(t)
 		defer cleanup()
 
 		enabled := true
 		params := interfaces.DiscoverScheduleQueryParams{
-			PaginationQueryParams: interfaces.PaginationQueryParams{Offset: 0, Limit: 10, Sort: interfaces.DiscoverScheduleSortUpdateTime, Direction: "DESC"},
+			PaginationQueryParams: interfaces.PaginationQueryParams{Offset: 1, Limit: 1, Sort: interfaces.DiscoverScheduleSortUpdateTime, Direction: "DESC"},
 			Name:                  "Night",
 			CatalogID:             "catalog-1",
 			Enabled:               &enabled,
+			Strategy:              interfaces.DiscoverStrategyCountOnly,
 		}
 
-		mock.ExpectQuery("SELECT COUNT(*) FROM t_discover_schedule WHERE f_name LIKE ? AND f_catalog_id = ? AND f_enabled = ?").
-			WithArgs("%Night%", "catalog-1", true).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectQuery("SELECT f_id, f_name, f_catalog_id, f_cron_expr, f_start_time, f_end_time, f_enabled, f_strategy, f_last_run, f_next_run, f_last_status, f_last_message, f_run_id, f_creator, f_creator_type, f_create_time, f_updater, f_updater_type, f_update_time FROM t_discover_schedule WHERE f_name LIKE ? AND f_catalog_id = ? AND f_enabled = ? ORDER BY f_update_time DESC, f_id DESC LIMIT 10 OFFSET 0").
-			WithArgs("%Night%", "catalog-1", true).
-			WillReturnRows(discoverScheduleRows().AddRow("schedule-1", "Nightly", "catalog-1", "0 0 * * *", int64(0), int64(0), true, "full_sync", int64(10), int64(20), interfaces.ScheduleStatusSuccess, "", "run-previous", "u1", interfaces.ACCESSOR_TYPE_USER, int64(1), "u2", interfaces.ACCESSOR_TYPE_USER, int64(2)))
+		mock.ExpectQuery("SELECT COUNT(*) FROM t_discover_schedule WHERE f_name LIKE ? AND f_catalog_id = ? AND f_enabled = ? AND f_strategy = ?").
+			WithArgs("%Night%", "catalog-1", true, interfaces.DiscoverStrategyCountOnly).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery("SELECT f_id, f_name, f_catalog_id, f_cron_expr, f_start_time, f_end_time, f_enabled, f_strategy, f_last_run, f_next_run, f_last_status, f_last_message, f_run_id, f_creator, f_creator_type, f_create_time, f_updater, f_updater_type, f_update_time FROM t_discover_schedule WHERE f_name LIKE ? AND f_catalog_id = ? AND f_enabled = ? AND f_strategy = ? ORDER BY f_update_time DESC, f_id DESC LIMIT 1 OFFSET 1").
+			WithArgs("%Night%", "catalog-1", true, interfaces.DiscoverStrategyCountOnly).
+			WillReturnRows(discoverScheduleRows().AddRow("schedule-1", "Nightly", "catalog-1", "0 0 * * *", int64(0), int64(0), true, interfaces.DiscoverStrategyCountOnly, int64(10), int64(20), interfaces.ScheduleStatusSuccess, "", "run-previous", "u1", interfaces.ACCESSOR_TYPE_USER, int64(1), "u2", interfaces.ACCESSOR_TYPE_USER, int64(2)))
 
 		got, total, err := access.List(context.Background(), params)
 
 		require.NoError(t, err)
-		assert.Equal(t, int64(1), total)
+		assert.Equal(t, int64(2), total)
 		require.Len(t, got, 1)
 		assert.Equal(t, "Nightly", got[0].Name)
+		assert.Equal(t, interfaces.DiscoverStrategyCountOnly, got[0].Strategy)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 

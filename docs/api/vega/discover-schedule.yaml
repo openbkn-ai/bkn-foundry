@@ -76,7 +76,7 @@ paths:
           $ref: "#/components/responses/InternalServerError"
     get:
       summary: 获取调度列表
-      description: 分页 + filter 获取 DiscoverSchedule 列表；支持按 name 模糊过滤。
+      description: 分页获取 DiscoverSchedule 列表，筛选条件同时应用于列表和总数。
       parameters:
         - name: name
           description: 按名称模糊过滤，匹配名称中包含该值的调度
@@ -93,6 +93,17 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: strategy
+          description: 按发现策略精确过滤。不传或传空字符串时不过滤，其他未列出的值返回 400 `VegaBackend.DiscoverSchedule.InvalidStrategies`。
+          in: query
+          schema:
+            type: string
+            enum:
+              - full_sync
+              - create_only
+              - cleanup_only
+              - count_only
+              - ""
         - name: offset
           description: 分页偏移量，>=0，默认 0
           in: query
