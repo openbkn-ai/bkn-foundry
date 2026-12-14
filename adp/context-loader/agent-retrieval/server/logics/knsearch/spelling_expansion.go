@@ -21,6 +21,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/spellingsource"
 	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/locale"
 )
 
 // Expansion by spellings (#3011).
@@ -299,7 +300,10 @@ func spellingKey(s string) string {
 // rerankHint writes the terms of an expansion as the reranker should read them: (PO 又称 采购订单、
 // 采购单), or (PO, also called Purchase Order) for a question without Chinese.
 func rerankHint(query string, groups []*interfaces.KnSearchSpellingGroup) string {
-	chinese := containsHan(query)
+	words := locale.SpellingHintEnUS
+	if containsHan(query) {
+		words = locale.SpellingHintZhCN
+	}
 	parts := make([]string, 0, len(groups))
 	for _, g := range groups {
 		others := make([]string, 0, len(g.Spellings))
@@ -311,19 +315,12 @@ func rerankHint(query string, groups []*interfaces.KnSearchSpellingGroup) string
 		if len(others) == 0 || g.Matched == "" {
 			continue
 		}
-		if chinese {
-			parts = append(parts, g.Matched+" 又称 "+strings.Join(others, "、"))
-		} else {
-			parts = append(parts, g.Matched+", also called "+strings.Join(others, ", "))
-		}
+		parts = append(parts, g.Matched+words.AlsoCalled+strings.Join(others, words.BetweenNames))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	if chinese {
-		return "（" + strings.Join(parts, "；") + "）"
-	}
-	return " (" + strings.Join(parts, "; ") + ")"
+	return words.Open + strings.Join(parts, words.BetweenEntries) + words.Close
 }
 
 func containsHan(s string) bool {
