@@ -177,6 +177,7 @@ func Test_DiscoverScheduleRestHandler_ListDiscoverSchedules(t *testing.T) {
 		{name: "invalid limit exceeds max", query: "?limit=99999999", wantBody: "VegaBackend.InvalidParameter.Limit"},
 		{name: "invalid sort field", query: "?sort=unknown_field", wantBody: "VegaBackend.InvalidParameter.Sort"},
 		{name: "invalid direction", query: "?direction=foo", wantBody: "VegaBackend.InvalidParameter.Direction"},
+		{name: "invalid strategy", query: "?strategy=unknown", wantBody: "VegaBackend.DiscoverSchedule.InvalidStrategies"},
 	}
 
 	for _, tt := range tests {
@@ -200,6 +201,7 @@ func Test_DiscoverScheduleRestHandler_ListDiscoverSchedules(t *testing.T) {
 				assert.Equal(t, 20, params.Limit)
 				assert.Equal(t, "update_time", params.Sort)
 				assert.Equal(t, "DESC", params.Direction)
+				assert.Empty(t, params.Strategy)
 				return []*interfaces.DiscoverSchedule{}, int64(0), nil
 			})
 
@@ -230,23 +232,36 @@ func Test_DiscoverScheduleRestHandler_ListDiscoverSchedules(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
 	})
 
-	t.Run("success with catalog_id and enabled filters preserved", func(t *testing.T) {
-		engine, dss := setup(t)
-		dss.EXPECT().List(gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, params interfaces.DiscoverScheduleQueryParams) ([]*interfaces.DiscoverSchedule, int64, error) {
-				assert.Equal(t, "cat-1", params.CatalogID)
-				require.NotNil(t, params.Enabled)
-				assert.True(t, *params.Enabled)
-				return []*interfaces.DiscoverSchedule{}, int64(0), nil
-			})
+	for _, tc := range []struct {
+		name     string
+		strategy string
+	}{
+		{name: "full sync", strategy: interfaces.DiscoverStrategyFullSync},
+		{name: "create only", strategy: interfaces.DiscoverStrategyCreateOnly},
+		{name: "cleanup only", strategy: interfaces.DiscoverStrategyCleanupOnly},
+		{name: "count only", strategy: interfaces.DiscoverStrategyCountOnly},
+		{name: "empty strategy"},
+	} {
+		t.Run("success with filters and "+tc.name, func(t *testing.T) {
+			engine, dss := setup(t)
+			dss.EXPECT().List(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, params interfaces.DiscoverScheduleQueryParams) ([]*interfaces.DiscoverSchedule, int64, error) {
+					assert.Equal(t, "cat-1", params.CatalogID)
+					assert.Equal(t, "daily", params.Name)
+					assert.Equal(t, tc.strategy, params.Strategy)
+					require.NotNil(t, params.Enabled)
+					assert.True(t, *params.Enabled)
+					return []*interfaces.DiscoverSchedule{}, int64(0), nil
+				})
 
-		req := httptest.NewRequest(http.MethodGet, url+"?catalog_id=cat-1&enabled=true", nil)
-		w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, url+"?catalog_id=cat-1&name=daily&enabled=true&strategy="+tc.strategy, nil)
+			w := httptest.NewRecorder()
 
-		engine.ServeHTTP(w, req)
+			engine.ServeHTTP(w, req)
 
-		require.Equal(t, http.StatusOK, w.Result().StatusCode)
-	})
+			require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		})
+	}
 }
 
 func Test_DiscoverScheduleRestHandler_GetDiscoverSchedule(t *testing.T) {

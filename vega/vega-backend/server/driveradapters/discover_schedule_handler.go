@@ -148,6 +148,7 @@ func (r *restHandler) listDiscoverSchedules(c *gin.Context, caller hydra.Visitor
 		PaginationQueryParams: pageParam,
 		Name:                  strings.TrimSpace(c.Query("name")),
 		CatalogID:             c.Query("catalog_id"),
+		Strategy:              c.Query("strategy"),
 	}
 	if enabledStr := c.Query("enabled"); enabledStr != "" {
 		v, err := strconv.ParseBool(enabledStr)
@@ -159,6 +160,13 @@ func (r *restHandler) listDiscoverSchedules(c *gin.Context, caller hydra.Visitor
 			return
 		}
 		params.Enabled = &v
+	}
+	if params.Strategy != "" && !interfaces.IsValidDiscoverStrategy(params.Strategy) {
+		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_DiscoverSchedule_InvalidStrategies).
+			WithErrorDetails(fmt.Sprintf("invalid strategy: %s", params.Strategy))
+		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
+		rest.ReplyError(c, httpErr)
+		return
 	}
 
 	entries, total, err := r.dss.List(ctx, params)
