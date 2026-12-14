@@ -160,7 +160,7 @@ type userHandlers struct {
 }
 
 func (h userHandlers) list(c *gin.Context) {
-	query := entity.ListQuery{Filter: entity.Filter(c.Query("filter"))}
+	query := entity.ListQuery{Filter: entity.Filter(c.Query("filter")), Keyword: c.Query("q"), Source: c.Query("source")}
 	if limit := c.Query("limit"); limit != "" {
 		n, err := strconv.Atoi(limit)
 		if err != nil || n < 1 {

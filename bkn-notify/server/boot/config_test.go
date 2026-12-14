@@ -55,3 +55,20 @@ func TestLoadConfigRejects(t *testing.T) {
 		}
 	}
 }
+
+// MySQL stays accepted as the label external-database deployments put in
+// depServices.rds.type; any other database is refused at start.
+func TestLoadConfigDatabaseType(t *testing.T) {
+	for dbType, accepted := range map[string]bool{
+		"": true, "MariaDB": true, " mariadb ": true, "MARIADB": true, "MySQL": true, "mysql": true,
+		"postgres": false, "DM8": false, "KDB9": false,
+	} {
+		_, err := loadConfig(env(map[string]string{"NOTIFY_DB_HOST": "db", "NOTIFY_DB_USER": "u", "NOTIFY_DB_TYPE": dbType}))
+		if accepted && err != nil {
+			t.Errorf("%q refused: %v", dbType, err)
+		}
+		if !accepted && (err == nil || !strings.Contains(err.Error(), "MariaDB 10.10 or later")) {
+			t.Errorf("%q: %v", dbType, err)
+		}
+	}
+}

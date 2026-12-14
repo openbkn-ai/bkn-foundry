@@ -69,8 +69,16 @@ func loadConfig(getenv func(string) string) (Config, error) {
 		MetricSources:        r.list("NOTIFY_METRIC_SOURCES", DefaultSources),
 		LogLevel:             r.str("NOTIFY_LOG_LEVEL", "info"),
 	}
-	if dbType := strings.ToUpper(strings.TrimSpace(getenv("NOTIFY_DB_TYPE"))); dbType != "" && dbType != "MYSQL" && dbType != "MARIADB" {
-		r.errs = append(r.errs, fmt.Errorf("NOTIFY_DB_TYPE %q: bkn-notify supports MariaDB and MySQL only", dbType))
+	// The store needs MariaDB 10.10 or later: the search lowers text by a
+	// uca1400 collation, as the platform's bkn-agent migrations already
+	// require. NOTIFY_DB_TYPE comes from the platform's depServices.rds.type,
+	// which deployments on an external database may set to MySQL, often with a
+	// MariaDB behind it; so MySQL is accepted as a label for compatibility, not
+	// as support for a MySQL server. The version is not checked here.
+	if dbType := strings.TrimSpace(getenv("NOTIFY_DB_TYPE")); dbType != "" &&
+		!strings.EqualFold(dbType, "MariaDB") && !strings.EqualFold(dbType, "MySQL") {
+		r.errs = append(r.errs, fmt.Errorf("NOTIFY_DB_TYPE %q: bkn-notify needs MariaDB 10.10 or later "+
+			"(MariaDB or MySQL, the latter a compatibility label only, not MySQL server support)", dbType))
 	}
 	if cfg.DB.Host == "" {
 		r.errs = append(r.errs, errors.New("NOTIFY_DB_HOST is required"))

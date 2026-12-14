@@ -545,3 +545,103 @@ func TestDeadlockIsRetried(t *testing.T) {
 		t.Fatalf("not closed after the retry: %+v", n)
 	}
 }
+
+// searchPublications are the notifications the search cases look through, by
+// dedup key; the cases are the same for the in-memory and the MariaDB store.
+func searchPublications() []entity.Publication {
+	build := entity.Publication{Source: "vega-backend", Kind: "vega-backend.build_task.failed", DedupKey: "build",
+		Params: map[string]string{"resource_name": "Part_Index", "catalog_name": "notify_demo"}, FallbackTitle: "Index build failed"}
+	request := entity.Publication{Source: "bkn-safe", Kind: "bkn-safe.permission_request.created", DedupKey: "request",
+		Params: map[string]string{"resource_name": "供应链 <演示>", "requester_name": "张三"}, FallbackTitle: "新的权限申请"}
+	denied := entity.Publication{Source: "agent-retrieval", Kind: "agent-retrieval.object_type.access_denied", DedupKey: "denied",
+		Params: map[string]string{"object_type_name": "100%_done"}, FallbackTitle: "Missing permission"}
+	granted := entity.Publication{Source: "bkn-safe", Kind: "bkn-safe.permission_request.granted", DedupKey: "granted",
+		FallbackTitle: "Request granted"}
+	lines := entity.Publication{Source: "vega-backend", Kind: "vega-backend.build_task.failed", DedupKey: "lines",
+		Params: map[string]string{"detail": "first row\nsecond row", "table": "orders"}, FallbackTitle: "Load stopped"}
+	folding := entity.Publication{Source: "agent-retrieval", Kind: "agent-retrieval.object_type.access_denied", DedupKey: "folding",
+		Params: map[string]string{"city": "İstanbul", "school": "École"}, FallbackTitle: "Moved to STRAẞE 5"}
+	out := []entity.Publication{build, request, denied, granted, lines, folding}
+	for i := range out {
+		out[i].Recipients = []string{"u1"}
+	}
+	return out
+}
+
+var searchCases = []struct {
+	name  string
+	query entity.ListQuery
+	want  string // dedup keys, newest first
+}{
+	{"param value, any case", entity.ListQuery{Keyword: "part_INDEX"}, "build"},
+	{"underscore is literal", entity.ListQuery{Keyword: "t_i"}, "build"},
+	{"underscore is not a wildcard", entity.ListQuery{Keyword: "tXi"}, ""},
+	{"percent is literal", entity.ListQuery{Keyword: "100%_d"}, "denied"},
+	{"percent is not a wildcard", entity.ListQuery{Keyword: "1%e"}, ""},
+	{"characters JSON escapes", entity.ListQuery{Keyword: "<演示>"}, "request"},
+	{"Chinese name", entity.ListQuery{Keyword: "张三"}, "request"},
+	{"fallback title without params", entity.ListQuery{Keyword: "GRANTED"}, "granted"},
+	{"title in one, param in another", entity.ListQuery{Keyword: "in"}, "denied,build"},
+	{"param keys are not searched", entity.ListQuery{Keyword: "resource_name"}, ""},
+	{"not across two values", entity.ListQuery{Keyword: `", "`}, ""},
+	{"source", entity.ListQuery{Source: "bkn-safe"}, "granted,request"},
+	{"source and keyword", entity.ListQuery{Source: "bkn-safe", Keyword: "张三"}, "request"},
+	{"unknown source", entity.ListQuery{Source: "nobody"}, ""},
+	{"keyword trimmed", entity.ListQuery{Keyword: "  张三 "}, "request"},
+	{"not the comma between values", entity.ListQuery{Keyword: ","}, ""},
+	{"not the opening bracket", entity.ListQuery{Keyword: "["}, ""},
+	{"not the closing bracket", entity.ListQuery{Keyword: "]"}, ""},
+	{"not the JSON escape of <", entity.ListQuery{Keyword: "u003c"}, ""},
+	{"newline in a value", entity.ListQuery{Keyword: "ROW\nsecond"}, "lines"},
+	{"not the JSON escape of a newline", entity.ListQuery{Keyword: "nsecond"}, ""},
+	{"not the escaped newline typed out", entity.ListQuery{Keyword: `row\nsecond`}, ""},
+	{"newline the value does not have", entity.ListQuery{Keyword: "first\nrow"}, ""},
+	{"dotted capital I lowers to i", entity.ListQuery{Keyword: "istanbul"}, "folding"},
+	{"capital sharp s lowers to ß", entity.ListQuery{Keyword: "straße"}, "folding"},
+	{"accented capital", entity.ListQuery{Keyword: "ÉCOLE"}, "folding"},
+	{"accents count", entity.ListQuery{Keyword: "ecole"}, ""},
+}
+
+func keysOf(entries []entity.Notification) string {
+	keys := make([]string, 0, len(entries))
+	for _, n := range entries {
+		keys = append(keys, n.DedupKey)
+	}
+	return strings.Join(keys, ",")
+}
+
+func TestListSearch(t *testing.T) {
+	svc, _, _, _ := newService(t)
+	ctx := context.Background()
+	for _, p := range searchPublications() {
+		mustPublish(t, svc, p)
+	}
+	other := searchPublications()[1]
+	other.DedupKey, other.Recipients = "other-user", []string{"u2"}
+	mustPublish(t, svc, other)
+	for _, c := range searchCases {
+		t.Run(c.name, func(t *testing.T) {
+			page, err := svc.List(ctx, caller("u1"), c.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := keysOf(page.Entries); got != c.want || page.Total != len(page.Entries) {
+				t.Fatalf("got %q (total %d), want %q", got, page.Total, c.want)
+			}
+		})
+	}
+	first, _ := svc.List(ctx, caller("u1"), entity.ListQuery{Keyword: "in", Limit: 1})
+	second, _ := svc.List(ctx, caller("u1"), entity.ListQuery{Keyword: "in", Limit: 1, Before: first.Next})
+	if keysOf(first.Entries) != "denied" || first.Total != 2 || keysOf(second.Entries) != "build" || second.Next != 0 {
+		t.Fatalf("search pages: %q (total %d), then %q (next %d)", keysOf(first.Entries), first.Total, keysOf(second.Entries), second.Next)
+	}
+	request, _ := svc.List(ctx, caller("u1"), entity.ListQuery{Keyword: "张三"})
+	if _, err := svc.Delete(ctx, caller("u1"), []uint64{request.Entries[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	inbox, _ := svc.List(ctx, caller("u1"), entity.ListQuery{Keyword: "张三"})
+	trash, _ := svc.List(ctx, caller("u1"), entity.ListQuery{Filter: entity.FilterTrash, Keyword: "张三"})
+	if keysOf(inbox.Entries) != "" || keysOf(trash.Entries) != "request" {
+		t.Fatalf("search with filters: inbox %q, trash %q", keysOf(inbox.Entries), keysOf(trash.Entries))
+	}
+}

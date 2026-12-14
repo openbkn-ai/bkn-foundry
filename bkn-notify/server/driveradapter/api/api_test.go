@@ -173,6 +173,38 @@ func TestPublishAndList(t *testing.T) {
 	}
 }
 
+func TestListSearchParameters(t *testing.T) {
+	f := newFixture(t)
+	expectStatus(t, f.do(t, http.MethodPost, publishPath, "", publishBody("req-1", "alice")), http.StatusOK)
+	other := publishBody("task-1", "alice")
+	other["source"], other["kind"], other["params"] = "vega-backend", "vega-backend.build_task.failed", map[string]string{"resource_name": "订单"}
+	expectStatus(t, f.do(t, http.MethodPost, publishPath, "", other), http.StatusOK)
+	for query, total := range map[string]float64{
+		"q=ORDERS":                             1,
+		"q=%E8%AE%A2%E5%8D%95":                 1,
+		"source=vega-backend":                  1,
+		"source=bkn-safe&q=%E8%AE%A2%E5%8D%95": 0,
+		"q=&source=":                           2,
+	} {
+		list := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications?"+query, "alice-token", nil), http.StatusOK)
+		if list["total"] != total {
+			t.Errorf("%s: total %v, want %v", query, list["total"], total)
+		}
+	}
+	for _, tc := range []struct{ query, field, reason string }{
+		{"q=" + strings.Repeat("a", entity.MaxKeyword+1), "q", entity.ReasonTooLong},
+		{"q=%FF", "q", entity.ReasonCharset},
+		{"q=%E8%AE%A2%FF", "q", entity.ReasonCharset},
+		{"source=Vega", "source", entity.ReasonCharset},
+	} {
+		rec := f.do(t, http.MethodGet, "/api/notify/v1/me/notifications?"+tc.query, "alice-token", nil)
+		details := expectError(t, rec, http.StatusBadRequest, "INVALID_PARAMETER")["details"].([]any)[0].(map[string]any)
+		if details["field"] != tc.field || details["reason"] != tc.reason {
+			t.Errorf("%s: %v, want %s %s", tc.query, details, tc.field, tc.reason)
+		}
+	}
+}
+
 func TestEmptyListAndOptionalFields(t *testing.T) {
 	f := newFixture(t)
 	list := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications", "alice-token", nil), http.StatusOK)

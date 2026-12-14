@@ -247,16 +247,63 @@ func viewCondition(filter entity.Filter) string {
 	}
 }
 
+// searchCondition is the WHERE clause, after the view, of the search. Params
+// are stored as a JSON object: JSON_TABLE gives each value decoded, as one
+// row, so the keyword is looked for in each value on its own, never in the
+// quotes, separators or escapes of the stored text, across two values or in
+// a key. Both sides are lowered in SQL, by the same mapping.
+func searchCondition(query entity.ListQuery) (string, []any) {
+	var where string
+	var args []any
+	if query.Source != "" {
+		where += " AND source = ?"
+		args = append(args, query.Source)
+	}
+	if query.Keyword != "" {
+		pattern := lower("CONVERT(? USING utf8mb4)")
+		where += " AND (" + lower("fallback_title") + " LIKE " + pattern + " ESCAPE '!'" +
+			" OR EXISTS (SELECT 1 FROM JSON_TABLE(params, '$.*'" +
+			" COLUMNS (v TEXT CHARACTER SET utf8mb4 PATH '$')) AS param" +
+			" WHERE " + lower("param.v") + " LIKE " + pattern + " ESCAPE '!'))"
+		keyword := likeContains(query.Keyword)
+		args = append(args, keyword, keyword)
+	}
+	return where, args
+}
+
+// lower is the SQL of the utf8mb4 text expr in lower case, to compare as
+// bytes. It lowers by the Unicode 14 mappings of the uca1400 collations,
+// which agree with Go's unicode.ToLower, and so the memory store, on every
+// character Unicode 14 has; plain LOWER follows the operand's collation, and
+// on utf8mb4_bin, as fallback_title, leaves "ẞ" and every letter beyond the
+// BMP as they are. Comparing as bytes keeps LIKE from ignoring accents, as
+// the _ci collation a JSON_TABLE column gets by default would.
+//
+// The uca1400 collations need MariaDB 10.10 or later, the database
+// bkn-notify supports; a MySQL server or an older MariaDB has none, and every
+// search there fails with an unknown collation. NOTIFY_DB_TYPE MySQL is only
+// a compatibility label and does not change this.
+func lower(expr string) string {
+	return "LOWER(" + expr + " COLLATE utf8mb4_uca1400_as_cs) COLLATE utf8mb4_bin"
+}
+
+// likeContains is the LIKE pattern, with ! as the escape character, of text
+// containing s literally.
+func likeContains(s string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s) + "%"
+}
+
 // List reads one page in descending id order, one row more than the page to
 // learn whether another page follows.
 func (s *Store) List(ctx context.Context, recipient string, query entity.ListQuery) (entity.Page, error) {
-	where := " WHERE recipient_id = ?" + viewCondition(query.Filter)
+	search, searchArgs := searchCondition(query)
+	where := " WHERE recipient_id = ?" + viewCondition(query.Filter) + search
+	args := append([]any{recipient}, searchArgs...)
 	var page entity.Page
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+notificationTable+where, recipient).
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+notificationTable+where, args...).
 		Scan(&page.Total); err != nil {
 		return entity.Page{}, fmt.Errorf("count notifications: %w", err)
 	}
-	args := []any{recipient}
 	if query.Before != 0 {
 		where += " AND id < ?"
 		args = append(args, query.Before)
