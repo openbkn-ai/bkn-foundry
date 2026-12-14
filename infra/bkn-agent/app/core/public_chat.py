@@ -291,8 +291,9 @@ class PublicChat:
             elif isinstance(message, ToolMessage):
                 calls = {message.tool_call_id}
                 # Which object types hold source text may have been read in an
-                # earlier turn; the blocks themselves must be read in this one.
-                self.observe_sources(None, message.tool_call_id, None, message)
+                # earlier turn; the blocks themselves must be read in this one,
+                # so no call id: tags only.
+                self.observe_sources(message.name, None, None, message)
             else:
                 continue
             # A call saved without its result (an interrupted run) is closed by

@@ -9,12 +9,17 @@ from, and a reader (Studio, an acceptance check) needs to verify it without
 parsing prose. The model is not asked to produce this list: a model can cite a
 document it never retrieved. The list is built here, from the source-text
 blocks the run's own search_instance and query_object_instance calls returned,
-and keeps only the blocks the answer names.
+and keeps only the blocks whose block id the answer writes out.
 
 What counts as a source-text block is decided by the knowledge network, not
 guessed from field names: an object type tagged ``bkn:source_text``. Its
 instances carry the block's provenance in properties with fixed names
 (see ``_FIELDS``); a field a network does not model is reported as null.
+
+Only a ``block_id`` property the network declares is matched against the
+answer. A document name is not: the answer may name a document to say what it
+does not cover, a short name occurs inside a longer one, and the run may have
+read blocks of that document the model never relied on.
 """
 
 import json
@@ -27,6 +32,9 @@ SOURCE_TEXT_TAG = "bkn:source_text"
 # The tools whose rows are object instances with their object type known.
 # run_cypher rows carry no object type, so they cannot be told apart from data.
 _ROW_TOOLS = {"search_instance", "query_object_instance"}
+# The tools whose results are object type definitions, tags included.
+# search_instance also carries definitions, under its object_types only.
+_SCHEMA_TOOLS = {"get_kn_detail", "search_schema", "get_object_types"}
 
 # Citation field -> instance properties read for it, first present wins.
 _FIELDS: dict[str, tuple[str, ...]] = {
@@ -46,9 +54,6 @@ EXCERPT_CHARS = 300
 # A run reads at most this many candidate rows; one result page is far below it.
 MAX_CANDIDATES = 2000
 MAX_CITATIONS = 20
-# A document name shorter than this, without its extension, is too likely to
-# occur in an answer by accident ("K1", "A").
-_MIN_STEM_CHARS = 4
 # Characters that continue an identifier: a match next to one is part of a
 # longer token ("p1b1" inside "p1b10"), not a mention. A dot continues it only
 # when more of the identifier follows ("3.2" inside "3.2.1"), not at the end of
@@ -67,7 +72,7 @@ class _Row:
 
 @dataclass
 class CitationCollector:
-    # Object type ids tagged as source text, from any schema result in the thread.
+    # Object type ids tagged as source text, from schema results in the thread.
     source_types: set[str] = field(default_factory=set)
     # Candidate rows from this run's instance tools, in retrieval order. Tags may
     # arrive after the rows (get_object_types after query_object_instance), so
@@ -75,13 +80,16 @@ class CitationCollector:
     rows: list[_Row] = field(default_factory=list)
 
     def observe(self, tool_name: str | None, tool_call_id: str, args: dict | None, message) -> None:
-        """Read one tool result of this run: tags from any schema it carries, rows
-        from an instance tool."""
+        """Read one tool result: tags from the object type definitions it
+        carries, and candidate rows when it is an instance tool."""
         body = structured_body(message)
         if body is None:
             return
-        self.observe_tags(body)
-        if tool_name not in _ROW_TOOLS:
+        if tool_name in _SCHEMA_TOOLS:
+            self.observe_tags(body)
+        elif tool_name == "search_instance":
+            self.observe_tags(body.get("object_types"))
+        if tool_call_id is None or tool_name not in _ROW_TOOLS:
             return
         if tool_name == "search_instance":
             for node in _list(body.get("nodes")):
@@ -99,12 +107,10 @@ class CitationCollector:
                     self._add(object_type_id, tool_call_id, row, row.get("_instance_identity"))
 
     def observe_tags(self, body: Any, depth: int = 0) -> None:
-        """Record every object type definition in a result that carries the tag.
-
-        get_kn_detail, search_schema, get_object_types and search_instance all
-        return definitions, under different keys; walk them all rather than
-        follow each tool's shape.
-        """
+        """Record the object type definitions in a schema result that carry the
+        tag. get_kn_detail, search_schema and get_object_types nest them under
+        different keys, so the result is walked rather than each shape followed;
+        only schema results are walked, never instance data."""
         if depth > 8:
             return
         if isinstance(body, dict):
@@ -130,53 +136,45 @@ class CitationCollector:
         self.rows.append(_Row(object_type_id, tool_call_id, properties, identity))
 
     def build(self, answer: str) -> list[dict]:
-        """The source-text blocks this run retrieved that the answer names.
+        """The source-text blocks this run retrieved whose block id the answer
+        writes out, in the order the answer first writes them.
 
-        A block is kept when the answer names its block id, or names its document
-        and names no block id of that document (a document-level citation then
-        covers the document's retrieved blocks). Ordered by where the answer
-        first names each one, so the order matches footnotes in the text.
+        A block id that more than one retrieved document uses is cited only for
+        the documents the answer also names; otherwise the answer does not say
+        which one it means, and none is cited.
         """
         if not answer or not self.source_types:
             return []
-        blocks: list[tuple[dict, int | None, int | None]] = []
+        blocks: list[tuple[dict, str | None]] = []
         seen: set[tuple] = set()
         for row in self.rows:
             if row.object_type_id not in self.source_types:
                 continue
-            citation = _citation(row)
+            citation, match_id = _citation(row)
             key = (
                 row.object_type_id,
-                citation["document_id"] or citation["document_name"],
+                _document_key(citation),
                 citation["content_version"],
                 citation["block_id"],
+                citation["chunk_id"],
                 citation["char_start"],
                 citation["char_end"],
+                json.dumps(row.identity, sort_keys=True, ensure_ascii=False, default=str),
             )
             if key in seen:
                 continue
             seen.add(key)
-            blocks.append(
-                (
-                    citation,
-                    _mention(answer, citation["block_id"]),
-                    _document_mention(answer, citation["document_name"]),
-                )
-            )
-        # Documents the answer cites block by block: their other blocks were
-        # retrieved but not relied on.
-        cited_by_block = {
-            _document_key(citation)
-            for citation, block_at, _ in blocks
-            if block_at is not None
-        }
+            blocks.append((citation, match_id))
+        documents_of: dict[str, set] = {}
+        for citation, match_id in blocks:
+            if match_id is not None:
+                documents_of.setdefault(match_id, set()).add(_document_key(citation))
         kept = []
-        for order, (citation, block_at, document_at) in enumerate(blocks):
-            if block_at is not None:
-                at = block_at
-            elif document_at is not None and _document_key(citation) not in cited_by_block:
-                at = document_at
-            else:
+        for order, (citation, match_id) in enumerate(blocks):
+            at = _mention(answer, match_id)
+            if at is None:
+                continue
+            if len(documents_of[match_id]) > 1 and not _names_document(answer, citation["document_name"]):
                 continue
             kept.append((at, order, citation))
         kept.sort(key=lambda item: (item[0], item[1]))
@@ -225,7 +223,12 @@ def _list(value) -> list:
     return value if isinstance(value, list) else []
 
 
-def _citation(row: _Row) -> dict:
+def _citation(row: _Row) -> tuple[dict, str | None]:
+    """The citation item, and the block id to look for in the answer.
+
+    Only a block_id property the network declares is looked for, never a
+    primary key: a key such as 3 or 7 occurs in any answer that counts.
+    """
     props = row.properties
     citation: dict[str, Any] = {}
     for name, keys in _FIELDS.items():
@@ -235,16 +238,15 @@ def _citation(row: _Row) -> dict:
         )
     for name in ("char_start", "char_end", "page_no"):
         citation[name] = _int(citation[name])
-    if citation["block_id"] is None:
-        citation["block_id"] = _single_identity(row.identity)
     for name in ("document_id", "content_version", "block_id", "chunk_id"):
         if citation[name] is not None:
             citation[name] = str(citation[name])
+    match_id = citation["block_id"] if _distinctive(citation["block_id"]) else None
     text = next((props[key] for key in _TEXT_FIELDS if isinstance(props.get(key), str)), None)
     citation["excerpt"] = _excerpt(text)
     citation["object_type_id"] = row.object_type_id
     citation["tool_call_id"] = row.tool_call_id
-    return citation
+    return citation, match_id
 
 
 def _scalar(value):
@@ -268,16 +270,6 @@ def _int(value):
     return None
 
 
-def _single_identity(identity) -> str | None:
-    """The instance's primary key when it is a single value, used as the block id
-    for a network that models no block_id property."""
-    if isinstance(identity, dict) and len(identity) == 1:
-        value = next(iter(identity.values()))
-        if isinstance(value, (str, int)) and not isinstance(value, bool):
-            return str(value)
-    return None
-
-
 def _excerpt(text: str | None) -> str | None:
     if not text:
         return None
@@ -289,27 +281,42 @@ def _document_key(citation: dict):
     return citation["document_id"] or citation["document_name"]
 
 
+def _distinctive(block_id: str | None) -> bool:
+    """A block id worth looking for in prose: one with a letter in it. A bare
+    number ("3", "12") occurs in any answer that counts or dates something."""
+    return bool(block_id) and any(char.isalpha() for char in block_id)
+
+
 def _mention(answer: str, token: str | None) -> int | None:
-    """Where the answer first names token as a whole identifier, else None."""
+    """Where the answer first writes token as a whole identifier, else None."""
     if not token:
         return None
     found = re.search(rf"(?<![{_WORD}]){re.escape(token)}{_AFTER}", answer)
     return found.start() if found else None
 
 
-def _document_mention(answer: str, name: str | None) -> int | None:
-    """Where the answer first names the document, by its full name or by its name
-    without the file extension (answers often drop ".md")."""
+def _names_document(answer: str, name: str | None) -> bool:
+    """Whether the answer names the document as a whole name: by its full name
+    or without its file extension, and not inside a longer name ("防火规范"
+    inside "建筑设计防火规范", "Fire Code" inside "Fire Codes")."""
     if not isinstance(name, str) or not name.strip():
-        return None
+        return False
     name = name.strip()
     candidates = [name]
     stem, dot, extension = name.rpartition(".")
     if dot and stem and extension.isalnum() and len(extension) <= 5:
         candidates.append(stem)
-    positions = [
-        answer.find(candidate)
-        for candidate in candidates
-        if len(candidate) >= _MIN_STEM_CHARS and candidate in answer
-    ]
-    return min(positions) if positions else None
+    for candidate in candidates:
+        start = answer.find(candidate)
+        while start != -1:
+            before = answer[start - 1] if start else ""
+            end = start + len(candidate)
+            after = answer[end] if end < len(answer) else ""
+            if not _continues(before) and not _continues(after):
+                return True
+            start = answer.find(candidate, start + 1)
+    return False
+
+
+def _continues(char: str) -> bool:
+    return bool(char) and (char.isalnum() or char in "_-")

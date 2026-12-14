@@ -330,20 +330,24 @@ paths:
             GET and replay retain the same reference. result.content.citations lists
             the source-text blocks (instances of an object type tagged bkn:source_text)
             that this run''s search_instance or query_object_instance returned and
-            the answer names by block_id or document name, in the order the answer
-            first names them: {index, document_name, document_id, content_version,
-            block_id, chunk_id, page_no, section_path, char_start, char_end, excerpt,
-            object_type_id, tool_call_id}, a field the network does not model being
-            null. bkn-agent builds it from the tool results, not from the model; it
-            is empty when nothing qualifies. tool_finished of a built-in provider''s
-            tool may carry progress, {<result key>: what the run planned since the
-            previous one}, to show before the run ends; the final result stays authoritative.
-            Successful result is persisted before result/terminal; terminal.status
-            is succeeded/failed/cancelled. Retries return meta and the existing terminal;
-            an active retry returns 409. Disconnect cancels execution. While a run
-            is quiet, the stream sends an SSE comment line (`: ping`) every BKN_AGENT_SSE_HEARTBEAT_S
-            seconds (15 by default), so a proxy does not close it as idle; it carries
-            no event and clients ignore it.'
+            whose block_id property the answer writes out as a whole identifier, in
+            the order the answer first writes them: {index, document_name, document_id,
+            content_version, block_id, chunk_id, page_no, section_path, char_start,
+            char_end, excerpt, object_type_id, tool_call_id}, a field the network
+            does not model being null. A block_id with no letter is never matched,
+            and one that several retrieved documents share is cited only for the documents
+            the answer also names. bkn-agent builds it from the tool results, not
+            from the model; it is empty when nothing qualifies. A result stored before
+            this field existed has no citations key: read it as empty. tool_finished
+            of a built-in provider''s tool may carry progress, {<result key>: what
+            the run planned since the previous one}, to show before the run ends;
+            the final result stays authoritative. Successful result is persisted before
+            result/terminal; terminal.status is succeeded/failed/cancelled. Retries
+            return meta and the existing terminal; an active retry returns 409. Disconnect
+            cancels execution. While a run is quiet, the stream sends an SSE comment
+            line (`: ping`) every BKN_AGENT_SSE_HEARTBEAT_S seconds (15 by default),
+            so a proxy does not close it as idle; it carries no event and clients
+            ignore it.'
           content:
             text/event-stream:
               schema:
