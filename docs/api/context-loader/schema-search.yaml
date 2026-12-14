@@ -358,6 +358,17 @@ components:
 
             精排不可用、或模型对所有候选给出同一个分数时，闸门**不过滤**并在 `message` 里说明——
             没有判断就不能假装筛过。
+
+            同义写法扩展（只在部署接入了同义词来源，即专业版术语表时起作用，见
+            [object-instance.yaml](object-instance.yaml) 的 `expansion`）：
+
+            - `spelling_expansion`：默认 `true`；传 `false` 时本次请求不查同义词来源、不发写法查询。
+            - `spelling_match_operation`：写法查询的全文算子，`match_phrase`（默认）或 `match`。
+            - `max_spellings`：全请求最多检索的写法数，默认 10。
+            - `max_spellings_per_group`：每个术语最多检索的写法数，默认 5。
+            - `spelling_query_concurrency`：全请求同时进行的写法查询数上限，默认 8。
+
+            `enable_rrf_fusion=false` 时不做扩展。
           properties:
             concept_retrieval:
               type: object
@@ -471,9 +482,18 @@ components:
             的候选不会有 `reranker_score`。
 
             回落到源库直查（无索引分）的对象类不做融合，`score` 为本地匹配打分。
+
+            做了同义写法扩展时，由某种写法的查询找到的实例带 `matched_spellings`，
+            响应带 `expansion`，字段含义同 [object-instance.yaml](object-instance.yaml)。
           items:
             type: object
             additionalProperties: true
+        expansion:
+          type: object
+          additionalProperties: true
+          description: |
+            同义写法扩展的记录（仅 `kn_search` 且 `only_schema: false`，并且确实做了扩展时出现），
+            字段同 [object-instance.yaml](object-instance.yaml) 的 `SearchInstanceResponse.expansion`。
         message:
           type: string
           description: |

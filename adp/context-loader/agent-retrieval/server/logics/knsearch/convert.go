@@ -130,6 +130,11 @@ func retrievalConfigStructToLocal(rc *interfaces.RetrievalConfig) *interfaces.Kn
 			EnableGlobalFinalScoreRatioFilter: boolPtr(s.EnableGlobalFinalScoreRatioFilter),
 			GlobalFinalScoreRatio:             s.GlobalFinalScoreRatio,
 			ExactNameMatchScore:               s.ExactNameMatchScore,
+			SpellingExpansion:                 s.SpellingExpansion,
+			SpellingMatchOperation:            s.SpellingMatchOperation,
+			MaxSpellings:                      s.MaxSpellings,
+			MaxSpellingsPerGroup:              s.MaxSpellingsPerGroup,
+			SpellingQueryConcurrency:          s.SpellingQueryConcurrency,
 		}
 	}
 	if rc.PropertyFilter != nil {
@@ -161,5 +166,6 @@ func KnSearchLocalResponseToResp(local *interfaces.KnSearchLocalResponse) *inter
 		message := local.Message
 		resp.Message = &message
 	}
+	resp.Expansion = local.Expansion
 	return resp
 }

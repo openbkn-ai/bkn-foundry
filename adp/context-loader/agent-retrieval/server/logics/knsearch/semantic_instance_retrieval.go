@@ -19,6 +19,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
@@ -37,15 +40,18 @@ const (
 type retrievalChannel struct {
 	name string
 	cond *interfaces.KnCondition
+	// spelling is the spelling a spelling channel searches; empty for the question's own channels.
+	spelling string
 }
 
 // channelOutcome is the recall result of a single channel. scored records whether this path returned _score.
 // If not (fall back to the source store for direct query) the response order does not represent relevance, the ranking is meaningless, and cannot be used for RRF.
 type channelOutcome struct {
-	name   string
-	nodes  []*interfaces.KnSearchNode
-	scored bool
-	err    error
+	name     string
+	spelling string
+	nodes    []*interfaces.KnSearchNode
+	scored   bool
+	err      error
 }
 
 // semanticInstanceRetrieval semantic instance recall main logic.
@@ -155,6 +161,10 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 			len(capabilitiesUnknown), capabilitiesUnknown)
 	}
 
+	// Expansion by spellings: one lookup for the whole request, before any object type is queried.
+	plan := s.planSpellings(ctx, req, objectTypes, instanceConfig)
+	recallStarted := time.Now()
+
 	// Query the object types concurrently, bounded. Serially, latency was the sum of every object
 	// type's round trip: each one issues its channel queries and, where a vector channel applies,
 	// waits on its own embedding call for the same query string.
@@ -180,7 +190,7 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 			slots <- struct{}{}
 			defer func() { <-slots }()
 
-			nodes, err := s.retrieveInstancesForObjectType(ctx, req, objType, instanceConfig, knnAllowedFor(objType, instanceConfig))
+			nodes, err := s.retrieveInstancesForObjectType(ctx, req, objType, instanceConfig, knnAllowedFor(objType, instanceConfig), plan)
 			if err != nil {
 				// One object type failing keeps the others: a single bad index or a knn 400 on a field
 				// whose declared operators lie must not empty the whole result.
@@ -212,6 +222,19 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 
 	s.logger.WithContext(ctx).Infof("[SemanticInstanceRetrieval] Retrieved %d instances from %d object types, max_score=%.4f",
 		len(allNodes), len(objectTypes), maxScore)
+	expansion := plan.report(time.Since(recallStarted))
+	if expansion != nil {
+		s.logger.WithContext(ctx).Infof(
+			"[SpellingExpansion] kn_id=%s extra_queries=%d failed_queries=%d lookup_ms=%d elapsed_ms=%d",
+			req.KnID, expansion.ExtraQueries, expansion.FailedQueries, expansion.LookupMs, expansion.ElapsedMs)
+		oteltrace.SetAttributes(ctx,
+			attribute.StringSlice("spelling_expansion.spellings", plan.spellings),
+			attribute.String("spelling_expansion.operation", expansion.Operation),
+			attribute.Int("spelling_expansion.extra_queries", expansion.ExtraQueries),
+			attribute.Int("spelling_expansion.failed_queries", expansion.FailedQueries),
+			attribute.Int64("spelling_expansion.lookup_ms", expansion.LookupMs),
+			attribute.Int64("spelling_expansion.elapsed_ms", expansion.ElapsedMs))
+	}
 
 	// Order across object types, not just inside each one. Until now the rows were returned in the
 	// order the object types happened to be recalled in, so a row scoring 2.0 could sit below a 1.94
@@ -240,7 +263,7 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 
 	// Fine ranking (default off). Placed before attribute filtering: filterNodeProperties will reduce the number of attributes and truncate the value.
 	// Sending truncated text to the model would judge relevance from incomplete text.
-	allNodes, rerank := s.rerankInstances(ctx, req.Query, allNodes, instanceConfig, searchableByType)
+	allNodes, rerank := s.rerankInstances(ctx, plan.rerankQuery(req.Query), allNodes, instanceConfig, searchableByType)
 
 	var gateMessage string
 	if minRerankerScore > 0 {
@@ -259,7 +282,8 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 	}
 
 	result := &interfaces.KnSearchSemanticInstanceResult{
-		Nodes: allNodes,
+		Nodes:     allNodes,
+		Expansion: expansion,
 	}
 
 	var capabilityMessage string
@@ -471,6 +495,7 @@ func (s *localSearchImpl) retrieveInstancesForObjectType(
 	objType *interfaces.KnSearchObjectType,
 	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
 	allowKnn bool,
+	plan *spellingPlan,
 ) ([]*interfaces.KnSearchNode, error) {
 	searchable := findSemanticSearchableFields(objType)
 	if len(searchable) == 0 {
@@ -484,7 +509,7 @@ func (s *localSearchImpl) retrieveInstancesForObjectType(
 	}
 
 	if boolValue(config.EnableRRFFusion) {
-		return s.retrieveInstancesFused(ctx, req, objType, config, searchable, allowKnn)
+		return s.retrieveInstancesFused(ctx, req, objType, config, searchable, allowKnn, plan)
 	}
 	return s.retrieveInstancesSingleQuery(ctx, req, objType, config, searchable, allowKnn)
 }
@@ -497,6 +522,7 @@ func (s *localSearchImpl) retrieveInstancesFused(
 	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
 	searchable []searchableField,
 	allowKnn bool,
+	plan *spellingPlan,
 ) ([]*interfaces.KnSearchNode, error) {
 	channels := make([]retrievalChannel, 0, 2)
 	if cond := buildKnnOnlyCondition(req.Query, searchable, config, allowKnn); cond != nil {
@@ -505,6 +531,7 @@ func (s *localSearchImpl) retrieveInstancesFused(
 	if cond := buildMatchOnlyCondition(req.Query, searchable, config); cond != nil {
 		channels = append(channels, retrievalChannel{name: channelMatch, cond: cond})
 	}
+	channels = append(channels, plan.channels(searchable, config)...)
 	if len(channels) == 0 {
 		s.logger.WithContext(ctx).Infof("[SemanticInstanceRetrieval] Object type %s has no index-backed condition to issue, skip", objType.ConceptID)
 		return nil, nil
@@ -516,6 +543,10 @@ func (s *localSearchImpl) retrieveInstancesFused(
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			if channels[idx].spelling != "" {
+				outcomes[idx] = s.fetchSpellingChannel(ctx, req, objType, config, searchable, plan, channels[idx])
+				return
+			}
 			outcomes[idx] = s.fetchChannel(ctx, req, objType, config, channels[idx])
 		}(i)
 	}
@@ -549,13 +580,19 @@ func (s *localSearchImpl) retrieveInstancesFused(
 	}
 
 	var nodes []*interfaces.KnSearchNode
-	if anyScored {
+	switch {
+	case anyScored && plan != nil:
+		nodes = fuseByRRFGrouped(live, rrfK(config), channelWeights(config))
+	case anyScored:
 		nodes = fuseByRRF(live, rrfK(config), channelWeights(config))
-	} else {
+	default:
 		// The source-store direct query path has no _score; response order is the store's natural order and rank is meaningless.
 		// Fall back to local scoring. The 0/0.3/0.5/0.85 tiers were designed for this path.
 		nodes = mergeChannelNodes(live)
-		s.scoreNodes(req.Query, nodes, searchable, config)
+		s.scoreNodes(req.Query, nodes, searchable, config, plan.fallbackTexts()...)
+	}
+	if plan != nil {
+		stampMatchedSpellings(live, nodes, plan.spellings)
 	}
 
 	sortNodesByScore(nodes)
@@ -593,13 +630,13 @@ func (s *localSearchImpl) fetchChannel(
 
 	resp, err := s.ontologyQuery.QueryObjectInstances(ctx, queryReq)
 	if err != nil {
-		return channelOutcome{name: ch.name, err: fmt.Errorf("query instances failed: %w", err)}
+		return channelOutcome{name: ch.name, spelling: ch.spelling, err: fmt.Errorf("query instances failed: %w", err)}
 	}
 	if resp == nil {
-		return channelOutcome{name: ch.name, err: protectedDependencyUnavailable(ctx, "ontology-query")}
+		return channelOutcome{name: ch.name, spelling: ch.spelling, err: protectedDependencyUnavailable(ctx, "ontology-query")}
 	}
 
-	out := channelOutcome{name: ch.name, nodes: make([]*interfaces.KnSearchNode, 0, len(resp.Data))}
+	out := channelOutcome{name: ch.name, spelling: ch.spelling, nodes: make([]*interfaces.KnSearchNode, 0, len(resp.Data))}
 	for _, data := range resp.Data {
 		dataMap, ok := data.(map[string]any)
 		if !ok {
@@ -870,6 +907,18 @@ func buildMatchOnlyCondition(
 	searchable []searchableField,
 	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
 ) *interfaces.KnCondition {
+	return buildTextCondition(query, searchable, config, interfaces.KnOperationTypeMatch)
+}
+
+// buildTextCondition ORs one full-text condition with operator op over every full-text field. A
+// spelling channel uses it with match_phrase: the operator BKN derives for a full-text index is
+// match, and the same index answers match_phrase.
+func buildTextCondition(
+	value string,
+	searchable []searchableField,
+	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
+	op interfaces.KnOperationType,
+) *interfaces.KnCondition {
 	if len(searchable) == 0 {
 		return nil
 	}
@@ -887,8 +936,8 @@ func buildMatchOnlyCondition(
 		if f.HasMatch {
 			subConditions = append(subConditions, &interfaces.KnCondition{
 				Field:     f.Name,
-				Operation: interfaces.KnOperationTypeMatch,
-				Value:     query,
+				Operation: op,
+				Value:     value,
 				ValueFrom: interfaces.CondValueFromConst,
 			})
 		}
@@ -1181,9 +1230,12 @@ func (s *localSearchImpl) convertToKnSearchNode(objType *interfaces.KnSearchObje
 // Correlation, which is much more reliable than the string comparison here, is always retained. Resources returned to the source store for direct query do not have _score.
 // Just use the following caveat: the hit range covers all fields participating in the search, not just the instance name - match is likely to hit.
 // Fields such as description and address are only scored as 0 points compared to instance names and then filtered out by relevance.
+//
+// alternates are further texts a row may be scored against - the spellings an expanded question was
+// searched with - and the row takes its best score over the question and them.
 func (s *localSearchImpl) scoreNodes(query string, nodes []*interfaces.KnSearchNode,
-	searchable []searchableField, config *interfaces.KnSearchSemanticInstanceRetrievalConfig) {
-
+	searchable []searchableField, config *interfaces.KnSearchSemanticInstanceRetrievalConfig, alternates ...string,
+) {
 	for _, node := range nodes {
 		// Keep if there is already a score (from index retrieval)
 		if node.Score > 0 {
@@ -1197,6 +1249,11 @@ func (s *localSearchImpl) scoreNodes(query string, nodes []*interfaces.KnSearchN
 		}
 
 		node.Score = fallbackNodeScore(query, node, searchable, config)
+		for _, alt := range alternates {
+			if score := fallbackNodeScore(alt, node, searchable, config); score > node.Score {
+				node.Score = score
+			}
+		}
 		// Also stamped on its own field: Score carries the fusion scale on the index-backed path and the
 		// tier scale here, and without this marker a caller could not tell which of the two it is reading.
 		node.HeuristicScore = float64Ptr(node.Score)
@@ -1205,8 +1262,8 @@ func (s *localSearchImpl) scoreNodes(query string, nodes []*interfaces.KnSearchN
 
 // fallbackNodeScore takes the highest score in the instance name and each searchable field.
 func fallbackNodeScore(query string, node *interfaces.KnSearchNode,
-	searchable []searchableField, config *interfaces.KnSearchSemanticInstanceRetrievalConfig) float64 {
-
+	searchable []searchableField, config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
+) float64 {
 	best := textOverlapScore(query, node.InstanceName, config.ExactNameMatchScore)
 	for i := range searchable {
 		value, ok := node.Properties[searchable[i].Name]

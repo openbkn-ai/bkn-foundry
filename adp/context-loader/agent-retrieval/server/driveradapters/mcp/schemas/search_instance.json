@@ -112,6 +112,13 @@
             "heuristic_score": {
               "type": "number",
               "description": "本地兜底打分（0/0.3/0.5/0.85 档），仅在所有通道都没拿到索引 `_score`、名次无意义时出现。出现时 score 携带的就是这个档位分，与融合分不共享刻度，不要互相比较。"
+            },
+            "matched_spellings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "命中本条的同义写法：问题里的术语在术语表中有其他写法时，每种写法各查一次全文，这里列出哪些写法的查询找到了本条。只由问题原句找到的行不带此字段；没有同义词来源（社区版，或知识网络未建术语表）时任何行都不带。"
             }
           },
           "additionalProperties": true
@@ -235,6 +242,64 @@
                 }
               }
             }
+          }
+        }
+      },
+      "expansion": {
+        "type": "object",
+        "description": "同义写法扩展的记录。部署接入了同义词来源（专业版术语表），且问题提到了表中有其他写法的术语时出现；否则不返回，此时请求与结果都与未接入时相同。每种写法对每个有全文字段的对象类各发一次全文查询，结果并入问题本身的全文通道按名次融合，所以扩展不会让某个对象类的分数高过 2.0。",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "description": "问题提到的术语，每项一个。",
+            "items": {
+              "type": "object",
+              "properties": {
+                "matched": {
+                  "type": "string",
+                  "description": "问题里出现的写法。"
+                },
+                "standard": {
+                  "type": "string",
+                  "description": "术语表里的标准名。"
+                },
+                "spellings": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "为这个术语检索的写法，依次为标准名、问题中的写法、其他写法；一个字的写法不检索。"
+                }
+              }
+            }
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "match_phrase",
+              "match"
+            ],
+            "description": "写法查询用的全文算子。默认 match_phrase（按短语整体匹配），连接器不接受时该次查询退回 match。"
+          },
+          "omitted_spellings": {
+            "type": "integer",
+            "description": "因上限（全请求最多 10 种、每个术语最多 5 种）没有检索的写法数。"
+          },
+          "extra_queries": {
+            "type": "integer",
+            "description": "为写法额外发出的查询数，含退回 match 的重试。"
+          },
+          "failed_queries": {
+            "type": "integer",
+            "description": "失败的写法查询数。失败只少了这一种写法的结果，不影响其余结果。"
+          },
+          "lookup_ms": {
+            "type": "integer",
+            "description": "查同义词来源的耗时，毫秒。"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "description": "整个实例召回（含写法查询）的耗时，毫秒。"
           }
         }
       }

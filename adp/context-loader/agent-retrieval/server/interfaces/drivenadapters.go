@@ -260,6 +260,11 @@ type SemanticInstanceRetrievalConfig struct {
 	MinRerankerScore                  float64 `json:"min_reranker_score,omitempty"`                     // 0 keeps the deployment's value.
 	ObjectTypeConcurrency             int     `json:"object_type_concurrency,omitempty"`                // Default 6.
 	MinObjectTypeScoreRatio           float64 `json:"min_object_type_score_ratio,omitempty"`            // 0 disables the object type pre-filter.
+	SpellingExpansion                 *bool   `json:"spelling_expansion,omitempty"`                     // Default true; acts only with a spelling source.
+	SpellingMatchOperation            string  `json:"spelling_match_operation,omitempty"`               // match_phrase (default) / match.
+	MaxSpellings                      int     `json:"max_spellings,omitempty"`                          // Default 10.
+	MaxSpellingsPerGroup              int     `json:"max_spellings_per_group,omitempty"`                // Default 5.
+	SpellingQueryConcurrency          int     `json:"spelling_query_concurrency,omitempty"`             // Default 8.
 }
 
 // RetrievalConfig retrieveconfiguration.
@@ -322,6 +327,8 @@ type KnSearchResp struct {
 	RelationTypes any     `json:"relation_types,omitempty"`
 	Nodes         any     `json:"nodes,omitempty"`
 	Message       *string `json:"message,omitempty"`
+	// Expansion reports the spellings instance recall searched; absent when it searched none.
+	Expansion *KnSearchSpellingExpansion `json:"expansion,omitempty"`
 	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
 	Extra ExtraConcepts `json:"-"`
 }

@@ -124,6 +124,7 @@ func FilterSearchInstanceResp(resp *interfaces.KnSearchResp, includeObjectTypes 
 	if resp.Message != nil {
 		out.Message = strings.TrimSpace(*resp.Message)
 	}
+	out.Expansion = resp.Expansion
 	return out
 }
 

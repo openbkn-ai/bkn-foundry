@@ -119,6 +119,7 @@ func (s *localSearchImpl) Search(ctx context.Context, req *interfaces.KnSearchLo
 	}
 
 	response.Nodes = instanceResult.Nodes
+	response.Expansion = instanceResult.Expansion
 	response.Message = joinMessages(instanceResult.Message, scopeNotice)
 	s.logger.WithContext(ctx).Infof("[KnSearchLocal] Semantic instance retrieval completed: nodes=%d", len(response.Nodes))
 

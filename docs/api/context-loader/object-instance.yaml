@@ -364,9 +364,59 @@ components:
             - `heuristic_score`：本地兜底打分（0/0.3/0.5/0.85 档），仅在所有通道都没拿到
               索引 `_score`、名次无意义时出现。出现时 `score` 携带的就是这个档位分，两种
               刻度不可互相比较。
+            - `matched_spellings`：哪些同义写法的查询找到了这一条，见 `expansion`。只由
+              问题原句找到的行、以及没有同义词来源时的所有行都不带此字段。
           items:
             type: object
             additionalProperties: true
+        expansion:
+          type: object
+          description: |
+            同义写法扩展的记录。部署接入了同义词来源（专业版术语表），且问题提到了表中
+            有其他写法的术语时出现；否则不返回，此时请求与结果都与未接入时相同。
+
+            每种写法对每个有全文字段的对象类各发一次全文查询（值只含这一种写法，默认
+            `match_phrase`，连接器不接受时退回 `match`），结果并入问题本身的全文通道按
+            名次融合：一条行在全文这一路只按它在各写法查询里的最好名次计一次，所以扩展
+            不会让某个对象类的分数高过 2.0。全请求最多检索 10 种写法、每个术语最多 5 种，
+            一个字的写法不检索。
+          properties:
+            groups:
+              type: array
+              description: 问题提到的术语，每项一个。
+              items:
+                type: object
+                properties:
+                  matched:
+                    type: string
+                    description: 问题里出现的写法。
+                  standard:
+                    type: string
+                    description: 术语表里的标准名。
+                  spellings:
+                    type: array
+                    items:
+                      type: string
+                    description: 为这个术语检索的写法，依次为标准名、问题中的写法、其他写法。
+            operation:
+              type: string
+              enum: [match_phrase, match]
+              description: 写法查询用的全文算子。
+            omitted_spellings:
+              type: integer
+              description: 因上限没有检索的写法数。
+            extra_queries:
+              type: integer
+              description: 为写法额外发出的查询数，含退回 `match` 的重试。
+            failed_queries:
+              type: integer
+              description: 失败的写法查询数；失败只少了这一种写法的结果。
+            lookup_ms:
+              type: integer
+              description: 查同义词来源的耗时，毫秒。
+            elapsed_ms:
+              type: integer
+              description: 整个实例召回（含写法查询）的耗时，毫秒。
         object_types:
           type: array
           description: |
