@@ -5,9 +5,17 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.core.unfinished_answer import CONTINUE, SHORTER, UnfinishedAnswer, unfinished
+from app.core.unfinished_answer import (
+    CALL_AGAIN,
+    CONTINUE,
+    SHORTER,
+    StreamedText,
+    UnfinishedAnswer,
+    unfinished,
+)
 
 
 class _Request(SimpleNamespace):
@@ -82,13 +90,13 @@ def test_it_gives_up_after_the_retries():
 
 def test_a_tool_call_still_written_as_text_after_the_retries_reaches_no_one():
     """Regression: a model that wrote a tool call as text on every try had the DSML markup
-    shown to the user as its answer; what it said before the markup is the answer."""
+    shown to the user as its answer. What it said before the markup only announces the
+    call (#3564), so nothing is left and the closing call answers."""
     written = "先看看库存。<｜｜DSML｜｜invoke name=\"run_cypher\">..."
     last, seen = _run([_reply(written), _reply(written), _reply(written)])
     assert len(seen) == 3
-    assert last.content == "先看看库存。"
-    assert "DSML" not in last.content
-    # Nothing but markup leaves nothing to show.
+    assert last.content == ""
+    # Nothing but markup leaves nothing to show either.
     last, _ = _run([_reply("<｜｜DSML｜｜invoke>")] * 3)
     assert last.content == ""
 
@@ -97,13 +105,62 @@ def test_markup_without_its_opening_is_cut_where_it_starts_not_at_an_earlier_les
     """Regression: the cut went back to the last "<" before the marker, so an answer that
     compares with "<" lost everything after it when the markup did not open with one."""
     written = "库存 < 安全线的物料有 3 个。｜DSML｜invoke"
-    last, _ = _run([_reply(written)] * 3)
-    assert last.content == "库存 < 安全线的物料有 3 个。"
-    last, _ = _run([_reply("库存 < 安全线的物料有 3 个。DSML｜invoke")] * 3)
-    assert last.content == "库存 < 安全线的物料有 3 个。"
+    _, seen = _run([_reply(written), _reply("合计 534。")])
+    assert seen[1][-2].content == "库存 < 安全线的物料有 3 个。"
+    _, seen = _run([_reply("库存 < 安全线的物料有 3 个。DSML｜invoke"), _reply("合计 534。")])
+    assert seen[1][-2].content == "库存 < 安全线的物料有 3 个。"
 
 
 def test_a_short_reply_that_does_not_read_as_ended_is_logged_not_retried(caplog):
     last, seen = _run([_reply("Now let me count the inventor")])
     assert len(seen) == 1 and last.content == "Now let me count the inventor"
     assert "tail='Now let me count the inventor'" in caplog.text
+
+
+def _unparsed(content: str = "") -> AIMessage:
+    """A reply shaped like the one in #3564: two calls whose arguments broke on markup."""
+    bad = {"type": "invalid_tool_call", "name": "query_object_instance", "args": '{"a": "</x', "error": None}
+    return AIMessage(
+        content=content,
+        invalid_tool_calls=[{**bad, "id": "bad-1"}, {**bad, "id": "bad-2"}],
+        response_metadata={"finish_reason": "tool_calls"},
+    )
+
+
+def test_a_tool_call_that_does_not_parse_is_asked_again_without_it():
+    """Regression (#3564): invalid calls with no text ended the loop unnoticed."""
+    assert unfinished(_unparsed()) == "invalid_tool_call"
+    last, seen = _run([_unparsed(), _reply("合计 534。")])
+    assert last.content == "合计 534。"
+    # The provider refuses a history with a call and no result: nothing of it goes back.
+    assert [m.content for m in seen[1]] == ["库存多少", CALL_AGAIN]
+    last, seen = _run([_unparsed("我来查一下。"), _reply("合计 534。")])
+    assert seen[1][-2].content == "我来查一下。" and not seen[1][-2].invalid_tool_calls
+
+
+def test_calls_that_never_parse_leave_nothing_behind():
+    last, seen = _run([_unparsed("我来查一下。")] * 3)
+    assert len(seen) == 3
+    assert last.content == "" and not last.invalid_tool_calls and not last.tool_calls
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 1000])
+def test_streamed_text_never_shows_markup_however_it_is_split(size):
+    for written, shown in [
+        ("先看看库存。<｜｜DSML｜｜invoke name=\"run_cypher\">...", "先看看库存。"),
+        ("<｜DSML｜function_calls>", ""),
+        ("库存 < 安全线，DS 与 <D 都是正文。<", "库存 < 安全线，DS 与 <D 都是正文。<"),
+    ]:
+        stream = StreamedText()
+        parts = [stream.feed(written[i : i + size]) for i in range(0, len(written), size)]
+        assert "".join([*parts, stream.end()]) == shown == stream.text
+
+
+def test_a_call_that_does_not_parse_beside_one_that_does_is_dropped():
+    """It never runs, so it would stay in the history without a result."""
+    call = {"name": "run_cypher", "args": {}, "id": "good"}
+    mixed = _unparsed("我来查一下。").model_copy(update={"tool_calls": [call]})
+    last, seen = _run([mixed])
+    assert len(seen) == 1
+    assert [c["id"] for c in last.tool_calls] == ["good"] and not last.invalid_tool_calls
+    assert last.content == "我来查一下。"

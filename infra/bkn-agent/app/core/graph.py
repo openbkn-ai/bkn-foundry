@@ -20,7 +20,7 @@ from app.core.prompt import resolve_prompt
 from app.core.agent_settings import instruction_block, shared_limits
 from app.core.context_budget import context_middleware
 from app.core.tool_budget import budget_instruction, budget_middleware
-from app.core.public_chat import PublicChat, classify_failure
+from app.core.public_chat import NoAnswer, PublicChat, classify_failure
 from app.extension import load_skills
 from app.core.tools import apply_tool_call_cap, instrument_tool_calls, load_tools
 from app.commons.i18n import build_error_content
@@ -231,6 +231,13 @@ async def stream_chat(
             interaction_id=cl_session.interaction_id if cl_session else None,
             owner=cl_session.owner if cl_session else None,
         )
+
+        def token(content: str) -> str:
+            """A public token event, its text also kept as part of the reply."""
+            answer_parts.append(content)
+            public.answer.append(content)
+            return public.event("token", {"content": content})
+
         try:
             await evidence.submit_interaction_started(account_id, account_type)
             yield _sse("meta", {"thread_id": thread_id, "agent_id": agent.agent_id})
@@ -291,6 +298,10 @@ async def stream_chat(
                                         if public:
                                             mode, payload = item
                                             if mode == "updates":
+                                                # The reply is complete: its held end goes
+                                                # out before the events of its tool calls.
+                                                if content := public.end_streaming():
+                                                    yield token(content)
                                                 for event in public.updates(payload):
                                                     yield event
                                                 continue
@@ -310,13 +321,12 @@ async def stream_chat(
                                                 if event := public.reasoning(thinking):
                                                     yield event
                                         if isinstance(chunk, AIMessageChunk) or (public and isinstance(chunk, AIMessage)):
-                                            content = public.text(chunk.content) if public else chunk.content
+                                            content = public.shown(chunk.id, public.text(chunk.content)) if public else chunk.content
                                             if content:
-                                                answer_parts.append(content if isinstance(content, str) else str(content))
                                                 if public:
-                                                    public.answer.append(content)
-                                                    yield public.event("token", {"content": content})
+                                                    yield token(content)
                                                 else:
+                                                    answer_parts.append(content if isinstance(content, str) else str(content))
                                                     yield _sse("token", {"content": content})
                                             for tc in getattr(chunk, "tool_call_chunks", []) or []:
                                                 if tc.get("name"):
@@ -338,6 +348,9 @@ async def stream_chat(
                                 if not (public and loop_deadline.expired()):
                                     raise
                                 out_of_steps = True
+                            # A loop cut off mid-reply leaves its held end here.
+                            if public and (content := public.end_streaming()):
+                                yield token(content)
                             if public and (out_of_steps or not public.final):
                                 # The closing call only words what was found, in
                                 # the time the loop left it: thinking first could
@@ -349,9 +362,10 @@ async def stream_chat(
                                 async for content in public.finalize(
                                     graph, cfg, closing_model, system_prompt, shared_limits(agent)
                                 ):
-                                    answer_parts.append(content)
-                                    public.answer.append(content)
-                                    yield public.event("token", {"content": content})
+                                    yield token(content)
+                                # A structured run reads its result from the history.
+                                if not public.final and not req.response_format:
+                                    raise NoAnswer()
                             if public:
                                 # Evidence and the lifecycle receipt record the
                                 # answer, not the narration streamed before tools.
