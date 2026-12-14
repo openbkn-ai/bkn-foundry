@@ -1,3 +1,5 @@
+import json
+import logging
 from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -5,6 +7,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.config import config
 
 _memory_saver = MemorySaver()
+logger = logging.getLogger("bkn-agent.checkpoint")
 
 
 def _ensure_safe_aiomysql_bytes_escape() -> None:
@@ -14,6 +17,25 @@ def _ensure_safe_aiomysql_bytes_escape() -> None:
 
     if not callable(getattr(aiomysql.connection, "escape_bytes_prefixed", None)):
         aiomysql.connection.escape_bytes_prefixed = escape_bytes
+
+
+def _mysql_saver_class():
+    """AIOMySQLSaver that says why a checkpoint it read is not valid JSON."""
+    from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
+
+    class _Saver(AIOMySQLSaver):
+        async def aget_tuple(self, config):
+            try:
+                return await super().aget_tuple(config)
+            except json.JSONDecodeError:
+                logger.error(
+                    "checkpoint of thread %s is not valid JSON; it may be larger "
+                    "than group_concat_max_len or max_allowed_packet and was cut",
+                    config["configurable"].get("thread_id"),
+                )
+                raise
+
+    return _Saver
 
 
 @asynccontextmanager
@@ -31,7 +53,6 @@ async def open_checkpointer():
         return
 
     import aiomysql
-    from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
 
     _ensure_safe_aiomysql_bytes_escape()
 
@@ -47,6 +68,7 @@ async def open_checkpointer():
     # group_concat_max_len: the saver reads a thread's blobs through
     # JSON_ARRAYAGG, which MariaDB cuts at this length (1 MiB by default) with
     # only a warning, so a long tool loop's checkpoint came back as broken JSON.
+    # GREATEST keeps a higher value the database was given.
     async with aiomysql.connect(
         host=config.RDS_HOST,
         port=config.RDS_PORT,
@@ -58,10 +80,10 @@ async def open_checkpointer():
         init_command=(
             "SET SESSION character_set_collations='utf8mb4=utf8mb4_unicode_ci', "
             "collation_connection='utf8mb4_unicode_ci', "
-            "group_concat_max_len=@@max_allowed_packet"
+            "group_concat_max_len=GREATEST(@@group_concat_max_len, @@max_allowed_packet)"
         ),
     ) as conn:
-        saver = AIOMySQLSaver(conn=conn)
+        saver = _mysql_saver_class()(conn=conn)
         if config.CHECKPOINTER_ALLOW_RUNTIME_DDL:
             await saver.setup()
         yield saver

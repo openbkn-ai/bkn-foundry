@@ -19,7 +19,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 
 from app.config import config
 from app.core.checkpoint import open_checkpointer
-from app.test.test_thread_delete_mariadb import _checkpoint_ddl
+from app.test.checkpoint_ddl import checkpoint_ddl
 
 # Past the 1 MiB default before base64 adds its third.
 LARGE = "x" * (2 * 1024 * 1024)
@@ -50,11 +50,21 @@ def test_checkpoint_over_group_concat_default_reads_back_on_mariadb(monkeypatch)
     name = "checkpoint_size_" + uuid.uuid4().hex
     admin = pymysql.connect(host=host, port=port, user="root", password="", autocommit=True)
     with admin.cursor() as cursor:
+        cursor.execute("SELECT @@global.group_concat_max_len")
+        limit = cursor.fetchone()[0]
+    encoded = len(LARGE) * 4 // 3
+    if limit >= encoded:
+        admin.close()
+        pytest.skip(
+            f"global group_concat_max_len {limit} already holds the {encoded}-byte base64, "
+            "so this server cannot show the cut"
+        )
+    with admin.cursor() as cursor:
         cursor.execute(f"CREATE DATABASE `{name}`")
     try:
         db = pymysql.connect(host=host, port=port, user="root", password="", database=name, autocommit=True)
         with db, db.cursor() as cursor:
-            for statement in _checkpoint_ddl():
+            for statement in checkpoint_ddl():
                 cursor.execute(statement)
         monkeypatch.setattr(config, "CHECKPOINTER_BACKEND", "mysql")
         monkeypatch.setattr(config, "CHECKPOINTER_ALLOW_RUNTIME_DDL", False)
