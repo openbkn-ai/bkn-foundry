@@ -23,6 +23,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"go.opentelemetry.io/otel/codes"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/tasknotify"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/user_mgmt"
 )
 
@@ -53,6 +55,7 @@ type semanticUnderstandingTaskService struct {
 	rds        interfaces.ResourceDataService
 	suta       interfaces.SemanticUnderstandingTaskAccess
 	ums        interfaces.UserMgmtService
+	np         notify.Publisher
 
 	wakeCh chan struct{}
 }
@@ -67,6 +70,7 @@ func NewSemanticUnderstandingTaskService(appSetting *common.AppSetting) interfac
 			rds:        resource_data.NewResourceDataService(appSetting),
 			suta:       logics.SUTA,
 			ums:        user_mgmt.NewUserMgmtService(appSetting),
+			np:         logics.NP,
 
 			wakeCh: make(chan struct{}, semanticTaskWakeupBuffer),
 		}
@@ -556,7 +560,41 @@ func (suts *semanticUnderstandingTaskService) InternalMarkFailed(ctx context.Con
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "SemanticUnderstandingTaskService.InternalMarkFailed")
 	defer span.End()
 
-	return suts.suta.MarkFailed(ctx, id, failureDetail, time.Now().UnixMilli())
+	changed, err := suts.suta.MarkFailed(ctx, id, failureDetail, time.Now().UnixMilli())
+	if err == nil && changed {
+		suts.notifyFailed(ctx, id)
+	}
+	return changed, err
+}
+
+// notifyFailed tells the task's creator that it failed. A completed task does
+// not notify: a project may create one for each of many tables.
+func (suts *semanticUnderstandingTaskService) notifyFailed(ctx context.Context, id string) {
+	if suts.np == nil {
+		return
+	}
+	task, err := suts.suta.GetByID(ctx, nil, id)
+	if err != nil || task == nil {
+		logger.Warnf("skip notification for semantic understanding task %s: %v", id, err)
+		return
+	}
+	notice := tasknotify.Task{ID: task.ID, Status: task.Status, FinishTime: task.FinishTime, Creator: task.Creator}
+	if _, ok := tasknotify.Notification(tasknotify.SemanticUnderstandingTask, notice); !ok {
+		return
+	}
+	if task.ResourceID != "" {
+		if resources, err := suts.rs.InternalGetByIDs(ctx, []string{task.ResourceID}); err == nil {
+			if resource := resources[task.ResourceID]; resource != nil {
+				notice.ResourceName = resource.Name
+			}
+		}
+	}
+	if catalogs, err := suts.cs.InternalGetByIDs(ctx, []string{task.CatalogID}); err == nil {
+		if catalog := catalogs[task.CatalogID]; catalog != nil {
+			notice.CatalogName = catalog.Name
+		}
+	}
+	tasknotify.Publish(ctx, suts.np, tasknotify.SemanticUnderstandingTask, notice)
 }
 
 func (suts *semanticUnderstandingTaskService) InternalMarkCancelled(ctx context.Context, id string, failureDetail string) (bool, error) {

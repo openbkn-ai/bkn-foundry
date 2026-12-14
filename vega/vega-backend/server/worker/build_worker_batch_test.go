@@ -339,6 +339,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			rs.EXPECT().InternalGetByID(gomock.Any(), txMatcher, resource.ID).Return(resource, nil),
 			rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), txMatcher, resource.ID, task.IndexName, "", resource.UpdateTime).Return(true, nil),
 			bts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, task.ID).Return(true, nil),
+			bts.EXPECT().InternalNotifyFinished(gomock.Any(), task.ID),
 			connector.MockTableConnector.EXPECT().Close(gomock.Any()).Return(nil),
 		)
 
@@ -593,6 +594,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			indexName, `{"mode":"batch","cursor":[]}`, resource.UpdateTime).Return(true, nil)
 		bts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, task.ID).Return(true, nil)
 		mockDB.ExpectCommit()
+		bts.EXPECT().InternalNotifyFinished(gomock.Any(), task.ID)
 
 		err = bbw.executeBuild(context.Background(), &interfaces.Catalog{ID: "c1", ConnectorType: "mysql"}, resource, task)
 
@@ -843,6 +845,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			"current-index", newMark, resource.UpdateTime).Return(true, nil)
 		bts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, task.ID).Return(true, nil)
 		mockDB.ExpectCommit()
+		bts.EXPECT().InternalNotifyFinished(gomock.Any(), task.ID)
 
 		err = bbw.executeBuild(context.Background(), &interfaces.Catalog{ConnectorType: "mysql"}, resource, task)
 

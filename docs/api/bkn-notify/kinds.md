@@ -21,8 +21,11 @@ Rules for each column, from the publishing guide in the design
   whether it is a todo reminder (the item is already in the top bar's todo
   count).
 
-No service publishes yet; the first sources add their rows as they start.
-
 | kind | Source | Trigger | Recipients | Dedup key | Params | Actions | Reminder |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `vega-backend.build_task.completed` | vega-backend | A manually started index build task completes; keys builds, which follow writes to the data, never notify | The task's creator; application accounts are skipped | `<task_id>:completed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_task`: `/task-management?tab=index-build&task_id=<task_id>` | No |
+| `vega-backend.build_task.failed` | vega-backend | An index build task fails, manual or scheduled; keys builds excluded | As above | `<task_id>:failed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_failure`: same link | No |
+| `vega-backend.discover_task.completed` | vega-backend | A manually started discovery task completes | As above | `<task_id>:completed:<finish_time>` | `catalog_name` required; `resource_name` optional | `view_task`: `/task-management?tab=discover&task_id=<task_id>` | No |
+| `vega-backend.discover_task.failed` | vega-backend | A discovery task fails, manual or scheduled | As above | `<task_id>:failed:<finish_time>` | `catalog_name` required; `resource_name` optional | `view_failure`: same link | No |
+| `vega-backend.semantic_understanding_task.failed` | vega-backend | A semantic understanding task fails; completion does not notify | As above | `<task_id>:failed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_failure`: `/task-management?tab=semantic-understanding&task_id=<task_id>` | No |
 | `agent-retrieval.object_type.access_denied` | agent-retrieval | `query_object_instance`, `get_logic_properties_values` or `run_cypher` is refused and the permission guidance carries a request link; one per grant or property shortfall | The calling user; application accounts, callers who cannot view the object type and deployments with request links off get no link and so no notification | `perm:<sha256 of resource, scope and sorted operations or properties>:<UTC date>`, so one missing permission notifies at most once a UTC day | `kn_id`, `ot_id`, `scope`, `object_type_name` required; `operations` (scope `grant`, comma-separated codes) or `properties` (scope `property_grants`, at most 20 names) with `property_count`. Past 4 KB `properties` goes, then `object_type_name` | `request_permission` or `request_property_permission`: `/knowledge-network/workspace/<kn_id>/object-types/<ot_id>/detail` with the request prefill values | No |
