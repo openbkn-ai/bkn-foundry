@@ -97,7 +97,7 @@ var ErrorMessagesZhCN = i18n.I18nMessages{
 		"agentRetrieval.Notify.AccessDeniedPropertyGrants":               "智能体无法读取「{{.Arg1}}」中字段 {{.Arg2}} 的原始值",
 		"agentRetrieval.Notify.PropertyListMore":                         "{{.Arg1}} 等 {{.Arg2}} 个",
 		"agentRetrieval.Notify.Action.request_permission":                "去申请权限",
-		"agentRetrieval.Notify.Action.request_property_permission":       "申请属性权限",
+		"agentRetrieval.Notify.Action.request_property_permission":       "申请字段权限",
 		"agentRetrieval.Detail.ValidationDetailMin":                      "参数 {{.Arg1}} 的值 {{.Arg2}} 小于最小值 {{.Arg3}}，请调整为大于等于 {{.Arg4}} 的值",
 		"agentRetrieval.Detail.ValidationDetailMax":                      "参数 {{.Arg1}} 的值 {{.Arg2}} 大于最大值 {{.Arg3}}，请调整为小于等于 {{.Arg4}} 的值",
 		"agentRetrieval.Detail.ValidationDetailMinNoValue":               "参数 {{.Arg1}} 的值必须大于等于 {{.Arg2}}",

@@ -252,7 +252,7 @@ func TestPropertyNotificationNamesAtMostTwentyProperties(t *testing.T) {
 		t.Fatalf("title = %q, want %q", got.FallbackTitle, wantTitle)
 	}
 	if len(got.Actions) != 1 || got.Actions[0].ID != "request_property_permission" ||
-		got.Actions[0].FallbackLabel != "申请属性权限" || got.Actions[0].Link != got.Link {
+		got.Actions[0].FallbackLabel != "申请字段权限" || got.Actions[0].Link != got.Link {
 		t.Fatalf("actions = %+v", got.Actions)
 	}
 	if _, query := splitLink(t, got.Link); query.Get("requestPermission") != "3" ||
