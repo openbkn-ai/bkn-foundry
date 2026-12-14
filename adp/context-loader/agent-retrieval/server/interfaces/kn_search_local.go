@@ -95,6 +95,8 @@ type KnSearchSemanticInstanceRetrievalConfig struct {
 	// EnableRRFFusion controls whether instance recall splits knn and match into two queries, and then performs RRF fusion based on ranking.
 	// Turn off the old path that returns a single OR query: the knn score (0~1) and BM25 score (no upper bound) on that path are.
 	// OpenSearch adds directly, BM25 is always dominant, and vector hits cannot even enter the candidate set. Reserved only for escape doors.
+	// Expansion by spellings needs the fused path: with false the question is not expanded, whatever
+	// spelling_expansion says.
 	EnableRRFFusion *bool `json:"enable_rrf_fusion" default:"true"`
 	// RRFK RRF fusion constant k: score = Σ 1/(k + rank). The larger k is, the smoother it is (between the top rankings of each channel.
 	// The gap is reduced), 60 is a common value in literature and industry, and does not need to be readjusted across knowledge networks.
@@ -152,7 +154,9 @@ type KnSearchSemanticInstanceRetrievalConfig struct {
 	// SpellingExpansion turns expansion by spellings on or off. It only acts when a spelling source
 	// is registered and licensed (spellingsource) and the question mentions one of its terms; with
 	// no source the request is exactly what it was before expansion existed. Off is for comparing
-	// against the unexpanded answer.
+	// against the unexpanded answer. It needs enable_rrf_fusion: with fusion off nothing is expanded.
+	// An expanded object type keeps at least half of per_type_instance_limit (rounded up) for rows
+	// the question's own queries found.
 	SpellingExpansion *bool `json:"spelling_expansion,omitempty" default:"true"`
 	// SpellingMatchOperation is the full-text operator of the spelling channels: match_phrase
 	// (default) or match. match analyzes a bare spelling like a sentence, so on a Chinese index
@@ -395,10 +399,16 @@ type KnSearchSpellingExpansion struct {
 	Operation string `json:"operation"`
 	// OmittedSpellings counts spellings left out by max_spellings and max_spellings_per_group.
 	OmittedSpellings int `json:"omitted_spellings,omitempty"`
-	// ExtraQueries counts the downstream queries the spellings added, retries included.
+	// ExtraQueries counts the downstream queries the spellings added, retries with match included.
 	ExtraQueries int `json:"extra_queries"`
 	// FailedQueries counts spelling queries that failed; their spellings found nothing.
 	FailedQueries int `json:"failed_queries,omitempty"`
+	// UnfinishedQueries counts spelling queries cut off by the request's shared deadline for them
+	// (or by the request ending): the answer uses the spelling queries that came back in time.
+	UnfinishedQueries int `json:"unfinished_queries,omitempty"`
+	// FallbackObjectTypes are the object types whose connector refused the operation, so that their
+	// spelling queries were run with match instead.
+	FallbackObjectTypes []string `json:"fallback_object_types,omitempty"`
 	// LookupMs is how long the spelling source took to answer.
 	LookupMs int64 `json:"lookup_ms"`
 	// ElapsedMs is the wall time of instance recall with the spelling queries in it.

@@ -225,13 +225,16 @@ func (s *localSearchImpl) semanticInstanceRetrieval(
 	expansion := plan.report(time.Since(recallStarted))
 	if expansion != nil {
 		s.logger.WithContext(ctx).Infof(
-			"[SpellingExpansion] kn_id=%s extra_queries=%d failed_queries=%d lookup_ms=%d elapsed_ms=%d",
-			req.KnID, expansion.ExtraQueries, expansion.FailedQueries, expansion.LookupMs, expansion.ElapsedMs)
+			"[SpellingExpansion] kn_id=%s extra_queries=%d failed_queries=%d unfinished_queries=%d fallback_object_types=%v lookup_ms=%d elapsed_ms=%d",
+			req.KnID, expansion.ExtraQueries, expansion.FailedQueries, expansion.UnfinishedQueries,
+			expansion.FallbackObjectTypes, expansion.LookupMs, expansion.ElapsedMs)
 		oteltrace.SetAttributes(ctx,
 			attribute.StringSlice("spelling_expansion.spellings", plan.spellings),
 			attribute.String("spelling_expansion.operation", expansion.Operation),
 			attribute.Int("spelling_expansion.extra_queries", expansion.ExtraQueries),
 			attribute.Int("spelling_expansion.failed_queries", expansion.FailedQueries),
+			attribute.Int("spelling_expansion.unfinished_queries", expansion.UnfinishedQueries),
+			attribute.StringSlice("spelling_expansion.fallback_object_types", expansion.FallbackObjectTypes),
 			attribute.Int64("spelling_expansion.lookup_ms", expansion.LookupMs),
 			attribute.Int64("spelling_expansion.elapsed_ms", expansion.ElapsedMs))
 	}
@@ -598,7 +601,11 @@ func (s *localSearchImpl) retrieveInstancesFused(
 	sortNodesByScore(nodes)
 
 	if config.PerTypeInstanceLimit > 0 && len(nodes) > config.PerTypeInstanceLimit {
-		nodes = nodes[:config.PerTypeInstanceLimit]
+		if plan != nil {
+			nodes = keepOriginalShare(nodes, config.PerTypeInstanceLimit, originalRows(live))
+		} else {
+			nodes = nodes[:config.PerTypeInstanceLimit]
+		}
 	}
 
 	// MinDirectRelevance is an absolute threshold and is only meaningful for local bottom-line scoring. A score higher than RRF will result in.

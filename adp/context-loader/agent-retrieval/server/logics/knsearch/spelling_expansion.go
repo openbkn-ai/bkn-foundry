@@ -7,14 +7,19 @@ package knsearch
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/spellingsource"
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
 
@@ -28,16 +33,27 @@ import (
 // spelling queries and the question's own full-text query are fused as one channel, so expanding a
 // question never lets one object type outscore the others by the number of queries it received.
 //
-// Without a source, with expansion switched off, or when the question mentions no term, nothing
-// here runs and recall sends the queries it always sent.
+// Without a source, with expansion switched off, with enable_rrf_fusion=false, or when the question
+// mentions no term, nothing here runs and recall sends the queries it always sent.
+//
+// Expansion must not cost a question asked with the standard name what it found before: a spelling
+// channel ranks one place below the question's own full-text channel, and every object type keeps
+// at least half of its rows for what the question's own queries found (keepOriginalShare). The
+// spelling queries of a request share one deadline; what has not answered by then is left out.
 
 const (
 	defaultMaxSpellings             = 10
 	defaultMaxSpellingsPerGroup     = 5
 	defaultSpellingQueryConcurrency = 8
+	defaultSpellingLookupTimeout    = time.Second
+	defaultSpellingQueryBudget      = 3 * time.Second
 
 	// channelSpellingPrefix names a spelling channel, followed by the spelling's position.
 	channelSpellingPrefix = "spelling:"
+
+	// spellingRankOffset moves every row of a spelling channel down this many places before fusion,
+	// so a spelling's first row ranks with the question's own second row instead of tying its first.
+	spellingRankOffset = 1
 )
 
 // spellingPlan is the expansion of one request: the spellings to search and what it cost.
@@ -53,9 +69,19 @@ type spellingPlan struct {
 	lookup     time.Duration
 
 	// slots bounds the spelling queries of the request, across object types.
-	slots   chan struct{}
-	queries atomic.Int64
-	failed  atomic.Int64
+	slots chan struct{}
+	// deadline ends every spelling query of the request; the zero time sets none.
+	deadline time.Time
+
+	queries    atomic.Int64
+	failed     atomic.Int64
+	unfinished atomic.Int64
+
+	// fallback holds the object types whose connector refused the operation: their remaining
+	// spelling queries use match.
+	fallbackMu    sync.Mutex
+	fallback      map[string]bool
+	fallbackOrder []string
 }
 
 // normalizeSpellingOperation accepts the two full-text operators a spelling channel may use.
@@ -92,7 +118,7 @@ func (s *localSearchImpl) planSpellings(
 	}
 
 	started := time.Now()
-	lookupCtx, cancel := context.WithTimeout(ctx, s.schemaReadTimeout())
+	lookupCtx, cancel := context.WithTimeout(ctx, s.spellingLookupTimeout())
 	defer cancel()
 	var groups []spellingsource.Group
 	for _, p := range providers {
@@ -134,10 +160,37 @@ func (s *localSearchImpl) planSpellings(
 		lookup:     lookup,
 		slots:      make(chan struct{}, concurrency),
 	}
+	budget := s.spellingQueryBudget()
+	if budget > 0 {
+		plan.deadline = time.Now().Add(budget)
+	}
 	s.logger.WithContext(ctx).Infof(
-		"[SpellingExpansion] kn_id=%s spellings=%q omitted=%d operation=%s lookup_ms=%d",
-		req.KnID, spellings, omitted, op, lookup.Milliseconds())
+		"[SpellingExpansion] kn_id=%s spellings=%q omitted=%d operation=%s lookup_ms=%d budget_ms=%d",
+		req.KnID, spellings, omitted, op, lookup.Milliseconds(), budget.Milliseconds())
 	return plan
+}
+
+// spellingLookupTimeout bounds the spelling sources' answer. It is short and its own: the
+// lookup runs before any object type is queried, so every instance search waits for it.
+func (s *localSearchImpl) spellingLookupTimeout() time.Duration {
+	if s.config != nil && s.config.InstanceSearchConfig.SpellingLookupTimeoutMS > 0 {
+		return time.Duration(s.config.InstanceSearchConfig.SpellingLookupTimeoutMS) * time.Millisecond
+	}
+	return defaultSpellingLookupTimeout
+}
+
+// spellingQueryBudget is how long the spelling queries of one request may take together, from the
+// moment they are planned. A negative setting turns the bound off.
+func (s *localSearchImpl) spellingQueryBudget() time.Duration {
+	if s.config != nil {
+		switch ms := s.config.InstanceSearchConfig.SpellingQueryBudgetMS; {
+		case ms > 0:
+			return time.Duration(ms) * time.Millisecond
+		case ms < 0:
+			return 0
+		}
+	}
+	return defaultSpellingQueryBudget
 }
 
 // anyMatchField reports whether some object type has a full-text field a spelling query can use.
@@ -327,19 +380,25 @@ func (p *spellingPlan) report(elapsed time.Duration) *interfaces.KnSearchSpellin
 		return nil
 	}
 	return &interfaces.KnSearchSpellingExpansion{
-		Groups:           p.groups,
-		Operation:        string(p.operation),
-		OmittedSpellings: p.omitted,
-		ExtraQueries:     int(p.queries.Load()),
-		FailedQueries:    int(p.failed.Load()),
-		LookupMs:         p.lookup.Milliseconds(),
-		ElapsedMs:        elapsed.Milliseconds(),
+		Groups:              p.groups,
+		Operation:           string(p.operation),
+		OmittedSpellings:    p.omitted,
+		ExtraQueries:        int(p.queries.Load()),
+		FailedQueries:       int(p.failed.Load()),
+		UnfinishedQueries:   int(p.unfinished.Load()),
+		FallbackObjectTypes: p.fallbackObjectTypes(),
+		LookupMs:            p.lookup.Milliseconds(),
+		ElapsedMs:           elapsed.Milliseconds(),
 	}
 }
 
-// fetchSpellingChannel runs one spelling query within the request's bound. When match_phrase is
-// refused (a connector may accept it only once per condition), the query is repeated once with
-// match rather than losing the spelling for the object type.
+// fetchSpellingChannel runs one spelling query within the request's bound and deadline.
+//
+// When the connector refuses match_phrase for an object type (a 400-class answer: the operator is
+// not supported, or not in this combination), the query is repeated once with match rather than
+// losing the spelling there, and the object type's later spelling queries use match directly. Any
+// other failure is not retried. A query cut off by the deadline, or by the request ending, counts as
+// unfinished rather than failed, and is not retried either.
 func (s *localSearchImpl) fetchSpellingChannel(
 	ctx context.Context,
 	req *interfaces.KnSearchLocalRequest,
@@ -349,26 +408,92 @@ func (s *localSearchImpl) fetchSpellingChannel(
 	plan *spellingPlan,
 	ch retrievalChannel,
 ) channelOutcome {
+	if !plan.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, plan.deadline)
+		defer cancel()
+	}
 	select {
 	case plan.slots <- struct{}{}:
 	case <-ctx.Done():
+		plan.unfinished.Add(1)
 		return channelOutcome{name: ch.name, spelling: ch.spelling, err: ctx.Err()}
 	}
 	defer func() { <-plan.slots }()
 
+	op := plan.operation
+	if plan.fellBack(objType.ConceptID) {
+		op = interfaces.KnOperationTypeMatch
+		ch.cond = buildTextCondition(ch.spelling, searchable, config, op)
+	}
 	plan.queries.Add(1)
 	out := s.fetchChannel(ctx, req, objType, config, ch)
-	if out.err != nil && !isAuthorizationError(out.err) && plan.operation == interfaces.KnOperationTypeMatchPhrase {
-		s.logger.WithContext(ctx).Warnf("[SpellingExpansion] %s refused for %s on %s, retrying with match: %v",
-			plan.operation, ch.spelling, objType.ConceptID, out.err)
+	if out.err != nil && ctx.Err() == nil && op == interfaces.KnOperationTypeMatchPhrase && operationRefused(out.err) {
+		s.logger.WithContext(ctx).Warnf("[SpellingExpansion] %s refused on %s, its spelling queries use match: %v",
+			op, objType.ConceptID, out.err)
+		plan.fallBack(objType.ConceptID)
 		retry := ch
 		retry.cond = buildTextCondition(ch.spelling, searchable, config, interfaces.KnOperationTypeMatch)
 		plan.queries.Add(1)
 		out = s.fetchChannel(ctx, req, objType, config, retry)
 	}
-	if out.err != nil {
+	switch {
+	case out.err == nil:
+	case ctx.Err() != nil:
+		plan.unfinished.Add(1)
+	default:
 		plan.failed.Add(1)
 	}
+	return out
+}
+
+// operationRefused reports a downstream answer that rejects the query itself - 400 or 422, or 501
+// for an operator the connector does not implement - as opposed to a failure of the service, of
+// permission, or of time.
+func operationRefused(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	status, ok := infraErr.HTTPStatus(err)
+	if !ok {
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotImplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+// fellBack reports whether an object type's spelling queries use match after a refusal.
+func (p *spellingPlan) fellBack(objectTypeID string) bool {
+	p.fallbackMu.Lock()
+	defer p.fallbackMu.Unlock()
+	return p.fallback[objectTypeID]
+}
+
+func (p *spellingPlan) fallBack(objectTypeID string) {
+	p.fallbackMu.Lock()
+	defer p.fallbackMu.Unlock()
+	if p.fallback[objectTypeID] {
+		return
+	}
+	if p.fallback == nil {
+		p.fallback = map[string]bool{}
+	}
+	p.fallback[objectTypeID] = true
+	p.fallbackOrder = append(p.fallbackOrder, objectTypeID)
+}
+
+func (p *spellingPlan) fallbackObjectTypes() []string {
+	p.fallbackMu.Lock()
+	defer p.fallbackMu.Unlock()
+	if len(p.fallbackOrder) == 0 {
+		return nil
+	}
+	out := append([]string(nil), p.fallbackOrder...)
+	sort.Strings(out)
 	return out
 }
 
@@ -391,10 +516,13 @@ func fusionGroup(name string) string {
 // Summing every channel would reward an object type for the number of spellings it was queried
 // with: a row first for three spellings would score 3.0 where the best row of an unexpanded object
 // type scores 1.0, and the global ratio filter would then drop the unexpanded object types. So a
-// row scores once per fusion group, at the best rank it reached in any channel of the group. The
-// top of each spelling channel ties at the top of the full-text group, which interleaves the
-// spellings much as taking turns would. The anchors are unchanged: 1.0 for first in one group, 2.0
-// for first in both.
+// row scores once per fusion group, at the best rank it reached in any channel of the group. A
+// spelling channel's rows count spellingRankOffset places lower than they came: the question's own
+// first row stays first, and the spellings' first rows interleave just below it, much as taking
+// turns would. The anchors are unchanged: 1.0 for first in one group, 2.0 for first in both.
+//
+// A row only a spelling channel found carries no recall score: that BM25 answered another query
+// and says nothing next to the question's own scores, so it must not win a tie against them.
 //
 // With no spelling channel each group holds one channel and the score is fuseByRRF's.
 func fuseByRRFGrouped(outcomes []channelOutcome, k int, weights map[string]float64) []*interfaces.KnSearchNode {
@@ -415,17 +543,27 @@ func fuseByRRFGrouped(outcomes []channelOutcome, k int, weights map[string]float
 
 	for _, o := range outcomes {
 		group := fusionGroup(o.name)
-		for rank, node := range o.nodes {
+		spelling := isSpellingChannel(o.name)
+		offset := 0
+		if spelling {
+			offset = spellingRankOffset
+		}
+		for pos, node := range o.nodes {
+			rank := pos + offset
 			key := instanceKey(node)
 			if key == "" {
-				key = fmt.Sprintf("%s|anon:%s:%d", node.ObjectTypeID, o.name, rank)
+				key = fmt.Sprintf("%s|anon:%s:%d", node.ObjectTypeID, o.name, pos)
 			}
 			e, ok := byKey[key]
-			if !ok {
+			switch {
+			case !ok:
 				e = &entry{node: node, best: map[string]int{}}
 				byKey[key] = e
 				order = append(order, key)
-			} else if node.RecallScore > e.node.RecallScore && !isSpellingChannel(o.name) {
+				if spelling {
+					node.RecallScore = 0
+				}
+			case !spelling && node.RecallScore > e.node.RecallScore:
 				e.node.RecallScore = node.RecallScore
 			}
 			e.node.BM25Score = higherChannelScore(e.node.BM25Score, node.BM25Score)
@@ -495,4 +633,63 @@ func stampMatchedSpellings(outcomes []channelOutcome, nodes []*interfaces.KnSear
 		}
 		node.MatchedSpellings = list
 	}
+}
+
+// originalRows tells the rows the question's own queries found - knn or full text, whether or not a
+// spelling query found them too - from those only a spelling query found.
+func originalRows(outcomes []channelOutcome) func(*interfaces.KnSearchNode) bool {
+	byKey := map[string]bool{}
+	byNode := map[*interfaces.KnSearchNode]bool{}
+	for _, o := range outcomes {
+		if isSpellingChannel(o.name) {
+			continue
+		}
+		for _, node := range o.nodes {
+			if key := instanceKey(node); key != "" {
+				byKey[key] = true
+			} else {
+				byNode[node] = true
+			}
+		}
+	}
+	return func(node *interfaces.KnSearchNode) bool {
+		if key := instanceKey(node); key != "" {
+			return byKey[key]
+		}
+		return byNode[node]
+	}
+}
+
+// keepOriginalShare cuts an expanded object type's sorted rows to limit, keeping at least
+// ceil(limit/2) of them - or every one, when there are fewer - for rows the question's own queries
+// found. Without it, ten spelling channels each placing a first row just below the question's first
+// would push the question's own second to fifth rows out of a limit of 5: a question asked with the
+// standard name would lose rows it found before expansion. Order is kept; only spelling-only rows
+// past their share are skipped.
+func keepOriginalShare(nodes []*interfaces.KnSearchNode, limit int, original func(*interfaces.KnSearchNode) bool) []*interfaces.KnSearchNode {
+	if limit <= 0 || len(nodes) <= limit {
+		return nodes
+	}
+	originals := 0
+	for _, n := range nodes {
+		if original(n) {
+			originals++
+		}
+	}
+	reserved := min((limit+1)/2, originals)
+	others := limit - reserved
+	kept := make([]*interfaces.KnSearchNode, 0, limit)
+	for _, n := range nodes {
+		if len(kept) == limit {
+			break
+		}
+		if !original(n) {
+			if others == 0 {
+				continue
+			}
+			others--
+		}
+		kept = append(kept, n)
+	}
+	return kept
 }

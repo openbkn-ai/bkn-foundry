@@ -376,10 +376,12 @@ components:
             有其他写法的术语时出现；否则不返回，此时请求与结果都与未接入时相同。
 
             每种写法对每个有全文字段的对象类各发一次全文查询（值只含这一种写法，默认
-            `match_phrase`，连接器不接受时退回 `match`），结果并入问题本身的全文通道按
-            名次融合：一条行在全文这一路只按它在各写法查询里的最好名次计一次，所以扩展
-            不会让某个对象类的分数高过 2.0。全请求最多检索 10 种写法、每个术语最多 5 种，
-            一个字的写法不检索。
+            `match_phrase`；连接器以 400 类错误拒绝该算子时，这个对象类改用 `match`），
+            结果并入问题本身的全文通道按名次融合：一条行在全文这一路只按它在各写法查询里的
+            最好名次计一次，且写法查询的名次比问题本身的全文查询低一位，所以扩展不会让某个
+            对象类的分数高过 2.0。每类名额里至少一半（向上取整）留给问题本身的查询找到的
+            行，以标准写法提问时原有的命中不会被写法挤掉。全请求最多检索 10 种写法、每个术语
+            最多 5 种，一个字的写法不检索；写法查询共用一个截止时间，到点未完成的不计入结果。
           properties:
             groups:
               type: array
@@ -401,7 +403,7 @@ components:
             operation:
               type: string
               enum: [match_phrase, match]
-              description: 写法查询用的全文算子。
+              description: 写法查询用的全文算子（请求的算子；改用 `match` 的对象类见 `fallback_object_types`）。
             omitted_spellings:
               type: integer
               description: 因上限没有检索的写法数。
@@ -411,6 +413,14 @@ components:
             failed_queries:
               type: integer
               description: 失败的写法查询数；失败只少了这一种写法的结果。
+            unfinished_queries:
+              type: integer
+              description: 到写法查询的共用截止时间（或请求结束）还没完成、被取消的写法查询数；结果只用了按时回来的。不重试。
+            fallback_object_types:
+              type: array
+              items:
+                type: string
+              description: 连接器以 400 类错误拒绝 `match_phrase` 的对象类；这些对象类的写法查询改用 `match`（拒绝的那次重试一次，之后直接用 `match`）。超时、服务错误等其他失败不重试。
             lookup_ms:
               type: integer
               description: 查同义词来源的耗时，毫秒。

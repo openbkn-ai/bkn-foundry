@@ -247,7 +247,7 @@
       },
       "expansion": {
         "type": "object",
-        "description": "同义写法扩展的记录。部署接入了同义词来源（专业版术语表），且问题提到了表中有其他写法的术语时出现；否则不返回，此时请求与结果都与未接入时相同。每种写法对每个有全文字段的对象类各发一次全文查询，结果并入问题本身的全文通道按名次融合，所以扩展不会让某个对象类的分数高过 2.0。",
+        "description": "同义写法扩展的记录。部署接入了同义词来源（专业版术语表），且问题提到了表中有其他写法的术语时出现；否则不返回，此时请求与结果都与未接入时相同。每种写法对每个有全文字段的对象类各发一次全文查询，结果并入问题本身的全文通道按名次融合（写法查询的名次比问题本身的全文查询低一位），所以扩展不会让某个对象类的分数高过 2.0；每类名额至少一半（向上取整）留给问题本身的查询找到的行。",
         "properties": {
           "groups": {
             "type": "array",
@@ -279,7 +279,7 @@
               "match_phrase",
               "match"
             ],
-            "description": "写法查询用的全文算子。默认 match_phrase（按短语整体匹配），连接器不接受时该次查询退回 match。"
+            "description": "写法查询用的全文算子。默认 match_phrase（按短语整体匹配）；连接器以 400 类错误拒绝时，该对象类的写法查询改用 match，见 fallback_object_types。"
           },
           "omitted_spellings": {
             "type": "integer",
@@ -292,6 +292,17 @@
           "failed_queries": {
             "type": "integer",
             "description": "失败的写法查询数。失败只少了这一种写法的结果，不影响其余结果。"
+          },
+          "unfinished_queries": {
+            "type": "integer",
+            "description": "到写法查询的共用截止时间（或请求结束）还没完成、被取消的写法查询数；结果只用了按时回来的，不重试。"
+          },
+          "fallback_object_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "连接器以 400 类错误拒绝 match_phrase、写法查询改用 match 的对象类。超时、服务错误等其他失败不重试。"
           },
           "lookup_ms": {
             "type": "integer",

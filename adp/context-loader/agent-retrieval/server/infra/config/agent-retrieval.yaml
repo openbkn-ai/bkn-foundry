@@ -39,6 +39,10 @@ instance_search_config:
   # survivor scored 0.21 and 0.27 of the best on two of our networks. Pick a value from the
   # [ObjectTypePreFilter] debug line on your own data; the best-scoring object type is always kept.
   min_object_type_score_ratio: 0
+  # Expansion by spellings (#3011): how long instance recall waits for the glossary's answer, and how
+  # long the spelling queries of one request may take together before the rest are left out.
+  spelling_lookup_timeout_ms: 1000
+  spelling_query_budget_ms: 3000
 oauth: # Corresponds to the Hydra service.
   public_host: "hydra-public.openbkn"
   public_port: 4444

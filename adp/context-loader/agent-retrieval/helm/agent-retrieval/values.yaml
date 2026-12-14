@@ -86,6 +86,9 @@ service:
     min_reranker_score: 0
     # 0 keeps the object type pre-filter off. Same file for how to calibrate it.
     min_object_type_score_ratio: 0
+    # Expansion by spellings: wait for the glossary, and the spelling queries of one request together.
+    spelling_lookup_timeout_ms: 1000
+    spelling_query_budget_ms: 3000
 # Authorization settings.
 auth:
   # Per-request batch size; this is not a cap on total retrieval candidates.

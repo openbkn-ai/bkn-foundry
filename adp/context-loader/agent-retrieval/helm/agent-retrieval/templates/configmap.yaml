@@ -34,6 +34,8 @@ data:
     instance_search_config:
       min_reranker_score: {{ .Values.service.instance_search_config.min_reranker_score }}
       min_object_type_score_ratio: {{ .Values.service.instance_search_config.min_object_type_score_ratio }}
+      spelling_lookup_timeout_ms: {{ .Values.service.instance_search_config.spelling_lookup_timeout_ms | default 1000 }}
+      spelling_query_budget_ms: {{ .Values.service.instance_search_config.spelling_query_budget_ms | default 3000 }}
     oauth:
       public_host: {{ .Values.depServices.hydra.publicHost | quote }}
       public_port: {{ .Values.depServices.hydra.publicPort }}

@@ -8,13 +8,18 @@ package knsearch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/spellingsource"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
+	infraErr "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/licverify"
@@ -313,24 +318,279 @@ func TestSpellingExpansion_CapsTheRequest(t *testing.T) {
 	}
 }
 
-// A connector that refuses match_phrase still gets the spelling, as match.
+// A connector that refuses match_phrase (400) still gets the spelling, as match. The refusal is
+// remembered per object type: with one query at a time, only the first spelling of each object type
+// is refused and retried, the other three go out as match directly.
 func TestSpellingExpansion_PhraseRefusedRetriesWithMatch(t *testing.T) {
 	withSpellingSource(t, licverify.EditionProfessional, poSource())
 	refusing := func(req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
-		if _, op := spellingOf(req.Cond, poQuery); op == interfaces.KnOperationTypeMatchPhrase {
-			return nil, errors.New("unsupported operation match_phrase")
+		if _, op := spellingOf(req.Cond, poQuery); op == interfaces.KnOperationTypeMatchPhrase && req.OtID == "ot_a" {
+			return nil, fmt.Errorf("query instances failed: %w",
+				infraErr.DefaultHTTPError(context.Background(), http.StatusBadRequest, "match_phrase is not supported"))
 		}
 		return poRecall(req)
 	}
-	result, mockQuery := runRecall(t, refusing, nil)
-	if result.Expansion.ExtraQueries != 16 || result.Expansion.FailedQueries != 0 {
-		t.Fatalf("expected 8 refused + 8 retried queries and no failure, got %+v", result.Expansion)
+	cfg := DefaultRetrievalConfig()
+	cfg.SemanticInstanceRetrieval.SpellingQueryConcurrency = 1
+	result, mockQuery := runRecall(t, refusing, cfg)
+	// ot_a: 1 refused + 1 retried + 3 as match; ot_b: 4 as match_phrase.
+	if result.Expansion.ExtraQueries != 9 || result.Expansion.FailedQueries != 0 {
+		t.Fatalf("expected 9 queries and no failure, got %+v", result.Expansion)
 	}
-	if mockQuery.calls() != 4+16 {
-		t.Fatalf("expected 20 queries, got %d", mockQuery.calls())
+	if mockQuery.calls() != 4+9 {
+		t.Fatalf("expected 13 queries, got %d", mockQuery.calls())
+	}
+	if !reflect.DeepEqual(result.Expansion.FallbackObjectTypes, []string{"ot_a"}) {
+		t.Fatalf("expected the report to name ot_a as fallen back, got %v", result.Expansion.FallbackObjectTypes)
+	}
+	if result.Expansion.Operation != string(interfaces.KnOperationTypeMatchPhrase) {
+		t.Fatalf("the operation asked for stays the report's, got %s", result.Expansion.Operation)
 	}
 	if !containsName(result.Nodes, "ot_a-采购单") {
 		t.Fatalf("the retried spelling found nothing: %v", nodeNames(result.Nodes))
+	}
+}
+
+// Only a refusal of the query is retried with match: a server error, a transport error or a
+// timeout is not, and nothing falls back. (401/403/503 are authorization failures and end the
+// request, as before.)
+func TestSpellingExpansion_OtherFailuresAreNotRetried(t *testing.T) {
+	cases := map[string]error{
+		"500":       infraErr.DefaultHTTPError(context.Background(), http.StatusInternalServerError, "boom"),
+		"504":       infraErr.DefaultHTTPError(context.Background(), http.StatusGatewayTimeout, "slow"),
+		"transport": errors.New("connection reset"),
+		"deadline":  fmt.Errorf("query instances failed: %w", context.DeadlineExceeded),
+		"canceled":  fmt.Errorf("query instances failed: %w", context.Canceled),
+	}
+	for name, failure := range cases {
+		t.Run(name, func(t *testing.T) {
+			withSpellingSource(t, licverify.EditionProfessional, poSource())
+			failing := func(req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+				if sp, _ := spellingOf(req.Cond, poQuery); sp == "采购单" {
+					return nil, fmt.Errorf("query instances failed: %w", failure)
+				}
+				return poRecall(req)
+			}
+			result, mockQuery := runRecall(t, failing, nil)
+			if mockQuery.calls() != 4+8 {
+				t.Fatalf("expected no retry, got %d queries", mockQuery.calls())
+			}
+			if result.Expansion.FailedQueries != 2 || len(result.Expansion.FallbackObjectTypes) != 0 {
+				t.Fatalf("expected 2 failed queries and no fallback, got %+v", result.Expansion)
+			}
+		})
+	}
+}
+
+func TestOperationRefused(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{infraErr.DefaultHTTPError(ctx, http.StatusBadRequest, "x"), true},
+		{infraErr.DefaultHTTPError(ctx, http.StatusUnprocessableEntity, "x"), true},
+		{infraErr.DefaultHTTPError(ctx, http.StatusNotImplemented, "x"), true},
+		{fmt.Errorf("wrapped: %w", infraErr.DefaultHTTPError(ctx, http.StatusBadRequest, "x")), true},
+		{infraErr.DefaultHTTPError(ctx, http.StatusForbidden, "x"), false},
+		{infraErr.DefaultHTTPError(ctx, http.StatusNotFound, "x"), false},
+		{infraErr.DefaultHTTPError(ctx, http.StatusGatewayTimeout, "x"), false},
+		{errors.New("unsupported operation match_phrase"), false},
+		{context.DeadlineExceeded, false},
+		{nil, false},
+	} {
+		if got := operationRefused(tc.err); got != tc.want {
+			t.Errorf("operationRefused(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+// ctxOntologyQuery answers with the caller's context in hand, to test deadlines.
+type ctxOntologyQuery struct {
+	*mockOntologyQuery
+	fn func(context.Context, *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error)
+}
+
+func (c *ctxOntologyQuery) QueryObjectInstances(ctx context.Context, req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+	_, _ = c.mockOntologyQuery.QueryObjectInstances(ctx, req)
+	return c.fn(ctx, req)
+}
+
+// The spelling queries of a request share one deadline: at it, the ones still running are cancelled,
+// counted as unfinished (not failed, not retried), and the rows that came back are used.
+func TestSpellingExpansion_SharedDeadlineUsesWhatCameBack(t *testing.T) {
+	withSpellingSource(t, licverify.EditionProfessional, poSource())
+	slow := func(ctx context.Context, req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+		if sp, _ := spellingOf(req.Cond, poQuery); sp == "采购单" {
+			<-ctx.Done()
+			return nil, fmt.Errorf("query instances failed: %w", ctx.Err())
+		}
+		return poRecall(req)
+	}
+	query := &ctxOntologyQuery{mockOntologyQuery: &mockOntologyQuery{}, fn: slow}
+	svc := &localSearchImpl{
+		logger: &mockLogger{}, ontologyQuery: query, authorizer: allowAllQueryCandidateAuthorizer{},
+		config: &config.Config{InstanceSearchConfig: config.KnInstanceSearchConfig{SpellingQueryBudgetMS: 50}},
+	}
+	started := time.Now()
+	result, err := svc.semanticInstanceRetrieval(context.Background(),
+		&interfaces.KnSearchLocalRequest{KnID: "kn1", Query: poQuery},
+		orderTestObjectTypes("ot_a", "ot_b"), DefaultRetrievalConfig())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the deadline did not end the slow queries: %v", elapsed)
+	}
+	if result.Expansion.UnfinishedQueries != 2 || result.Expansion.FailedQueries != 0 {
+		t.Fatalf("expected 2 unfinished and no failed queries, got %+v", result.Expansion)
+	}
+	if query.calls() != 4+8 {
+		t.Fatalf("an unfinished query must not be retried, got %d queries", query.calls())
+	}
+	for _, want := range []string{"ot_a-match", "ot_a-PO", "ot_b-采购订单"} {
+		if !containsName(result.Nodes, want) {
+			t.Fatalf("lost %s, which came back in time: %v", want, nodeNames(result.Nodes))
+		}
+	}
+}
+
+// A slow glossary is given its own short timeout, and the question then goes out unexpanded.
+func TestSpellingExpansion_LookupHasItsOwnTimeout(t *testing.T) {
+	src := &blockingSpellingSource{}
+	withSpellingSource(t, licverify.EditionProfessional, src)
+	started := time.Now()
+	result, mockQuery := runRecall(t, poRecall, nil, func(s *localSearchImpl) {
+		s.config = &config.Config{
+			ConceptSearchConfig:  config.KnConceptSearchConfig{SchemaReadTimeoutMS: 60_000},
+			InstanceSearchConfig: config.KnInstanceSearchConfig{SpellingLookupTimeoutMS: 30},
+		}
+	})
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("the lookup waited for the schema read timeout: %v", elapsed)
+	}
+	if !src.cancelled {
+		t.Fatal("the source's context was not ended by the lookup timeout")
+	}
+	assertNoExpansion(t, result)
+	if mockQuery.calls() != 4 {
+		t.Fatalf("expected the unexpanded 4 queries, got %d", mockQuery.calls())
+	}
+}
+
+type blockingSpellingSource struct{ cancelled bool }
+
+func (b *blockingSpellingSource) Groups(ctx context.Context, _ spellingsource.Request) ([]spellingsource.Group, error) {
+	<-ctx.Done()
+	b.cancelled = true
+	return nil, ctx.Err()
+}
+
+func TestSpellingTimeoutsDefaults(t *testing.T) {
+	none := &localSearchImpl{}
+	if none.spellingLookupTimeout() != defaultSpellingLookupTimeout || none.spellingQueryBudget() != defaultSpellingQueryBudget {
+		t.Fatal("without config the defaults apply")
+	}
+	off := &localSearchImpl{config: &config.Config{InstanceSearchConfig: config.KnInstanceSearchConfig{SpellingQueryBudgetMS: -1}}}
+	if off.spellingQueryBudget() != 0 {
+		t.Fatal("a negative budget turns the bound off")
+	}
+}
+
+// A question asked with the standard name must keep what it found before expansion. Here the
+// question's own full-text query finds m1..m5 and each of the four spellings finds a row of its
+// own first; before the fix those four tied with m1 and pushed m2..m5 out of a limit of 5.
+func TestSpellingExpansion_KeepsTheQuestionsOwnRows(t *testing.T) {
+	withSpellingSource(t, licverify.EditionProfessional, poSource())
+	recall := func(req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+		if condChannel(req.Cond) == channelKnn {
+			return rowsToResp(nil), nil
+		}
+		if sp, _ := spellingOf(req.Cond, poQuery); sp != "" {
+			return rowsToResp([]map[string]any{instanceRow(req.OtID+"-s-"+sp, 30)}), nil
+		}
+		rows := make([]map[string]any, 0, 5)
+		for i := 1; i <= 5; i++ {
+			rows = append(rows, instanceRow(fmt.Sprintf("%s-m%d", req.OtID, i), float64(20-i)))
+		}
+		return rowsToResp(rows), nil
+	}
+	result, _ := runRecall(t, recall, nil)
+	for _, ot := range []string{"ot_a", "ot_b"} {
+		own, spelled := 0, 0
+		for _, n := range result.Nodes {
+			if n.ObjectTypeID != ot {
+				continue
+			}
+			if strings.Contains(n.InstanceName, "-m") {
+				own++
+			} else {
+				spelled++
+			}
+		}
+		if own+spelled != 5 || own < 3 {
+			t.Fatalf("%s: kept %d own and %d spelling-only rows, want at least 3 of 5 own: %v",
+				ot, own, spelled, nodeNames(result.Nodes))
+		}
+		for _, want := range []string{ot + "-m1", ot + "-m2", ot + "-m3"} {
+			if !containsName(result.Nodes, want) {
+				t.Fatalf("lost %s: %v", want, nodeNames(result.Nodes))
+			}
+		}
+	}
+	// The question's own first row stays first of its object type.
+	if result.Nodes[0].InstanceName != "ot_a-m1" {
+		t.Fatalf("expected ot_a-m1 first, got %v", nodeNames(result.Nodes))
+	}
+}
+
+func TestKeepOriginalShare(t *testing.T) {
+	isOwn := func(n *interfaces.KnSearchNode) bool { return strings.HasPrefix(n.InstanceName, "o") }
+	cases := []struct {
+		in    []string
+		limit int
+		want  []string
+	}{
+		// Spelling-only rows on top: half of 5, rounded up, stays the question's own.
+		{[]string{"s1", "s2", "s3", "s4", "o1", "o2", "o3", "o4"}, 5, []string{"s1", "s2", "o1", "o2", "o3"}},
+		// Fewer own rows than the share: all of them, and spellings fill the rest.
+		{[]string{"s1", "s2", "s3", "s4", "s5", "o1"}, 5, []string{"s1", "s2", "s3", "s4", "o1"}},
+		// No own row at all: spellings fill the limit.
+		{[]string{"s1", "s2", "s3", "s4", "s5", "s6"}, 5, []string{"s1", "s2", "s3", "s4", "s5"}},
+		// Own rows already on top: a plain cut.
+		{[]string{"o1", "s1", "o2", "s2", "o3", "s3"}, 4, []string{"o1", "s1", "o2", "s2"}},
+		// Within the limit: untouched.
+		{[]string{"s1", "o1"}, 5, []string{"s1", "o1"}},
+		// Limit 1: the question's own best row.
+		{[]string{"s1", "o1"}, 1, []string{"o1"}},
+	}
+	for _, tc := range cases {
+		got := nodeNames(keepOriginalShare(fusionNodes(tc.in...), tc.limit, isOwn))
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("keepOriginalShare(%v, %d) = %v, want %v", tc.in, tc.limit, got, tc.want)
+		}
+	}
+}
+
+func TestOriginalRows(t *testing.T) {
+	anonOwn := &interfaces.KnSearchNode{ObjectTypeID: "ot", InstanceName: "anon-own"}
+	anonSpelled := &interfaces.KnSearchNode{ObjectTypeID: "ot", InstanceName: "anon-spelled"}
+	both := fusionNodes("both")
+	outcomes := []channelOutcome{
+		{name: channelKnn, nodes: append(fusionNodes("k"), anonOwn)},
+		{name: channelMatch, nodes: append(fusionNodes("m"), both...)},
+		{name: channelSpellingPrefix + "0", spelling: "PO", nodes: append(fusionNodes("s", "both"), anonSpelled)},
+	}
+	own := originalRows(outcomes)
+	for _, n := range append(fusionNodes("k", "m", "both"), anonOwn) {
+		if !own(n) {
+			t.Errorf("%s was found by the question's own query", n.InstanceName)
+		}
+	}
+	for _, n := range append(fusionNodes("s"), anonSpelled) {
+		if own(n) {
+			t.Errorf("%s was found by a spelling only", n.InstanceName)
+		}
 	}
 }
 
@@ -518,8 +778,10 @@ func TestFuseByRRFGrouped_SpellingsDoNotStack(t *testing.T) {
 		{name: channelSpellingPrefix + "1", spelling: "PO", nodes: fusionNodes("spelled", "text"), scored: true},
 	}
 	got := scoresByName(fuseByRRFGrouped(outcomes, 60, map[string]float64{channelKnn: 0.5, channelMatch: 0.5}))
-	// "both" is first for knn; its best full-text rank is 2nd (rank 1): 1.0 + 61/62.
-	want := map[string]float64{"text": 1.0, "spelled": 1.0, "both": 1.0 + 61.0/62.0}
+	// A spelling channel counts one place lower. "text" is first for the question: 1.0. "spelled" is
+	// at best first of a spelling channel, which counts as second: 61/62. "both" is first for knn and
+	// second for the question's full text: 1.0 + 61/62.
+	want := map[string]float64{"text": 1.0, "spelled": 61.0 / 62.0, "both": 1.0 + 61.0/62.0}
 	for k, v := range want {
 		if math.Abs(got[k]-v) > 1e-12 {
 			t.Fatalf("score of %s: got %v, want %v (all %v)", k, got[k], v, got)
@@ -579,4 +841,28 @@ func containsName(nodes []*interfaces.KnSearchNode, name string) bool {
 		}
 	}
 	return false
+}
+
+// A row only a spelling found has no recall score to win a tie with; one the question found too
+// keeps the question's.
+func TestFuseByRRFGrouped_SpellingOnlyRowHasNoRecallScore(t *testing.T) {
+	withScore := func(name string, score float64) *interfaces.KnSearchNode {
+		n := fusionNodes(name)[0]
+		n.RecallScore = score
+		return n
+	}
+	outcomes := []channelOutcome{
+		{name: channelMatch, nodes: []*interfaces.KnSearchNode{withScore("both", 3)}, scored: true},
+		{name: channelSpellingPrefix + "0", spelling: "PO", nodes: []*interfaces.KnSearchNode{withScore("spelled", 40), withScore("both", 50)}, scored: true},
+	}
+	byName := map[string]*interfaces.KnSearchNode{}
+	for _, n := range fuseByRRFGrouped(outcomes, 60, nil) {
+		byName[n.InstanceName] = n
+	}
+	if byName["spelled"].RecallScore != 0 {
+		t.Fatalf("spelling-only row kept recall score %v", byName["spelled"].RecallScore)
+	}
+	if byName["both"].RecallScore != 3 {
+		t.Fatalf("row the question found must keep its own recall score, got %v", byName["both"].RecallScore)
+	}
 }

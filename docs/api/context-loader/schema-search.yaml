@@ -368,7 +368,12 @@ components:
             - `max_spellings_per_group`：每个术语最多检索的写法数，默认 5。
             - `spelling_query_concurrency`：全请求同时进行的写法查询数上限，默认 8。
 
-            `enable_rrf_fusion=false` 时不做扩展。
+            `enable_rrf_fusion=false` 时不做扩展（单查询的旧路径没有可并入的通道），
+            `spelling_expansion` 不起作用。做了扩展的对象类，`per_type_instance_limit`
+            名额里至少一半（向上取整）留给问题本身的查询找到的行；写法查询的名次比问题本身
+            的全文查询低一位。一次请求的写法查询共用一个截止时间（部署配置
+            `spelling_query_budget_ms`，默认 3000），到点未完成的取消、不重试，用已回来的结果；
+            查同义词来源单独限时（`spelling_lookup_timeout_ms`，默认 1000），超时则本次不扩展。
           properties:
             concept_retrieval:
               type: object
