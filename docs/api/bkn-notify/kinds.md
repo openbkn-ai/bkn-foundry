@@ -21,9 +21,12 @@ Rules for each column, from the publishing guide in the design
   whether it is a todo reminder (the item is already in the top bar's todo
   count).
 
-No service publishes yet; the first sources add their rows as they start.
-
 | kind | Source | Trigger | Recipients | Dedup key | Params | Actions | Reminder |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `vega-backend.build_task.completed` | vega-backend | A manually started index build task completes; keys builds, which follow writes to the data, never notify | The task's creator; application accounts are skipped | `<task_id>:completed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_task`: `/task-management?tab=index-build&task_id=<task_id>` | No |
+| `vega-backend.build_task.failed` | vega-backend | An index build task fails, manual or scheduled; keys builds excluded | As above | `<task_id>:failed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_failure`: same link | No |
+| `vega-backend.discover_task.completed` | vega-backend | A manually started discovery task completes | As above | `<task_id>:completed:<finish_time>` | `catalog_name` required; `resource_name` optional | `view_task`: `/task-management?tab=discover&task_id=<task_id>` | No |
+| `vega-backend.discover_task.failed` | vega-backend | A discovery task fails, manual or scheduled | As above | `<task_id>:failed:<finish_time>` | `catalog_name` required; `resource_name` optional | `view_failure`: same link | No |
+| `vega-backend.semantic_understanding_task.failed` | vega-backend | A semantic understanding task fails; completion does not notify | As above | `<task_id>:failed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_failure`: `/task-management?tab=semantic-understanding&task_id=<task_id>` | No |
 | `bkn-safe.permission_request.created` | bkn-safe | A permission request is submitted | The reviewers eligible at that moment | `<request_id>:created` | `requester_name`, `resource_name`, `resource_type` required; `operations` optional, comma-separated codes, left out for a policy proposal | `review`: `/account/permission-requests?tab=todo&order_type=permission&request_id=<request_id>` | Todo reminder. Closed for everyone when the request ends; closed for one reviewer when that reviewer rejects and others remain |
 | `bkn-safe.permission_request.granted`, `.rejected`, `.invalidated`, `.resource_deleted` | bkn-safe | The request ends with that status; a withdrawal only closes the reminder | The requester; application and contact accounts are skipped | `<request_id>:<status>` | `resource_name`, `resource_type` required | `view_request`: `/account/permission-requests?tab=mine&order_type=permission&request_id=<request_id>` | No |

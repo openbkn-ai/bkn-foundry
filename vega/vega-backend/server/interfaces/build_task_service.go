@@ -52,6 +52,10 @@ type BuildTaskService interface {
 	InternalMarkStopped(ctx context.Context, tx *sql.Tx, id string, allowedStatuses []string) (bool, error)
 	// InternalMarkCompleted completes a running build task.
 	InternalMarkCompleted(ctx context.Context, tx *sql.Tx, id string) (bool, error)
+	// InternalNotifyFinished tells the creator that the task completed or failed.
+	// InternalMarkCompleted and InternalMarkFailed call it when they run without
+	// a transaction; a caller that passes one calls it after the commit.
+	InternalNotifyFinished(ctx context.Context, id string)
 
 	// DispatchSignal exposes task creation and worker-capacity notifications to the local producer.
 	DispatchSignal() <-chan struct{}

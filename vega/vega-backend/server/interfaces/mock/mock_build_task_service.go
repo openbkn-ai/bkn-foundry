@@ -235,6 +235,18 @@ func (mr *MockBuildTaskServiceMockRecorder) InternalMarkStopped(ctx, tx, id, all
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalMarkStopped", reflect.TypeOf((*MockBuildTaskService)(nil).InternalMarkStopped), ctx, tx, id, allowedStatuses)
 }
 
+// InternalNotifyFinished mocks base method.
+func (m *MockBuildTaskService) InternalNotifyFinished(ctx context.Context, id string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "InternalNotifyFinished", ctx, id)
+}
+
+// InternalNotifyFinished indicates an expected call of InternalNotifyFinished.
+func (mr *MockBuildTaskServiceMockRecorder) InternalNotifyFinished(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalNotifyFinished", reflect.TypeOf((*MockBuildTaskService)(nil).InternalNotifyFinished), ctx, id)
+}
+
 // InternalSetProgress mocks base method.
 func (m *MockBuildTaskService) InternalSetProgress(ctx context.Context, tx *sql.Tx, id string, progress interfaces.BuildTaskProgress, allowedStatuses []string) (bool, error) {
 	m.ctrl.T.Helper()

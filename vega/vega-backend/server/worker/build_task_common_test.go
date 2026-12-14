@@ -422,6 +422,7 @@ func TestCompleteFullBuildTask(t *testing.T) {
 		rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), txMatcher, "r1", "new-index", mark, resource.UpdateTime).Return(true, nil)
 		ts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, "t1").Return(true, nil)
 		mock.ExpectCommit()
+		ts.EXPECT().InternalNotifyFinished(gomock.Any(), "t1")
 
 		err = (&batchBuildWorker{rs: rs, bts: ts}).completeFullBuildTask(context.Background(), resource, task, "new-index", mark)
 
@@ -489,6 +490,7 @@ func TestCompleteFullBuildTask(t *testing.T) {
 		rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), txMatcher, "r1", "new-index", mark, current.UpdateTime).Return(true, nil)
 		ts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, "build-task-1").Return(true, nil)
 		mock.ExpectCommit()
+		ts.EXPECT().InternalNotifyFinished(gomock.Any(), "build-task-1")
 
 		task.ID = "build-task-1"
 		require.NoError(t, (&batchBuildWorker{rs: rs, bts: ts}).completeFullBuildTask(
@@ -518,6 +520,7 @@ func TestCompleteFullBuildTask(t *testing.T) {
 		rs.EXPECT().InternalGetByID(gomock.Any(), txMatcher, "r1").Return(resource, nil)
 		ts.EXPECT().InternalMarkFailed(gomock.Any(), txMatcher, "t1", gomock.Any(), []string{interfaces.BuildTaskStatusRunning}).Return(true, nil)
 		mock.ExpectCommit()
+		ts.EXPECT().InternalNotifyFinished(gomock.Any(), "t1")
 
 		err = (&batchBuildWorker{rs: rs, bts: ts}).completeFullBuildTask(
 			context.Background(), resource, task, "new-index", `{"mode":"batch","cursor":[]}`)
