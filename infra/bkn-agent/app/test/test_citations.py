@@ -229,6 +229,7 @@ def test_the_forms_the_smart_qa_prompt_asks_for_are_cited():
     # in the zh-CN prompt and the quotation marks in the en-US one.
     assert shared.build("依据原料进厂检验规范原文块 p1b3。") == []
 
+
 def test_blocks_differing_in_chunk_or_identity_are_not_collapsed():
     rows = [block("FC-3.2", chunk_id="c-1"), block("FC-3.2", chunk_id="c-2")]
     by_identity = {
