@@ -153,16 +153,19 @@ func namesForRepeatedColumns(part, first *Query) *Query {
 }
 
 // unionColumnsAgree tells whether a later part's columns can take the first
-// part's names by position: there are as many, and they are not the first's
-// names in another order, which would put each value under another's name.
+// part's names by position: there are as many, and none of them bears a name
+// the first part gives another position, which would put its values under
+// another column's name.
 func unionColumnsAgree(first, later []string) bool {
 	if len(first) != len(later) {
 		return false
 	}
-	if slices.Equal(first, later) {
-		return true
+	for j, name := range later {
+		if name != first[j] && slices.Contains(first, name) {
+			return false
+		}
 	}
-	return !slices.Equal(slices.Sorted(slices.Values(first)), slices.Sorted(slices.Values(later)))
+	return true
 }
 
 // semanticUnionDescriptor describes a UNION by its first part, which names

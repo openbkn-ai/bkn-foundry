@@ -1457,20 +1457,27 @@ func (s *cypherQueryService) queryUnion(ctx context.Context, query interfaces.Cy
 
 // renameUnionColumns puts a later part's values under the first part's
 // column names, by position, where the part named its columns otherwise.
+// Each row is built anew, so a name one column gives up and another takes
+// never carries the wrong value.
 func renameUnionColumns(got *interfaces.CypherQueryResult, names []interfaces.RawQueryColumn) {
 	if len(got.Columns) != len(names) {
 		return
 	}
+	same := true
 	for j, column := range got.Columns {
-		if column.Name == names[j].Name {
-			continue
-		}
-		for _, entry := range got.Entries {
+		same = same && column.Name == names[j].Name
+	}
+	if same {
+		return
+	}
+	for i, entry := range got.Entries {
+		renamed := make(map[string]any, len(got.Columns))
+		for j, column := range got.Columns {
 			if value, present := entry[column.Name]; present {
-				delete(entry, column.Name)
-				entry[names[j].Name] = value
+				renamed[names[j].Name] = value
 			}
 		}
+		got.Entries[i] = renamed
 	}
 }
 

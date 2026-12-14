@@ -134,6 +134,20 @@ func TestUnionLaterPartsTakeTheFirstPartsNames(t *testing.T) {
 	}
 }
 
+// The later part's values move to the first part's names by position, even
+// where a name one column gives up is the one another column takes.
+func TestRenameUnionColumnsByPosition(t *testing.T) {
+	got := &interfaces.CypherQueryResult{
+		Columns: []interfaces.RawQueryColumn{{Name: "name"}, {Name: "id"}},
+		Entries: []map[string]any{{"name": "Alice", "id": "c9"}},
+	}
+	renameUnionColumns(got, []interfaces.RawQueryColumn{{Name: "id"}, {Name: "code"}})
+	want := []map[string]any{{"id": "Alice", "code": "c9"}}
+	if fmt.Sprint(got.Entries) != fmt.Sprint(want) {
+		t.Errorf("entries = %v, want %v", got.Entries, want)
+	}
+}
+
 // A later part may return one property twice without AS: its columns take
 // the first part's names, so the repeat is no clash.
 func TestUnionLaterPartMayRepeatAColumn(t *testing.T) {
@@ -160,10 +174,12 @@ func TestUnionLaterPartMayRepeatAColumn(t *testing.T) {
 
 func TestUnionRefuses(t *testing.T) {
 	for query, want := range map[string]string{
-		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS code, c.name AS name":                           "the same columns in the same order",
-		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b UNION MATCH (o:Order) RETURN o.amount AS b, o.id AS a":                      "the same columns in the same order",
-		"MATCH (o:Order) RETURN o AS n UNION MATCH (o:Order) RETURN o AS n":                                                          "UNION of nodes",
-		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS id UNION ALL MATCH (o:Order) RETURN o.id AS id": "mixing UNION and UNION ALL",
+		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS code, c.name AS name":                                                      "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b UNION MATCH (o:Order) RETURN o.amount AS b, o.id AS a":                                                 "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS id, o.customer_code AS code UNION ALL MATCH (c:Customer) RETURN c.name AS name, c.code AS id":                           "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b, o.customer_code AS c UNION ALL MATCH (o:Order) RETURN o.amount AS b, o.id AS a, o.customer_code AS d": "the same columns in the same order",
+		"MATCH (o:Order) RETURN o AS n UNION MATCH (o:Order) RETURN o AS n":                                                                                     "UNION of nodes",
+		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS id UNION ALL MATCH (o:Order) RETURN o.id AS id":                            "mixing UNION and UNION ALL",
 	} {
 		// Nodes need primary keys to be returned at all.
 		vega := &recordingVega{}
