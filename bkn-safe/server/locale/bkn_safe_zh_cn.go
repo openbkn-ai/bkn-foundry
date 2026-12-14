@@ -70,5 +70,12 @@ var bknSafeZhCN = i18n.I18nMessages{
 		"BknSafe.Auth.MissingConsentChallenge":               "缺少 consent_challenge 参数。",
 		"BknSafe.Auth.MissingDeviceChallenge":                "缺少 device_challenge 参数。",
 		"BknSafe.Auth.MissingUserCode":                       "缺少 user_code 参数。",
+		"BknSafe.Notify.Created.Title":                       "{{.Requester}} 申请 {{.Resource}} 的权限",
+		"BknSafe.Notify.Created.Action":                      "去审批",
+		"BknSafe.Notify.Result.granted":                      "权限申请已通过：{{.Resource}}",
+		"BknSafe.Notify.Result.rejected":                     "权限申请已驳回：{{.Resource}}",
+		"BknSafe.Notify.Result.invalidated":                  "权限申请已失效：{{.Resource}}",
+		"BknSafe.Notify.Result.resource_deleted":             "权限申请的资源已删除：{{.Resource}}",
+		"BknSafe.Notify.Result.Action":                       "查看申请",
 	},
 }

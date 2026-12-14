@@ -2,8 +2,8 @@
 // Three responsibilities: authentication (hydra login/consent/device provider),
 // authorization (Casbin), user management (directory + LDAP). hydra issues the
 // tokens; bkn-safe is NOT a token engine. DB via openbkn-rds driver (xinchuang
-// transparent at the database/sql level) + GORM. That driver registration
-// is the only thing bkn-safe pulls from bkn-comm-go.
+// transparent at the database/sql level) + GORM. From bkn-comm-go it pulls
+// that driver registration and the bkn-notify publisher.
 module github.com/openbkn-ai/bkn-foundry/bkn-safe/server
 
 go 1.27.4
@@ -17,7 +17,7 @@ require (
 	github.com/go-ldap/ldap/v3 v3.4.15
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261207082435-8e023e2d9709
+	github.com/openbkn-ai/bkn-foundry/comm-go v0.1.9-0.20261214062535-ad7c5edcbd87
 	github.com/openbkn-ai/licverify v0.5.1
 	github.com/ory/hydra-client-go/v2 v2.2.1
 	golang.org/x/crypto v0.60.0

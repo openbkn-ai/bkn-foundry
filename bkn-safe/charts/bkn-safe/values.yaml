@@ -14,6 +14,11 @@ auditPublisher:
   credentialsSecretName: ""
   usernameSecretKey: username
   passwordSecretKey: password
+
+# In-app notifications for permission requests go to bkn-notify's internal
+# API, e.g. http://bkn-notify:8080. Empty turns them off.
+bknNotify:
+  url: ""
 # Namespace follows the Helm release (-n) — templates use .Release.Namespace, so
 # bkn-safe installs into the same namespace as the rest of BKN Foundry (openbkn).
 
