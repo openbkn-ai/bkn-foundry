@@ -80,6 +80,17 @@ discovery and invocation still require a valid licence and the current user's
 permissions. Retain this value in Helm values on upgrades; a manual Pod patch is
 not an installation configuration.
 
+To tell users about missing permissions outside the conversation, set Helm
+`bknNotify.url` to bkn-notify's in-cluster address, for example
+`--set-string bknNotify.url=http://bkn-notify:8080`; the Chart then injects
+`BKN_NOTIFY_URL`. When `query_object_instance`, `get_logic_properties_values` or
+`run_cypher` is refused and the permission guidance carries a request link, the
+caller also receives an in-app notification
+(`agent-retrieval.object_type.access_denied`) that opens the same prefilled
+request dialog, at most once per user, permission and UTC day. Narrowed but
+successful results do not notify. Empty leaves notifications off; turning request
+links off (`permissionRequest.disabled`) turns these notifications off too.
+
 For Eval, the enterprise bundle supplies its generated artifact and the EE backend manifest
 `http://<bkn-backend-host>:<port>/api/bkn-backend/v1/eval-mcp/tools` and enable
 `OPENBKN_EVAL_ENABLED=true` in that backend. Its delivery profile also supplies

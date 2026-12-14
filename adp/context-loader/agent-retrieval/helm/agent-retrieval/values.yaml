@@ -109,6 +109,13 @@ permissionRequest:
   disabled: false
   pathTemplate: "/studio/knowledge-network/workspace/{kn_id}/object-types/{ot_id}/detail?requestPermission={scope_code}"
 
+# bkn-notify in-cluster address (BKN_NOTIFY_URL), e.g. http://bkn-notify:8080.
+# When set, a tool call refused for a missing object-type permission also
+# sends the caller an in-app notification with the request link, at most once
+# a day per permission. Empty turns these notifications off.
+bknNotify:
+  url: ""
+
 depServices:
   rds:
     type: mysql

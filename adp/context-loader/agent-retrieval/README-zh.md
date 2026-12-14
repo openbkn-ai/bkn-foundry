@@ -200,6 +200,13 @@ Loader；已配置的提供方加载失败时启动失败，不发布无法调�
 升级时应将地址保存在 Helm values 中，不能仅修改 Pod。Eval 企业部署描述同时提供
 工具清单和许可证地址；社区安装器会保留已有 Helm 配置及运行中的非空自定义许可证地址。
 
+如需在对话之外提醒用户缺少权限，将 Helm `bknNotify.url` 设为 bkn-notify 的集群内地址，
+例如 `--set-string bknNotify.url=http://bkn-notify:8080`，Chart 随之注入 `BKN_NOTIFY_URL`。
+`query_object_instance`、`get_logic_properties_values` 或 `run_cypher` 被拒且权限指引带申请
+链接时，调用者另外收到一条站内通知（`agent-retrieval.object_type.access_denied`），打开同一个
+预填的申请弹窗；同一用户缺少同一项权限，每个 UTC 日最多一条。结果被收窄但调用成功时不通知。
+为空时不发通知；关闭申请链接（`permissionRequest.disabled`）也同时关闭这类通知。
+
 Eval 使用 EE 后端的清单地址
 `http://<bkn-backend-host>:<port>/api/bkn-backend/v1/eval-mcp/tools`，并在该后端设置
 `OPENBKN_EVAL_ENABLED=true`，不再配置独立外部参评开关。

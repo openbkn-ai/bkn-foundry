@@ -49,6 +49,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/config"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/notification"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 )
@@ -198,6 +199,13 @@ func (a *App) Run() error {
 	<-ctx.Done()
 	close(a.stop)
 	s.shutdown(5 * time.Second)
+	// The listeners are closed, so nothing publishes any more; send what is
+	// still queued.
+	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := notification.Shutdown(notifyCtx); err != nil {
+		a.config.Logger.Warnf("bkn-notify publisher shutdown: %v", err)
+	}
+	notifyCancel()
 	if flushStop != nil {
 		// Do not cancel an in-flight Flush: comm-go detaches the current batch
 		// before sending it, so cancellation would drop its unsent tail and the
