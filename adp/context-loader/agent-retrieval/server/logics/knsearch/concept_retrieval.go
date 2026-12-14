@@ -873,6 +873,21 @@ func mappedFieldColumn(mappedField any, fallback string) string {
 	return fallback
 }
 
+// platformTagPrefix marks tags the platform assigns meaning to, such as
+// "bkn:source_text" (instances are source-text blocks a client may cite), as
+// opposed to a modeller's free-form tags.
+const platformTagPrefix = "bkn:"
+
+func platformTags(tags []string) []string {
+	var kept []string
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, platformTagPrefix) {
+			kept = append(kept, tag)
+		}
+	}
+	return kept
+}
+
 // convertObjectTypesToLocal maps object types to local response structures; brief controls the scope of included fields;
 // When includeColumns is true, the physical column name (mapped_field) of each attribute is additionally populated.
 func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.ObjectType, brief bool, includeColumns bool) []*interfaces.KnSearchObjectType {
@@ -887,6 +902,10 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 			conceptType = "object_type"
 			primaryKeys = obj.PrimaryKeys
 			tags = obj.Tags
+		} else {
+			// Platform markers stay in brief: a caller of search_instance (always
+			// brief) needs them to know which types hold source text to cite.
+			tags = platformTags(obj.Tags)
 		}
 		localObj := &interfaces.KnSearchObjectType{
 			ConceptType:          conceptType,
