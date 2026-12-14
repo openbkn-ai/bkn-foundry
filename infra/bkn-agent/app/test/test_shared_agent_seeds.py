@@ -4432,7 +4432,11 @@ def qa_v4_state(db, start):
 # rewritten to a type word plus the code, and an existing record was reported missing.
 SMART_QA_V5_RULES = {
     "zh-CN": (
-        "按用户原文做等值过滤",
+        "确认结构后（第 1 条）查这条记录的第一次取数查询，就按用户原文做等值过滤",
+        "用户明确要求包含或模糊匹配时除外",
+        "先按第 2 条取原文，再按本条查记录",
+        "命中多条不同记录时分别列出，并说明各按哪种写法命中，不自行选一条",
+        "过滤用的对象类和属性已按第 1 条确认、上述精确核对零命中时",
         "过滤值里必须有去掉类别词后的原值 K9，绝不能只用带类别词的写法过滤",
         "就回答“未登记/未找到”并停止",
         "只有统计类问题原因不清楚时最多再查一次",
@@ -4442,7 +4446,11 @@ SMART_QA_V5_RULES = {
         "指标名称、版本和查询的时间范围",
     ),
     "en-US": (
-        "make the first query an equality filter (== or in) on the user's own text",
+        "after the structure is confirmed (item 1), make the first data query for that record an equality filter (== or in) on the user's own text",
+        "unless the user explicitly asks for a contains or fuzzy match",
+        "fetch the source text under item 2 first, then look up the record under this item",
+        "list each one and say which spelling it matched; do not pick one yourself",
+        "confirmed under item 1 and such an exact check matches nothing",
         "must include the value K9 without the type word, never only the form with it",
         "answer that it is not registered / not found and stop",
         "only for a statistics question whose cause is unclear, query at most once more",
