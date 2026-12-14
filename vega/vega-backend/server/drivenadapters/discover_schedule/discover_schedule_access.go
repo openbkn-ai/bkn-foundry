@@ -111,6 +111,9 @@ func applyDiscoverScheduleFilters(builder sq.SelectBuilder,
 	if params.Enabled != nil {
 		builder = builder.Where(sq.Eq{"f_enabled": *params.Enabled})
 	}
+	if params.Strategy != "" {
+		builder = builder.Where(sq.Eq{"f_strategy": params.Strategy})
+	}
 	return builder
 }
 

@@ -32,6 +32,8 @@ depServices:
     port: 3330
     user: root
     password: ""
+    # MariaDB or MySQL; anything else stops bkn-notify. MySQL is only a
+    # compatibility label: the database must be MariaDB 10.10 or later.
     type: MariaDB
   hydra-admin:
     # Introspect against bkn-safe's paired Hydra service.

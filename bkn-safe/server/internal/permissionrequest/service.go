@@ -24,6 +24,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
+
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/finegrained"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permissionproposal"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -167,6 +169,7 @@ type Service struct {
 	db                        *gorm.DB
 	enforcer                  *authz.Enforcer
 	resources                 ResourceLivenessResolver
+	notifier                  notify.Publisher
 	legacyStatusMigrationMu   sync.Mutex
 	legacyStatusMigrationDone bool
 }
@@ -247,22 +250,42 @@ func (s *Service) requireLiveResource(ctx context.Context, resourceType, resourc
 // refreshResourceLiveness turns an active request terminal only after the
 // resource's authoritative service returns 404. Read callers may choose to
 // tolerate an unavailable upstream, but decision paths must fail closed.
-func (s *Service) refreshResourceLiveness(ctx context.Context, db *gorm.DB, req *model.PermissionRequest) error {
+//
+// The update applies only while the request is still active, so a read that
+// loaded the request before a concurrent decision cannot overwrite the
+// decision; such a read reloads the stored row instead. It reports whether
+// this call ended the request.
+func (s *Service) refreshResourceLiveness(ctx context.Context, db *gorm.DB, req *model.PermissionRequest) (bool, error) {
 	if req.Status != StatusPending && req.Status != StatusNoReviewer {
-		return nil
+		return false, nil
 	}
 	err := s.requireLiveResource(ctx, req.ResourceType, req.ResourceID)
 	if !errors.Is(err, ErrResourceDeleted) {
-		return err
+		return false, err
 	}
-	req.Status = StatusResourceDeleted
-	retireRequestKey(req)
-	if err := db.WithContext(ctx).Model(req).Updates(map[string]any{
-		"status": req.Status, "request_key": req.RequestKey,
-	}).Error; err != nil {
-		return err
+	key := retiredRequestKey(req.ID, StatusResourceDeleted)
+	result := db.WithContext(ctx).Model(&model.PermissionRequest{}).
+		Where("id = ? AND status IN ?", req.ID, []string{StatusPending, StatusNoReviewer}).
+		Updates(map[string]any{"status": StatusResourceDeleted, "request_key": key})
+	if result.Error != nil {
+		return false, result.Error
 	}
-	return nil
+	if result.RowsAffected == 0 {
+		return false, db.WithContext(ctx).First(req, "id = ?", req.ID).Error
+	}
+	req.Status, req.RequestKey = StatusResourceDeleted, key
+	return true, nil
+}
+
+// refreshForRead ends a request whose resource was deleted when a list or
+// detail read finds it, and tells the requester. An unavailable resource
+// service leaves the request as it is: reads stay available, and Decide
+// fails closed on its own.
+func (s *Service) refreshForRead(ctx context.Context, req *model.PermissionRequest) {
+	ended, err := s.refreshResourceLiveness(ctx, s.db, req)
+	if err == nil && ended {
+		s.notifyEnded(ctx, req)
+	}
 }
 
 func retiredRequestKey(requestID, status string) string {
@@ -736,7 +759,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*model.Permission
 		}
 		return s.Create(ctx, in)
 	}
-	return &stored, result.RowsAffected == 1, nil
+	created := result.RowsAffected == 1
+	if created {
+		s.notifyCreated(ctx, &stored)
+	}
+	return &stored, created, nil
 }
 
 // validateRequestOperations rejects operations that do not exist on the
@@ -1245,7 +1272,9 @@ func (s *Service) Decide(ctx context.Context, requestID string, in DecisionInput
 			}
 			return ErrClosed
 		}
-		if err := s.refreshResourceLiveness(ctx, tx.DB(), &req); err != nil {
+		// Inside the decision the change rolls back with ErrResourceDeleted,
+		// so a later read records it and tells the requester.
+		if _, err := s.refreshResourceLiveness(ctx, tx.DB(), &req); err != nil {
 			return err
 		}
 		if req.Status == StatusResourceDeleted {
@@ -1413,6 +1442,7 @@ func (s *Service) Decide(ctx context.Context, requestID string, in DecisionInput
 	if err != nil {
 		return nil, err
 	}
+	s.notifyDecided(ctx, &result, in.ReviewerID)
 	return &result, nil
 }
 
@@ -1428,7 +1458,7 @@ func (s *Service) ListRequested(ctx context.Context, requester string) ([]model.
 	for i := range rows {
 		// A temporary resource-service outage must not hide the applicant's
 		// history. Approval remains fail-closed in Decide.
-		_ = s.refreshResourceLiveness(ctx, s.db, &rows[i])
+		s.refreshForRead(ctx, &rows[i])
 	}
 	if err := s.hydrateRequests(ctx, s.db, rows); err != nil {
 		return nil, err
@@ -1451,7 +1481,7 @@ func (s *Service) ListRequestedPage(ctx context.Context, requester string, page 
 		return result, err
 	}
 	for i := range result.Entries {
-		_ = s.refreshResourceLiveness(ctx, s.db, &result.Entries[i])
+		s.refreshForRead(ctx, &result.Entries[i])
 	}
 	if err := s.hydrateRequests(ctx, s.db, result.Entries); err != nil {
 		return result, err
@@ -1471,7 +1501,7 @@ func (s *Service) Get(ctx context.Context, id string) (*model.PermissionRequest,
 	}
 	// Detail should show a confirmed deletion, but an unavailable resource
 	// service does not make the request itself unreadable.
-	_ = s.refreshResourceLiveness(ctx, s.db, &request)
+	s.refreshForRead(ctx, &request)
 	requests := []model.PermissionRequest{request}
 	if err := s.hydrateRequests(ctx, s.db, requests); err != nil {
 		return nil, err
@@ -1525,7 +1555,7 @@ func (s *Service) Cancel(ctx context.Context, id, requester string) (*model.Perm
 		if request.RequesterID != requester {
 			return ErrForbidden
 		}
-		if err := s.refreshResourceLiveness(ctx, tx, &request); err != nil {
+		if _, err := s.refreshResourceLiveness(ctx, tx, &request); err != nil {
 			return err
 		}
 		if request.Status != StatusPending && request.Status != StatusNoReviewer {
@@ -1542,6 +1572,8 @@ func (s *Service) Cancel(ctx context.Context, id, requester string) (*model.Perm
 	if err != nil {
 		return nil, err
 	}
+	// The requester withdrew it: close the reviewers' reminder, nothing more.
+	s.notifyEnded(ctx, &result)
 	return &result, nil
 }
 
@@ -1590,7 +1622,7 @@ func (s *Service) ListPending(ctx context.Context) ([]model.PermissionRequest, e
 	}
 	active := rows[:0]
 	for i := range rows {
-		_ = s.refreshResourceLiveness(ctx, s.db, &rows[i])
+		s.refreshForRead(ctx, &rows[i])
 		if rows[i].Status != StatusResourceDeleted {
 			active = append(active, rows[i])
 		}
@@ -1667,7 +1699,7 @@ func (s *Service) ListTodoPage(ctx context.Context, reviewer string, page PageOp
 	}
 	active := result.Entries[:0]
 	for i := range result.Entries {
-		_ = s.refreshResourceLiveness(ctx, s.db, &result.Entries[i])
+		s.refreshForRead(ctx, &result.Entries[i])
 		if result.Entries[i].Status != StatusResourceDeleted {
 			active = append(active, result.Entries[i])
 		} else if result.TotalCount > 0 {

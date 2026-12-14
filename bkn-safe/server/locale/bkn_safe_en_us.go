@@ -70,5 +70,12 @@ var bknSafeEnUS = i18n.I18nMessages{
 		"BknSafe.Auth.MissingConsentChallenge":               "The consent_challenge parameter is required.",
 		"BknSafe.Auth.MissingDeviceChallenge":                "The device_challenge parameter is required.",
 		"BknSafe.Auth.MissingUserCode":                       "The user_code parameter is required.",
+		"BknSafe.Notify.Created.Title":                       "{{.Requester}} requests access to {{.Resource}}",
+		"BknSafe.Notify.Created.Action":                      "Review",
+		"BknSafe.Notify.Result.granted":                      "Access request approved: {{.Resource}}",
+		"BknSafe.Notify.Result.rejected":                     "Access request rejected: {{.Resource}}",
+		"BknSafe.Notify.Result.invalidated":                  "Access request no longer valid: {{.Resource}}",
+		"BknSafe.Notify.Result.resource_deleted":             "Resource of the access request was deleted: {{.Resource}}",
+		"BknSafe.Notify.Result.Action":                       "View request",
 	},
 }

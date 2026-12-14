@@ -11,7 +11,10 @@ user API. The design is in bkn-docs:
 | Internal | `/api/notify/in/v1` | Cluster only; callers are not authenticated | [internal.yaml](../docs/api/bkn-notify/internal.yaml) |
 
 Notification types are listed in [kinds.md](../docs/api/bkn-notify/kinds.md).
-The tables come from `migrations/bkn-notify`, run by data-migrator.
+The tables come from `migrations/bkn-notify`, run by data-migrator. The
+supported database is MariaDB 10.10 or later: the search lowers text by a
+`uca1400` collation, as the platform's bkn-agent migrations already require,
+so on a MySQL server or an older MariaDB a list request with `q` fails.
 
 ## Layout
 
@@ -43,7 +46,7 @@ Environment variables; the chart sets them from `values.yaml`.
 | `NOTIFY_HTTP_ADDR` | `:8080` | |
 | `NOTIFY_DB_HOST`, `NOTIFY_DB_USER` | | required |
 | `NOTIFY_DB_PORT`, `NOTIFY_DB_NAME`, `NOTIFY_DB_PASSWORD` | `3306`, `openbkn` | |
-| `NOTIFY_DB_TYPE` | | MariaDB or MySQL; anything else is refused |
+| `NOTIFY_DB_TYPE` | | MariaDB or MySQL, anything else is refused; MySQL is a compatibility label only, the database must be MariaDB 10.10 or later |
 | `NOTIFY_DB_MAX_OPEN_CONNS` | `20` | |
 | `NOTIFY_HYDRA_ADMIN_URL` | `http://bkn-safe-hydra-admin:4445` | OAuth token introspection |
 | `NOTIFY_BKN_SAFE_URL` | `http://bkn-safe:3000` | API key introspection |
@@ -63,5 +66,5 @@ BKN_NOTIFY_TEST_MYSQL_DSN='root:pass@tcp(127.0.0.1:3306)/notify_test' make test-
 ```
 
 The integration tests create the tables from the migration in the given
-schema, so point the DSN at a disposable one. They check the publish/close
-locking in both orders and that a deadlock is retried.
+schema, so point the DSN at a disposable one on MariaDB 10.10 or later. They
+check the publish/close locking in both orders and that a deadlock is retried.

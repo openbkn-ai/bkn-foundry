@@ -53,6 +53,7 @@ type DiscoverScheduleQueryParams struct {
 	CatalogID  string   `json:"catalog_id"`
 	CatalogIDs []string `json:"-"`
 	Enabled    *bool    `json:"enabled"`
+	Strategy   string   `json:"strategy,omitempty"`
 }
 
 // DiscoverScheduleRequest represents a scheduled discover request.

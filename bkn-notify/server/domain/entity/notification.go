@@ -84,11 +84,15 @@ const (
 )
 
 // ListQuery asks for one page of a view, newest first. Before is the id the
-// previous page ended at; zero starts from the newest.
+// previous page ended at; zero starts from the newest. A non-empty Keyword
+// keeps the notifications that contain it, ignoring case, in a param value or
+// the fallback title; a non-empty Source keeps one publisher's.
 type ListQuery struct {
-	Filter Filter
-	Limit  int
-	Before uint64
+	Filter  Filter
+	Limit   int
+	Before  uint64
+	Keyword string
+	Source  string
 }
 
 // Page is one page of a view. Next is the id to continue before; zero when

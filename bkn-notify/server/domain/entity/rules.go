@@ -29,6 +29,7 @@ const (
 	MaxRecipients    = 100
 	MaxBatchIDs      = 100
 	MaxPageLimit     = 100
+	MaxKeyword       = 100 // characters
 	DefaultPageLimit = 50
 	CountCap         = 100
 )
