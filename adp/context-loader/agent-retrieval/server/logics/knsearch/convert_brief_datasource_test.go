@@ -15,12 +15,12 @@ import (
 )
 
 func TestConvertObjectTypesToLocal_BriefKeepsDataSource(t *testing.T) {
-	convey.Convey("brief keeps data_source and platform tags but drops primary_keys/other tags/comment", t, func() {
+	convey.Convey("brief keeps data_source and allowlisted platform tags but drops primary_keys/other tags/comment", t, func() {
 		s := &localSearchImpl{}
 		obj := &interfaces.ObjectType{
 			ID:          "ot_order",
 			Name:        "order",
-			Tags:        []string{"t1", "bkn:source_text"},
+			Tags:        []string{"t1", "bkn:source_text", "bkn:other"},
 			Comment:     "订单",
 			DataSource:  &interfaces.ResourceInfo{Type: "data_view", ID: "RID1", Name: "v"},
 			PrimaryKeys: []string{"id"},
@@ -45,7 +45,7 @@ func TestConvertObjectTypesToLocal_BriefKeepsDataSource(t *testing.T) {
 		convey.So(full[0].DataSource, convey.ShouldNotBeNil)
 		convey.So(full[0].DataSource.ID, convey.ShouldEqual, "RID1")
 		convey.So(full[0].PrimaryKeys, convey.ShouldResemble, []string{"id"})
-		convey.So(full[0].Tags, convey.ShouldResemble, []string{"t1", "bkn:source_text"})
+		convey.So(full[0].Tags, convey.ShouldResemble, []string{"t1", "bkn:source_text", "bkn:other"})
 		convey.So(full[0].ConceptType, convey.ShouldEqual, "object_type")
 		convey.So(full[0].DataProperties[0].Comment, convey.ShouldEqual, "金额")
 	})

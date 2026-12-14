@@ -873,15 +873,15 @@ func mappedFieldColumn(mappedField any, fallback string) string {
 	return fallback
 }
 
-// platformTagPrefix marks tags the platform assigns meaning to, such as
-// "bkn:source_text" (instances are source-text blocks a client may cite), as
-// opposed to a modeller's free-form tags.
-const platformTagPrefix = "bkn:"
+// briefTags are the tags brief mode keeps: platform markers a client acts on,
+// such as "bkn:source_text" (instances are source-text blocks a client may
+// cite). A modeller's own tags, other "bkn:" ones included, stay out of brief.
+var briefTags = map[string]bool{"bkn:source_text": true}
 
 func platformTags(tags []string) []string {
 	var kept []string
 	for _, tag := range tags {
-		if strings.HasPrefix(tag, platformTagPrefix) {
+		if briefTags[tag] {
 			kept = append(kept, tag)
 		}
 	}
