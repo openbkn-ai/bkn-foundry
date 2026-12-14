@@ -359,6 +359,12 @@ error_messages = {
         "detail": "模型服务拒绝了这次请求。",
         "solution": "请检查模型配置、上下文长度或调用额度后再试。",
     },
+    "BknAgent.Model.NoAnswer": {
+        "code": "BknAgent.Model.NoAnswer",
+        "description": "模型本次没有给出可用的答案。",
+        "detail": "模型本次没有给出可用的答案。",
+        "solution": "请重新提问；持续失败时请检查所用模型。",
+    },
     "BknAgent.Chat.Timeout": {
         "code": "BknAgent.Chat.Timeout",
         "description": "对话超时",

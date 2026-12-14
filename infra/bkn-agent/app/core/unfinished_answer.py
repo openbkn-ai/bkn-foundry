@@ -5,14 +5,17 @@
 """Answers a model left unfinished.
 
 A model reply without tool calls ends the run, so a reply cut short reaches the
-user as the answer: a sentence broken off mid-word, or a tool call some models
-(DeepSeek V4) write into the text as DSML markup while reporting a normal stop.
+user as the answer: a sentence broken off mid-word, a tool call some models
+(DeepSeek V4) write into the text as DSML markup while reporting a normal stop, or
+a tool call whose arguments do not parse, which never runs.
 Such a reply is sent back, up to twice, with a request to finish; each final reply's
-finish reason is logged, so a cut-off that matches neither sign can be traced. A reply
-that still carries the markup after that is cut where the markup starts.
+finish reason is logged, so a cut-off that matches no sign can be traced. A reply
+that still carries the markup after that is cut where the markup starts, and one that
+still has a call that does not parse is left empty for the closing call to answer.
 """
 
 import logging
+import re
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, HumanMessage
@@ -27,6 +30,10 @@ DSML_MARKER = "DSML\uff5c"
 CONTINUE = (
     "Your previous reply was cut off before it was finished. Call the tools you still need,"
     " or give your complete answer from the beginning: only your next reply is shown."
+)
+CALL_AGAIN = (
+    "The arguments of your tool call were not valid JSON, so it did not run. Call the tool"
+    " again with valid JSON arguments, or give your complete answer: only your next reply is shown."
 )
 # A reply the output limit stopped would stop there again if written the same way.
 SHORTER = " It reached the output limit, so write it shorter, to fit."
@@ -53,17 +60,18 @@ def unfinished(message) -> str | None:
         return None
     if (message.response_metadata or {}).get("finish_reason") == "length":
         return "length"
+    if message.invalid_tool_calls:
+        return "invalid_tool_call"
     if DSML_MARKER in _text(message.content):
         return "dsml"
     return None
 
 
-def _without_markup(message: AIMessage) -> AIMessage:
-    """The reply up to a tool call written as text: the markup is not an answer."""
-    text = _text(message.content)
+def _markup_start(text: str) -> int:
+    """Where a tool call written as text starts, or -1."""
     cut = text.find(DSML_MARKER)
     if cut < 0:
-        return message
+        return -1
     # The marker opens with a "<" and a run of full-width bars right before it; a "<" further
     # back is the answer's own.
     start = cut
@@ -71,7 +79,60 @@ def _without_markup(message: AIMessage) -> AIMessage:
         start -= 1
     if start > 0 and text[start - 1] == "<":
         start -= 1
+    return start
+
+
+def _without_markup(message: AIMessage) -> AIMessage:
+    """The reply up to a tool call written as text: the markup is not an answer."""
+    text = _text(message.content)
+    start = _markup_start(text)
+    if start < 0:
+        return message
     return message.model_copy(update={"content": text[:start].rstrip()})
+
+
+def _without_invalid_calls(message: AIMessage) -> AIMessage:
+    """The reply without calls that do not parse. They never run, and the provider refuses
+    a history holding a call without its result."""
+    if not message.invalid_tool_calls:
+        return message
+    extra = {k: v for k, v in message.additional_kwargs.items() if k != "tool_calls"}
+    return message.model_copy(update={"invalid_tool_calls": [], "additional_kwargs": extra})
+
+
+# What may be the start of the markup, at the end of text still streaming.
+_OPENING = re.compile("<?\uff5c*(?:D(?:S(?:M(?:L)?)?)?)?\\Z")
+
+
+class StreamedText:
+    """One reply's text as it streams, held back where the markup may be starting, so a
+    marker split across chunks is never shown."""
+
+    def __init__(self):
+        self.text = ""
+        self.cut = False
+        self._sent = 0
+
+    def feed(self, chunk: str) -> str:
+        """The part of the text that can be shown now."""
+        if self.cut:
+            return ""
+        self.text += chunk
+        start = _markup_start(self.text)
+        if start >= 0:
+            self.cut = True
+            self.text = self.text[:start].rstrip()
+            return self.end()
+        return self._send(_OPENING.search(self.text).start())
+
+    def end(self) -> str:
+        """What was held back, once no more text follows."""
+        return self._send(len(self.text))
+
+    def _send(self, end: int) -> str:
+        part = self.text[self._sent:end]
+        self._sent = max(self._sent, end)
+        return part
 
 
 def _counted(response, spent):
@@ -113,15 +174,22 @@ class UnfinishedAnswer(AgentMiddleware):
                     text[-40:],
                 )
             if reason is None or attempt == self.retries:
-                if reason == "dsml":
-                    # Asked enough: the markup is still no answer, what came before it is.
-                    response.result[-1] = _without_markup(last)
+                # Asked enough: the markup is still no answer, what came before it is. Text
+                # before a call that never ran only announces it, so it is no answer either.
+                if last.invalid_tool_calls:
+                    last = _without_invalid_calls(last).model_copy(update={"content": ""})
+                response.result[-1] = _without_markup(last)
                 return _counted(response, spent)
             logger.warning("[BknAgent] final reply cut short (%s); asking the model to finish", reason)
             if last.usage_metadata:
                 spent = add_usage(spent, last.usage_metadata)
-            ask = CONTINUE + (SHORTER if reason == "length" else "")
+            if reason == "invalid_tool_call":
+                ask = CALL_AGAIN
+            else:
+                ask = CONTINUE + (SHORTER if reason == "length" else "")
+            said = _without_markup(_without_invalid_calls(last))
+            echo = [said] if _text(said.content) else []
             response = await handler(
-                request.override(messages=[*request.messages, _without_markup(last), HumanMessage(ask)])
+                request.override(messages=[*request.messages, *echo, HumanMessage(ask)])
             )
         return _counted(response, spent)

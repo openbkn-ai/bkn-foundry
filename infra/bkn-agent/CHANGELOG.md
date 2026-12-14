@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Smart QA no longer reports a tool call written as DSML markup as a successful answer (#3564). A reply whose tool call arguments do not parse is sent back to call again; the closing call's markup is neither streamed, saved nor returned, and it is asked once more. A public execution that still has no answer ends `failed` with `BknAgent.Model.NoAnswer`, where it used to succeed with the markup or an empty answer. Markup is left out of the streamed `token` events too.
+
 ### Changed
 
 - A public execution that runs out of steps or time closes with one call that writes the tool history out as text and does not think. Given structured tool calls and no tools to call, DeepSeek answered with its own tool-call markup, and a closing call that thought first could spend the time the loop left it and lose the answer to the overall timeout.

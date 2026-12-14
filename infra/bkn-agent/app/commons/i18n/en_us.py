@@ -351,6 +351,12 @@ error_messages = {
         "detail": "The model service rejected this request.",
         "solution": "Check the model configuration, context length, or quota and try again.",
     },
+    "BknAgent.Model.NoAnswer": {
+        "code": "BknAgent.Model.NoAnswer",
+        "description": "The model did not give a usable answer.",
+        "detail": "The model did not give a usable answer.",
+        "solution": "Ask again; if it keeps failing, check the model.",
+    },
     "BknAgent.Chat.Timeout": {
         "code": "BknAgent.Chat.Timeout",
         "description": "The conversation timed out.",

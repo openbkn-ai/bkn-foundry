@@ -5,9 +5,17 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.core.unfinished_answer import CONTINUE, SHORTER, UnfinishedAnswer, unfinished
+from app.core.unfinished_answer import (
+    CALL_AGAIN,
+    CONTINUE,
+    SHORTER,
+    StreamedText,
+    UnfinishedAnswer,
+    unfinished,
+)
 
 
 class _Request(SimpleNamespace):
@@ -107,3 +115,42 @@ def test_a_short_reply_that_does_not_read_as_ended_is_logged_not_retried(caplog)
     last, seen = _run([_reply("Now let me count the inventor")])
     assert len(seen) == 1 and last.content == "Now let me count the inventor"
     assert "tail='Now let me count the inventor'" in caplog.text
+
+
+def _unparsed(content: str = "") -> AIMessage:
+    """A reply shaped like the one in #3564: two calls whose arguments broke on markup."""
+    bad = {"type": "invalid_tool_call", "name": "query_object_instance", "args": '{"a": "</x', "error": None}
+    return AIMessage(
+        content=content,
+        invalid_tool_calls=[{**bad, "id": "bad-1"}, {**bad, "id": "bad-2"}],
+        response_metadata={"finish_reason": "tool_calls"},
+    )
+
+
+def test_a_tool_call_that_does_not_parse_is_asked_again_without_it():
+    """Regression (#3564): invalid calls with no text ended the loop unnoticed."""
+    assert unfinished(_unparsed()) == "invalid_tool_call"
+    last, seen = _run([_unparsed(), _reply("合计 534。")])
+    assert last.content == "合计 534。"
+    # The provider refuses a history with a call and no result: nothing of it goes back.
+    assert [m.content for m in seen[1]] == ["库存多少", CALL_AGAIN]
+    last, seen = _run([_unparsed("我来查一下。"), _reply("合计 534。")])
+    assert seen[1][-2].content == "我来查一下。" and not seen[1][-2].invalid_tool_calls
+
+
+def test_calls_that_never_parse_leave_nothing_behind():
+    last, seen = _run([_unparsed("我来查一下。")] * 3)
+    assert len(seen) == 3
+    assert last.content == "" and not last.invalid_tool_calls and not last.tool_calls
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 1000])
+def test_streamed_text_never_shows_markup_however_it_is_split(size):
+    for written, shown in [
+        ("先看看库存。<｜｜DSML｜｜invoke name=\"run_cypher\">...", "先看看库存。"),
+        ("<｜DSML｜function_calls>", ""),
+        ("库存 < 安全线，DS 与 <D 都是正文。<", "库存 < 安全线，DS 与 <D 都是正文。<"),
+    ]:
+        stream = StreamedText()
+        parts = [stream.feed(written[i : i + size]) for i in range(0, len(written), size)]
+        assert "".join([*parts, stream.end()]) == shown == stream.text

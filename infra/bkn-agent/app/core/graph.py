@@ -20,7 +20,7 @@ from app.core.prompt import resolve_prompt
 from app.core.agent_settings import instruction_block, shared_limits
 from app.core.context_budget import context_middleware
 from app.core.tool_budget import budget_instruction, budget_middleware
-from app.core.public_chat import PublicChat, classify_failure
+from app.core.public_chat import NoAnswer, PublicChat, classify_failure
 from app.extension import load_skills
 from app.core.tools import apply_tool_call_cap, instrument_tool_calls, load_tools
 from app.commons.i18n import build_error_content
@@ -310,7 +310,7 @@ async def stream_chat(
                                                 if event := public.reasoning(thinking):
                                                     yield event
                                         if isinstance(chunk, AIMessageChunk) or (public and isinstance(chunk, AIMessage)):
-                                            content = public.text(chunk.content) if public else chunk.content
+                                            content = public.shown(chunk.id, public.text(chunk.content)) if public else chunk.content
                                             if content:
                                                 answer_parts.append(content if isinstance(content, str) else str(content))
                                                 if public:
@@ -338,6 +338,10 @@ async def stream_chat(
                                 if not (public and loop_deadline.expired()):
                                     raise
                                 out_of_steps = True
+                            if public and (content := public.end_streaming()):
+                                answer_parts.append(content)
+                                public.answer.append(content)
+                                yield public.event("token", {"content": content})
                             if public and (out_of_steps or not public.final):
                                 # The closing call only words what was found, in
                                 # the time the loop left it: thinking first could
@@ -352,6 +356,9 @@ async def stream_chat(
                                     answer_parts.append(content)
                                     public.answer.append(content)
                                     yield public.event("token", {"content": content})
+                                # A structured run reads its result from the history.
+                                if not public.final and not req.response_format:
+                                    raise NoAnswer()
                             if public:
                                 # Evidence and the lifecycle receipt record the
                                 # answer, not the narration streamed before tools.

@@ -5,6 +5,7 @@
 """Public protocol projection and network guard around the existing chat loop."""
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -15,7 +16,10 @@ from langchain_core.tools import StructuredTool, ToolException
 
 from app.commons.i18n import build_error_content
 from app.core.context_budget import budget_messages
+from app.core.unfinished_answer import StreamedText
 from app.models import AgentLimits
+
+logger = logging.getLogger(__name__)
 
 # Appended to the system prompt for the closing call when the tool loop ran
 # out of steps or ended without an answer.
@@ -24,6 +28,17 @@ _FINALIZE_INSTRUCTION = (
     "the information already obtained, answer the user now in the conversation's "
     "language without calling tools. State plainly what remains unknown."
 )
+
+# Added when the closing call wrote a tool call as text, or nothing at all.
+_ANSWER_IN_WORDS = (
+    "That reply was not an answer. No tool can be called now: do not write a tool call. "
+    "Answer in words from the information above, and state plainly what remains unknown."
+)
+
+
+class NoAnswer(Exception):
+    """A turn whose model gave no usable answer, the closing call included."""
+
 
 # These dispatch arbitrary code or nested calls; an outer kn_id cannot bind the
 # operations they perform. The public surface does not offer them to the model
@@ -94,6 +109,23 @@ class PublicChat:
     # Reasoning arrives a token or two per chunk; it is sent in pieces instead.
     reasoning_parts: list[str] = field(default_factory=list)
     reasoning_since: float = 0.0
+    # The text of the model reply now streaming, and which reply that is.
+    streaming: StreamedText = field(default_factory=StreamedText)
+    streaming_id: str | None = None
+
+    def shown(self, message_id: str | None, text: str) -> str:
+        """What to stream of a reply's next text: a tool call written as text is left out."""
+        before = ""
+        if message_id != self.streaming_id:
+            before = self.end_streaming()
+            self.streaming_id = message_id
+        return before + self.streaming.feed(text)
+
+    def end_streaming(self) -> str:
+        """The text still held back from the last streamed reply."""
+        rest = self.streaming.end()
+        self.streaming = StreamedText()
+        return rest
 
     def event(self, name: str, data: dict) -> str:
         # Any other event first sends the reasoning held so far, so order holds.
@@ -211,24 +243,31 @@ class PublicChat:
                 *fills,
             ]
         )
-        final = None
-        async for chunk in model.astream(
-            [
-                SystemMessage(content=f"{system_prompt}\n\n{_FINALIZE_INSTRUCTION}"),
-                *sent,
-            ]
-        ):
-            final = chunk if final is None else final + chunk
-            content = self.text(chunk.content)
-            if content:
+        request = [
+            SystemMessage(content=f"{system_prompt}\n\n{_FINALIZE_INSTRUCTION}"),
+            *sent,
+        ]
+        # A reply with markup or without text is asked for once more. What came before
+        # the markup of the second one is the answer, if anything did.
+        for _ in range(2):
+            final = None
+            reply = StreamedText()
+            async for chunk in model.astream(request):
+                final = chunk if final is None else final + chunk
+                if content := reply.feed(self.text(chunk.content)):
+                    yield content
+            if content := reply.end():
                 yield content
-        if final is not None:
-            self.count_usage(final)
-            answer = self.text(final.content)
-            self.final = answer
-            await graph.aupdate_state(
-                cfg, {"messages": [*fills, AIMessage(content=answer)]}
-            )
+            if final is not None:
+                self.count_usage(final)
+            if reply.text and not reply.cut:
+                break
+            logger.warning("[BknAgent] closing call gave no answer (%s)", "dsml" if reply.cut else "empty")
+            request = [*request, HumanMessage(content=_ANSWER_IN_WORDS)]
+        self.final = reply.text or None
+        saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
+        if saved:
+            await graph.aupdate_state(cfg, {"messages": saved})
 
     def remember(self, messages: list) -> None:
         """Mark the thread's messages from before this run as reported."""
@@ -497,6 +536,8 @@ def classify_failure(exc: BaseException) -> tuple[str, dict | None]:
     """
     import openai
 
+    if isinstance(exc, NoAnswer):
+        return "BknAgent.Model.NoAnswer", None
     if isinstance(exc, openai.APIConnectionError):
         return "BknAgent.Model.Unavailable", None
     if isinstance(exc, openai.APIStatusError):
