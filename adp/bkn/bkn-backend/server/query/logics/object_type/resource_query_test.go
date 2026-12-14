@@ -15,7 +15,9 @@ import (
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+	omock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"go.uber.org/mock/gomock"
 )
 
 // resourceQueryVega implements the unified Resource contract without category metadata.
@@ -180,6 +182,73 @@ func TestResourceDetailPreservesUnifiedFetchAndRows(t *testing.T) {
 				t.Fatalf("detail projection changed: %#v", result.Datas)
 			}
 		}
+	}
+}
+
+func TestObjectSampleRetriesAPIPagingRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		detail string
+		offset int
+		list   bool
+		retry  bool
+	}{
+		{name: "unpaged API", detail: "this API Resource does not support paging", retry: true},
+		{name: "small API page", detail: "API paging limit exceeds the Resource maximum", retry: true},
+		{name: "filter error", detail: "unsupported filter condition"},
+		{name: "nonzero offset", detail: "this API Resource does not support paging", offset: 2},
+		{name: "instance query", detail: "API paging limit exceeds the Resource maximum", list: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := omock.NewMockVegaBackendAccess(gomock.NewController(t))
+			service := resourcePagingService(t, vega, 1)
+			query := resourcePagingQuery(2)
+			query.Offset = tc.offset
+			rejection := interfaces.NewVegaDownstreamError(http.StatusBadRequest, fmt.Sprintf(
+				`{"error_code":"VegaBackend.Query.InvalidParameter","error_details":%q,"metadata":{"stage":"request","upstream_status":0}}`, tc.detail))
+			var first interfaces.ResourceDataQueryParams
+			initial := vega.EXPECT().QueryResourceData(gomock.Any(), "resource-1", gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+					if params.Paging != (interfaces.ResourceDataPagingRequest{Mode: "single", Limit: 2, Offset: tc.offset}) {
+						t.Fatalf("initial paging = %#v", params.Paging)
+					}
+					first = *params
+					return nil, rejection
+				})
+			if tc.retry {
+				vega.EXPECT().QueryResourceData(gomock.Any(), "resource-1", gomock.Any()).After(initial).
+					DoAndReturn(func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+						first.Paging.Limit = 0
+						if !reflect.DeepEqual(*params, first) {
+							t.Fatalf("retry changed other query parameters: got %#v, want %#v", *params, first)
+						}
+						return &interfaces.DatasetQueryResponse{TotalCount: new(int64(3)), Entries: []map[string]any{
+							{"customer_id": "one"}, {"customer_id": "two"}, {"customer_id": "three"},
+						}}, nil
+					})
+			}
+			if tc.list {
+				_, err := service.GetObjectsByObjectTypeID(resourcePagingContext(), query)
+				if err == nil {
+					t.Fatal("instance query accepted unsupported paging")
+				}
+				return
+			}
+			got, err := service.GetObjectTypeSampleData(resourcePagingContext(), query)
+			if !tc.retry {
+				if err == nil || !strings.Contains(err.Error(), tc.detail) {
+					t.Fatalf("expected original paging or filter rejection, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Entries) != 2 || got.Entries[0]["id"] != "one" || got.Entries[1]["id"] != "two" ||
+				got.TotalCount == nil || *got.TotalCount != 3 {
+				t.Fatalf("unexpected sample: %#v", got)
+			}
+		})
 	}
 }
 
