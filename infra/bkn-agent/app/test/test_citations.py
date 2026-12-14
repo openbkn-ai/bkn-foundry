@@ -198,6 +198,37 @@ def test_a_block_id_of_one_document_needs_no_document_name():
     assert len(c.build("依据 Art-1。")) == 2
 
 
+def test_the_forms_the_smart_qa_prompt_asks_for_are_cited():
+    """The forms the Studio smart Q&A v7 prompt asks for, with a layout block
+    id such as p1b1, which repeats across documents."""
+    one = collector(searched(block("p1b1", document="原料进厂检验规范.pdf")))
+    for answer in (
+        "依据《原料进厂检验规范》原文块 p1b1：“每批抽检 5%。”",
+        'Basis: "原料进厂检验规范", block p1b1: "Sample 5% of each batch."',
+        "依据《原料进厂检验规范》（原文块p1b1）。",
+        "Basis: Incoming Inspection Standard, block p1b1.",
+    ):
+        assert [x["block_id"] for x in one.build(answer)] == ["p1b1"], answer
+    # What the prompt forbids is not cited: the id joined to a code, or a range,
+    # which names its two ends only.
+    assert one.build("依据 K16-p1b1、K16/p1b1。") == []
+    rows = [block(b, document="原料进厂检验规范.pdf") for b in ("p1b1", "p1b2", "p1b3")]
+    assert [x["block_id"] for x in collector(searched(*rows)).build("依据原文块 p1b1–p1b3。")] == ["p1b1", "p1b3"]
+
+    shared = collector(
+        searched(
+            block("p1b3", document="原料进厂检验规范.pdf", document_id="doc-101"),
+            block("p1b3", document="成品出厂检验规范.pdf", document_id="doc-102"),
+        )
+    )
+    both = "依据《原料进厂检验规范》原文块 p1b3、《成品出厂检验规范》原文块 p1b3。"
+    assert [x["document_id"] for x in shared.build(both)] == ["doc-101", "doc-102"]
+    both = 'Basis: "原料进厂检验规范" block p1b3 and "成品出厂检验规范" block p1b3.'
+    assert [x["document_id"] for x in shared.build(both)] == ["doc-101", "doc-102"]
+    # A Chinese name run into Chinese text is not a whole name, hence the 《》
+    # in the zh-CN prompt and the quotation marks in the en-US one.
+    assert shared.build("依据原料进厂检验规范原文块 p1b3。") == []
+
 def test_blocks_differing_in_chunk_or_identity_are_not_collapsed():
     rows = [block("FC-3.2", chunk_id="c-1"), block("FC-3.2", chunk_id="c-2")]
     by_identity = {
