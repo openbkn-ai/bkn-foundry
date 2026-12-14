@@ -35,6 +35,9 @@ paths:
       tags: [Notifications]
       operationId: listMyNotifications
       summary: List my notifications, newest first
+      description: |
+        The search (`q`, `source`) narrows the page and `total` only; the
+        counts of the summary and the batch operations ignore it.
       parameters:
         - name: filter
           in: query
@@ -44,6 +47,27 @@ paths:
             type: string
             enum: [all, unread, trash]
             default: all
+        - name: q
+          in: query
+          description: |
+            Keeps the notifications that contain this text, ignoring case, in
+            a `params` value or in `fallback_title`. Trimmed; empty means no
+            search; text that is not UTF-8 is rejected with the reason
+            `charset`. Studio renders the shown text from `kind` in the browser,
+            so words of its templates are not searchable: use `source`.
+          schema:
+            type: string
+            maxLength: 100
+        - name: source
+          in: query
+          description: |
+            Keeps one publishing service's notifications, by its chart name.
+            An unknown name returns an empty page.
+          schema:
+            type: string
+            maxLength: 64
+            pattern: '^[a-z0-9-]+$'
+          example: vega-backend
         - name: limit
           in: query
           schema:
@@ -380,7 +404,7 @@ components:
             $ref: '#/components/schemas/Notification'
         total:
           type: integer
-          description: Notifications matching the filter.
+          description: Notifications matching the filter and the search.
         next_cursor:
           type: string
           nullable: true

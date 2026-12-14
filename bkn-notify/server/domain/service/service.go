@@ -9,7 +9,9 @@ package service
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/domain/entity"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/port/driven"
@@ -183,6 +185,18 @@ func (s *Service) List(ctx context.Context, caller entity.Caller, query entity.L
 		return entity.Page{}, &entity.ValidationError{Field: "limit", Reason: entity.ReasonMalformed}
 	case query.Limit > entity.MaxPageLimit:
 		return entity.Page{}, &entity.ValidationError{Field: "limit", Reason: entity.ReasonTooMany}
+	}
+	if !utf8.ValidString(query.Keyword) {
+		return entity.Page{}, &entity.ValidationError{Field: "q", Reason: entity.ReasonCharset}
+	}
+	query.Keyword = strings.TrimSpace(query.Keyword)
+	if utf8.RuneCountInString(query.Keyword) > entity.MaxKeyword {
+		return entity.Page{}, &entity.ValidationError{Field: "q", Reason: entity.ReasonTooLong}
+	}
+	if query.Source != "" {
+		if err := entity.ValidateSource(query.Source); err != nil {
+			return entity.Page{}, err
+		}
 	}
 	return s.Store.List(ctx, caller.AccountID, query)
 }

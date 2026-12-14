@@ -11,6 +11,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -154,7 +155,7 @@ func (s *Store) List(_ context.Context, recipient string, query entity.ListQuery
 	defer s.mu.Unlock()
 	var matched []entity.Notification
 	for _, n := range s.notifications {
-		if n.RecipientID != recipient || !inView(n, query.Filter) {
+		if n.RecipientID != recipient || !inView(n, query.Filter) || !matches(n, query) {
 			continue
 		}
 		matched = append(matched, *n)
@@ -172,6 +173,30 @@ func (s *Store) List(_ context.Context, recipient string, query entity.ListQuery
 		page.Entries = append(page.Entries, n)
 	}
 	return page, nil
+}
+
+// matches applies the search, as the MariaDB store does: the keyword ignores
+// case and is looked for in each param value and in the fallback title. Both
+// stores lower text alike for every character Unicode 14 has; MariaDB's
+// table stops there, so a case pair added later, such as "Ᲊ", folds here
+// only.
+func matches(n *entity.Notification, query entity.ListQuery) bool {
+	if query.Source != "" && n.Source != query.Source {
+		return false
+	}
+	if query.Keyword == "" {
+		return true
+	}
+	keyword := strings.ToLower(query.Keyword)
+	if strings.Contains(strings.ToLower(n.FallbackTitle), keyword) {
+		return true
+	}
+	for _, value := range n.Params {
+		if strings.Contains(strings.ToLower(value), keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 func inView(n *entity.Notification, filter entity.Filter) bool {
