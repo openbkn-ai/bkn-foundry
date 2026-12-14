@@ -74,3 +74,4 @@ EE 不再包含独立初始化命令或建表 Job。
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |
 | `oss-gateway-backend` | `openbkn` | `infra/oss-gateway-backend` |
+| `bkn-notify` | `openbkn` | `bkn-notify` |

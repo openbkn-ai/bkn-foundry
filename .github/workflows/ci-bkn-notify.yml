@@ -1,0 +1,58 @@
+name: ci-bkn-notify
+
+# Build, unit tests, lint and chart lint for bkn-notify, plus the store tests
+# against a real MariaDB: the publish/close locking and the deadlock retry
+# can only be checked there.
+
+on:
+  pull_request:
+    paths:
+      - 'bkn-notify/**'
+      - 'migrations/bkn-notify/**'
+      - '.github/workflows/ci-bkn-notify.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-bkn-notify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: notify-ci-password
+          MARIADB_DATABASE: bkn_notify_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bkn-notify/server/go.mod
+      - name: Build
+        working-directory: bkn-notify
+        run: make build
+      - name: Unit tests
+        working-directory: bkn-notify
+        run: make test
+      - name: Store tests on MariaDB
+        working-directory: bkn-notify
+        env:
+          BKN_NOTIFY_TEST_MYSQL_DSN: root:notify-ci-password@tcp(127.0.0.1:3306)/bkn_notify_ci
+        run: make test-integration
+      - name: Lint
+        uses: ./.github/actions/golangci-lint
+        with:
+          working-directory: bkn-notify/server
+      - name: Lint chart
+        run: helm lint bkn-notify/charts/bkn-notify

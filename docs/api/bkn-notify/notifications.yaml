@@ -1,0 +1,466 @@
+openapi: 3.0.3
+info:
+  title: 站内通知 · 我的通知 API
+  version: 0.1.0
+  description: |
+    The signed-in user's own notifications: the list behind the bell, the
+    unseen and unread counts, and the batch operations of the panel. Every call
+    reads and changes only the notifications of the token's account; ids of
+    other accounts are skipped, never reported.
+
+    Any token issued to a user is accepted: an OAuth access token or an API key
+    (`bak_…`). An application account normally has no notifications.
+
+    Operations skip notifications not in the state they act on and answer with
+    the number actually changed, so repeating one is harmless:
+
+    | Operation | Acts on | Skips |
+    | --- | --- | --- |
+    | seen, read | notifications not in the trash | the trash; those already seen or read |
+    | unread | read notifications not in the trash and not closed | the trash; closed ones |
+    | delete | notifications not in the trash | those already in the trash, whose expiry stays |
+    | restore, purge | the trash | notifications not in the trash |
+
+    Every response carries `x-trace-id` and `x-request-id`; an error body's
+    `trace_id` equals `x-trace-id`.
+servers:
+  - url: /api/notify/v1
+security:
+  - BearerAuth: []
+tags:
+  - name: Notifications
+paths:
+  /me/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listMyNotifications
+      summary: List my notifications, newest first
+      parameters:
+        - name: filter
+          in: query
+          description: |
+            `all` and `unread` leave out the trash; `trash` lists only it.
+          schema:
+            type: string
+            enum: [all, unread, trash]
+            default: all
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          description: The `next_cursor` of the previous page. Opaque.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of notifications.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationList'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/summary:
+    get:
+      tags: [Notifications]
+      operationId: getMyNotificationSummary
+      summary: Count my unseen and unread notifications
+      description: |
+        Both counts stop at 100; Studio shows more than 99 as "99+". The bell
+        shows the user's todo count plus `unseen_count`, which leaves out todo
+        reminders because their items are already in the todo count.
+
+        This route, which the bell polls, trusts a verified token for up to 30
+        seconds; the others verify on every call.
+      responses:
+        '200':
+          description: The counts.
+          headers:
+            x-trace-id:
+              $ref: '#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Summary'
+              example:
+                unseen_count: 2
+                unread_count: 5
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/seen:
+    post:
+      tags: [Notifications]
+      operationId: markMyNotificationsSeen
+      summary: Mark every unseen notification up to an id as seen
+      description: |
+        Studio calls this with the newest id in the panel when the panel opens.
+        Seen notifications leave the bell's count but stay unread.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [until_id]
+              properties:
+                until_id:
+                  $ref: '#/components/schemas/ID'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/read:
+    post:
+      tags: [Notifications]
+      operationId: markMyNotificationsRead
+      summary: Mark notifications read
+      description: |
+        Either the listed ids, or with `all` every unread notification up to
+        `until_id`. Read notifications are also marked seen.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReadSelection'
+            examples:
+              ids:
+                value:
+                  ids: ['1042', '1040']
+              all:
+                value:
+                  all: true
+                  until_id: '1042'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/unread:
+    post:
+      tags: [Notifications]
+      operationId: markMyNotificationsUnread
+      summary: Mark notifications unread again
+      description: Closed notifications cannot be marked unread. Seen stays seen.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IDSelection'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/delete:
+    post:
+      tags: [Notifications]
+      operationId: deleteMyNotifications
+      summary: Move notifications to the trash
+      description: |
+        A notification in the trash is deleted for good 30 days later. It is
+        also marked seen.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IDSelection'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/restore:
+    post:
+      tags: [Notifications]
+      operationId: restoreMyNotifications
+      summary: Take notifications out of the trash
+      description: |
+        Seen, read and closed stay as they were. A restored notification is
+        kept at least 30 more days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IDSelection'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /me/notifications/purge:
+    post:
+      tags: [Notifications]
+      operationId: purgeMyNotifications
+      summary: Delete notifications in the trash for good
+      description: Either the listed ids, or with `all` the whole trash. Cannot be undone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurgeSelection'
+      responses:
+        '200':
+          $ref: '#/components/responses/Updated'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+  headers:
+    TraceID:
+      description: Trace id of the request; equals `trace_id` in an error body.
+      schema:
+        type: string
+  schemas:
+    ID:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      description: A notification id, as a string so that JavaScript keeps every digit.
+      example: '1042'
+    IDList:
+      type: array
+      minItems: 1
+      maxItems: 100
+      items:
+        $ref: '#/components/schemas/ID'
+    IDSelection:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          $ref: '#/components/schemas/IDList'
+    ReadSelection:
+      type: object
+      description: '`ids`, or `all` with `until_id`; not both.'
+      properties:
+        ids:
+          $ref: '#/components/schemas/IDList'
+        all:
+          type: boolean
+        until_id:
+          $ref: '#/components/schemas/ID'
+    PurgeSelection:
+      type: object
+      description: '`ids`, or `all`; not both.'
+      properties:
+        ids:
+          $ref: '#/components/schemas/IDList'
+        all:
+          type: boolean
+    Action:
+      type: object
+      required: [id, fallback_label, link]
+      properties:
+        id:
+          type: string
+          description: Unique within the kind; Studio picks the button text by kind and id.
+          example: review
+        fallback_label:
+          type: string
+          description: Button text when Studio has no template for it.
+          example: 去审批
+        link:
+          type: string
+          description: Studio in-app path, without the Studio route root.
+          example: /account/permission-requests?id=88&review=1
+    Notification:
+      type: object
+      required: [id, source, kind, params, fallback_title, link, actions, todo_reminder,
+        created_at, seen_at, read_at, closed_at, deleted_at, expire_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/ID'
+        source:
+          type: string
+          description: The publishing service, by its Helm chart name.
+          example: bkn-safe
+        kind:
+          type: string
+          description: The notification type; Studio picks the text template by it.
+          example: bkn-safe.permission_request.created
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: Plain-text values for the template.
+        fallback_title:
+          type: string
+          description: Shown when Studio has no template for the kind.
+        link:
+          type: string
+          nullable: true
+          description: Studio in-app path opened by a click on the notification.
+        actions:
+          type: array
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/Action'
+          description: Next steps, the first one the main button; empty when none. Not shown once closed.
+        todo_reminder:
+          type: boolean
+          description: The item is in the todo count, so the bell does not count it again.
+        created_at:
+          type: string
+          format: date-time
+        seen_at:
+          type: string
+          format: date-time
+          nullable: true
+        read_at:
+          type: string
+          format: date-time
+          nullable: true
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the item is over; Studio shows "handled".
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set while the notification is in the trash.
+        expire_at:
+          type: string
+          format: date-time
+          description: When it is deleted for good. Until the daily cleanup runs, an expired notification is still listed.
+    NotificationList:
+      type: object
+      required: [entries, total, next_cursor]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+        total:
+          type: integer
+          description: Notifications matching the filter.
+        next_cursor:
+          type: string
+          nullable: true
+          description: Pass as `cursor` for the next page; null on the last page.
+    Summary:
+      type: object
+      required: [unseen_count, unread_count]
+      properties:
+        unseen_count:
+          type: integer
+          maximum: 100
+          description: Unseen notifications outside the trash, without todo reminders.
+        unread_count:
+          type: integer
+          maximum: 100
+          description: Unread notifications outside the trash, with todo reminders.
+    Updated:
+      type: object
+      required: [updated]
+      properties:
+        updated:
+          type: integer
+          description: Notifications actually changed.
+    Error:
+      type: object
+      description: Platform error body of rules/DEVELOPMENT.md.
+      required: [error_code, message, trace_id]
+      properties:
+        error_code:
+          type: string
+          enum: [INVALID_PARAMETER, UNAUTHORIZED, RESOURCE_NOT_FOUND, INTERNAL_ERROR]
+        message:
+          type: string
+        trace_id:
+          type: string
+        details:
+          type: array
+          description: The rejected field and why.
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field:
+                type: string
+                example: ids
+              reason:
+                type: string
+                enum: [required, too_long, too_many, charset, namespace, link, duplicate, conflict, malformed]
+  responses:
+    Updated:
+      description: The number of notifications changed.
+      headers:
+        x-trace-id:
+          $ref: '#/components/headers/TraceID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Updated'
+    InvalidParameter:
+      description: A parameter broke a rule; nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error_code: INVALID_PARAMETER
+            message: 'invalid ids: too_many'
+            trace_id: 4bf92f3577b34da6a3ce929d0e0e4736
+            details:
+              - field: ids
+                reason: too_many
+    Unauthorized:
+      description: The token is missing, invalid or expired.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: The service failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

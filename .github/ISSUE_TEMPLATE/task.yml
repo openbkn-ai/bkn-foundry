@@ -20,6 +20,7 @@ body:
         - vega
         - bkn
         - bkn-safe
+        - bkn-notify
         - context-loader
         - execution-factory
         - decision-agent

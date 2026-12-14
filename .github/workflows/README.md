@@ -26,6 +26,7 @@ Workflow YAML files must stay in this directory (flat layout). GitHub does not l
 | [`ci-vega-backend.yml`](./ci-vega-backend.yml) | ci-vega-backend | `pull_request`, `push` (`main` / `release/**`) (`vega/vega-backend/**`) | Vega backend dependency, lint, unit-test, coverage, race, and build gate |
 | [`ci-workshop.yml`](./ci-workshop.yml) | ci-workshop | `pull_request` (`workshop/**`) | Build, vet and unit-test gate for the Workshop service skeleton |
 | [`ci-bkn-trace.yml`](./ci-bkn-trace.yml) | ci-bkn-trace | `pull_request` (`bkn-trace/**`) | Compile gate for agent-observability |
+| [`ci-bkn-notify.yml`](./ci-bkn-notify.yml) | ci-bkn-notify | `pull_request` (`bkn-notify/**`, `migrations/bkn-notify/**`) | Build, unit tests, store tests on MariaDB, lint and chart lint for bkn-notify |
 | [`reusable-version.yml`](./reusable-version.yml) | reusable-version | `workflow_call` | Resolves the repository-wide immutable release version from `VERSION`, ref, and commit |
 | [`reusable-release-verify.yml`](./reusable-release-verify.yml) | reusable-release-verify | `workflow_call` | Go, Python, or Helm release verification before image/chart build and publish |
 | [`release-bkn-trace-agent-observability.yml`](./release-bkn-trace-agent-observability.yml) | release-bkn-trace-agent-observability | `push` (`bkn-trace/agent-observability/**`, …), `workflow_dispatch` | Agent observability image + Helm chart |
@@ -39,6 +40,7 @@ Workflow YAML files must stay in this directory (flat layout). GitHub does not l
 | [`release-vega-backend.yml`](./release-vega-backend.yml) | release-vega-backend | `pull_request` (build-only), `push` (`main` / `release/**` / `v*`), `workflow_dispatch` | Vega backend image + Helm chart; pull requests skip `verify` because `ci-vega-backend` runs those tests; manual branch builds may publish when `publish=true` |
 | [`release-vega-kafka-connect.yml`](./release-vega-kafka-connect.yml) | release-vega-kafka-connect | `push` (`vega/kafka-connect/**`), `workflow_dispatch` | kafka-connect image + Helm chart |
 | [`release-adp-bkn-safe.yml`](./release-adp-bkn-safe.yml) | release-adp-bkn-safe | `push` (`bkn-safe/**`), `workflow_dispatch` | bkn-safe image + bkn-safe & hydra Helm charts (identity service replacement) |
+| [`release-bkn-notify.yml`](./release-bkn-notify.yml) | release-bkn-notify | `push` (`bkn-notify/**`), `workflow_dispatch` | bkn-notify image + Helm chart (in-app notifications) |
 | [`automation-ghcr-cleanup.yml`](./automation-ghcr-cleanup.yml) | automation-ghcr-cleanup | `schedule` (weekly Sun 03:00 UTC), `workflow_dispatch` | Delete old GHCR container packages (branch-suffixed tags > 30d, untagged orphans); keeps semver/v1/v2/latest |
 | [`automation-claude-review.yml`](./automation-claude-review.yml) | Claude Code Review | `pull_request` (opened / reopened / ready_for_review / synchronize，限代码路径), `issue_comment` / `pull_request_review_comment`（正文含 `/review` 或 `@claude`）, `workflow_dispatch` | Claude 代码评审（经 claude-code-action 使用 Claude OAuth，模型 `opus`）；未修完的阻塞项按 8 位编号跨轮跟踪，只能靠修掉或作者回 `/dismiss <编号>` 关闭；需 repo secret `CLAUDE_CODE_OAUTH_TOKEN`，缺失时跳过 |
 

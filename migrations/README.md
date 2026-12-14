@@ -86,3 +86,4 @@ When adding a version, all of the following are required:
 | `mf-model-manager` | `openbkn` | `infra/mf-model-manager` |
 | `bkn-agent` | `openbkn` | `infra/bkn-agent` |
 | `oss-gateway-backend` | `openbkn` | `infra/oss-gateway-backend` |
+| `bkn-notify` | `openbkn` | `bkn-notify` |

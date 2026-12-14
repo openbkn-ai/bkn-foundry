@@ -1,0 +1,57 @@
+// Copyright (c) 2026 OpenBKN
+// SPDX-License-Identifier: LicenseRef-OpenBKN
+// Licensed under the OpenBKN License, a modified Apache 2.0 with Additional
+// Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
+
+package boot
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func env(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
+}
+
+func TestLoadConfigDefaults(t *testing.T) {
+	cfg, err := loadConfig(env(map[string]string{"NOTIFY_DB_HOST": "db", "NOTIFY_DB_USER": "u"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPAddr != ":8080" || cfg.DB.Port != 3306 || cfg.DB.Database != "openbkn" ||
+		cfg.Retention != 90*24*time.Hour || cfg.TrashRetention != 30*24*time.Hour ||
+		cfg.SummaryTokenCacheTTL != 30*time.Second || cfg.CleanInterval != 24*time.Hour || cfg.CleanBatch != 1000 ||
+		len(cfg.MetricSources) != len(DefaultSources) {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+}
+
+func TestLoadConfigOverrides(t *testing.T) {
+	cfg, err := loadConfig(env(map[string]string{
+		"NOTIFY_DB_HOST": "db", "NOTIFY_DB_USER": "u", "NOTIFY_DB_TYPE": "mysql",
+		"NOTIFY_SUMMARY_TOKEN_CACHE_TTL": "0s", "NOTIFY_METRIC_SOURCES": " a, ,b ",
+		"NOTIFY_RETENTION_DAYS": "7",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SummaryTokenCacheTTL != 0 || strings.Join(cfg.MetricSources, ",") != "a,b" || cfg.Retention != 7*24*time.Hour {
+		t.Fatalf("overrides: %+v", cfg)
+	}
+}
+
+func TestLoadConfigRejects(t *testing.T) {
+	_, err := loadConfig(env(map[string]string{
+		"NOTIFY_DB_TYPE": "DM8", "NOTIFY_DB_PORT": "x", "NOTIFY_CLEAN_INTERVAL": "daily", "NOTIFY_CLEAN_BATCH": "0",
+	}))
+	if err == nil {
+		t.Fatal("bad configuration accepted")
+	}
+	for _, want := range []string{"NOTIFY_DB_TYPE", "NOTIFY_DB_HOST", "NOTIFY_DB_USER", "NOTIFY_DB_PORT", "NOTIFY_CLEAN_INTERVAL", "NOTIFY_CLEAN_BATCH"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %s: %v", want, err)
+		}
+	}
+}

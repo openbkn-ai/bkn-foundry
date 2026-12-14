@@ -41,6 +41,7 @@ The order below matches the card groups on the documentation home page. It is co
 | 🟧 mf-model-api | [`mf-model-api/`](mf-model-api/) | Chat completions (JSON/SSE), reranking and both embedding aliases: all four public inference operations |
 | 🟥 agent-observability | [`agent-observability/`](agent-observability/) | BKN Trace: managed session lifecycle, business evidence, technical traces, and snapshots. Generated from Go annotations; **do not edit the YAML directly**. **Complete** |
 | 🟪 bkn-agent | [`bkn-agent/`](bkn-agent/) | Agent runtime: agent CRUD, conversations, tasks, prompts, and import/export. **Complete** |
+| 🔔 bkn-notify | [`bkn-notify/`](bkn-notify/) | In-app notifications: only [the signed-in user's notifications](bkn-notify/notifications.yaml) is published. The cluster-internal [publish and close API](bkn-notify/internal.yaml) is linted but unpublished; the notification types are listed in [kinds.md](bkn-notify/kinds.md). |
 
 ### Unpublished modules
 
@@ -50,7 +51,7 @@ These directories remain in the repository but are not published on the site. Th
 | --- | --- |
 | [`observability/`](observability/) | Contains only `observability.json`; it has no publishable YAML and would render as an empty group |
 
-A published module can also publish only some of its files with `MODFILES_<module>` in the Makefile. `bkn-safe/` uses this: only `oauth-clients.yaml` is published, while its self-service reads and cluster-internal authorization and managed-proxy contracts are linted but not published as general integration APIs.
+A published module can also publish only some of its files with `MODFILES_<module>` in the Makefile. `bkn-safe/` and `bkn-notify/` use this. For `bkn-safe/`, only `oauth-clients.yaml` is published, while its self-service reads and cluster-internal authorization and managed-proxy contracts are linted but not published as general integration APIs.
 
 > Every new module directory must be registered in either `MODULES` or `MODULES_UNPUBLISHED`. The `make api-docs-*` targets fail otherwise, preventing documentation from being added silently without appearing on the site.
 

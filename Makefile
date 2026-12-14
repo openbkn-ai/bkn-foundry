@@ -12,12 +12,14 @@ TPL_DIR      := $(API_DIR)/_templates
 # "bkn-agent 排在 bkn 前面" 这种字典序巧合，且无法把某个模块暂时撤下发布面。
 # 顺序即站点首页的卡片分组顺序，改这里就改了线上顺序。
 MODULES      := bkn bkn-safe context-loader ontology-query vega mf-model-manager mf-model-api \
-                agent-observability bkn-agent
+                agent-observability bkn-agent bkn-notify
 # 按文件放行：设了 MODFILES_<module> 的模块只发布列出的资源（文件名去 .yaml），
 # 其余 YAML 仍只参与 lint。未设置的模块发布目录下全部 YAML。
 #   bkn-safe  只发布对外集成用的 MCP 客户端注册 / 已连接客户端，以及平台版本与能力查询；
 #             自助读取与集群内部的授权、受管代理契约不作为通用集成 API 发布
 MODFILES_bkn-safe := oauth-clients capabilities
+#   bkn-notify 只发布用户自己的通知接口；集群内部的发布与关闭接口只参与 lint
+MODFILES_bkn-notify := notifications
 # 暂不发布的模块目录（YAML 保留在仓库，只是不进站点；仍参与 lint）：
 #   observability 只有 observability.json，没有可发布的 YAML，渲染出来是空分组
 MODULES_UNPUBLISHED := observability
@@ -117,6 +119,7 @@ MODTITLE_vega                   := VEGA 引擎
 
 
 MODTITLE_bkn-safe               := 身份与授权
+MODTITLE_bkn-notify             := 站内通知
 
 ## 模块中文描述（index 卡片副标题用）。未列出的模块回落为空。
 MODDESC_bkn               := 业务知识网络：对象类 / 关系类 / 概念组 / 风险类 / 值类型 / Cypher 查询 / 导入导出
@@ -130,6 +133,7 @@ MODDESC_ontology-query    := 本体查询与语义检索
 MODDESC_vega              := 数据可观测：目录 / 资源 / 连接器 / 构建任务 / 发现任务 / 原生查询
 
 MODDESC_bkn-safe               := MCP 客户端自注册（RFC 7591）/ 已连接客户端查看与断开 / 管理员清理 / 平台版本与能力
+MODDESC_bkn-notify             := 当前用户的通知列表 / 未看过数与未读数 / 看过、已读、删除、恢复与彻底删除
 
 # 资源中文名（侧栏显示用；未列出的回落为文件名）
 RESNAME_bkn-agent                 := Agent 运行时
@@ -180,6 +184,8 @@ RESNAME_bkn-safe_object-grants                     := 对象授权
 RESNAME_bkn-safe_proxy-grants                      := 代理授权
 RESNAME_bkn-safe_oauth-clients                     := 客户端注册与连接
 RESNAME_bkn-safe_capabilities                      := 平台版本与能力
+RESNAME_bkn-notify_notifications                   := 我的通知
+RESNAME_bkn-notify_internal                        := 发布与关闭
 RESNAME_bkn-safe_departments                       := 部门管理
 RESNAME_bkn-safe_build-grants                      := 构建委托授权
 RESNAME_bkn_value-types                            := 值类型

@@ -1,0 +1,190 @@
+openapi: 3.0.3
+info:
+  title: 站内通知 · 发布与关闭 API（集群内部）
+  version: 0.1.0
+  description: |
+    How services publish notifications and close reminders. Reachable only
+    inside the cluster: Ingress routes `/api/notify/v1` only, and these routes
+    do not authenticate the caller. Go services use the publish client in
+    comm-go rather than calling these routes directly.
+
+    The notification types and their parameters are listed in
+    [kinds.md](kinds.md).
+
+    A request is checked as a whole: when any field breaks a rule the answer is
+    400 and nothing is written.
+servers:
+  - url: /api/notify/in/v1
+security: []
+tags:
+  - name: Publishing
+paths:
+  /notifications:
+    post:
+      tags: [Publishing]
+      operationId: publishNotification
+      summary: Publish one notification to each recipient
+      description: |
+        Writes one notification per recipient in one transaction. Publishing is
+        idempotent: a recipient who already has a notification of this source
+        and dedup key, in the trash included, is counted in `duplicates` and
+        keeps the one they have. When the dedup key has been closed, the new
+        notifications are written seen, read and closed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Publication'
+            example:
+              source: bkn-safe
+              kind: bkn-safe.permission_request.created
+              dedup_key: '88:created'
+              recipients: [u-reviewer-1, u-reviewer-2]
+              params:
+                requester: Li Lei
+                resource: 订单
+              fallback_title: Li Lei asked for access to 订单
+              link: /account/permission-requests?id=88
+              actions:
+                - id: review
+                  fallback_label: 去审批
+                  link: /account/permission-requests?id=88&review=1
+              todo_reminder: true
+      responses:
+        '200':
+          description: Written. Not 201, as one request writes several notifications.
+          headers:
+            x-trace-id:
+              $ref: './notifications.yaml#/components/headers/TraceID'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [created, duplicates]
+                properties:
+                  created:
+                    type: integer
+                    description: Notifications written by this request.
+                  duplicates:
+                    type: integer
+                    description: Recipients skipped, as repeated in the request or already holding the dedup key.
+        '400':
+          $ref: './notifications.yaml#/components/responses/InvalidParameter'
+        '500':
+          $ref: './notifications.yaml#/components/responses/InternalError'
+  /notifications/close:
+    post:
+      tags: [Publishing]
+      operationId: closeReminder
+      summary: Close a reminder whose item is over
+      description: |
+        Without `recipients`, records the dedup key as closed and marks every
+        recipient's notification of it seen, read and closed; later
+        publications of the key are written closed. With `recipients`, closes
+        only theirs and leaves the key open, for an item that is over for some
+        recipients only. Closing again changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Closing'
+      responses:
+        '200':
+          $ref: './notifications.yaml#/components/responses/Updated'
+        '400':
+          $ref: './notifications.yaml#/components/responses/InvalidParameter'
+        '500':
+          $ref: './notifications.yaml#/components/responses/InternalError'
+components:
+  schemas:
+    Source:
+      type: string
+      maxLength: 64
+      pattern: '^[a-z0-9-]+$'
+      description: The publishing service, by its Helm chart name.
+      example: vega-backend
+    DedupKey:
+      type: string
+      maxLength: 191
+      description: |
+        Identifies one event, printable ASCII only: the object id and the state,
+        plus the occurrence when an object can enter the state again, such as
+        `<task id>:failed:<finish time>`.
+      example: 'task-7:failed:2026-12-11T08:00:00Z'
+    Recipients:
+      type: array
+      minItems: 1
+      maxItems: 100
+      description: User account ids, the token subjects. Repeats are written once.
+      items:
+        type: string
+        maxLength: 128
+    Link:
+      type: string
+      maxLength: 1024
+      description: |
+        Studio in-app path without the Studio route root: one leading `/`, no
+        scheme, no backslash, no control character, no `..` segment, and no
+        leading `//` (encoded ones included).
+      example: /vega/build-tasks/task-7
+    Publication:
+      type: object
+      required: [source, kind, dedup_key, recipients, fallback_title]
+      properties:
+        source:
+          $ref: '#/components/schemas/Source'
+        kind:
+          type: string
+          maxLength: 128
+          pattern: '^[a-z0-9._-]+$'
+          description: '`<source>.<object>.<event>`; must start with the source and a dot.'
+          example: vega-backend.build_task.failed
+        dedup_key:
+          $ref: '#/components/schemas/DedupKey'
+        recipients:
+          $ref: '#/components/schemas/Recipients'
+        params:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            Plain-text template values, at most 4 KB as JSON. Only what every
+            recipient may see when it is published; never secrets.
+        fallback_title:
+          type: string
+          maxLength: 200
+          description: In the platform's default language; shown when Studio has no template.
+        link:
+          $ref: '#/components/schemas/Link'
+        actions:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            required: [id, fallback_label, link]
+            properties:
+              id:
+                type: string
+                maxLength: 64
+                pattern: '^[a-z0-9_-]+$'
+              fallback_label:
+                type: string
+                maxLength: 20
+              link:
+                $ref: '#/components/schemas/Link'
+        todo_reminder:
+          type: boolean
+          default: false
+          description: Set only when the item is already in the todo count of the top bar.
+    Closing:
+      type: object
+      required: [source, dedup_key]
+      properties:
+        source:
+          $ref: '#/components/schemas/Source'
+        dedup_key:
+          $ref: '#/components/schemas/DedupKey'
+        recipients:
+          $ref: '#/components/schemas/Recipients'
