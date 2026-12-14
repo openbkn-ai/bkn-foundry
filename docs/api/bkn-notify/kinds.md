@@ -25,3 +25,5 @@ No service publishes yet; the first sources add their rows as they start.
 
 | kind | Source | Trigger | Recipients | Dedup key | Params | Actions | Reminder |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bkn-safe.permission_request.created` | bkn-safe | A permission request is submitted | The reviewers eligible at that moment | `<request_id>:created` | `requester_name`, `resource_name`, `resource_type` required; `operations` optional, comma-separated codes, left out for a policy proposal | `review`: `/account/permission-requests?tab=todo&order_type=permission&request_id=<request_id>` | Todo reminder. Closed for everyone when the request ends; closed for one reviewer when that reviewer rejects and others remain |
+| `bkn-safe.permission_request.granted`, `.rejected`, `.invalidated`, `.resource_deleted` | bkn-safe | The request ends with that status; a withdrawal only closes the reminder | The requester; application and contact accounts are skipped | `<request_id>:<status>` | `resource_name`, `resource_type` required | `view_request`: `/account/permission-requests?tab=mine&order_type=permission&request_id=<request_id>` | No |
