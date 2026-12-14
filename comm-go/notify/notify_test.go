@@ -298,6 +298,70 @@ func TestCloseReminder(t *testing.T) {
 	}
 }
 
+// A reminder closed for one recipient right after it is published must reach
+// bkn-notify after the publication, even when the publication is retried:
+// bkn-notify closes only the copies already written, so a publication that
+// lands later leaves that recipient's copy open.
+func TestRequestsOfAKeyKeepTheirOrder(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		tried = map[string]bool{}
+		order []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			DedupKey string `json:"dedup_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == publishPath && !tried[body.DedupKey] {
+			// The first attempt of each publication fails and is retried.
+			tried[body.DedupKey] = true
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		order = append(order, r.URL.Path+" "+body.DedupKey)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	l := fastLimits()
+	l.backoff = 20 * time.Millisecond
+	c := newClient(Config{BaseURL: srv.URL, Source: "vega-backend", Logger: &memLog{}}, l)
+	ctx := context.Background()
+	const keys = 8
+	for i := 0; i < keys; i++ {
+		n := failed()
+		n.DedupKey = fmt.Sprintf("req-%d:created", i)
+		n.Recipients = []string{"u1", "u2"}
+		if err := c.Publish(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.CloseReminder(ctx, n.DedupKey, OnlyFor("u1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 2*keys {
+		t.Fatalf("delivered %v", order)
+	}
+	published := map[string]bool{}
+	for _, got := range order {
+		path, key, _ := strings.Cut(got, " ")
+		if path == publishPath {
+			published[key] = true
+		} else if !published[key] {
+			t.Errorf("%s was closed before it was published: %v", key, order)
+		}
+	}
+}
+
 func TestRetriesServerErrors(t *testing.T) {
 	f := &fakeNotify{status: func(n int) int {
 		if n < 3 {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"strings"
@@ -38,6 +39,8 @@ const (
 )
 
 type limits struct {
+	// queue is how many requests may wait in all, split evenly between the
+	// workers' own queues.
 	queue           int
 	workers         int
 	attemptTimeout  time.Duration
@@ -66,6 +69,9 @@ type request struct {
 	header http.Header
 	// what names the request in the drop log: the kind, or the closed key.
 	what string
+	// key is the dedup key; it picks the worker, so the requests of one key
+	// reach bkn-notify in the order they were made.
+	key string
 }
 
 type client struct {
@@ -77,7 +83,11 @@ type client struct {
 
 	mu     sync.RWMutex
 	closed bool
-	queue  chan request
+	// queues holds one queue per worker. A dedup key always goes to the same
+	// one: a reminder closed for one recipient right after it is published
+	// must not overtake the publication, or that recipient's copy, written
+	// later, stays open.
+	queues []chan request
 
 	// stop ends the attempts in flight once Shutdown gives up waiting.
 	stop    context.Context
@@ -101,13 +111,15 @@ func newClient(cfg Config, l limits) *client {
 		http:    httpClient,
 		limits:  l,
 		drops:   &dropLog{log: log, every: l.logEvery, counts: map[string]int{}, detail: map[string]string{}},
-		queue:   make(chan request, l.queue),
+		queues:  make([]chan request, l.workers),
 		stop:    stop,
 		abort:   abort,
 	}
+	size := (l.queue + l.workers - 1) / l.workers
 	c.workers.Add(l.workers)
-	for i := 0; i < l.workers; i++ {
-		go c.work()
+	for i := range c.queues {
+		c.queues[i] = make(chan request, size)
+		go c.work(c.queues[i])
 	}
 	go c.flushDrops()
 	return c
@@ -180,7 +192,7 @@ func (c *client) Publish(ctx context.Context, n Notification) error {
 		if err != nil {
 			return fmt.Errorf("notify: encode notification: %w", err)
 		}
-		c.enqueue(request{path: publishPath, body: body, header: header, what: n.Kind})
+		c.enqueue(request{path: publishPath, body: body, header: header, what: n.Kind, key: n.DedupKey})
 	}
 	return nil
 }
@@ -200,7 +212,7 @@ func (c *client) CloseReminder(ctx context.Context, dedupKey string, opts ...Clo
 		if err != nil {
 			return fmt.Errorf("notify: encode close request: %w", err)
 		}
-		c.enqueue(request{path: closePath, body: body, header: header, what: "close " + dedupKey})
+		c.enqueue(request{path: closePath, body: body, header: header, what: "close " + dedupKey, key: dedupKey})
 	}
 	return nil
 }
@@ -214,15 +226,24 @@ func (c *client) enqueue(r request) {
 		return
 	}
 	select {
-	case c.queue <- r:
+	case c.queueFor(r.key) <- r:
 	default:
 		c.drops.add(dropQueueFull, r.what)
 	}
 }
 
-func (c *client) work() {
+// queueFor picks the worker queue of a dedup key.
+func (c *client) queueFor(key string) chan request {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return c.queues[h.Sum32()%uint32(len(c.queues))]
+}
+
+// work sends the requests of one queue in order, each with its retries,
+// before the next.
+func (c *client) work(queue <-chan request) {
 	defer c.workers.Done()
-	for r := range c.queue {
+	for r := range queue {
 		if c.stop.Err() != nil {
 			c.drops.add(dropShutdown, r.what)
 			continue
@@ -299,7 +320,9 @@ func (c *client) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	c.closed = true
-	close(c.queue)
+	for _, queue := range c.queues {
+		close(queue)
+	}
 	c.mu.Unlock()
 
 	drained := make(chan struct{})
