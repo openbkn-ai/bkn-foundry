@@ -248,3 +248,52 @@ func TestClassifyRunCypherFailureReadsNestedSourceCode(t *testing.T) {
 		t.Fatalf("failure = %+v", failure)
 	}
 }
+
+// A numeric column that is null in some rows, or 0 in all of them, is named,
+// so the caller neither reads nothing recorded as 0 nor doubts a true 0; text
+// columns and other figures are not.
+func TestRunCypherNotesNullFigures(t *testing.T) {
+	bkn := &recordingBkn{resp: &interfaces.CypherQueryResp{
+		Columns: []interfaces.CypherQueryColumn{
+			{Name: "source", Type: "string"}, {Name: "rejected", Type: "decimal"},
+			{Name: "n", Type: "integer"}, {Name: "note", Type: "string"},
+		},
+		Entries: []map[string]any{
+			{"source": "inbound", "rejected": 0, "n": 26, "note": nil},
+			{"source": "final", "rejected": nil, "n": 1, "note": nil},
+		},
+	}}
+	resp, err := NewKnCypherServiceWith(bkn).RunCypher(context.Background(), &RunCypherReq{
+		KnID: "kn_1", Query: "MATCH (i:Inspection) RETURN 'inbound' AS source, sum(i.rejected) AS rejected, count(*) AS n",
+	})
+	if err != nil {
+		t.Fatalf("RunCypher() error = %v", err)
+	}
+	want := []string{"rejected is null in 1 of 2 rows: nothing was recorded there, which is not 0"}
+	if len(resp.Notes) != 1 || resp.Notes[0] != want[0] {
+		t.Fatalf("notes = %q, want %q", resp.Notes, want)
+	}
+
+	bkn.resp = &interfaces.CypherQueryResp{
+		Columns: []interfaces.CypherQueryColumn{{Name: "onhand", Type: "decimal"}, {Name: "n", Type: "integer"}},
+		Entries: []map[string]any{{"onhand": 0, "n": 3}, {"onhand": "0.000", "n": 0}},
+	}
+	resp, err = NewKnCypherServiceWith(bkn).RunCypher(context.Background(), &RunCypherReq{
+		KnID: "kn_1", Query: "MATCH (b:Balance) RETURN sum(b.onhand) AS onhand, count(*) AS n",
+	})
+	want = []string{"onhand is 0 in all 2 rows: that is what the data records, not a failed query"}
+	if err != nil || len(resp.Notes) != 1 || resp.Notes[0] != want[0] {
+		t.Fatalf("notes = %q, err = %v; want %q", resp.Notes, err, want)
+	}
+
+	bkn.resp = &interfaces.CypherQueryResp{
+		Columns: []interfaces.CypherQueryColumn{{Name: "n", Type: "integer"}},
+		Entries: []map[string]any{{"n": 3}},
+	}
+	resp, err = NewKnCypherServiceWith(bkn).RunCypher(context.Background(), &RunCypherReq{
+		KnID: "kn_1", Query: "MATCH (i:Inspection) RETURN count(*) AS n",
+	})
+	if err != nil || resp.Notes != nil {
+		t.Fatalf("notes = %q, err = %v; want none for a full column", resp.Notes, err)
+	}
+}

@@ -765,7 +765,10 @@ type CypherQueryColumn struct {
 // is not entitled to just because they may read the data.
 type CypherQueryResp struct {
 	Columns []CypherQueryColumn `json:"columns"`
-	Entries []map[string]any    `json:"entries"`
+	// Notes are written here, not by bkn-backend: each says that a numeric
+	// column is null in some rows, so that a reader does not take it for 0.
+	Notes   []string         `json:"notes,omitempty"`
+	Entries []map[string]any `json:"entries"`
 	// ValueTypes and Execution come with a query that returns nodes,
 	// relationships, maps or collect(...). They are passed through as
 	// bkn-backend wrote them, since bkn-backend owns their shape.

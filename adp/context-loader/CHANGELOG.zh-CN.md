@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `run_cypher` 的结果在数值列有部分行为空（null），或所有行都是 0 时带 `notes`，每个这样的列一条，如 `rejected is null in 1 of 5 rows: nothing was recorded there, which is not 0`。问「哪些物料不合格数量最多」时，Agent 曾把为空的合格数量当成 0 个不合格；结果全是 0 时又换着写法反复查同一个数。`run_cypher` 的说明改为：UNION 后面几段的列按位置沿用第一段的列名，可以不写 `AS`；需要 bkn-backend 已支持该写法。
+  - 发布注意：`run_cypher` 的输出 schema 新增 `notes`，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `run_cypher` 的说明不再把编译器已支持的日期函数、`coalesce()`、`round()` 等列为不支持；各处说明也不再建议复杂查询先用 `explain` 校验再执行：会被拒的查询执行时返回的报错和改写提示与 explain 相同，多一次调用只多一个来回。工具名称、schema 与行为不变。
 - `search_schema` 新增 `field_scope`（`relevant` 或 `all`）。取 `relevant`（MCP 默认）时，数据属性超过 20 个的对象类只保留与问题语义最相关的属性（至多 12 个）和主键；省略的属性名列在 `omitted_data_properties`，原有数量在 `data_properties_total`，`sample_data` 与 `effective_permissions` 也只保留留下的属性。REST 默认 `all`，行为不变。启用默认小模型时总是取最接近的属性，问题与对象类关系不大时也一样；字段记录缺失、检索出错或超时、或者一个属性都没检索到时，照常返回全部属性。没有默认小模型时只能按字面匹配，只收窄数据属性超过 100 个的对象类。`get_object_types` 新增 `fields`，与 `ids` 一起传时只返回指定的数据属性与逻辑属性，对象类没有或当前账号看不到的属性名列在 `missing_fields`。这些上限是部署配置 `concept_search_config.wide_object_type_properties`（默认 20）、`relevant_properties_per_object_type`（默认 12）与 `wide_object_type_properties_without_vectors`（默认 100），Helm values 里同名。需要 bkn-backend 已支持数据属性概念索引与属性检索。(#147)
   - 发布注意：沙箱镜像需要重新构建，并与 Context Loader 配套升级（工具 schema 变化会改变 SDK 工具包指纹）。升级前已建索引的网络由概念同步任务补写字段记录；版本化网络需要重建索引。

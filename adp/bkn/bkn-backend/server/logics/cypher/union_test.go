@@ -107,12 +107,79 @@ func TestUnionOfPartsLabelledByConstants(t *testing.T) {
 	}
 }
 
+// A later part's columns take the first part's names by position, as in
+// SQL: a constant or property left unnamed, or named otherwise, lands under
+// the first part's name.
+func TestUnionLaterPartsTakeTheFirstPartsNames(t *testing.T) {
+	later := &interfaces.RawQueryResponse{
+		Columns: []interfaces.RawQueryColumn{{Name: "'customer'"}, {Name: "c.code"}},
+		Entries: []map[string]any{{"'customer'": "customer", "c.code": "c9"}},
+	}
+	first := &interfaces.RawQueryResponse{
+		Columns: []interfaces.RawQueryColumn{{Name: "source"}, {Name: "code"}},
+		Entries: []map[string]any{{"source": "order", "code": "c1"}},
+	}
+	vega := &partsVega{answers: []*interfaces.RawQueryResponse{first, later}}
+	result, err := unionService(vega, &stubPermission{}).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (o:Order) RETURN 'order' AS source, o.customer_code AS code " +
+			"UNION ALL MATCH (c:Customer) RETURN 'customer', c.code",
+	})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	want := []map[string]any{{"source": "order", "code": "c1"}, {"source": "customer", "code": "c9"}}
+	if fmt.Sprint(result.Entries) != fmt.Sprint(want) {
+		t.Errorf("entries = %v, want %v", result.Entries, want)
+	}
+}
+
+// The later part's values move to the first part's names by position, even
+// where a name one column gives up is the one another column takes.
+func TestRenameUnionColumnsByPosition(t *testing.T) {
+	got := &interfaces.CypherQueryResult{
+		Columns: []interfaces.RawQueryColumn{{Name: "name"}, {Name: "id"}},
+		Entries: []map[string]any{{"name": "Alice", "id": "c9"}},
+	}
+	renameUnionColumns(got, []interfaces.RawQueryColumn{{Name: "id"}, {Name: "code"}})
+	want := []map[string]any{{"id": "Alice", "code": "c9"}}
+	if fmt.Sprint(got.Entries) != fmt.Sprint(want) {
+		t.Errorf("entries = %v, want %v", got.Entries, want)
+	}
+}
+
+// A later part may return one property twice without AS: its columns take
+// the first part's names, so the repeat is no clash.
+func TestUnionLaterPartMayRepeatAColumn(t *testing.T) {
+	vega := &partsVega{}
+	_, err := unionService(vega, &stubPermission{}).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (o:Order) RETURN o.id AS id, o.customer_code AS code, o.amount AS amount " +
+			"UNION ALL MATCH (c:Customer) RETURN c.code, c.name, c.name",
+	})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(vega.statements) != 2 {
+		t.Errorf("statements = %d", len(vega.statements))
+	}
+	_, err = unionService(&partsVega{}, &stubPermission{}).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (c:Customer) RETURN c.code, c.name, c.name UNION ALL MATCH (o:Order) RETURN o.id AS id, o.amount AS a, o.amount AS b",
+	})
+	if err == nil || !strings.Contains(err.Error(), "returned twice") {
+		t.Errorf("a repeat in the first part, which names the columns: err = %v", err)
+	}
+}
+
 func TestUnionRefuses(t *testing.T) {
 	for query, want := range map[string]string{
-		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS code":                                           "the same columns in the same order",
-		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b UNION MATCH (o:Order) RETURN o.amount AS b, o.id AS a":                      "the same columns in the same order",
-		"MATCH (o:Order) RETURN o AS n UNION MATCH (o:Order) RETURN o AS n":                                                          "UNION of nodes",
-		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS id UNION ALL MATCH (o:Order) RETURN o.id AS id": "mixing UNION and UNION ALL",
+		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS code, c.name AS name":                                                      "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b UNION MATCH (o:Order) RETURN o.amount AS b, o.id AS a":                                                 "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS id, o.customer_code AS code UNION ALL MATCH (c:Customer) RETURN c.name AS name, c.code AS id":                           "the same columns in the same order",
+		"MATCH (o:Order) RETURN o.id AS a, o.amount AS b, o.customer_code AS c UNION ALL MATCH (o:Order) RETURN o.amount AS b, o.id AS a, o.customer_code AS d": "the same columns in the same order",
+		"MATCH (o:Order) RETURN o AS n UNION MATCH (o:Order) RETURN o AS n":                                                                                     "UNION of nodes",
+		"MATCH (o:Order) RETURN o.id AS id UNION MATCH (c:Customer) RETURN c.code AS id UNION ALL MATCH (o:Order) RETURN o.id AS id":                            "mixing UNION and UNION ALL",
 	} {
 		// Nodes need primary keys to be returned at all.
 		vega := &recordingVega{}
@@ -247,12 +314,19 @@ func TestUnionComparesTheColumnsPartsReturn(t *testing.T) {
 	}
 	both := "MATCH (o:Order) WITH collect(DISTINCT o.customer_code) AS a " +
 		"MATCH (c:Customer) WITH a, collect(DISTINCT c.code) AS b "
+	// One item each: the second takes the first's name.
 	lists := both + "RETURN size([x IN a WHERE x IN b]) AS common UNION " + both + "RETURN size(a) AS na"
+	if _, err := service.Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: lists,
+	}); err != nil {
+		t.Errorf("lists: %v", err)
+	}
+	lists = both + "RETURN size([x IN a WHERE x IN b]) AS common UNION " + both + "RETURN size(a) AS na, size(b) AS nb"
 	_, err := service.Query(callerContext(), interfaces.CypherQuery{
 		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: lists,
 	})
-	if err == nil || !strings.Contains(err.Error(), "(common), this one (na)") {
-		t.Errorf("lists: err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "(common), this one (na, nb)") {
+		t.Errorf("lists of two items: err = %v", err)
 	}
 }
 

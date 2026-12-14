@@ -327,6 +327,16 @@ components:
         limited:
           type: boolean
           description: 查询没写 LIMIT、返回满默认的 1000 行时为 true，说明可能还有更多；否则不出现。
+        notes:
+          type: array
+          items:
+            type: string
+          description: |
+            数值列在部分行为空（null），或所有行都是 0 时出现，每个这样的列一条，如
+            `rejected is null in 1 of 5 rows: nothing was recorded there, which is not 0`、
+            `onhand is 0 in all 32 rows: that is what the data records, not a failed query`：空值表示没有记录，不是 0；
+            全是 0 就是数据记录的值，不是查询出错。
+            由本服务在结果上补充，bkn-backend 的 Cypher 接口不返回。
         columns:
           type: array
           description: 输出列，顺序与 `RETURN` 一致。

@@ -237,6 +237,16 @@ func analyzeStageWith(with parsing.IOC_WithContext, stage *Query) (string, *name
 	items := body.OC_ProjectionItems()
 	all := items.AllOC_ProjectionItem()
 	shape := func(at parsing.IOC_ProjectionItemsContext) error {
+		if returnsAggregate(at) {
+			// Totals with another object type's values beside them, such as
+			// each material's rejected quantity with its name, are one MATCH
+			// over both joined on their shared value, not a WITH and a MATCH.
+			return unsupportedf(at, "an aggregate in a WITH before MATCH",
+				"to show another object type's values beside totals, match both in one MATCH and "+
+					"aggregate in RETURN, as in MATCH (i:Inspection), (m:Material) WHERE i.material_code = m.code "+
+					"RETURN m.name AS name, sum(i.qty) AS total; to aggregate further from a node, pass the node on, "+
+					"as in WITH n, count(*) AS total MATCH (n)-[:R]->(x)")
+		}
 		return unsupportedf(at, "this WITH before MATCH",
 			"pass one property to the next MATCH, as in WITH DISTINCT n.code AS code, "+
 				"or a collected list, as in WITH collect(n.code) AS codes")
