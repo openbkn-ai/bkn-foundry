@@ -90,13 +90,13 @@ def test_it_gives_up_after_the_retries():
 
 def test_a_tool_call_still_written_as_text_after_the_retries_reaches_no_one():
     """Regression: a model that wrote a tool call as text on every try had the DSML markup
-    shown to the user as its answer; what it said before the markup is the answer."""
+    shown to the user as its answer. What it said before the markup only announces the
+    call (#3564), so nothing is left and the closing call answers."""
     written = "先看看库存。<｜｜DSML｜｜invoke name=\"run_cypher\">..."
     last, seen = _run([_reply(written), _reply(written), _reply(written)])
     assert len(seen) == 3
-    assert last.content == "先看看库存。"
-    assert "DSML" not in last.content
-    # Nothing but markup leaves nothing to show.
+    assert last.content == ""
+    # Nothing but markup leaves nothing to show either.
     last, _ = _run([_reply("<｜｜DSML｜｜invoke>")] * 3)
     assert last.content == ""
 
@@ -105,10 +105,10 @@ def test_markup_without_its_opening_is_cut_where_it_starts_not_at_an_earlier_les
     """Regression: the cut went back to the last "<" before the marker, so an answer that
     compares with "<" lost everything after it when the markup did not open with one."""
     written = "库存 < 安全线的物料有 3 个。｜DSML｜invoke"
-    last, _ = _run([_reply(written)] * 3)
-    assert last.content == "库存 < 安全线的物料有 3 个。"
-    last, _ = _run([_reply("库存 < 安全线的物料有 3 个。DSML｜invoke")] * 3)
-    assert last.content == "库存 < 安全线的物料有 3 个。"
+    _, seen = _run([_reply(written), _reply("合计 534。")])
+    assert seen[1][-2].content == "库存 < 安全线的物料有 3 个。"
+    _, seen = _run([_reply("库存 < 安全线的物料有 3 个。DSML｜invoke"), _reply("合计 534。")])
+    assert seen[1][-2].content == "库存 < 安全线的物料有 3 个。"
 
 
 def test_a_short_reply_that_does_not_read_as_ended_is_logged_not_retried(caplog):
@@ -154,3 +154,13 @@ def test_streamed_text_never_shows_markup_however_it_is_split(size):
         stream = StreamedText()
         parts = [stream.feed(written[i : i + size]) for i in range(0, len(written), size)]
         assert "".join([*parts, stream.end()]) == shown == stream.text
+
+
+def test_a_call_that_does_not_parse_beside_one_that_does_is_dropped():
+    """It never runs, so it would stay in the history without a result."""
+    call = {"name": "run_cypher", "args": {}, "id": "good"}
+    mixed = _unparsed("我来查一下。").model_copy(update={"tool_calls": [call]})
+    last, seen = _run([mixed])
+    assert len(seen) == 1
+    assert [c["id"] for c in last.tool_calls] == ["good"] and not last.invalid_tool_calls
+    assert last.content == "我来查一下。"

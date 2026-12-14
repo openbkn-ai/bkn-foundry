@@ -4,7 +4,8 @@
 
 ### Fixed
 
-- Smart QA no longer reports a tool call written as DSML markup as a successful answer (#3564). A reply whose tool call arguments do not parse is sent back to call again; the closing call's markup is neither streamed, saved nor returned, and it is asked once more. A public execution that still has no answer ends `failed` with `BknAgent.Model.NoAnswer`, where it used to succeed with the markup or an empty answer. Markup is left out of the streamed `token` events too.
+- Smart QA no longer reports a tool call written as DSML markup as a successful answer (#3564). A reply whose tool call arguments do not parse is sent back to call again; the closing call's markup is neither streamed, saved nor returned, and it is asked once more. A public execution that still has no answer ends `failed` with `BknAgent.Model.NoAnswer`, where it used to succeed with the markup or an empty answer. Markup is left out of the streamed `token` events too. Words before markup or an unparsed call that stays after the retries (“let me check”) are not taken as the answer either; the closing call answers. Its first reply is streamed once complete, so a reply asked again is never half shown.
+- The empty-answer failure applies to every public execution without a structured result, including those of Agents with built-in providers, such as the graph explorer and the task analysis assistant (Workshop task tools): such a run whose tools succeeded but whose model ends with no words now ends `failed`, and the provider's result (canvas or task analysis) is not returned. Structured executions are unaffected.
 
 ### Changed
 

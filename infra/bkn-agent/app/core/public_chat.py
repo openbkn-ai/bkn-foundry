@@ -31,8 +31,8 @@ _FINALIZE_INSTRUCTION = (
 
 # Added when the closing call wrote a tool call as text, or nothing at all.
 _ANSWER_IN_WORDS = (
-    "That reply was not an answer. No tool can be called now: do not write a tool call. "
-    "Answer in words from the information above, and state plainly what remains unknown."
+    "Answer the user now in words. No tool can be called at this point, so do not write "
+    "a tool call in any form. Use the information above and state plainly what remains unknown."
 )
 
 
@@ -248,19 +248,26 @@ class PublicChat:
             *sent,
         ]
         # A reply with markup or without text is asked for once more. What came before
-        # the markup of the second one is the answer, if anything did.
-        for _ in range(2):
+        # the markup of the second one is the answer, if anything did. So the first is
+        # shown only once it is known to be whole, or its start would precede the second.
+        for last_try in (False, True):
             final = None
             reply = StreamedText()
             async for chunk in model.astream(request):
                 final = chunk if final is None else final + chunk
-                if content := reply.feed(self.text(chunk.content)):
+                content = reply.feed(self.text(chunk.content))
+                if content and last_try:
                     yield content
-            if content := reply.end():
-                yield content
+            rest = reply.end()
             if final is not None:
                 self.count_usage(final)
-            if reply.text and not reply.cut:
+            whole = bool(reply.text) and not reply.cut
+            if last_try:
+                if rest:
+                    yield rest
+            elif whole:
+                yield reply.text
+            if whole:
                 break
             logger.warning("[BknAgent] closing call gave no answer (%s)", "dsml" if reply.cut else "empty")
             request = [*request, HumanMessage(content=_ANSWER_IN_WORDS)]

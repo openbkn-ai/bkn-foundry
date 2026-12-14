@@ -6,6 +6,7 @@
 call that does not parse, reported success with the markup as its answer."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 
 import pytest
@@ -51,7 +52,12 @@ class Model(FakeMessagesListChatModel):
                 content="",
                 tool_call_chunks=[
                     {"name": c["name"], "args": c["args"], "id": c["id"], "index": i}
-                    for i, c in enumerate(reply.invalid_tool_calls)
+                    for i, c in enumerate(
+                        [
+                            *({**c, "args": json.dumps(c["args"])} for c in reply.tool_calls),
+                            *reply.invalid_tool_calls,
+                        ]
+                    )
                 ],
                 response_metadata=reply.response_metadata,
             )
@@ -89,6 +95,10 @@ def _execute(monkeypatch, replies):
     return seen
 
 
+def _streamed(events) -> str:
+    return "".join(data["content"] for event, data in events if event == "token")
+
+
 def _assert_nothing_shows_markup(seen):
     assert "DSML" not in seen["text"]
     assert all("DSML" not in str(m.content) for m in seen["messages"])
@@ -103,6 +113,8 @@ def _assert_nothing_shows_markup(seen):
         # The loop never recovers; the closing call answers, at once or asked again.
         [_unparsed(), _unparsed(), _unparsed(), _written(ANSWER)],
         [_unparsed(), _unparsed(), _unparsed(), _written(MARKUP), _written(ANSWER)],
+        # The start of a closing reply that is asked again is never shown.
+        [_unparsed(), _unparsed(), _unparsed(), _written("部分结论。" + MARKUP), _written(ANSWER)],
     ],
 )
 def test_a_recovered_turn_answers_in_words(monkeypatch, replies):
@@ -112,7 +124,38 @@ def test_a_recovered_turn_answers_in_words(monkeypatch, replies):
     assert next(d for e, d in events if e == "result")["content"]["answer"] == ANSWER
     assert seen["messages"][-1].content == ANSWER
     assert "tool_started" not in [e for e, _ in events]
+    assert _streamed(events) == ANSWER
     _assert_nothing_shows_markup(seen)
+
+
+def test_words_before_markup_on_every_try_are_not_the_answer(monkeypatch):
+    """The loop's replies announce a call and write it as text; the closing call answers."""
+    seen = _execute(monkeypatch, [_written("先看看库存。" + MARKUP)] * 3 + [_written(ANSWER)])
+    events = seen["events"]
+    assert events[-1][1]["status"] == "succeeded", seen["text"]
+    assert next(d for e, d in events if e == "result")["content"]["answer"] == ANSWER
+    assert seen["messages"][-1].content == ANSWER
+    _assert_nothing_shows_markup(seen)
+
+
+def test_the_closing_reply_asked_again_keeps_what_came_before_its_markup(monkeypatch):
+    replies = [_unparsed()] * 3 + [_written(MARKUP), _written("部分结论。" + MARKUP)]
+    seen = _execute(monkeypatch, replies)
+    events = seen["events"]
+    assert events[-1][1]["status"] == "succeeded", seen["text"]
+    assert next(d for e, d in events if e == "result")["content"]["answer"] == "部分结论。"
+    assert _streamed(events) == "部分结论。"
+    _assert_nothing_shows_markup(seen)
+
+
+def test_text_held_back_is_streamed_before_the_tool_events_of_its_reply(monkeypatch):
+    """A reply ending like the start of the markup is held until the reply is complete."""
+    calling = AIMessage(content="先查 D", tool_calls=[{"name": "look", "args": {}, "id": "c1"}])
+    seen = _execute(monkeypatch, [calling, _written(ANSWER)])
+    events = seen["events"]
+    names = [e for e, _ in events]
+    assert _streamed(events[: names.index("tool_started")]) == "先查 D", seen["text"]
+    assert next(d for e, d in events if e == "result")["content"]["answer"] == ANSWER
 
 
 @pytest.mark.parametrize(

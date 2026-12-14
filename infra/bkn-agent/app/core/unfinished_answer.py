@@ -10,8 +10,8 @@ user as the answer: a sentence broken off mid-word, a tool call some models
 a tool call whose arguments do not parse, which never runs.
 Such a reply is sent back, up to twice, with a request to finish; each final reply's
 finish reason is logged, so a cut-off that matches no sign can be traced. A reply
-that still carries the markup after that is cut where the markup starts, and one that
-still has a call that does not parse is left empty for the closing call to answer.
+that still carries the markup or a call that does not parse after that is left empty
+for the closing call to answer: the text before either only announces the call.
 """
 
 import logging
@@ -159,7 +159,11 @@ class UnfinishedAnswer(AgentMiddleware):
             if response.structured_response is not None or not response.result:
                 return _counted(response, spent)
             last = response.result[-1]
-            if not isinstance(last, AIMessage) or last.tool_calls:
+            if not isinstance(last, AIMessage):
+                return _counted(response, spent)
+            if last.tool_calls:
+                # The calls that parse run; one beside them that does not would stay unanswered.
+                response.result[-1] = _without_invalid_calls(last)
                 return _counted(response, spent)
             reason = unfinished(last)
             finish = (last.response_metadata or {}).get("finish_reason")
@@ -174,11 +178,10 @@ class UnfinishedAnswer(AgentMiddleware):
                     text[-40:],
                 )
             if reason is None or attempt == self.retries:
-                # Asked enough: the markup is still no answer, what came before it is. Text
-                # before a call that never ran only announces it, so it is no answer either.
-                if last.invalid_tool_calls:
-                    last = _without_invalid_calls(last).model_copy(update={"content": ""})
-                response.result[-1] = _without_markup(last)
+                # Asked enough, and the call still never ran: what came before it
+                # ("let me check") is no answer, so the closing call gives one.
+                if last.invalid_tool_calls or DSML_MARKER in _text(last.content):
+                    response.result[-1] = _without_invalid_calls(last).model_copy(update={"content": ""})
                 return _counted(response, spent)
             logger.warning("[BknAgent] final reply cut short (%s); asking the model to finish", reason)
             if last.usage_metadata:
