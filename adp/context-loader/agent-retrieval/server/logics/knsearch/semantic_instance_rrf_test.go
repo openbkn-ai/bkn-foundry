@@ -112,7 +112,7 @@ func TestFusedRetrieval_VectorHitsSurviveBM25Flood(t *testing.T) {
 	objType := rrfTestObjectType()
 
 	nodes, err := svc.retrieveInstancesForObjectType(context.Background(),
-		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, objType, config, true)
+		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, objType, config, true, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestSingleQueryRetrieval_VectorHitsLostToBM25(t *testing.T) {
 	config.EnableRRFFusion = boolPtr(false)
 
 	nodes, err := svc.retrieveInstancesForObjectType(context.Background(),
-		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, rrfTestObjectType(), config, true)
+		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, rrfTestObjectType(), config, true, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestFusedRetrieval_KnnChannelFailureIsolated(t *testing.T) {
 
 	nodes, err := svc.retrieveInstancesForObjectType(context.Background(),
 		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"},
-		rrfTestObjectType(), DefaultSemanticInstanceRetrievalConfig(), true)
+		rrfTestObjectType(), DefaultSemanticInstanceRetrievalConfig(), true, nil)
 	if err != nil {
 		t.Fatalf("a single failing channel must not fail the object type: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestFusedRetrieval_AllChannelsFailReturnsError(t *testing.T) {
 
 	_, err := svc.retrieveInstancesForObjectType(context.Background(),
 		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"},
-		rrfTestObjectType(), DefaultSemanticInstanceRetrievalConfig(), true)
+		rrfTestObjectType(), DefaultSemanticInstanceRetrievalConfig(), true, nil)
 	if err == nil {
 		t.Fatal("expected an error when every channel fails")
 	}
@@ -289,7 +289,7 @@ func TestFusedRetrieval_UnscoredRowsUseLocalScoring(t *testing.T) {
 	config := DefaultSemanticInstanceRetrievalConfig()
 
 	nodes, err := svc.retrieveInstancesForObjectType(context.Background(),
-		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, rrfTestObjectType(), config, true)
+		&interfaces.KnSearchLocalRequest{KnID: "129", Query: "test"}, rrfTestObjectType(), config, true, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

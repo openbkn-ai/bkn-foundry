@@ -51,6 +51,11 @@ func DefaultSemanticInstanceRetrievalConfig() *interfaces.KnSearchSemanticInstan
 		ObjectTypeConcurrency:             6,
 		RerankTopN:                        50,
 		RerankFieldCharLimit:              200,
+		SpellingExpansion:                 boolPtr(true),
+		SpellingMatchOperation:            string(interfaces.KnOperationTypeMatchPhrase),
+		MaxSpellings:                      defaultMaxSpellings,
+		MaxSpellingsPerGroup:              defaultMaxSpellingsPerGroup,
+		SpellingQueryConcurrency:          defaultSpellingQueryConcurrency,
 	}
 }
 
@@ -199,6 +204,21 @@ func mergeSemanticInstanceRetrievalConfig(base, user *interfaces.KnSearchSemanti
 	}
 	if user.RerankFieldCharLimit > 0 {
 		base.RerankFieldCharLimit = user.RerankFieldCharLimit
+	}
+	if user.SpellingExpansion != nil {
+		base.SpellingExpansion = user.SpellingExpansion
+	}
+	if op := normalizeSpellingOperation(user.SpellingMatchOperation); op != "" {
+		base.SpellingMatchOperation = op
+	}
+	if user.MaxSpellings > 0 {
+		base.MaxSpellings = user.MaxSpellings
+	}
+	if user.MaxSpellingsPerGroup > 0 {
+		base.MaxSpellingsPerGroup = user.MaxSpellingsPerGroup
+	}
+	if user.SpellingQueryConcurrency > 0 {
+		base.SpellingQueryConcurrency = user.SpellingQueryConcurrency
 	}
 }
 

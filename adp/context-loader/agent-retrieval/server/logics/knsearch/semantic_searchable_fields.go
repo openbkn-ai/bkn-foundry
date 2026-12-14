@@ -89,7 +89,7 @@ func findSemanticSearchableFields(objType *interfaces.KnSearchObjectType) []sear
 				interfaces.KnOperationTypeLike, interfaces.KnOperationTypeNotLike,
 				interfaces.KnOperationTypeRange, interfaces.KnOperationTypeOutRange,
 				interfaces.KnOperationTypeExist, interfaces.KnOperationTypeNotExist,
-				interfaces.KnOperationTypeRegex:
+				interfaces.KnOperationTypeRegex, interfaces.KnOperationTypeMatchPhrase:
 				// Non-semantic retrieval related operation types, do not set hasExact/hasMatch/hasKnn.
 			}
 		}

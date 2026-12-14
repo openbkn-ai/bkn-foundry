@@ -233,6 +233,14 @@ type KnInstanceSearchConfig struct {
 	// so the same ratio filters the two request paths with different strength. Calibrate against the
 	// path the callers actually use.
 	MinObjectTypeScoreRatio float64 `yaml:"min_object_type_score_ratio"`
+	// SpellingLookupTimeoutMS bounds the spelling sources' answer (the glossary) before instance
+	// recall expands a question. Every instance search waits for it, so it is short; a source that
+	// has not answered leaves the question unexpanded.
+	SpellingLookupTimeoutMS int `yaml:"spelling_lookup_timeout_ms" default:"1000"`
+	// SpellingQueryBudgetMS is how long the spelling queries of one request may take together. At
+	// the deadline the ones still waiting or running are cancelled and recall answers with what came
+	// back; the answer's expansion counts them as unfinished_queries. Negative turns the bound off.
+	SpellingQueryBudgetMS int `yaml:"spelling_query_budget_ms" default:"3000"`
 }
 
 // MFModelAPI configuration uses a unified PrivateBaseConfig structure.

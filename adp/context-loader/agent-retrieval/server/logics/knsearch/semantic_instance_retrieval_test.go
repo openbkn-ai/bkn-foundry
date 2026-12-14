@@ -171,7 +171,7 @@ func TestRetrieveInstancesForObjectType(t *testing.T) {
 		ExactNameMatchScore:   1.0,
 	}
 
-	nodes, err := svc.retrieveInstancesForObjectType(context.Background(), req, objType, config, true)
+	nodes, err := svc.retrieveInstancesForObjectType(context.Background(), req, objType, config, true, nil)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestRetrieveInstancesForObjectType_NoSearchableFields(t *testing.T) {
 	objType := &interfaces.KnSearchObjectType{ConceptID: "ot1"} // None DataProperties.
 	config := &interfaces.KnSearchSemanticInstanceRetrievalConfig{InitialCandidateCount: 10, PerTypeInstanceLimit: 2}
 
-	nodes, err := svc.retrieveInstancesForObjectType(context.Background(), req, objType, config, true)
+	nodes, err := svc.retrieveInstancesForObjectType(context.Background(), req, objType, config, true, nil)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}

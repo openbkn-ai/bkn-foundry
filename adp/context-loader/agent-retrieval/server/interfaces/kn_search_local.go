@@ -95,6 +95,8 @@ type KnSearchSemanticInstanceRetrievalConfig struct {
 	// EnableRRFFusion controls whether instance recall splits knn and match into two queries, and then performs RRF fusion based on ranking.
 	// Turn off the old path that returns a single OR query: the knn score (0~1) and BM25 score (no upper bound) on that path are.
 	// OpenSearch adds directly, BM25 is always dominant, and vector hits cannot even enter the candidate set. Reserved only for escape doors.
+	// Expansion by spellings needs the fused path: with false the question is not expanded, whatever
+	// spelling_expansion says.
 	EnableRRFFusion *bool `json:"enable_rrf_fusion" default:"true"`
 	// RRFK RRF fusion constant k: score = Σ 1/(k + rank). The larger k is, the smoother it is (between the top rankings of each channel.
 	// The gap is reduced), 60 is a common value in literature and industry, and does not need to be readjusted across knowledge networks.
@@ -148,6 +150,28 @@ type KnSearchSemanticInstanceRetrievalConfig struct {
 	// RerankFieldCharLimit The truncated length of a single field into refined text.
 	// mf-model-api will silently cut a single document to 4000 characters. If there is no limit on long fields, the tail fields will not participate in scoring.
 	RerankFieldCharLimit int `json:"rerank_field_char_limit" default:"200"`
+
+	// SpellingExpansion turns expansion by spellings on or off. It only acts when a spelling source
+	// is registered and licensed (spellingsource) and the question mentions one of its terms; with
+	// no source the request is exactly what it was before expansion existed. Off is for comparing
+	// against the unexpanded answer. It needs enable_rrf_fusion: with fusion off nothing is expanded.
+	// An expanded object type keeps at least half of per_type_instance_limit (rounded up) for rows
+	// the question's own queries found.
+	SpellingExpansion *bool `json:"spelling_expansion,omitempty" default:"true"`
+	// SpellingMatchOperation is the full-text operator of the spelling channels: match_phrase
+	// (default) or match. match analyzes a bare spelling like a sentence, so on a Chinese index
+	// that splits by character a spelling such as 光伏组件 also finds rows that hold only one of its
+	// characters; match_phrase keeps the characters together.
+	SpellingMatchOperation string `json:"spelling_match_operation,omitempty" default:"match_phrase"`
+	// MaxSpellings bounds the spellings queried for one request, across all terms. Each spelling
+	// is one more query per object type that has a full-text field.
+	MaxSpellings int `json:"max_spellings,omitempty" default:"10"`
+	// MaxSpellingsPerGroup bounds the spellings of one term.
+	MaxSpellingsPerGroup int `json:"max_spellings_per_group,omitempty" default:"5"`
+	// SpellingQueryConcurrency caps how many spelling queries of one request run at once, apart
+	// from ObjectTypeConcurrency: ten spellings across six object types would otherwise open sixty
+	// concurrent queries against ontology-query.
+	SpellingQueryConcurrency int `json:"spelling_query_concurrency,omitempty" default:"8"`
 }
 
 // KnSearchPropertyFilterConfig instancepropertyfilterconfiguration.
@@ -165,6 +189,8 @@ type KnSearchLocalResponse struct {
 	RelationTypes []*KnSearchRelationType `json:"relation_types,omitempty"`
 	Nodes         []*KnSearchNode         `json:"nodes,omitempty"`
 	Message       string                  `json:"message,omitempty"`
+	// Expansion reports the spellings instance recall searched; absent when it searched none.
+	Expansion *KnSearchSpellingExpansion `json:"expansion,omitempty"`
 	// Extra holds the concept lists an extension contributes (see ExtraConcepts).
 	Extra ExtraConcepts `json:"-"`
 }
@@ -358,6 +384,45 @@ type KnSearchNode struct {
 	// index _score, so ranks are meaningless. Present only on that path; it does not share a scale with
 	// RRFScore.
 	HeuristicScore *float64 `json:"heuristic_score,omitempty"`
+	// MatchedSpellings are the spellings whose own queries found this row, in the order they were
+	// searched. Present only when the question was expanded and a spelling query found the row; a
+	// row the question's own channels found as well keeps their scores beside it.
+	MatchedSpellings []string `json:"matched_spellings,omitempty"`
+}
+
+// KnSearchSpellingExpansion says how instance recall expanded a question by the spellings of the
+// terms it mentions: which spellings it searched, and what that cost.
+type KnSearchSpellingExpansion struct {
+	// Groups are the terms the question mentions, with the spellings searched for each.
+	Groups []*KnSearchSpellingGroup `json:"groups"`
+	// Operation is the full-text operator the spelling queries used.
+	Operation string `json:"operation"`
+	// OmittedSpellings counts spellings left out by max_spellings and max_spellings_per_group.
+	OmittedSpellings int `json:"omitted_spellings,omitempty"`
+	// ExtraQueries counts the downstream queries the spellings added, retries with match included.
+	ExtraQueries int `json:"extra_queries"`
+	// FailedQueries counts spelling queries that failed; their spellings found nothing.
+	FailedQueries int `json:"failed_queries,omitempty"`
+	// UnfinishedQueries counts spelling queries cut off by the request's shared deadline for them
+	// (or by the request ending): the answer uses the spelling queries that came back in time.
+	UnfinishedQueries int `json:"unfinished_queries,omitempty"`
+	// FallbackObjectTypes are the object types whose connector refused the operation, so that their
+	// spelling queries were run with match instead.
+	FallbackObjectTypes []string `json:"fallback_object_types,omitempty"`
+	// LookupMs is how long the spelling source took to answer.
+	LookupMs int64 `json:"lookup_ms"`
+	// ElapsedMs is the wall time of instance recall with the spelling queries in it.
+	ElapsedMs int64 `json:"elapsed_ms"`
+}
+
+// KnSearchSpellingGroup is one term of an expansion.
+type KnSearchSpellingGroup struct {
+	// Matched is the spelling found in the question.
+	Matched string `json:"matched"`
+	// Standard is the term's standard name.
+	Standard string `json:"standard"`
+	// Spellings are the spellings searched for this term, standard name first.
+	Spellings []string `json:"spellings"`
 }
 
 // ==================== Internal Structures ====================
@@ -380,8 +445,9 @@ type KnSearchConceptResult struct {
 
 // KnSearchSemanticInstanceResult semantic instance retrieval result (internal)
 type KnSearchSemanticInstanceResult struct {
-	Nodes   []*KnSearchNode
-	Message string
+	Nodes     []*KnSearchNode
+	Message   string
+	Expansion *KnSearchSpellingExpansion
 }
 
 // ==================== Service Interface ====================

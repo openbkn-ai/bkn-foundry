@@ -35,7 +35,9 @@ const (
 	KnOperationTypeNotExist       KnOperationType = "not_exist" // not_exist
 	KnOperationTypeRegex          KnOperationType = "regex"     // regex
 	KnOperationTypeMatch          KnOperationType = "match"     // match
-	KnOperationTypeKnn            KnOperationType = "knn"       // knn
+	// KnOperationTypeMatchPhrase keeps the analyzed terms of the value together and in order.
+	KnOperationTypeMatchPhrase KnOperationType = "match_phrase"
+	KnOperationTypeKnn         KnOperationType = "knn" // knn
 	// KnOperationTypeMultiMatch is registered by BKN together with match, which means that the field has a full-text index.
 	KnOperationTypeMultiMatch KnOperationType = "multi_match"
 )
