@@ -1,4 +1,10 @@
+import asyncio
+import json
+import logging
+
 import aiomysql.connection
+import pytest
+from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
 from pymysql import converters
 
 from app.core import checkpoint
@@ -36,3 +42,18 @@ def test_checkpoint_restores_missing_bytes_escape_symbol(monkeypatch):
     checkpoint._ensure_safe_aiomysql_bytes_escape()
 
     assert aiomysql.connection.escape_bytes_prefixed is converters.escape_bytes
+
+
+def test_checkpoint_read_of_cut_json_logs_the_limits_and_raises(monkeypatch, caplog):
+    async def cut(self, config):
+        json.loads('[["messages", "msgpack", "gqht')
+
+    monkeypatch.setattr(AIOMySQLSaver, "aget_tuple", cut)
+    saver = object.__new__(checkpoint._mysql_saver_class())
+
+    with caplog.at_level(logging.ERROR), pytest.raises(json.JSONDecodeError):
+        asyncio.run(saver.aget_tuple({"configurable": {"thread_id": "t-cut"}}))
+
+    assert "t-cut" in caplog.text
+    assert "group_concat_max_len" in caplog.text
+    assert "max_allowed_packet" in caplog.text

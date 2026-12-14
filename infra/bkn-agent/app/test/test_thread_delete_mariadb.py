@@ -7,9 +7,7 @@ Only a disposable random database on an isolated MariaDB is touched.
 """
 import asyncio
 import os
-import re
 import uuid
-from pathlib import Path
 
 import pymysql
 import pytest
@@ -19,27 +17,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from app.config import config
 from app.core import graph as agent_graph
 from app.core.checkpoint import open_checkpointer
-
-MIGRATIONS = Path(__file__).resolve().parents[4] / "migrations" / "bkn-agent" / "mariadb"
-
-
-def _latest_init_sql() -> str:
-    versions = sorted(
-        (path for path in MIGRATIONS.iterdir() if (path / "init.sql").exists()),
-        key=lambda path: tuple(int(part) for part in path.name.split(".")),
-    )
-    return (versions[-1] / "init.sql").read_text(encoding="utf-8")
-
-
-def _checkpoint_ddl() -> list[str]:
-    statements = re.findall(
-        r"create table if not exists checkpoint\w*\s*\(.*?\)[^;]*;",
-        _latest_init_sql(),
-        flags=re.S | re.I,
-    )
-    assert len(statements) == 4, statements
-    return statements
-
+from app.test.checkpoint_ddl import checkpoint_ddl
 
 def _answer(state: MessagesState):
     return {"messages": [AIMessage(content="ok")]}
@@ -75,7 +53,7 @@ def test_delete_thread_checkpoints_on_mariadb(monkeypatch):
     db = pymysql.connect(host=host, port=port, user="root", password="", database=name, autocommit=True)
     try:
         with db.cursor() as cursor:
-            for statement in _checkpoint_ddl():
+            for statement in checkpoint_ddl():
                 cursor.execute(statement)
         monkeypatch.setattr(config, "CHECKPOINTER_BACKEND", "mysql")
         monkeypatch.setattr(config, "CHECKPOINTER_ALLOW_RUNTIME_DDL", False)
