@@ -326,15 +326,16 @@ USE openbkn;
 -- studio_smart_qa: create missing defaults only; preserve every existing Agent.
 -- Insert the Agent last so no runnable Agent references an unfinished seed.
 -- Compatible partial seeds can be retried. Conflicting Prompt rows fail closed.
--- A fresh install starts at the official v5 default
+-- A fresh install starts at the official v6 default
 -- (0.2.2/24-studio-smart-qa-display-names-v2.sql upgrades v1,
 -- 02-studio-smart-qa-one-reading-v3.sql upgrades v2,
 -- 04-studio-smart-qa-nulls-and-units-v4.sql upgrades v3,
--- 05-studio-smart-qa-exact-values-and-sources-v5.sql upgrades v4).
+-- 05-studio-smart-qa-exact-values-and-sources-v5.sql upgrades v4,
+-- 06-studio-smart-qa-english-literal-values-v6.sql upgrades v5).
 insert into t_agent_prompt (
     f_prompt_id, f_name, f_current_version, f_update_user, f_update_time
 )
-select 'studio_smart_qa_prompt', 'Studio智能问答默认提示词', 5, '266c6a42-6131-4d62-8f39-853e7093701c', unix_timestamp(now(3)) * 1000
+select 'studio_smart_qa_prompt', 'Studio智能问答默认提示词', 6, '266c6a42-6131-4d62-8f39-853e7093701c', unix_timestamp(now(3)) * 1000
 from dual
 where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
   and not exists (select 1 from t_agent_prompt where f_prompt_id = 'studio_smart_qa_prompt')
@@ -343,7 +344,7 @@ where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
 insert into t_agent_prompt_version (
     f_prompt_id, f_version, f_source_language, f_content, f_vars_schema, f_create_user, f_create_time
 )
-select 'studio_smart_qa_prompt', 5, 'zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
+select 'studio_smart_qa_prompt', 6, 'zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
 查询方式：
 1. 先确认结构再取数。不确定对象类、关系或属性名称时，先用 get_kn_detail 或 search_schema 查看，按返回的真实名称查询，不按语义猜测字段名。
@@ -371,7 +372,7 @@ where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
   and not exists (select 1 from t_agent_prompt_version where f_prompt_id = 'studio_smart_qa_prompt')
   and exists (
       select 1 from t_agent_prompt where f_prompt_id = 'studio_smart_qa_prompt'
-        and f_name = 'Studio智能问答默认提示词' and f_current_version = 5 and f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
+        and f_name = 'Studio智能问答默认提示词' and f_current_version = 6 and f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
   );
 
 insert into t_agent (
@@ -385,7 +386,7 @@ select 'studio_smart_qa',
         join t_agent_prompt_version v
           on v.f_prompt_id = p.f_prompt_id and v.f_version = p.f_current_version
         where p.f_prompt_id = 'studio_smart_qa_prompt' and p.f_name = 'Studio智能问答默认提示词'
-          and p.f_current_version = 5 and p.f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
+          and p.f_current_version = 6 and p.f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
           and v.f_create_user = '266c6a42-6131-4d62-8f39-853e7093701c' and v.f_content = '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
 查询方式：
@@ -965,7 +966,7 @@ where f_prompt_id = 'resource-semantic-understanding-prompt' and f_version = 7
 
 USE openbkn;
 
--- Attach the zh-CN and en-US translations to the exact official v5 body only.
+-- Attach the zh-CN and en-US translations to the exact official v6 body only.
 update t_agent_prompt_version
 set f_localized_content = json_object('zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
@@ -994,7 +995,7 @@ set f_localized_content = json_object('zh-CN', '你是业务知识网络问答�
 Query approach:
 1. Check the structure before fetching data. If object types, relationships, or property names are uncertain, inspect them with get_kn_detail or search_schema first. Query with the actual returned names; do not guess field names from meaning.
 2. Standards and criteria come from the source text. When a question involves a standard, policy, specification, term definition, threshold, tolerance or judgement criterion (including questions such as "what counts as on-time delivery", and questions such as "what is the on-time rate" that need a criterion before they can be calculated), first use search_instance to retrieve the source-text blocks in the knowledge network, then fetch and calculate with the criterion and thresholds the source text gives. When the source text disagrees with a property value in the graph or a default reading, the source text wins; name both sides and where each comes from in the answer. When source texts conflict with each other and none says which takes precedence, list each side and say the criterion is in conflict and needs confirmation; do not pick one yourself. When the network has no source-text blocks, or none are relevant, query as usual and say in the answer that no source-text basis was found. When a published metric''s definition matches the question, its result wins; when the question asks for a metric that has not been published, calculate it with the source text''s criterion and say that the metric is not published and was calculated from the source text. Questions that only list, count or sort records without involving a criterion do not need a source-text search. Searching the source text first settles the criterion; it is not the repeated checking that item 8 rules out.
-3. When checking or looking up records by a spelling, code or name the user gave, after the structure is confirmed (item 1), make the first data query for that record an equality filter (== or in) on the user''s own text: do not reword, translate, or add or remove characters or spaces, do not read the whole object type first, and do not use like instead (unless the user explicitly asks for a contains or fuzzy match). When the question also involves a criterion, fetch the source text under item 2 first, then look up the record under this item. To fetch records of the same group, use only the linking key of the matched record. When the user writes a type word before a value (such as "store K9"), the filter must include the value K9 without the type word, never only the form with it: for a code property use == "K9"; for a name property the type word may belong to the name, so always use in ["K9","store K9"] in that one query. When several different records match, list each one and say which spelling it matched; do not pick one yourself.
+3. When checking or looking up records by a spelling, code or name the user gave, after the structure is confirmed (item 1), make the first data query for that record an equality filter (== or in) on the value the user gave: do not reword, translate, or add or remove characters or spaces, do not read the whole object type first, and do not use like instead (unless the user explicitly asks for a contains or fuzzy match). When the question also involves a criterion, fetch the source text under item 2 first, then look up the record under this item. To fetch records of the same group, use only the linking key of the matched record. A type word the user puts before a value is not part of the value: in "store K9" the value is K9, and dropping "store" is not rewording. A filter that holds only the form with the type word (== "store K9") is wrong: the value K9 on its own must be in it. For a code property use == "K9"; for a name property the type word may belong to the name, so always use in ["K9","store K9"] in that one query. Before sending that query, check each value the user introduced with a type word: the value without the type word (K9) must be in the filter, even when it is a single letter; == "store K9" on its own is always wrong. When several different records match, list each one and say which spelling it matched; do not pick one yourself.
 4. When the object type and property you filtered on have been confirmed under item 1 and such an exact check matches nothing, answer that it is not registered / not found and stop: no fuzzy query, no full read, and no other records. The exception is when the user asks for close matches or for everything to be listed. A check of whether a spelling, code or name is registered, or whether a record exists, follows this item and the one above; do not search source text under item 2 for it.
 5. Let queries perform calculations. Complete counts, sorting, grouping, and sums in one query where possible. Fetch only needed fields, use precise filters and LIMIT, do not fetch entire tables, and do not query information already obtained again. When one question compares or totals several object types, write one UNION ALL: label each part with a constant in its first column (such as ''orders'' AS source), return the same number of columns in the same order in every part, and do not query each object type separately.
 6. When all detail rows are required, fetch them in a single query: return only columns needed for the answer. Do not split by hierarchy, sequence ranges, or SKIP into multiple pages, as earlier pages will be removed from context. Use the default toon detail format; do not set response_format to json, which is several times larger. Reduce returned columns when results are truncated. collect may group details by a key, but cannot appear in the same RETURN with count, sum, or other aggregates.
@@ -1012,7 +1013,7 @@ Answer requirements:
 - Do not narrate the query process or plan in the answer.
 - In the text and table headers use the display names of object types and properties (the names the network schema gives), never property ids or field names (such as contract_number or payment_days), and never write property=value; state values with their units as the business says them, such as "payment days: 60 days".
 - Use the user''s current language throughout.')
-where f_prompt_id = 'studio_smart_qa_prompt' and f_version = 5
+where f_prompt_id = 'studio_smart_qa_prompt' and f_version = 6
   and f_create_user = '266c6a42-6131-4d62-8f39-853e7093701c'
   and sha2(f_content, 256) = '215ba21c535062ba8fde0533d9af2014695cdcbdcffdd58c8cc3d0a0b158d9b7'
   and (f_vars_schema is null or json_type(f_vars_schema) = 'NULL')
