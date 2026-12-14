@@ -161,7 +161,7 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 		interfaces.SYSTEM_PROPERTY_INSTANCE_IDENTITY,
 		interfaces.SYSTEM_PROPERTY_DISPLAY,
 	}
-	objects, err := ots.GetObjectsByObjectTypeID(ctx, query)
+	objects, err := ots.getObjectPage(ctx, query, objectReadSample)
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +169,13 @@ func (ots *objectTypeService) GetObjectTypeSampleData(ctx context.Context,
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable,
 			oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed)
 	}
+	entries := objects.Datas
+	if len(entries) > query.Limit {
+		entries = entries[:query.Limit]
+	}
 	result := &interfaces.ObjectTypeSampleData{
 		Columns:              []*interfaces.ObjectTypeSampleDataColumn{},
-		Entries:              objects.Datas,
+		Entries:              entries,
 		Name:                 objects.ObjectType.OTName,
 		TotalCount:           objects.TotalCount,
 		Paging:               objects.Paging,
@@ -198,6 +202,7 @@ type objectReadMode uint8
 const (
 	objectReadPage objectReadMode = iota
 	objectReadFullScan
+	objectReadSample
 )
 
 type objectScan struct {
@@ -207,6 +212,11 @@ type objectScan struct {
 
 func (ots *objectTypeService) GetObjectsByObjectTypeID(ctx context.Context,
 	query *interfaces.ObjectQueryBaseOnObjectType) (interfaces.Objects, error) {
+	return ots.getObjectPage(ctx, query, objectReadPage)
+}
+
+func (ots *objectTypeService) getObjectPage(ctx context.Context,
+	query *interfaces.ObjectQueryBaseOnObjectType, readMode objectReadMode) (interfaces.Objects, error) {
 	if query != nil {
 		mode := interfaces.ResourceDataPagingModeSingle
 		if query.PagingMode != nil {
@@ -223,7 +233,7 @@ func (ots *objectTypeService) GetObjectsByObjectTypeID(ctx context.Context,
 				WithErrorDetails("paging_mode cursor is required when a cursor is supplied")
 		}
 	}
-	return ots.getObjectsByObjectTypeID(ctx, query, objectReadPage, nil, nil)
+	return ots.getObjectsByObjectTypeID(ctx, query, readMode, nil, nil)
 }
 
 // StreamObjectsByObjectTypeID maps and authorizes each Vega-managed batch
@@ -1075,13 +1085,13 @@ func (ots *objectTypeService) queryResourcePage(ctx context.Context, resourceID 
 	query *interfaces.ObjectQueryBaseOnObjectType, params *interfaces.ResourceDataQueryParams,
 	pagingMode interfaces.ResourceDataPagingMode, stable bool, mode objectReadMode) (*interfaces.DatasetQueryResponse, bool, error) {
 	cursorMode := pagingMode == interfaces.ResourceDataPagingModeCursor
-	if query.ResourceCursor != "" && (cursorMode || mode != objectReadPage) {
+	if query.ResourceCursor != "" && (cursorMode || mode == objectReadFullScan) {
 		resp, err := ots.vba.QueryResourceData(ctx, resourceID, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.ResourceDataPagingRequest{Cursor: query.ResourceCursor},
 		})
 		return resp, true, err
 	}
-	if cursorMode || mode != objectReadPage && stable {
+	if cursorMode || mode == objectReadFullScan && stable {
 		keepAlive := continuousScanCursorTTL
 		if cursorMode {
 			keepAlive = queryCursorTTL
@@ -1106,7 +1116,27 @@ func (ots *objectTypeService) queryResourcePage(ctx context.Context, resourceID 
 		Mode: interfaces.ResourceDataPagingModeSingle, Limit: query.Limit, Offset: query.Offset,
 	}
 	resp, err := ots.vba.QueryResourceData(ctx, resourceID, &singleParams)
+	if mode == objectReadSample && query.Offset == 0 && isAPISamplePagingRejection(err) {
+		// Let Vega use the API's own paging rule. The sample still caps the
+		// returned rows at the requested size.
+		singleParams.Paging.Limit = 0
+		resp, err = ots.vba.QueryResourceData(ctx, resourceID, &singleParams)
+	}
 	return resp, false, err
+}
+
+func isAPISamplePagingRejection(err error) bool {
+	downstream, ok := interfaces.AsVegaDownstreamError(err)
+	if !ok || downstream.StatusCode != http.StatusBadRequest ||
+		downstream.ErrorCode != "VegaBackend.Query.InvalidParameter" || downstream.Metadata["stage"] != "request" {
+		return false
+	}
+	switch downstream.Details {
+	case "this API Resource does not support paging", "API paging limit exceeds the Resource maximum":
+		return true
+	default:
+		return false
+	}
 }
 
 func isCursorPagingUnsupported(err error) bool {
