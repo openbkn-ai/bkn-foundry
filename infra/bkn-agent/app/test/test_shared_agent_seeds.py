@@ -4446,7 +4446,9 @@ SMART_QA_DEFAULT_RULES = {
         "先按第 2 条取原文，再按本条查记录",
         "命中多条不同记录时分别列出，并说明各按哪种写法命中，不自行选一条",
         "过滤用的对象类和属性已按第 1 条确认、上述精确核对零命中时",
-        "过滤值里必须有去掉类别词后的原值 K9，绝不能只用带类别词的写法过滤",
+        "过滤值里必须有去掉类别词后的原值 K9",
+        "绝不能只用带类别词的写法过滤",
+        "类别词照用户原文、不翻译",
         "就回答“未登记/未找到”并停止",
         "只有统计类问题原因不清楚时最多再查一次",
         "依据只写实际执行过的查询用到的对象和条件",
@@ -4461,8 +4463,9 @@ SMART_QA_DEFAULT_RULES = {
         "list each one and say which spelling it matched; do not pick one yourself",
         "confirmed under item 1 and such an exact check matches nothing",
         "A type word the user puts before a value is not part of the value",
-        "the value K9 on its own must be in it",
         "even when it is a single letter",
+        '== "store K9" on its own is always wrong',
+        "A stored name may also capitalize the type word",
         "answer that it is not registered / not found and stop",
         "only for a statistics question whose cause is unclear, query at most once more",
         "names only the objects and conditions of queries you actually ran",
@@ -4614,16 +4617,17 @@ def test_smart_qa_english_values_v6_matches_fresh_and_preserves_history(start, c
         assert snapshot(db) == before
 
 
-def test_smart_qa_english_values_v6_changes_only_the_english_lookup_rule():
+def test_smart_qa_english_values_v6_changes_only_the_lookup_rule():
     with database() as db:
         qa_v5_state(db, "installed")
         apply(db, SMART_QA_V6)
         row = qa_prompt_version(db, 6)
         bodies = json.loads(row["f_localized_content"])
-    assert row["f_content"] == bodies["zh-CN"] == SMART_QA_V5_BODIES["zh-CN"]
-    old, new = SMART_QA_V5_BODIES["en-US"].splitlines(), bodies["en-US"].splitlines()
-    assert len(old) == len(new)
-    assert [line[:2] for line, changed in zip(old, new) if line != changed] == ["3."]
+    assert row["f_content"] == bodies["zh-CN"]
+    for language, body in SMART_QA_V5_BODIES.items():
+        old, new = body.splitlines(), bodies[language].splitlines()
+        assert len(old) == len(new)
+        assert [line[:2] for line, changed in zip(old, new) if line != changed] == ["3."]
 
 
 def test_smart_qa_english_values_v6_leaves_a_fresh_install_alone():
