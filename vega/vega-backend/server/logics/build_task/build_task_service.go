@@ -20,6 +20,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"go.opentelemetry.io/otel/codes"
@@ -36,6 +37,7 @@ import (
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/tasknotify"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/user_mgmt"
 )
 
@@ -59,6 +61,7 @@ type buildTaskService struct {
 	mfs        interfaces.ModelFactoryService
 	rs         interfaces.ResourceService
 	ums        interfaces.UserMgmtService
+	np         notify.Publisher
 
 	dispatchCh chan struct{}
 }
@@ -81,6 +84,7 @@ func NewBuildTaskService(appSetting *common.AppSetting, rs interfaces.ResourceSe
 			mfs:        model_factory.NewModelFactoryService(appSetting),
 			rs:         rs,
 			ums:        user_mgmt.NewUserMgmtService(appSetting),
+			np:         logics.NP,
 
 			dispatchCh: make(chan struct{}, buildTaskDispatchBuffer),
 		}
@@ -681,7 +685,11 @@ func (bts *buildTaskService) InternalMarkFailed(ctx context.Context, tx *sql.Tx,
 	if len(allowedStatuses) == 0 {
 		allowedStatuses = activeBuildTaskStatuses
 	}
-	return bts.bta.MarkFailed(ctx, tx, id, detail, allowedStatuses, time.Now().UnixMilli())
+	changed, err := bts.bta.MarkFailed(ctx, tx, id, detail, allowedStatuses, time.Now().UnixMilli())
+	if err == nil && changed && tx == nil {
+		bts.InternalNotifyFinished(ctx, id)
+	}
+	return changed, err
 }
 
 func (bts *buildTaskService) InternalMarkCancelled(ctx context.Context, tx *sql.Tx, id, detail string) (bool, error) {
@@ -705,7 +713,48 @@ func (bts *buildTaskService) InternalMarkCompleted(ctx context.Context, tx *sql.
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "BuildTaskService.InternalMarkCompleted")
 	defer span.End()
 
-	return bts.bta.MarkCompleted(ctx, tx, id, time.Now().UnixMilli())
+	changed, err := bts.bta.MarkCompleted(ctx, tx, id, time.Now().UnixMilli())
+	if err == nil && changed && tx == nil {
+		bts.InternalNotifyFinished(ctx, id)
+	}
+	return changed, err
+}
+
+// InternalNotifyFinished tells the task's creator that it completed or
+// failed, as tasknotify's rules say. The mark functions call it themselves
+// when they run without a transaction; a caller that passes one calls it
+// after the commit. It does nothing while notifications are off.
+func (bts *buildTaskService) InternalNotifyFinished(ctx context.Context, id string) {
+	if bts.np == nil {
+		return
+	}
+	task, err := bts.bta.GetByID(ctx, id)
+	if err != nil || task == nil {
+		logger.Warnf("skip notification for build task %s: %v", id, err)
+		return
+	}
+	// A keys build follows writes to the data, such as an action's: it is
+	// the system keeping the index in step, retried by its caller, and
+	// nobody started it in the task management page.
+	if task.ExecuteType == interfaces.BuildTaskExecuteTypeKeys {
+		return
+	}
+	notice := tasknotify.Task{ID: task.ID, Status: task.Status, TriggerType: task.TriggerType,
+		FinishTime: task.FinishTime, Creator: task.Creator}
+	if _, ok := tasknotify.Notification(tasknotify.BuildTask, notice); !ok {
+		return
+	}
+	if resources, err := bts.rs.InternalGetByIDs(ctx, []string{task.ResourceID}); err == nil {
+		if resource := resources[task.ResourceID]; resource != nil {
+			notice.ResourceName = resource.Name
+		}
+	}
+	if catalogs, err := bts.cs.InternalGetByIDs(ctx, []string{task.CatalogID}); err == nil {
+		if catalog := catalogs[task.CatalogID]; catalog != nil {
+			notice.CatalogName = catalog.Name
+		}
+	}
+	tasknotify.Publish(ctx, bts.np, tasknotify.BuildTask, notice)
 }
 
 // populateBuildTaskReferences 补齐任务当前关联的资源、目录和计划名称。

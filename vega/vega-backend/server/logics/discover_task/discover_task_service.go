@@ -18,6 +18,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"go.opentelemetry.io/otel/codes"
@@ -30,6 +31,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/tasknotify"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/user_mgmt"
 )
 
@@ -47,6 +49,7 @@ type discoverTaskService struct {
 	dta        interfaces.DiscoverTaskAccess
 	rs         interfaces.ResourceService
 	ums        interfaces.UserMgmtService
+	np         notify.Publisher
 
 	dispatchCh chan struct{}
 }
@@ -61,6 +64,7 @@ func NewDiscoverTaskService(appSetting *common.AppSetting) interfaces.DiscoverTa
 			dta:        logics.DTA,
 			rs:         resource.NewResourceService(appSetting, dataset.NewDatasetService(appSetting)),
 			ums:        user_mgmt.NewUserMgmtService(appSetting),
+			np:         logics.NP,
 
 			dispatchCh: make(chan struct{}, discoverTaskDispatchBuffer),
 		}
@@ -447,14 +451,53 @@ func (dts *discoverTaskService) InternalMarkFailed(ctx context.Context, id strin
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "DiscoverTaskService.InternalMarkFailed")
 	defer span.End()
 
-	return dts.dta.MarkFailed(ctx, id, message, time.Now().UnixMilli())
+	changed, err := dts.dta.MarkFailed(ctx, id, message, time.Now().UnixMilli())
+	if err == nil && changed {
+		dts.notifyFinished(ctx, id)
+	}
+	return changed, err
 }
 
 func (dts *discoverTaskService) InternalMarkCompleted(ctx context.Context, id string, result *interfaces.DiscoverResult) (bool, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "DiscoverTaskService.InternalMarkCompleted")
 	defer span.End()
 
-	return dts.dta.MarkCompleted(ctx, id, result, time.Now().UnixMilli())
+	changed, err := dts.dta.MarkCompleted(ctx, id, result, time.Now().UnixMilli())
+	if err == nil && changed {
+		dts.notifyFinished(ctx, id)
+	}
+	return changed, err
+}
+
+// notifyFinished tells the task's creator that it completed or failed, as
+// tasknotify's rules say.
+func (dts *discoverTaskService) notifyFinished(ctx context.Context, id string) {
+	if dts.np == nil {
+		return
+	}
+	task, err := dts.dta.GetByID(ctx, id)
+	if err != nil || task == nil {
+		logger.Warnf("skip notification for discover task %s: %v", id, err)
+		return
+	}
+	notice := tasknotify.Task{ID: task.ID, Status: task.Status, TriggerType: task.TriggerType,
+		FinishTime: task.FinishTime, Creator: task.Creator}
+	if _, ok := tasknotify.Notification(tasknotify.DiscoverTask, notice); !ok {
+		return
+	}
+	if task.ResourceID != "" {
+		if resources, err := dts.rs.InternalGetByIDs(ctx, []string{task.ResourceID}); err == nil {
+			if resource := resources[task.ResourceID]; resource != nil {
+				notice.ResourceName = resource.Name
+			}
+		}
+	}
+	if catalogs, err := dts.cs.InternalGetByIDs(ctx, []string{task.CatalogID}); err == nil {
+		if catalog := catalogs[task.CatalogID]; catalog != nil {
+			notice.CatalogName = catalog.Name
+		}
+	}
+	tasknotify.Publish(ctx, dts.np, tasknotify.DiscoverTask, notice)
 }
 
 // Delete atomically deletes discover tasks by IDs after pre-validating existence and status.
