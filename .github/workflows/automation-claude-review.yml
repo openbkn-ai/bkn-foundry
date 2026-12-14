@@ -55,6 +55,7 @@ on:
       - '.github/actions/**'
       - '.github/workflows/**'
       - 'adp/**'
+      - 'bkn-notify/**'
       - 'bkn-safe/**'
       - 'bkn-trace/**'
       - 'comm-go/**'
