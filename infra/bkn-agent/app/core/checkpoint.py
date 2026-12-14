@@ -43,6 +43,10 @@ async def open_checkpointer():
     # picks the server-side default collation for that charset, and SET NAMES
     # alone does not cover it. character_set_collations (MariaDB 11.2+) pins the
     # session default for utf8mb4 to utf8mb4_unicode_ci as well.
+    #
+    # group_concat_max_len: the saver reads a thread's blobs through
+    # JSON_ARRAYAGG, which MariaDB cuts at this length (1 MiB by default) with
+    # only a warning, so a long tool loop's checkpoint came back as broken JSON.
     async with aiomysql.connect(
         host=config.RDS_HOST,
         port=config.RDS_PORT,
@@ -53,7 +57,8 @@ async def open_checkpointer():
         charset="utf8mb4",
         init_command=(
             "SET SESSION character_set_collations='utf8mb4=utf8mb4_unicode_ci', "
-            "collation_connection='utf8mb4_unicode_ci'"
+            "collation_connection='utf8mb4_unicode_ci', "
+            "group_concat_max_len=@@max_allowed_packet"
         ),
     ) as conn:
         saver = AIOMySQLSaver(conn=conn)

@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- A long tool loop no longer ends with an empty answer on MariaDB, and its thread's history stays readable: the checkpointer raises the session's `group_concat_max_len` to `max_allowed_packet`. MariaDB cut the checkpoint read at 1 MiB, so a turn of 60 to 80 tool calls came back as broken JSON; threads already stored that way read again (#3544).
 - A what-if stage whose AI answers in words, with no path handed in (plan) or no model tried yet (build), is told to call its tool and goes on, twice at most, instead of failing at once with "AI 未提交分析路径" / "AI 未提交模型". A build that has tried a model ends on words as before, keeping that model.
 - A what-if model's `params` written as JSON text (the list, or a parameter in it) is read as what it holds, instead of going back as "参数名「」须为简短的标识符"; a parameter that is no object or names none is said by its position ("第 2 个参数……").
 - A what-if model's per-object way that changes nothing on the first object its step lists is tried on the next ones (3 objects at most) before it goes back to the AI as changing nothing: the first may be one another parameter changes already (a goal one parameter takes off, set by another to be taken off) or one the data gives no difference for (a product with nothing scheduled, set to cancel only what is not scheduled).
