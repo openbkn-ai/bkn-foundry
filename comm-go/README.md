@@ -94,6 +94,9 @@ grep -rlE 'openbkn-ai/bkn-foundry/comm-go v[0-9]' --include=go.mod . | xargs -n1
 - `knversion` —— bkn-backend 因请求里的知识网络版本而拒绝时使用的 7 个错误码及其文案。
   经 bkn-backend 读取的服务（如 Context Loader）和 bkn-backend 的查询路由原样返回这些错误码；错误码在一个进程里
   只能登记一次，所以由这里统一登记，各服务引用，不再各自声明。
+- `notify` —— 向 bkn-notify 发布站内通知、关闭提醒的客户端。`BKN_NOTIFY_URL` 为空时什么都不做；
+  字段在本地校验后入队立即返回，后台发送，失败重试后丢弃并在日志中计数。单元测试用 `Recorder`。
+  通知类型与参数见 `docs/api/bkn-notify/kinds.md`。
 - 其余（`audit` `common` `crypto` `db` `hydra` `i18n` `logger` `middleware`
   `mq` `otel` `rest`）为回迁前既有的基础设施封装。
 - `rest` 的出向 HTTPS（`NewHTTPClient*`、`NewOpenSearchClient*`）按环境变量决定是否校验证书：
