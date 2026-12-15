@@ -4465,7 +4465,7 @@ SMART_QA_DEFAULT_RULES = {
         "A type word the user puts before a value is not part of the value",
         "even when it is a single letter",
         '== "store K9" on its own is always wrong',
-        "A stored name may also capitalize the type word",
+        'in ["K9","store K9","Store K9"]',
         "answer that it is not registered / not found and stop",
         "only for a statistics question whose cause is unclear, query at most once more",
         "names only the objects and conditions of queries you actually ran",
