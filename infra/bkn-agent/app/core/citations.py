@@ -98,7 +98,7 @@ class CitationCollector:
                         node.get("object_type_id"),
                         tool_call_id,
                         node.get("properties"),
-                        node.get("unique_identities"),
+                        _node_identity(node),
                     )
         else:
             object_type_id = (args or {}).get("ot_id")
@@ -217,6 +217,15 @@ def structured_body(message) -> dict | None:
         if isinstance(parsed, dict):
             return parsed
     return None
+
+
+def _node_identity(node: dict):
+    """A search_instance node's identity. unique_identities is often empty on
+    this path; the identity then sits in the properties, where
+    query_object_instance rows carry it too."""
+    properties = node.get("properties")
+    fallback = properties.get("_instance_identity") if isinstance(properties, dict) else None
+    return node.get("unique_identities") or fallback
 
 
 def _list(value) -> list:

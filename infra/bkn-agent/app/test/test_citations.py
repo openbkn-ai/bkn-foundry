@@ -230,6 +230,25 @@ def test_the_forms_the_smart_qa_prompt_asks_for_are_cited():
     assert shared.build("依据原料进厂检验规范原文块 p1b3。") == []
 
 
+def test_a_block_read_by_both_tools_is_cited_once():
+    """search_instance often leaves unique_identities empty and carries the
+    identity in the properties, as query_object_instance rows do."""
+    row = {**block("FC-3.2"), "_instance_identity": {"id": "r-1"}}
+    found = search_result(row)
+    del found["nodes"][0]["unique_identities"]
+    c = collector(
+        ("search_instance", "s-1", {}, tool_message("search_instance", "s-1", found)),
+        (
+            "query_object_instance",
+            "q-1",
+            {"ot_id": CLAUSE},
+            tool_message("query_object_instance", "q-1", {"datas": [row]}),
+        ),
+    )
+
+    assert [item["tool_call_id"] for item in c.build("见 FC-3.2。")] == ["s-1"]
+
+
 def test_blocks_differing_in_chunk_or_identity_are_not_collapsed():
     rows = [block("FC-3.2", chunk_id="c-1"), block("FC-3.2", chunk_id="c-2")]
     by_identity = {
