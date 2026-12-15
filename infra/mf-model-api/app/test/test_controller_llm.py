@@ -40,7 +40,8 @@ class TestUsedModelOpenai:
             "f_model": "gpt-3.5-turbo",
             "f_model_config": '{"api_url": "http://test.com", "api_model": "gpt-3.5-turbo", "api_key": "test_key"}',
             "f_max_model_len": 4096,
-            "f_quota": False
+            "f_quota": False,
+            "f_model_type": "llm",
         }]
 
     @pytest.mark.asyncio
@@ -174,6 +175,32 @@ class TestUsedModelOpenai:
 
         assert result.status_code == 200
         assert mock_client.call_args.kwargs["thinking_mode"] == "disabled"
+
+    @pytest.mark.asyncio
+    async def test_public_route_forwards_valid_thinking_mode_to_generic_provider(self, valid_request, mock_model_data):
+        """A browser's own call, through the public route, chooses whether the model thinks too."""
+        model_data = [dict(mock_model_data[0], f_model_series="deepseek")]
+        mock_redis = AsyncMock()
+        mock_redis.get_str = AsyncMock(return_value=json.dumps(model_data))
+        mock_redis.set_str = AsyncMock()
+        mock_response = {"choices": [{"message": {"content": "{}"}}], "usage": {"total_tokens": 10}}
+
+        with patch('app.controller.llm_controller.get_redis_util', return_value=mock_redis):
+            with patch('app.controller.llm_controller.llm_model_dao.get_data_from_model_list_by_name_id', return_value=model_data):
+                with patch('app.controller.llm_controller.permission_manager.check_single_permission', AsyncMock(return_value=True)):
+                    with patch('app.utils.llm_utils.OtherClient') as mock_client:
+                        mock_client.return_value.chat_completion = AsyncMock(return_value=mock_response)
+                        result = await used_model_openai(
+                            valid_request,
+                            "user1",
+                            "zh",
+                            "test",
+                            {"x-bkn-model-thinking-mode": "enabled"},
+                            private=False,
+                        )
+
+        assert result.status_code == 200
+        assert mock_client.call_args.kwargs["thinking_mode"] == "enabled"
 
     @pytest.mark.asyncio
     async def test_claude_model_ignores_generic_thinking_mode(self, valid_request, mock_model_data):

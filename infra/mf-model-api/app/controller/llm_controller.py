@@ -33,8 +33,9 @@ def envelope_error_response(envelope, status, headers=None):
 
 
 async def used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
+    # The caller's own choice for this call, on either face: whether the model thinks it through.
     thinking_mode = ""
-    if private and trace_headers:
+    if trace_headers:
         candidate = str(trace_headers.get("x-bkn-model-thinking-mode", "")).strip().lower()
         if candidate in {"enabled", "disabled"}:
             thinking_mode = candidate
