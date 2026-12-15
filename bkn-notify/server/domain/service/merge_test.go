@@ -419,6 +419,16 @@ func TestCloseOfHiddenAndVisibleKeys(t *testing.T) {
 		if summary := counts(t, svc, "u1"); summary.Unread != 1 {
 			t.Fatalf("summary: %+v", summary)
 		}
+		// Nor does it break the count: the next occurrence still merges
+		// with the unread r1, leaving one unread notification.
+		mustPublish(t, svc, occurrence("r3", "u1"))
+		entries = visible(t, svc, "u1")
+		if got := repeatCounts(entries); !sameInts(got, []int{2, 1}) {
+			t.Fatalf("after the closed publication: %v", got)
+		}
+		if summary := counts(t, svc, "u1"); summary.Unread != 1 {
+			t.Fatalf("summary after r3: %+v", summary)
+		}
 	})
 }
 

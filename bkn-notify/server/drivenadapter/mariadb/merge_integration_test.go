@@ -241,15 +241,20 @@ func TestCloseOfHiddenAndVisibleKeys(t *testing.T) {
 	if counts := visibleCounts(t, svc, "u1"); counts != "[1 3]" {
 		t.Fatalf("after closing the visible key: %s", counts)
 	}
-	// A key closed before it is published is written closed and starts its
-	// own count, leaving the unread one visible.
+	// A key closed before it is published is written closed and stays out
+	// of the count, leaving the unread one visible.
 	closeRun("5")
 	mustPublish(t, svc, occurrence("5", "u1"))
 	if counts := visibleCounts(t, svc, "u1"); counts != "[1 1 3]" {
 		t.Fatalf("after a closed publication: %s", counts)
 	}
-	// Republishing a hidden key is a duplicate.
+	// The next occurrence still merges with the unread one, not the closed
+	// one written after it.
 	mustPublish(t, svc, occurrence("6", "u1"))
+	if counts := visibleCounts(t, svc, "u1"); counts != "[2 1 3]" {
+		t.Fatalf("after the occurrence following a closed publication: %s", counts)
+	}
+	// Republishing a hidden key is a duplicate.
 	if got := mustPublish(t, svc, occurrence("4", "u1")); got != (entity.PublishResult{Duplicates: 1}) {
 		t.Fatalf("republish of a hidden key: %+v", got)
 	}

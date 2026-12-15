@@ -84,8 +84,10 @@ func (s *Service) trashRetention() time.Duration {
 // A new notification merges with the recipient's newest one under the same
 // merge key (entity.MergeKey) while that one takes repeats
 // (Notification.TakesRepeat): it counts one repeat more, and the older one is
-// hidden behind it. A notification written closed starts its own count, as
-// it is read from the start and would otherwise hide an unread one.
+// hidden behind it. A notification written closed stays out of the count
+// altogether: it is read from the start and would otherwise hide an unread
+// one, and as the newest one it would keep the next occurrence from merging
+// with that unread one.
 func (s *Service) Publish(ctx context.Context, publication entity.Publication) (entity.PublishResult, error) {
 	if err := publication.Validate(); err != nil {
 		return entity.PublishResult{}, err
@@ -112,13 +114,17 @@ func (s *Service) Publish(ctx context.Context, publication entity.Publication) (
 		// One order for every lock a publish takes per recipient, so two
 		// publishes of one merge key cannot wait for each other in a cycle.
 		slices.Sort(fresh)
+		closed := tx.ClosedAt() != nil
+		rowMergeKey := mergeKey
+		if closed {
+			rowMergeKey = ""
+		}
 		var latest map[string]entity.Notification
-		if mergeKey != "" && len(fresh) > 0 {
-			if latest, err = tx.LockLatest(ctx, mergeKey, fresh, expireAt); err != nil {
+		if rowMergeKey != "" && len(fresh) > 0 {
+			if latest, err = tx.LockLatest(ctx, rowMergeKey, fresh, expireAt); err != nil {
 				return err
 			}
 		}
-		closed := tx.ClosedAt() != nil
 		notifications := make([]entity.Notification, 0, len(fresh))
 		previous := make(map[string]uint64, len(latest))
 		for _, recipient := range fresh {
@@ -132,7 +138,7 @@ func (s *Service) Publish(ctx context.Context, publication entity.Publication) (
 				Link:          publication.Link,
 				Actions:       publication.Actions,
 				TodoReminder:  publication.TodoReminder,
-				MergeKey:      mergeKey,
+				MergeKey:      rowMergeKey,
 				RepeatCount:   1,
 				CreatedAt:     now,
 				ExpireAt:      expireAt,

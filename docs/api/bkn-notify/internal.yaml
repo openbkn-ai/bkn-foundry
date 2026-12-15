@@ -38,7 +38,8 @@ paths:
         stay stored, each under its own dedup key, so dedup and close work as
         before; the user sees only the newest one, with `repeat_count` one
         higher. A todo reminder, or a notification written closed, never
-        merges. Put the object's id in the link so that distinct events never
+        merges; one written closed is also left out of the count, so the next
+        occurrence still merges with the unread one before it. Put the object's id in the link so that distinct events never
         share a fallback title and link; kinds.md lists the kinds that do not.
       requestBody:
         required: true
