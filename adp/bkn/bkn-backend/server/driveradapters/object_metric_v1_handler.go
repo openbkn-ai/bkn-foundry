@@ -48,7 +48,7 @@ func RegisterObjectMetricRoutes(
 	}
 	public := engine.Group("/api/bkn-backend/v1")
 	internal := engine.Group("/api/bkn-backend/in/v1")
-	public.Use(rest.PrivateNoCacheMiddleware())
+	public.Use(rest.PrivateNoCacheMiddleware(), handler.finishDirectWrites())
 	internal.Use(rest.PrivateNoCacheMiddleware())
 	if entitlementMiddleware != nil {
 		public.Use(entitlementMiddleware)

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -20,10 +21,65 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 	"go.uber.org/mock/gomock"
 
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	bmock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
+
+func TestObjectMetricRoutesFinishDirectWrites(t *testing.T) {
+	restoreGin := setGinMode()
+	defer restoreGin()
+
+	for _, tc := range []struct {
+		name          string
+		query         string
+		status        int
+		wantPublishes int
+		wantRevision  string
+	}{
+		{name: "direct", status: http.StatusCreated, wantPublishes: 1, wantRevision: "7"},
+		{name: "explicit draft", query: "?branch=draft", status: http.StatusCreated, wantRevision: "7"},
+		{name: "validation error", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := &publishingVersions{}
+			original := logics.KNVS
+			logics.KNVS = versions
+			t.Cleanup(func() { logics.KNVS = original })
+
+			engine := gin.New()
+			// Simulate a handler reply inside the registered route, without OAuth or storage.
+			RegisterObjectMetricRoutes(engine, &common.AppSetting{}, nil, func(c *gin.Context) {
+				defer c.Abort()
+				ctx := c.Request.Context()
+				handler := &restHandler{kvs: versions}
+				if _, ok := handler.writeBranch(&ctx, c, c.Param("kn_id")); !ok {
+					return
+				}
+				if tc.status == http.StatusCreated {
+					write := logics.DraftWriteFrom(ctx)
+					write.Written, write.Revision = true, 7
+				}
+				c.JSON(tc.status, gin.H{"status": tc.status})
+			})
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
+				"/api/bkn-backend/v1/knowledge-networks/kn1/object-metrics"+tc.query, nil))
+
+			if response.Code != tc.status || response.Body.String() != fmt.Sprintf(`{"status":%d}`, tc.status) {
+				t.Errorf("response = %d %q, want status %d and JSON body", response.Code, response.Body.String(), tc.status)
+			}
+			if got := response.Header().Get("X-Kn-Draft-Revision"); got != tc.wantRevision {
+				t.Errorf("X-Kn-Draft-Revision = %q, want %q", got, tc.wantRevision)
+			}
+			if got := len(versions.published); got != tc.wantPublishes {
+				t.Errorf("published %d times, want %d", got, tc.wantPublishes)
+			}
+		})
+	}
+}
 
 func TestBindObjectMetricDefinitionPreservesExactLiterals(t *testing.T) {
 	gin.SetMode(gin.TestMode)
