@@ -80,7 +80,14 @@ SMART_QA_V4 = MIGRATIONS / "0.3.0/04-studio-smart-qa-nulls-and-units-v4.sql"
 SMART_QA_V5 = MIGRATIONS / "0.3.0/05-studio-smart-qa-exact-values-and-sources-v5.sql"
 # Studio smart Q&A v6: the English body says a type word is not part of the value.
 SMART_QA_V6 = MIGRATIONS / "0.3.0/06-studio-smart-qa-english-literal-values-v6.sql"
-# The official v5 bodies, which a fresh install no longer seeds once v6 is the default.
+# Studio smart Q&A v7: the zh-CN body checks each typed value before the lookup query is sent.
+SMART_QA_V7 = MIGRATIONS / "0.3.0/07-studio-smart-qa-typed-value-check-v7.sql"
+# The official v6 bodies, which a fresh install no longer seeds once v7 is the default.
+SMART_QA_V6_BODIES = {
+    language: (Path(__file__).parents[1] / "testdata" / f"studio_smart_qa_v6_{language}.txt").read_text(encoding="utf-8").rstrip("\n")
+    for language in ("zh-CN", "en-US")
+}
+# The official v5 bodies.
 SMART_QA_V5_BODIES = {
     language: (Path(__file__).parents[1] / "testdata" / f"studio_smart_qa_v5_{language}.txt").read_text(encoding="utf-8").rstrip("\n")
     for language in ("zh-CN", "en-US")
@@ -375,6 +382,7 @@ def test_fresh_install_and_upgrade_have_identical_defaults_and_preserve_upgrade_
         apply(upgraded, SMART_QA_V4)
         apply(upgraded, SMART_QA_V5)
         apply(upgraded, SMART_QA_V6)
+        apply(upgraded, SMART_QA_V7)
         # Fresh installs initialize current defaults directly; upgrades retain
         # historical Prompt/Agent versions while resolving the same defaults.
         # An upgrade keeps the Agents an edition now seeds; the core compares without them.
@@ -410,7 +418,7 @@ def test_fresh_install_and_upgrade_have_identical_defaults_and_preserve_upgrade_
         )
         assert versions["resource-semantic-understanding-prompt"] == 7
         assert versions["catalog-semantic-understanding-prompt"] == 2
-        assert versions["studio_smart_qa_prompt"] == 6
+        assert versions["studio_smart_qa_prompt"] == 7
 
 
 def test_object_metric_designer_default_is_english_and_respects_user_language():
@@ -606,7 +614,7 @@ def test_shared_migrator_selects_new_snapshot_and_all_upgrade_deltas():
                 ],
             ],
             ["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]],
-            ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6)]],
+            ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7)]],
         ],
         "0.3.0",
         True,
@@ -738,12 +746,12 @@ def test_030_snapshot_is_the_022_one_with_the_task_progress_column_without_the_a
     with database() as old, database() as fresh:
         apply(old, MIGRATIONS / "0.2.2/init.sql")
         apply(fresh, MIGRATIONS / "0.3.0/init.sql")
-        # Apart from smart Q&A, which starts at the v6 body instead of the v2 one.
-        v6 = qa_prompt_version(fresh, 6)
-        old.execute("UPDATE t_agent_prompt_version SET f_version=6,f_content=?,f_localized_content=? WHERE f_prompt_id='studio_smart_qa_prompt' AND f_version=2",
-                    (v6["f_content"], v6["f_localized_content"]))
-        old.execute("UPDATE t_agent_prompt SET f_current_version=6 WHERE f_prompt_id='studio_smart_qa_prompt' AND f_current_version=2")
-        old.execute("UPDATE t_agent_version SET f_prompt_version=6 WHERE f_agent_id='studio_smart_qa' AND f_prompt_version=2")
+        # Apart from smart Q&A, which starts at the v7 body instead of the v2 one.
+        v7 = qa_prompt_version(fresh, 7)
+        old.execute("UPDATE t_agent_prompt_version SET f_version=7,f_content=?,f_localized_content=? WHERE f_prompt_id='studio_smart_qa_prompt' AND f_version=2",
+                    (v7["f_content"], v7["f_localized_content"]))
+        old.execute("UPDATE t_agent_prompt SET f_current_version=7 WHERE f_prompt_id='studio_smart_qa_prompt' AND f_current_version=2")
+        old.execute("UPDATE t_agent_version SET f_prompt_version=7 WHERE f_agent_id='studio_smart_qa' AND f_prompt_version=2")
         assert snapshot(fresh) == [core_rows(rows) for rows in snapshot(old)]
         assert {row[0] for row in snapshot(fresh)[0]} == set(CORE_BUILTIN_AGENT_IDS)
 
@@ -1430,6 +1438,7 @@ def test_current_init_only_initializes_the_latest_semantic_defaults():
                                | {s for s in statements(SMART_QA_V4) if s.startswith("update t_agent_prompt_version") and "f_localized_content" in s}
                                | {s for s in statements(SMART_QA_V5) if s.startswith("update t_agent_prompt_version") and "f_localized_content" in s}
                                | {s for s in statements(SMART_QA_V6) if s.startswith("update t_agent_prompt_version") and "f_localized_content" in s}
+                               | {s for s in statements(SMART_QA_V7) if s.startswith("update t_agent_prompt_version") and "f_localized_content" in s}
                                | set(statements(METRIC_DESIGN_LOCALE)))
     assert not any(
         re.match(r"(?i)(update|delete|alter)\b", statement)
@@ -1609,12 +1618,12 @@ def test_semantic_upgrade_versions_serialize_through_settings_api(monkeypatch):
 
 def test_installed_021_selects_only_the_022_and_030_deltas():
     _, upgrade = selected_migrations("0.2.1")
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6)]]], "0.3.0", True]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7)]]], "0.3.0", True]
 
 
 def test_installed_022_selects_only_the_030_deltas():
     _, upgrade = selected_migrations("0.2.2")
-    assert upgrade == [[["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6)]]], "0.3.0", True]
+    assert upgrade == [[["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7)]]], "0.3.0", True]
 
 
 def test_installed_030_selects_nothing_more():
@@ -4449,6 +4458,8 @@ SMART_QA_DEFAULT_RULES = {
         "过滤值里必须有去掉类别词后的原值 K9",
         "绝不能只用带类别词的写法过滤",
         "类别词照用户原文、不翻译",
+        "发这次查询前逐个核对用户用类别词引出的值",
+        "名称类属性还必须同时带上照用户原文抄的带类别词写法",
         "就回答“未登记/未找到”并停止",
         "只有统计类问题原因不清楚时最多再查一次",
         "依据只写实际执行过的查询用到的对象和条件",
@@ -4593,18 +4604,16 @@ def qa_v5_state(db, start):
 
 @pytest.mark.parametrize("crlf", [False, True])
 @pytest.mark.parametrize("start", ["upgraded", "installed"])
-def test_smart_qa_english_values_v6_matches_fresh_and_preserves_history(start, crlf):
-    with database() as db, database() as fresh:
+def test_smart_qa_english_values_v6_publishes_v6_and_preserves_history(start, crlf):
+    with database() as db:
         qa_v5_state(db, start)
         if crlf:
             with_crlf_qa_v1(db, version=5)
         old = qa_prompt_version(db, 5)
-        apply(fresh, Path(selected_migrations("0.0.0")[0][0]))
         apply(db, SMART_QA_V6)
-        assert item_from_db(db, "studio_smart_qa") == item_from_db(fresh, "studio_smart_qa")
-        new, official = qa_prompt_version(db, 6), qa_prompt_version(fresh, 6)
-        assert new["f_content"] == official["f_content"]
-        assert new["f_localized_content"] == official["f_localized_content"]
+        new = qa_prompt_version(db, 6)
+        assert new["f_content"] == SMART_QA_V6_BODIES["zh-CN"]
+        assert json.loads(new["f_localized_content"]) == SMART_QA_V6_BODIES
         assert new["f_source_language"] == "zh-CN"
         assert qa_prompt_version(db, 5) == old
         current = db.execute(
@@ -4684,7 +4693,7 @@ def test_smart_qa_english_values_v6_does_not_take_over_an_operator_version():
 def test_eval_assistant_delta_preserves_existing_defaults():
     fresh, upgrade = selected_migrations("0.2.1")
     assert fresh == [str(MIGRATIONS / "0.3.0/init.sql"), "0.3.0"]
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6)]]], "0.3.0", True]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7)]]], "0.3.0", True]
     with database() as db:
         apply(db, MIGRATIONS / "0.2.1/init.sql")
         assert db.execute("SELECT COUNT(*) FROM t_agent WHERE f_agent_id='eval_assistant'").fetchone()[0] == 0
