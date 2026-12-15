@@ -384,6 +384,26 @@ func rawQuerySourceUnsupported(status int, body []byte) bool {
 	}
 }
 
+// rawQueryUnknownColumn reports a raw query the data source refused for reading
+// a column its table does not have. vega-backend answers that and a value the
+// source will not take, such as a string compared with a date column, with the
+// same code, and tells them apart only by the detail's wording. The column the
+// detail may name is not kept: it is the statement's.
+func rawQueryUnknownColumn(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	var refusal struct {
+		ErrorCode    string `json:"error_code"`
+		ErrorDetails any    `json:"error_details"`
+	}
+	if json.Unmarshal(body, &refusal) != nil || refusal.ErrorCode != "VegaBackend.Query.InvalidParameter" {
+		return false
+	}
+	details, _ := refusal.ErrorDetails.(string)
+	return strings.HasPrefix(details, "query references an unknown column")
+}
+
 // rawQueryTimedOut reports a raw query vega-backend gave up on at the
 // statement's own timeout. vega-backend answers that with the same 500 as any
 // other failed statement and nothing in the body tells them apart, so it is
@@ -756,6 +776,8 @@ func (vba *vegaBackendAccess) RawQuery(ctx context.Context, req *interfaces.RawQ
 		kind := dependencyKindForStatus(respCode)
 		if rawQuerySourceUnsupported(respCode, respData) {
 			kind = interfaces.DependencyUnsupportedSource
+		} else if rawQueryUnknownColumn(respCode, respData) {
+			kind = interfaces.DependencyUnknownColumn
 		}
 		if rawQueryTimedOut(req, kind, elapsed) {
 			kind = interfaces.DependencyTimeout

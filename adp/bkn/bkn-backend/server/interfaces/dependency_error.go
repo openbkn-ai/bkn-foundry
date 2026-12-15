@@ -24,6 +24,9 @@ const (
 	// SQL: a resource that is not in a SQL data source, such as a dataset or
 	// an index, or resources in more than one data source.
 	DependencyUnsupportedSource DependencyErrorKind = "unsupported_source"
+	// DependencyUnknownColumn is a raw query the data source refused for
+	// reading a column its table does not have.
+	DependencyUnknownColumn DependencyErrorKind = "unknown_column"
 )
 
 // DependencyError carries only a safe machine-readable category. Raw response

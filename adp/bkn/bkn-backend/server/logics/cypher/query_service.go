@@ -1293,12 +1293,17 @@ func executionError(ctx context.Context, err error) error {
 			WithErrorDetails(localizedText)
 	}
 	if statementRejected(err) {
-		// The compiled statement only names what the model maps, so the data
-		// source refusing it as a bad request -- a column it does not have is
-		// the usual cause -- says the model and the source no longer agree.
-		// Retrying cannot help; the mapping or the resource's fields must change.
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
-			"BknBackend.Cypher.InvalidParameter.Detail.StatementRejected", nil)
+		// The data source refusing the compiled statement as a bad request is
+		// the statement's to change, not a failure to retry. A column it does not
+		// have says the model and the source no longer agree; anything else is a
+		// value or a form the source will not take, such as a string compared
+		// with a date column, and is not blamed on the mappings (openbkn-ee#1702).
+		key := "BknBackend.Cypher.InvalidParameter.Detail.StatementRejected"
+		var dependencyErr *interfaces.DependencyError
+		if errors.As(err, &dependencyErr) && dependencyErr.Kind == interfaces.DependencyUnknownColumn {
+			key = "BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing"
+		}
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), key, nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
