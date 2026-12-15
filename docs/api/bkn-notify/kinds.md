@@ -21,6 +21,17 @@ Rules for each column, from the publishing guide in the design
   whether it is a todo reminder (the item is already in the top bar's todo
   count).
 
+Repeats merge without the publisher's help: a recipient's new notification of
+the same source, kind and `fallback_title`, whose link is the same up to its
+fragment, is shown in place of their newest one while that one is unread, not
+in the trash, not closed and not a todo reminder, with a repeat count. The
+fallback title and the link, query included, are therefore what tells two
+events apart. Most publishers put the object's id in the link (a task id, a
+request id, a run id), so only occurrences about the same object merge. A kind
+whose link carries no id merges distinct events that share a title: what-if
+runs link to `/workshop`, so two runs of the same question are shown as one.
+Todo reminders never merge.
+
 | kind | Source | Trigger | Recipients | Dedup key | Params | Actions | Reminder |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `vega-backend.build_task.completed` | vega-backend | A manually started index build task completes; keys builds, which follow writes to the data, never notify | The task's creator; application accounts are skipped | `<task_id>:completed:<finish_time>` | `resource_name` required; `catalog_name` optional | `view_task`: `/task-management?tab=index-build&task_id=<task_id>` | No |

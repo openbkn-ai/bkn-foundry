@@ -2,8 +2,17 @@
 -- SPDX-License-Identifier: LicenseRef-OpenBKN
 -- Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
--- bkn-notify: in-app notifications, one row per recipient, and one dedup key
--- record per (source, dedup_key) that serialises publishing and closing.
+-- bkn-notify: in-app notifications, one row per recipient and occurrence; one
+-- dedup key record per (source, dedup_key) that serialises publishing and
+-- closing; and one merge lock record per (recipient, merge_key) that
+-- serialises the publishes that may merge into the same notification.
+--
+-- Repeated occurrences merge: a new row whose merge_key matches the
+-- recipient's newest row, while that one is unread, not deleted, not closed
+-- and not hidden, takes its repeat_count plus one, and the older row gets
+-- superseded_by set to the new row's id. Rows with superseded_by set are
+-- hidden from every view and count until they expire. merge_key is NULL for
+-- todo reminders, which never merge.
 
 USE openbkn;
 
@@ -18,6 +27,9 @@ CREATE TABLE IF NOT EXISTS bkn_notify_notification (
     link VARCHAR(1024) NULL,
     actions TEXT NULL,
     todo_reminder TINYINT(1) NOT NULL DEFAULT 0,
+    merge_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    repeat_count INT UNSIGNED NOT NULL DEFAULT 1,
+    superseded_by BIGINT UNSIGNED NULL,
     created_at DATETIME(6) NOT NULL,
     read_at DATETIME(6) NULL,
     seen_at DATETIME(6) NULL,
@@ -26,9 +38,10 @@ CREATE TABLE IF NOT EXISTS bkn_notify_notification (
     expire_at DATETIME(6) NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uq_bkn_notify_dedup (recipient_id, source, dedup_key),
-    INDEX idx_bkn_notify_inbox (recipient_id, deleted_at, id),
-    INDEX idx_bkn_notify_unread (recipient_id, read_at, deleted_at, id),
-    INDEX idx_bkn_notify_unseen (recipient_id, seen_at, deleted_at, todo_reminder),
+    INDEX idx_bkn_notify_inbox (recipient_id, deleted_at, superseded_by, id),
+    INDEX idx_bkn_notify_unread (recipient_id, read_at, deleted_at, superseded_by, id),
+    INDEX idx_bkn_notify_unseen (recipient_id, seen_at, deleted_at, superseded_by, todo_reminder),
+    INDEX idx_bkn_notify_merge (recipient_id, merge_key, id),
     INDEX idx_bkn_notify_source_key (source, dedup_key),
     INDEX idx_bkn_notify_expire (expire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -40,4 +53,12 @@ CREATE TABLE IF NOT EXISTS bkn_notify_key (
     expire_at DATETIME(6) NOT NULL,
     PRIMARY KEY (source, dedup_key),
     INDEX idx_bkn_notify_key_expire (expire_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS bkn_notify_merge_lock (
+    recipient_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    merge_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    expire_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (recipient_id, merge_key),
+    INDEX idx_bkn_notify_merge_lock_expire (expire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

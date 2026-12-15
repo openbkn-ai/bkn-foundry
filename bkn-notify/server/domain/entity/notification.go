@@ -9,9 +9,10 @@ package entity
 
 import "time"
 
-// Notification is one recipient's copy of a published notification. Its content
-// never changes after it is written; only the recipient's own states (seen,
-// read, deleted) and the publisher's close change.
+// Notification is one recipient's copy of one published occurrence. Its
+// content never changes after it is written; only the recipient's own states
+// (seen, read, deleted), the publisher's close and, when a later occurrence
+// merges into it, SupersededBy change.
 type Notification struct {
 	ID            uint64
 	RecipientID   string
@@ -23,12 +24,22 @@ type Notification struct {
 	Link          string
 	Actions       []Action
 	TodoReminder  bool
-	CreatedAt     time.Time
-	SeenAt        *time.Time
-	ReadAt        *time.Time
-	ClosedAt      *time.Time
-	DeletedAt     *time.Time
-	ExpireAt      time.Time
+	// MergeKey groups the occurrences that merge: see MergeKey. Empty for a
+	// todo reminder, which never merges.
+	MergeKey string
+	// RepeatCount is how many occurrences this notification stands for: one,
+	// or one more than the notification it superseded.
+	RepeatCount int
+	// SupersededBy is the id of the later occurrence that merged into this
+	// notification and replaced it; zero while it is visible. A superseded
+	// notification is hidden from every view and count until it expires.
+	SupersededBy uint64
+	CreatedAt    time.Time
+	SeenAt       *time.Time
+	ReadAt       *time.Time
+	ClosedAt     *time.Time
+	DeletedAt    *time.Time
+	ExpireAt     time.Time
 }
 
 // Action is a follow-up the recipient can take. It only navigates inside
@@ -121,4 +132,5 @@ type Selection struct {
 type CleanResult struct {
 	Notifications int64
 	Keys          int64
+	MergeLocks    int64
 }

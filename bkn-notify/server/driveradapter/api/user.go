@@ -18,8 +18,9 @@ import (
 )
 
 // notificationView is one notification as the recipient sees it: without the
-// recipient and the dedup key, with the id as a string so that JavaScript
-// keeps every digit.
+// recipient, the dedup key and the merge fields, with the id as a string so
+// that JavaScript keeps every digit. RepeatCount is how many occurrences it
+// stands for; a hidden notification is never shown.
 type notificationView struct {
 	ID            string            `json:"id"`
 	Source        string            `json:"source"`
@@ -29,6 +30,7 @@ type notificationView struct {
 	Link          *string           `json:"link"`
 	Actions       []entity.Action   `json:"actions"`
 	TodoReminder  bool              `json:"todo_reminder"`
+	RepeatCount   int               `json:"repeat_count"`
 	CreatedAt     string            `json:"created_at"`
 	SeenAt        *string           `json:"seen_at"`
 	ReadAt        *string           `json:"read_at"`
@@ -79,6 +81,7 @@ func view(n entity.Notification) notificationView {
 		FallbackTitle: n.FallbackTitle,
 		Actions:       n.Actions,
 		TodoReminder:  n.TodoReminder,
+		RepeatCount:   max(n.RepeatCount, 1),
 		CreatedAt:     formatTime(n.CreatedAt),
 		SeenAt:        optionalTime(n.SeenAt),
 		ReadAt:        optionalTime(n.ReadAt),

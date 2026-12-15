@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,9 +27,14 @@ import (
 const (
 	notificationTable = "bkn_notify_notification"
 	keyTable          = "bkn_notify_key"
+	mergeLockTable    = "bkn_notify_merge_lock"
 
 	columns = "id, recipient_id, source, kind, dedup_key, params, fallback_title, link, actions, " +
-		"todo_reminder, created_at, seen_at, read_at, closed_at, deleted_at, expire_at"
+		"todo_reminder, merge_key, repeat_count, superseded_by, created_at, seen_at, read_at, closed_at, " +
+		"deleted_at, expire_at"
+
+	// visible keeps the notifications no later occurrence has superseded.
+	visible = " AND superseded_by IS NULL"
 
 	// MySQL error numbers after which a whole transaction is run again once.
 	errDeadlock        = 1213
@@ -178,18 +185,145 @@ type keyTx struct {
 
 func (k *keyTx) ClosedAt() *time.Time { return k.closedAt }
 
-// Insert writes the notifications in one statement. A recipient that already
-// has the key keeps its row: "id = id" changes nothing, so the driver counts
-// that row as 0 affected and each new row as 1.
-func (k *keyTx) Insert(ctx context.Context, notifications []entity.Notification) (int, error) {
-	if len(notifications) == 0 {
-		return 0, nil
+// Existing reads which recipients already have the key. The key's row lock
+// keeps another publish from adding one until this transaction ends.
+func (k *keyTx) Existing(ctx context.Context, recipients []string) (map[string]bool, error) {
+	existing := map[string]bool{}
+	if len(recipients) == 0 {
+		return existing, nil
 	}
-	const row = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	args := []any{k.source, k.key}
+	for _, r := range recipients {
+		args = append(args, r)
+	}
+	rows, err := k.tx.QueryContext(ctx, "SELECT recipient_id FROM "+notificationTable+
+		" WHERE source = ? AND dedup_key = ? AND recipient_id IN ("+placeholders(len(recipients))+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("read existing recipients: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var recipient string
+		if err := rows.Scan(&recipient); err != nil {
+			return nil, fmt.Errorf("read existing recipients: %w", err)
+		}
+		existing[recipient] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read existing recipients: %w", err)
+	}
+	return existing, nil
+}
+
+// LockLatest serialises the publishes that may merge into one recipient's
+// notification.
+//
+// Race: two publishes of different dedup keys but the same merge key, say
+// two occurrences of a failing task sent from two replicas or two client
+// lanes, each hold only their own bkn_notify_key row. Unserialised, both
+// would read the same newest notification, both write repeat count n+1, and
+// both hide it, leaving two visible notifications; with no newest one, both
+// would start a count at one. Scope: one bkn_notify_merge_lock row per
+// (recipient, merge key). Order: the dedup key row first (WithKey), then the
+// merge lock rows in recipient order, in a single upsert, then the newest
+// notification of each recipient by ascending id; every publish takes them in
+// that order, so two publishes of one merge key wait for each other instead of
+// deadlocking. Acquired by the upsert's exclusive record lock on the primary
+// key (no gap lock is involved: the row either exists or is inserted, and a
+// second inserter of the same key waits on the first one's record); released
+// at commit or rollback.
+//
+// Whoever comes second waits on the merge lock row and, at READ COMMITTED,
+// its next statement sees what the first committed: the newest notification
+// is then the first one's new row. No other writer adds a notification
+// under a merge key without that lock, so the newest one cannot change
+// while it is held. The recipient's own operations (read, delete, restore)
+// do not take the merge lock and can change the newest notification's state
+// meanwhile, so it is read again with FOR UPDATE: the publish decides on its
+// latest committed state, and a read or delete that comes later waits for
+// the publish and then finds it hidden and leaves it alone.
+func (k *keyTx) LockLatest(ctx context.Context, mergeKey string, recipients []string, expireAt time.Time) (map[string]entity.Notification, error) {
+	latest := map[string]entity.Notification{}
+	if len(recipients) == 0 {
+		return latest, nil
+	}
+	sorted := slices.Clone(recipients)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	lockArgs := make([]any, 0, 3*len(sorted))
+	for _, r := range sorted {
+		lockArgs = append(lockArgs, r, mergeKey, expireAt)
+	}
+	if _, err := k.tx.ExecContext(ctx,
+		"INSERT INTO "+mergeLockTable+" (recipient_id, merge_key, expire_at) VALUES "+
+			strings.TrimSuffix(strings.Repeat("(?, ?, ?), ", len(sorted)), ", ")+
+			" ON DUPLICATE KEY UPDATE expire_at = GREATEST(expire_at, VALUES(expire_at))",
+		lockArgs...); err != nil {
+		return nil, fmt.Errorf("lock merge key: %w", err)
+	}
+	args := []any{mergeKey}
+	for _, r := range sorted {
+		args = append(args, r)
+	}
+	rows, err := k.tx.QueryContext(ctx, "SELECT MAX(id) FROM "+notificationTable+
+		" WHERE merge_key = ? AND recipient_id IN ("+placeholders(len(sorted))+") GROUP BY recipient_id", args...)
+	if err != nil {
+		return nil, fmt.Errorf("find newest notifications: %w", err)
+	}
+	var ids []any
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("find newest notifications: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("find newest notifications: %w", err)
+	}
+	if len(ids) == 0 {
+		return latest, nil
+	}
+	// A row purged or expired in between is simply missing: the recipient
+	// then starts a new count.
+	rows, err = k.tx.QueryContext(ctx, "SELECT "+columns+" FROM "+notificationTable+
+		" WHERE id IN ("+placeholders(len(ids))+") ORDER BY id FOR UPDATE", ids...)
+	if err != nil {
+		return nil, fmt.Errorf("lock newest notifications: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		n, err := scanNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		latest[n.RecipientID] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lock newest notifications: %w", err)
+	}
+	return latest, nil
+}
+
+// Insert writes the notifications in one statement, then reads back their
+// ids: under the key's lock, every row of the key for these recipients is
+// one this statement wrote. A recipient that already has the key keeps its
+// row: "id = id" changes nothing.
+func (k *keyTx) Insert(ctx context.Context, notifications []entity.Notification) (map[string]uint64, error) {
+	ids := map[string]uint64{}
+	if len(notifications) == 0 {
+		return ids, nil
+	}
+	const row = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 	var query strings.Builder
 	query.WriteString("INSERT INTO " + notificationTable + " (recipient_id, source, kind, dedup_key, params, " +
-		"fallback_title, link, actions, todo_reminder, created_at, seen_at, read_at, closed_at, deleted_at, expire_at) VALUES ")
-	args := make([]any, 0, len(notifications)*15)
+		"fallback_title, link, actions, todo_reminder, merge_key, repeat_count, created_at, seen_at, read_at, " +
+		"closed_at, deleted_at, expire_at) VALUES ")
+	args := make([]any, 0, len(notifications)*17)
+	recipients := make([]any, 0, len(notifications)+2)
+	recipients = append(recipients, k.source, k.key)
 	for i, n := range notifications {
 		if i > 0 {
 			query.WriteString(", ")
@@ -197,23 +331,75 @@ func (k *keyTx) Insert(ctx context.Context, notifications []entity.Notification)
 		query.WriteString(row)
 		params, err := encodeParams(n.Params)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		actions, err := encodeActions(n.Actions)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		args = append(args, n.RecipientID, n.Source, n.Kind, n.DedupKey, params, n.FallbackTitle,
-			nullString(n.Link), actions, n.TodoReminder, n.CreatedAt, nullTime(n.SeenAt), nullTime(n.ReadAt),
-			nullTime(n.ClosedAt), nullTime(n.DeletedAt), n.ExpireAt)
+			nullString(n.Link), actions, n.TodoReminder, nullString(n.MergeKey), max(n.RepeatCount, 1),
+			n.CreatedAt, nullTime(n.SeenAt), nullTime(n.ReadAt), nullTime(n.ClosedAt), nullTime(n.DeletedAt),
+			n.ExpireAt)
+		recipients = append(recipients, n.RecipientID)
 	}
 	query.WriteString(" ON DUPLICATE KEY UPDATE id = id")
 	result, err := k.tx.ExecContext(ctx, query.String(), args...)
 	if err != nil {
-		return 0, fmt.Errorf("insert notifications: %w", err)
+		return nil, fmt.Errorf("insert notifications: %w", err)
 	}
 	created, err := result.RowsAffected()
-	return int(created), err
+	if err != nil {
+		return nil, err
+	}
+	if created == 0 {
+		return ids, nil
+	}
+	rows, err := k.tx.QueryContext(ctx, "SELECT recipient_id, id FROM "+notificationTable+
+		" WHERE source = ? AND dedup_key = ? AND recipient_id IN ("+placeholders(len(notifications))+")"+
+		" AND created_at = ?", append(recipients, notifications[0].CreatedAt)...)
+	if err != nil {
+		return nil, fmt.Errorf("read inserted ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var recipient string
+		var id uint64
+		if err := rows.Scan(&recipient, &id); err != nil {
+			return nil, fmt.Errorf("read inserted ids: %w", err)
+		}
+		ids[recipient] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read inserted ids: %w", err)
+	}
+	if int64(len(ids)) != created {
+		return nil, fmt.Errorf("read inserted ids: wrote %d notifications, found %d", created, len(ids))
+	}
+	return ids, nil
+}
+
+// Supersede sets superseded_by on the replaced notifications, which
+// LockLatest has locked, in one statement in id order.
+func (k *keyTx) Supersede(ctx context.Context, replaced map[uint64]uint64) error {
+	if len(replaced) == 0 {
+		return nil
+	}
+	olds := slices.Sorted(maps.Keys(replaced))
+	var cases strings.Builder
+	args := make([]any, 0, 3*len(olds))
+	for _, old := range olds {
+		cases.WriteString(" WHEN ? THEN ?")
+		args = append(args, old, replaced[old])
+	}
+	for _, old := range olds {
+		args = append(args, old)
+	}
+	if _, err := k.tx.ExecContext(ctx, "UPDATE "+notificationTable+" SET superseded_by = CASE id"+cases.String()+
+		" END WHERE id IN ("+placeholders(len(olds))+")", args...); err != nil {
+		return fmt.Errorf("hide superseded notifications: %w", err)
+	}
+	return nil
 }
 
 // Close marks the key's open notifications seen, read and closed, for every
@@ -236,14 +422,15 @@ func (k *keyTx) Close(ctx context.Context, recipients []string, now time.Time) (
 }
 
 // viewCondition is the WHERE clause, after the recipient, of each list filter.
+// No view shows a hidden notification.
 func viewCondition(filter entity.Filter) string {
 	switch filter {
 	case entity.FilterTrash:
-		return " AND deleted_at IS NOT NULL"
+		return " AND deleted_at IS NOT NULL" + visible
 	case entity.FilterUnread:
-		return " AND read_at IS NULL AND deleted_at IS NULL"
+		return " AND read_at IS NULL AND deleted_at IS NULL" + visible
 	default:
-		return " AND deleted_at IS NULL"
+		return " AND deleted_at IS NULL" + visible
 	}
 }
 
@@ -332,16 +519,17 @@ func (s *Store) List(ctx context.Context, recipient string, query entity.ListQue
 	return page, nil
 }
 
-// Counts counts unseen and unread notifications, each up to limit, so a user
-// with many unread notifications does not make every poll scan all of them.
+// Counts counts visible unseen and unread notifications, each up to limit, so
+// a user with many unread notifications does not make every poll scan all of
+// them.
 func (s *Store) Counts(ctx context.Context, recipient string, limit int) (entity.Summary, error) {
 	var summary entity.Summary
 	err := s.db.QueryRowContext(ctx,
 		"SELECT "+
 			"(SELECT COUNT(*) FROM (SELECT 1 FROM "+notificationTable+" WHERE recipient_id = ? AND seen_at IS NULL "+
-			"AND deleted_at IS NULL AND todo_reminder = 0 LIMIT ?) unseen), "+
+			"AND deleted_at IS NULL AND superseded_by IS NULL AND todo_reminder = 0 LIMIT ?) unseen), "+
 			"(SELECT COUNT(*) FROM (SELECT 1 FROM "+notificationTable+" WHERE recipient_id = ? AND read_at IS NULL "+
-			"AND deleted_at IS NULL LIMIT ?) unread)",
+			"AND deleted_at IS NULL AND superseded_by IS NULL LIMIT ?) unread)",
 		recipient, limit, recipient, limit).Scan(&summary.Unseen, &summary.Unread)
 	if err != nil {
 		return entity.Summary{}, fmt.Errorf("count unseen and unread: %w", err)
@@ -351,13 +539,13 @@ func (s *Store) Counts(ctx context.Context, recipient string, limit int) (entity
 
 func (s *Store) MarkSeen(ctx context.Context, recipient string, untilID uint64, now time.Time) (int64, error) {
 	return s.exec(ctx, "UPDATE "+notificationTable+" SET seen_at = ? "+
-		"WHERE recipient_id = ? AND id <= ? AND seen_at IS NULL AND deleted_at IS NULL",
+		"WHERE recipient_id = ? AND id <= ? AND seen_at IS NULL AND deleted_at IS NULL"+visible,
 		now, recipient, untilID)
 }
 
 func (s *Store) MarkRead(ctx context.Context, recipient string, selection entity.Selection, now time.Time) (int64, error) {
 	query := "UPDATE " + notificationTable + " SET read_at = ?, seen_at = COALESCE(seen_at, ?) " +
-		"WHERE recipient_id = ? AND read_at IS NULL AND deleted_at IS NULL"
+		"WHERE recipient_id = ? AND read_at IS NULL AND deleted_at IS NULL" + visible
 	args := []any{now, now, recipient}
 	query, args = selectRows(query, args, selection)
 	return s.exec(ctx, query, args...)
@@ -365,14 +553,14 @@ func (s *Store) MarkRead(ctx context.Context, recipient string, selection entity
 
 func (s *Store) MarkUnread(ctx context.Context, recipient string, ids []uint64) (int64, error) {
 	query := "UPDATE " + notificationTable + " SET read_at = NULL " +
-		"WHERE recipient_id = ? AND read_at IS NOT NULL AND closed_at IS NULL AND deleted_at IS NULL"
+		"WHERE recipient_id = ? AND read_at IS NOT NULL AND closed_at IS NULL AND deleted_at IS NULL" + visible
 	query, args := selectRows(query, []any{recipient}, entity.Selection{IDs: ids})
 	return s.exec(ctx, query, args...)
 }
 
 func (s *Store) Delete(ctx context.Context, recipient string, ids []uint64, now, expireAt time.Time) (int64, error) {
 	query := "UPDATE " + notificationTable + " SET deleted_at = ?, seen_at = COALESCE(seen_at, ?), expire_at = ? " +
-		"WHERE recipient_id = ? AND deleted_at IS NULL"
+		"WHERE recipient_id = ? AND deleted_at IS NULL" + visible
 	query, args := selectRows(query, []any{now, now, expireAt, recipient}, entity.Selection{IDs: ids})
 	return s.exec(ctx, query, args...)
 }
@@ -382,13 +570,13 @@ func (s *Store) Delete(ctx context.Context, recipient string, ids []uint64, now,
 func (s *Store) Restore(ctx context.Context, recipient string, ids []uint64, retention time.Duration, minExpireAt time.Time) (int64, error) {
 	query := "UPDATE " + notificationTable + " SET deleted_at = NULL, " +
 		"expire_at = GREATEST(created_at + INTERVAL ? MICROSECOND, ?) " +
-		"WHERE recipient_id = ? AND deleted_at IS NOT NULL"
+		"WHERE recipient_id = ? AND deleted_at IS NOT NULL" + visible
 	query, args := selectRows(query, []any{retention.Microseconds(), minExpireAt, recipient}, entity.Selection{IDs: ids})
 	return s.exec(ctx, query, args...)
 }
 
 func (s *Store) Purge(ctx context.Context, recipient string, selection entity.Selection) (int64, error) {
-	query := "DELETE FROM " + notificationTable + " WHERE recipient_id = ? AND deleted_at IS NOT NULL"
+	query := "DELETE FROM " + notificationTable + " WHERE recipient_id = ? AND deleted_at IS NOT NULL" + visible
 	query, args := selectRows(query, []any{recipient}, selection)
 	return s.exec(ctx, query, args...)
 }
@@ -407,6 +595,13 @@ func (s *Store) DeleteExpired(ctx context.Context, now time.Time, batch int) (en
 		"DELETE FROM "+keyTable+" WHERE expire_at < ? ORDER BY expire_at LIMIT ?", now, batch)
 	if err != nil {
 		return result, fmt.Errorf("delete expired dedup keys: %w", err)
+	}
+	// A merge lock record only ever stands for its row lock; a publish that
+	// comes after it is deleted writes it again.
+	result.MergeLocks, err = s.exec(ctx,
+		"DELETE FROM "+mergeLockTable+" WHERE expire_at < ? ORDER BY expire_at LIMIT ?", now, batch)
+	if err != nil {
+		return result, fmt.Errorf("delete expired merge locks: %w", err)
 	}
 	return result, nil
 }
@@ -437,11 +632,13 @@ func scanNotification(row scanner) (entity.Notification, error) {
 	var (
 		n                                   entity.Notification
 		params                              string
-		link, actions                       sql.NullString
+		link, actions, mergeKey             sql.NullString
+		supersededBy                        sql.NullInt64
 		seenAt, readAt, closedAt, deletedAt sql.NullTime
 	)
 	if err := row.Scan(&n.ID, &n.RecipientID, &n.Source, &n.Kind, &n.DedupKey, &params, &n.FallbackTitle,
-		&link, &actions, &n.TodoReminder, &n.CreatedAt, &seenAt, &readAt, &closedAt, &deletedAt, &n.ExpireAt); err != nil {
+		&link, &actions, &n.TodoReminder, &mergeKey, &n.RepeatCount, &supersededBy, &n.CreatedAt, &seenAt, &readAt,
+		&closedAt, &deletedAt, &n.ExpireAt); err != nil {
 		return entity.Notification{}, fmt.Errorf("scan notification: %w", err)
 	}
 	if err := json.Unmarshal([]byte(params), &n.Params); err != nil {
@@ -453,6 +650,8 @@ func scanNotification(row scanner) (entity.Notification, error) {
 		}
 	}
 	n.Link = link.String
+	n.MergeKey = mergeKey.String
+	n.SupersededBy = uint64(supersededBy.Int64)
 	n.SeenAt, n.ReadAt, n.ClosedAt, n.DeletedAt = timePtr(seenAt), timePtr(readAt), timePtr(closedAt), timePtr(deletedAt)
 	return n, nil
 }

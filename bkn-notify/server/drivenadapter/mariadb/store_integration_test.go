@@ -51,7 +51,7 @@ func openTestDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	createTables(t, db)
-	for _, table := range []string{"bkn_notify_notification", "bkn_notify_key"} {
+	for _, table := range []string{"bkn_notify_notification", "bkn_notify_key", "bkn_notify_merge_lock"} {
 		if _, err := db.Exec("TRUNCATE TABLE " + table); err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +62,7 @@ func openTestDB(t *testing.T) *sql.DB {
 func createTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
-	path := filepath.Join(filepath.Dir(file), "../../../../migrations/bkn-notify/mariadb/0.3.1/init.sql")
+	path := filepath.Join(filepath.Dir(file), "../../../../migrations/bkn-notify/mariadb/0.3.0/init.sql")
 	script, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func publication(key string, recipients ...string) entity.Publication {
 		Recipients:    recipients,
 		Params:        map[string]string{"resource": "订单 <b>"},
 		FallbackTitle: "新的权限申请",
-		Link:          "/account/permission-requests?id=1",
+		Link:          "/account/permission-requests/" + key + "?tab=todo",
 		Actions:       []entity.Action{{ID: "review", FallbackLabel: "去审批", Link: "/account/permission-requests?id=1&review=1"}},
 		TodoReminder:  true,
 	}

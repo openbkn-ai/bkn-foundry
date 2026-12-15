@@ -46,16 +46,17 @@ func (c *Cleaner) runOnce(ctx context.Context) {
 	result, err := c.Cleaning.CleanExpired(ctx)
 	c.Metrics.Add(metrics.CleanedRows, float64(result.Notifications), "notification")
 	c.Metrics.Add(metrics.CleanedRows, float64(result.Keys), "key")
+	c.Metrics.Add(metrics.CleanedRows, float64(result.MergeLocks), "merge_lock")
 	if err != nil {
 		if ctx.Err() != nil {
 			return
 		}
 		c.Metrics.Add(metrics.CleanRuns, 1, "error")
 		slog.ErrorContext(ctx, "cleanup of expired notifications failed",
-			"notifications", result.Notifications, "keys", result.Keys, "error", err)
+			"notifications", result.Notifications, "keys", result.Keys, "merge_locks", result.MergeLocks, "error", err)
 		return
 	}
 	c.Metrics.Add(metrics.CleanRuns, 1, "ok")
 	slog.InfoContext(ctx, "cleaned expired notifications",
-		"notifications", result.Notifications, "keys", result.Keys, "duration", time.Since(start).String())
+		"notifications", result.Notifications, "keys", result.Keys, "merge_locks", result.MergeLocks, "duration", time.Since(start).String())
 }

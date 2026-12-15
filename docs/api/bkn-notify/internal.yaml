@@ -30,6 +30,16 @@ paths:
         and dedup key, in the trash included, is counted in `duplicates` and
         keeps the one they have. When the dedup key has been closed, the new
         notifications are written seen, read and closed.
+
+        Publishers need not avoid repeats: a recipient's new notification
+        merges with their newest one of the same source, kind, fallback title
+        and link (its fragment aside, its query included) while that one
+        is unread, not in the trash, not closed and not a todo reminder. Both
+        stay stored, each under its own dedup key, so dedup and close work as
+        before; the user sees only the newest one, with `repeat_count` one
+        higher. A todo reminder, or a notification written closed, never
+        merges. Put the object's id in the link so that distinct events never
+        share a fallback title and link; kinds.md lists the kinds that do not.
       requestBody:
         required: true
         content:
@@ -155,7 +165,9 @@ components:
         fallback_title:
           type: string
           maxLength: 200
-          description: In the platform's default language; shown when Studio has no template.
+          description: |
+            In the platform's default language; shown when Studio has no
+            template. Part of what makes a repeat, with the link.
         link:
           $ref: '#/components/schemas/Link'
         actions:

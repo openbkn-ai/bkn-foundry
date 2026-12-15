@@ -16,6 +16,15 @@ supported database is MariaDB 10.10 or later: the search lowers text by a
 `uca1400` collation, as the platform's bkn-agent migrations already require,
 so on a MySQL server or an older MariaDB a list request with `q` fails.
 
+Repeats merge on publish. Each occurrence is stored as its own row, under its
+own dedup key; a new one whose source, kind, fallback title and link (the
+fragment aside, the query included) match the recipient's newest unread, open,
+non-todo notification counts one repeat more and hides that one
+(`superseded_by`). Hidden rows are left out of every list, count and user
+operation and are deleted at their own expiry. Publishes that may merge for
+one recipient are serialised by a row of `bkn_notify_merge_lock` per
+recipient and merge key; see `LockLatest` in `drivenadapter/mariadb`.
+
 ## Layout
 
 ```text
@@ -67,4 +76,5 @@ BKN_NOTIFY_TEST_MYSQL_DSN='root:pass@tcp(127.0.0.1:3306)/notify_test' make test-
 
 The integration tests create the tables from the migration in the given
 schema, so point the DSN at a disposable one on MariaDB 10.10 or later. They
-check the publish/close locking in both orders and that a deadlock is retried.
+check the publish/close locking in both orders, that a deadlock is retried,
+and that concurrent publishes of one merge key build one chain of repeats.
