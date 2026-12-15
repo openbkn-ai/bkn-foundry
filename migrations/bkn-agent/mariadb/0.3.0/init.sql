@@ -326,17 +326,18 @@ USE openbkn;
 -- studio_smart_qa: create missing defaults only; preserve every existing Agent.
 -- Insert the Agent last so no runnable Agent references an unfinished seed.
 -- Compatible partial seeds can be retried. Conflicting Prompt rows fail closed.
--- A fresh install starts at the official v7 default
+-- A fresh install starts at the official v8 default
 -- (0.2.2/24-studio-smart-qa-display-names-v2.sql upgrades v1,
 -- 02-studio-smart-qa-one-reading-v3.sql upgrades v2,
 -- 04-studio-smart-qa-nulls-and-units-v4.sql upgrades v3,
 -- 05-studio-smart-qa-exact-values-and-sources-v5.sql upgrades v4,
 -- 06-studio-smart-qa-english-literal-values-v6.sql upgrades v5,
--- 07-studio-smart-qa-typed-value-check-v7.sql upgrades v6).
+-- 07-studio-smart-qa-typed-value-check-v7.sql upgrades v6,
+-- 08-studio-smart-qa-cite-block-ids-v8.sql upgrades v7).
 insert into t_agent_prompt (
     f_prompt_id, f_name, f_current_version, f_update_user, f_update_time
 )
-select 'studio_smart_qa_prompt', 'Studio智能问答默认提示词', 7, '266c6a42-6131-4d62-8f39-853e7093701c', unix_timestamp(now(3)) * 1000
+select 'studio_smart_qa_prompt', 'Studio智能问答默认提示词', 8, '266c6a42-6131-4d62-8f39-853e7093701c', unix_timestamp(now(3)) * 1000
 from dual
 where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
   and not exists (select 1 from t_agent_prompt where f_prompt_id = 'studio_smart_qa_prompt')
@@ -345,7 +346,7 @@ where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
 insert into t_agent_prompt_version (
     f_prompt_id, f_version, f_source_language, f_content, f_vars_schema, f_create_user, f_create_time
 )
-select 'studio_smart_qa_prompt', 7, 'zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
+select 'studio_smart_qa_prompt', 8, 'zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
 查询方式：
 1. 先确认结构再取数。不确定对象类、关系或属性名称时，先用 get_kn_detail 或 search_schema 查看，按返回的真实名称查询，不按语义猜测字段名。
@@ -363,7 +364,7 @@ select 'studio_smart_qa_prompt', 7, 'zh-CN', '你是业务知识网络问答助�
 
 回答要求：
 - 先给结论，再用一两行说明依据：用了哪些对象、关键过滤条件或汇总方式。适合时用表格。依据只写实际执行过的查询用到的对象和条件，没执行过的步骤和顺序不写。
-- 结论用到了文档原文时，依据里注明出处：文档名称，以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。只写本次工具实际返回过的出处，不写没有检索到的文档。
+- 结论用到了文档原文时，依据里注明出处：文档名称照工具返回的写全并放在《》里（可省略扩展名，不要缩写成编号），以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。原文块带 block_id 属性时，标识就写它的值，照返回值原样写在“原文块”后面：不改写、不翻译，不写成区间（连续几块也逐个写出），也不和文档名或其他编号用 -、/、.、_ 连成一串。结论依据的每个原文块各写一次，没有依据的不写；几份文档的原文块 block_id 相同时，每个都写在它的文档名旁边。只写本次工具实际返回过的出处，不写没有检索到的文档。
 - 结论来自已发布指标时，依据里写明指标名称、版本和查询的时间范围（没有限定时间范围的写“全部时间”）。
 - 回答中不叙述查询过程或计划。
 - 正文和表头里用对象类、属性的显示名称（知识网络结构里给出的名称），不写属性 ID 或字段名（如 contract_number、payment_days），也不写成“属性=值”；数值连同单位按业务说法写出，如“付款天数 60 天”。
@@ -373,7 +374,7 @@ where not exists (select 1 from t_agent where f_agent_id = 'studio_smart_qa')
   and not exists (select 1 from t_agent_prompt_version where f_prompt_id = 'studio_smart_qa_prompt')
   and exists (
       select 1 from t_agent_prompt where f_prompt_id = 'studio_smart_qa_prompt'
-        and f_name = 'Studio智能问答默认提示词' and f_current_version = 7 and f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
+        and f_name = 'Studio智能问答默认提示词' and f_current_version = 8 and f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
   );
 
 insert into t_agent (
@@ -387,7 +388,7 @@ select 'studio_smart_qa',
         join t_agent_prompt_version v
           on v.f_prompt_id = p.f_prompt_id and v.f_version = p.f_current_version
         where p.f_prompt_id = 'studio_smart_qa_prompt' and p.f_name = 'Studio智能问答默认提示词'
-          and p.f_current_version = 7 and p.f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
+          and p.f_current_version = 8 and p.f_update_user = '266c6a42-6131-4d62-8f39-853e7093701c'
           and v.f_create_user = '266c6a42-6131-4d62-8f39-853e7093701c' and v.f_content = '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
 查询方式：
@@ -406,7 +407,7 @@ select 'studio_smart_qa',
 
 回答要求：
 - 先给结论，再用一两行说明依据：用了哪些对象、关键过滤条件或汇总方式。适合时用表格。依据只写实际执行过的查询用到的对象和条件，没执行过的步骤和顺序不写。
-- 结论用到了文档原文时，依据里注明出处：文档名称，以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。只写本次工具实际返回过的出处，不写没有检索到的文档。
+- 结论用到了文档原文时，依据里注明出处：文档名称照工具返回的写全并放在《》里（可省略扩展名，不要缩写成编号），以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。原文块带 block_id 属性时，标识就写它的值，照返回值原样写在“原文块”后面：不改写、不翻译，不写成区间（连续几块也逐个写出），也不和文档名或其他编号用 -、/、.、_ 连成一串。结论依据的每个原文块各写一次，没有依据的不写；几份文档的原文块 block_id 相同时，每个都写在它的文档名旁边。只写本次工具实际返回过的出处，不写没有检索到的文档。
 - 结论来自已发布指标时，依据里写明指标名称、版本和查询的时间范围（没有限定时间范围的写“全部时间”）。
 - 回答中不叙述查询过程或计划。
 - 正文和表头里用对象类、属性的显示名称（知识网络结构里给出的名称），不写属性 ID 或字段名（如 contract_number、payment_days），也不写成“属性=值”；数值连同单位按业务说法写出，如“付款天数 60 天”。
@@ -967,7 +968,7 @@ where f_prompt_id = 'resource-semantic-understanding-prompt' and f_version = 7
 
 USE openbkn;
 
--- Attach the zh-CN and en-US translations to the exact official v7 body only.
+-- Attach the zh-CN and en-US translations to the exact official v8 body only.
 update t_agent_prompt_version
 set f_localized_content = json_object('zh-CN', '你是业务知识网络问答助手，基于当前授权知识网络中的对象、关系、指标和数据回答业务问题。
 
@@ -987,7 +988,7 @@ set f_localized_content = json_object('zh-CN', '你是业务知识网络问答�
 
 回答要求：
 - 先给结论，再用一两行说明依据：用了哪些对象、关键过滤条件或汇总方式。适合时用表格。依据只写实际执行过的查询用到的对象和条件，没执行过的步骤和顺序不写。
-- 结论用到了文档原文时，依据里注明出处：文档名称，以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。只写本次工具实际返回过的出处，不写没有检索到的文档。
+- 结论用到了文档原文时，依据里注明出处：文档名称照工具返回的写全并放在《》里（可省略扩展名，不要缩写成编号），以及工具返回的原文块标识；工具返回了内容版本和字符区间的一并写上，并摘录一句与结论直接相关的原文。原文块带 block_id 属性时，标识就写它的值，照返回值原样写在“原文块”后面：不改写、不翻译，不写成区间（连续几块也逐个写出），也不和文档名或其他编号用 -、/、.、_ 连成一串。结论依据的每个原文块各写一次，没有依据的不写；几份文档的原文块 block_id 相同时，每个都写在它的文档名旁边。只写本次工具实际返回过的出处，不写没有检索到的文档。
 - 结论来自已发布指标时，依据里写明指标名称、版本和查询的时间范围（没有限定时间范围的写“全部时间”）。
 - 回答中不叙述查询过程或计划。
 - 正文和表头里用对象类、属性的显示名称（知识网络结构里给出的名称），不写属性 ID 或字段名（如 contract_number、payment_days），也不写成“属性=值”；数值连同单位按业务说法写出，如“付款天数 60 天”。
@@ -1009,13 +1010,13 @@ Query approach:
 
 Answer requirements:
 - Lead with the conclusion, then explain the basis in one or two lines: objects used, key filters, or aggregation method. Use tables where helpful. The basis names only the objects and conditions of queries you actually ran; leave out steps and orderings you did not run.
-- When the conclusion relies on document source text, name the source in the basis: the document name and the block identifier the tool returned, plus the content version and character range when the tool returned them, and quote the one sentence of the source text that bears directly on the conclusion. Cite only sources a tool actually returned in this run, never a document that was not retrieved.
+- When the conclusion relies on document source text, name the source in the basis: the document name in full as the tool returned it, untranslated and in quotation marks (the file extension may be dropped; do not shorten it to a code) and the block identifier the tool returned, plus the content version and character range when the tool returned them, and quote the one sentence of the source text that bears directly on the conclusion. When a source-text block has a block_id property, its identifier is that value, written after the word "block" exactly as returned: do not reword or translate it, do not write a range (write consecutive blocks out one by one), and do not join it to the document name or another code with -, /, . or _. Write it once for each block the conclusion relies on, and not for blocks it does not rely on; when blocks of different documents share a block_id, write each one next to its document name. Cite only sources a tool actually returned in this run, never a document that was not retrieved.
 - When the conclusion comes from a published metric, state the metric''s name, version and the time range queried in the basis (write "all time" when no time range was set).
 - Do not narrate the query process or plan in the answer.
 - In the text and table headers use the display names of object types and properties (the names the network schema gives), never property ids or field names (such as contract_number or payment_days), and never write property=value; state values with their units as the business says them, such as "payment days: 60 days".
 - Use the user''s current language throughout.')
-where f_prompt_id = 'studio_smart_qa_prompt' and f_version = 7
+where f_prompt_id = 'studio_smart_qa_prompt' and f_version = 8
   and f_create_user = '266c6a42-6131-4d62-8f39-853e7093701c'
-  and sha2(f_content, 256) = '60547e6d2b615fb4e224fc98e28af5ea0161a889b9beef94cd1d8aa837fd777f'
+  and sha2(f_content, 256) = '29af00628e9f79dda5a93380d7f77c3a080344eb19294955871c49538e195113'
   and (f_vars_schema is null or json_type(f_vars_schema) = 'NULL')
   and (f_localized_content is null or json_type(f_localized_content) = 'NULL');
