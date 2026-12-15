@@ -6,6 +6,7 @@
 
 - `search_instance` 与 `kn_search` 支持按问题中术语的其他写法扩展检索。同义组由已注册的写法来源提供；每个写法、每个可搜的对象类多发一条 `match_phrase` 查询（过滤条件被拒时退回 `match`），结果与问题本身的结果融合，问题本身的结果至少占每类名额的一半。响应新增 `expansion`，靠写法找到的节点带 `matched_spellings`。社区版不注册来源，发出的查询不变。新增配置 `instance_search_config.spelling_lookup_timeout_ms`（默认 1000）与 `spelling_query_budget_ms`（默认 3000），Helm values 里同名。(#3011)
   - 发布注意：`search_instance` 的输出 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
+- `search_instance` 与精简模式的 `search_schema` 在精简模式下保留对象类的 `bkn_source_text` 标签，其他标签仍不返回。调用 `search_instance` 的一方无需再查一次 schema，就能知道哪些结果是可引用的原文块 (#3543)。工具名称与 schema 不变。
 - `run_cypher` 的结果在数值列有部分行为空（null），或所有行都是 0 时带 `notes`，每个这样的列一条，如 `rejected is null in 1 of 5 rows: nothing was recorded there, which is not 0`。问「哪些物料不合格数量最多」时，Agent 曾把为空的合格数量当成 0 个不合格；结果全是 0 时又换着写法反复查同一个数。`run_cypher` 的说明改为：UNION 后面几段的列按位置沿用第一段的列名，可以不写 `AS`；需要 bkn-backend 已支持该写法。
   - 发布注意：`run_cypher` 的输出 schema 新增 `notes`，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `run_cypher` 的说明不再把编译器已支持的日期函数、`coalesce()`、`round()` 等列为不支持；各处说明也不再建议复杂查询先用 `explain` 校验再执行：会被拒的查询执行时返回的报错和改写提示与 explain 相同，多一次调用只多一个来回。工具名称、schema 与行为不变。

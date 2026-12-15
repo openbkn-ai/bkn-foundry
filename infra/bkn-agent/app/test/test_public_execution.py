@@ -918,9 +918,112 @@ def test_real_graph_updates_use_guarded_tool_and_final_answer(monkeypatch):
             assert started["tool_call_id"] == finished["tool_call_id"] == "real-call"
             result = next(data for event, data in events if event == "result")
             assert result["content"]["answer"] == "Final answer"
+            # Nothing tagged as source text was read: the field is present and empty.
+            assert result["content"]["citations"] == []
             assert result["content"]["usage"]["total_tokens"] == 7
             assert calls == ["network-1"]
             assert "private reasoning" not in response.text
+
+    asyncio.run(run())
+
+
+def test_result_cites_the_source_text_blocks_the_run_read(monkeypatch):
+    """result.content.citations lists the tagged source-text blocks this run's
+    search_instance returned and the answer names; the model writes none of it."""
+    from contextlib import asynccontextmanager
+
+    from langchain_core.language_models.fake_chat_models import (
+        FakeMessagesListChatModel,
+    )
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.core import graph
+    from app.core.citations import SOURCE_TEXT_TAG
+
+    class Model(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    found = {
+        "nodes": [
+            {
+                "object_type_id": "clause",
+                "unique_identities": {"block_id": block_id},
+                "properties": {
+                    "block_id": block_id,
+                    "document_name": "Fire Code.md",
+                    "document_id": "doc-1",
+                    "content_version": "v3",
+                    "text": text,
+                },
+            }
+            for block_id, text in (("FC-3.2", "Exits stay clear."), ("FC-3.3", "Doors open out."))
+        ],
+        "object_types": [{"concept_id": "clause", "tags": [SOURCE_TEXT_TAG]}],
+    }
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, _, _):
+
+            async def search_instance(kn_id: str, query: str):
+                """Search instances."""
+                return "toon rows", {"structured_content": found}
+
+            tool = StructuredTool.from_function(
+                coroutine=search_instance,
+                name="search_instance",
+                response_format="content_and_artifact",
+                metadata={"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN},
+            )
+
+            async def tools(*args, **kwargs):
+                return [tool]
+
+            saver = MemorySaver()
+
+            @asynccontextmanager
+            async def checkpoint():
+                yield saver
+
+            model = Model(
+                responses=[
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "name": "search_instance",
+                                "args": {"kn_id": "network-1", "query": "exit width"},
+                                "id": "search-1",
+                            }
+                        ],
+                    ),
+                    AIMessage(content="Exits must stay clear [FC-3.2]."),
+                ]
+            )
+            monkeypatch.setattr(graph, "load_tools", tools)
+            monkeypatch.setattr(graph, "build_chat_model", lambda *args, **kwargs: model)
+            monkeypatch.setattr(graph, "open_checkpointer", checkpoint)
+            response = await client.post(URL, json=BODY, headers=AUTH)
+            events = parse_sse(response.text)
+            assert events[-1][1]["status"] == "succeeded", response.text
+            result = next(data for event, data in events if event == "result")
+            assert result["content"]["citations"] == [
+                {
+                    "index": 1,
+                    "document_name": "Fire Code.md",
+                    "document_id": "doc-1",
+                    "content_version": "v3",
+                    "block_id": "FC-3.2",
+                    "chunk_id": None,
+                    "page_no": None,
+                    "section_path": None,
+                    "char_start": None,
+                    "char_end": None,
+                    "excerpt": "Exits stay clear.",
+                    "object_type_id": "clause",
+                    "tool_call_id": "search-1",
+                }
+            ]
 
     asyncio.run(run())
 

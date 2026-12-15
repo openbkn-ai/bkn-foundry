@@ -873,6 +873,21 @@ func mappedFieldColumn(mappedField any, fallback string) string {
 	return fallback
 }
 
+// briefTags are the tags brief mode keeps: platform markers a client acts on,
+// such as "bkn_source_text" (instances are source-text blocks a client may
+// cite). Every other tag stays out of brief.
+var briefTags = map[string]bool{"bkn_source_text": true}
+
+func platformTags(tags []string) []string {
+	var kept []string
+	for _, tag := range tags {
+		if briefTags[tag] {
+			kept = append(kept, tag)
+		}
+	}
+	return kept
+}
+
 // convertObjectTypesToLocal maps object types to local response structures; brief controls the scope of included fields;
 // When includeColumns is true, the physical column name (mapped_field) of each attribute is additionally populated.
 func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.ObjectType, brief bool, includeColumns bool) []*interfaces.KnSearchObjectType {
@@ -887,6 +902,10 @@ func (s *localSearchImpl) convertObjectTypesToLocal(objects []*interfaces.Object
 			conceptType = "object_type"
 			primaryKeys = obj.PrimaryKeys
 			tags = obj.Tags
+		} else {
+			// Platform markers stay in brief: a caller of search_instance (always
+			// brief) needs them to know which types hold source text to cite.
+			tags = platformTags(obj.Tags)
 		}
 		localObj := &interfaces.KnSearchObjectType{
 			ConceptType:          conceptType,

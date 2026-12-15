@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import StructuredTool, ToolException
 
 from app.commons.i18n import build_error_content
+from app.core.citations import CitationCollector
 from app.core.context_budget import budget_messages
 from app.core.unfinished_answer import StreamedText
 from app.models import AgentLimits
@@ -112,6 +113,10 @@ class PublicChat:
     # The text of the model reply now streaming, and which reply that is.
     streaming: StreamedText = field(default_factory=StreamedText)
     streaming_id: str | None = None
+    # Source-text blocks this run's tools returned, for result.content.citations.
+    sources: CitationCollector = field(default_factory=CitationCollector)
+    # This run's tool call arguments by call id, until the result arrives.
+    call_args: dict[str, dict] = field(default_factory=dict)
 
     def shown(self, message_id: str | None, text: str) -> str:
         """What to stream of a reply's next text: a tool call written as text is left out."""
@@ -285,12 +290,33 @@ class PublicChat:
                 calls = {call["id"] for call in message.tool_calls}
             elif isinstance(message, ToolMessage):
                 calls = {message.tool_call_id}
+                # Which object types hold source text may have been read in an
+                # earlier turn; the blocks themselves must be read in this one,
+                # so no call id: tags only.
+                self.observe_sources(message.name, None, None, message)
             else:
                 continue
             # A call saved without its result (an interrupted run) is closed by
             # this run with a fill, which is not a tool run of this run either.
             self.started_calls |= calls
             self.finished_calls |= calls
+
+    def observe_sources(self, name, call_id, args, message) -> None:
+        try:
+            self.sources.observe(name, call_id, args, message)
+        except Exception:
+            # Reading a result for citations must never break the stream.
+            logger.exception("public execution %s could not read %s for citations", self.run_id, name)
+
+    def citations(self, answer: str) -> list[dict]:
+        """The source-text blocks this run retrieved that the answer names."""
+        try:
+            return self.sources.build(answer)
+        except Exception:
+            # Citations annotate an answer that is already complete; a block
+            # shaped in a way not foreseen must not fail the run.
+            logger.exception("public execution %s could not build citations", self.run_id)
+            return []
 
     def count_usage(self, message: AIMessage) -> None:
         if message.usage_metadata:
@@ -318,6 +344,8 @@ class PublicChat:
                             continue
                         self.started_calls.add(call["id"])
                         self.tool_starts[call["id"]] = time.monotonic()
+                        if isinstance(call.get("args"), dict):
+                            self.call_args[call["id"]] = call["args"]
                         yield self.event(
                             "tool_started",
                             {
@@ -332,6 +360,12 @@ class PublicChat:
                     if message.tool_call_id in self.finished_calls:
                         continue
                     self.finished_calls.add(message.tool_call_id)
+                    self.observe_sources(
+                        message.name,
+                        message.tool_call_id,
+                        self.call_args.pop(message.tool_call_id, None),
+                        message,
+                    )
                     progress = self.builtin_progress(message.name)
                     yield self.event(
                         "tool_finished",

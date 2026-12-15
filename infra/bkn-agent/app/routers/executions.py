@@ -183,6 +183,16 @@ async def cancel_execution(
             "assistant message; text streamed before tool calls is progress, not the answer. "
             "result.content.interaction_id is present only when Context Loader opened "
             "a lifecycle-issued Interaction; GET and replay retain the same reference. "
+            "result.content.citations lists the source-text blocks (instances of an object type "
+            "tagged bkn_source_text) that this run's search_instance or query_object_instance "
+            "returned and whose block_id property the answer writes out as a whole identifier, in "
+            "the order the answer first writes them: {index, document_name, document_id, "
+            "content_version, block_id, chunk_id, page_no, section_path, char_start, char_end, "
+            "excerpt, object_type_id, tool_call_id}, a field the network does not model being null. "
+            "A block_id with no letter is never matched, and one that several retrieved documents "
+            "share is cited only for the documents the answer also names. bkn-agent builds it from "
+            "the tool results, not from the model; it is empty when nothing qualifies. A result "
+            "stored before this field existed has no citations key: read it as empty. "
             "tool_finished of a built-in provider's tool may carry progress, {<result key>: what "
             "the run planned since the previous one}, to show before the run ends; the final "
             "result stays authoritative. "
@@ -500,15 +510,17 @@ async def _execute_impl(
                     except ValueError:
                         logger.exception("public execution %s returned an invalid %s", run_id, provider.result_key)
                         raise err(500, "BknAgent.Execution.ResultInvalid")
+                answer = public.final if public.final is not None else "".join(public.answer)
                 output = json.dumps(
                     {
-                        "answer": public.final
-                        if public.final is not None
-                        else "".join(public.answer),
+                        "answer": answer,
                         "context": request_data["context"],
                         **({"interaction_id": public.interaction_id} if public.interaction_id else {}),
                         "prompt_version": public.prompt_version,
                         "usage": public.usage or None,
+                        # Built from the source-text blocks this run's tools
+                        # returned, never written by the model.
+                        "citations": public.citations(answer),
                         **({structured.result_key: proposal} if structured else {}),
                         **({provider.result_key: fragment} if run is not None else {}),
                     },
