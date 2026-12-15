@@ -78,6 +78,10 @@ type spellingPlan struct {
 	failed     atomic.Int64
 	unfinished atomic.Int64
 
+	// failedSet holds the spellings with a query that failed, on any object type.
+	failedMu  sync.Mutex
+	failedSet map[string]bool
+
 	// fallback holds the object types whose connector refused the operation: their remaining
 	// spelling queries use match.
 	fallbackMu    sync.Mutex
@@ -382,6 +386,7 @@ func (p *spellingPlan) report(elapsed time.Duration) *interfaces.KnSearchSpellin
 		OmittedSpellings:    p.omitted,
 		ExtraQueries:        int(p.queries.Load()),
 		FailedQueries:       int(p.failed.Load()),
+		FailedSpellings:     p.failedSpellings(),
 		UnfinishedQueries:   int(p.unfinished.Load()),
 		FallbackObjectTypes: p.fallbackObjectTypes(),
 		LookupMs:            p.lookup.Milliseconds(),
@@ -439,9 +444,44 @@ func (s *localSearchImpl) fetchSpellingChannel(
 	case ctx.Err() != nil:
 		plan.unfinished.Add(1)
 	default:
-		plan.failed.Add(1)
+		plan.fail(ch.spelling)
 	}
 	return out
+}
+
+// fail counts one failed query of a spelling.
+func (p *spellingPlan) fail(spelling string) {
+	p.failed.Add(1)
+	p.failedMu.Lock()
+	defer p.failedMu.Unlock()
+	if p.failedSet == nil {
+		p.failedSet = map[string]bool{}
+	}
+	p.failedSet[spelling] = true
+}
+
+// failedSpellings lists the spellings with a failed query, in the order they were chosen.
+func (p *spellingPlan) failedSpellings() []string {
+	p.failedMu.Lock()
+	defer p.failedMu.Unlock()
+	var out []string
+	for _, sp := range p.spellings {
+		if p.failedSet[sp] {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// endsRequest reports a channel failure that fails the whole request rather than losing that
+// channel: an authorization failure. A spelling query answered 503 is not one - it is an extra
+// query, and the answer stands without it. The question's own queries keep 503 as such a failure.
+func endsRequest(o channelOutcome) bool {
+	if !isAuthorizationError(o.err) {
+		return false
+	}
+	status, _ := infraErr.HTTPStatus(o.err)
+	return o.spelling == "" || status != http.StatusServiceUnavailable
 }
 
 // operationRefused reports a downstream answer that rejects the query itself - 400 or 422, or 501

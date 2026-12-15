@@ -293,6 +293,13 @@
             "type": "integer",
             "description": "失败的写法查询数。失败只少了这一种写法的结果，不影响其余结果。"
           },
+          "failed_spellings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "有查询失败的写法（至少一个对象类上失败），这些写法的结果可能不全。"
+          },
           "unfinished_queries": {
             "type": "integer",
             "description": "到写法查询的共用截止时间（或请求结束）还没完成、被取消的写法查询数；结果只用了按时回来的，不重试。"

@@ -322,6 +322,7 @@
     "output_schema.properties.expansion.properties.omitted_spellings.description": "Spellings left unsearched because of the caps (10 per request, 5 per term).",
     "output_schema.properties.expansion.properties.extra_queries.description": "Queries issued for spellings, retries with match included.",
     "output_schema.properties.expansion.properties.failed_queries.description": "Spelling queries that failed. A failure loses only that spelling's results, never the others.",
+    "output_schema.properties.expansion.properties.failed_spellings.description": "Spellings with a failed query on at least one object type; rows written that way may be missing.",
     "output_schema.properties.expansion.properties.unfinished_queries.description": "Spelling queries cancelled at the request's shared deadline for them (or when the request ended); the results use the ones that came back in time. They are not retried.",
     "output_schema.properties.expansion.properties.fallback_object_types.description": "Object types whose connector refused match_phrase with a 400-class error, so their spelling queries used match. Other failures, such as timeouts or server errors, are not retried.",
     "output_schema.properties.expansion.properties.lookup_ms.description": "Time spent asking the synonym source, in milliseconds.",

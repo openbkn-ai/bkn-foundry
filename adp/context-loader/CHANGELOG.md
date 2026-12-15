@@ -4,6 +4,8 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- A spelling query of `search_instance` / `kn_search` that answers 503 now counts as that spelling's failure instead of failing the whole request; 401 and 403 still fail it, and so does a 503 on the question's own query. `expansion` gains `failed_spellings`, the spellings with a failed query. (#3011)
+  - Deployment: The `search_instance` output schema changed again, which changes the generated SDK toolkit fingerprint: rebuild and upgrade the sandbox image together with Context Loader.
 - `search_instance` and `kn_search` can search for the other spellings of the terms in a question. A registered spelling source supplies the groups; for each spelling and searchable object type one extra `match_phrase` query runs (`match` when the filter is refused), and the results are fused with the question's own, which keep at least half of each object type's places. The response gains `expansion`, and nodes found this way gain `matched_spellings`. The Community edition registers no source, so its queries are unchanged. New settings `instance_search_config.spelling_lookup_timeout_ms` (default 1000) and `spelling_query_budget_ms` (default 3000), also in the Helm values. (#3011)
   - Deployment: The `search_instance` output schema changed, which changes the generated SDK toolkit fingerprint: rebuild and upgrade the sandbox image together with Context Loader.
 - `search_instance` and brief `search_schema` keep an object type's `bkn_source_text` tag in brief mode; every other tag is still dropped there. A client of `search_instance` can then tell which hits are source-text blocks to cite without another schema call (#3543). Tool names and schemas are unchanged.

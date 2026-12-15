@@ -558,7 +558,7 @@ func (s *localSearchImpl) retrieveInstancesFused(
 	live := make([]channelOutcome, 0, len(outcomes))
 	for _, o := range outcomes {
 		if o.err != nil {
-			if isAuthorizationError(o.err) {
+			if endsRequest(o) {
 				return nil, o.err
 			}
 			// Failure of a single channel does not destroy the entire object type. Knn returns 400 when hitting a field without vector mapping.
