@@ -403,6 +403,9 @@ type KnSearchSpellingExpansion struct {
 	ExtraQueries int `json:"extra_queries"`
 	// FailedQueries counts spelling queries that failed; their spellings found nothing.
 	FailedQueries int `json:"failed_queries,omitempty"`
+	// FailedSpellings are the spellings with a failed query on at least one object type, so the
+	// answer may miss rows written that way.
+	FailedSpellings []string `json:"failed_spellings,omitempty"`
 	// UnfinishedQueries counts spelling queries cut off by the request's shared deadline for them
 	// (or by the request ending): the answer uses the spelling queries that came back in time.
 	UnfinishedQueries int `json:"unfinished_queries,omitempty"`

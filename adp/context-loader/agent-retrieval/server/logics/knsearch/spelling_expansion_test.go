@@ -352,8 +352,7 @@ func TestSpellingExpansion_PhraseRefusedRetriesWithMatch(t *testing.T) {
 }
 
 // Only a refusal of the query is retried with match: a server error, a transport error or a
-// timeout is not, and nothing falls back. (401/403/503 are authorization failures and end the
-// request, as before.)
+// timeout is not, and nothing falls back. (401 and 403 end the request; 503 has its own test.)
 func TestSpellingExpansion_OtherFailuresAreNotRetried(t *testing.T) {
 	cases := map[string]error{
 		"500":       infraErr.DefaultHTTPError(context.Background(), http.StatusInternalServerError, "boom"),
@@ -606,8 +605,70 @@ func TestSpellingExpansion_FailedSpellingIsCountedNotFatal(t *testing.T) {
 	if result.Expansion.FailedQueries != 2 {
 		t.Fatalf("expected 采购单 to fail on both object types, got %+v", result.Expansion)
 	}
+	if !reflect.DeepEqual(result.Expansion.FailedSpellings, []string{"采购单"}) {
+		t.Fatalf("expected the report to name 采购单, got %v", result.Expansion.FailedSpellings)
+	}
 	if !containsName(result.Nodes, "ot_a-match") {
 		t.Fatalf("a failed spelling lost the question's own rows: %v", nodeNames(result.Nodes))
+	}
+}
+
+// A spelling query answered 503 loses that spelling on that object type only.
+func TestSpellingExpansion_UnavailableSpellingIsNotFatal(t *testing.T) {
+	withSpellingSource(t, licverify.EditionProfessional, poSource())
+	unavailable := infraErr.DefaultHTTPError(context.Background(), http.StatusServiceUnavailable, "busy")
+	failing := func(req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+		if sp, _ := spellingOf(req.Cond, poQuery); sp == "采购单" && req.OtID == "ot_a" {
+			return nil, unavailable
+		}
+		return poRecall(req)
+	}
+	result, mockQuery := runRecall(t, failing, nil)
+	if mockQuery.calls() != 4+8 {
+		t.Fatalf("expected no retry, got %d queries", mockQuery.calls())
+	}
+	if result.Expansion.FailedQueries != 1 || !reflect.DeepEqual(result.Expansion.FailedSpellings, []string{"采购单"}) {
+		t.Fatalf("expected one failed query of 采购单, got %+v", result.Expansion)
+	}
+	for _, want := range []string{"ot_a-match", "ot_a-PO", "ot_b-采购单"} {
+		if !containsName(result.Nodes, want) {
+			t.Fatalf("lost %s: %v", want, nodeNames(result.Nodes))
+		}
+	}
+}
+
+// What still ends the request: 503 on the question's own query, and 401 or 403 on any query.
+func TestSpellingExpansion_FailuresThatStillEndTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		spelling string // "" fails the question's own queries
+	}{
+		{"own query 503", http.StatusServiceUnavailable, ""},
+		{"spelling 401", http.StatusUnauthorized, "采购单"},
+		{"spelling 403", http.StatusForbidden, "采购单"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpellingSource(t, licverify.EditionProfessional, poSource())
+			failure := infraErr.DefaultHTTPError(context.Background(), tc.status, "no")
+			svc := &localSearchImpl{
+				logger: &mockLogger{}, authorizer: allowAllQueryCandidateAuthorizer{},
+				ontologyQuery: &mockOntologyQuery{
+					instancesFunc: func(req *interfaces.QueryObjectInstancesReq) (*interfaces.QueryObjectInstancesResp, error) {
+						if sp, _ := spellingOf(req.Cond, poQuery); sp == tc.spelling {
+							return nil, failure
+						}
+						return poRecall(req)
+					},
+				},
+			}
+			_, err := svc.semanticInstanceRetrieval(context.Background(),
+				&interfaces.KnSearchLocalRequest{KnID: "kn1", Query: poQuery},
+				orderTestObjectTypes("ot_a", "ot_b"), DefaultRetrievalConfig())
+			if status, _ := infraErr.HTTPStatus(err); status != tc.status {
+				t.Fatalf("expected the request to fail with %d, got %v", tc.status, err)
+			}
+		})
 	}
 }
 
