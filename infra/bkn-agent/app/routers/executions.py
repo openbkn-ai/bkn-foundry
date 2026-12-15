@@ -184,7 +184,7 @@ async def cancel_execution(
             "result.content.interaction_id is present only when Context Loader opened "
             "a lifecycle-issued Interaction; GET and replay retain the same reference. "
             "result.content.citations lists the source-text blocks (instances of an object type "
-            "tagged bkn:source_text) that this run's search_instance or query_object_instance "
+            "tagged bkn_source_text) that this run's search_instance or query_object_instance "
             "returned and whose block_id property the answer writes out as a whole identifier, in "
             "the order the answer first writes them: {index, document_name, document_id, "
             "content_version, block_id, chunk_id, page_no, section_path, char_start, char_end, "

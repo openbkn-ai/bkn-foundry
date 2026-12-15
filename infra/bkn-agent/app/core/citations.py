@@ -12,7 +12,7 @@ blocks the run's own search_instance and query_object_instance calls returned,
 and keeps only the blocks whose block id the answer writes out.
 
 What counts as a source-text block is decided by the knowledge network, not
-guessed from field names: an object type tagged ``bkn:source_text``. Its
+guessed from field names: an object type tagged ``bkn_source_text``. Its
 instances carry the block's provenance in properties with fixed names
 (see ``_FIELDS``); a field a network does not model is reported as null.
 
@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-SOURCE_TEXT_TAG = "bkn:source_text"
+SOURCE_TEXT_TAG = "bkn_source_text"
 
 # The tools whose rows are object instances with their object type known.
 # run_cypher rows carry no object type, so they cannot be told apart from data.

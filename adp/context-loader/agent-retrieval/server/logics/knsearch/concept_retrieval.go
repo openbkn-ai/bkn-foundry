@@ -874,9 +874,9 @@ func mappedFieldColumn(mappedField any, fallback string) string {
 }
 
 // briefTags are the tags brief mode keeps: platform markers a client acts on,
-// such as "bkn:source_text" (instances are source-text blocks a client may
-// cite). A modeller's own tags, other "bkn:" ones included, stay out of brief.
-var briefTags = map[string]bool{"bkn:source_text": true}
+// such as "bkn_source_text" (instances are source-text blocks a client may
+// cite). Every other tag stays out of brief.
+var briefTags = map[string]bool{"bkn_source_text": true}
 
 func platformTags(tags []string) []string {
 	var kept []string
