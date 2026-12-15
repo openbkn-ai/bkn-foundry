@@ -40,7 +40,14 @@ type BranchObjectSchemaAccess interface {
 // OntologyQuery.ObjectType.ObjectTypeNotFound: it found no such object type in the
 // network. It wraps the error the read would otherwise return, so a caller that
 // does not ask for it sees the same 404.
-type ObjectTypeSchemaGoneError struct{ Err error }
+//
+// DataSourceGone marks the other 404 a listing degrades on, OntologyQuery.ObjectType.
+// DataSourceNotFound: the object type is there, but the Vega resource it is bound
+// to is not (#3436).
+type ObjectTypeSchemaGoneError struct {
+	Err            error
+	DataSourceGone bool
+}
 
 func (e *ObjectTypeSchemaGoneError) Error() string { return e.Err.Error() }
 func (e *ObjectTypeSchemaGoneError) Unwrap() error { return e.Err }
@@ -374,6 +381,16 @@ type ExploreSubgraphResp struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// CurrentPathNumber The current path number of downstream backfill.
 	CurrentPathNumber int `json:"current_path_number,omitempty"`
+	// SkippedRelationTypes are relation types the exploration walked past because the
+	// resource backing them no longer exists. Their edges are missing from the paths
+	// above, which therefore are not the whole neighbourhood (#3436).
+	SkippedRelationTypes []SkippedRelationType `json:"skipped_relation_types,omitempty"`
+}
+
+// SkippedRelationType names a relation type an exploration could not walk and why.
+type SkippedRelationType struct {
+	RelationTypeID string         `json:"relation_type_id"`
+	Reason         DanglingReason `json:"reason"`
 }
 
 // DrivenOntologyQuery Ontology query interface

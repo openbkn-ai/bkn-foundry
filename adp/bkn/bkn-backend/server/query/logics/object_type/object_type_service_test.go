@@ -1713,3 +1713,50 @@ func (v *vegaStubForOTQuery) QueryResourceData(ctx context.Context, resourceID s
 func (v *vegaStubForOTQuery) GetResourceSchema(context.Context, string) (*interfaces.ResourceSchemaResponse, error) {
 	return &interfaces.ResourceSchemaResponse{SchemaDefinition: []map[string]any{}}, nil
 }
+
+// A Vega 404 on the object type's data resource has its own code, carrying the ids, so a caller
+// can tell a dangling data source from a refusal. Every other 4xx keeps its pass-through code.
+func TestObjectTypeSchemaNamesAMissingDataResource(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		wantCode string
+	}{
+		{"resource gone", http.StatusNotFound, oerrors.OntologyQuery_ObjectType_DataSourceNotFound},
+		{"forbidden", http.StatusForbidden, oerrors.OntologyQuery_Proxy_PermissionDenied},
+		{"unauthorized", http.StatusUnauthorized, downstreamErrorCode(http.StatusUnauthorized)},
+		{"bad request", http.StatusBadRequest, oerrors.OntologyQuery_ObjectType_InvalidParameter},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			vega := omock.NewMockVegaBackendAccess(ctrl)
+			service := &objectTypeService{omAccess: models, vba: vega, proxy: &objectTypeProxyResolverStub{},
+				propertyAccess: fullPropertyAccessStub{}, rowFilters: trueRowFilterStub{}}
+			models.EXPECT().GetObjectType(gomock.Any(), "kn-1", interfaces.MAIN_BRANCH, "ot-1").Return(
+				interfaces.ObjectType{
+					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+						OTID: "ot-1", DataSource: &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "resource-1"},
+						DataProperties: []cond.DataProperty{{Name: "id", Type: "string", MappedField: cond.Field{Name: "id"}}},
+					},
+					KNID: "kn-1", Branch: interfaces.MAIN_BRANCH,
+				}, true, nil)
+			vega.EXPECT().GetResourceSchema(gomock.Any(), "resource-1").Return(nil, interfaces.NewVegaDownstreamError(c.status, ""))
+
+			_, err := service.GetObjectTypeSchema(context.Background(), "kn-1", interfaces.MAIN_BRANCH, "ot-1")
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != c.status || httpErr.ErrorCode != c.wantCode {
+				t.Fatalf("error = %v, want %d %s", err, c.status, c.wantCode)
+			}
+			if c.status != http.StatusNotFound {
+				return
+			}
+			details, _ := httpErr.ErrorDetails.(string)
+			if !strings.Contains(details, "resource-1") || !strings.Contains(details, "ot-1") ||
+				httpErr.Metadata["resource_id"] != "resource-1" || httpErr.Metadata["object_type_id"] != "ot-1" {
+				t.Fatalf("error carries details %q, metadata %v; want the object type and resource ids", details, httpErr.Metadata)
+			}
+		})
+	}
+}

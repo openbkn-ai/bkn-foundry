@@ -53,7 +53,7 @@
     "group": "query",
     "group_title": "知识网络数据查询",
     "order": 225,
-    "description": "从一个起点对象类出发，按方向与跳数探索关联子图，不需要预先知道路径。每次独立查询一页起点，通过 offset 和 limit 翻页。",
+    "description": "从一个起点对象类出发，按方向与跳数探索关联子图，不需要预先知道路径。每次独立查询一页起点，通过 offset 和 limit 翻页。某个关系类映射的数据资源已不存在时，探索会跳过它，并在 skipped_relation_types 里列出关系类 ID 与缺失的资源 ID；此时 relation_paths 不含这些关系类的边。",
     "gateway": {
       "summary": "从一个起点对象类出发，按方向和跳数探索关联的实例，不需要预先知道路径。",
       "use_when": "只知道起点（例如某个客户），想看它周围关联了哪些对象和实例。",
@@ -133,7 +133,7 @@
     "group": "discovery",
     "group_title": "知识网络概念检索",
     "order": 120,
-    "description": "获取知识网络 schema（概念组、对象类型含 data_source.id、关系类型）。**概念组带 name/tags/comment，是收敛检索范围的入口：先据此选出 1-3 个相关分组，再传给 search_schema 的 search_scope.concept_groups。**默认 detail_level=summary：返回骨架 + 每个属性仅 name+type（不含 display_name/comment/字段映射/查询算子/映射规则）——足够理解结构与规划查询，体积小。需要某对象的完整字段映射（含 comment）时调 get_object_types，需要关系的 mapping_rules 时调 get_relation_types。detail_level=full 一次拿全量（体积大，慎用）。**超过 200 个对象类、或超过 600 个关系类的知识网络只返回导航壳**：概念组清单 + object_type_count / relation_type_count 两个数量 + notice，两个概念数组回 null。这类网络的全量 schema 有一兆多，读不进上下文，也不该读——按 concept_groups 选簇再 search_schema 才是路径。detail_level=full 在这个规模下同样不返回数组。**该网络没划概念组时**，notice 改为让你直接调 search_schema 按语义召回。非 main 分支的概念发现请用相同 branch 调 get_object_types，不传 ids 分页列举，再带 ids 取完整定义；search_schema 当前只查询 main。**detail_level=brief 只返回名称、说明（comment）、概念组与各类数量，几 KB，适合开局先弄清网络是做什么的。** summary 与 full 的返回超过约 30000 字符时自动收窄并附 notice：先省略对象类属性列表（改为 data_property_count / logic_property_count），仍超过则只返回导航壳。"
+    "description": "获取知识网络 schema（概念组、对象类型含 data_source.id、关系类型）。**概念组带 name/tags/comment，是收敛检索范围的入口：先据此选出 1-3 个相关分组，再传给 search_schema 的 search_scope.concept_groups。**默认 detail_level=summary：返回骨架 + 每个属性仅 name+type（不含 display_name/comment/字段映射/查询算子/映射规则）——足够理解结构与规划查询，体积小。需要某对象的完整字段映射（含 comment）时调 get_object_types，需要关系的 mapping_rules 时调 get_relation_types。detail_level=full 一次拿全量（体积大，慎用）。**超过 200 个对象类、或超过 600 个关系类的知识网络只返回导航壳**：概念组清单 + object_type_count / relation_type_count 两个数量 + notice，两个概念数组回 null。这类网络的全量 schema 有一兆多，读不进上下文，也不该读——按 concept_groups 选簇再 search_schema 才是路径。detail_level=full 在这个规模下同样不返回数组。**该网络没划概念组时**，notice 改为让你直接调 search_schema 按语义召回。非 main 分支的概念发现请用相同 branch 调 get_object_types，不传 ids 分页列举，再带 ids 取完整定义；search_schema 当前只查询 main。**detail_level=brief 只返回名称、说明（comment）、概念组与各类数量，几 KB，适合开局先弄清网络是做什么的。** summary 与 full 的返回超过约 30000 字符时自动收窄并附 notice：先省略对象类属性列表（改为 data_property_count / logic_property_count），仍超过则只返回导航壳。对象类绑定的数据资源已不存在时，该对象类仍会列出，但带 status=dangling 与 dangling_reason{kind, resource_id}、不含属性，并在顶层 dangling_object_type_ids 汇总其 ID；这类对象类先别拿来查实例。"
   },
   "get_object_types": {
     "name": "get_object_types",

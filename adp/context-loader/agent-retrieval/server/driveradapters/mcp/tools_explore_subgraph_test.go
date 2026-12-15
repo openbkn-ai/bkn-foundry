@@ -343,3 +343,43 @@ func collectDescriptionPaths(node any, prefix []string) []string {
 	}
 	return paths
 }
+
+// A relation type the exploration walked past because its backing resource is gone reaches the
+// caller, in both formats, and the answer still matches the published output schema (#3436).
+func TestHandleExploreSubgraphReportsSkippedRelationTypes(t *testing.T) {
+	stub := &stubSubgraphService{exploreResp: &interfaces.ExploreSubgraphResp{
+		Objects: map[string]any{}, RelationPaths: []any{},
+		SkippedRelationTypes: []interfaces.SkippedRelationType{{
+			RelationTypeID: "rt-1",
+			Reason:         interfaces.DanglingReason{Kind: interfaces.DanglingKindResourceNotFound, ResourceID: "res-9"},
+		}},
+	}}
+	for _, mode := range []string{"json", "toon"} {
+		result, err := handleExploreSubgraph(stub)(t.Context(), mcpReq(map[string]any{
+			"kn_id": "kn", "source_object_type_id": "ot", "direction": "forward", "path_length": 1, "response_format": mode,
+		}))
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("%s result=%#v error=%v", mode, result, err)
+		}
+		payload := resultToMap(t, result)
+		if err := compileOutputSchema(t, "en-US", toolKeyExploreSubgraph).Validate(payload); err != nil {
+			t.Fatalf("%s response does not match schema: %v", mode, err)
+		}
+		want := []any{map[string]any{"relation_type_id": "rt-1",
+			"reason": map[string]any{"kind": "resource_not_found", "resource_id": "res-9"}}}
+		if !reflect.DeepEqual(payload["skipped_relation_types"], want) {
+			t.Fatalf("%s skipped_relation_types = %v", mode, payload["skipped_relation_types"])
+		}
+	}
+
+	// Nothing skipped, nothing said.
+	result, err := handleExploreSubgraph(&stubSubgraphService{})(t.Context(), mcpReq(map[string]any{
+		"kn_id": "kn", "source_object_type_id": "ot", "direction": "forward", "path_length": 1, "response_format": "json",
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("result=%#v error=%v", result, err)
+	}
+	if _, present := resultToMap(t, result)["skipped_relation_types"]; present {
+		t.Fatal("a healthy exploration reports skipped relation types")
+	}
+}

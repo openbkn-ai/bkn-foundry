@@ -219,6 +219,11 @@ paths:
         **`isolated_objects` 是有效结论不是失败**：它明确回答了「这些起点在给定方向与
         跳数内没有关联」。不要因为它有值就重试或改问法。
 
+        **某个关系类映射的数据资源已不存在时**，探索跳过它，并在 `skipped_relation_types`
+        里列出关系类 ID 与缺失的资源 ID；其余关系类照常返回。需要指定关系类路径的
+        `query_instance_subgraph` 没有这个宽容：路径上某条边的资源不存在时请求失败，
+        错误信息含该关系类 ID 与资源 ID。
+
         **取主键**：与 `query_instance_subgraph` 一致，对象主键在 `_instance_identity`
         里，可直接喂给
         [logic-property.yaml](logic-property.yaml)。
@@ -557,6 +562,31 @@ components:
           items:
             type: string
           description: 起点查询产生的告警。没有告警时省略。
+        skipped_relation_types:
+          type: array
+          minItems: 1
+          description: |
+            仅 `explore_subgraph` 返回。本次探索跳过的关系类：它们映射的数据资源已不存在，
+            对应的边不在 `relation_paths` 里，所以结果不是这些关系类上的完整邻域。没有跳过时省略。
+            只有"资源不存在"会被跳过；资源被拒绝访问等其他错误仍使整个请求失败。
+          items:
+            type: object
+            required: [relation_type_id, reason]
+            properties:
+              relation_type_id:
+                type: string
+                description: 被跳过的关系类 ID。
+              reason:
+                type: object
+                required: [kind, resource_id]
+                properties:
+                  kind:
+                    type: string
+                    enum: [resource_not_found]
+                    description: 原因类别。`resource_not_found`：该关系类映射的数据资源已不存在。
+                  resource_id:
+                    type: string
+                    description: 缺失的数据资源 ID。
 
     ObjectInfoInSubgraph:
       type: object

@@ -18,6 +18,7 @@ var objectTypeZhCN = i18n.I18nMessages{
 		"OntologyQuery.ObjectType.TooManyRequests":                            "请求过多。下游服务容量已满，请稍后原样重试，无需修改查询。",
 		"OntologyQuery.ObjectType.ObjectTypeNotFound":                         "对象类不存在。请检查参数是否正确。",
 		"OntologyQuery.ObjectType.SmallModelNotFound":                         "小模型不存在。请检查参数是否正确。",
+		"OntologyQuery.ObjectType.DataSourceNotFound":                         "对象类绑定的数据资源不存在。请检查对象类的数据来源，或恢复该资源。",
 		"OntologyQuery.ObjectType.InternalError":                              "内部错误。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
 		"OntologyQuery.ObjectType.InternalError.EvaluateLogicPropertyFailed":  "计算逻辑属性失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",
 		"OntologyQuery.ObjectType.InternalError.GetMetricDataByIDFailed":      "按id获取指标数据失败。请重试该操作，若再次出现该错误请提交工单或联系技术支持工程师。",

@@ -19,6 +19,8 @@ const (
 	//404
 	OntologyQuery_ObjectType_ObjectTypeNotFound = "OntologyQuery.ObjectType.ObjectTypeNotFound"
 	OntologyQuery_ObjectType_SmallModelNotFound = "OntologyQuery.ObjectType.SmallModelNotFound"
+	// The data resource the object type is bound to no longer exists.
+	OntologyQuery_ObjectType_DataSourceNotFound = "OntologyQuery.ObjectType.DataSourceNotFound"
 
 	// 429
 	OntologyQuery_ObjectType_TooManyRequests = "OntologyQuery.ObjectType.TooManyRequests"
@@ -46,6 +48,7 @@ var (
 		// 404
 		OntologyQuery_ObjectType_ObjectTypeNotFound,
 		OntologyQuery_ObjectType_SmallModelNotFound,
+		OntologyQuery_ObjectType_DataSourceNotFound,
 
 		// 429
 		OntologyQuery_ObjectType_TooManyRequests,

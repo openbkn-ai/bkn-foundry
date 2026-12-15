@@ -175,6 +175,7 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 			rest.ReplyError(c, err)
 			return
 		}
+		resp.DanglingObjectTypeIDs = objectpermission.DanglingObjectTypeIDs(resp.ObjectTypes)
 	}
 	resp.Slim(detailLevel)
 	// The same bound as the MCP tool, measured in the format this route replies in.

@@ -2683,6 +2683,26 @@ components:
           description: 本次请求的总耗时，毫秒。基于路径的子图（relation_path）在 entries 的每一项里恒为 0
           type: integer
           format: int64
+        skipped_relation_types:
+          description: 仅探索模式返回。探索跳过的关系类：映射的数据资源（Vega 返回 404）已不存在，对应的边不在 relation_paths 里。没有跳过时省略。基于路径的子图（relation_path）明确指定了关系类，该资源不存在时直接返回 404 OntologyQuery.KnowledgeNetwork.RelationDataSourceNotFound，不会跳过。
+          type: array
+          items:
+            type: object
+            properties:
+              relation_type_id:
+                description: 被跳过的关系类 ID
+                type: string
+              reason:
+                type: object
+                properties:
+                  kind:
+                    description: 原因类别，resource_not_found 表示映射的数据资源不存在
+                    type: string
+                    enum:
+                      - resource_not_found
+                  resource_id:
+                    description: 缺失的数据资源 ID
+                    type: string
     ObjectSubGraphWithTypePathsResponse:
       description: 基于路径获取对象子图的返回体
       type: array
