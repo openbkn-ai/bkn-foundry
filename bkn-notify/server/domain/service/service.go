@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -79,6 +80,14 @@ func (s *Service) trashRetention() time.Duration {
 // a notification under the same source and dedup key is counted as a
 // duplicate. When the key has been closed, the notifications are written as
 // seen, read and closed.
+//
+// A new notification merges with the recipient's newest one under the same
+// merge key (entity.MergeKey) while that one takes repeats
+// (Notification.TakesRepeat): it counts one repeat more, and the older one is
+// hidden behind it. A notification written closed stays out of the count
+// altogether: it is read from the start and would otherwise hide an unread
+// one, and as the newest one it would keep the next occurrence from merging
+// with that unread one.
 func (s *Service) Publish(ctx context.Context, publication entity.Publication) (entity.PublishResult, error) {
 	if err := publication.Validate(); err != nil {
 		return entity.PublishResult{}, err
@@ -86,12 +95,39 @@ func (s *Service) Publish(ctx context.Context, publication entity.Publication) (
 	recipients := entity.UniqueRecipients(publication.Recipients)
 	now := s.now()
 	expireAt := now.Add(s.retention())
+	mergeKey := entity.MergeKey(publication)
 	var result entity.PublishResult
 	lock := driven.KeyLock{Source: publication.Source, DedupKey: publication.DedupKey, ExpireAt: expireAt}
+	// Everything is computed inside fn: on a retry it runs again from the
+	// start, on what the retried transaction sees.
 	err := s.Store.WithKey(ctx, lock, func(tx driven.KeyTx) error {
-		closed := tx.ClosedAt() != nil
-		notifications := make([]entity.Notification, 0, len(recipients))
+		existing, err := tx.Existing(ctx, recipients)
+		if err != nil {
+			return err
+		}
+		fresh := make([]string, 0, len(recipients))
 		for _, recipient := range recipients {
+			if !existing[recipient] {
+				fresh = append(fresh, recipient)
+			}
+		}
+		// One order for every lock a publish takes per recipient, so two
+		// publishes of one merge key cannot wait for each other in a cycle.
+		slices.Sort(fresh)
+		closed := tx.ClosedAt() != nil
+		rowMergeKey := mergeKey
+		if closed {
+			rowMergeKey = ""
+		}
+		var latest map[string]entity.Notification
+		if rowMergeKey != "" && len(fresh) > 0 {
+			if latest, err = tx.LockLatest(ctx, rowMergeKey, fresh, expireAt); err != nil {
+				return err
+			}
+		}
+		notifications := make([]entity.Notification, 0, len(fresh))
+		previous := make(map[string]uint64, len(latest))
+		for _, recipient := range fresh {
 			notification := entity.Notification{
 				RecipientID:   recipient,
 				Source:        publication.Source,
@@ -102,19 +138,33 @@ func (s *Service) Publish(ctx context.Context, publication entity.Publication) (
 				Link:          publication.Link,
 				Actions:       publication.Actions,
 				TodoReminder:  publication.TodoReminder,
+				MergeKey:      rowMergeKey,
+				RepeatCount:   1,
 				CreatedAt:     now,
 				ExpireAt:      expireAt,
 			}
 			if closed {
 				notification.SeenAt, notification.ReadAt, notification.ClosedAt = &now, &now, &now
+			} else if last, ok := latest[recipient]; ok && last.TakesRepeat() {
+				notification.RepeatCount = last.RepeatCount + 1
+				previous[recipient] = last.ID
 			}
 			notifications = append(notifications, notification)
 		}
-		created, err := tx.Insert(ctx, notifications)
+		ids, err := tx.Insert(ctx, notifications)
 		if err != nil {
 			return err
 		}
-		result = entity.PublishResult{Created: created, Duplicates: len(publication.Recipients) - created}
+		replaced := make(map[uint64]uint64, len(previous))
+		for recipient, old := range previous {
+			if id, ok := ids[recipient]; ok {
+				replaced[old] = id
+			}
+		}
+		if err := tx.Supersede(ctx, replaced); err != nil {
+			return err
+		}
+		result = entity.PublishResult{Created: len(ids), Duplicates: len(publication.Recipients) - len(ids)}
 		return nil
 	})
 	if err != nil {
@@ -260,8 +310,9 @@ func (s *Service) Purge(ctx context.Context, caller entity.Caller, selection ent
 	return s.Store.Purge(ctx, caller.AccountID, selection)
 }
 
-// CleanExpired deletes expired notifications and key records in batches until
-// none are left, pausing between batches so the database is not held busy.
+// CleanExpired deletes expired notifications, key records and merge lock
+// records in batches until none are left, pausing between batches so the
+// database is not held busy.
 func (s *Service) CleanExpired(ctx context.Context) (entity.CleanResult, error) {
 	batch := s.CleanBatch
 	if batch <= 0 {
@@ -277,10 +328,11 @@ func (s *Service) CleanExpired(ctx context.Context) (entity.CleanResult, error) 
 		result, err := s.Store.DeleteExpired(ctx, now, batch)
 		total.Notifications += result.Notifications
 		total.Keys += result.Keys
+		total.MergeLocks += result.MergeLocks
 		if err != nil {
 			return total, err
 		}
-		if result.Notifications < int64(batch) && result.Keys < int64(batch) {
+		if result.Notifications < int64(batch) && result.Keys < int64(batch) && result.MergeLocks < int64(batch) {
 			return total, nil
 		}
 		select {

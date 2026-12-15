@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -132,7 +133,7 @@ func publishBody(key string, recipients ...string) map[string]any {
 		"recipients":     recipients,
 		"params":         map[string]string{"resource": "orders"},
 		"fallback_title": "New permission request",
-		"link":           "/account/permission-requests?id=1",
+		"link":           "/account/permission-requests/" + key + "?tab=todo",
 		"actions":        []map[string]string{{"id": "review", "fallback_label": "Review", "link": "/account/permission-requests?id=1"}},
 		"todo_reminder":  true,
 	}
@@ -159,11 +160,12 @@ func TestPublishAndList(t *testing.T) {
 		fields = append(fields, k)
 	}
 	sort.Strings(fields)
-	want := "actions closed_at created_at deleted_at expire_at fallback_title id kind link params read_at seen_at source todo_reminder"
+	want := "actions closed_at created_at deleted_at expire_at fallback_title id kind link params read_at repeat_count seen_at source todo_reminder"
 	if strings.Join(fields, " ") != want {
 		t.Fatalf("entry fields %v, want %s", fields, want)
 	}
-	if _, isString := entry["id"].(string); !isString || entry["created_at"] != "2026-12-01T08:00:00Z" || entry["read_at"] != nil {
+	if _, isString := entry["id"].(string); !isString || entry["created_at"] != "2026-12-01T08:00:00Z" || entry["read_at"] != nil ||
+		entry["repeat_count"] != 1.0 {
 		t.Fatalf("entry: %v", entry)
 	}
 	if f.metrics.Value(metrics.PublishRequests, "bkn-safe", "ok") != 2 ||
@@ -327,6 +329,47 @@ func TestUsersOnlySeeAndChangeTheirOwn(t *testing.T) {
 	}
 	if n, _ := f.store.Notification(aliceID); n.SeenAt != nil || n.ReadAt != nil || n.DeletedAt != nil {
 		t.Fatalf("alice's notification changed: %+v", n)
+	}
+}
+
+// Occurrences that differ only in dedup key, params and link fragment merge
+// into one visible notification that counts them; another link query does
+// not merge.
+func TestRepeatsMerge(t *testing.T) {
+	f := newFixture(t)
+	for i, key := range []string{"run-1", "run-2", "run-3"} {
+		b := publishBody(key, "alice")
+		b["todo_reminder"] = false
+		b["link"] = fmt.Sprintf("/task-management?task_id=7#run-%d", i)
+		b["params"] = map[string]string{"run": key}
+		body := expectStatus(t, f.do(t, http.MethodPost, publishPath, "", b), http.StatusOK)
+		if body["created"] != 1.0 {
+			t.Fatalf("publish %s: %v", key, body)
+		}
+	}
+	list := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications", "alice-token", nil), http.StatusOK)
+	entries := list["entries"].([]any)
+	if list["total"] != 1.0 || len(entries) != 1 {
+		t.Fatalf("list: %v", list)
+	}
+	entry := entries[0].(map[string]any)
+	if entry["repeat_count"] != 3.0 || entry["link"] != "/task-management?task_id=7#run-2" || entry["params"].(map[string]any)["run"] != "run-3" {
+		t.Fatalf("merged entry: %v", entry)
+	}
+	summary := expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications/summary", "alice-token", nil), http.StatusOK)
+	if summary["unseen_count"] != 1.0 || summary["unread_count"] != 1.0 {
+		t.Fatalf("summary: %v", summary)
+	}
+
+	b := publishBody("run-4", "alice")
+	b["todo_reminder"] = false
+	b["link"] = "/task-management?task_id=8"
+	b["params"] = map[string]string{"run": "run-4"}
+	expectStatus(t, f.do(t, http.MethodPost, publishPath, "", b), http.StatusOK)
+	list = expectStatus(t, f.do(t, http.MethodGet, "/api/notify/v1/me/notifications", "alice-token", nil), http.StatusOK)
+	entries = list["entries"].([]any)
+	if list["total"] != 2.0 || entries[0].(map[string]any)["repeat_count"] != 1.0 || entries[1].(map[string]any)["repeat_count"] != 3.0 {
+		t.Fatalf("another task: %v", list)
 	}
 }
 

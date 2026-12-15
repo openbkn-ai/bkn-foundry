@@ -28,7 +28,8 @@ type keyRecord struct {
 
 // Store keeps everything in maps guarded by one mutex. WithKey holds the mutex
 // for the whole callback, which serialises publishes and closes like the row
-// lock does.
+// locks do, the merge locks included. It keeps no merge lock records, so its
+// cleanup never counts any.
 type Store struct {
 	mu            sync.Mutex
 	nextID        uint64
@@ -104,8 +105,32 @@ func (s *Store) WithKey(ctx context.Context, lock driven.KeyLock, fn func(driven
 
 func (tx *keyTx) ClosedAt() *time.Time { return tx.closedAt }
 
-func (tx *keyTx) Insert(_ context.Context, notifications []entity.Notification) (int, error) {
-	created := 0
+func (tx *keyTx) Existing(_ context.Context, recipients []string) (map[string]bool, error) {
+	existing := map[string]bool{}
+	for _, recipient := range recipients {
+		if tx.store.exists(recipient, tx.source, tx.key) {
+			existing[recipient] = true
+		}
+	}
+	return existing, nil
+}
+
+// LockLatest needs no lock of its own: WithKey already holds the mutex.
+func (tx *keyTx) LockLatest(_ context.Context, mergeKey string, recipients []string, _ time.Time) (map[string]entity.Notification, error) {
+	latest := map[string]entity.Notification{}
+	for _, n := range tx.store.notifications {
+		if n.MergeKey != mergeKey || !slices.Contains(recipients, n.RecipientID) {
+			continue
+		}
+		if last, ok := latest[n.RecipientID]; !ok || n.ID > last.ID {
+			latest[n.RecipientID] = *n
+		}
+	}
+	return latest, nil
+}
+
+func (tx *keyTx) Insert(_ context.Context, notifications []entity.Notification) (map[string]uint64, error) {
+	ids := map[string]uint64{}
 	for _, n := range notifications {
 		if tx.store.exists(n.RecipientID, n.Source, n.DedupKey) {
 			continue
@@ -114,9 +139,18 @@ func (tx *keyTx) Insert(_ context.Context, notifications []entity.Notification) 
 		stored := n
 		stored.ID = tx.store.nextID
 		tx.store.notifications[stored.ID] = &stored
-		created++
+		ids[n.RecipientID] = stored.ID
 	}
-	return created, nil
+	return ids, nil
+}
+
+func (tx *keyTx) Supersede(_ context.Context, replaced map[uint64]uint64) error {
+	for old, id := range replaced {
+		if n, ok := tx.store.notifications[old]; ok {
+			n.SupersededBy = id
+		}
+	}
+	return nil
 }
 
 func (s *Store) exists(recipient, source, key string) bool {
@@ -155,7 +189,7 @@ func (s *Store) List(_ context.Context, recipient string, query entity.ListQuery
 	defer s.mu.Unlock()
 	var matched []entity.Notification
 	for _, n := range s.notifications {
-		if n.RecipientID != recipient || !inView(n, query.Filter) || !matches(n, query) {
+		if n.RecipientID != recipient || n.Hidden() || !inView(n, query.Filter) || !matches(n, query) {
 			continue
 		}
 		matched = append(matched, *n)
@@ -215,7 +249,7 @@ func (s *Store) Counts(_ context.Context, recipient string, limit int) (entity.S
 	defer s.mu.Unlock()
 	var summary entity.Summary
 	for _, n := range s.notifications {
-		if n.RecipientID != recipient || n.DeletedAt != nil {
+		if n.RecipientID != recipient || n.DeletedAt != nil || n.Hidden() {
 			continue
 		}
 		if n.SeenAt == nil && !n.TodoReminder && summary.Unseen < limit {
@@ -228,14 +262,14 @@ func (s *Store) Counts(_ context.Context, recipient string, limit int) (entity.S
 	return summary, nil
 }
 
-// update applies change to the recipient's notifications that match, and
-// counts those it changed.
+// update applies change to the recipient's visible notifications that match,
+// and counts those it changed.
 func (s *Store) update(recipient string, match func(*entity.Notification) bool, change func(*entity.Notification)) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var changed int64
 	for _, n := range s.notifications {
-		if n.RecipientID == recipient && match(n) {
+		if n.RecipientID == recipient && !n.Hidden() && match(n) {
 			change(n)
 			changed++
 		}
@@ -308,7 +342,7 @@ func (s *Store) Purge(_ context.Context, recipient string, selection entity.Sele
 	defer s.mu.Unlock()
 	var removed int64
 	for id, n := range s.notifications {
-		if n.RecipientID != recipient || n.DeletedAt == nil {
+		if n.RecipientID != recipient || n.DeletedAt == nil || n.Hidden() {
 			continue
 		}
 		if selection.All || slices.Contains(selection.IDs, id) {

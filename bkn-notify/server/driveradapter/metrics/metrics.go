@@ -58,7 +58,7 @@ func New(knownSources []string) *Registry {
 	r.define(ClosedRows, "Notifications closed by source.", "source")
 	r.define(ValidationErrors, "Rejected internal requests by source, field and reason.", "source", "field", "reason")
 	r.define(CleanRuns, "Cleanup runs by result (ok, error).", "result")
-	r.define(CleanedRows, "Rows deleted by cleanup by table (notification, key).", "table")
+	r.define(CleanedRows, "Rows deleted by cleanup by table (notification, key, merge_lock).", "table")
 	return r
 }
 

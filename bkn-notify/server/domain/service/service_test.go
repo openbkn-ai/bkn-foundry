@@ -42,7 +42,7 @@ func publication(key string, recipients ...string) entity.Publication {
 		Recipients:    recipients,
 		Params:        map[string]string{"task_name": "orders"},
 		FallbackTitle: "Index build failed",
-		Link:          "/vega/build-tasks/1",
+		Link:          "/vega/build-tasks/" + key,
 	}
 }
 

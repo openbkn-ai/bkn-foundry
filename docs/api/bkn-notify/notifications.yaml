@@ -21,6 +21,17 @@ info:
     | delete | notifications not in the trash | those already in the trash, whose expiry stays |
     | restore, purge | the trash | notifications not in the trash |
 
+    Repeats merge. When a source publishes the same thing again (same `source`,
+    `kind` and `fallback_title`, and the same `link` up to its fragment,
+    its query included) while the recipient's newest such notification is still unread,
+    not in the trash, not closed and not a todo reminder, the new one carries
+    `repeat_count` one higher and the older one is hidden behind it. Hidden
+    notifications are never listed, searched or counted, and every operation
+    skips them, ids included, so an old id held by a client changes nothing.
+    Once the recipient reads, deletes or purges the visible one, or it is
+    closed, the next repeat starts again at 1; a restored one comes back with
+    its count. A new repeat is unseen, so the bell counts it again.
+
     Every response carries `x-trace-id` and `x-request-id`; an error body's
     `trace_id` equals `x-trace-id`.
 servers:
@@ -336,7 +347,7 @@ components:
     Notification:
       type: object
       required: [id, source, kind, params, fallback_title, link, actions, todo_reminder,
-        created_at, seen_at, read_at, closed_at, deleted_at, expire_at]
+        repeat_count, created_at, seen_at, read_at, closed_at, deleted_at, expire_at]
       properties:
         id:
           $ref: '#/components/schemas/ID'
@@ -369,6 +380,15 @@ components:
         todo_reminder:
           type: boolean
           description: The item is in the todo count, so the bell does not count it again.
+        repeat_count:
+          type: integer
+          minimum: 1
+          description: |
+            How many times the same thing has happened while this notification
+            stayed unread, this one included; 1 for a single occurrence. The
+            other fields are those of the newest occurrence. Studio shows the
+            count when it is above 1.
+          example: 3
         created_at:
           type: string
           format: date-time

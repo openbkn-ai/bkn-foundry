@@ -31,12 +31,28 @@ type KeyLock struct {
 type KeyTx interface {
 	// ClosedAt is the key's close time as seen under the lock; nil when open.
 	ClosedAt() *time.Time
-	// Insert writes the notifications and skips any recipient that already has
-	// one under this source and key. It returns how many it wrote.
-	Insert(ctx context.Context, notifications []entity.Notification) (int, error)
+	// Existing returns those of the recipients that already have a
+	// notification under this source and key. Under the key's lock no other
+	// publish can add one.
+	Existing(ctx context.Context, recipients []string) (map[string]bool, error)
+	// LockLatest takes the merge lock of (recipient, mergeKey) for each
+	// recipient and holds it for the rest of the transaction, so the publishes
+	// that may merge into one recipient's notification run one after another
+	// even under different dedup keys. It returns each recipient's newest
+	// notification under mergeKey as committed before the lock was granted,
+	// with that row locked too; a recipient without one is absent. expireAt
+	// extends the lock record's expiry.
+	LockLatest(ctx context.Context, mergeKey string, recipients []string, expireAt time.Time) (map[string]entity.Notification, error)
+	// Insert writes the notifications, none of whose recipients has one under
+	// this source and key yet, and returns each new id by recipient. A
+	// recipient that has one after all is skipped and absent from the result.
+	Insert(ctx context.Context, notifications []entity.Notification) (map[string]uint64, error)
+	// Supersede hides each notification (the map key) behind the later
+	// occurrence that replaced it (the value).
+	Supersede(ctx context.Context, replaced map[uint64]uint64) error
 	// Close marks the key's notifications seen, read and closed at now, keeping
-	// earlier seen and read times. Empty recipients means every recipient. It
-	// returns how many notifications changed.
+	// earlier seen and read times, hidden ones included. Empty recipients means
+	// every recipient. It returns how many notifications changed.
 	Close(ctx context.Context, recipients []string, now time.Time) (int64, error)
 }
 
@@ -54,8 +70,10 @@ type Store interface {
 	// limit.
 	Counts(ctx context.Context, recipient string, limit int) (entity.Summary, error)
 
-	// The batch operations below only touch the recipient's notifications that
-	// are in the state the operation applies to, and return how many changed.
+	// List and Counts leave out hidden notifications (superseded by a later
+	// occurrence). The batch operations below only touch the recipient's
+	// visible notifications that are in the state the operation applies to,
+	// and return how many changed.
 	MarkSeen(ctx context.Context, recipient string, untilID uint64, now time.Time) (int64, error)
 	MarkRead(ctx context.Context, recipient string, selection entity.Selection, now time.Time) (int64, error)
 	MarkUnread(ctx context.Context, recipient string, ids []uint64) (int64, error)
@@ -69,8 +87,9 @@ type Store interface {
 	// whole trash when selection.All is set.
 	Purge(ctx context.Context, recipient string, selection entity.Selection) (int64, error)
 
-	// DeleteExpired deletes up to batch expired notifications and up to batch
-	// expired key records, oldest expiry first.
+	// DeleteExpired deletes up to batch expired notifications, up to batch
+	// expired key records and up to batch expired merge lock records, oldest
+	// expiry first.
 	DeleteExpired(ctx context.Context, now time.Time, batch int) (entity.CleanResult, error)
 }
 
