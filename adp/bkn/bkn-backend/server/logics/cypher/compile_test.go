@@ -354,6 +354,71 @@ func TestCompileRejections(t *testing.T) {
 	}
 }
 
+// A relation type deleted or renamed since a query was written, as one an
+// agent repeats from earlier in a conversation, is rejected with the relation
+// types that do join the pattern's ends, so the query can be rewritten without
+// listing the network's relation types first (openbkn-ee#1700).
+func TestCompileUnknownRelationTypeNamesConnectingOnes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		query   string
+		want    []string
+		notWant []string
+	}{
+		{
+			name:  "ends joined by relation types",
+			query: "MATCH (o:Order)-[:SHIPPED]->(c:Customer) RETURN o.id",
+			want: []string{
+				`unknown relationship type "SHIPPED"`,
+				`relation types that connect these object types the way this pattern reads it: ` +
+					`"rt_nearby" named "NEARBY" (Order -> Customer), ` +
+					`"rt_placed_by" named "PLACED_BY" (Order -> Customer), ` +
+					`"rt_unmapped" named "UNMAPPED" (Order -> Customer)`,
+			},
+			notWant: []string{"rt_belongs_to", "rt_follows"},
+		},
+		{
+			name:    "the arrow read the other way",
+			query:   "MATCH (o:Order)<-[:SHIPPED]-(i:Item) RETURN o.id",
+			want:    []string{`"rt_belongs_to" named "BELONGS_TO" (Item -> Order)`},
+			notWant: []string{"rt_placed_by", "rt_follows"},
+		},
+		{
+			name:  "ends no relation type joins",
+			query: "MATCH (c:Customer)-[:SHIPPED]->(i:Item) RETURN c.id",
+			want: []string{
+				`unknown relationship type "SHIPPED"`,
+				"no relation type in it connects these object types the way this pattern reads it",
+			},
+		},
+		{
+			name:  "one alternative unknown",
+			query: "MATCH (o:Order)-[:SHIPPED|PLACED_BY]->(c:Customer) RETURN o.id",
+			want: []string{
+				`unknown relationship type "SHIPPED"`,
+				`"rt_placed_by" named "PLACED_BY" (Order -> Customer)`,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := compile(t, tc.query, GenerateOptions{})
+			if err == nil {
+				t.Fatalf("compile(%q) succeeded, want an unknown relationship type rejection", tc.query)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("compile(%q) = %v, want it to mention %q", tc.query, err, want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(err.Error(), notWant) {
+					t.Errorf("compile(%q) = %v, want it not to mention %q", tc.query, err, notWant)
+				}
+			}
+		})
+	}
+}
+
 // A rejection from the planner has to point at the query too, not just say
 // what the model does not have.
 func TestCompileRejectionCarriesPosition(t *testing.T) {
