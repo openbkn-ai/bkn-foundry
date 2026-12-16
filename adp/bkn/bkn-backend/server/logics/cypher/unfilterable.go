@@ -80,6 +80,23 @@ func (s *Schema) withUnfilterable(unfilterable map[string]map[string]bool) *Sche
 	return &copied
 }
 
+// keyUnfilterable reports whether a join meets table next on a column its
+// resource cannot filter on, so its rows cannot be read by the bindings' keys.
+func (e *bindJoinExecutor) keyUnfilterable(next int, sides []joinSide) bool {
+	if e.schema == nil || len(e.schema.unfilterable) == 0 || next < 0 || next >= len(e.plan.Tables) {
+		return false
+	}
+	columns := e.schema.unfilterable[e.plan.Tables[next].ResourceID]
+	for _, side := range sides {
+		for _, column := range side.next {
+			if columns[column] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // checkFilterable refuses a condition the executor would push to a table whose
 // resource cannot filter on one of the columns it names.
 func (e *bindJoinExecutor) checkFilterable(table int, predicate PlanPredicate) error {
