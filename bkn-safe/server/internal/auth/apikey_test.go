@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,4 +287,148 @@ func flip(b byte) string {
 		return "b"
 	}
 	return "a"
+}
+
+// countKeyUpdates counts the UPDATE statements GORM sends for the api key table.
+func countKeyUpdates(t *testing.T, db *gorm.DB) *atomic.Int64 {
+	t.Helper()
+	var n atomic.Int64
+	if err := db.Callback().Update().After("gorm:update").Register("test:count_key_updates", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "APIKey" {
+			n.Add(1)
+		}
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	return &n
+}
+
+func lastUsedAt(t *testing.T, db *gorm.DB, keyID string) *time.Time {
+	t.Helper()
+	var rec model.APIKey
+	if err := db.First(&rec, "key_id = ?", keyID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return rec.LastUsedAt
+}
+
+// Concurrent requests with one key stamp it once, not once each (#3533).
+func TestVerifyConcurrentRequestsStampLastUsedOnce(t *testing.T) {
+	s, db := newAPIKeyStore(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1) // one connection: each new one would be a new :memory: database
+	ctx := context.Background()
+	seedUser(t, db, "u-1", true, model.AccountTypeOther)
+	plaintext, rec, err := s.Issue(ctx, "u-1", "ci-bot", nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	updates := countKeyUpdates(t, db)
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Verify(ctx, plaintext); err != nil {
+				t.Errorf("verify: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := updates.Load(); got != 1 {
+		t.Errorf("50 concurrent verifies sent %d UPDATEs, want 1", got)
+	}
+	if lastUsedAt(t, db, rec.KeyID) == nil {
+		t.Error("LastUsedAt not stamped")
+	}
+}
+
+// A stamp younger than the interval is kept; an older one is written again.
+func TestStampLastUsedOncePerInterval(t *testing.T) {
+	s, db := newAPIKeyStore(t)
+	ctx := context.Background()
+	seedUser(t, db, "u-1", true, model.AccountTypeOther)
+	_, rec, err := s.Issue(ctx, "u-1", "ci-bot", nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	reread := func() *model.APIKey {
+		var r model.APIKey
+		if err := db.First(&r, "key_id = ?", rec.KeyID).Error; err != nil {
+			t.Fatal(err)
+		}
+		return &r
+	}
+	t0 := time.Now()
+
+	s.stampLastUsed(ctx, reread(), t0)
+	first := lastUsedAt(t, db, rec.KeyID)
+	if first == nil || !first.Equal(t0) {
+		t.Fatalf("first stamp = %v, want %v", first, t0)
+	}
+
+	s.stampLastUsed(ctx, reread(), t0.Add(lastUsedInterval/2))
+	if got := lastUsedAt(t, db, rec.KeyID); !got.Equal(t0) {
+		t.Errorf("stamp within the interval moved LastUsedAt to %v", got)
+	}
+
+	later := t0.Add(lastUsedInterval + time.Second)
+	s.stampLastUsed(ctx, reread(), later)
+	if got := lastUsedAt(t, db, rec.KeyID); got == nil || !got.Equal(later) {
+		t.Errorf("stamp after the interval = %v, want %v", got, later)
+	}
+}
+
+// Another replica's stamp from within the interval stops this one's write, even
+// when this process has not stamped the key yet.
+func TestStampLastUsedSkipsAnotherReplicasFreshStamp(t *testing.T) {
+	s, db := newAPIKeyStore(t)
+	ctx := context.Background()
+	seedUser(t, db, "u-1", true, model.AccountTypeOther)
+	_, rec, err := s.Issue(ctx, "u-1", "ci-bot", nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	t0 := time.Now()
+	stale := *rec // read before the other replica stamped
+	if err := db.Model(&model.APIKey{}).Where("key_id = ?", rec.KeyID).Update("last_used_at", t0).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	s.stampLastUsed(ctx, &stale, t0.Add(time.Second))
+	if got := lastUsedAt(t, db, rec.KeyID); got == nil || !got.Equal(t0) {
+		t.Errorf("LastUsedAt = %v, want the other replica's %v", got, t0)
+	}
+}
+
+// A rotated key's first use is stamped straight away.
+func TestRegenerateStampsFirstUseAtOnce(t *testing.T) {
+	s, db := newAPIKeyStore(t)
+	ctx := context.Background()
+	seedUser(t, db, "u-1", true, model.AccountTypeOther)
+	plaintext, rec, err := s.Issue(ctx, "u-1", "ci-bot", nil)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if _, err := s.Verify(ctx, plaintext); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	rotated, _, err := s.Regenerate(ctx, "u-1", rec.ID)
+	if err != nil {
+		t.Fatalf("regenerate: %v", err)
+	}
+	if lastUsedAt(t, db, rec.KeyID) != nil {
+		t.Fatal("regenerate kept LastUsedAt")
+	}
+	if _, err := s.Verify(ctx, rotated); err != nil {
+		t.Fatalf("verify rotated: %v", err)
+	}
+	if lastUsedAt(t, db, rec.KeyID) == nil {
+		t.Error("rotated key's first use not stamped")
+	}
 }

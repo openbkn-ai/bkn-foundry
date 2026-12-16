@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -49,13 +50,25 @@ var ErrAPIKeyInvalid = errors.New("invalid api key")
 // so a user's key list stays unambiguous.
 var ErrAPIKeyNameTaken = errors.New("api key name already in use")
 
+// lastUsedInterval is how stale a key's last-used stamp may get. Verification
+// writes the stamp at most once per interval per key, so concurrent requests
+// with one key do not all queue on that key's row lock.
+const lastUsedInterval = time.Minute
+
 // APIKeyStore issues, lists, revokes and verifies AppKeys, backed by GORM.
 type APIKeyStore struct {
 	db *gorm.DB
+
+	// stampedMu guards stamped: key id -> when this process last claimed the
+	// key's last-used write.
+	stampedMu sync.Mutex
+	stamped   map[string]time.Time
 }
 
 // NewAPIKeyStore builds an AppKey store.
-func NewAPIKeyStore(db *gorm.DB) *APIKeyStore { return &APIKeyStore{db: db} }
+func NewAPIKeyStore(db *gorm.DB) *APIKeyStore {
+	return &APIKeyStore{db: db, stamped: map[string]time.Time{}}
+}
 
 // VerifiedKey is the resolved identity behind a valid AppKey: the owner it acts
 // as. AccountType mirrors the owner User row so downstream authz behaves exactly
@@ -115,7 +128,8 @@ func (s *APIKeyStore) Issue(ctx context.Context, ownerID, name string, expiresAt
 // Verify validates a plaintext AppKey and resolves the owner identity. It checks,
 // in order: prefix/shape, key exists, key enabled, not expired, secret matches
 // (constant-time), owner user exists and is enabled. On success it best-effort
-// stamps LastUsedAt. Any failure returns ErrAPIKeyInvalid (opaque).
+// stamps LastUsedAt, at most once per lastUsedInterval. Any failure returns
+// ErrAPIKeyInvalid (opaque).
 func (s *APIKeyStore) Verify(ctx context.Context, plaintext string) (*VerifiedKey, error) {
 	keyID, secret, ok := splitKey(plaintext)
 	if !ok {
@@ -170,15 +184,35 @@ func (s *APIKeyStore) Verify(ctx context.Context, plaintext string) (*VerifiedKe
 		}
 	}
 
-	// Best-effort last-used stamp; never fail verification on a write error.
-	now := time.Now()
-	_ = s.db.WithContext(ctx).Model(&model.APIKey{}).
-		Where("key_id = ?", keyID).Update("last_used_at", now).Error
+	s.stampLastUsed(ctx, &rec, time.Now())
 
 	return &VerifiedKey{
 		KeyID: keyID, KeyName: rec.Name, OwnerID: owner.ID,
 		OwnerName: owner.Name, AccountType: owner.AccountType,
 	}, nil
+}
+
+// stampLastUsed writes the key's last-used time unless it is younger than the
+// interval. Within this process only the first of concurrent verifications
+// claims the write; the condition on the UPDATE turns the claims other replicas
+// make for the same interval into no-ops. Best effort: a write error never fails
+// verification.
+func (s *APIKeyStore) stampLastUsed(ctx context.Context, rec *model.APIKey, now time.Time) {
+	const interval = lastUsedInterval
+	if rec.LastUsedAt != nil && now.Sub(*rec.LastUsedAt) < interval {
+		return
+	}
+	s.stampedMu.Lock()
+	if last, ok := s.stamped[rec.KeyID]; ok && now.Sub(last) < interval {
+		s.stampedMu.Unlock()
+		return
+	}
+	s.stamped[rec.KeyID] = now
+	s.stampedMu.Unlock()
+
+	_ = s.db.WithContext(ctx).Model(&model.APIKey{}).
+		Where("key_id = ? AND (last_used_at IS NULL OR last_used_at < ?)", rec.KeyID, now.Add(-interval)).
+		Update("last_used_at", now).Error
 }
 
 // ListByOwner returns ownerID's keys (newest first), never including any secret.
@@ -259,6 +293,10 @@ func (s *APIKeyStore) Regenerate(ctx context.Context, ownerID, id string) (strin
 		Updates(map[string]any{"secret_hash": rec.SecretHash, "masked": rec.Masked, "last_used_at": nil, "enabled": true}).Error; err != nil {
 		return "", nil, err
 	}
+	// The rotated key's first use is stamped at once, not after the interval.
+	s.stampedMu.Lock()
+	delete(s.stamped, rec.KeyID)
+	s.stampedMu.Unlock()
 	return KeyPrefix + rec.KeyID + "_" + secret, &rec, nil
 }
 
