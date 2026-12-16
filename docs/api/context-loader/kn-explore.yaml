@@ -597,6 +597,13 @@ components:
         relation_type_count:
           type: integer
           description: 该网络的关系类总数。出现条件同 `object_type_count`。
+        dangling_object_type_ids:
+          type: array
+          items:
+            type: string
+          description: |
+            `status` 为 `dangling` 的对象类 ID，按返回顺序。没有悬空对象类时省略。
+            只有"数据资源不存在"才算悬空；资源被拒绝访问（401/403）等其他错误仍使整个请求失败。
         notice:
           type: string
           description: |
@@ -758,6 +765,24 @@ components:
         logic_property_count:
           type: integer
           description: 逻辑属性个数。出现条件同 `data_property_count`。
+        status:
+          type: string
+          enum: [dangling]
+          description: |
+            仅在对象类绑定的数据资源已不存在时出现，值为 `dangling`。该对象类仍被列出，
+            只保留摘要，不带任何属性；按它查询实例会失败，需先修复或恢复资源。
+            只有 `get_kn_detail` 返回此字段。
+        dangling_reason:
+          type: object
+          description: 与 `status` 为 `dangling` 同时出现，说明悬空原因。
+          properties:
+            kind:
+              type: string
+              enum: [resource_not_found]
+              description: 原因类别。`resource_not_found`：绑定的数据资源已不存在。
+            resource_id:
+              type: string
+              description: 缺失的数据资源 ID，即该对象类 `data_source.id`。
         effective_permissions:
           type: object
           additionalProperties:

@@ -60,6 +60,11 @@ func FilterObjectTypesBranch(ctx context.Context, access interfaces.ObjectSchema
 // every object type still there (#3496). The answer is the listing as it was
 // read, not a fresh one.
 //
+// An object type whose bound Vega resource is gone reads back 404 DataSourceNotFound
+// and is kept the same way, marked status "dangling" with the missing resource id
+// (#3436). Only that 404 degrades: a refusal (401/403) or any other 4xx still fails
+// the call, so a caller never reads a hidden resource as a missing one.
+//
 // When every schema read comes back that way, nothing tells a deleted network
 // apart from deleted object types, so the call fails with the first one as before.
 func FilterListedObjectTypesBranch(ctx context.Context, access interfaces.ObjectSchemaAccess, knID, branch string,
@@ -179,6 +184,13 @@ queue:
 			cancelRead()
 			var goneErr *interfaces.ObjectTypeSchemaGoneError
 			switch {
+			case err != nil && keepGone && errors.As(err, &goneErr) && goneErr.DataSourceGone:
+				// The object type is there; the resource it is bound to is not. It is kept
+				// as a marked summary, and does not count towards "the network is gone":
+				// every resource of a network being missing is a dangling network, not a
+				// deleted one.
+				filtered[i] = markDangling(filterObjectType(objectType, nil))
+				return
 			case err != nil && keepGone && errors.As(err, &goneErr):
 				filtered[i] = filterObjectType(objectType, nil)
 				mu.Lock()
@@ -229,6 +241,27 @@ queue:
 		}
 	}
 	return result, degradedIDs, nil
+}
+
+// markDangling marks an object type kept as a summary because its bound resource
+// is gone. The id is the object type's own data source, which is what the read named.
+func markDangling(objectType *interfaces.ObjectType) *interfaces.ObjectType {
+	objectType.Status = interfaces.ObjectTypeStatusDangling
+	objectType.DanglingReason = &interfaces.DanglingReason{
+		Kind: interfaces.DanglingKindResourceNotFound, ResourceID: objectType.DataSource.ID,
+	}
+	return objectType
+}
+
+// DanglingObjectTypeIDs lists, in order, the object types marked dangling.
+func DanglingObjectTypeIDs(objectTypes []*interfaces.ObjectType) []string {
+	var ids []string
+	for _, objectType := range objectTypes {
+		if objectType != nil && objectType.Status == interfaces.ObjectTypeStatusDangling {
+			ids = append(ids, objectType.ID)
+		}
+	}
+	return ids
 }
 
 // transientReadFailure reports a schema read that gave no answer: it timed out,

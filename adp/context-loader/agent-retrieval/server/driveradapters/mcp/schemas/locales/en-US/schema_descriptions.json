@@ -31,7 +31,12 @@
     "output_schema.properties.concept_groups.items.properties.comment.description": "What the group is about. Judge relevance from this instead of expanding object_type_ids.",
     "output_schema.properties.object_type_count.description": "How many object types the network holds. Present only on the navigation shell -- detail_level=brief, or a network too large to answer with its concept model; otherwise the object_types array is the count.",
     "output_schema.properties.relation_type_count.description": "How many relation types the network holds. Present under the same condition as object_type_count.",
-    "output_schema.properties.notice.description": "What this answer carries less of than the level asked for, and where to go next. Two cases. The navigation shell (detail_level=brief, or a network past what this tool returns at once): object_types and relation_types are both null, which does not mean the network has none -- the two *_count fields say how many, and the concepts themselves come from search_schema once concept_groups has narrowed the scope; when the network defines no concept groups, the notice points at search_schema instead. The outline (an answer past about 30000 characters): the two arrays are there, but object types carry data_property_count / logic_property_count instead of their property lists; call get_object_types for the properties."
+    "output_schema.properties.notice.description": "What this answer carries less of than the level asked for, and where to go next. Two cases. The navigation shell (detail_level=brief, or a network past what this tool returns at once): object_types and relation_types are both null, which does not mean the network has none -- the two *_count fields say how many, and the concepts themselves come from search_schema once concept_groups has narrowed the scope; when the network defines no concept groups, the notice points at search_schema instead. The outline (an answer past about 30000 characters): the two arrays are there, but object types carry data_property_count / logic_property_count instead of their property lists; call get_object_types for the properties.",
+    "output_schema.properties.object_types.items.properties.status.description": "Present only when the object type's bound data resource no longer exists, with the value dangling. The object type keeps its summary and no properties, and querying its instances fails until the resource is fixed or restored. Other object types do not carry it.",
+    "output_schema.properties.object_types.items.properties.dangling_reason.description": "Present with status=dangling: why the object type is dangling.",
+    "output_schema.properties.object_types.items.properties.dangling_reason.properties.kind.description": "Kind of reason. resource_not_found: the bound data resource no longer exists.",
+    "output_schema.properties.object_types.items.properties.dangling_reason.properties.resource_id.description": "Id of the missing data resource, the object type's data_source.id.",
+    "output_schema.properties.dangling_object_type_ids.description": "Ids of the object types whose status is dangling, in the order returned. Omitted when none is."
   },
   "get_logic_properties_values": {
     "input_schema.properties.response_format.description": "Response format: json or toon. Defaults to toon.",
@@ -123,7 +128,12 @@
     "output_schema.properties.relation_paths.description": "The concrete relation paths. Each carries a relations array (relation_type_id, source_object_id, target_object_id) and a length in edges. Look objects up by id in objects.",
     "output_schema.properties.total_count.description": "Total number of source instances matching the filter when available, independent of limit and unrelated to path or object counts. A confirmed zero is returned as 0. An unavailable total is omitted.",
     "output_schema.properties.is_sorted.description": "Sort status of the starting batch. API resources and resources with no reported sort status return false.",
-    "output_schema.properties.warnings.description": "Warnings from the starting-instance query. Omitted when there are no warnings."
+    "output_schema.properties.warnings.description": "Warnings from the starting-instance query. Omitted when there are no warnings.",
+    "output_schema.properties.skipped_relation_types.description": "Relation types this exploration skipped because the data resource backing them no longer exists. Their edges are missing from relation_paths, so the result is not the complete neighbourhood over those relation types. Omitted when none was skipped.",
+    "output_schema.properties.skipped_relation_types.items.properties.relation_type_id.description": "Id of the skipped relation type.",
+    "output_schema.properties.skipped_relation_types.items.properties.reason.description": "Why it was skipped.",
+    "output_schema.properties.skipped_relation_types.items.properties.reason.properties.kind.description": "Kind of reason. resource_not_found: the data resource backing the relation type no longer exists.",
+    "output_schema.properties.skipped_relation_types.items.properties.reason.properties.resource_id.description": "Id of the missing data resource."
   },
   "query_object_instance": {
     "output_schema.properties.query_source.description": "Actual Vega query source: local_index means the resource local index; source means its data source. Omitted when no resource was queried. Use cursor for pagination, not this field.",

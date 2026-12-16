@@ -162,6 +162,38 @@ type ObjectType struct {
 	// get_kn_detail answer was too large to carry them (see ReduceToOutline).
 	DataPropertyCount  int `json:"data_property_count,omitzero"`
 	LogicPropertyCount int `json:"logic_property_count,omitzero"`
+
+	// Status and DanglingReason mark an object type whose bound Vega resource no longer
+	// exists (#3436): it is listed with its summary and no properties. Status carries
+	// nothing else -- bkn-backend's own "status" object is read as empty here.
+	Status         ObjectTypeMark  `json:"status,omitempty"`
+	DanglingReason *DanglingReason `json:"dangling_reason,omitempty"`
+}
+
+// ObjectTypeStatusDangling is the Status of an object type bound to a missing resource.
+const ObjectTypeStatusDangling ObjectTypeMark = "dangling"
+
+// DanglingKindResourceNotFound is the DanglingReason.Kind of a Vega resource that is gone.
+const DanglingKindResourceNotFound = "resource_not_found"
+
+// ObjectTypeMark is the status string this service puts on an object type. bkn-backend sends
+// "status" as an object (index statistics); it decodes to the empty mark rather than failing
+// the read, and is not passed on.
+type ObjectTypeMark string
+
+// UnmarshalJSON keeps a string and ignores anything else.
+func (m *ObjectTypeMark) UnmarshalJSON(data []byte) error {
+	var text string
+	if jsoncodec.Unmarshal(data, &text) == nil {
+		*m = ObjectTypeMark(text)
+	}
+	return nil
+}
+
+// DanglingReason says why a concept cannot be used: the resource it is bound to is gone.
+type DanglingReason struct {
+	Kind       string `json:"kind"`
+	ResourceID string `json:"resource_id"`
 }
 
 // RelationType Relation type structure definition
@@ -339,6 +371,9 @@ type KnowledgeNetworkDetail struct {
 	// Notice appears whenever the answer carries less than the level asked for: on the
 	// navigation shell, and on an outline (see FitWithin).
 	Notice string `json:"notice,omitempty"`
+	// DanglingObjectTypeIDs lists the object types answered with Status "dangling", in
+	// listing order: their bound resource no longer exists.
+	DanglingObjectTypeIDs []string `json:"dangling_object_type_ids,omitempty"`
 
 	navigationShell bool
 }

@@ -7,8 +7,10 @@
 package interfaces
 
 import (
-	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
+	"sort"
 	"sync"
+
+	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 )
 
 var (
@@ -42,6 +44,10 @@ type SubGraphQueryBaseOnSource struct {
 	CommonQueryParameters
 	*PathQuotaManager
 	BatchQueryState
+	// SkippedRelations, when set, makes the exploration walk past a relation type whose
+	// backing resource no longer exists and record it here. Nil means the relation type
+	// was named by the caller, so a missing resource is an error.
+	SkippedRelations *SkippedRelations `json:"-"`
 }
 
 // Path-based subgraph query request body.
@@ -111,6 +117,69 @@ type ObjectSubGraph struct {
 	Warnings          []string                        `json:"warnings,omitempty"`
 	CuurentPathNumber *int                            `json:"current_path_number,omitzero"`
 	OverallMs         int64                           `json:"overall_ms"`
+	// SkippedRelationTypes lists the relation types an exploration did not walk because
+	// their backing resource no longer exists.
+	SkippedRelationTypes []SkippedRelationType `json:"skipped_relation_types,omitempty"`
+}
+
+// SkippedRelationType is a relation type an exploration walked past, with the reason.
+type SkippedRelationType struct {
+	RelationTypeID string         `json:"relation_type_id"`
+	Reason         DanglingReason `json:"reason"`
+}
+
+// DanglingReason says why a reference is dangling. Kind is "resource_not_found" when the
+// Vega resource it points at no longer exists.
+type DanglingReason struct {
+	Kind       string `json:"kind"`
+	ResourceID string `json:"resource_id"`
+}
+
+// DanglingKindResourceNotFound is the DanglingReason kind for a missing Vega resource.
+const DanglingKindResourceNotFound = "resource_not_found"
+
+// SkippedRelations collects the relation types skipped by one exploration. The path
+// expansions run concurrently, so Add is safe for concurrent use.
+type SkippedRelations struct {
+	mu      sync.Mutex
+	entries map[string]SkippedRelationType
+}
+
+// Add records a relation type whose backing resource is missing; repeats are ignored.
+func (s *SkippedRelations) Add(relationTypeID, resourceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := relationTypeID + "/" + resourceID
+	if _, exists := s.entries[key]; exists {
+		return
+	}
+	if s.entries == nil {
+		s.entries = make(map[string]SkippedRelationType)
+	}
+	s.entries[key] = SkippedRelationType{
+		RelationTypeID: relationTypeID,
+		Reason:         DanglingReason{Kind: DanglingKindResourceNotFound, ResourceID: resourceID},
+	}
+}
+
+// List returns the recorded relation types ordered by relation type id, or nil if none.
+func (s *SkippedRelations) List() []SkippedRelationType {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.entries) == 0 {
+		return nil
+	}
+	list := make([]SkippedRelationType, 0, len(s.entries))
+	for _, entry := range s.entries {
+		list = append(list, entry)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].RelationTypeID != list[j].RelationTypeID {
+			return list[i].RelationTypeID < list[j].RelationTypeID
+		}
+		return list[i].Reason.ResourceID < list[j].Reason.ResourceID
+	})
+	return list
 }
 
 // Path-based query response body.

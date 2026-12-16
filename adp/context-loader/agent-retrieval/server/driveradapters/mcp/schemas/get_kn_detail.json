@@ -148,6 +148,31 @@
                   "full"
                 ]
               }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "dangling"
+              ],
+              "description": "仅在对象类绑定的数据资源已不存在时出现，值为 dangling。此时该对象类只保留摘要、不含任何属性，按它查询实例会失败；先修复或恢复资源。其余对象类不带此字段。"
+            },
+            "dangling_reason": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "resource_not_found"
+                  ],
+                  "description": "原因类别。resource_not_found：绑定的数据资源已不存在。"
+                },
+                "resource_id": {
+                  "type": "string",
+                  "description": "缺失的数据资源 ID，即该对象类 data_source.id。"
+                }
+              },
+              "additionalProperties": true,
+              "description": "与 status=dangling 同时出现：说明为什么悬空。"
             }
           },
           "additionalProperties": true
@@ -198,6 +223,13 @@
       "notice": {
         "type": "string",
         "description": "本次返回比所请求的级别少了什么，以及下一步指引。两种情形：① 导航壳（detail_level=brief，或网络超过单次返回上限）：object_types/relation_types 两个字段都回 null，这不表示该网络没有这些概念——数量见两个 *_count 字段，具体概念按 concept_groups 选簇后用 search_schema 取；该网络若没划概念组，notice 会改为指向 search_schema。② 大纲（返回超过约 30000 字符）：两个数组都在，但对象类不带属性列表，只给 data_property_count / logic_property_count，要属性调 get_object_types。"
+      },
+      "dangling_object_type_ids": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "status 为 dangling 的对象类 ID 列表，按返回顺序。没有悬空对象类时省略。"
       }
     }
   }

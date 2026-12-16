@@ -117,19 +117,25 @@ func TestObjectQueryLogsDoNotContainRequestOrResponseValues(t *testing.T) {
 }
 
 // A schema read of an object type ontology-query no longer finds is marked, so a caller reading a
-// whole network can keep its summary (#3496). It is still the same 404 to everyone else, and no
-// other 404 is marked: a missing network or route is not a deleted object type.
+// whole network can keep its summary (#3496); so is one whose bound resource it no longer finds,
+// told apart by DataSourceGone (#3436). It is still the same 404 to everyone else, and no other
+// 404 is marked: a missing network or route is not a deleted object type, and a refusal is not
+// a missing resource.
 func TestGetObjectTypeSchemaMarksOnlyAnObjectTypeNotFound(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
 		body   string
 		gone   bool
+		source bool
 	}{
-		{"object type not found", 404, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound","description":"gone"}`, true},
-		{"network not found", 404, `{"error_code":"OntologyQuery.KnowledgeNetwork.NotFound","description":"gone"}`, false},
-		{"no envelope", 404, `404 page not found`, false},
-		{"refused", 403, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound"}`, false},
+		{"object type not found", 404, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound","description":"gone"}`, true, false},
+		{"data source not found", 404, `{"error_code":"OntologyQuery.ObjectType.DataSourceNotFound","description":"gone"}`, true, true},
+		{"data source refused", 403, `{"error_code":"OntologyQuery.ObjectType.DataSourceNotFound"}`, false, false},
+		{"data source bad request", 400, `{"error_code":"OntologyQuery.ObjectType.DataSourceNotFound"}`, false, false},
+		{"network not found", 404, `{"error_code":"OntologyQuery.KnowledgeNetwork.NotFound","description":"gone"}`, false, false},
+		{"no envelope", 404, `404 page not found`, false, false},
+		{"refused", 403, `{"error_code":"OntologyQuery.ObjectType.ObjectTypeNotFound"}`, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -145,6 +151,9 @@ func TestGetObjectTypeSchemaMarksOnlyAnObjectTypeNotFound(t *testing.T) {
 			var gone *interfaces.ObjectTypeSchemaGoneError
 			if errors.As(err, &gone) != c.gone {
 				t.Fatalf("marked gone = %v, want %v (err %v)", !c.gone, c.gone, err)
+			}
+			if gone != nil && gone.DataSourceGone != c.source {
+				t.Fatalf("DataSourceGone = %v, want %v", gone.DataSourceGone, c.source)
 			}
 			var httpErr *httperrors.HTTPError
 			if !errors.As(err, &httpErr) || httpErr.HTTPCode != c.status {

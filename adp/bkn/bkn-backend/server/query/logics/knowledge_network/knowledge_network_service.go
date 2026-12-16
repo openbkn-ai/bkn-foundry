@@ -137,10 +137,14 @@ func (kns *knowledgeNetworkService) SearchSubgraph(ctx context.Context,
 
 	// The source type has already been queried and the limit has been obtained; subsequent path exploration uses the system default maximum.
 	query.Limit = interfaces.MAX_PATHS
+	// The relation types of an exploration are discovered, not named by the caller, so one
+	// whose backing resource is gone is walked past and reported instead of failing the call.
+	query.SkippedRelations = &interfaces.SkippedRelations{}
 	objectGraph, err := kns.buildObjectSubgraph(ctx, query, typePaths, startObjects)
 	if err != nil {
 		return resps, err
 	}
+	objectGraph.SkippedRelationTypes = query.SkippedRelations.List()
 
 	// 4. Assemble the final result.
 	objectGraph.TotalCount = startObjects.TotalCount
@@ -431,6 +435,7 @@ func (kns *knowledgeNetworkService) buildSingleTypePathObjects(
 		PathQuotaManager:      query.PathQuotaManager, // Shared quota manager; must be protected by a lock.
 		BatchQueryState:       *localState,
 		CommonQueryParameters: query.CommonQueryParameters,
+		SkippedRelations:      query.SkippedRelations,
 	}
 
 	var (
@@ -555,7 +560,11 @@ func (kns *knowledgeNetworkService) expandObjectPathsBatch(ctx context.Context,
 			// Batch-query next-layer objects.
 			nextLevelObjects, err := kns.getNextObjectsInStep(ctx, query, batch, &edge, objectType, &stepFilters[depth])
 			if err != nil {
-				return err
+				if !skipMissingBackingResource(query, &edge, err) {
+					return err
+				}
+				// The step reads as having no next objects.
+				nextLevelObjects = nil
 			}
 			if len(nextLevelObjects) == 0 {
 				// No next-layer objects.
@@ -714,6 +723,28 @@ func (kns *knowledgeNetworkService) expandObjectPathsBatch(ctx context.Context,
 
 	logger.Debugf("路径扩展完成 - 路径ID: %d, 总路径数: %d", typePath.ID, len(paths))
 	return paths, nil
+}
+
+// skipMissingBackingResource reports whether err is the backing resource of edge's relation type
+// being gone and the exploration may walk past it, recording the relation type as skipped.
+func skipMissingBackingResource(query *interfaces.SubGraphQueryBaseOnSource, edge *interfaces.TypeEdge, err error) bool {
+	var httpErr *httperrors.HTTPError
+	if query.SkippedRelations == nil || !errors.As(err, &httpErr) ||
+		httpErr.ErrorCode != oerrors.OntologyQuery_KnowledgeNetwork_RelationDataSourceNotFound {
+		return false
+	}
+	resourceID, _ := httpErr.Metadata["resource_id"].(string)
+	query.SkippedRelations.Add(relationTypeIDOf(edge), resourceID)
+	logger.Warnf("relation type [%s] skipped: backing resource [%s] does not exist", relationTypeIDOf(edge), resourceID)
+	return true
+}
+
+// relationTypeIDOf returns the id of the relation type an edge walks.
+func relationTypeIDOf(edge *interfaces.TypeEdge) string {
+	if edge.RelationType.RTID != "" {
+		return edge.RelationType.RTID
+	}
+	return edge.RelationTypeId
 }
 
 // Batch-fetch next-layer objects by relation.
@@ -1341,10 +1372,7 @@ func (kns *knowledgeNetworkService) scanBackingRows(ctx context.Context,
 			oerrors.OntologyQuery_InternalError_CheckPermissionFailed).
 			WithErrorDetails("knowledge network proxy resolver is not configured")
 	}
-	relationTypeID := edge.RelationType.RTID
-	if relationTypeID == "" {
-		relationTypeID = edge.RelationTypeId
-	}
+	relationTypeID := relationTypeIDOf(edge)
 	proxyContext, err := logics.ResolveDataProxy(ctx, kns.proxy, interfaces.TrustedProxyBinding{
 		KNID:       query.KNID,
 		ChildType:  interfaces.PermissionResourceTypeRelationType,
@@ -1460,6 +1488,14 @@ func (kns *knowledgeNetworkService) scanBackingRows(ctx context.Context,
 					edge.RelationType.RTName, maxIndirectBackingRows))
 		}
 		if downstream, ok := interfaces.AsVegaDownstreamError(err); ok && downstream.IsClientError() {
+			// A missing backing resource gets its own code, with the relation type and
+			// resource ids; 401/403 and the other 4xx keep their pass-through code.
+			if downstream.StatusCode == http.StatusNotFound {
+				return httperrors.NewHTTPError(ctx, http.StatusNotFound, oerrors.OntologyQuery_KnowledgeNetwork_RelationDataSourceNotFound).
+					WithErrorDetails(fmt.Sprintf("backing data resource %s of relation type %s does not exist",
+						mappingRules.BackingDataSource.ID, relationTypeID)).
+					WithMetadata(map[string]any{"relation_type_id": relationTypeID, "resource_id": mappingRules.BackingDataSource.ID})
+			}
 			return httperrors.NewHTTPError(ctx, downstream.StatusCode,
 				relationDownstreamErrorCode(downstream.StatusCode)).
 				WithErrorDetails(downstream.ClientMessage())

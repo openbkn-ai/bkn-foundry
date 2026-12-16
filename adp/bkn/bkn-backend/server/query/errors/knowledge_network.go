@@ -23,6 +23,8 @@ const (
 	//404
 	OntologyQuery_KnowledgeNetwork_KnowledgeNetworkNotFound = "OntologyQuery.KnowledgeNetwork.KnowledgeNetworkNotFound"
 	OntologyQuery_KnowledgeNetwork_RelationTypeNotFound     = "OntologyQuery.KnowledgeNetwork.RelationTypeNotFound"
+	// The backing data resource of an indirect relation type no longer exists.
+	OntologyQuery_KnowledgeNetwork_RelationDataSourceNotFound = "OntologyQuery.KnowledgeNetwork.RelationDataSourceNotFound"
 
 	// 500
 	OntologyQuery_KnowledgeNetwork_InternalError_GetViewDataByIDFailed          = "OntologyQuery.KnowledgeNetwork.InternalError.GetViewDataByIDFailed"
@@ -46,6 +48,7 @@ var (
 		// 404
 		OntologyQuery_KnowledgeNetwork_KnowledgeNetworkNotFound,
 		OntologyQuery_KnowledgeNetwork_RelationTypeNotFound,
+		OntologyQuery_KnowledgeNetwork_RelationDataSourceNotFound,
 
 		// 500
 		OntologyQuery_KnowledgeNetwork_InternalError_GetViewDataByIDFailed,

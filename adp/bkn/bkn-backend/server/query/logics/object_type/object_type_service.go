@@ -130,6 +130,15 @@ func (ots *objectTypeService) GetObjectTypeSchema(ctx context.Context,
 	response, err := ots.vba.GetResourceSchema(ctx, objectType.DataSource.ID)
 	if err != nil {
 		if downstream, ok := interfaces.AsVegaDownstreamError(err); ok && downstream.IsClientError() {
+			// Only "the resource does not exist" gets its own code, so a caller reading a whole
+			// network can tell a dangling data source from a refusal; 401/403 and the other
+			// 4xx keep their pass-through code.
+			if downstream.StatusCode == http.StatusNotFound {
+				return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, oerrors.OntologyQuery_ObjectType_DataSourceNotFound).
+					WithErrorDetails(fmt.Sprintf("data resource %s of object type %s does not exist",
+						objectType.DataSource.ID, objectTypeID)).
+					WithMetadata(map[string]any{"object_type_id": objectTypeID, "resource_id": objectType.DataSource.ID})
+			}
 			return nil, httperrors.NewHTTPError(ctx, downstream.StatusCode, proxyDownstreamErrorCode(downstream.StatusCode))
 		}
 		return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable,

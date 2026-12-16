@@ -16,6 +16,7 @@ var objectTypeEnUS = i18n.I18nMessages{
 		"OntologyQuery.ObjectType.InvalidParameter.SmallModel":                "Invalid Small Model Parameter. Please check whether the parameter is correct.",
 		"OntologyQuery.ObjectType.UnsupportLogicPropertyParameterSource":      "Unsupported Logic Property Parameter Source. Please check whether the parameter is correct.",
 		"OntologyQuery.ObjectType.TooManyRequests":                            "Too Many Requests. A downstream service is at capacity. Retry later without changing the query.",
+		"OntologyQuery.ObjectType.DataSourceNotFound":                         "The data resource bound to the object type does not exist. Check the object type's data source or restore the resource.",
 		"OntologyQuery.ObjectType.ObjectTypeNotFound":                         "The Object Type Does Not Exist. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.SmallModelNotFound":                         "The Small Model Does Not Exist. Please try again. If the error occurs again, please submit the work order or contact technical support.",
 		"OntologyQuery.ObjectType.InternalError":                              "Internal Error. Please try again. If the error occurs again, please submit the work order or contact technical support.",

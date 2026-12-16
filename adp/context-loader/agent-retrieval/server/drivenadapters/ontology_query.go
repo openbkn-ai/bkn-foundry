@@ -116,8 +116,8 @@ func (o *ontologyQueryClient) GetObjectTypeSchemaBranch(ctx context.Context, knI
 	if err != nil {
 		o.logger.WithContext(ctx).Warnf("[OntologyQuery#GetObjectTypeSchema] kn=%s ot=%s failed: %v", knID, otID, err)
 		classified := classifyQueryError(ctx, err)
-		if objectTypeSchemaGone(err) {
-			return nil, &interfaces.ObjectTypeSchemaGoneError{Err: classified}
+		if code := schemaNotFoundCode(err); code != "" {
+			return nil, &interfaces.ObjectTypeSchemaGoneError{Err: classified, DataSourceGone: code == objectTypeDataSourceGoneCode}
 		}
 		return nil, classified
 	}
@@ -285,22 +285,34 @@ func classifyQueryError(ctx context.Context, err error) error {
 // object type it cannot find in the network.
 const objectTypeSchemaGoneCode = "OntologyQuery.ObjectType.ObjectTypeNotFound"
 
-// objectTypeSchemaGone reports a schema read ontology-query answered 404 with
-// objectTypeSchemaGoneCode. Any other 404 -- another code, or no ontology-query
-// envelope at all, as from a missing route -- is not one.
-func objectTypeSchemaGone(err error) bool {
+// objectTypeDataSourceGoneCode is its answer when the object type is there but the
+// Vega resource it is bound to is not (#3436).
+const objectTypeDataSourceGoneCode = "OntologyQuery.ObjectType.DataSourceNotFound"
+
+// schemaNotFoundCode returns the code of a schema read ontology-query answered 404
+// with objectTypeSchemaGoneCode or objectTypeDataSourceGoneCode, and "" for anything
+// else. Any other 404 -- another code, or no ontology-query envelope at all, as from a
+// missing route -- is not one, and neither is a refusal (401/403) or another 4xx.
+func schemaNotFoundCode(err error) string {
 	var he *httperrors.HTTPError
 	if !errors.As(err, &he) || he.HTTPCode != http.StatusNotFound {
-		return false
+		return ""
 	}
 	var dependency *infraErr.DependencyError
 	if !errors.As(err, &dependency) || len(dependency.Body) == 0 {
-		return false
+		return ""
 	}
 	var envelope struct {
 		ErrorCode string `json:"error_code"`
 	}
-	return jsoncodec.Unmarshal(dependency.Body, &envelope) == nil && envelope.ErrorCode == objectTypeSchemaGoneCode
+	if jsoncodec.Unmarshal(dependency.Body, &envelope) != nil {
+		return ""
+	}
+	switch envelope.ErrorCode {
+	case objectTypeSchemaGoneCode, objectTypeDataSourceGoneCode:
+		return envelope.ErrorCode
+	}
+	return ""
 }
 
 // downstreamErrorDetails is what a caller needs from a downstream 4xx, as

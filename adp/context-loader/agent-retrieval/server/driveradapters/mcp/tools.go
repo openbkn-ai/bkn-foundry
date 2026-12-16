@@ -464,6 +464,7 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
+			resp.DanglingObjectTypeIDs = objectpermission.DanglingObjectTypeIDs(resp.ObjectTypes)
 		}
 		resp.Slim(detailLevel)
 		// Narrowed to what the caller can read in one result, measured as they will read

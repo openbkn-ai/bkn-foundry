@@ -240,6 +240,37 @@ func TestExploreSubgraph_TotalCount(t *testing.T) {
 	})
 }
 
+// The relation types the downstream walked past reach the caller as it reported them, and a
+// healthy answer carries none (#3436).
+func TestExploreSubgraph_PassesSkippedRelationTypesThrough(t *testing.T) {
+	run := func(downstream map[string]any) *interfaces.ExploreSubgraphResp {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		client, mockHTTP := newObjectQueryClient(t, ctrl)
+		mockHTTP.EXPECT().PostBytes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(200, jsonBytes(downstream), nil)
+		resp, err := client.ExploreSubgraph(context.Background(), &interfaces.ExploreSubgraphReq{
+			KnID: "kn1", SourceObjectTypeID: "ot1", Direction: "forward", PathLength: 1, Limit: 10,
+		})
+		convey.So(err, convey.ShouldBeNil)
+		return resp
+	}
+
+	convey.Convey("下游跳过的关系类原样带出", t, func() {
+		resp := run(map[string]any{"objects": map[string]any{}, "skipped_relation_types": []any{
+			map[string]any{"relation_type_id": "rt-1", "reason": map[string]any{"kind": "resource_not_found", "resource_id": "res-9"}},
+		}})
+		convey.So(resp.SkippedRelationTypes, convey.ShouldResemble, []interfaces.SkippedRelationType{{
+			RelationTypeID: "rt-1", Reason: interfaces.DanglingReason{Kind: "resource_not_found", ResourceID: "res-9"},
+		}})
+	})
+
+	convey.Convey("没有跳过时为空", t, func() {
+		resp := run(map[string]any{"objects": map[string]any{}})
+		convey.So(resp.SkippedRelationTypes, convey.ShouldBeEmpty)
+	})
+}
+
 // The nil element of sort will also panic in exploration mode (the starting point sorting also goes through the downstream BuildDslQuery).
 // The interception logic is shared with object query. The focus here is "exploring this path and really invoked it".
 func TestExploreSubgraph_RejectsNilSortEntry(t *testing.T) {
