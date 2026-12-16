@@ -941,9 +941,12 @@ func dependencyResolutionFailed(ctx context.Context, err error) error {
 	if versionErr, ok := logics.KNVersionError(ctx, err); ok {
 		return versionErr
 	}
+	// A refusal of the request itself (a denied permission, a bad parameter, a missing or
+	// conflicting definition) keeps its status: retrying cannot help, so it must not read
+	// as an unavailable dependency.
 	var downstream *httperrors.HTTPError
 	if errors.As(err, &downstream) &&
-		(downstream.HTTPCode == http.StatusUnauthorized || downstream.HTTPCode == http.StatusForbidden) {
+		downstream.HTTPCode >= http.StatusBadRequest && downstream.HTTPCode < http.StatusInternalServerError {
 		return downstream
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable,

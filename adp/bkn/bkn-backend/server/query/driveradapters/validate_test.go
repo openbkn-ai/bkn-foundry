@@ -9,6 +9,7 @@ package driveradapters
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -273,6 +274,33 @@ func Test_validateSubgraphSearchRequest(t *testing.T) {
 			So(err, ShouldNotBeNil)
 			httpErr := err.(*httperrors.HTTPError)
 			So(httpErr.ErrorCode, ShouldEqual, oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter_PathLength)
+		})
+
+		// A missing path_length reads as 0. It must be refused here as a bad parameter:
+		// left to authorization, the path planning refused it and the caller got a 503 (#3682).
+		Convey("失败 - PathLength缺省、为0或为负数", func() {
+			for _, pathLength := range []int{0, -1} {
+				query := &interfaces.SubGraphQueryBaseOnSource{
+					SourceObjecTypeId: "ot1",
+					Direction:         interfaces.DIRECTION_FORWARD,
+					PathLength:        pathLength,
+				}
+				err := validateSubgraphSearchRequest(ctx, query)
+				So(err, ShouldNotBeNil)
+				httpErr := err.(*httperrors.HTTPError)
+				So(httpErr.HTTPCode, ShouldEqual, http.StatusBadRequest)
+				So(httpErr.ErrorCode, ShouldEqual, oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter_PathLength)
+			}
+		})
+
+		Convey("成功 - PathLength等于1", func() {
+			query := &interfaces.SubGraphQueryBaseOnSource{
+				SourceObjecTypeId: "ot1",
+				Direction:         interfaces.DIRECTION_FORWARD,
+				PathLength:        1,
+			}
+			err := validateSubgraphSearchRequest(ctx, query)
+			So(err, ShouldBeNil)
 		})
 
 		Convey("成功 - PathLength等于3", func() {

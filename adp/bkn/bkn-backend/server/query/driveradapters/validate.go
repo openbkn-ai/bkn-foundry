@@ -216,9 +216,10 @@ func validateSubgraphSearchRequest(ctx context.Context, query *interfaces.SubGra
 			WithErrorDetails(localizedText)
 	}
 
-	// Limit the path length to three edges.
-	if query.PathLength > 3 {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.PathLengthInvalid", map[string]any{"limit": 3, "value": query.PathLength})
+	// A path has one to three edges. A missing path_length reads as 0 and is refused here,
+	// before authorization plans the paths and would report it as a dependency failure.
+	if query.PathLength < 1 || query.PathLength > 3 {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "OntologyQuery.Validation.Detail.PathLengthInvalid", map[string]any{"min": 1, "limit": 3, "value": query.PathLength})
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}

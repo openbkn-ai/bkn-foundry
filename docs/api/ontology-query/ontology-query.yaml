@@ -2963,8 +2963,9 @@ components:
           - bidirectional
           type: string
         path_length:
-          description: 探索子图的路径的最大长度，最大为 3，超过返回 400
+          description: 探索子图的路径的最大长度，取值 1 到 3；缺省、为 0、为负数或超过 3 都返回 400
           type: integer
+          minimum: 1
           maximum: 3
         include_incomplete_path:
           description: 是否包含不完整的路径。默认是false，不包含，只返回完整的路径
