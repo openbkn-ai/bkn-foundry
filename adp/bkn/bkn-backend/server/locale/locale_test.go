@@ -59,3 +59,30 @@ func TestAuditMessagesPreserveBusinessLanguageAndLiteralNames(t *testing.T) {
 		t.Fatalf("empty names = %q", got)
 	}
 }
+
+// The refused-read detail names the object type when there is one; the backing
+// resource of an indirect relation has none.
+func TestCypherReadRejectedDetailRenders(t *testing.T) {
+	Register()
+	tests := []struct {
+		objectType string
+		zh         string
+		en         string
+	}{
+		{"BOM", "数据源拒绝读取对象类 BOM 的数据。这次读取没有带过滤条件，问题不在 WHERE 里，常见原因是数据资源不支持 Cypher 的读取方式。请联系管理员检查该对象类绑定的数据资源。",
+			"The data source rejected reading the data of object type BOM. The read carried no condition, so WHERE is not the cause; usually the data resource does not support the way Cypher reads it. Ask an administrator to check the data resource bound to the object type."},
+		{"", "数据源拒绝读取查询涉及的关联数据。这次读取没有带过滤条件，问题不在 WHERE 里，常见原因是数据资源不支持 Cypher 的读取方式。请联系管理员检查对应的数据资源。",
+			"The data source rejected reading the link data the query reads. The read carried no condition, so WHERE is not the cause; usually the data resource does not support the way Cypher reads it. Ask an administrator to check the data resource behind it."},
+	}
+	for _, tt := range tests {
+		for language, want := range map[i18n.Language]string{i18n.SimplifiedChinese: tt.zh, i18n.AmericanEnglish: tt.en} {
+			t.Run(tt.objectType+"/"+string(language), func(t *testing.T) {
+				got, err := i18n.Render(language, "BknBackend.Cypher.QueryFailed.Detail.ReadRejected",
+					map[string]any{"objectType": tt.objectType})
+				if err != nil || got != want {
+					t.Fatalf("Render() = %q, %v; want %q", got, err, want)
+				}
+			})
+		}
+	}
+}

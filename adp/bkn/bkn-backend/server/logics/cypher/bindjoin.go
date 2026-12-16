@@ -68,6 +68,25 @@ func (e *ReadBudgetError) Error() string {
 	return fmt.Sprintf("the query reads more than %d rows; narrow it with conditions on the nodes it matches", e.Limit)
 }
 
+// ReadRejectedError is the data source refusing, as a bad request, a read that
+// carried no condition: the first page of an unconditioned table, or any
+// continuation page. Nothing the statement wrote reached the data source, so
+// the refusal is the resource's, not the statement's. ObjectType is empty for
+// the backing resource of an indirect relation.
+type ReadRejectedError struct {
+	ObjectType string
+	err        error
+}
+
+func (e *ReadRejectedError) Error() string {
+	if e.ObjectType == "" {
+		return fmt.Sprintf("the data source rejected an unconditioned read: %v", e.err)
+	}
+	return fmt.Sprintf("the data source rejected an unconditioned read of object type %q: %v", e.ObjectType, e.err)
+}
+
+func (e *ReadRejectedError) Unwrap() error { return e.err }
+
 // residual is a condition the executor evaluates itself, as soon as every
 // table it reads is bound.
 type residual struct {
@@ -483,6 +502,13 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 		}
 		response, err := e.read(ctx, resourceID, params)
 		if err != nil {
+			if params.FilterCondition == nil && conditionRejected(err) {
+				objectType := ""
+				if ot := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; ot != nil {
+					objectType = ot.OTName
+				}
+				return nil, &ReadRejectedError{ObjectType: objectType, err: err}
+			}
 			return nil, err
 		}
 		if e.rowsRead.Add(int64(len(response.Entries))) > int64(e.limits.maxRows) {
