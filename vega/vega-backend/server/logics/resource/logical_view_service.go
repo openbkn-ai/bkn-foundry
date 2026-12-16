@@ -31,15 +31,29 @@ func logicalViewServiceUnavailable(ctx context.Context) error {
 }
 
 // ValidateLogicalViewRequest validates a view request with the registered service.
-func ValidateLogicalViewRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
+func ValidateLogicalViewRequest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	if lvs := GetLogicalViewService(); lvs != nil {
 		return lvs.ValidateRequest(ctx, req)
 	}
 	return logicalViewServiceUnavailable(ctx)
 }
 
+func logicalViewUpdateDraft(current *interfaces.Resource, req *interfaces.UpdateResourceRequest) *interfaces.CreateResourceRequest {
+	metadata := req.EntityMetadata
+	metadata.ID = current.ID
+	return &interfaces.CreateResourceRequest{
+		EntityMetadata:        metadata,
+		CatalogID:             current.CatalogID,
+		Category:              current.Category,
+		LogicalType:           current.LogicalType,
+		SchemaDefinition:      req.SchemaDefinition,
+		IndexConfig:           req.IndexConfig,
+		LogicalViewDefinition: req.LogicalViewDefinition,
+	}
+}
+
 // PrepareLogicalView prepares a view request with the registered service.
-func PrepareLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func PrepareLogicalView(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	lvs := GetLogicalViewService()
 	if lvs == nil {
 		return nil, logicalViewServiceUnavailable(ctx)
@@ -47,7 +61,7 @@ func PrepareLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (*
 	return prepareLogicalView(ctx, lvs, req)
 }
 
-func prepareLogicalView(ctx context.Context, lvs interfaces.LogicalViewService, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func prepareLogicalView(ctx context.Context, lvs interfaces.LogicalViewService, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	draft := *req
 	draft.SourceMetadata = nil
 	return lvs.Prepare(ctx, &draft)

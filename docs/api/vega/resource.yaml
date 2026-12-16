@@ -157,7 +157,7 @@ paths:
         创建 Resource。`catalog_id` 必填且 catalog 必须存在；不存在返回 404
         `VegaBackend.Resource.CatalogNotFound`。
 
-        - 请求统一按 `ResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
+        - 请求按 `CreateResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
           绑定后按 `category` 校验适用配置，其他类别的专属字段和 `expected_update_time` 不参与创建。
         - `id` 字段可选；后端在不指定时生成。
         - 公开创建支持 `dataset` 及专业版的 `logical_view`、`api`。
@@ -189,7 +189,7 @@ paths:
           application/json:
             schema:
               allOf:
-                - $ref: "#/components/schemas/ResourceRequest"
+                - $ref: "#/components/schemas/CreateResourceRequest"
                 - if:
                     properties:
                       category: {const: api}
@@ -232,8 +232,8 @@ paths:
       operationId: previewResource
       summary: 按当前 Resource 草稿预览字段和样例行
       description: |
-        提交完整 Resource 草稿，服务端按 `category` 选择预览方式。名称和
-        `expected_update_time` 可省略。预览只读取样例，不保存草稿。
+        提交 Resource 草稿，服务端按 `category` 选择预览方式。草稿名称可省略。
+        预览只读取样例，乐观并发校验在保存时执行。
         已保存资源的样例由 [Resource Data](resource-data.yaml) 查询，使用 `paging.limit` 控制返回条数。
         专业版逻辑视图按 `logical_type` 选择预览方式。
         `derived` 提交非空的 `schema_definition`，服务端按当前字段映射和固定过滤读取样例。
@@ -247,7 +247,7 @@ paths:
         新建草稿需要 Catalog 的 `resource_manage`，编辑草稿携带资源 `id` 并需要该资源的 `modify` 和 `query_data`。
         `api_definition.response`、响应 JSON Schema 和资源 `schema_definition` 可以省略，服务端根据样例提出候选。
         编辑草稿省略整个 `api_definition` 时使用已存请求；提交替换定义时按资源写入规则提供所需变量。
-        可通过 `validation` 传入单页样例条件和分页。作者可在观察到的状态项中设置 `result_rows` 后再次预览，
+        可通过 `api_validation` 传入单页样例条件和分页。作者可在观察到的状态项中设置 `result_rows` 后再次预览，
         空字符串表示响应根节点。
         不支持预览的类别返回 400，对应扩展未安装时返回 501。
       requestBody:
@@ -270,17 +270,13 @@ paths:
                 api_effect_type: {const: read}
                 api_definition:
                   $ref: "#/components/schemas/APIDefinition"
-                validation:
-                  $ref: "#/components/schemas/APIResourceValidation"
+                api_validation:
+                  $ref: "#/components/schemas/APIValidation"
                 schema_definition:
                   description: 衍生视图必填字段映射，API 草稿可省略以推导字段。自定义 SQL 查询视图和复合视图省略或传 null。
                   type: [array, "null"]
                   items:
                     $ref: "#/components/schemas/Property"
-                expected_update_time:
-                  type: integer
-                  format: int64
-                  description: 草稿可携带的版本字段，乐观并发校验在保存时执行。
               if:
                 properties:
                   category: {const: logical_view}
@@ -564,11 +560,11 @@ paths:
     put:
       summary: 更新资源
       description: |
-        更新 Resource。请求统一按 `ResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
-        绑定后按 `category` 校验适用配置，其他类别的专属字段不参与更新。
+        更新 Resource。请求按 `UpdateResourceRequest` 绑定，已声明字段类型不符时返回请求体错误。
+        请求体的 `id` 必须与 URL 一致，缺少 ID 返回 400，不一致返回 409。服务端以已保存的资源类别校验配置。
 
         - `name` 在 catalog 内唯一；改名为已占用值返回 409 `VegaBackend.Resource.NameExists`。
-        - `catalog_id` 和 `category` 不可修改，与当前 Resource 不一致时返回 400。
+        - 所属目录、资源类别、内置标记、启用状态、逻辑视图类型和 API 用途取自已保存的资源。
         - PUT 提交 `schema_definition` 时，每个字段必须显式提供布尔值 `filterable`；缺失、null
           或非布尔值返回 400。对于允许省略整个 Schema 的资源，省略时保留已有配置，
           历史缺失值按类型补齐并随保存持久化。
@@ -579,7 +575,7 @@ paths:
           单纯切换该开关不会重建索引；关闭后仍可返回字段，使用源 Schema 的显式过滤引用被拒绝。
           查询可用托管本地索引时，整份查询 Schema 由 LIM 按本地映射生成，filterable 委托其本地索引连接器按完整字段 mapping 判定，不继承源字段值。
           现有 OpenSearch 全文算子的通配字段不展开整个 Schema 校验该开关，沿用原字段解析与转换。
-        - PUT 中的 `enabled` 不可修改；请使用 `POST /resources/{id}/enable` 或 `/disable`。
+        - 使用 `POST /resources/{id}/enable` 或 `/disable` 修改启停状态。
         - PUT 请求不提供 `status` 参数，更新元数据时保留原生命周期状态。
           请求携带该字段时，与其他未声明字段一样忽略；历史非法状态不可经普通 PUT 修正。
         - PUT 忽略 `schema`、`source_metadata` 和 `source_identifier`，由内部流程维护这些字段。
@@ -605,21 +601,7 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - $ref: "#/components/schemas/ResourceRequest"
-                - type: object
-                  required:
-                    - expected_update_time
-                  properties:
-                    expected_update_time:
-                      minimum: 1
-                    schema_definition:
-                      type: [array, "null"]
-                      items:
-                        allOf:
-                          - $ref: "#/components/schemas/Property"
-                          - type: object
-                            required: [filterable]
+              $ref: "#/components/schemas/UpdateResourceRequest"
       responses:
         "204":
           description: 更新成功
@@ -1175,13 +1157,12 @@ components:
           type: array
           items:
             type: string
-    ResourceRequest:
+    CreateResourceRequest:
       description: |
-        创建 / 更新请求体。与 `Resource` 实体相比，去掉了后端计算 / 时间戳 / 操作者
-        创建和更新请求均不声明 status；创建时由服务端统一初始化为 active，更新元数据时保留原状态。
+        创建请求体。服务端将资源状态统一初始化为 active。
         公共绑定会检查已声明字段的类型，忽略未声明的外层及 Property 字段（包括 status）。
         只有逻辑视图读取 `logical_type` 和 `logical_view_definition`，只有 API 资源读取
-        `api_effect_type`、`api_definition` 和 `validation`。其他类别不使用这些字段。
+        `api_effect_type`、`api_definition` 和 `api_validation`。其他类别不使用这些字段。
         API 资源由服务端管理 `schema`、`source_metadata` 和 `source_identifier`，请求中的这些字段和 `index_config` 均被忽略。
         逻辑视图也会忽略请求中的 `index_config`。
       type: object
@@ -1195,10 +1176,6 @@ components:
           type: string
           pattern: "^[a-z0-9][a-z0-9\\-_]{0,39}$"
           maxLength: 40
-        expected_update_time:
-          description: 仅 PUT 使用的必填乐观锁版本，取自最近一次查询响应的 `update_time`
-          type: integer
-          format: int64
         catalog_id:
           description: 所属 catalog ID（必填）
           type: string
@@ -1222,35 +1199,27 @@ components:
         category:
           description: 资源类型
           type: string
-          enum:
-            - table
-            - file
-            - fileset
-            - api
-            - metric
-            - topic
-            - index
-            - dataset
-            - logical_view
+          enum: [dataset, logical_view, api]
         logical_type:
           description: 结构化衍生视图使用 derived，自定义查询视图使用 query，复合视图使用 composite。
           type: string
         logical_view_definition:
           description: 仅逻辑视图使用，由逻辑视图服务按 logical_type 校验定义类型和内容。创建和更新仅提交可编辑的定义。
         api_effect_type:
-          description: API 资源的用途为 `read`。更新时可省略、传 null 或空字符串以保留当前值。
+          description: API 资源的用途为 `read`。
           type: [string, "null"]
         api_definition:
           $ref: "#/components/schemas/APIDefinition"
-        validation:
-          $ref: "#/components/schemas/APIResourceValidation"
+        api_validation:
+          $ref: "#/components/schemas/APIValidation"
         built_in:
-          description: 仅创建时可传；必须与所属 Catalog 的 `built_in` 一致，更新时不可修改
+          description: 必须与所属 Catalog 的 `built_in` 一致
           type: boolean
         enabled:
           description: |
-            是否允许该资源用于查询或构建。创建时省略默认 `true`；PUT 时该值必须与当前值一致，
-            启停请使用 `/enable` 或 `/disable`。与 `status` 独立。
+            是否允许该资源用于查询或构建，与 `status` 独立。
+            Dataset 创建时始终启用，请求中的 `enabled` 不影响初始状态。
+            创建后可通过 `POST /resources/{id}/disable` 停用。
           type: boolean
           default: true
         schema:
@@ -1258,17 +1227,16 @@ components:
           type: string
         source_identifier:
           description: |
-            PUT 忽略此字段并保留已存标识。
             物理资源由发现流程写入，SQL 表保存连接器生成的源方言表引用。
           type: string
         source_metadata:
           description: |
-            物理资源的源元数据由发现流程维护；PUT 时由内部流程维护。
+            物理资源的源元数据由发现流程维护。
           type: object
           additionalProperties: true
         schema_definition:
           description: |
-            Dataset 创建时必填且非空，其更新省略或传 null 时保留字段定义。
+            Dataset 创建时必填且非空。
             字段配置衍生视图提交非空字段列表。自定义 SQL 查询视图与复合视图在创建和更新时提交
             根据预览确认的完整非空字段列表，列名、类型和顺序由视图定义的输出决定。
           type: [array, "null"]
@@ -1276,6 +1244,16 @@ components:
             $ref: "#/components/schemas/Property"
         index_config:
           $ref: "#/components/schemas/ResourceIndexConfig"
+      allOf:
+        - if:
+            properties:
+              category: {const: dataset}
+          then:
+            required: [schema_definition]
+            properties:
+              schema_definition:
+                type: array
+                minItems: 1
       if:
         properties:
           category: {const: logical_view}
@@ -1359,6 +1337,61 @@ components:
                   properties:
                     original_name: {type: string, minLength: 1}
                     features: {maxItems: 0}
+    UpdateResourceRequest:
+      description: |
+        更新资源的请求体。`id` 必须与 URL 中的资源 ID 完全一致。各类资源的适用字段和校验规则由已保存的资源类别及子类型决定。
+        服务端校验已声明字段的类型并忽略未声明字段。
+      type: object
+      required: [id, name, expected_update_time]
+      properties:
+        id:
+          description: 与 URL 完全一致的资源 ID。
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: '^[a-z0-9][a-z0-9_-]{0,39}$'
+        name:
+          description: 资源名称，最大长度 255
+          type: string
+          minLength: 1
+          maxLength: 255
+        tags:
+          description: 标签列表（可选），最多 5 个，每个标签非空且最大长度 40，不能包含特殊字符
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            minLength: 1
+            maxLength: 40
+        description:
+          description: 描述，最大长度 1000
+          type: string
+          maxLength: 1000
+        logical_view_definition:
+          description: 仅逻辑视图使用，由逻辑视图服务按视图类型校验定义类型和内容。
+        api_definition:
+          $ref: "#/components/schemas/APIDefinition"
+        api_validation:
+          $ref: "#/components/schemas/APIValidation"
+        index_config:
+          $ref: "#/components/schemas/ResourceIndexConfig"
+        expected_update_time:
+          description: 乐观锁版本，取自最近一次查询响应的 `update_time`。
+          type: integer
+          format: int64
+          minimum: 1
+        schema_definition:
+          description: |
+            提交字段时须明确提供每个字段的布尔值 `filterable`。Table、原生 Index 和 Fileset 的字段
+            应保留已保存的 `original_name`，已有值为空时可保持为空。
+            Dataset 省略或传 null 时保留字段定义，提交列表时不可为空。
+            逻辑视图按已存视图类型校验视图定义及字段列表。
+          type: [array, "null"]
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Property"
+              - type: object
+                required: [filterable]
     APIDefinition:
       description: |
         API 资源的 HTTP 操作、成功响应和分页规则。更新时省略或传 null 会保留已存定义。
@@ -1428,7 +1461,7 @@ components:
             page_base:
               type: [integer, "null"]
               description: page 模式必填，取 0 或 1。offset 模式省略或传 null。
-    APIResourceValidation:
+    APIValidation:
       description: API 定义或字段映射需要验证时使用的样例参数，服务端不保存该对象。
       type: [object, "null"]
       properties:

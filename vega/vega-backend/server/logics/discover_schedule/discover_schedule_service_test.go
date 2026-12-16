@@ -38,7 +38,7 @@ func newTestDiscoverScheduleService(t *testing.T) (*discoverScheduleService, *vm
 	cs.EXPECT().
 		CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		AnyTimes().
-		Return(true, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil)
+		Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil)
 	cs.EXPECT().
 		ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		AnyTimes().
@@ -446,7 +446,7 @@ func TestDiscoverScheduleServicePopulatesCatalogName(t *testing.T) {
 			{ID: "schedule-2", CatalogID: "catalog-1"},
 		}
 		dsa.EXPECT().List(gomock.Any(), gomock.Any()).Return(schedules, int64(2), nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {ID: "catalog-1", Name: "目录一"}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "目录一"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(4)).Return(nil)
 
 		got, _, err := service.List(context.Background(), interfaces.DiscoverScheduleQueryParams{})
@@ -459,7 +459,7 @@ func TestDiscoverScheduleServicePopulatesCatalogName(t *testing.T) {
 	t.Run("get populates catalog name", func(t *testing.T) {
 		schedule := &interfaces.DiscoverSchedule{ID: "schedule-3", CatalogID: "catalog-2"}
 		dsa.EXPECT().GetByID(gomock.Any(), "schedule-3").Return(schedule, nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {ID: "catalog-2", Name: "目录二"}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2", Name: "目录二"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		got, err := service.GetByID(context.Background(), "schedule-3")
@@ -514,7 +514,7 @@ func TestDiscoverScheduleServiceExecuteSchedule(t *testing.T) {
 	t.Run("skips when scheduled task is already running", func(t *testing.T) {
 		service, cs, dts := newTestDiscoverScheduleExecutionService(t)
 		schedule := &interfaces.DiscoverSchedule{ID: "schedule-1", CatalogID: "catalog-1"}
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", ConnectorType: "postgresql", Enabled: true}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "postgresql", Enabled: true}, nil)
 		dts.EXPECT().
 			List(gomock.Any(), interfaces.DiscoverTaskQueryParams{
 				CatalogID:   "catalog-1",
@@ -538,7 +538,7 @@ func TestDiscoverScheduleServiceExecuteSchedule(t *testing.T) {
 			Creator:   interfaces.AccountInfo{ID: "u1"},
 		}
 
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", ConnectorType: "postgresql", Enabled: true}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "postgresql", Enabled: true}, nil)
 		dts.EXPECT().
 			List(gomock.Any(), gomock.Any()).
 			Return(nil, int64(0), nil)
@@ -569,7 +569,7 @@ func TestDiscoverScheduleServiceExecuteSchedule(t *testing.T) {
 
 	t.Run("skips task creation for disabled catalog", func(t *testing.T) {
 		service, cs, _ := newTestDiscoverScheduleExecutionService(t)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Enabled: false}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false}, nil)
 
 		result, err := service.ExecuteSchedule(context.Background(), &interfaces.DiscoverSchedule{
 			ID: "schedule-1", CatalogID: "catalog-1",
@@ -591,7 +591,7 @@ func TestDiscoverScheduleServiceExecuteSchedule(t *testing.T) {
 			service, cs, dts := newTestDiscoverScheduleExecutionService(t)
 			account := interfaces.AccountInfo{ID: "creator", Type: "user"}
 			schedule := &interfaces.DiscoverSchedule{ID: "schedule", CatalogID: "catalog", Creator: account}
-			cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", false).Return(&interfaces.Catalog{ID: "catalog", ConnectorType: "postgresql", Enabled: true}, nil)
+			cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "postgresql", Enabled: true}, nil)
 			denied := httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).WithErrorDetails("private connector details")
 			dts.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, _ interfaces.DiscoverTaskQueryParams) ([]*interfaces.DiscoverTask, int64, error) {
 				assert.Equal(t, account, ctx.Value(interfaces.ACCOUNT_INFO_KEY))
@@ -630,7 +630,7 @@ func TestDiscoverScheduleServiceDiscoveryCapability(t *testing.T) {
 					cf.EXPECT().SupportDiscover("custom").Return(false, nil)
 				}
 				service := &discoverScheduleService{cs: cs, cf: cf, dsa: dsa}
-				catalog := &interfaces.Catalog{ID: "api", ConnectorType: "custom", Enabled: true}
+				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, ConnectorType: "custom", Enabled: true}
 				schedule := &interfaces.DiscoverSchedule{ID: "schedule", CatalogID: "api", CronExpr: "0 * * * *"}
 				var err error
 				if action == "execute" {
@@ -674,7 +674,7 @@ func TestDiscoverScheduleServiceDiscoveryCapability(t *testing.T) {
 						dsa := vmock.NewMockDiscoverScheduleAccess(ctrl)
 						dts := vmock.NewMockDiscoverTaskService(ctrl)
 						svc := &discoverScheduleService{cs: cs, cf: cf, dsa: dsa, dts: dts}
-						catalog := &interfaces.Catalog{ID: "catalog", ConnectorType: "custom-api", Enabled: true}
+						catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "custom-api", Enabled: true}
 						if scenario == "missing catalog" {
 							catalog = nil
 						}

@@ -31,9 +31,9 @@ func TestSemanticTaskNotifiesOnlyFailures(t *testing.T) {
 		Creator: interfaces.AccountInfo{ID: "u1", Type: "user"},
 	}, nil)
 	rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"res-1"}).
-		Return(map[string]*interfaces.Resource{"res-1": {ID: "res-1", Name: "orders"}}, nil)
+		Return(map[string]*interfaces.Resource{"res-1": {EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "orders"}}}, nil)
 	cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"cat-1"}).
-		Return(map[string]*interfaces.Catalog{"cat-1": {ID: "cat-1", Name: "mysql-prod"}}, nil)
+		Return(map[string]*interfaces.Catalog{"cat-1": {EntityMetadata: interfaces.EntityMetadata{ID: "cat-1", Name: "mysql-prod"}}}, nil)
 
 	_, err := svc.InternalMarkFailed(context.Background(), "st-1", "agent failed")
 	require.NoError(t, err)

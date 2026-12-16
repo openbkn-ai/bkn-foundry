@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 
@@ -21,8 +20,8 @@ import (
 )
 
 // ValidateCreateResourceRequest 统一校验创建请求及当前允许手动创建的资源类别。
-func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
-	if err := validateResourceRequestBase(ctx, req); err != nil {
+func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
+	if err := validateResourceRequestBase(ctx, req.EntityMetadata); err != nil {
 		return err
 	}
 	if err := validateCreateResourceCategory(ctx, req.Category); err != nil {
@@ -31,7 +30,7 @@ func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.Resource
 	if err := validateResourceCatalogID(ctx, req.CatalogID); err != nil {
 		return err
 	}
-	if err := validateResourceRequestSchema(ctx, req); err != nil {
+	if err := resourcelogic.ValidateResourceCreateSchema(ctx, req); err != nil {
 		return err
 	}
 	if req.Category == interfaces.ResourceCategoryAPI && (req.APIEffectType != interfaces.APIEffectRead || req.APIDefinition == nil || len(req.SchemaDefinition) == 0) {
@@ -41,27 +40,17 @@ func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.Resource
 	return nil
 }
 
-// ValidateUpdateResourceRequest 统一校验路径标识、请求字段及乐观更新版本。
-func ValidateUpdateResourceRequest(ctx context.Context, req *interfaces.ResourceRequest, pathID string) error {
-	if req.ID != "" && req.ID != pathID {
+// ValidateUpdateResourceRequest validates the path and the editable Resource metadata.
+func ValidateUpdateResourceRequest(ctx context.Context, req *interfaces.UpdateResourceRequest, pathID string) error {
+	if req.ID == "" {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID).
+			WithErrorDetails("id is required in the request body")
+	}
+	if req.ID != pathID {
 		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_InvalidParameter_ID).
 			WithErrorDetails(fmt.Sprintf("path id %q != body id %q", pathID, req.ID))
 	}
-	req.ID = pathID
-	if err := validateResourceRequestBase(ctx, req); err != nil {
-		return err
-	}
-	if err := validateResourceCatalogID(ctx, req.CatalogID); err != nil {
-		return err
-	}
-	if req.Category == "" {
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-			WithErrorDetails("category is required")
-	}
-	if err := validateResourceCategoryQueryParam(ctx, req.Category); err != nil {
-		return err
-	}
-	if err := validateResourceRequestSchema(ctx, req); err != nil {
+	if err := validateResourceRequestBase(ctx, req.EntityMetadata); err != nil {
 		return err
 	}
 	return validateExpectedUpdateTime(ctx, req.ExpectedUpdateTime)
@@ -74,235 +63,20 @@ func validateResourceCatalogID(ctx context.Context, catalogID string) error {
 	return nil
 }
 
-func ValidateResourceRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
-	if err := validateResourceRequestBase(ctx, req); err != nil {
+func validateResourceRequestBase(ctx context.Context, metadata interfaces.EntityMetadata) error {
+	if err := validateID(ctx, metadata.ID); err != nil {
 		return err
 	}
-	return validateResourceRequestSchema(ctx, req)
-}
-
-func validateResourceRequestBase(ctx context.Context, req *interfaces.ResourceRequest) error {
-	if err := validateID(ctx, req.ID); err != nil {
+	if err := validateName(ctx, metadata.Name); err != nil {
 		return err
 	}
-	if err := validateName(ctx, req.Name); err != nil {
+	if err := ValidateTags(ctx, metadata.Tags); err != nil {
 		return err
 	}
-	if err := ValidateTags(ctx, req.Tags); err != nil {
-		return err
-	}
-	if err := validateDescription(ctx, req.Description); err != nil {
+	if err := validateDescription(ctx, metadata.Description); err != nil {
 		return err
 	}
 	return nil
-}
-
-func validateResourceRequestSchema(ctx context.Context, req *interfaces.ResourceRequest) error {
-	switch req.Category {
-	case interfaces.ResourceCategoryAPI:
-		if req.APIEffectType != "" && req.APIEffectType != interfaces.APIEffectRead {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
-				WithErrorDetails("API resource effect type is invalid")
-		}
-		return validateSchemaProperties(ctx, req.SchemaDefinition, false)
-	case interfaces.ResourceCategoryLogicalView:
-		return resourcelogic.ValidateLogicalViewRequest(ctx, req)
-	case interfaces.ResourceCategoryDataset:
-		if req.IndexConfig != nil {
-			if len(req.IndexConfig.PrimaryKeyFields) > 0 {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).
-					WithErrorDetails("primary_key_fields is not supported for dataset resources")
-			}
-			if len(req.IndexConfig.IncrementalFields) > 0 {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields).
-					WithErrorDetails("incremental_fields is not supported for dataset resources")
-			}
-		}
-		if len(req.SchemaDefinition) == 0 {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_SchemaDefinition).
-				WithErrorDetails("schema_definition is required and must contain at least one field")
-		}
-		for _, prop := range req.SchemaDefinition {
-			if prop != nil {
-				prop.DisplayName = strings.TrimSpace(prop.DisplayName)
-			}
-		}
-		if err := validateSchemaProperties(ctx, req.SchemaDefinition, false); err != nil {
-			return err
-		}
-		return validateDatasetSchemaTypes(ctx, req.SchemaDefinition)
-	default:
-		// Only raw resources support ref_property, and only their legacy data can contain
-		// self-references. Normalize this branch alone: dataset ref_property already returned
-		// 400 before #837, so relaxing it would be unrelated behavior change. The logics layer
-		// performs the same normalization on stored schemas; both sides must match or an update
-		// is treated as a build-related change and clears LocalIndexName.
-		resourcelogic.NormalizeSelfReferencingFeatures(req.SchemaDefinition)
-		return validateSchemaProperties(ctx, req.SchemaDefinition, true)
-	}
-}
-
-func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Property) error {
-	for _, prop := range props {
-		if prop.Type == interfaces.DataType_Binary || prop.Type == interfaces.DataType_Other || prop.Type == interfaces.DataType_LargeInteger {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldType).
-				WithErrorDetails(fmt.Sprintf("Dataset field %q type %q is not supported", prop.Name, prop.Type))
-		}
-	}
-	return nil
-}
-
-// validateSchemaProperties verifies the name, type and Feature of the schema field.
-func validateSchemaProperties(ctx context.Context, props []*interfaces.Property, allowFeatureRefProperty bool) error {
-	propsMap := make(map[string]*interfaces.Property, len(props))
-	for _, prop := range props {
-		if prop == nil {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldName).
-				WithErrorDetails("The field is null")
-		}
-		propsMap[prop.Name] = prop
-	}
-
-	nameMap := make(map[string]struct{})
-	displayNameMap := make(map[string]struct{})
-	for _, prop := range props {
-		if prop.Name == "" {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldName).
-				WithErrorDetails("The field name is null")
-		}
-		if utf8.RuneCountInString(prop.Name) > interfaces.MaxLength_PropertyName {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldName).
-				WithErrorDetails(fmt.Sprintf("The length of the field name %s exceeds %d", prop.Name, interfaces.MaxLength_PropertyName))
-		}
-		if prop.DisplayName == "" {
-			prop.DisplayName = prop.Name
-		}
-		if utf8.RuneCountInString(prop.DisplayName) > interfaces.MaxLength_PropertyDisplayName {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldDisplayName).
-				WithErrorDetails(fmt.Sprintf("The length of the field display name %s exceeds %d", prop.DisplayName, interfaces.MaxLength_PropertyDisplayName))
-		}
-		if utf8.RuneCountInString(prop.Description) > interfaces.MaxLength_PropertyDescription {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldComment).
-				WithErrorDetails(fmt.Sprintf("The length of the field comment %s exceeds %d", prop.Description, interfaces.MaxLength_PropertyDescription))
-		}
-		if _, dup := nameMap[prop.Name]; dup {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_Duplicated_FieldName).
-				WithMetadata(map[string]any{"FieldName": prop.Name}).
-				WithErrorDetails(fmt.Sprintf("Dataset field '%s' already exists", prop.Name))
-		}
-		nameMap[prop.Name] = struct{}{}
-
-		if _, dup := displayNameMap[prop.DisplayName]; dup {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_Duplicated_FieldDisplayName).
-				WithMetadata(map[string]any{"FieldName": prop.Name, "DisplayName": prop.DisplayName}).
-				WithErrorDetails(fmt.Sprintf("Dataset field '%s' display name '%s' already exists", prop.Name, prop.DisplayName))
-		}
-		displayNameMap[prop.DisplayName] = struct{}{}
-
-		if !isValidDataType(prop.Type) {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldType).
-				WithErrorDetails(fmt.Sprintf("Dataset field '%s' type '%s' is invalid", prop.Name, prop.Type))
-		}
-
-		if err := validatePropertyFeatures(ctx, prop, propsMap, allowFeatureRefProperty); err != nil {
-			return err
-		}
-
-	}
-	return nil
-}
-
-func validatePropertyFeatures(ctx context.Context, prop *interfaces.Property, propsMap map[string]*interfaces.Property, allowRefProperty bool) error {
-	featureNameMap := make(map[string]struct{})
-	featureTypeMap := make(map[string]struct{})
-	for i := range prop.Features {
-		f := &prop.Features[i]
-		if f.FeatureName == "" {
-			switch f.FeatureType {
-			case interfaces.PropertyFeatureType_Keyword:
-				f.FeatureName = interfaces.LocalIndexKeywordSubfieldName
-			case interfaces.PropertyFeatureType_Fulltext:
-				f.FeatureName = interfaces.LocalIndexFulltextSubfieldName
-			case interfaces.PropertyFeatureType_Vector:
-				if f.RefProperty != "" {
-					break
-				}
-				fallthrough
-			default:
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureName).
-					WithErrorDetails("The field feature name is null")
-			}
-		}
-		if strings.HasPrefix(f.FeatureName, prop.Name+".") {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureName).
-				WithErrorDetails(fmt.Sprintf("feature name %q must be relative to property %q", f.FeatureName, prop.Name))
-		}
-		if utf8.RuneCountInString(f.FeatureName) > interfaces.MaxLength_PropertyFeatureName {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldFeatureName).
-				WithErrorDetails(fmt.Sprintf("The length of the field feature name %s exceeds %d", f.FeatureName, interfaces.MaxLength_PropertyFeatureName))
-		}
-		if _, dup := featureNameMap[f.FeatureName]; dup {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_Duplicated_FieldFeatureName).
-				WithMetadata(map[string]any{"FieldFeatureName": f.FeatureName}).
-				WithErrorDetails(fmt.Sprintf("Dataset field feature '%s' already exists", f.FeatureName))
-		}
-		featureNameMap[f.FeatureName] = struct{}{}
-
-		if _, ok := interfaces.PropertyFeatureTypeMap[f.FeatureType]; !ok {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureType).
-				WithErrorDetails(fmt.Sprintf("The field feature type '%s' is invalid", f.FeatureType))
-		}
-
-		if utf8.RuneCountInString(f.Description) > interfaces.MaxLength_PropertyFeatureDescription {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldFeatureComment).
-				WithErrorDetails(fmt.Sprintf("The length of the field feature comment %s exceeds %d", f.Description, interfaces.MaxLength_PropertyFeatureDescription))
-		}
-
-		if !resourcelogic.IsFeatureSupported(prop.Type, f.FeatureType) {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_Unsupported_FieldFeatureRefType).
-				WithErrorDetails(fmt.Sprintf("The field '%s' type '%s' does not support feature type '%s'", prop.Name, prop.Type, f.FeatureType))
-		}
-		if f.RefProperty != "" {
-			if !allowRefProperty {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureRef).
-					WithErrorDetails("ref_property is only supported by original resources")
-			}
-			refProp, exists := propsMap[f.RefProperty]
-			if !exists {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureRef).
-					WithErrorDetails(fmt.Sprintf("The field feature ref_property '%s' is not in the field list", f.RefProperty))
-			}
-			if !resourcelogic.IsFeatureRefPropertyTypeSupported(refProp.Type, f.FeatureType) {
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_Unsupported_FieldFeatureRefType).
-					WithErrorDetails(fmt.Sprintf("The field feature ref_property '%s' type '%s' does not match feature type '%s'", f.RefProperty, refProp.Type, f.FeatureType))
-			}
-		}
-
-		if _, duplicate := featureTypeMap[f.FeatureType]; duplicate {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType).
-				WithMetadata(map[string]any{"FieldName": prop.Name, "FieldFeatureType": f.FeatureType}).
-				WithErrorDetails(fmt.Sprintf("property %q has more than one %q feature", prop.Name, f.FeatureType))
-		}
-		featureTypeMap[f.FeatureType] = struct{}{}
-	}
-	return nil
-}
-
-func isValidDataType(t string) bool {
-	switch t {
-	case interfaces.DataType_Integer, interfaces.DataType_LargeInteger, interfaces.DataType_UnsignedInteger,
-		interfaces.DataType_Float, interfaces.DataType_Decimal,
-		interfaces.DataType_String, interfaces.DataType_Text,
-		interfaces.DataType_Date, interfaces.DataType_Time,
-		interfaces.DataType_Datetime, interfaces.DataType_Timestamp,
-		interfaces.DataType_Ip, interfaces.DataType_Boolean,
-		interfaces.DataType_Binary, interfaces.DataType_Json,
-		interfaces.DataType_Point, interfaces.DataType_Shape,
-		interfaces.DataType_Vector, interfaces.DataType_Other:
-		return true
-	default:
-		return false
-	}
 }
 
 func ValidateResourceListQueryParams(ctx context.Context, params interfaces.ResourcesQueryParams) error {

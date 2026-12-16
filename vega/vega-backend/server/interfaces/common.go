@@ -55,6 +55,14 @@ const (
 	MODULE_TYPE_CONNECTOR_TYPE = "connector_type"
 )
 
+// EntityMetadata holds common identity and descriptive fields for catalogs and resources.
+type EntityMetadata struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Tags        []string `json:"tags"`
+	Description string   `json:"description"`
+}
+
 // AccountInfo represents user/account information.
 type AccountInfo struct {
 	ID   string `json:"id"`

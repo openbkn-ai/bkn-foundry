@@ -119,7 +119,7 @@ func TestSaveDiscoveredResourceTransaction(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			rs := vmock.NewMockResourceService(gomock.NewController(t))
 			worker := &DiscoverTaskWorker{rs: rs}
-			resource := &interfaces.Resource{ID: "r1", UpdateTime: 43}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43}
 			if scenario == "metadata only" {
 				rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, int64(42)).Return(nil)
 				require.NoError(t, worker.saveDiscoveredResource(context.Background(), resource, 42, nil, 1234))

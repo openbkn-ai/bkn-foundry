@@ -74,10 +74,7 @@ type CatalogHealthCheckStatus struct {
 
 // Catalog represents a Catalog entity.
 type Catalog struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Tags        []string `json:"tags"`
-	Description string   `json:"description"`
+	EntityMetadata
 
 	Type    string `json:"type"`
 	Enabled bool   `json:"enabled"`
@@ -103,10 +100,7 @@ type Catalog struct {
 // Connection configuration and metadata are loaded only for catalog details;
 // Schemas is the sole metadata-derived field exposed in a summary.
 type CatalogSummary struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Tags        []string `json:"tags"`
-	Description string   `json:"description"`
+	EntityMetadata
 
 	Type    string `json:"type"`
 	Enabled bool   `json:"enabled"`
@@ -149,10 +143,8 @@ type CatalogsQueryParams struct {
 
 // CatalogCreateRequest represents create catalog request.
 type CatalogRequest struct {
-	ID            string          `json:"id,omitempty"`
-	Name          string          `json:"name"`
-	Tags          []string        `json:"tags"`
-	Description   string          `json:"description"`
+	EntityMetadata
+
 	Enabled       bool            `json:"enabled"`
 	ConnectorType string          `json:"connector_type"`
 	ConnectorCfg  ConnectorConfig `json:"connector_config"`

@@ -58,7 +58,7 @@ func TestValidateSemanticTaskSchema(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := &interfaces.SemanticUnderstandingTask{ResourceID: "resource-1", CatalogID: "catalog-1", Input: `{"resource":{"id":"resource-1","category":"table","schema":"public","source_identifier":"orders","schema_definition":` + tc.fields + `}}`}
-			resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: "table", Schema: "public", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: tc.attributes, DisplayName: "Current display", Description: "Current description"}}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: "table", Schema: "public", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: tc.attributes, DisplayName: "Current display", Description: "Current description"}}}
 			err := validateSemanticTaskSchema(task, resource)
 			if tc.wantError {
 				require.Error(t, err)
@@ -69,7 +69,7 @@ func TestValidateSemanticTaskSchema(t *testing.T) {
 	}
 	t.Run("field ordering is ignored while full membership and origin are checked", func(t *testing.T) {
 		task := &interfaces.SemanticUnderstandingTask{ResourceID: "r", CatalogID: "c", Input: `{"resource":{"id":"r","category":"table","schema":"public","source_identifier":"orders","schema_definition":[{"name":"id","type":"integer"},{"name":"title","type":"string"}]}}`}
-		resource := &interfaces.Resource{ID: "r", CatalogID: "c", Category: "table", Schema: "public", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "title", Type: "string"}, {Name: "id", Type: "integer"}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r"}, CatalogID: "c", Category: "table", Schema: "public", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "title", Type: "string"}, {Name: "id", Type: "integer"}}}
 		require.NoError(t, validateSemanticTaskSchema(task, resource))
 		resource.SchemaDefinition = resource.SchemaDefinition[:1]
 		require.Error(t, validateSemanticTaskSchema(task, resource))
@@ -87,14 +87,14 @@ func TestValidateSemanticTaskSchema(t *testing.T) {
 	})
 	t.Run("explicit empty schema is valid and differs from absent or null schema", func(t *testing.T) {
 		task := &interfaces.SemanticUnderstandingTask{ResourceID: "r", CatalogID: "c", Input: `{"resource":{"id":"r","category":"dataset","source_identifier":"","schema_definition":[]}}`}
-		resource := &interfaces.Resource{ID: "r", CatalogID: "c", Category: "dataset"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r"}, CatalogID: "c", Category: "dataset"}
 		require.NoError(t, validateSemanticTaskSchema(task, resource))
 		task.Input = `{"resource":{"id":"r","category":"dataset"}}`
 		require.Error(t, validateSemanticTaskSchema(task, resource))
 	})
 	t.Run("duplicate JSON attributes cannot hide structural differences", func(t *testing.T) {
 		task := &interfaces.SemanticUnderstandingTask{ResourceID: "r", CatalogID: "c", Input: `{"resource":{"id":"r","category":"dataset","schema_definition":[{"name":"id","type":"integer","attributes":{"limit":1,"limit":2}}]}}`}
-		resource := &interfaces.Resource{ID: "r", CatalogID: "c", Category: "dataset", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: map[string]any{"limit": 2}}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r"}, CatalogID: "c", Category: "dataset", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: map[string]any{"limit": 2}}}}
 		require.Error(t, validateSemanticTaskSchema(task, resource))
 	})
 
@@ -452,7 +452,7 @@ func newSemanticApplyFixture(t *testing.T) *semanticApplyFixture {
 	f := &semanticApplyFixture{ctx: context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "actor-1", Type: interfaces.ACCESSOR_TYPE_USER}), access: vmock.NewMockSemanticUnderstandingTaskAccess(ctrl), resources: vmock.NewMockResourceService(ctrl), catalogs: vmock.NewMockCatalogService(ctrl), accounts: vmock.NewMockUserMgmtService(ctrl), sql: sqlMock}
 	f.service = &semanticUnderstandingTaskService{db: db, suta: f.access, rs: f.resources, cs: f.catalogs, ums: f.accounts}
 	f.task = &interfaces.SemanticUnderstandingTask{ID: "task-1", Scope: "resource", ResourceID: "resource-1", CatalogID: "catalog-1", Status: "completed", ApplyMode: "dry_run", Confidence: 0.9, ConfidenceThreshold: 0.75, AgentTaskID: "agent-task-1", Creator: interfaces.AccountInfo{ID: "creator-1"}, Input: `{"resource":{"id":"resource-1","category":"table","schema":"public","source_identifier":"orders","schema_definition":[{"name":"id","type":"integer"}]}}`, ResultJSON: `{"resource":{"display_name":"Business Orders","description":"Order descriptions"},"fields":[{"name":"id","display_name":"Identifier","description":"Order identifier"}]}`}
-	f.resource = &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: "table", Schema: "public", SourceIdentifier: "orders", Name: "orders", Description: "Manual description", UpdateTime: 10, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer"}}}
+	f.resource = &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Name: "orders", Description: "Manual description"}, CatalogID: "catalog-1", Category: "table", Schema: "public", SourceIdentifier: "orders", UpdateTime: 10, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer"}}}
 	return f
 }
 
@@ -461,10 +461,10 @@ func (f *semanticApplyFixture) expectVisible(queryPermissionError error) {
 		visible := *f.task
 		return &visible, nil
 	})
-	f.catalogs.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog-1", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(true, &interfaces.Catalog{ID: "catalog-1"}, nil)
+	f.catalogs.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog-1", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}}, nil)
 	f.resources.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(queryPermissionError)
 	f.resources.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-1"}).Return(map[string]*interfaces.Resource{"resource-1": f.resource}, nil)
-	f.catalogs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {ID: "catalog-1", Name: "Sales"}}, nil)
+	f.catalogs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "Sales"}}}, nil)
 	f.accounts.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 }
 

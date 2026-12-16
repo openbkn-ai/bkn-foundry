@@ -66,11 +66,11 @@ func TestReconcileIndexResources(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		dh := &DiscoverTaskWorker{rs: rs}
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
-		created := &interfaces.Resource{ID: "r1", SourceIdentifier: "idx-a", Category: interfaces.ResourceCategoryIndex}
+		created := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "idx-a", Category: interfaces.ResourceCategoryIndex}
 
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
-		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.ResourceRequest{})).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.CreateResourceRequest{})).
+			DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 				assert.Empty(t, req.SchemaDefinition)
 				assert.Equal(t, "catalog-1", req.CatalogID)
 				require.NotNil(t, req.Builtin)
@@ -82,7 +82,7 @@ func TestReconcileIndexResources(t *testing.T) {
 			})
 		rs.EXPECT().UpdateDiscoverStatus(gomock.Any(), "r1", interfaces.DiscoverStatusNew).Return(nil)
 
-		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "catalog-1", Builtin: true},
+		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Builtin: true},
 			[]*interfaces.IndexMeta{{Name: "idx-a"}}, nil)
 
 		require.NoError(t, err)
@@ -101,10 +101,10 @@ func TestReconcileIndexResources(t *testing.T) {
 		rs.EXPECT().UpdateStatus(gomock.Any(), "r1", interfaces.ResourceStatusActive, "").Return(nil)
 		rs.EXPECT().UpdateDiscoverStatus(gomock.Any(), "r1", interfaces.DiscoverStatusRestored).Return(nil)
 
-		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "catalog-1"},
+		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}},
 			[]*interfaces.IndexMeta{{Name: "idx-a"}},
 			[]*interfaces.Resource{{
-				ID:               "r1",
+				EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 				SourceIdentifier: "idx-a",
 				Category:         interfaces.ResourceCategoryIndex,
 				Status:           interfaces.ResourceStatusStale,
@@ -126,10 +126,10 @@ func TestReconcileIndexResources(t *testing.T) {
 		rs.EXPECT().UpdateDiscoverStatus(gomock.Any(), "r1", interfaces.DiscoverStatusMissing).Return(nil)
 		rs.EXPECT().UpdateStatus(gomock.Any(), "r1", interfaces.ResourceStatusStale, "").Return(nil)
 
-		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "catalog-1"},
+		result, items, err := dh.reconcileIndexResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}},
 			nil,
 			[]*interfaces.Resource{{
-				ID:               "r1",
+				EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 				SourceIdentifier: "idx-a",
 				Category:         interfaces.ResourceCategoryIndex,
 				Enabled:          true,
@@ -146,9 +146,9 @@ func TestEnrichIndexMetadataContinuesWhenOneIndexFails(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
-	inaccessible := &interfaces.Resource{ID: "r1", SourceIdentifier: "unavailable", LastDiscoverStatus: interfaces.DiscoverStatusNew}
+	inaccessible := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "unavailable", LastDiscoverStatus: interfaces.DiscoverStatusNew}
 	accessible := &interfaces.Resource{
-		ID:                 "r2",
+		EntityMetadata:     interfaces.EntityMetadata{ID: "r2"},
 		SourceIdentifier:   "products",
 		LastDiscoverStatus: interfaces.DiscoverStatusNew,
 		StatusMessage:      "discover metadata failed: previous failure",
@@ -208,7 +208,7 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 				}
 				property := &interfaces.Property{Name: "field", Type: previousType}
 				property.SetDefaultFilterable()
-				resource := &interfaces.Resource{ID: "r1", SchemaDefinition: []*interfaces.Property{property}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{property}}
 				index := &interfaces.IndexMeta{Name: "orders"}
 				connector.EXPECT().GetIndexMeta(gomock.Any(), index).DoAndReturn(
 					func(_ context.Context, metadata *interfaces.IndexMeta) error {
@@ -237,7 +237,7 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		ID:               "r1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 		SourceIdentifier: "products",
 		SchemaDefinition: []*interfaces.Property{{
 			Name:        "title",
@@ -307,8 +307,7 @@ func TestEnrichIndexMetadataSynchronizesFieldDescriptions(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		ID:          "r1",
-		Description: "人工索引说明",
+		EntityMetadata: interfaces.EntityMetadata{ID: "r1", Description: "人工索引说明"},
 		SourceMetadata: map[string]any{
 			"description":          "",
 			"original_description": "legacy comment",
@@ -367,7 +366,7 @@ func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	connector := vmock.NewMockIndexConnector(ctrl)
-	resource := &interfaces.Resource{ID: "r1"}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}
 	connector.EXPECT().GetIndexMeta(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, index *interfaces.IndexMeta) error {
 			index.Mapping = map[string]interfaces.IndexFieldMeta{
@@ -416,7 +415,7 @@ func TestDiscoverTaskWorkerEnrichResourceIndexRowCount(t *testing.T) {
 			connector := vmock.NewMockIndexConnector(ctrl)
 			rs := vmock.NewMockResourceService(ctrl)
 			oldCount, oldTime := int64(9), int64(10)
-			resource := &interfaces.Resource{ID: "r1", Name: "Products", RowCount: &oldCount, RowCountTime: &oldTime}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "Products"}, RowCount: &oldCount, RowCountTime: &oldTime}
 			meta := &interfaces.IndexMeta{Name: "products"}
 			task := &interfaces.DiscoverTask{}
 			if tc.single {

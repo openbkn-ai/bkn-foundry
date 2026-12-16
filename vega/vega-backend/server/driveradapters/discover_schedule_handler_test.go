@@ -52,7 +52,7 @@ func Test_DiscoverScheduleRestHandler_CreateDiscoverSchedule(t *testing.T) {
 
 	t.Run("creates disabled discover schedule", func(t *testing.T) {
 		engine, cs, dss := setupDiscoverScheduleHandlerTest(t)
-		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		dss.EXPECT().Create(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(_ context.Context, req *interfaces.DiscoverScheduleRequest) (string, error) {
 				assert.Equal(t, "daily", req.Name)
@@ -87,7 +87,7 @@ func Test_DiscoverScheduleRestHandler_CreateDiscoverSchedule(t *testing.T) {
 	t.Run("rejects logical catalog", func(t *testing.T) {
 		engine, cs, _ := setupDiscoverScheduleHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{
-			ID: "catalog-1", Type: interfaces.CatalogTypeLogical,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypeLogical,
 		}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
@@ -129,7 +129,7 @@ func Test_DiscoverScheduleRestHandler_CreateDiscoverSchedule(t *testing.T) {
 
 	t.Run("creates enabled discover schedule", func(t *testing.T) {
 		engine, cs, dss := setupDiscoverScheduleHandlerTest(t)
-		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		dss.EXPECT().Create(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(_ context.Context, req *interfaces.DiscoverScheduleRequest) (string, error) {
 				assert.True(t, req.Enabled)

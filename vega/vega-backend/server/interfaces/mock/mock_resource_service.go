@@ -72,7 +72,7 @@ func (mr *MockResourceServiceMockRecorder) CheckResourcePermission(ctx, resource
 }
 
 // Create mocks base method.
-func (m *MockResourceService) Create(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+func (m *MockResourceService) Create(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Create", ctx, req)
 	ret0, _ := ret[0].(*interfaces.Resource)
@@ -131,7 +131,7 @@ func (mr *MockResourceServiceMockRecorder) GetByIDs(ctx, ids, includeRowCount an
 }
 
 // InternalCreate mocks base method.
-func (m *MockResourceService) InternalCreate(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+func (m *MockResourceService) InternalCreate(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InternalCreate", ctx, req)
 	ret0, _ := ret[0].(*interfaces.Resource)
@@ -221,17 +221,17 @@ func (mr *MockResourceServiceMockRecorder) InternalPublishLocalIndex(ctx, tx, id
 }
 
 // InternalUpdateDiscoveryMetadata mocks base method.
-func (m *MockResourceService) InternalUpdateDiscoveryMetadata(ctx context.Context, tx *sql.Tx, resource *interfaces.Resource, expectedUpdateTime int64) error {
+func (m *MockResourceService) InternalUpdateDiscoveryMetadata(ctx context.Context, tx *sql.Tx, res *interfaces.Resource, expectedUpdateTime int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalUpdateDiscoveryMetadata", ctx, tx, resource, expectedUpdateTime)
+	ret := m.ctrl.Call(m, "InternalUpdateDiscoveryMetadata", ctx, tx, res, expectedUpdateTime)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // InternalUpdateDiscoveryMetadata indicates an expected call of InternalUpdateDiscoveryMetadata.
-func (mr *MockResourceServiceMockRecorder) InternalUpdateDiscoveryMetadata(ctx, tx, resource, expectedUpdateTime any) *gomock.Call {
+func (mr *MockResourceServiceMockRecorder) InternalUpdateDiscoveryMetadata(ctx, tx, res, expectedUpdateTime any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateDiscoveryMetadata", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateDiscoveryMetadata), ctx, tx, resource, expectedUpdateTime)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateDiscoveryMetadata", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateDiscoveryMetadata), ctx, tx, res, expectedUpdateTime)
 }
 
 // InternalUpdateLocalIndexName mocks base method.
@@ -249,31 +249,31 @@ func (mr *MockResourceServiceMockRecorder) InternalUpdateLocalIndexName(ctx, tx,
 }
 
 // InternalUpdateRowCount mocks base method.
-func (m *MockResourceService) InternalUpdateRowCount(ctx context.Context, tx *sql.Tx, resource *interfaces.Resource, count, countTime int64) error {
+func (m *MockResourceService) InternalUpdateRowCount(ctx context.Context, tx *sql.Tx, res *interfaces.Resource, count, countTime int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalUpdateRowCount", ctx, tx, resource, count, countTime)
+	ret := m.ctrl.Call(m, "InternalUpdateRowCount", ctx, tx, res, count, countTime)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // InternalUpdateRowCount indicates an expected call of InternalUpdateRowCount.
-func (mr *MockResourceServiceMockRecorder) InternalUpdateRowCount(ctx, tx, resource, count, countTime any) *gomock.Call {
+func (mr *MockResourceServiceMockRecorder) InternalUpdateRowCount(ctx, tx, res, count, countTime any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateRowCount", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateRowCount), ctx, tx, resource, count, countTime)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateRowCount", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateRowCount), ctx, tx, res, count, countTime)
 }
 
 // InternalUpdateSemanticMetadata mocks base method.
-func (m *MockResourceService) InternalUpdateSemanticMetadata(ctx context.Context, tx *sql.Tx, resource *interfaces.Resource, expectedUpdateTime int64) error {
+func (m *MockResourceService) InternalUpdateSemanticMetadata(ctx context.Context, tx *sql.Tx, res *interfaces.Resource, expectedUpdateTime int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalUpdateSemanticMetadata", ctx, tx, resource, expectedUpdateTime)
+	ret := m.ctrl.Call(m, "InternalUpdateSemanticMetadata", ctx, tx, res, expectedUpdateTime)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // InternalUpdateSemanticMetadata indicates an expected call of InternalUpdateSemanticMetadata.
-func (mr *MockResourceServiceMockRecorder) InternalUpdateSemanticMetadata(ctx, tx, resource, expectedUpdateTime any) *gomock.Call {
+func (mr *MockResourceServiceMockRecorder) InternalUpdateSemanticMetadata(ctx, tx, res, expectedUpdateTime any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateSemanticMetadata", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateSemanticMetadata), ctx, tx, resource, expectedUpdateTime)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalUpdateSemanticMetadata", reflect.TypeOf((*MockResourceService)(nil).InternalUpdateSemanticMetadata), ctx, tx, res, expectedUpdateTime)
 }
 
 // InternalUpdateStatus mocks base method.
@@ -323,7 +323,7 @@ func (mr *MockResourceServiceMockRecorder) ListAuthResourceEntries(ctx, params a
 }
 
 // Preview mocks base method.
-func (m *MockResourceService) Preview(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (m *MockResourceService) Preview(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Preview", ctx, req)
 	ret0, _ := ret[0].(*interfaces.ResourcePreview)
@@ -353,7 +353,7 @@ func (mr *MockResourceServiceMockRecorder) SetEnabled(ctx, id, enabled any) *gom
 }
 
 // Update mocks base method.
-func (m *MockResourceService) Update(ctx context.Context, req *interfaces.ResourceRequest) error {
+func (m *MockResourceService) Update(ctx context.Context, req *interfaces.UpdateResourceRequest) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Update", ctx, req)
 	ret0, _ := ret[0].(error)

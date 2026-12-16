@@ -173,11 +173,13 @@ func (dtw *DiscoverTaskWorker) reconcileIndexResources(ctx context.Context,
 func (dtw *DiscoverTaskWorker) createIndexResource(ctx context.Context,
 	catalog *interfaces.Catalog, index *interfaces.IndexMeta) (*interfaces.Resource, error) {
 
-	req := &interfaces.ResourceRequest{
+	req := &interfaces.CreateResourceRequest{
+		EntityMetadata: interfaces.EntityMetadata{
+			Name:        index.Name,
+			Description: index.Description,
+		},
 		CatalogID:        catalog.ID,
 		Builtin:          &catalog.Builtin,
-		Name:             index.Name,
-		Description:      index.Description,
 		Category:         interfaces.ResourceCategoryIndex,
 		Enabled:          true,
 		SourceIdentifier: index.Name,

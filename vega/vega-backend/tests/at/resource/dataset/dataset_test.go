@@ -15,6 +15,7 @@ import (
 
 	. "github.com/smartystreets/goconvey/convey"
 
+	"vega-backend-tests/at/resource/helpers"
 	"vega-backend-tests/at/setup"
 	"vega-backend-tests/testutil"
 )
@@ -114,22 +115,6 @@ func extractFromEntriesResponse(resp testutil.HTTPResponse) map[string]any {
 		}
 	}
 	return nil
-}
-
-// buildUpdatePayload 构建更新payload
-func buildUpdatePayload(originalData map[string]any, updates map[string]any) map[string]any {
-	// 基于原始数据创建更新payload
-	payload := make(map[string]any)
-	for k, v := range originalData {
-		payload[k] = v
-	}
-
-	// 应用更新
-	for k, v := range updates {
-		payload[k] = v
-	}
-
-	return payload
 }
 
 // buildDatasetDocumentPayload 构建dataset文档payload
@@ -535,57 +520,69 @@ func TestDatasetResourceUpdate(t *testing.T) {
 		catalogID := createTestCatalog(client, t)
 		resourceIDs := []string{}
 
-		// ========== 更新测试（DS301-DS310） ==========
-
-		Convey("DS301: 更新dataset资源名称", func() {
-			// 创建
-			payload := buildDatasetResourcePayload()
-			payload["catalog_id"] = catalogID
+		createDataset := func() (string, map[string]any) {
+			payload := map[string]any{
+				"catalog_id": catalogID,
+				"name":       generateUniqueName("test-dataset-update"),
+				"category":   "dataset",
+				"schema_definition": []map[string]any{
+					{"name": "id", "type": "integer", "original_name": "id", "filterable": false},
+				},
+			}
 			createResp := client.POST("/api/vega-backend/v1/resources", payload)
 			So(createResp.StatusCode, ShouldEqual, http.StatusCreated)
 			resourceID := createResp.Body["id"].(string)
 			resourceIDs = append(resourceIDs, resourceID)
 
-			// 获取原始数据
 			getResp := client.GET("/api/vega-backend/v1/resources/" + resourceID)
-			resourceData := extractFromEntriesResponse(getResp)
+			So(getResp.StatusCode, ShouldEqual, http.StatusOK)
+			resource := extractFromEntriesResponse(getResp)
+			So(resource, ShouldNotBeNil)
+			return resourceID, resource
+		}
 
-			// 基于原数据构建更新payload
+		Convey("DS301: 更新dataset资源名称", func() {
+			resourceID, resourceData := createDataset()
 			newName := generateUniqueName("updated-dataset")
-			updatePayload := buildUpdatePayload(resourceData, map[string]any{
+			updatePayload := helpers.BuildUpdatePayload(resourceData, map[string]any{
 				"name": newName,
 			})
 			updateResp := client.PUT("/api/vega-backend/v1/resources/"+resourceID, updatePayload)
 			So(updateResp.StatusCode, ShouldEqual, http.StatusNoContent)
 
-			// 验证
 			verifyResp := client.GET("/api/vega-backend/v1/resources/" + resourceID)
+			So(verifyResp.StatusCode, ShouldEqual, http.StatusOK)
 			resource := extractFromEntriesResponse(verifyResp)
 			So(resource["name"], ShouldEqual, newName)
 		})
 
 		Convey("DS302: 更新dataset资源schema", func() {
-			// 创建
-			payload := buildDatasetResourcePayload()
-			payload["catalog_id"] = catalogID
-			createResp := client.POST("/api/vega-backend/v1/resources", payload)
-			So(createResp.StatusCode, ShouldEqual, http.StatusCreated)
-			resourceID := createResp.Body["id"].(string)
-			resourceIDs = append(resourceIDs, resourceID)
+			resourceID, resourceData := createDataset()
+			originalSchema, ok := resourceData["schema_definition"].([]any)
+			So(ok, ShouldBeTrue)
+			So(originalSchema, ShouldHaveLength, 1)
 
-			// 获取原始数据
-			getResp := client.GET("/api/vega-backend/v1/resources/" + resourceID)
-			resourceData := extractFromEntriesResponse(getResp)
-
-			// 更新schema
-			newSchema := []map[string]any{
-				{"name": "address", "type": "text"},
-			}
-			updatePayload := buildUpdatePayload(resourceData, map[string]any{
+			newSchema := append(helpers.DeepCopySlice(originalSchema), map[string]any{
+				"name": "address", "type": "text", "original_name": "address", "filterable": false,
+			})
+			updatePayload := helpers.BuildUpdatePayload(resourceData, map[string]any{
 				"schema_definition": newSchema,
 			})
 			updateResp := client.PUT("/api/vega-backend/v1/resources/"+resourceID, updatePayload)
 			So(updateResp.StatusCode, ShouldEqual, http.StatusNoContent)
+
+			verifyResp := client.GET("/api/vega-backend/v1/resources/" + resourceID)
+			So(verifyResp.StatusCode, ShouldEqual, http.StatusOK)
+			savedSchema, ok := extractFromEntriesResponse(verifyResp)["schema_definition"].([]any)
+			So(ok, ShouldBeTrue)
+			So(savedSchema, ShouldHaveLength, 2)
+
+			savedOriginal := savedSchema[0].(map[string]any)
+			So(savedOriginal["name"], ShouldEqual, "id")
+			savedAddress := savedSchema[1].(map[string]any)
+			So(savedAddress["name"], ShouldEqual, "address")
+			So(savedAddress["type"], ShouldEqual, "text")
+			So(savedAddress["filterable"], ShouldEqual, false)
 		})
 
 		// 清理资源

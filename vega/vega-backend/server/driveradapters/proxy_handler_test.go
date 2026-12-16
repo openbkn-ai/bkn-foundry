@@ -69,7 +69,7 @@ func TestRestHandlerGetResourceSchemaByProxy(t *testing.T) {
 
 	engine, _, rs, _, audit := setupProxyReadHandlerTest(t, true)
 	resource := &interfaces.Resource{
-		ID: "resource-1", Name: "secret-name",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1", Name: "secret-name"},
 		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
 	}
 	rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "resource-1").
@@ -248,7 +248,7 @@ func TestProxyResourceReadAudit(t *testing.T) {
 			var body string
 			if tc.method == http.MethodGet {
 				engine.GET("/api/vega-backend/in/v1/proxy/resources/:id", handler.GetResourcesByProxy)
-				resources := []*interfaces.Resource{{ID: resourceIDs[0]}, {ID: resourceIDs[1]}}
+				resources := []*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: resourceIDs[0]}}, {EntityMetadata: interfaces.EntityMetadata{ID: resourceIDs[1]}}}
 				if tc.status == http.StatusNotFound {
 					resources = resources[:1]
 				}
@@ -352,7 +352,7 @@ func TestRestHandlerProxyReadRejectsInternalResource(t *testing.T) {
 			denied := httperrors.NewHTTPError(t.Context(), http.StatusForbidden, httperrors.PublicError_Forbidden)
 			if test.method == http.MethodGet {
 				rs.EXPECT().InternalGetByID(gomock.Any(), gomock.Nil(), "resource-1").
-					Return(&interfaces.Resource{ID: "resource-1", Builtin: true}, nil)
+					Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Builtin: true}, nil)
 				rs.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", test.operation).Return(denied)
 			} else {
 				rds.EXPECT().QueryByID(gomock.Any(), "resource-1", gomock.Any()).Return(nil, "", denied)
@@ -417,7 +417,7 @@ func TestRestHandlerPublicAPIPreservesAuthenticatedCallerAndStripsProxyContext(t
 		DoAndReturn(func(ctx context.Context, _ []string, _ bool) ([]*interfaces.Resource, error) {
 			account := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
 			assert.Equal(t, interfaces.AccountInfo{ID: "caller-1", Type: "user"}, account)
-			return []*interfaces.Resource{{ID: "resource-1"}}, nil
+			return []*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}}}, nil
 		})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/v1/resources/resource-1", nil)

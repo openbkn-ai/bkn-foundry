@@ -31,11 +31,11 @@ func TestReconcileFilesetResources(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		dh := &DiscoverTaskWorker{rs: rs}
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
-		created := &interfaces.Resource{ID: "r1", SourceIdentifier: "/team/docs", Category: interfaces.ResourceCategoryFileset}
+		created := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "/team/docs", Category: interfaces.ResourceCategoryFileset}
 
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
-		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.ResourceRequest{})).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.CreateResourceRequest{})).
+			DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 				assert.Empty(t, req.SchemaDefinition)
 				assert.Equal(t, "catalog-1", req.CatalogID)
 				require.NotNil(t, req.Builtin)
@@ -48,7 +48,7 @@ func TestReconcileFilesetResources(t *testing.T) {
 			})
 		rs.EXPECT().UpdateDiscoverStatus(gomock.Any(), "r1", interfaces.DiscoverStatusNew).Return(nil)
 
-		result, items, err := dh.reconcileFilesetResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "catalog-1", Builtin: true},
+		result, items, err := dh.reconcileFilesetResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Builtin: true},
 			[]*interfaces.FilesetMeta{{ID: "fs-1", Name: "Docs", DisplayPath: "/team/docs"}}, nil)
 
 		require.NoError(t, err)
@@ -67,10 +67,10 @@ func TestReconcileFilesetResources(t *testing.T) {
 		rs.EXPECT().UpdateDiscoverStatus(gomock.Any(), "r1", interfaces.DiscoverStatusMissing).Return(nil)
 		rs.EXPECT().UpdateStatus(gomock.Any(), "r1", interfaces.ResourceStatusStale, "").Return(nil)
 
-		result, items, err := dh.reconcileFilesetResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "catalog-1"},
+		result, items, err := dh.reconcileFilesetResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}},
 			nil,
 			[]*interfaces.Resource{{
-				ID:               "r1",
+				EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 				SourceIdentifier: "/team/docs",
 				Category:         interfaces.ResourceCategoryFileset,
 				Enabled:          true,
@@ -89,7 +89,7 @@ func TestEnrichFilesetMetadata(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		dh := &DiscoverTaskWorker{rs: rs}
 		resource := &interfaces.Resource{
-			ID:                 "r1",
+			EntityMetadata:     interfaces.EntityMetadata{ID: "r1"},
 			SourceIdentifier:   "/team/docs",
 			LastDiscoverStatus: interfaces.DiscoverStatusNew,
 			SourceMetadata:     map[string]any{"keep": "value"},

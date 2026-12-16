@@ -108,7 +108,7 @@ func (mr *MockLogicalViewServiceMockRecorder) LogicalViewChangedForBuild(current
 }
 
 // Prepare mocks base method.
-func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Prepare", ctx, req)
 	ret0, _ := ret[0].(*interfaces.PreparedLogicalView)
@@ -138,7 +138,7 @@ func (mr *MockLogicalViewServiceMockRecorder) PrepareQuerySources(ctx, format, q
 }
 
 // PreviewLogicalView mocks base method.
-func (m *MockLogicalViewService) PreviewLogicalView(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (m *MockLogicalViewService) PreviewLogicalView(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "PreviewLogicalView", ctx, req)
 	ret0, _ := ret[0].(*interfaces.ResourcePreview)
@@ -168,7 +168,7 @@ func (mr *MockLogicalViewServiceMockRecorder) QueryWithPaging(ctx, resource, par
 }
 
 // ValidateRequest mocks base method.
-func (m *MockLogicalViewService) ValidateRequest(ctx context.Context, req *interfaces.ResourceRequest) error {
+func (m *MockLogicalViewService) ValidateRequest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ValidateRequest", ctx, req)
 	ret0, _ := ret[0].(error)

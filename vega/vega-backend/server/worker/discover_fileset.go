@@ -170,10 +170,10 @@ func (dtw *DiscoverTaskWorker) createFilesetResource(ctx context.Context, catalo
 	}
 	meta["original_name"] = fs.Name
 	meta["original_description"] = ""
-	req := &interfaces.ResourceRequest{
+	req := &interfaces.CreateResourceRequest{
+		EntityMetadata:   interfaces.EntityMetadata{Name: fs.Name},
 		CatalogID:        catalog.ID,
 		Builtin:          &catalog.Builtin,
-		Name:             fs.Name,
 		Category:         interfaces.ResourceCategoryFileset,
 		Enabled:          true,
 		Schema:           "",

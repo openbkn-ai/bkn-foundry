@@ -24,7 +24,7 @@ func TestDiscoverTaskNotifiesWhenItFinishes(t *testing.T) {
 	recorder := notify.NewRecorder("vega-backend")
 	svc := &discoverTaskService{dta: dta, cs: cs, np: recorder}
 	cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"cat-1"}).
-		Return(map[string]*interfaces.Catalog{"cat-1": {ID: "cat-1", Name: "mysql-prod"}}, nil).AnyTimes()
+		Return(map[string]*interfaces.Catalog{"cat-1": {EntityMetadata: interfaces.EntityMetadata{ID: "cat-1", Name: "mysql-prod"}}}, nil).AnyTimes()
 	task := func(status, trigger string) *interfaces.DiscoverTask {
 		return &interfaces.DiscoverTask{ID: "dt-1", CatalogID: "cat-1", Status: status, TriggerType: trigger,
 			FinishTime: 1765432100123, Creator: interfaces.AccountInfo{ID: "u1", Type: "user"}}

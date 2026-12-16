@@ -166,7 +166,7 @@ func TestQuerySourcePageVectorConditionErrorProvenance(t *testing.T) {
 			mockCS := mock_interfaces.NewMockCatalogService(ctrl)
 			mockMFS := mock_interfaces.NewMockModelFactoryService(ctrl)
 			mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-				Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+				Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 			switch {
 			case tc.modelFailure:
 				mockMFS.EXPECT().GetModelByID(gomock.Any(), "removed-model").Return(nil, errors.New("private model service failure"))
@@ -179,7 +179,7 @@ func TestQuerySourcePageVectorConditionErrorProvenance(t *testing.T) {
 			}
 			rds := &resourceDataService{cs: mockCS, mfs: mockMFS, lim: newResourceDataLocalIndexManagerMock(ctrl)}
 			resource := &interfaces.Resource{
-				ID: "source", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable,
+				EntityMetadata: interfaces.EntityMetadata{ID: "source"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable,
 				LocalIndexName: "source-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 				IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "removed-model"},
 				SchemaDefinition: []*interfaces.Property{{Name: "embedding", Type: interfaces.DataType_Vector,
@@ -300,7 +300,7 @@ func TestQuerySourcePageSearchPrerequisitesPrecedeOutputFields(t *testing.T) {
 					ctrl := gomock.NewController(t)
 					catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 					catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil)
-					resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "title", Type: interfaces.DataType_Text}}}
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "title", Type: interfaces.DataType_Text}}}
 					if ignore {
 						resource.LocalIndexName = "index"
 						resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
@@ -346,7 +346,7 @@ func TestQuerySourcePageInvalidOutputFields(t *testing.T) {
 				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 				catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil)
 				rds := &resourceDataService{cs: catalogs}
-				resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: category, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: category, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
 				params := &interfaces.ResourceDataQueryParams{OutputFields: fields}
 				page, err := rds.QuerySourcePage(context.Background(), resource, params)
 				var rows []map[string]any
@@ -383,7 +383,7 @@ func TestQuerySourcePageClassifiesOutputFieldErrors(t *testing.T) {
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 			connector := mock_interfaces.NewMockTableConnector(ctrl)
-			resource := &interfaces.Resource{ID: "resource", Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "value", Type: interfaces.DataType_String}}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "value", Type: interfaces.DataType_String}}}
 			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "mariadb"}, nil)
 			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(connector, nil)
 			connector.EXPECT().Connect(gomock.Any()).Return(nil)
@@ -423,7 +423,7 @@ func TestQuerySourcePageClassifiesOutputFieldErrors(t *testing.T) {
 		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 		factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 		connector := mock_interfaces.NewMockIndexConnector(ctrl)
-		resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
 			SourceIdentifier: "physical-index",
 			SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text}}}
 		fixed := &interfaces.FilterCondCfg{Field: "title", Operation: filter_condition.OperationEqual,
@@ -558,7 +558,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 		{
 			name: "rejects empty schema after discover failure for any resource category",
 			resource: &interfaces.Resource{
-				ID:                 "resource-1",
+				EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 				Enabled:            true,
 				Category:           interfaces.ResourceCategoryFileset,
 				LastDiscoverStatus: interfaces.DiscoverStatusError,
@@ -569,7 +569,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 		{
 			name: "rejects empty schema after a successful discovery observation",
 			resource: &interfaces.Resource{
-				ID:                 "fileset-1",
+				EntityMetadata:     interfaces.EntityMetadata{ID: "fileset-1"},
 				Enabled:            true,
 				Category:           interfaces.ResourceCategoryFileset,
 				LastDiscoverStatus: interfaces.DiscoverStatusUnchanged,
@@ -580,7 +580,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 		{
 			name: "allows last known schema after discover failure",
 			resource: &interfaces.Resource{
-				ID:                 "resource-1",
+				EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 				Enabled:            true,
 				Category:           interfaces.ResourceCategoryTable,
 				LastDiscoverStatus: interfaces.DiscoverStatusError,
@@ -590,7 +590,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 		{
 			name: "rejects a missing resource even when its previous schema remains",
 			resource: &interfaces.Resource{
-				ID:                 "resource-1",
+				EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 				Enabled:            true,
 				Category:           interfaces.ResourceCategoryDataset,
 				LastDiscoverStatus: interfaces.DiscoverStatusMissing,
@@ -602,7 +602,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 		{
 			name: "allows restored resource metadata",
 			resource: &interfaces.Resource{
-				ID:                 "resource-1",
+				EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 				Enabled:            true,
 				Category:           interfaces.ResourceCategoryDataset,
 				LastDiscoverStatus: interfaces.DiscoverStatusRestored,
@@ -630,7 +630,7 @@ func TestEnsureResourceQueryableMetadata(t *testing.T) {
 
 func TestEnsureResourceQueryableDoesNotExposeStatusMessage(t *testing.T) {
 	resource := &interfaces.Resource{
-		ID:                 "resource-1",
+		EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 		Enabled:            true,
 		Category:           interfaces.ResourceCategoryFileset,
 		LastDiscoverStatus: interfaces.DiscoverStatusError,
@@ -660,7 +660,7 @@ func TestResourceDataServiceQueryWithPagingAPI(t *testing.T) {
 			previous := resourcelogic.GetAPIResourceService()
 			resourcelogic.SetAPIResourceService(nil)
 			t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
-			candidate := &interfaces.Resource{ID: "api", CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive,
+			candidate := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive,
 				SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "source_id", Type: interfaces.DataType_Integer}},
 				APIDefinition:    &interfaces.APIDefinition{Variables: map[string]interfaces.CatalogVariable{"credential": {Value: "ENC:stored-fixture", Sensitive: true}}}, LogicDefinitionStr: "stored-definition"}
 			params := &interfaces.ResourceDataQueryParams{NeedTotal: scenario == "requested total", BinaryMode: new(interfaces.BinaryModeMetadata)}
@@ -809,7 +809,7 @@ func TestResourceDataServiceQueryAPICursor(t *testing.T) {
 	resourcelogic.SetAPIResourceService(extension)
 	t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
 	resource := &interfaces.Resource{
-		ID: "api", CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI,
+		EntityMetadata: interfaces.EntityMetadata{ID: "api"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI,
 		APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive,
 		SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{
@@ -877,8 +877,8 @@ func TestResourceDataServiceQueryWithPagingSharedConcurrency(t *testing.T) {
 				Global:  rate.GlobalConcurrencyConfig{MaxConcurrentQueries: 1},
 			})
 			schema := []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}
-			api := &interfaces.Resource{ID: "api", CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, Enabled: true, SchemaDefinition: schema}
-			dataset := &interfaces.Resource{ID: "dataset", CatalogID: "dataset-catalog", Category: interfaces.ResourceCategoryDataset, Enabled: true, SchemaDefinition: schema}
+			api := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, Enabled: true, SchemaDefinition: schema}
+			dataset := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: "dataset-catalog", Category: interfaces.ResourceCategoryDataset, Enabled: true, SchemaDefinition: schema}
 			resources := newQueryResourceServiceMock(ctrl, api.ID, 2)
 			resources.EXPECT().CheckResourcePermission(gomock.Any(), dataset.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil).Times(2)
 			service := &resourceDataService{
@@ -940,7 +940,7 @@ func TestResourceDataServiceQueryWithPagingRejectsUnavailableTableMetadata(t *te
 	rs.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil).Times(2)
 	rds := &resourceDataService{rs: rs}
 	resource := &interfaces.Resource{
-		ID:                 "resource-1",
+		EntityMetadata:     interfaces.EntityMetadata{ID: "resource-1"},
 		Enabled:            true,
 		Category:           interfaces.ResourceCategoryFileset,
 		LastDiscoverStatus: interfaces.DiscoverStatusError,
@@ -973,7 +973,7 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 		registerMockLogicalViewService(t, views)
 		service := &resourceDataService{rs: rs}
 		view := &interfaces.Resource{
-			ID: resourceID, Name: "example", Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
+			EntityMetadata: interfaces.EntityMetadata{ID: resourceID, Name: "example"}, Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
 			Status: interfaces.ResourceStatusDeprecated, SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		}
 		params := &interfaces.ResourceDataQueryParams{}
@@ -1005,7 +1005,7 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 			registerMockLogicalViewService(t, views)
 			service := &resourceDataService{rs: rs}
 			view := &interfaces.Resource{
-				ID: resourceID, Name: "example", Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
+				EntityMetadata: interfaces.EntityMetadata{ID: resourceID, Name: "example"}, Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
 				Status: interfaces.ResourceStatusDeprecated, SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 			}
 			params := &interfaces.ResourceDataQueryParams{Paging: paging}
@@ -1053,7 +1053,7 @@ func TestResourceDataServiceQueryWithPagingRequiresQueryDataPermission(t *testin
 			denied := httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
 			rs.EXPECT().CheckResourcePermission(ctx, "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(denied)
 
-			result, err := rds.QueryWithPaging(ctx, &interfaces.Resource{ID: "resource-1"}, &interfaces.ResourceDataQueryParams{})
+			result, err := rds.QueryWithPaging(ctx, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}}, &interfaces.ResourceDataQueryParams{})
 			require.ErrorIs(t, err, denied)
 			assert.Nil(t, result)
 		})
@@ -1075,7 +1075,7 @@ func TestResourceDataServiceQueryWithPagingLogicalViewMetadata(t *testing.T) {
 			lvs := mock_interfaces.NewMockLogicalViewService(ctrl)
 			registerMockLogicalViewService(t, lvs)
 			rds := &resourceDataService{rs: rs}
-			view := &interfaces.Resource{ID: "view-1", Category: interfaces.ResourceCategoryLogicalView,
+			view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView,
 				Enabled: true, SchemaDefinition: []*interfaces.Property{{Name: "name"}}}
 			params := &interfaces.ResourceDataQueryParams{Sort: tc.sort}
 			rs.EXPECT().CheckResourcePermission(gomock.Any(), view.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
@@ -1114,7 +1114,7 @@ func TestResourceDataServiceQueryWithPagingPreservesExtensionJSONValues(t *testi
 			views := mock_interfaces.NewMockLogicalViewService(ctrl)
 			registerMockLogicalViewService(t, views)
 			view := &interfaces.Resource{
-				ID: "json-view", Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
+				EntityMetadata: interfaces.EntityMetadata{ID: "json-view"}, Category: interfaces.ResourceCategoryLogicalView, Enabled: true,
 				LogicalType: "query",
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "doc", Type: interfaces.DataType_Json},
@@ -1189,7 +1189,7 @@ func TestResourceDataServicePreservesRenamedDerivedTextNull(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			view := &interfaces.Resource{
-				ID: "derived-view", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "derived",
+				EntityMetadata: interfaces.EntityMetadata{ID: "derived-view"}, Category: interfaces.ResourceCategoryLogicalView, LogicalType: "derived",
 				Enabled: true, Status: interfaces.ResourceStatusActive,
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "published_doc", OriginalName: "doc", Type: interfaces.DataType_Json},
@@ -1223,7 +1223,7 @@ func TestResourceDataServiceQueryWithPagingProjectsAggregateOutput(t *testing.T)
 	views := mock_interfaces.NewMockLogicalViewService(ctrl)
 	registerMockLogicalViewService(t, views)
 	rds := &resourceDataService{rs: resources}
-	view := &interfaces.Resource{ID: "view", Category: interfaces.ResourceCategoryLogicalView, Enabled: true, SchemaDefinition: []*interfaces.Property{{Name: "id"}, {Name: "region"}}}
+	view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView, Enabled: true, SchemaDefinition: []*interfaces.Property{{Name: "id"}, {Name: "region"}}}
 	params := &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "region"}}, Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count", Alias: "total"}, OutputFields: []string{"total"}}
 	rows := []map[string]any{{"region": "east", "total": int64(2)}}
 	next := "cursor"
@@ -1263,7 +1263,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 					indexes := mock_interfaces.NewMockLocalIndexManager(ctrl)
 					datasets := mock_interfaces.NewMockDatasetService(ctrl)
-					resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: route.category,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: route.category,
 						Enabled: true, Status: interfaces.ResourceStatusActive,
 						SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String, Filterable: new(true)}}}
 					if route.indexed {
@@ -1306,7 +1306,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					models.EXPECT().GetModelByID(gomock.Any(), gomock.Any()).Times(0)
 					models.EXPECT().GetVector(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 					indexes := newResourceDataLocalIndexManagerMock(ctrl)
-					resource := &interfaces.Resource{ID: "resource", Enabled: true, Status: interfaces.ResourceStatusActive, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, Status: interfaces.ResourceStatusActive, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 						SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": 2}}}}}}
 					cfg := &interfaces.FilterCondCfg{Field: "title", Operation: filter_condition.OperationKnnVector, ValueFrom: interfaces.ValueFrom_Const, Value: tc.value}
 					if nested {
@@ -1340,7 +1340,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				indexes := newResourceDataLocalIndexManagerMock(ctrl)
 				models := mock_interfaces.NewMockModelFactoryService(ctrl)
 				model := &interfaces.SmallModel{ModelID: "model"}
-				resource := &interfaces.Resource{ID: "resource", Enabled: true, Status: interfaces.ResourceStatusActive, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, Status: interfaces.ResourceStatusActive, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					IndexConfig:      &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"},
 					SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector}}}}}
 				cfg := &interfaces.FilterCondCfg{Field: "title", Operation: filter_condition.OperationKnnVector, ValueFrom: interfaces.ValueFrom_Const, Value: "query text"}
@@ -1374,7 +1374,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		content := &interfaces.Property{Name: "content", Type: interfaces.DataType_Text, Filterable: new(false), Features: []interfaces.PropertyFeature{feature}}
 		hidden := &interfaces.Property{Name: "hidden", Type: interfaces.DataType_Text, Filterable: new(false)}
 		vector := &interfaces.Property{Name: "content_vector", Type: interfaces.DataType_Vector, Filterable: new(true), Features: []interfaces.PropertyFeature{feature}}
-		resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 			Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{content, hidden}, IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}}
 		queryFields := map[string]*interfaces.Property{"content": content, "hidden": hidden, "content_vector": vector}
@@ -1434,7 +1434,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				resources := mock_interfaces.NewMockResourceService(ctrl)
 				published := &interfaces.Property{Name: "published", Type: interfaces.DataType_Text, Filterable: new(false)}
 				hidden := &interfaces.Property{Name: "hidden", Type: interfaces.DataType_Text, Filterable: new(false)}
-				resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 					Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					SchemaDefinition: []*interfaces.Property{published, hidden}}
 				cfg := &interfaces.FilterCondCfg{Operation: operation, Value: "query", RemainCfg: map[string]any{"fields": []any{"*"}}}
@@ -1478,7 +1478,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					resources := mock_interfaces.NewMockResourceService(ctrl)
 					connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 					indexes := mock_interfaces.NewMockLocalIndexManager(ctrl)
-					resource := &interfaces.Resource{ID: "native-index", CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "native-index"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
 						Enabled: true, Status: interfaces.ResourceStatusActive,
 						SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String, Filterable: new(true)}}}
 					cfg := &interfaces.FilterCondCfg{Field: "title", Operation: operation, Value: `trailing\`}
@@ -1516,7 +1516,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					field := &interfaces.Property{Name: "title", OriginalName: "source_title", Type: interfaces.DataType_Text, Filterable: new(false)}
 					projected := *field
 					projected.OriginalName = field.Name
-					resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 						Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 						SchemaDefinition: []*interfaces.Property{field}}
 					cfg := &interfaces.FilterCondCfg{Operation: operation, Value: "query",
@@ -1583,7 +1583,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, FeatureName: "raw"}, {FeatureType: interfaces.PropertyFeatureType_Vector}}}
 		raw := &interfaces.Property{Name: "field.raw", OriginalName: "field.raw", Type: interfaces.DataType_String, Filterable: new(true)}
 		vector := &interfaces.Property{Name: "field_vector", OriginalName: "field_vector", Type: interfaces.DataType_Vector, Filterable: new(true)}
-		resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 			Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{main}}
 		indexes.EXPECT().SchemaForQuery(resource.SchemaDefinition).Return([]*interfaces.Property{main, raw, vector}, nil)
@@ -1617,7 +1617,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 					main := &interfaces.Property{Name: "field", Type: interfaces.DataType_String, Filterable: new(false),
 						Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "search"}}}
-					resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: category, Enabled: true,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: category, Enabled: true,
 						Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, SchemaDefinition: []*interfaces.Property{main}}
 					cfg := &interfaces.FilterCondCfg{Field: "field", Operation: "match", Value: "query"}
 					if physicalReference {
@@ -1675,7 +1675,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					physical.Features = []interfaces.PropertyFeature{feature}
 					generated[tc.physicalName] = physical
 				}
-				resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 					Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}, SchemaDefinition: []*interfaces.Property{main}}
 				indexes.EXPECT().SchemaForQuery(resource.SchemaDefinition).Return([]*interfaces.Property{main, physical}, nil)
@@ -1736,7 +1736,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 				resources := mock_interfaces.NewMockResourceService(ctrl)
 				connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
-				resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 					Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text}}}
 				resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
@@ -1767,7 +1767,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		resources := mock_interfaces.NewMockResourceService(ctrl)
 		indexes := mock_interfaces.NewMockLocalIndexManager(ctrl)
 		models := mock_interfaces.NewMockModelFactoryService(ctrl)
-		resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 			Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Filterable: new(true)}}}
 		projected := *resource.SchemaDefinition[0]
@@ -1794,7 +1794,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 					resources := mock_interfaces.NewMockResourceService(ctrl)
 					datasets := mock_interfaces.NewMockDatasetService(ctrl)
-					resource := &interfaces.Resource{ID: "dataset", CatalogID: "catalog", Category: interfaces.ResourceCategoryDataset,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryDataset,
 						Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: indexName, LocalIndexStatus: status,
 						SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Filterable: new(false)}}}
 					params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "title", Operation: "match", Value: "query"}}
@@ -1827,7 +1827,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		resources := mock_interfaces.NewMockResourceService(ctrl)
 		connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 		indexes := mock_interfaces.NewMockLocalIndexManager(ctrl)
-		resource := &interfaces.Resource{ID: "native-index", CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "native-index"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryIndex,
 			SourceIdentifier: "physical-index", Enabled: true, Status: interfaces.ResourceStatusActive,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "title", Type: interfaces.DataType_String, Filterable: new(false)},
@@ -1859,7 +1859,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 					indexes := newResourceDataLocalIndexManagerMock(ctrl)
 					connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 					models := mock_interfaces.NewMockModelFactoryService(ctrl)
-					resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 						Enabled: true, Status: interfaces.ResourceStatusActive,
 						SchemaDefinition: []*interfaces.Property{
 							{Name: "allowed", Type: interfaces.DataType_String},
@@ -1977,7 +1977,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			indexes := newResourceDataLocalIndexManagerMock(ctrl)
 			connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 			source := mock_interfaces.NewMockTableConnector(ctrl)
-			resource := &interfaces.Resource{ID: "table", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 				Enabled: true, Status: interfaces.ResourceStatusActive,
 				LocalIndexName: "table-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
@@ -2025,7 +2025,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 		resources := mock_interfaces.NewMockResourceService(ctrl)
 		index := newResourceDataLocalIndexManagerMock(ctrl)
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable,
 			Enabled: true, Status: interfaces.ResourceStatusActive,
 			LocalIndexName: "table-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
@@ -2057,13 +2057,13 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockCS := mock_interfaces.NewMockCatalogService(ctrl)
 		rds := &resourceDataService{cs: mockCS}
 		resource := &interfaces.Resource{
-			ID:        "resource-1",
-			Enabled:   true,
-			CatalogID: "catalog-1",
-			Category:  interfaces.ResourceCategoryTable,
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
+			Enabled:        true,
+			CatalogID:      "catalog-1",
+			Category:       interfaces.ResourceCategoryTable,
 		}
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: false}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false}, nil)
 
 		_, err := rds.queryWithCursor(context.Background(), resource, &interfaces.ResourceDataQueryParams{}, nil)
 		assertCatalogDisabledError(t, err)
@@ -2075,7 +2075,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockLIM := newResourceDataLocalIndexManagerMock(ctrl)
 		rds := &resourceDataService{cs: mockCS, lim: mockLIM}
 		resource := &interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			Category:         interfaces.ResourceCategoryTable,
@@ -2091,7 +2091,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		wantRows := []map[string]any{{"name": "openbkn"}}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockLIM.EXPECT().ListDocuments(gomock.Any(), resource.LocalIndexName, resource, params).
 			Return(&interfaces.ResourceDataQueryResult{Entries: wantRows, TotalCount: new(int64(1))}, nil)
 
@@ -2115,7 +2115,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockLIM := newResourceDataLocalIndexManagerMock(ctrl)
 		rds := &resourceDataService{cs: mockCS, lim: mockLIM}
 		resource := &interfaces.Resource{
-			ID: "resource-1", Enabled: true, CatalogID: "catalog-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Enabled: true, CatalogID: "catalog-1",
 			Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			LocalIndexName:   "vega-build-resource-1-task-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text}},
@@ -2125,7 +2125,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			interfaces.NewConditionBuildError("text field title has no keyword feature; re-save the resource configuration and rebuild the local index, or use match"))
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockLIM.EXPECT().ListDocuments(gomock.Any(), resource.LocalIndexName, resource, params).
 			Return(nil, cause)
 
@@ -2143,7 +2143,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockCS := mock_interfaces.NewMockCatalogService(ctrl)
 		mockLIM := newResourceDataLocalIndexManagerMock(ctrl)
 		rds := &resourceDataService{cs: mockCS, lim: mockLIM}
-		resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1",
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1",
 			Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			LocalIndexName: "source-index", SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text}}}
 		fixed := &interfaces.FilterCondCfg{Field: "title", Operation: filter_condition.OperationEqual,
@@ -2175,7 +2175,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockConn := mock_interfaces.NewMockTableConnector(ctrl)
 		rds := &resourceDataService{cs: mockCS, cf: mockCF}
 		resource := &interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			Category:         interfaces.ResourceCategoryTable,
@@ -2188,7 +2188,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		params := &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: &ignoreLocalIndex, BinaryMode: &binaryMode}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -2214,7 +2214,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockCF := mock_interfaces.NewMockConnectorFactory(ctrl)
 		mockConn := mock_interfaces.NewMockTableConnector(ctrl)
 		rds := &resourceDataService{cs: mockCS, cf: mockCF}
-		resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1",
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1",
 			Category:         interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{{Name: "blob", Type: interfaces.DataType_Binary}}}
 		binaryMode := interfaces.BinaryModeContent
@@ -2248,7 +2248,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockDS := mock_interfaces.NewMockDatasetService(ctrl)
 		rds := &resourceDataService{cs: mockCS, ds: mockDS, lim: newResourceDataLocalIndexManagerMock(ctrl)}
 		resource := &interfaces.Resource{
-			ID: "dataset-1", Enabled: true, CatalogID: "catalog-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Enabled: true, CatalogID: "catalog-1",
 			Category: interfaces.ResourceCategoryDataset, LocalIndexName: "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text}},
 		}
@@ -2257,7 +2257,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			WithErrorDetails("text field body has no keyword feature; re-save the resource configuration and rebuild the local index, or use match")
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockDS.EXPECT().ListDocuments(gomock.Any(), resource, gomock.Any()).Return(nil, downstream)
 
 		_, err := rds.queryWithCursor(context.Background(), resource, params, nil)
@@ -2274,7 +2274,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		mockDS := mock_interfaces.NewMockDatasetService(ctrl)
 		rds := &resourceDataService{cs: mockCS, ds: mockDS, lim: newResourceDataLocalIndexManagerMock(ctrl)}
 		resource := &interfaces.Resource{
-			ID:               "dataset-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			Category:         interfaces.ResourceCategoryDataset,
@@ -2295,7 +2295,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		wantRows := []map[string]any{{"name": "alice"}}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockDS.EXPECT().ListDocuments(gomock.Any(), resource, params).
 			DoAndReturn(func(ctx context.Context, gotResource *interfaces.Resource,
 				gotParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -2327,10 +2327,10 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		registerMockLogicalViewService(t, mockLVS)
 		rds := &resourceDataService{cs: mockCS}
 		resource := &interfaces.Resource{
-			ID:        "logic-view-1",
-			Enabled:   true,
-			CatalogID: "catalog-1",
-			Category:  interfaces.ResourceCategoryLogicalView,
+			EntityMetadata: interfaces.EntityMetadata{ID: "logic-view-1"},
+			Enabled:        true,
+			CatalogID:      "catalog-1",
+			Category:       interfaces.ResourceCategoryLogicalView,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "name"},
 			},
@@ -2345,7 +2345,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		wantRows := []map[string]any{{"name": "alice"}}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockLVS.EXPECT().QueryWithPaging(gomock.Any(), resource, params).
 			DoAndReturn(func(ctx context.Context, gotResource *interfaces.Resource,
 				gotParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -2374,7 +2374,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		registerMockLogicalViewService(t, mockLVS)
 		rds := &resourceDataService{cs: mockCS}
 		resource := &interfaces.Resource{
-			ID: "logic-view-1", Enabled: true, CatalogID: "catalog-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "logic-view-1"}, Enabled: true, CatalogID: "catalog-1",
 			Category:         interfaces.ResourceCategoryLogicalView,
 			SchemaDefinition: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text}},
 		}
@@ -2383,7 +2383,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			WithErrorDetails("text field body has no keyword feature; re-save the resource configuration")
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockLVS.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(nil, downstream)
 
 		_, err := rds.queryWithCursor(context.Background(), resource, params, nil)
@@ -2435,7 +2435,7 @@ func TestResourceDataServiceRejectsIndexAggregationCursor(t *testing.T) {
 	rds := &resourceDataService{}
 	rds.rs = newQueryResourceServiceMock(ctrl, "index-1", 1)
 	_, err := rds.QueryWithPaging(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), &interfaces.Resource{
-		ID:               "index-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "index-1"},
 		Enabled:          true,
 		Category:         interfaces.ResourceCategoryIndex,
 		SchemaDefinition: []*interfaces.Property{{Name: "category"}},
@@ -2477,7 +2477,7 @@ func TestResourceDataServiceRejectsOpenSearchCursorWithoutSort(t *testing.T) {
 	mockDS := mock_interfaces.NewMockDatasetService(ctrl)
 	rds := &resourceDataService{cs: mockCS, ds: mockDS, lim: newResourceDataLocalIndexManagerMock(ctrl)}
 	resource := &interfaces.Resource{
-		ID:               "dataset-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
 		Enabled:          true,
 		CatalogID:        "catalog-1",
 		Category:         interfaces.ResourceCategoryDataset,
@@ -2485,7 +2485,7 @@ func TestResourceDataServiceRejectsOpenSearchCursorWithoutSort(t *testing.T) {
 		SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 	}
 	mockCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
-		Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+		Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 	mockDS.EXPECT().ListDocuments(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		Return(&interfaces.ResourceDataQueryResult{}, nil)
 
@@ -2505,14 +2505,14 @@ func TestResourceDataServiceRejectsOpenSearchFirstPageWindowOverflow(t *testing.
 	mockDS := mock_interfaces.NewMockDatasetService(ctrl)
 	rds := &resourceDataService{cs: mockCS, ds: mockDS, lim: newResourceDataLocalIndexManagerMock(ctrl)}
 	resource := &interfaces.Resource{
-		ID:               "dataset-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
 		Enabled:          true,
 		CatalogID:        "catalog-1",
 		Category:         interfaces.ResourceCategoryDataset,
 		SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 	}
 	mockCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
-		Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+		Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 	mockDS.EXPECT().ListDocuments(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().
 		Return(&interfaces.ResourceDataQueryResult{}, nil)
 
@@ -2550,13 +2550,13 @@ func TestTableSourceCursorRetainsReadSession(t *testing.T) {
 				})
 			}
 			resource := &interfaces.Resource{
-				ID: "table-1", CatalogID: "catalog-1", Enabled: true, Category: interfaces.ResourceCategoryTable,
+				EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Enabled: true, Category: interfaces.ResourceCategoryTable,
 				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
 			}
 			if scenario == "invalid data after reading" {
 				resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "payload", Type: interfaces.DataType_Binary})
 			}
-			catalog := &interfaces.Catalog{ID: resource.CatalogID, Enabled: true, ConnectorType: "mysql", UpdateTime: 1}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID}, Enabled: true, ConnectorType: "mysql", UpdateTime: 1}
 			nextCatalog := *catalog
 			if scenario == "catalog changed" {
 				nextCatalog.UpdateTime++
@@ -2687,10 +2687,10 @@ func TestIndexCursorRetainsReadSession(t *testing.T) {
 			stream := mock_interfaces.NewMockQueryPageSession(ctrl)
 			rds := &resourceDataService{cs: cs, cf: cf, lim: manager}
 			resource := &interfaces.Resource{
-				ID: "resource", CatalogID: "catalog", Enabled: true,
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Enabled: true,
 				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
 			}
-			catalog := &interfaces.Catalog{ID: resource.CatalogID, Enabled: true, ConnectorType: "opensearch"}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID}, Enabled: true, ConnectorType: "opensearch"}
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil).Times(2)
 			var open *gomock.Call
 			switch target {
@@ -2753,7 +2753,7 @@ func TestDatasetCursorUsesDocumentReadSession(t *testing.T) {
 	stream := mock_interfaces.NewMockQueryPageSession(ctrl)
 	rds := &resourceDataService{cs: mockCS, lim: manager}
 	resource := &interfaces.Resource{
-		ID:               "dataset-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
 		Enabled:          true,
 		CatalogID:        "catalog-1",
 		Category:         interfaces.ResourceCategoryDataset,
@@ -2765,7 +2765,7 @@ func TestDatasetCursorUsesDocumentReadSession(t *testing.T) {
 		Sort:   []*interfaces.SortField{{Field: "id", Direction: "asc"}},
 	}
 	mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Times(2).
-		Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+		Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 	gomock.InOrder(
 		manager.EXPECT().OpenDocumentRead(gomock.Any(), resource.LocalIndexName, resource, gomock.Any(), gomock.Any()).Return(stream, nil),
 		stream.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{Entries: []map[string]any{{"id": 1}}, HasMore: true}, nil),
@@ -2874,7 +2874,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 						ctrl := gomock.NewController(t)
 						catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 						resources := mock_interfaces.NewMockResourceService(ctrl)
-						resource := &interfaces.Resource{ID: "resource", Enabled: true, CatalogID: "catalog", Category: category, SourceIdentifier: "index",
+						resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, CatalogID: "catalog", Category: category, SourceIdentifier: "index",
 							SchemaDefinition: []*interfaces.Property{{Name: "created", Type: interfaces.DataType_Datetime}}}
 						catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "index"}, nil)
 						temporal := interfaces.NewTemporalRangeError("created", "date_nanos", 2147483647, "day")
@@ -2943,7 +2943,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 		connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
 		connector := mock_interfaces.NewMockTableConnector(ctrl)
-		resource := &interfaces.Resource{ID: "mapper-cursor-table", CatalogID: "catalog", Enabled: true, Category: interfaces.ResourceCategoryTable,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "mapper-cursor-table"}, CatalogID: "catalog", Enabled: true, Category: interfaces.ResourceCategoryTable,
 			LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
 		catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil).Times(2)
@@ -2980,7 +2980,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 	})
 	newResource := func(category string) *interfaces.Resource {
 		return &interfaces.Resource{
-			ID: "resource-1", CatalogID: "catalog-1", Category: category, Enabled: true,
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: category, Enabled: true,
 			SchemaDefinition: []*interfaces.Property{{Name: "name", Type: interfaces.DataType_String}},
 		}
 	}
@@ -2996,7 +2996,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "mariadb"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3023,7 +3023,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "mariadb"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3049,7 +3049,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3074,7 +3074,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		cause := fmt.Errorf("failed to build filter query: %w", interfaces.NewConditionBuildError("text field body has no keyword feature"))
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3099,7 +3099,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3123,7 +3123,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "test-table"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "test-table"}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3145,7 +3145,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3165,7 +3165,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3186,7 +3186,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3262,7 +3262,7 @@ func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 			cf := mock_interfaces.NewMockConnectorFactory(ctrl)
 			conn := mock_interfaces.NewMockTableConnector(ctrl)
 			service := &resourceDataService{cs: cs, cf: cf}
-			resource := &interfaces.Resource{ID: "large-resource", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "large-resource"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 				LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 				SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT"}}}
 			ignore := true
@@ -3299,7 +3299,7 @@ func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 				cf := mock_interfaces.NewMockConnectorFactory(ctrl)
 				lim := newResourceDataLocalIndexManagerMock(ctrl)
 				service := &resourceDataService{cs: cs, cf: cf, lim: lim}
-				resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: fieldType, OriginalType: "VARCHAR", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword}}}, {Name: "payload", Type: interfaces.DataType_Json}}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: fieldType, OriginalType: "VARCHAR", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword}}}, {Name: "payload", Type: interfaces.DataType_Json}}}
 				if fieldType == interfaces.DataType_LargeInteger {
 					resource.SchemaDefinition[0].OriginalType = "LARGEINT"
 				}
@@ -3367,7 +3367,7 @@ func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			cs := mock_interfaces.NewMockCatalogService(ctrl)
 			service := &resourceDataService{cs: cs, cf: mock_interfaces.NewMockConnectorFactory(ctrl), lim: newResourceDataLocalIndexManagerMock(ctrl)}
-			resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "test-index", SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT"}, {Name: "payload", Type: interfaces.DataType_Json}}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "test-index", SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT"}, {Name: "payload", Type: interfaces.DataType_Json}}}
 			cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "test-table"}, nil)
 			rowsResult20, err := service.QuerySourcePage(context.Background(), resource, &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg})
 			var rows []map[string]any
@@ -3392,7 +3392,7 @@ func TestResourceDataServiceQueryJSON(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				cs := mock_interfaces.NewMockCatalogService(ctrl)
 				service := &resourceDataService{cs: cs, cf: mock_interfaces.NewMockConnectorFactory(ctrl), lim: newResourceDataLocalIndexManagerMock(ctrl), ds: mock_interfaces.NewMockDatasetService(ctrl)}
-				resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: category, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "test-index", SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: category, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "test-index", SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}}}
 				cs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "postgresql"}, nil)
 				cfg := &interfaces.FilterCondCfg{Field: "payload.id", Operation: "eq", ValueFrom: "const", Value: "1"}
 				params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
@@ -3456,7 +3456,7 @@ func TestResourceDataServiceQuerySourcePageVectorDimensions(t *testing.T) {
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			index := newResourceDataLocalIndexManagerMock(ctrl)
 			models := mock_interfaces.NewMockModelFactoryService(ctrl)
-			resource := &interfaces.Resource{ID: "resource", Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index", IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}, SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": float64(1024)}}}}}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index", IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}, SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": float64(1024)}}}}}}
 			field := "title_vector"
 			if _, text := tc.value.(string); text {
 				field = "title"
@@ -3466,7 +3466,7 @@ func TestResourceDataServiceQuerySourcePageVectorDimensions(t *testing.T) {
 			}
 			cfg := &interfaces.FilterCondCfg{Field: field, Operation: filter_condition.OperationKnnVector, ValueFrom: interfaces.ValueFrom_Const, Value: tc.value}
 			params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", Enabled: true}, nil)
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Enabled: true}, nil)
 			if tc.name != "raw mismatch" {
 				index.EXPECT().ListDocuments(gomock.Any(), "index", resource, params).Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"title": "example"}}, TotalCount: new(int64(1))}, tc.downstream)
 			}
@@ -3508,7 +3508,7 @@ func TestResourceDataServiceQuerySourcePageLegacyVectorDimensions(t *testing.T) 
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			index := newResourceDataLocalIndexManagerMock(ctrl)
 			models := mock_interfaces.NewMockModelFactoryService(ctrl)
-			resource := &interfaces.Resource{ID: "resource", Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index", IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}, SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector}}}}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index", IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"}, SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector}}}}}
 			cfg := &interfaces.FilterCondCfg{Field: "title_vector", Operation: filter_condition.OperationKnnVector, ValueFrom: interfaces.ValueFrom_Const, Value: make([]float32, 3)}
 			if tc.text {
 				cfg.Field = "title"
@@ -3518,7 +3518,7 @@ func TestResourceDataServiceQuerySourcePageLegacyVectorDimensions(t *testing.T) 
 				models.EXPECT().GetVector(gomock.Any(), model, []string{"query text"}).Return([]*interfaces.VectorResp{{Vector: make([]float32, 3)}}, nil)
 			}
 			params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", Enabled: true}, nil)
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Enabled: true}, nil)
 			var backendErr error
 			expectedRows := []map[string]any{{"title": "example"}}
 			if tc.backendFailure {
@@ -3662,7 +3662,7 @@ func TestResourceDataServiceExecuteSourceQuery(t *testing.T) {
 			previous := resourcelogic.GetAPIResourceService()
 			resourcelogic.SetAPIResourceService(nil)
 			t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
-			resource := &interfaces.Resource{ID: "api", CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI}
 			params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 2}}
 			want := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}}
 			if available {
@@ -3679,7 +3679,7 @@ func TestResourceDataServiceExecuteSourceQuery(t *testing.T) {
 			require.NoError(t, err)
 			defer release()
 			service := &resourceDataService{cf: factory, cl: limiter}
-			result, err := service.executeSourceQueryWithCursor(t.Context(), &interfaces.Catalog{ID: "catalog", ConnectorType: "http"}, resource, params, nil)
+			result, err := service.executeSourceQueryWithCursor(t.Context(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "http"}, resource, params, nil)
 			if available {
 				require.NoError(t, err)
 				assert.Same(t, want, result)

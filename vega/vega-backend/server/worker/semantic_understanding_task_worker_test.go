@@ -268,8 +268,7 @@ func TestSemanticUnderstandingTaskWorkerRun(t *testing.T) {
 			Creator:             interfaces.AccountInfo{ID: "account-1"},
 		}
 		resourceInfo := &interfaces.Resource{
-			ID:          "resource-1",
-			Description: "",
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Description: ""},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 			},
@@ -361,7 +360,7 @@ func TestSemanticUnderstandingTaskWorkerRun(t *testing.T) {
 		}
 		taskService.EXPECT().InternalGetByID(gomock.Any(), task.ID).Return(task, nil)
 		taskService.EXPECT().InternalMarkRunning(ctxWithAccountID(t, "account-1"), task.ID).Return(true, nil)
-		resourceService.EXPECT().InternalGetByID(gomock.Any(), nil, task.ResourceID).Return(&interfaces.Resource{ID: task.ResourceID}, nil)
+		resourceService.EXPECT().InternalGetByID(gomock.Any(), nil, task.ResourceID).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: task.ResourceID}}, nil)
 		agentService.EXPECT().Run(ctxWithAccountID(t, "account-1"), task).Return("agent-task-1", nil)
 		taskService.EXPECT().InternalSetAgentTaskID(ctxWithAccountID(t, "account-1"), task.ID, "agent-task-1").Return(true, nil)
 		agentService.EXPECT().GetTask(gomock.Any(), "agent-task-1").Return(&interfaces.BknAgentTask{
@@ -608,7 +607,7 @@ func TestSemanticUnderstandingTaskWorkerRun(t *testing.T) {
 			InternalSetAgentTaskID(gomock.Any(), "semantic-task-1", "agent-task-1").
 			Return(true, nil)
 		resourceService.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").
-			Return(&interfaces.Resource{ID: "resource-1"}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}}, nil)
 		agentService.EXPECT().
 			GetTask(gomock.Any(), "agent-task-1").
 			Return(&interfaces.BknAgentTask{
@@ -644,8 +643,8 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 				resources := vmock.NewMockResourceService(ctrl)
 				worker := &SemanticUnderstandingTaskWorker{rs: resources}
 				resource := &interfaces.Resource{
-					ID: "resource-1", Name: "orders", Description: "Existing description",
-					Category: interfaces.ResourceCategoryDataset, SourceIdentifier: "orders",
+					EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Name: "orders", Description: "Existing description"},
+					Category:       interfaces.ResourceCategoryDataset, SourceIdentifier: "orders",
 					SchemaDefinition: []*interfaces.Property{{Name: "order_id", Type: interfaces.DataType_String, Description: "Existing field description"}},
 				}
 				if mode != "dry_run" {
@@ -691,7 +690,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			resourceService := vmock.NewMockResourceService(ctrl)
 			worker := &SemanticUnderstandingTaskWorker{rs: resourceService}
 			resource := &interfaces.Resource{
-				ID: "resource-1", Category: category,
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: category,
 				SchemaDefinition: []*interfaces.Property{{Name: "first", DisplayName: "Old", Type: interfaces.DataType_String}},
 			}
 			resourceService.EXPECT().GetByID(gomock.Any(), "resource-1").Return(resource, nil)
@@ -715,7 +714,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			resourceService := vmock.NewMockResourceService(ctrl)
 			worker := &SemanticUnderstandingTaskWorker{rs: resourceService}
 			resource := &interfaces.Resource{
-				ID: "resource-1", Category: category,
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: category,
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "first", DisplayName: "Old", Type: interfaces.DataType_String},
 					{Name: "second", DisplayName: " Taken ", Type: interfaces.DataType_String},
@@ -745,7 +744,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 		resourceService := vmock.NewMockResourceService(ctrl)
 		worker := &SemanticUnderstandingTaskWorker{rs: resourceService}
 		resource := &interfaces.Resource{
-			ID: "resource-1", Category: interfaces.ResourceCategoryDataset,
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryDataset,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "first", DisplayName: "Old First", Type: interfaces.DataType_String},
 				{Name: "second", DisplayName: "Old Second", Type: interfaces.DataType_String},
@@ -781,7 +780,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			resourceService := vmock.NewMockResourceService(ctrl)
 			worker := &SemanticUnderstandingTaskWorker{rs: resourceService}
 			resource := &interfaces.Resource{
-				ID: "resource-1", Category: interfaces.ResourceCategoryDataset,
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryDataset,
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "first", DisplayName: "Alpha", Type: interfaces.DataType_String},
 					{Name: "second", DisplayName: "Beta", Type: interfaces.DataType_String},
@@ -864,7 +863,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 		resourceService.EXPECT().
 			GetByID(gomock.Any(), "resource-1").
 			Return(&interfaces.Resource{
-				ID: "resource-1",
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "id", Type: interfaces.DataType_String},
 				},
@@ -890,7 +889,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			ConfidenceThreshold: 0.75,
 		}
 		resource := &interfaces.Resource{
-			ID: "resource-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "product_id", DisplayName: "product_id", Type: interfaces.DataType_String},
 			},
@@ -927,7 +926,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 		resourceService.EXPECT().
 			GetByID(gomock.Any(), "resource-1").
 			Return(&interfaces.Resource{
-				ID: "resource-1",
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "supplier_id", DisplayName: "供应商ID", Type: interfaces.DataType_String},
 				},
@@ -955,7 +954,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 		resourceService.EXPECT().
 			GetByID(gomock.Any(), "resource-1").
 			Return(&interfaces.Resource{
-				ID: "resource-1",
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "supplier_id", DisplayName: "供应商ID", Type: interfaces.DataType_String},
 				},
@@ -983,7 +982,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 		resourceService.EXPECT().
 			GetByID(gomock.Any(), "resource-1").
 			Return(&interfaces.Resource{
-				ID: "resource-1",
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "supplier_id", DisplayName: "供应商ID", Type: interfaces.DataType_String},
 				},
@@ -1020,8 +1019,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 				ConfidenceThreshold: 0.75,
 			}
 			resource := &interfaces.Resource{
-				ID:               "resource-1",
-				Name:             tc.current,
+				EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1", Name: tc.current},
 				Category:         interfaces.ResourceCategoryTable,
 				SourceIdentifier: `"public"."v_product_review_summary"`,
 				SourceMetadata:   tc.metadata,
@@ -1066,8 +1064,7 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			ConfidenceThreshold: 0.75,
 		}
 		resource := &interfaces.Resource{
-			ID:          "resource-1",
-			Description: "source resource description",
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Description: "source resource description"},
 			SourceMetadata: map[string]any{
 				"description": "source resource description",
 			},
@@ -1153,8 +1150,8 @@ func TestSemanticUnderstandingTaskWorkerApplyCatalogResult(t *testing.T) {
 			{ID: "view-2", CatalogID: "catalog-1", Name: "old_view", Category: interfaces.ResourceCategoryLogicalView},
 		}, nil)
 	resourceService.EXPECT().
-		InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.ResourceRequest{})).
-		DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+		InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.CreateResourceRequest{})).
+		DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 			assert.Equal(t, "catalog-1", req.CatalogID)
 			assert.Equal(t, "customer_order_summary", req.Name)
 			assert.Equal(t, "customer_order_summary", req.SourceIdentifier)

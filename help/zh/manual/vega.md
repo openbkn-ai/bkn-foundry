@@ -363,14 +363,26 @@ curl -sk "https://<访问地址>/api/vega-backend/v1/catalogs/cat_pg001/resource
 
 curl -sk "https://<访问地址>/api/vega-backend/v1/resources?catalog_id=cat_pg001&limit=50" \
   -H "Authorization: Bearer $(openbkn auth token)"
+# 创建 Dataset。物理 Table 由探查产出。
 curl -sk -X POST "https://<访问地址>/api/vega-backend/v1/resources" \
   -H "Authorization: Bearer $(openbkn auth token)" \
   -H "Content-Type: application/json" \
-  -d '{"catalog_id":"cat_pg001","name":"t","category":"table"}'
-curl -sk -X PUT "https://<访问地址>/api/vega-backend/v1/resources/res_orders_001" \
+  -d '{
+    "catalog_id":"cat_pg001",
+    "name":"orders-dataset",
+    "category":"dataset",
+    "schema_definition":[{"name":"order_id","original_name":"order_id","type":"integer","filterable":false}]
+  }'
+# 使用 jq 从已发现的资源读取 ID、名称、标签和当前更新版本。
+resource_url="https://<访问地址>/api/vega-backend/v1/resources/res_orders_001"
+resource_update_payload=$(curl -fsk "$resource_url" \
+  -H "Authorization: Bearer $(openbkn auth token)" | \
+  jq -cse '(.[0].entries[0] // error("Resource not found")) |
+    {id, name, tags, description: "订单数据表", expected_update_time: .update_time}') &&
+curl -fsk -X PUT "$resource_url" \
   -H "Authorization: Bearer $(openbkn auth token)" \
   -H "Content-Type: application/json" \
-  -d '{"status":"active"}'
+  -d "$resource_update_payload"
 curl -sk -X DELETE "https://<访问地址>/api/vega-backend/v1/resources/res_orders_001" \
   -H "Authorization: Bearer $(openbkn auth token)"
 

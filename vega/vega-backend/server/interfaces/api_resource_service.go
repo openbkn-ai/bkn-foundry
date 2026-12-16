@@ -12,11 +12,11 @@ import "context"
 type APIResourceService interface {
 	// Preview uses an authorized draft to sample an upstream API without touching Resource storage.
 	// Current is nil for a create draft and private saved metadata for an edit draft.
-	Preview(ctx context.Context, current *Resource, req *ResourceRequest) (*ResourcePreview, error)
+	Preview(ctx context.Context, res *Resource, req *CreateResourceRequest) (*ResourcePreview, error)
 	// PrepareCreate 接受 Core 已分配标识和审计字段的候选对象，返回验证通过的存储副本。
-	PrepareCreate(ctx context.Context, candidate *Resource, req *ResourceRequest) (*Resource, error)
+	PrepareCreate(ctx context.Context, res *Resource, req *CreateResourceRequest) (*Resource, error)
 	// PrepareUpdate 接受已加载的存储对象，完成 API 权限、验证及保护后返回存储副本。
-	PrepareUpdate(ctx context.Context, current *Resource, req *ResourceRequest) (*Resource, error)
+	PrepareUpdate(ctx context.Context, res *Resource, req *UpdateResourceRequest) (*Resource, error)
 	// Query 使用独立的私有定义执行一次无会话查询，不改变存储对象。
-	Query(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	Query(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 }

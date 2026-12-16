@@ -25,9 +25,9 @@ func notifyingService(t *testing.T) (*buildTaskService, *mock_interfaces.MockBui
 	cs := mock_interfaces.NewMockCatalogService(ctrl)
 	recorder := notify.NewRecorder("vega-backend")
 	rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"res-1"}).
-		Return(map[string]*interfaces.Resource{"res-1": {ID: "res-1", Name: "orders"}}, nil).AnyTimes()
+		Return(map[string]*interfaces.Resource{"res-1": {EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "orders"}}}, nil).AnyTimes()
 	cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"cat-1"}).
-		Return(map[string]*interfaces.Catalog{"cat-1": {ID: "cat-1", Name: "mysql-prod"}}, nil).AnyTimes()
+		Return(map[string]*interfaces.Catalog{"cat-1": {EntityMetadata: interfaces.EntityMetadata{ID: "cat-1", Name: "mysql-prod"}}}, nil).AnyTimes()
 	return &buildTaskService{bta: bta, rs: rs, cs: cs, np: recorder}, bta, recorder
 }
 

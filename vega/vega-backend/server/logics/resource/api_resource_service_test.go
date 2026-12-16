@@ -48,7 +48,7 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ra, ps, cs := vmock.NewMockResourceAccess(ctrl), vmock.NewMockPermissionService(ctrl), vmock.NewMockCatalogService(ctrl)
 			rs := &resourceService{ra: ra, ps: ps, cs: cs}
-			draft := &interfaces.ResourceRequest{
+			draft := &interfaces.CreateResourceRequest{
 				CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead,
 				Builtin: tc.draftBuiltin,
 			}
@@ -69,7 +69,7 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 					if tc.permission {
 						if !tc.missing {
 							current = &interfaces.Resource{
-								ID: draft.ID, CatalogID: tc.catalogID, Category: tc.savedCategory, Builtin: tc.savedBuiltin,
+								EntityMetadata: interfaces.EntityMetadata{ID: draft.ID}, CatalogID: tc.catalogID, Category: tc.savedCategory, Builtin: tc.savedBuiltin,
 								LogicType: interfaces.APIEffectRead, LogicDefinitionStr: `{"request":{"method":"GET","path":"orders"}}`,
 							}
 						}
@@ -77,10 +77,10 @@ func TestResourceServicePreviewAPI(t *testing.T) {
 					}
 				} else {
 					cs.EXPECT().CheckCatalogPermission(ctx, draft.CatalogID, []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
-						Return(tc.permission, &interfaces.Catalog{ID: draft.CatalogID}, nil)
+						Return(tc.permission, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: draft.CatalogID}}, nil)
 				}
 				if tc.status == http.StatusOK {
-					extension.EXPECT().Preview(ctx, current, draft).DoAndReturn(func(_ context.Context, saved *interfaces.Resource, _ *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+					extension.EXPECT().Preview(ctx, current, draft).DoAndReturn(func(_ context.Context, saved *interfaces.Resource, _ *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 						if tc.edit {
 							require.NotNil(t, saved.APIDefinition)
 							require.NotNil(t, saved.APIDefinition.Request)

@@ -31,7 +31,7 @@ func apiResourceServiceUnavailable(ctx context.Context) error {
 		WithErrorDetails("API resource service is unavailable")
 }
 
-func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 	service := GetAPIResourceService()
 	if service == nil {
 		return nil, apiResourceServiceUnavailable(ctx)
@@ -73,7 +73,7 @@ func (rs *resourceService) previewAPIResource(ctx context.Context, req *interfac
 }
 
 // PrepareAPIResourceCreate 将 API 保存准备委托给扩展。
-func PrepareAPIResourceCreate(ctx context.Context, candidate *interfaces.Resource, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+func PrepareAPIResourceCreate(ctx context.Context, candidate *interfaces.Resource, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 	if service := GetAPIResourceService(); service != nil {
 		return service.PrepareCreate(ctx, candidate, req)
 	}
@@ -81,7 +81,7 @@ func PrepareAPIResourceCreate(ctx context.Context, candidate *interfaces.Resourc
 }
 
 // PrepareAPIResourceUpdate 将 API 更新准备委托给扩展。
-func PrepareAPIResourceUpdate(ctx context.Context, current *interfaces.Resource, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+func PrepareAPIResourceUpdate(ctx context.Context, current *interfaces.Resource, req *interfaces.UpdateResourceRequest) (*interfaces.Resource, error) {
 	if service := GetAPIResourceService(); service != nil {
 		return service.PrepareUpdate(ctx, current, req)
 	}
@@ -89,19 +89,19 @@ func PrepareAPIResourceUpdate(ctx context.Context, current *interfaces.Resource,
 }
 
 // QueryAPIResource 将一次无会话 API 查询委托给扩展。
-func QueryAPIResource(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func QueryAPIResource(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	if service := GetAPIResourceService(); service != nil {
-		return service.Query(ctx, resource, params)
+		return service.Query(ctx, res, params)
 	}
 	return nil, apiResourceServiceUnavailable(ctx)
 }
 
 // redactAPIResource 保留敏感声明，但不向公开调用方暴露其值或存储定义。
-func redactAPIResource(resource *interfaces.Resource) *interfaces.Resource {
-	if resource == nil || resource.Category != interfaces.ResourceCategoryAPI {
-		return resource
+func redactAPIResource(res *interfaces.Resource) *interfaces.Resource {
+	if res == nil || res.Category != interfaces.ResourceCategoryAPI {
+		return res
 	}
-	redacted := deepcopy.Copy(resource).(*interfaces.Resource)
+	redacted := deepcopy.Copy(res).(*interfaces.Resource)
 	if redacted.APIDefinition != nil {
 		for name, variable := range redacted.APIDefinition.Variables {
 			if variable.Sensitive {

@@ -103,7 +103,7 @@ func TestCatalogHealthCheckScheduleServiceCreate(t *testing.T) {
 			return nil
 		})
 
-		got, err := service.Create(ctx, nil, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		got, err := service.Create(ctx, nil, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, interfaces.CatalogHealthCheckScheduleModeInherit, got.Mode)
@@ -112,7 +112,7 @@ func TestCatalogHealthCheckScheduleServiceCreate(t *testing.T) {
 	t.Run("rejects invalid custom schedule before persistence", func(t *testing.T) {
 		service := &catalogHealthCheckScheduleService{}
 
-		got, err := service.Create(context.Background(), nil, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, &interfaces.CatalogHealthCheckScheduleRequest{
+		got, err := service.Create(context.Background(), nil, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, &interfaces.CatalogHealthCheckScheduleRequest{
 			Mode: interfaces.CatalogHealthCheckScheduleModeEnabled,
 		})
 
@@ -124,7 +124,7 @@ func TestCatalogHealthCheckScheduleServiceCreate(t *testing.T) {
 		service := &catalogHealthCheckScheduleService{}
 
 		got, err := service.Create(context.Background(), nil,
-			&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical},
+			&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical},
 			&interfaces.CatalogHealthCheckScheduleRequest{
 				Mode:     interfaces.CatalogHealthCheckScheduleModeEnabled,
 				CronExpr: "*/30 * * * *",
@@ -146,7 +146,7 @@ func TestCatalogHealthCheckScheduleServiceCreate(t *testing.T) {
 		createErr := errors.New("schedule insert failed")
 		sa.EXPECT().Create(gomock.Any(), gomock.Any(), gomock.Any()).Return(createErr)
 
-		got, err := service.Create(context.Background(), nil, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		got, err := service.Create(context.Background(), nil, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 
 		require.ErrorIs(t, err, createErr)
 		assert.Nil(t, got)
@@ -221,7 +221,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		service := &catalogHealthCheckScheduleService{ca: ca, ps: ps}
 		permissionErr := errors.New("permission denied")
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(permissionErr)
 
 		got, err := service.Update(context.Background(), "catalog-1", &interfaces.CatalogHealthCheckScheduleRequest{
@@ -243,7 +243,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		service.ps = ps
 		current := &interfaces.CatalogHealthCheckSchedule{CatalogID: "catalog-1"}
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, Builtin: true}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, Builtin: true}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(current, nil)
 		sa.EXPECT().Update(gomock.Any(), current, int64(0)).Return(int64(1), nil)
@@ -266,7 +266,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		service.sa = sa
 		service.ps = ps
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(nil, sql.ErrNoRows)
 
@@ -297,7 +297,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 			NextRun:   456,
 		}
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(current, nil)
 		sa.EXPECT().Update(gomock.Any(), current, int64(0)).DoAndReturn(func(_ context.Context, schedule *interfaces.CatalogHealthCheckSchedule, _ int64) (int64, error) {
@@ -328,7 +328,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		current := &interfaces.CatalogHealthCheckSchedule{CatalogID: "catalog-1", CronExpr: "0 * * * *", NextRun: 456}
 		beforeUpdate := time.Now().UnixMilli()
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(current, nil)
 		sa.EXPECT().Update(gomock.Any(), current, int64(0)).Return(int64(1), nil)
@@ -353,7 +353,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		service.ps = ps
 		accessErr := errors.New("database unavailable")
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(nil, accessErr)
 
@@ -381,7 +381,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		current := &interfaces.CatalogHealthCheckSchedule{CatalogID: "catalog-1"}
 		updateErr := errors.New("schedule update failed")
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(current, nil)
 		sa.EXPECT().Update(gomock.Any(), current, int64(0)).Return(int64(0), updateErr)
@@ -408,7 +408,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 		current := &interfaces.CatalogHealthCheckSchedule{CatalogID: "catalog-1"}
 		expectedUpdateTime := int64(42)
 
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		sa.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(current, nil)
 		sa.EXPECT().Update(gomock.Any(), current, expectedUpdateTime).
@@ -442,7 +442,7 @@ func TestCatalogHealthCheckScheduleServiceUpdate(t *testing.T) {
 				service.ps = permissions
 				version := time.Now().Add(24 * time.Hour).UnixMilli()
 				current := &interfaces.CatalogHealthCheckSchedule{CatalogID: "catalog", Mode: interfaces.CatalogHealthCheckScheduleModeEnabled, CronExpr: "0 * * * *", UpdateTime: version, LastStatus: interfaces.ScheduleStatusFailed, LastMessage: "previous"}
-				ca.EXPECT().GetByID(gomock.Any(), "catalog").Return(&interfaces.Catalog{ID: "catalog", Type: interfaces.CatalogTypePhysical}, nil)
+				ca.EXPECT().GetByID(gomock.Any(), "catalog").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Type: interfaces.CatalogTypePhysical}, nil)
 				permissions.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 				access.EXPECT().GetByCatalogID(gomock.Any(), "catalog").Return(current, nil)
 				access.EXPECT().Update(gomock.Any(), current, version).DoAndReturn(func(_ context.Context, updated *interfaces.CatalogHealthCheckSchedule, expected int64) (int64, error) {
@@ -473,7 +473,7 @@ func TestCatalogHealthCheckScheduleServiceAPICatalog(t *testing.T) {
 					service := newCatalogHealthCheckScheduleServiceForTest(t)
 					sa := vmock.NewMockCatalogHealthCheckScheduleAccess(ctrl)
 					service.sa = sa
-					catalog := &interfaces.Catalog{ID: "api", Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}
+					catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}
 					req := &interfaces.CatalogHealthCheckScheduleRequest{Mode: mode, ExpectedUpdateTime: 10}
 					if mode == interfaces.CatalogHealthCheckScheduleModeEnabled {
 						req.CronExpr = "0 * * * *"
@@ -521,7 +521,7 @@ func TestCatalogHealthCheckScheduleServiceAPICatalog(t *testing.T) {
 		sa := vmock.NewMockCatalogHealthCheckScheduleAccess(ctrl)
 		service := &catalogHealthCheckScheduleService{ca: ca, ps: ps, sa: sa}
 		permissionErr := httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden)
-		ca.EXPECT().GetByID(gomock.Any(), "api").Return(&interfaces.Catalog{ID: "api", Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "api").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "api"}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(permissionErr)
 		got, err := service.Update(context.Background(), "api", &interfaces.CatalogHealthCheckScheduleRequest{Mode: interfaces.CatalogHealthCheckScheduleModeInherit})
 		require.ErrorIs(t, err, permissionErr)

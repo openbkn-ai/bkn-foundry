@@ -93,14 +93,16 @@ func DeepCopySlice(original []any) []any {
 
 // resourceReadOnlyFields Resource更新时需要移除的只读字段
 var resourceReadOnlyFields = []string{
-	"id", "catalog_id", "create_time", "update_time",
-	"creator", "updater",
+	"catalog_id", "category", "built_in", "enabled", "status",
+	"logical_type", "api_effect_type", "schema", "source_identifier", "source_metadata",
+	"create_time", "update_time", "creator", "updater",
 }
 
 // BuildUpdatePayload 基于现有resource数据构建更新payload
 func BuildUpdatePayload(original map[string]any, updates map[string]any) map[string]any {
 	// 深拷贝原始数据
 	payload := DeepCopyMap(original)
+	payload["expected_update_time"] = original["update_time"]
 
 	// 移除只读字段
 	for _, field := range resourceReadOnlyFields {

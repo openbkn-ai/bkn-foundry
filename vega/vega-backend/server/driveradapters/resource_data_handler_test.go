@@ -81,8 +81,7 @@ func expectValidatedResourceDataQuery(t *testing.T, rds *vmock.MockResourceDataS
 
 func sampleDatasetResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		ID:               "res-1",
-		Name:             "dataset",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "res-1", Name: "dataset"},
 		Category:         interfaces.ResourceCategoryDataset,
 		Enabled:          true,
 		Status:           interfaces.ResourceStatusActive,
@@ -441,7 +440,7 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 		restore := setGinMode()
 		defer restore()
 		engine, _, _, rds := setupResourceDataHandlerTest(t)
-		resource := &interfaces.Resource{ID: "res-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}, Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 
 		expectValidatedResourceDataQuery(t, rds, resource, func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 			assert.Equal(t, interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 2}, params.Paging)
@@ -559,7 +558,10 @@ func TestResourceDataRestHandlerQueryZeroLengthBinary(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			engine, _, _, rds := setupResourceDataHandlerTest(t)
 			resource := &interfaces.Resource{
-				ID: "res-1", Category: interfaces.ResourceCategoryTable, Enabled: true, Status: interfaces.ResourceStatusActive,
+				EntityMetadata:   interfaces.EntityMetadata{ID: "res-1"},
+				Category:         interfaces.ResourceCategoryTable,
+				Enabled:          true,
+				Status:           interfaces.ResourceStatusActive,
 				SchemaDefinition: []*interfaces.Property{{Name: "blob", Type: interfaces.DataType_Binary}},
 			}
 			rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
@@ -927,7 +929,7 @@ func Test_ResourceDataRestHandler_RequireDatasetResource(t *testing.T) {
 	t.Run("rejects non dataset resource", func(t *testing.T) {
 		engine, rs, _, _ := setupResourceDataHandlerTest(t)
 		rs.EXPECT().GetByID(gomock.Any(), "res-1").
-			Return(&interfaces.Resource{ID: "res-1", Category: interfaces.ResourceCategoryTable}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}, Category: interfaces.ResourceCategoryTable}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"id":"doc-1"}`))
 		req.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodPost)
@@ -1183,7 +1185,7 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 				var engine *gin.Engine
 
 				var rds *vmock.MockResourceDataService
-				resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 				url := "/api/vega-backend/in/v1/resources/resource-1/data"
 				if proxy {
 					engine, _, _, rds, _ = setupProxyReadHandlerTest(t, true)
@@ -1247,7 +1249,7 @@ func TestRestHandlerAPIResourceDataInput(t *testing.T) {
 				`{"ignore_local_index":false}`,
 			} {
 				t.Run(fmt.Sprintf("proxy_%t/%s", proxy, body), func(t *testing.T) {
-					resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 					var engine *gin.Engine
 
 					var rds *vmock.MockResourceDataService
@@ -1377,7 +1379,14 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 				var engine *gin.Engine
 
 				var rds *vmock.MockResourceDataService
-				resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
+				resource := &interfaces.Resource{
+					EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
+					Category:         interfaces.ResourceCategoryAPI,
+					APIEffectType:    interfaces.APIEffectRead,
+					Enabled:          true,
+					Status:           interfaces.ResourceStatusActive,
+					SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}},
+				}
 				if test.category != "" {
 					resource.Category = test.category
 				}
@@ -1409,8 +1418,11 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 func TestRestHandlerAPIResourceQueryErrorDetails(t *testing.T) {
 	engine, _, _, rds := setupResourceDataHandlerTest(t)
 	resource := &interfaces.Resource{
-		ID: "resource-1", Category: interfaces.ResourceCategoryAPI, APIEffectType: interfaces.APIEffectRead,
-		Enabled: true, Status: interfaces.ResourceStatusActive,
+		EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
+		Category:         interfaces.ResourceCategoryAPI,
+		APIEffectType:    interfaces.APIEffectRead,
+		Enabled:          true,
+		Status:           interfaces.ResourceStatusActive,
 		SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}},
 	}
 

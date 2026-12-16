@@ -30,7 +30,7 @@ func TestIndexCleanupWorkerRunOnce(t *testing.T) {
 			index.MappingMeta = map[string]any{"resource_id": "r1", "build_task_id": "t1"}
 			return nil
 		})
-		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{ID: "r1", LocalIndexName: "vega-build-r1-t2", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable}}, nil)
+		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: "vega-build-r1-t2", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable}}, nil)
 		bts.EXPECT().InternalGetByID(gomock.Any(), "t1").Return(&interfaces.BuildTask{ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusCompleted}, nil)
 
 		newIndexCleanupWorkerForTest(lim, rs, bts, true).runOnce(context.Background())
@@ -46,9 +46,9 @@ func TestIndexCleanupWorkerRunOnce(t *testing.T) {
 			index.MappingMeta = map[string]any{"resource_id": "r1", "build_task_id": "t1"}
 			return nil
 		})
-		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{ID: "r1"}}, nil)
+		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		bts.EXPECT().InternalGetByID(gomock.Any(), "t1").Return(&interfaces.BuildTask{ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusCompleted}, nil)
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly}, nil)
 
 		newIndexCleanupWorkerForTest(lim, rs, bts, false).runOnce(context.Background())
 	})
@@ -64,7 +64,7 @@ func TestIndexCleanupWorkerRunOnce(t *testing.T) {
 			return nil
 		})
 		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).
-			Return([]*interfaces.ResourceSummary{{ID: "r1", LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly}}, nil)
+			Return([]*interfaces.ResourceSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly}}, nil)
 
 		newIndexCleanupWorkerForTest(lim, rs, bts, false).runOnce(t.Context())
 	})
@@ -79,8 +79,8 @@ func TestIndexCleanupWorkerRunOnce(t *testing.T) {
 			index.MappingMeta = map[string]any{"resource_id": "r1", "build_task_id": "t1"}
 			return nil
 		})
-		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{ID: "r1", LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusStale}}, nil)
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusStale}, nil)
+		rs.EXPECT().InternalList(gomock.Any(), interfaces.ResourcesQueryParams{}).Return([]*interfaces.ResourceSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusStale}}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: oldIndex.Name, LocalIndexStatus: interfaces.ResourceLocalIndexStatusStale}, nil)
 		bts.EXPECT().InternalGetByID(gomock.Any(), "t1").Return(&interfaces.BuildTask{ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusCancelled}, nil).Times(2)
 		lim.EXPECT().DeleteIndex(gomock.Any(), oldIndex.Name).Return(nil)
 

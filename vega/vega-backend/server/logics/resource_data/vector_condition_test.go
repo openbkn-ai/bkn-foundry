@@ -25,9 +25,8 @@ func TestResolveVectorConditionsResolvesModelIDForReadOnlyIndex(t *testing.T) {
 	mfs := mock_interfaces.NewMockModelFactoryService(ctrl)
 	model := &interfaces.SmallModel{ModelID: "model-1", BatchSize: 16}
 	resource := &interfaces.Resource{
-		ID:               "resource1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "resource1", Name: "orders"},
 		Category:         interfaces.ResourceCategoryTable,
-		Name:             "orders",
 		LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly,
 		LocalIndexName:   "managed-index",
 		IndexConfig:      &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model-1"},
@@ -57,7 +56,7 @@ func TestResolveVectorConditionsResolvesModelIDForReadOnlyIndex(t *testing.T) {
 
 func TestResolveVectorConditionsRejectsForcedSourceQueries(t *testing.T) {
 	resource := &interfaces.Resource{
-		Name:             "orders",
+		EntityMetadata:   interfaces.EntityMetadata{Name: "orders"},
 		Category:         interfaces.ResourceCategoryTable,
 		LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 		LocalIndexName:   "managed-index",
@@ -78,7 +77,7 @@ func TestResolveVectorConditionsRejectsForcedSourceQueries(t *testing.T) {
 
 func TestVectorFieldForReusesReferencedVectorField(t *testing.T) {
 	resource := &interfaces.Resource{
-		Name:             "articles",
+		EntityMetadata:   interfaces.EntityMetadata{Name: "articles"},
 		LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 		LocalIndexName:   "managed-index",
 		SchemaDefinition: []*interfaces.Property{
@@ -102,8 +101,8 @@ func TestVectorFieldForReusesReferencedVectorField(t *testing.T) {
 
 func TestEmbeddingModelForIndexUsesReferencedVectorFieldOwner(t *testing.T) {
 	resource := &interfaces.Resource{
-		Name:        "articles",
-		IndexConfig: &interfaces.ResourceIndexConfig{},
+		EntityMetadata: interfaces.EntityMetadata{Name: "articles"},
+		IndexConfig:    &interfaces.ResourceIndexConfig{},
 		SchemaDefinition: []*interfaces.Property{
 			{
 				Name: "content",

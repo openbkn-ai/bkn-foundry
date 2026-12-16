@@ -103,7 +103,7 @@ func TestBuildTaskCreateRequiresTaskManage(t *testing.T) {
 	svc := &buildTaskService{rs: rs, cs: cs}
 
 	rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(&interfaces.Resource{
-		ID: "res-1", CatalogID: "cat-1", Category: interfaces.ResourceCategoryTable,
+		EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}, CatalogID: "cat-1", Category: interfaces.ResourceCategoryTable,
 	}, nil)
 	// 判在表所在的目录上,而不是表本身。
 	cs.EXPECT().CheckCatalogPermission(gomock.Any(), "cat-1", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(false, nil, nil)

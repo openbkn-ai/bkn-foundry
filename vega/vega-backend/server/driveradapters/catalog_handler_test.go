@@ -206,7 +206,7 @@ func Test_CatalogRestHandler_SetCatalogEnabled(t *testing.T) {
 	t.Run("enable disabled catalog", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().SetEnabled(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog", Enabled: false}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: false}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/catalogs/catalog-1/enable", nil)
 		w := httptest.NewRecorder()
@@ -219,7 +219,7 @@ func Test_CatalogRestHandler_SetCatalogEnabled(t *testing.T) {
 	t.Run("disable enabled catalog", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().SetEnabled(gomock.Any(), "catalog-1", false).
-			Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/catalogs/catalog-1/disable", nil)
 		w := httptest.NewRecorder()
@@ -232,7 +232,7 @@ func Test_CatalogRestHandler_SetCatalogEnabled(t *testing.T) {
 	t.Run("enable already enabled catalog is idempotent", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().SetEnabled(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog", Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/catalogs/catalog-1/enable", nil)
 		w := httptest.NewRecorder()
@@ -334,8 +334,8 @@ func Test_CatalogRestHandler_GetCatalogs(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByIDs(gomock.Any(), []string{"catalog-1", "catalog-2"}).
 			Return([]*interfaces.Catalog{
-				{ID: "catalog-1", Name: "one"},
-				{ID: "catalog-2", Name: "two"},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "one"}},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2", Name: "two"}},
 			}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, url, nil)
@@ -352,8 +352,8 @@ func Test_CatalogRestHandler_GetCatalogs(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByIDs(gomock.Any(), []string{"catalog-1", "catalog-2"}).
 			Return([]*interfaces.Catalog{
-				{ID: "catalog-1", Name: "one"},
-				{ID: "catalog-2", Name: "two"},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "one"}},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2", Name: "two"}},
 			}, nil)
 
 		req := httptest.NewRequest(http.MethodGet,
@@ -367,7 +367,7 @@ func Test_CatalogRestHandler_GetCatalogs(t *testing.T) {
 	t.Run("returns not found when any id is missing", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByIDs(gomock.Any(), []string{"catalog-1", "catalog-2"}).
-			Return([]*interfaces.Catalog{{ID: "catalog-1", Name: "one"}}, nil)
+			Return([]*interfaces.Catalog{{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "one"}}}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, url, nil)
 		w := httptest.NewRecorder()
@@ -560,7 +560,7 @@ func Test_CatalogRestHandler_GetCatalogHealthStatus(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).
 			Return(&interfaces.Catalog{
-				ID: "catalog-1",
+				EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
 				CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 					HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 					LastCheckTime:     123,
@@ -667,7 +667,7 @@ func Test_CatalogRestHandler_DiscoverRejectsDisabledCatalog(t *testing.T) {
 	t.Run("rejects disabled catalog", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).
-			Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog", Enabled: false}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: false}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/catalogs/catalog-1/discover", nil)
 		w := httptest.NewRecorder()
@@ -686,7 +686,7 @@ func Test_CatalogRestHandler_DiscoverRejectsLogicalCatalog(t *testing.T) {
 	t.Run("rejects logical catalog", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).
-			Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog", Type: interfaces.CatalogTypeLogical, Enabled: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Type: interfaces.CatalogTypeLogical, Enabled: true}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/catalogs/catalog-1/discover", nil)
 		w := httptest.NewRecorder()
@@ -703,7 +703,7 @@ func TestCatalogDiscoverCountsLogicalCatalog(t *testing.T) {
 	restoreGinMode := setGinMode()
 	defer restoreGinMode()
 	engine, cs, dts := setupCatalogHandlerTest(t)
-	cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypeLogical, Enabled: true}, nil)
+	cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypeLogical, Enabled: true}, nil)
 	dts.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateDiscoverTaskRequest) (string, error) {
 		require.Equal(t, interfaces.DiscoverStrategyCountOnly, req.Strategy)
 		require.Equal(t, "catalog-1", req.CatalogID)

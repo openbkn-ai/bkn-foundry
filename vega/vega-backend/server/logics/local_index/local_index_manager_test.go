@@ -441,7 +441,7 @@ func TestLocalIndexManagerDelegatesToIndexConnector(t *testing.T) {
 		connector := newLocalIndexTestConnector(ctrl)
 		manager := &localIndexManager{lic: connector}
 		schema := []*interfaces.Property{{Name: "id", Type: "integer"}}
-		resource := &interfaces.Resource{ID: "resource-1", SchemaDefinition: schema}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, SchemaDefinition: schema}
 		params := &interfaces.ResourceDataQueryParams{}
 		docs := []map[string]any{{"id": 1}}
 		queryResult := &interfaces.ResourceDataQueryResult{
