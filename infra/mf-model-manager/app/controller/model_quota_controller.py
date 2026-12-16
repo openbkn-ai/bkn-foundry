@@ -416,9 +416,11 @@ async def add_user_model_quota_config(para: logics.AddUserModelQuotaList, user_i
         if redis_util is None:
             redis_util = await get_redis_util()
         model_name = conf[0]["f_model_name"]
+        model_id = conf[0]["f_model_id"]
         for user_id in user_ids:
-            quota_cache_key = f"{user_id}:dip:model-api:llm-quota:{model_name}:list"
-            await redis_util.delete_str(quota_cache_key)
+            # Invalidate both API cache versions during rolling upgrades.
+            await redis_util.delete_str(f"{user_id}:dip:model-api:llm-quota:{model_name}:list")
+            await redis_util.delete_str(f"{user_id}:dip:model-api:llm-quota:v2:{model_id}")
         return JSONResponse(status_code=200, content={"res": "success"})
     except Exception as e:
         StandLogger.error(e.args)
@@ -566,7 +568,7 @@ async def delete_user_model_quota_config(conf_id_list, user_id: str, audit_reque
     try:
 
         try:
-            res = model_quota_dao.get_model_name_by_quota_config_id(conf_id_list)
+            cache_targets = model_quota_dao.get_quota_cache_targets(conf_id_list)
             audit_rows = []
             audit_users = {}
             if audit_request is not None:
@@ -588,10 +590,13 @@ async def delete_user_model_quota_config(conf_id_list, user_id: str, audit_reque
             global redis_util
             if redis_util is None:
                 redis_util = await get_redis_util()
-            for line in res:
+            for line in cache_targets:
                 model_name = line["f_model_name"]
-                quota_cache_key = f"dip:model-api:llm-quota:{model_name}:list"
-                await redis_util.delete_str(quota_cache_key)
+                model_id = line["f_model_id"]
+                quota_user_id = line["f_user_id"]
+                await redis_util.delete_str(f"dip:model-api:llm-quota:{model_name}:list")
+                await redis_util.delete_str(f"{quota_user_id}:dip:model-api:llm-quota:{model_name}:list")
+                await redis_util.delete_str(f"{quota_user_id}:dip:model-api:llm-quota:v2:{model_id}")
         except Exception as e:
             StandLogger.error(e.args)
             return JSONResponse(status_code=500, content=ModelFactory_MyPymysqlPool_Connection_ConnectError_Error)

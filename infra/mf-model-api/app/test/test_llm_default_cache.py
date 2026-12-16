@@ -23,7 +23,7 @@ def test_lookup_cache_ttl_and_hit_behavior(identity, cached):
     dao = Mock()
     dao.get_data_from_default_model.return_value = [row]
     dao.get_data_from_model_list_by_name_id.return_value = [row]
-    namespace = dict(redis_util=cache, llm_model_dao=dao, time=time, StandLogger=Mock(),
+    namespace = dict(redis_util=cache, llm_model_dao=dao, time=time, json=json, StandLogger=Mock(),
                      permission_manager=SimpleNamespace(check_single_permission=AsyncMock(return_value=False)),
                      NotPermissionError={}, envelope_error_response=lambda body, code: JSONResponse(body, code))
     source = Path(__file__).parents[1] / "controller/llm_controller.py"

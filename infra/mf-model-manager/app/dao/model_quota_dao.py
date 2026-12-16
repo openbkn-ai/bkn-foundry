@@ -653,14 +653,14 @@ class ModelQuotaDao():
         cursor.execute(model_quota_sql)
 
     @connect_execute_close_db
-    def get_model_name_by_quota_config_id(self, conf_id_list, connection, cursor):
-        conf_id_list = ",".join(conf_id_list)
-        sql = f"""select f_model_name from t_llm_model where f_model_id in (
-                    select model_quota.f_model_id from t_model_quota_config model_quota join t_user_quota_config user_quota 
-                              on user_quota.f_model_conf=model_quota.f_id
-                              where user_quota.f_id in ({conf_id_list})
-                              group by model_quota.f_model_id)"""
-        cursor.execute(sql)
+    def get_quota_cache_targets(self, conf_id_list, connection, cursor):
+        placeholders = ", ".join(["%s"] * len(conf_id_list))
+        sql = f"""select distinct u.f_user_id, m.f_model_id, m.f_model_name
+                  from t_user_quota_config u
+                  join t_model_quota_config q on u.f_model_conf = q.f_id
+                  join t_llm_model m on q.f_model_id = m.f_model_id
+                  where u.f_id in ({placeholders})"""
+        cursor.execute(sql, conf_id_list)
         return cursor.fetchall()
 
 model_quota_dao = ModelQuotaDao()
