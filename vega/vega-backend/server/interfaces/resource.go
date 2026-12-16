@@ -6,6 +6,8 @@
 
 package interfaces
 
+import "regexp"
+
 const (
 	ResourceCategoryTable       string = "table"
 	ResourceCategoryFile        string = "file"
@@ -48,8 +50,11 @@ const (
 	FieldID = "_id"
 	// FieldScore is the relevance score returned by index queries.
 	FieldScore = "_score"
-	// FieldVector is the built-in vector field name.
+	// FieldVector is the vector field reserved for built-in datasets.
 	FieldVector = "_vector"
+
+	// CustomPublicFieldNamePattern defines the allowed syntax for a user-defined alias.
+	CustomPublicFieldNamePattern = `^[A-Za-z][A-Za-z0-9_]{0,254}$`
 
 	// LocalIndexKeywordSubfieldName is the default keyword multi-field name in managed indexes.
 	LocalIndexKeywordSubfieldName = "keyword"
@@ -83,6 +88,11 @@ var RESOURCE_SORT = map[string]struct{}{
 	ResourceSortCreateTime: {},
 	ResourceSortUpdateTime: {},
 }
+
+var (
+	customPublicFieldNameRegexp      = regexp.MustCompile(CustomPublicFieldNamePattern)
+	unsupportedPublicFieldNameRegexp = regexp.MustCompile(`[^A-Za-z0-9_]+`)
+)
 
 // Resource represents a Data Resource entity.
 type Resource struct {
@@ -229,7 +239,7 @@ type ResourcesQueryParams struct {
 	IncludeBuiltin bool
 }
 
-// CreateResourceRequest defines the Resource configuration for creation and preview.
+// CreateResourceRequest defines the resource configuration for creation and preview.
 type CreateResourceRequest struct {
 	EntityMetadata
 
@@ -240,8 +250,8 @@ type CreateResourceRequest struct {
 	Enabled bool `json:"enabled"`
 
 	Schema           string         `json:"schema,omitempty"`            // The schema to which it belongs is written by the discovery process
-	SourceIdentifier string         `json:"source_identifier"`           // Source identifier (original table name/path)
-	SourceMetadata   map[string]any `json:"source_metadata,omitempty"`   // Source configuration (JSON
+	SourceIdentifier string         `json:"source_identifier,omitempty"` // Source identifier (original table name/path)
+	SourceMetadata   map[string]any `json:"source_metadata,omitempty"`   // Source configuration (JSON)
 	SchemaDefinition []*Property    `json:"schema_definition,omitempty"` // Schema Definition
 
 	IndexConfig *ResourceIndexConfig `json:"index_config,omitempty"` // Local index configuration
@@ -254,15 +264,18 @@ type CreateResourceRequest struct {
 	APIValidation *APIValidation `json:"api_validation,omitempty"`
 }
 
-// UpdateResourceRequest contains editable Resource fields and the optimistic lock version.
+// UpdateResourceRequest contains the fields accepted when updating a resource.
 type UpdateResourceRequest struct {
 	EntityMetadata
 
-	SchemaDefinition      []*Property          `json:"schema_definition,omitempty"`
-	IndexConfig           *ResourceIndexConfig `json:"index_config,omitempty"`
-	LogicalViewDefinition any                  `json:"logical_view_definition,omitempty"`
-	APIDefinition         *APIDefinition       `json:"api_definition,omitempty"`
-	APIValidation         *APIValidation       `json:"api_validation,omitempty"`
+	SchemaDefinition []*Property `json:"schema_definition,omitempty"`
+
+	IndexConfig *ResourceIndexConfig `json:"index_config,omitempty"`
+
+	LogicalViewDefinition any `json:"logical_view_definition,omitempty"`
+
+	APIDefinition *APIDefinition `json:"api_definition,omitempty"`
+	APIValidation *APIValidation `json:"api_validation,omitempty"`
 
 	ExpectedUpdateTime int64 `json:"expected_update_time"`
 }
@@ -288,8 +301,23 @@ type APIResourcePreviewInfo struct {
 	ResultRowsCandidates []string `json:"result_rows_candidates,omitempty"`
 }
 
-// APIValidation 是本次 API Resource 保存前验证的调用参数，不随资源定义保存。
+// APIValidation 是 API Resource 保存前验证和预览的调用参数，不随资源定义保存。
 type APIValidation struct {
 	FilterCondition any           `json:"filter_condition,omitempty"`
 	Paging          PagingRequest `json:"paging,omitempty"`
+}
+
+// IsValidCustomPublicFieldName reports whether name is a valid user-defined alias.
+func IsValidCustomPublicFieldName(name string) bool {
+	return customPublicFieldNameRegexp.MatchString(name)
+}
+
+// IsReservedPublicFieldName reports whether name belongs to query metadata.
+func IsReservedPublicFieldName(name string) bool {
+	return name == FieldID || name == FieldScore
+}
+
+// ReplaceUnsupportedPublicFieldNameCharacters replaces each unsupported run with an underscore.
+func ReplaceUnsupportedPublicFieldNameCharacters(name string) string {
+	return unsupportedPublicFieldNameRegexp.ReplaceAllString(name, "_")
 }

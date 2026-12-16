@@ -238,8 +238,6 @@ func (dtw *DiscoverTaskWorker) enrichTableMetadata(ctx context.Context, task *in
 			}
 			continue
 		}
-		beforeHash := sourceSnapshotHash(resource)
-
 		// Obtain detailed metadata
 		if err := tableConnector.GetTableMeta(ctx, table, task.ResourceID != ""); err != nil {
 			// 首次探查失败也保留已知源身份，使单资源刷新能够重试。
@@ -297,17 +295,20 @@ func (dtw *DiscoverTaskWorker) enrichTableMetadata(ctx context.Context, task *in
 
 		// Fill in the Resource metadata: schema_definition field
 		resource.Schema = table.Schema
-		existingProperties := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
-		for _, property := range resource.SchemaDefinition {
-			if property != nil {
-				existingProperties[property.Name] = property
+		existingProperties := propertiesByOriginalName(resource.SchemaDefinition)
+		originalNames := make([]string, len(table.Columns))
+		for i, column := range table.Columns {
+			if column.Name == "" {
+				return fmt.Errorf("table %q returned a column without a source name", table.Name)
 			}
+			originalNames[i] = column.Name
 		}
+		publicNames := resourcelogic.ResolveTablePublicPropertyNames(originalNames, existingProperties, resource.IndexConfig)
 
 		var props []*interfaces.Property
 		for _, column := range table.Columns {
 			property := &interfaces.Property{
-				Name:        column.Name,
+				Name:        publicNames[column.Name],
 				DisplayName: column.Name,
 				Type:        tableConnector.MapType(column.Type),
 				Description: column.Description,
@@ -325,6 +326,7 @@ func (dtw *DiscoverTaskWorker) enrichTableMetadata(ctx context.Context, task *in
 			}
 			props = append(props, property)
 		}
+		updateDiscoveredFeatureReferences(existingProperties, props)
 		resourcelogic.InitializeJSONIndexAttributes(props)
 		resource.SchemaDefinition = props
 
@@ -351,7 +353,7 @@ func (dtw *DiscoverTaskWorker) enrichTableMetadata(ctx context.Context, task *in
 			discoverStatus = interfaces.DiscoverStatusError
 			updateDiscoverResultForEnrichStatus(result, discoverStatus)
 		} else if item.markAfterEnrich {
-			discoverStatus = discoverStatusAfterEnrich(resource, beforeHash)
+			discoverStatus = discoverStatusForSourceSchema(existingProperties, props)
 			updateDiscoverResultForEnrichStatus(result, discoverStatus)
 		}
 

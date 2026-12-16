@@ -451,7 +451,12 @@ components:
             $ref: "#/components/schemas/DocumentWriteResult"
     Document:
       description: |
-        文档对象。content 字段集开放，由具体 dataset schema 决定。
+        Dataset 可以写入未在 `schema_definition` 声明的字段。索引使用 OpenSearch 的默认动态映射，
+        遇到映射类型冲突时写入失败。过滤、排序和聚合使用 Schema 及其派生字段。
+        如声明了 `metrics.cpu`，可以写入 `{"metrics":{"cpu":1}}`，查询条件使用 `metrics.cpu`。
+        默认返回完整文档，显式传入 `output_fields` 时按指定字段返回。
+        Dataset Schema 中 string 或 text 字段的 vector Feature 允许显式写入对应的 `<field>_vector`。
+        `_vector` 仅允许写入声明该字段的内置 Dataset。JSON 类型字段保留写入值。
         - `POST /resources/{id}/data`（Override=POST）创建一条文档；不得携带 `_id`。
         - `PUT /resources/{id}/data/{docid}` 如携带 `_id`，以 path 为准。
         - `PUT /resources/{id}/data` 的 entries 直接包含文档，每条必须通过 `_id` 指定文档 ID。
@@ -575,6 +580,8 @@ components:
             以保证并列结果在 offset/limit 分页时具有确定顺序；未指定排序时按全部分组键升序。
             分组查询的显式排序统一为升序 NULL 在前、降序 NULL 在后；PostgreSQL 源库
             与索引路径采用相同规则。普通明细查询保留各连接器已有的 NULL 排序语义。
+            原生 OpenSearch 索引的明细排序若解析到业务字段 `_score`，返回 HTTP 400，公开字段改名也适用。
+            系统 `_score` 仍支持按相关度排序。
           type: array
           items:
             $ref: "#/components/schemas/SortField"
@@ -587,6 +594,7 @@ components:
             HTTP 400 `VegaBackend.Query.NoQueryableFields`。真实源连接、执行故障不归入这些错误。
             省略或传空列表使用默认投影。本地索引通道对 Binary/Other 字段保留 unavailable
             展示语义，显式请求与默认投影一致；该占位表示索引中无法读取原值。
+            OpenSearch 明细查询按显式请求的公开名裁剪文档字段，保留选中嵌套字段的结构与文档元数据。
             聚合查询只能指定分组字段和实际聚合结果别名（未指定 alias 时为 `__value`）；
             其他源字段不能作为聚合输出。显式选择仅裁剪结果列，不改变分组、排序、分页、行数或 total。
           type: array

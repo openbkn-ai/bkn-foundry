@@ -268,7 +268,10 @@ func TestSemanticUnderstandingTaskWorkerRun(t *testing.T) {
 			Creator:             interfaces.AccountInfo{ID: "account-1"},
 		}
 		resourceInfo := &interfaces.Resource{
-			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Description: ""},
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:          "resource-1",
+				Description: "",
+			},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 			},
@@ -1019,7 +1022,10 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 				ConfidenceThreshold: 0.75,
 			}
 			resource := &interfaces.Resource{
-				EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1", Name: tc.current},
+				EntityMetadata: interfaces.EntityMetadata{
+					ID:   "resource-1",
+					Name: tc.current,
+				},
 				Category:         interfaces.ResourceCategoryTable,
 				SourceIdentifier: `"public"."v_product_review_summary"`,
 				SourceMetadata:   tc.metadata,
@@ -1064,7 +1070,10 @@ func TestSemanticUnderstandingTaskWorkerApplyResourceResult(t *testing.T) {
 			ConfidenceThreshold: 0.75,
 		}
 		resource := &interfaces.Resource{
-			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Description: "source resource description"},
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:          "resource-1",
+				Description: "source resource description",
+			},
 			SourceMetadata: map[string]any{
 				"description": "source resource description",
 			},

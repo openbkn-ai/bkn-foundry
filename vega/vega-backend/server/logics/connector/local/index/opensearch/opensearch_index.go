@@ -17,7 +17,7 @@ import (
 )
 
 // Create index
-func (c *OpenSearchConnector) CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string) error {
+func (c *OpenSearchConnector) CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string, strictMapping bool) error {
 	if err := c.Connect(ctx); err != nil {
 		return err
 	}
@@ -33,6 +33,9 @@ func (c *OpenSearchConnector) CreateIndex(ctx context.Context, indexName string,
 
 	mappings := map[string]any{
 		"properties": properties,
+	}
+	if strictMapping {
+		mappings["dynamic"] = "strict"
 	}
 	if len(mappingMeta) > 0 {
 		mappings["_meta"] = mappingMeta

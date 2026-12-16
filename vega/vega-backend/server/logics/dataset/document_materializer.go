@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -37,21 +38,12 @@ func (ds *datasetService) materializeDocument(ctx context.Context, res *interfac
 }
 
 func prepareDocument(ctx context.Context, res *interfaces.Resource, document map[string]any) (map[string]any, []pendingEmbedding, error) {
-	// Protect the internal service boundary: a caller must not write when the
-	// Dataset resource has already lost its physical index.
-	if res == nil || strings.TrimSpace(res.LocalIndexName) == "" {
-		return nil, nil, invalidDocumentError(ctx, "dataset resource has no available local index")
-	}
-	// A nil map cannot be materialized or sent to the local index.
-	if document == nil {
-		return nil, nil, invalidDocumentError(ctx, "document is required")
-	}
 	encoded, err := local_index.EncodeDecimalDocument(res, document)
 	if err != nil {
 		return nil, nil, query_error.DecimalIndexHTTPError(ctx, err)
 	}
 	result := encoded
-	delete(result, "_id")
+	delete(result, interfaces.FieldID)
 
 	pending := []pendingEmbedding{}
 
@@ -108,6 +100,9 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 	if len(documents) == 0 {
 		return results, nil
 	}
+	if res == nil || strings.TrimSpace(res.LocalIndexName) == "" {
+		return nil, invalidDocumentError(ctx, "dataset resource has no available local index")
+	}
 	type embeddingTarget struct {
 		document int
 		pendingEmbedding
@@ -115,17 +110,29 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 	pending := map[string][]embeddingTarget{}
 	modelOrder := []string{}
 	for i, document := range documents {
-		if value, exists := document["_id"]; exists {
+		if document == nil {
+			return nil, invalidDocumentError(ctx, "document is required")
+		}
+		if value, exists := document[interfaces.FieldID]; exists {
 			id, ok := value.(string)
 			if !ok || strings.TrimSpace(id) == "" || len(id) > 512 || !utf8.ValidString(id) {
 				return nil, invalidDocumentError(ctx, "document id must be a non-blank valid UTF-8 string of at most 512 bytes")
+			}
+		}
+		if _, hasVector := document[interfaces.FieldVector]; hasVector {
+			declared := res.Builtin && slices.ContainsFunc(res.SchemaDefinition, func(prop *interfaces.Property) bool {
+				return prop != nil && prop.Name == interfaces.FieldVector
+			})
+			if !declared {
+				return nil, invalidDocumentError(ctx, fmt.Sprintf("field %q must be declared in a built-in dataset", interfaces.FieldVector)).
+					WithMetadata(map[string]any{"FieldName": interfaces.FieldVector})
 			}
 		}
 		result, requests, err := prepareDocument(ctx, res, document)
 		if err != nil {
 			return nil, err
 		}
-		id, _ := document["_id"].(string)
+		id, _ := document[interfaces.FieldID].(string)
 		results[i] = interfaces.DocumentWrite{ID: id, Document: result}
 
 		for _, request := range requests {
@@ -255,6 +262,6 @@ func vectorElementNumber(value any) (float64, bool) {
 	}
 }
 
-func invalidDocumentError(ctx context.Context, details string) error {
+func invalidDocumentError(ctx context.Context, details string) *httperrors.HTTPError {
 	return httperrors.NewHTTPError(ctx, 400, verrors.VegaBackend_InvalidParameter_RequestBody).WithErrorDetails(details)
 }

@@ -13,8 +13,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
@@ -133,12 +136,12 @@ func lastHitSort(hits []opensearchapi.SearchHit) ([]any, error) {
 }
 
 func populateHitMetadata(source map[string]any, hit opensearchapi.SearchHit) {
-	source["_id"] = nil
+	source[interfaces.FieldID] = nil
 	if hit.ID != nil {
-		source["_id"] = *hit.ID
+		source[interfaces.FieldID] = *hit.ID
 	}
 	if hit.Score != nil {
-		source["_score"] = *hit.Score
+		source[interfaces.FieldScore] = *hit.Score
 	}
 }
 
@@ -154,8 +157,8 @@ func searchAggregations(response *opensearchapi.SearchResp) (map[string]any, err
 	return values, nil
 }
 
-func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, resource *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
-	if resource == nil || strings.TrimSpace(resource.SourceIdentifier) == "" {
+func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, res *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
+	if res == nil || strings.TrimSpace(res.SourceIdentifier) == "" {
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
 	// Ensure the connector is enabled
@@ -176,7 +179,7 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, resource 
 		return nil, fmt.Errorf("invalid DSL JSON: %w", err)
 	}
 
-	response, err := c.searchDocuments(ctx, resource.SourceIdentifier, dslMap, false)
+	response, err := c.searchDocuments(ctx, res.SourceIdentifier, dslMap, false)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +190,7 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, resource 
 	if total == nil && dslMap["track_total_hits"] == true {
 		return nil, errors.New("index search has no exact total")
 	}
-	fieldTypes := rawQueryFieldTypes(resource)
+	fieldTypes := rawQueryFieldTypes(res)
 	documents := make([]map[string]any, 0, len(response.Hits.Hits))
 	for _, hit := range response.Hits.Hits {
 		source := make(map[string]any)
@@ -210,11 +213,11 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, resource 
 }
 
 // ExecuteRawQuery executes a raw OpenSearch DSL query on the specified index.
-func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
-	if resource == nil || strings.TrimSpace(resource.SourceIdentifier) == "" {
+func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
+	if res == nil || strings.TrimSpace(res.SourceIdentifier) == "" {
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
-	return c.executeRawQuery(ctx, resource.SourceIdentifier, query, rawQueryFieldTypes(resource), false)
+	return c.executeRawQuery(ctx, res.SourceIdentifier, query, rawQueryFieldTypes(res), false)
 }
 
 func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName string, query map[string]any,
@@ -308,15 +311,15 @@ func rawHitColumns(source map[string]any, fieldTypes map[string]string) []interf
 }
 
 // rawQueryFieldTypes 按源字段名取类型，显式 schema 优先于探查记录的对象类型。
-func rawQueryFieldTypes(resource *interfaces.Resource) map[string]string {
-	objects, _ := resource.SourceMetadata["object_fields"].([]any)
-	fieldTypes := make(map[string]string, len(resource.SchemaDefinition)+len(objects))
-	for _, object := range objects {
-		if name, ok := object.(string); ok && name != "" {
+func rawQueryFieldTypes(res *interfaces.Resource) map[string]string {
+	objects := index.ObjectFieldNames(res)
+	fieldTypes := make(map[string]string, len(res.SchemaDefinition)+len(objects))
+	for _, name := range objects {
+		if name != "" {
 			fieldTypes[name] = interfaces.DataType_Json
 		}
 	}
-	for _, field := range resource.SchemaDefinition {
+	for _, field := range res.SchemaDefinition {
 		if field == nil {
 			continue
 		}
@@ -340,7 +343,7 @@ func rawQueryFieldTypes(resource *interfaces.Resource) map[string]string {
 // Return value:
 //   - *interfaces.ResourceDataQueryResult: Query result, including row data and total number
 //     -error: Error message
-func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string, resource *interfaces.Resource,
+func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 
 	// Ensure we have a connection
@@ -351,12 +354,12 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 	if indexName == "" {
 		return nil, fmt.Errorf("index name is empty in resource")
 	}
-	if err := c.validateStoredFilterCondition(resource, params); err != nil {
+	if err := c.validateStoredFilterCondition(res, params); err != nil {
 		return nil, err
 	}
 	if params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct" &&
 		params.Aggregation.AllowApproximate != nil && !*params.Aggregation.AllowApproximate {
-		return c.executeExactDistinct(ctx, indexName, resource, params)
+		return c.executeExactDistinct(ctx, indexName, res, params)
 	}
 
 	// Aggregation query: Executed when any of the parameters Aggregation, GroupBy, or Having exists
@@ -371,7 +374,7 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 
 		// Handle the filtration conditions
 		if params.ActualFilterCond != nil {
-			filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, resource.SchemaDefinition)
+			filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition)
 			if err != nil {
 				return nil, fmt.Errorf("failed to build filter query: %w", err)
 			}
@@ -397,12 +400,11 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 				aggAlias = "__value"
 			}
 
-			aggField := params.Aggregation.Property
-			resolvedField, err := c.exactMatchFieldName(aggField, resource.SchemaDefinition)
+			name := params.Aggregation.Property
+			aggField, err := c.exactMatchPublicName(name, res.SchemaDefinition)
 			if err != nil {
-				return nil, fmt.Errorf("resolve aggregation field %q: %w", aggField, err)
+				return nil, fmt.Errorf("resolve aggregation field %q: %w", name, err)
 			}
-			aggField = resolvedField
 			aggFunc := params.Aggregation.Aggr
 
 			switch aggFunc {
@@ -447,7 +449,7 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		}
 
 		if len(params.GroupBy) > 0 {
-			return c.executeGroupedQuery(ctx, indexName, resource, params, query, metricBody)
+			return c.executeGroupedQuery(ctx, indexName, res, params, query, metricBody)
 		}
 
 		var havingSelector map[string]any
@@ -455,8 +457,8 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 			if aggAlias == "" {
 				aggAlias = "__value"
 			}
-			fields := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
-			for _, field := range resource.SchemaDefinition {
+			fields := make(map[string]*interfaces.Property, len(res.SchemaDefinition))
+			for _, field := range res.SchemaDefinition {
 				fields[field.Name] = field
 			}
 			havingField := filter_condition.HavingTemporalField(params, fields)
@@ -557,14 +559,14 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		}, nil
 	}
 
-	query, err := c.buildDocumentQuery(resource, params)
+	query, err := c.buildDocumentQuery(res, params)
 	if err != nil {
 		return nil, err
 	}
-	return c.executeDocumentQuery(ctx, indexName, resource, query, false)
+	return c.executeDocumentQuery(ctx, indexName, res, query, params.OutputFields, false)
 }
 
-func (c *OpenSearchConnector) buildDocumentQuery(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (map[string]any, error) {
+func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (map[string]any, error) {
 	// Build the OpenSearch query
 	query := map[string]any{
 		"query": map[string]any{
@@ -574,25 +576,8 @@ func (c *OpenSearchConnector) buildDocumentQuery(resource *interfaces.Resource, 
 		"size": 100,
 	}
 
-	// Handle output fields (_source)
-	if params != nil && len(params.OutputFields) > 0 {
-		// Filter out _score field as it's not a source field but a calculated score
-		sourceFields := []string{}
-		includeScore := false
-		for _, field := range params.OutputFields {
-			if field != "_score" {
-				sourceFields = append(sourceFields, field)
-			} else {
-				includeScore = true
-			}
-		}
-		if len(sourceFields) > 0 {
-			query["_source"] = sourceFields
-		}
-		// Ensure track_scores is true to get _score when needed
-		if includeScore {
-			query["track_scores"] = true
-		}
+	if params != nil {
+		addDocumentProjection(query, res.SchemaDefinition, params.OutputFields)
 	}
 
 	// Handle sorting
@@ -601,11 +586,14 @@ func (c *OpenSearchConnector) buildDocumentQuery(resource *interfaces.Resource, 
 		for _, s := range params.Sort {
 			resolvedField := s.Field
 			// 文档元字段仅用于排序，不作为普通 schema 字段放行过滤或聚合。
-			if s.Field != "_score" && s.Field != "_id" {
+			if !interfaces.IsReservedPublicFieldName(s.Field) || findPropertyByName(s.Field, res.SchemaDefinition) != nil {
 				var err error
-				resolvedField, err = c.exactMatchFieldName(s.Field, resource.SchemaDefinition)
+				resolvedField, err = c.exactMatchPublicName(s.Field, res.SchemaDefinition)
 				if err != nil {
 					return nil, fmt.Errorf("resolve sort field %q: %w", s.Field, err)
+				}
+				if resolvedField == interfaces.FieldScore {
+					return nil, interfaces.NewConditionBuildError("OpenSearch cannot sort field %q by its business _score value", s.Field)
 				}
 			}
 			sort = append(sort, map[string]any{
@@ -639,7 +627,7 @@ func (c *OpenSearchConnector) buildDocumentQuery(resource *interfaces.Resource, 
 	// Handle filter conditions
 	if params != nil && params.ActualFilterCond != nil {
 		// Build filter condition query
-		filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, resource.SchemaDefinition)
+		filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build filter query: %w", err)
 		}
@@ -651,9 +639,8 @@ func (c *OpenSearchConnector) buildDocumentQuery(resource *interfaces.Resource, 
 	return query, nil
 }
 
-func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexName string, resource *interfaces.Resource,
-	query map[string]any, snapshot bool,
-) (*interfaces.ResourceDataQueryResult, error) {
+func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexName string, res *interfaces.Resource,
+	query map[string]any, outputFields []string, snapshot bool) (*interfaces.ResourceDataQueryResult, error) {
 	response, err := c.searchDocuments(ctx, indexName, query, snapshot)
 	if err != nil {
 		return nil, err
@@ -672,10 +659,40 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		return nil, errors.New("index search returned more documents than its exact total")
 	}
 
-	fieldTypes := make(map[string]string, len(resource.SchemaDefinition))
-	for _, property := range resource.SchemaDefinition {
+	fieldTypes := make(map[string]string, len(res.SchemaDefinition))
+	for _, property := range res.SchemaDefinition {
 		if property != nil {
 			fieldTypes[property.Name] = property.Type
+		}
+	}
+
+	projections := documentPropertyProjections(res.SchemaDefinition, outputFields)
+	retainedPaths := make([]string, 0, len(projections))
+	for _, projection := range projections {
+		if !projection.mapped && projection.sourceName == projection.propertyName {
+			retainedPaths = append(retainedPaths, projection.sourceName)
+		}
+	}
+	projections = slices.DeleteFunc(projections, func(projection documentPropertyProjection) bool {
+		return !projection.mapped && projection.sourceName == projection.propertyName
+	})
+	for i := range projections {
+		projection := &projections[i]
+		if !projection.mapped {
+			path := projection.sourceName
+			projection.retainSource = slices.ContainsFunc(retainedPaths, func(retained string) bool {
+				return path == retained || strings.HasPrefix(path, retained+".") || strings.HasPrefix(retained, path+".")
+			})
+		}
+	}
+	sourceExcluded := query["_source"] == false
+	_, declaresBusinessScore := fieldTypes[interfaces.FieldScore]
+	requestedNames := make(map[string]struct{}, len(outputFields))
+	requestedParents := make(map[string]struct{})
+	for _, name := range outputFields {
+		requestedNames[name] = struct{}{}
+		for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
+			requestedParents[name[:split]] = struct{}{}
 		}
 	}
 
@@ -683,10 +700,28 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 	documents := make([]map[string]any, 0, len(hitsArray))
 	for _, hit := range hitsArray {
 		var source map[string]any
-		if len(hit.Source) == 0 || jsoncodec.Unmarshal(hit.Source, &source) != nil || source == nil {
+		if sourceExcluded && len(hit.Source) == 0 {
+			source = make(map[string]any)
+		} else if jsoncodec.Unmarshal(hit.Source, &source) != nil || source == nil {
 			return nil, errors.New("index search hit has no _source object")
 		}
+		source, err = applyPublicPropertyNames(source, hit.Fields, projections, retainedPaths)
+		if err != nil {
+			return nil, err
+		}
+		if len(requestedNames) > 0 {
+			// OpenSearch source filtering treats field names containing wildcards as patterns.
+			projected, _ := selectDocumentOutput(source, "", requestedNames, requestedParents)
+			source = projected.(map[string]any)
+		}
+		businessID, hasBusinessID := source[interfaces.FieldID]
+		if declaresBusinessScore {
+			hit.Score = nil
+		}
 		populateHitMetadata(source, hit)
+		if _, declared := fieldTypes[interfaces.FieldID]; declared && hasBusinessID {
+			source[interfaces.FieldID] = businessID
+		}
 		if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
 			return nil, err
 		}
@@ -704,14 +739,244 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 	}, nil
 }
 
+// The public field alias helpers are licensed under the OpenBKN License.
+// See LICENSE-OPENBKN.txt in the project root.
+func findPropertyByName(name string, schema []*interfaces.Property) *interfaces.Property {
+	for _, field := range schema {
+		if field != nil && field.Name == name {
+			return field
+		}
+	}
+	return nil
+}
+
+func (c *OpenSearchConnector) exactMatchPublicName(name string, schema []*interfaces.Property) (string, error) {
+	property := findPropertyByName(name, schema)
+	if property == nil {
+		return "", interfaces.NewConditionBuildError("field %q not found in schema", name)
+	}
+	return c.exactMatchName(property.OriginalName, schema)
+}
+
+type documentPropertyProjection struct {
+	propertyName string
+	sourceName   string
+	mapped       bool
+	retainSource bool
+}
+
+// resolveOpenSearchSourcePropertyName 为原生 alias 选择源文档键或索引 mapping 字段。
+func resolveOpenSearchSourcePropertyName(field *interfaces.Property, sourceNames map[string]bool) (string, bool) {
+	if field.OriginalType != "alias" {
+		return field.OriginalName, false
+	}
+	target, _ := field.Attributes["path"].(string)
+	if sourceNames[target] {
+		return target, false
+	}
+	return field.OriginalName, true
+}
+
+func documentPropertyProjections(schema []*interfaces.Property, output []string) []documentPropertyProjection {
+	sourceNames := make(map[string]bool, len(schema))
+	for _, field := range schema {
+		if field != nil && field.OriginalType != "alias" {
+			sourceNames[field.OriginalName] = true
+		}
+	}
+	projections := make([]documentPropertyProjection, 0, len(schema))
+	for _, field := range schema {
+		if field == nil || (len(output) > 0 && !slices.Contains(output, field.Name)) {
+			continue
+		}
+		sourceName, mapped := resolveOpenSearchSourcePropertyName(field, sourceNames)
+		projections = append(projections, documentPropertyProjection{propertyName: field.Name, sourceName: sourceName, mapped: mapped})
+	}
+	return projections
+}
+
+func addDocumentProjection(query map[string]any, schema []*interfaces.Property, output []string) {
+	projections := documentPropertyProjections(schema, output)
+	byName := make(map[string]documentPropertyProjection, len(projections))
+	var mappedFields []string
+	for _, projection := range projections {
+		byName[projection.propertyName] = projection
+		if projection.mapped {
+			mappedFields = append(mappedFields, projection.sourceName)
+		}
+	}
+	if len(mappedFields) > 0 {
+		query["fields"] = mappedFields
+	}
+	if len(output) == 0 {
+		return
+	}
+	var sourceFields []string
+	for _, name := range output {
+		if projection, exists := byName[name]; exists {
+			if !projection.mapped {
+				sourceFields = append(sourceFields, projection.sourceName)
+			}
+		} else if name == interfaces.FieldScore {
+			query["track_scores"] = true
+		} else {
+			sourceFields = append(sourceFields, name)
+		}
+	}
+	if len(sourceFields) > 0 {
+		query["_source"] = sourceFields
+	} else if len(mappedFields) > 0 {
+		query["_source"] = false
+	}
+}
+
+func applyPublicPropertyNames(source map[string]any, mappedFields map[string]json.RawMessage,
+	projections []documentPropertyProjection, retainedNames []string,
+) (map[string]any, error) {
+	publicValues := make(map[string]any)
+	var removedPaths []string
+	for _, projection := range projections {
+		name, path := projection.propertyName, projection.sourceName
+		if projection.mapped {
+			if raw, exists := mappedFields[path]; exists {
+				var values []any
+				if err := jsoncodec.Unmarshal(raw, &values); err != nil {
+					return nil, fmt.Errorf("decode mapped field %q: %w", path, err)
+				}
+				switch len(values) {
+				case 0:
+				case 1:
+					publicValues[name] = values[0]
+				default:
+					publicValues[name] = values
+				}
+			}
+			continue
+		}
+		value, _, found := takeSourceField(source, path)
+		if !found {
+			continue
+		}
+		publicValues[name] = value
+		if !projection.retainSource {
+			removedPaths = append(removedPaths, path)
+		}
+	}
+	if len(publicValues) == 0 {
+		return source, nil
+	}
+	// A public alias can replace the object that contains a requested original name.
+	// Keep the original value under its complete name in that case.
+	for _, name := range retainedNames {
+		for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
+			if _, replaced := publicValues[name[:split]]; !replaced {
+				continue
+			}
+			if value, _, found := takeSourceField(source, name); found {
+				publicValues[name] = value
+			}
+			break
+		}
+	}
+
+	projected := maps.Clone(source)
+	for _, path := range removedPaths {
+		_, remaining, _ := takeSourceField(projected, path)
+		projected = remaining.(map[string]any)
+	}
+	maps.Copy(projected, publicValues)
+	return projected, nil
+}
+
+// selectDocumentOutput matches public names literally while preserving nested containers and array positions.
+func selectDocumentOutput(node any, prefix string, names, parents map[string]struct{}) (any, bool) {
+	switch node := node.(type) {
+	case map[string]any:
+		projected := make(map[string]any)
+		for key, value := range node {
+			name := prefix + key
+			if _, selected := names[name]; selected {
+				projected[key] = value
+				continue
+			}
+			if _, parent := parents[name]; parent {
+				if child, selected := selectDocumentOutput(value, name+".", names, parents); selected {
+					projected[key] = child
+				}
+			}
+		}
+		return projected, len(projected) > 0
+	case []any:
+		projected := make([]any, len(node))
+		selected := false
+		for i, item := range node {
+			child, found := selectDocumentOutput(item, prefix, names, parents)
+			projected[i] = child
+			selected = selected || found
+		}
+		return projected, selected
+	default:
+		return nil, false
+	}
+}
+
+// takeSourceField reads the selected value and returns a copy of the
+// affected containers with the selected field removed. Literal keys take precedence.
+func takeSourceField(node any, path string) (value any, remainder any, found bool) {
+	switch current := node.(type) {
+	case map[string]any:
+		if value, exists := current[path]; exists {
+			remaining := maps.Clone(current)
+			delete(remaining, path)
+			return value, remaining, true
+		}
+		for split := strings.LastIndex(path, "."); split > 0; split = strings.LastIndex(path[:split], ".") {
+			key := path[:split]
+			child, exists := current[key]
+			if !exists {
+				continue
+			}
+			value, remainingChild, found := takeSourceField(child, path[split+1:])
+			if !found {
+				return nil, node, false
+			}
+			remaining := maps.Clone(current)
+			if object, ok := remainingChild.(map[string]any); ok && len(object) == 0 {
+				delete(remaining, key)
+			} else {
+				remaining[key] = remainingChild
+			}
+			return value, remaining, true
+		}
+	case []any:
+		var values, remaining []any
+		for i, child := range current {
+			value, remainingChild, found := takeSourceField(child, path)
+			if !found {
+				continue
+			}
+			if values == nil {
+				values = make([]any, len(current))
+				remaining = slices.Clone(current)
+			}
+			values[i] = value
+			remaining[i] = remainingChild
+		}
+		if values != nil {
+			return values, remaining, true
+		}
+	}
+	return nil, node, false
+}
+
 // Compile the saved condition independently before building the merged query.
 // This preserves error provenance when both saved and caller conditions exist.
-func (c *OpenSearchConnector) validateStoredFilterCondition(resource *interfaces.Resource,
+func (c *OpenSearchConnector) validateStoredFilterCondition(res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) error {
 	if params == nil || params.FixedActualFilterCond == nil {
 		return nil
 	}
-	if _, err := c.ConvertFilterCondition(params.FixedActualFilterCond, resource.SchemaDefinition); err != nil {
+	if _, err := c.ConvertFilterCondition(params.FixedActualFilterCond, res.SchemaDefinition); err != nil {
 		return interfaces.NewStoredConditionBuildError(err)
 	}
 	return nil

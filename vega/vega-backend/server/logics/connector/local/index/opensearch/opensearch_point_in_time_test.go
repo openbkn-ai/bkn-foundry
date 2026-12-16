@@ -25,7 +25,7 @@ import (
 
 func TestOpenSearchIndexReadSession(t *testing.T) {
 	for _, phase := range []string{
-		"pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
+		"pages", "mapped alias pages", "literal source name pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
 		"missing total", "inexact raw total", "missing source", "invalid source", "missing final sort",
 		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total",
 	} {
@@ -73,6 +73,25 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 					}
 					assert.Equal(t, json.Number(strconv.Itoa(pageSize)), body["size"])
 					switch {
+					case phase == "mapped alias pages":
+						assert.Equal(t, []any{"title_keyword_alias"}, body["fields"])
+						assert.Equal(t, false, body["_source"])
+						if searchNumber == 1 {
+							assert.NotContains(t, body, "search_after")
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_id":"5","fields":{"title_keyword_alias":["first"]},"sort":[5]}]}}`)
+						} else {
+							assert.Equal(t, []any{json.Number("5")}, body["search_after"])
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_id":"6","fields":{"title_keyword_alias":["second"]},"sort":[6]}]}}`)
+						}
+					case phase == "literal source name pages":
+						assert.Equal(t, []any{"price*"}, body["_source"])
+						if searchNumber == 1 {
+							assert.NotContains(t, body, "search_after")
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_id":"5","_source":{"price*":"first","price_usd":"10"},"sort":[5]}]}}`)
+						} else {
+							assert.Equal(t, []any{json.Number("5")}, body["search_after"])
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_id":"6","_source":{"price*":"second","price_usd":"20"},"sort":[6]}]}}`)
+						}
 					case phase == "expired":
 						w.WriteHeader(http.StatusNotFound)
 						_, _ = io.WriteString(w, `{"error":"expired"}`)
@@ -131,7 +150,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 			client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
-			resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+			resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 			var session interfaces.QueryPageSession
 			switch phase {
 			case "raw pages", "raw count before first page", "raw source disabled", "inexact raw total", "raw missing hits", "raw null hits", "raw empty hits":
@@ -147,10 +166,27 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				}
 				session, err = connector.OpenRawIndexRead(t.Context(), resource, dsl, time.Minute)
 			default:
-				session, err = connector.OpenIndexRead(t.Context(), "events", resource, &interfaces.ResourceDataQueryParams{
+				params := &interfaces.ResourceDataQueryParams{
 					Sort: []*interfaces.SortField{{Field: "id", Direction: "asc"}}, NeedTotal: true,
 					Paging: interfaces.PagingRequest{Offset: 4},
-				}, time.Minute)
+				}
+				switch phase {
+				case "mapped alias pages":
+					resource.Category = interfaces.ResourceCategoryIndex
+					resource.SchemaDefinition = append(resource.SchemaDefinition,
+						&interfaces.Property{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text},
+						&interfaces.Property{Name: "title_exact", OriginalName: "title_keyword_alias", OriginalType: "alias", Type: interfaces.DataType_String, Attributes: map[string]any{"path": "title.keyword"}},
+					)
+					params.OutputFields = []string{"title_exact"}
+				case "literal source name pages":
+					resource.Category = interfaces.ResourceCategoryIndex
+					resource.SchemaDefinition = append(resource.SchemaDefinition,
+						&interfaces.Property{Name: "price_label", OriginalName: "price*", Type: interfaces.DataType_String},
+						&interfaces.Property{Name: "price_usd", OriginalName: "price_usd", Type: interfaces.DataType_String},
+					)
+					params.OutputFields = []string{"price_label"}
+				}
+				session, err = connector.OpenIndexRead(t.Context(), "events", resource, params, time.Minute)
 			}
 			if phase == "partial snapshot" {
 				require.ErrorContains(t, err, "incomplete index snapshot")
@@ -203,8 +239,13 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				assert.True(t, first.HasMore)
 				require.NotNil(t, first.TotalCount)
 				assert.EqualValues(t, 6, *first.TotalCount)
-				if phase == "pages" {
+				switch phase {
+				case "pages":
 					assert.Equal(t, []map[string]any{{"_id": "5"}}, first.Entries)
+				case "mapped alias pages":
+					assert.Equal(t, []map[string]any{{"_id": "5", "title_exact": "first"}}, first.Entries)
+				case "literal source name pages":
+					assert.Equal(t, []map[string]any{{"_id": "5", "price_label": "first"}}, first.Entries)
 				}
 				second, err := session.ReadPage(t.Context(), 1)
 				require.NoError(t, err)
@@ -212,6 +253,10 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				if phase == "raw pages" || countFirst {
 					assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}}, second.Columns)
 					assert.Equal(t, json.Number("6"), second.Entries[0]["id"])
+				} else if phase == "mapped alias pages" {
+					assert.Equal(t, []map[string]any{{"_id": "6", "title_exact": "second"}}, second.Entries)
+				} else if phase == "literal source name pages" {
+					assert.Equal(t, []map[string]any{{"_id": "6", "price_label": "second"}}, second.Entries)
 				} else {
 					assert.Equal(t, "6", second.Entries[0]["_id"])
 				}

@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
@@ -240,9 +242,10 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 		EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 		SourceIdentifier: "products",
 		SchemaDefinition: []*interfaces.Property{{
-			Name:        "title",
-			DisplayName: "商品标题",
-			Description: "人工字段说明",
+			Name:         "title",
+			OriginalName: "title",
+			DisplayName:  "商品标题",
+			Description:  "人工字段说明",
 			Features: []interfaces.PropertyFeature{{
 				FeatureName: "fulltext",
 				FeatureType: interfaces.PropertyFeatureType_Fulltext,
@@ -276,6 +279,8 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 		DoAndReturn(func(_ context.Context, _ *sql.Tx, updated *interfaces.Resource, _ int64) error {
 			require.Len(t, updated.SchemaDefinition, 1)
 			field := updated.SchemaDefinition[0]
+			assert.Equal(t, "title", field.Name)
+			assert.Equal(t, "title", field.OriginalName)
 			assert.Equal(t, "商品标题", field.DisplayName)
 			assert.Equal(t, "人工字段说明", field.Description)
 			assert.Equal(t, interfaces.DataType_Text, field.Type)
@@ -307,16 +312,19 @@ func TestEnrichIndexMetadataSynchronizesFieldDescriptions(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		EntityMetadata: interfaces.EntityMetadata{ID: "r1", Description: "人工索引说明"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          "r1",
+			Description: "人工索引说明",
+		},
 		SourceMetadata: map[string]any{
 			"description":          "",
 			"original_description": "legacy comment",
 			"original_name":        "legacy-name",
 		},
 		SchemaDefinition: []*interfaces.Property{
-			{Name: "empty", Description: ""},
-			{Name: "source", Description: "旧字段说明", OriginalDescription: "旧字段说明"},
-			{Name: "manual", Description: "人工字段说明", OriginalDescription: "旧字段说明"},
+			{Name: "empty", OriginalName: "empty", Description: ""},
+			{Name: "source", OriginalName: "source", Description: "旧字段说明", OriginalDescription: "旧字段说明"},
+			{Name: "manual", OriginalName: "manual", Description: "人工字段说明", OriginalDescription: "旧字段说明"},
 		},
 	}
 	connector := vmock.NewMockIndexConnector(ctrl)
@@ -370,7 +378,7 @@ func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
 	connector.EXPECT().GetIndexMeta(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, index *interfaces.IndexMeta) error {
 			index.Mapping = map[string]interfaces.IndexFieldMeta{
-				"age_alias": {Name: "age_alias", Type: "alias", ResolvedType: "long",
+				"age_alias": {Type: "alias", ResolvedType: "long",
 					Attributes: map[string]any{"type": "alias", "path": "profile.age"}},
 			}
 			return nil
@@ -382,6 +390,7 @@ func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
 			field := updated.SchemaDefinition[0]
 			assert.Equal(t, interfaces.DataType_Integer, field.Type)
 			assert.Equal(t, "alias", field.OriginalType)
+			assert.Equal(t, "age_alias", field.Name)
 			assert.Equal(t, "age_alias", field.OriginalName)
 			assert.Equal(t, map[string]any{"path": "profile.age"}, field.Attributes)
 			return nil
@@ -391,6 +400,114 @@ func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
 		[]indexDiscoverItem{{resource: resource, indexMeta: &interfaces.IndexMeta{Name: "products"}}},
 		&interfaces.DiscoverResult{}, &discoverTaskReconcileProgress{lastProgress: 95})
 	require.NoError(t, err)
+}
+
+func TestEnrichIndexMetadataReservesMissingFeatureTarget(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	rs := vmock.NewMockResourceService(ctrl)
+	connector := vmock.NewMockIndexConnector(ctrl)
+	index := &interfaces.IndexMeta{Name: "products", Mapping: map[string]interfaces.IndexFieldMeta{
+		"label":         {Name: "label", Type: "keyword"},
+		"field_score":   {Name: "field_score", Type: "keyword"},
+		"field_score_2": {Name: "field_score_2", Type: "keyword"},
+	}}
+	resource := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "r1"},
+		Category:       interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "field_score", OriginalName: "_score", Type: interfaces.DataType_String, OriginalType: "keyword"},
+			{
+				Name: "label", OriginalName: "label", Type: interfaces.DataType_String, OriginalType: "keyword",
+				Features: []interfaces.PropertyFeature{
+					{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, RefProperty: "field_score"},
+				},
+			},
+		},
+	}
+	connector.EXPECT().GetIndexMeta(gomock.Any(), index).Return(nil).Times(2)
+	connector.EXPECT().MapType("keyword").Return(interfaces.DataType_String).Times(6)
+	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
+			require.Len(t, saved.SchemaDefinition, 3)
+			assert.Equal(t, "field_score_3", saved.SchemaDefinition[0].Name)
+			assert.Equal(t, "field_score_2", saved.SchemaDefinition[1].Name)
+			label := saved.SchemaDefinition[2]
+			assert.Equal(t, "label", label.Name)
+			require.Len(t, label.Features, 1)
+			assert.Equal(t, "field_score", label.Features[0].RefProperty)
+			require.Error(t, validateBuildTaskSchemaFeatures(interfaces.ResourceCategoryIndex, saved.SchemaDefinition))
+			return nil
+		}).Times(2)
+
+	worker := &DiscoverTaskWorker{rs: rs}
+	for range 2 {
+		require.NoError(t, worker.enrichIndexMetadata(t.Context(), &interfaces.DiscoverTask{}, connector,
+			[]indexDiscoverItem{{resource: resource, indexMeta: index, markAfterEnrich: true}}, &interfaces.DiscoverResult{},
+			&discoverTaskReconcileProgress{lastProgress: 95}))
+	}
+}
+
+func TestEnrichIndexMetadataKeepsUnchangedStatusWhenRepairingPublicName(t *testing.T) {
+	index := &interfaces.IndexMeta{
+		Name:         "products",
+		ObjectFields: []string{"field_score"},
+		Mapping: map[string]interfaces.IndexFieldMeta{
+			"label":  {Name: "label", Type: "keyword", SubFields: []interfaces.IndexSubFieldMeta{{Name: "label.text", Type: "text"}}},
+			"_score": {Name: "_score", Type: "keyword"},
+		},
+	}
+	snapshot, err := jsoncodec.Marshal(index)
+	require.NoError(t, err)
+	var metadata map[string]any
+	require.NoError(t, jsoncodec.Unmarshal(snapshot, &metadata))
+	index.Description = "New source description"
+	resource := &interfaces.Resource{
+		EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
+		Category:         interfaces.ResourceCategoryIndex,
+		SourceIdentifier: index.Name,
+		SourceMetadata:   metadata,
+		SchemaDefinition: []*interfaces.Property{
+			{
+				Name: "label", OriginalName: "label", Type: interfaces.DataType_String, OriginalType: "keyword",
+				Features: []interfaces.PropertyFeature{
+					{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, RefProperty: "_score"},
+				},
+			},
+			{Name: "_score", OriginalName: "_score", Type: interfaces.DataType_String, OriginalType: "keyword"},
+		},
+	}
+	storedLabel := resource.SchemaDefinition[0]
+	ctrl := gomock.NewController(t)
+	connector := vmock.NewMockIndexConnector(ctrl)
+	connector.EXPECT().GetIndexMeta(gomock.Any(), index).Return(nil)
+	connector.EXPECT().MapType("keyword").Return(interfaces.DataType_String).Times(2)
+	rs := vmock.NewMockResourceService(ctrl)
+	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, int64(0)).
+		DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
+			assert.Equal(t, interfaces.DiscoverStatusUnchanged, saved.LastDiscoverStatus)
+			assert.Equal(t, "New source description", saved.SourceMetadata["description"])
+			require.Len(t, saved.SchemaDefinition, 2)
+			score, label := saved.SchemaDefinition[0], saved.SchemaDefinition[1]
+			assert.Equal(t, "label", label.Name)
+			assert.Equal(t, "field_score_2", score.Name)
+			assert.Equal(t, "_score", score.OriginalName)
+			assert.Equal(t, []interfaces.PropertyFeature{
+				{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, RefProperty: "field_score_2"},
+				{FeatureName: "label.text", DisplayName: "label.text", FeatureType: interfaces.PropertyFeatureType_Fulltext, IsNative: true},
+			}, label.Features)
+			assert.NoError(t, validateBuildTaskSchemaFeatures(interfaces.ResourceCategoryIndex, saved.SchemaDefinition))
+			assert.Equal(t, "_score", storedLabel.Features[0].RefProperty)
+			return nil
+		})
+
+	result := &interfaces.DiscoverResult{}
+	worker := &DiscoverTaskWorker{rs: rs}
+	task := &interfaces.DiscoverTask{DiscoverActions: &interfaces.DiscoverActions{Refresh: true}}
+	items := []indexDiscoverItem{{resource: resource, indexMeta: index, markAfterEnrich: true}}
+	require.NoError(t, worker.enrichIndexMetadata(t.Context(), task, connector, items, result,
+		&discoverTaskReconcileProgress{lastProgress: 95}))
+	assert.Equal(t, 1, result.UnchangedCount)
+	assert.Zero(t, result.UpdatedCount)
 }
 
 func TestDiscoverTaskWorkerEnrichResourceIndexRowCount(t *testing.T) {

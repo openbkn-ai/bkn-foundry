@@ -19,7 +19,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// ValidateResourceCreateSchema checks fields according to the resource category supplied on create.
+// ValidateResourceCreateSchema validates the schema for the requested resource category.
 func ValidateResourceCreateSchema(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	if req.Category == interfaces.ResourceCategoryLogicalView {
 		return ValidateLogicalViewRequest(ctx, req)
@@ -31,6 +31,7 @@ func ValidateResourceCreateSchema(ctx context.Context, req *interfaces.CreateRes
 	return validateResourceSchema(ctx, req.Category, req.SchemaDefinition, req.IndexConfig, false)
 }
 
+// validateResourceUpdateSchema validates submitted fields against the saved resource category.
 func validateResourceUpdateSchema(ctx context.Context, current *interfaces.Resource, req *interfaces.UpdateResourceRequest) error {
 	if current.Category == interfaces.ResourceCategoryLogicalView {
 		return ValidateLogicalViewRequest(ctx, logicalViewUpdateDraft(current, req))
@@ -41,7 +42,7 @@ func validateResourceUpdateSchema(ctx context.Context, current *interfaces.Resou
 func validateResourceSchema(ctx context.Context, category string, props []*interfaces.Property, indexConfig *interfaces.ResourceIndexConfig, updating bool) error {
 	switch category {
 	case interfaces.ResourceCategoryAPI:
-		return validateSchemaProperties(ctx, props, false)
+		return ValidateSchemaProperties(ctx, props, category)
 	case interfaces.ResourceCategoryDataset:
 		if indexConfig != nil {
 			if len(indexConfig.PrimaryKeyFields) > 0 {
@@ -65,7 +66,7 @@ func validateResourceSchema(ctx context.Context, category string, props []*inter
 				prop.DisplayName = strings.TrimSpace(prop.DisplayName)
 			}
 		}
-		if err := validateSchemaProperties(ctx, props, false); err != nil {
+		if err := ValidateSchemaProperties(ctx, props, category); err != nil {
 			return err
 		}
 		return validateDatasetSchemaTypes(ctx, props)
@@ -76,7 +77,7 @@ func validateResourceSchema(ctx context.Context, category string, props []*inter
 		// performs the same normalization on stored schemas; both sides must match or an update
 		// is treated as a build-related change and clears LocalIndexName.
 		NormalizeSelfReferencingFeatures(props)
-		return validateSchemaProperties(ctx, props, true)
+		return ValidateSchemaProperties(ctx, props, category)
 	}
 }
 
@@ -90,8 +91,10 @@ func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Propert
 	return nil
 }
 
-// validateSchemaProperties verifies the name, type and Feature of the schema field.
-func validateSchemaProperties(ctx context.Context, props []*interfaces.Property, allowFeatureRefProperty bool) error {
+// ValidateSchemaProperties verifies the name, type and features of each schema field.
+func ValidateSchemaProperties(ctx context.Context, props []*interfaces.Property, category string) error {
+	allowFeatureRefProperty := category != interfaces.ResourceCategoryDataset && category != interfaces.ResourceCategoryAPI
+	allowRawName := category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryIndex || category == interfaces.ResourceCategoryAPI
 	propsMap := make(map[string]*interfaces.Property, len(props))
 	for _, prop := range props {
 		if prop == nil {
@@ -108,14 +111,17 @@ func validateSchemaProperties(ctx context.Context, props []*interfaces.Property,
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldName).
 				WithErrorDetails("The field name is null")
 		}
-		if utf8.RuneCountInString(prop.Name) > interfaces.MaxLength_PropertyName {
+		rawName := prop.OriginalName
+		// The service verifies that the proposed raw name is bound to the source.
+		if utf8.RuneCountInString(prop.Name) > interfaces.MaxLength_PropertyName && (!allowRawName || prop.Name != rawName) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldName).
 				WithErrorDetails(fmt.Sprintf("The length of the field name %s exceeds %d", prop.Name, interfaces.MaxLength_PropertyName))
 		}
 		if prop.DisplayName == "" {
 			prop.DisplayName = prop.Name
 		}
-		if utf8.RuneCountInString(prop.DisplayName) > interfaces.MaxLength_PropertyDisplayName {
+		if utf8.RuneCountInString(prop.DisplayName) > interfaces.MaxLength_PropertyDisplayName &&
+			(!allowRawName || prop.DisplayName != rawName) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_LengthExceeded_FieldDisplayName).
 				WithErrorDetails(fmt.Sprintf("The length of the field display name %s exceeds %d", prop.DisplayName, interfaces.MaxLength_PropertyDisplayName))
 		}
@@ -149,7 +155,8 @@ func validateSchemaProperties(ctx context.Context, props []*interfaces.Property,
 	return nil
 }
 
-func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Property, propsMap map[string]*interfaces.Property, allowRefProperty bool) error {
+func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Property, propsMap map[string]*interfaces.Property,
+	allowRefProperty bool) error {
 	featureNameMap := make(map[string]struct{})
 	featureTypeMap := make(map[string]struct{})
 	for i := range prop.Features {
@@ -207,6 +214,7 @@ func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Proper
 			refProp, exists := propsMap[f.RefProperty]
 			if !exists {
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureRef).
+					WithMetadata(map[string]any{"FieldName": prop.Name}).
 					WithErrorDetails(fmt.Sprintf("The field feature ref_property '%s' is not in the field list", f.RefProperty))
 			}
 			if !IsFeatureRefPropertyTypeSupported(refProp.Type, f.FeatureType) {
@@ -240,4 +248,108 @@ func isValidDataType(t string) bool {
 	default:
 		return false
 	}
+}
+
+// The public field name error helper is licensed under the OpenBKN License.
+// See LICENSE-OPENBKN.txt in the project root.
+
+func invalidPropertyNameError(ctx context.Context, name, detail string) error {
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+		WithMetadata(map[string]any{"FieldName": name}).
+		WithErrorDetails(fmt.Sprintf("schema_definition field %q: %s", name, detail))
+}
+
+func indexObjectNameSet(originalNames, objectFields []string) map[string]struct{} {
+	objects := make(map[string]struct{}, len(objectFields))
+	for _, name := range objectFields {
+		if name != "" {
+			objects[name] = struct{}{}
+		}
+	}
+	for _, name := range originalNames {
+		for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
+			objects[name[:split]] = struct{}{}
+		}
+	}
+	return objects
+}
+
+// The Dataset property name validators are licensed under the OpenBKN License.
+// See LICENSE-OPENBKN.txt in the project root.
+func validateDatasetPropertyNames(ctx context.Context, current, requested []*interfaces.Property, builtin bool) error {
+	currentPropertiesByName := make(map[string]*interfaces.Property, len(current))
+	for _, currentProp := range current {
+		if currentProp == nil {
+			continue
+		}
+		if err := normalizeDatasetOriginalName(ctx, currentProp); err != nil {
+			return err
+		}
+		currentPropertiesByName[currentProp.Name] = currentProp
+	}
+	requestedPropertiesByName := make(map[string]*interfaces.Property, len(requested))
+	for _, requestedProp := range requested {
+		if requestedProp == nil {
+			return invalidPropertyNameError(ctx, "", "field must not be null")
+		}
+		if err := normalizeDatasetOriginalName(ctx, requestedProp); err != nil {
+			return err
+		}
+		name := requestedProp.Name
+		requestedPropertiesByName[name] = requestedProp
+		if interfaces.IsReservedPublicFieldName(name) {
+			return invalidPropertyNameError(ctx, name, "public name is reserved")
+		}
+		if name == interfaces.FieldVector && builtin {
+			continue
+		}
+		if isValidDatasetPropertyName(name) || (strings.Contains(name, ".") && currentPropertiesByName[name] != nil) {
+			continue
+		}
+		return invalidPropertyNameError(ctx, name, fmt.Sprintf("Dataset field names must be at most %d characters and each dot-separated segment must match %s",
+			interfaces.MaxLength_PropertyName, interfaces.CustomPublicFieldNamePattern))
+	}
+	for _, prop := range requested {
+		if err := validateDatasetPropertyParents(ctx, prop.Name, currentPropertiesByName, requestedPropertiesByName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isValidDatasetPropertyName(name string) bool {
+	if len(name) > interfaces.MaxLength_PropertyName {
+		return false
+	}
+	for segment := range strings.SplitSeq(name, ".") {
+		if !interfaces.IsValidCustomPublicFieldName(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDatasetPropertyParents(ctx context.Context, name string, current, requested map[string]*interfaces.Property) error {
+	_, exists := current[name]
+	for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
+		parentName := name[:split]
+		if requested[parentName] == nil {
+			continue
+		}
+		if exists && current[parentName] != nil {
+			continue
+		}
+		return invalidPropertyNameError(ctx, name, fmt.Sprintf("object path %q is already declared as a field", parentName))
+	}
+	return nil
+}
+
+func normalizeDatasetOriginalName(ctx context.Context, property *interfaces.Property) error {
+	if property.OriginalName == "" {
+		property.OriginalName = property.Name
+	}
+	if property.OriginalName != property.Name {
+		return invalidPropertyNameError(ctx, property.Name, "Dataset original_name must match name")
+	}
+	return nil
 }

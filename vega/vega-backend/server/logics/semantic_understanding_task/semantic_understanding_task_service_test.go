@@ -1354,7 +1354,11 @@ func TestNormalizeResourceSemanticUnderstandingRequest(t *testing.T) {
 
 func sampleSemanticResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1", Name: "orders", Description: "order table"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          "resource-1",
+			Name:        "orders",
+			Description: "order table",
+		},
 		Enabled:          true,
 		CatalogID:        "catalog-1",
 		Category:         interfaces.ResourceCategoryTable,

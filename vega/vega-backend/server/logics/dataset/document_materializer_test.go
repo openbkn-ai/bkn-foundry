@@ -134,6 +134,7 @@ func TestMaterializeDocument(t *testing.T) {
 
 	t.Run("accepts a vector field decoded with precise JSON", func(t *testing.T) {
 		resource := &interfaces.Resource{
+			Builtin:        true,
 			LocalIndexName: "vega-dataset-index",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "_vector", Type: interfaces.DataType_Vector,
@@ -147,6 +148,37 @@ func TestMaterializeDocument(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, []any{json.Number("0.1"), json.Number("0.2")}, document["_vector"])
+	})
+
+	for _, tc := range []struct {
+		name    string
+		field   string
+		builtin bool
+		schema  []*interfaces.Property
+	}{
+		{name: "undeclared built-in vector", field: "_vector", builtin: true},
+		{name: "legacy reserved vector in ordinary dataset", field: "_vector", schema: []*interfaces.Property{{Name: "_vector", Type: interfaces.DataType_Vector}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := &interfaces.Resource{LocalIndexName: "index", Builtin: tc.builtin, SchemaDefinition: tc.schema}
+			document, err := (&datasetService{}).materializeDocument(t.Context(), resource, map[string]any{tc.field: []float32{0.1}})
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, tc.field, httpErr.Metadata["FieldName"])
+			assert.Nil(t, document)
+		})
+	}
+
+	t.Run("preserves a declared dotted field and nested JSON keys", func(t *testing.T) {
+		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{
+			{Name: "data_properties.name", Type: interfaces.DataType_String},
+			{Name: "payload", Type: interfaces.DataType_Json},
+		}}
+		input := map[string]any{"data_properties.name": "A", "payload": map[string]any{"extra": true}}
+		document, err := (&datasetService{}).materializeDocument(t.Context(), resource, input)
+		require.NoError(t, err)
+		assert.Equal(t, input, document)
 	})
 
 	t.Run("does not write when inference fails", func(t *testing.T) {
@@ -181,6 +213,30 @@ func TestMaterializeDocument(t *testing.T) {
 }
 
 func TestMaterializeDocuments(t *testing.T) {
+	for _, builtin := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preserves extra fields in a document (built-in: %t)", builtin), func(t *testing.T) {
+			resource := &interfaces.Resource{
+				LocalIndexName: "index", Category: interfaces.ResourceCategoryDataset, Builtin: builtin,
+				SchemaDefinition: []*interfaces.Property{
+					{Name: "data_properties.name", OriginalName: "data_properties.name", Type: interfaces.DataType_String},
+					{Name: "data_properties.amount", OriginalName: "data_properties.amount", Type: interfaces.DataType_Decimal,
+						Attributes: map[string]any{"precision": 18, "scale": 0}},
+				},
+			}
+			input := map[string]any{
+				"color": "blue",
+				"data_properties": []any{map[string]any{
+					"name": "amount", "amount": "9007199254740993",
+					"mask_rule": map[string]any{"kind": "fixed", "replacement": "*"},
+				}},
+				"title_vector": []any{1, 2},
+			}
+			result, err := (&datasetService{}).materializeDocument(t.Context(), resource, input)
+			require.NoError(t, err)
+			assert.Equal(t, input, result)
+		})
+	}
+
 	t.Run("invalid decimal batch fails before any downstream request", func(t *testing.T) {
 		manager := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 		service := &datasetService{lim: manager}

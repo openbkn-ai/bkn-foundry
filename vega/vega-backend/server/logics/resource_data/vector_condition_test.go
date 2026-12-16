@@ -25,7 +25,10 @@ func TestResolveVectorConditionsResolvesModelIDForReadOnlyIndex(t *testing.T) {
 	mfs := mock_interfaces.NewMockModelFactoryService(ctrl)
 	model := &interfaces.SmallModel{ModelID: "model-1", BatchSize: 16}
 	resource := &interfaces.Resource{
-		EntityMetadata:   interfaces.EntityMetadata{ID: "resource1", Name: "orders"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:   "resource1",
+			Name: "orders",
+		},
 		Category:         interfaces.ResourceCategoryTable,
 		LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly,
 		LocalIndexName:   "managed-index",

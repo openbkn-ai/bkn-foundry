@@ -2478,8 +2478,11 @@ func TestCatalogServiceSetEnabled(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"},
-			Enabled:        false,
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:   "catalog-1",
+				Name: "catalog",
+			},
+			Enabled: false,
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 			},
@@ -2510,8 +2513,11 @@ func TestCatalogServiceSetEnabled(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"},
-			Enabled:        true,
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:   "catalog-1",
+				Name: "catalog",
+			},
+			Enabled: true,
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 			},

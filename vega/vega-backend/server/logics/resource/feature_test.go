@@ -266,7 +266,7 @@ func TestValidateMutableSchemaUpdateIgnoresNormalizedSelfReference(t *testing.T)
 	ctx := context.Background()
 	legacyStored := func() []*interfaces.Property {
 		return []*interfaces.Property{
-			{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+			{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
 				{FeatureName: "title_fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, RefProperty: "title"},
 			}},
 		}
@@ -278,7 +278,7 @@ func TestValidateMutableSchemaUpdateIgnoresNormalizedSelfReference(t *testing.T)
 		NormalizeSelfReferencingFeatures(current)
 		NormalizeSelfReferencingFeatures(requested)
 
-		changed, err := validateMutableSchemaUpdate(ctx, current, requested, false)
+		changed, err := validateMutableSchemaUpdate(ctx, &interfaces.Resource{Category: interfaces.ResourceCategoryFileset, SchemaDefinition: current}, requested)
 
 		require.NoError(t, err)
 		assert.False(t, changed)
@@ -289,7 +289,7 @@ func TestValidateMutableSchemaUpdateIgnoresNormalizedSelfReference(t *testing.T)
 		requested := legacyStored()
 		NormalizeSelfReferencingFeatures(requested)
 
-		changed, err := validateMutableSchemaUpdate(ctx, current, requested, false)
+		changed, err := validateMutableSchemaUpdate(ctx, &interfaces.Resource{Category: interfaces.ResourceCategoryFileset, SchemaDefinition: current}, requested)
 
 		require.NoError(t, err)
 		assert.True(t, changed, "guards the regression: a one-sided normalization clears LocalIndexName")
@@ -299,13 +299,13 @@ func TestValidateMutableSchemaUpdateIgnoresNormalizedSelfReference(t *testing.T)
 		current := legacyStored()
 		NormalizeSelfReferencingFeatures(current)
 		requested := []*interfaces.Property{
-			{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+			{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
 				{FeatureName: "title_fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
 				{FeatureName: "title_vector", FeatureType: interfaces.PropertyFeatureType_Vector},
 			}},
 		}
 
-		changed, err := validateMutableSchemaUpdate(ctx, current, requested, false)
+		changed, err := validateMutableSchemaUpdate(ctx, &interfaces.Resource{Category: interfaces.ResourceCategoryFileset, SchemaDefinition: current}, requested)
 
 		require.NoError(t, err)
 		assert.True(t, changed)
@@ -367,30 +367,31 @@ func TestMutableFeaturesEqualWithServerManagedDimension(t *testing.T) {
 func TestValidateMutableSchemaUpdateNumericRepresentations(t *testing.T) {
 	t.Run("empty stored attributes match omitted attributes", func(t *testing.T) {
 		var current, requested []*interfaces.Property
-		require.NoError(t, jsoncodec.Unmarshal([]byte(`[{"name":"id","type":"integer","features":[],"attributes":{}}]`), &current))
-		require.NoError(t, jsoncodec.Unmarshal([]byte(`[{"name":"id","type":"integer"}]`), &requested))
+		require.NoError(t, jsoncodec.Unmarshal([]byte(`[{"name":"id","original_name":"id","type":"integer","features":[],"attributes":{}}]`), &current))
+		require.NoError(t, jsoncodec.Unmarshal([]byte(`[{"name":"id","original_name":"id","type":"integer"}]`), &requested))
 
-		changed, err := validateMutableSchemaUpdate(t.Context(), current, requested, false)
+		changed, err := validateMutableSchemaUpdate(t.Context(), &interfaces.Resource{Category: interfaces.ResourceCategoryFileset, SchemaDefinition: current}, requested)
 		require.NoError(t, err)
 		assert.False(t, changed)
 		assert.NotNil(t, current[0].Attributes)
 		assert.Nil(t, requested[0].Attributes)
 	})
 
-	const schema = `[{"name":"title","type":"text","attributes":{"limit":256},"features":[{"name":"raw","feature_type":"keyword","config":{"ignore_above":256}}]}]`
+	const schema = `[{"name":"title","original_name":"title","type":"text","attributes":{"limit":256},"features":[{"name":"raw","feature_type":"keyword","config":{"ignore_above":256}}]}]`
 	var current, requested []*interfaces.Property
 	require.NoError(t, jsoncodec.Unmarshal([]byte(schema), &current))
 	require.NoError(t, jsoncodec.UnmarshalDecode(jsontext.NewDecoder(strings.NewReader(schema)), &requested))
+	res := &interfaces.Resource{Category: interfaces.ResourceCategoryFileset, SchemaDefinition: current}
 
 	t.Run("unchanged numeric values do not reject an ordinary edit or rebuild the index", func(t *testing.T) {
-		changed, err := validateMutableSchemaUpdate(context.Background(), current, requested, false)
+		changed, err := validateMutableSchemaUpdate(t.Context(), res, requested)
 		require.NoError(t, err)
 		assert.False(t, changed)
 	})
 
 	t.Run("a changed immutable attribute remains rejected", func(t *testing.T) {
 		requested[0].Attributes["limit"] = 257
-		changed, err := validateMutableSchemaUpdate(context.Background(), current, requested, false)
+		changed, err := validateMutableSchemaUpdate(t.Context(), res, requested)
 		require.Error(t, err)
 		assert.False(t, changed)
 		requested[0].Attributes["limit"] = json.Number("256")
@@ -398,7 +399,7 @@ func TestValidateMutableSchemaUpdateNumericRepresentations(t *testing.T) {
 
 	t.Run("a changed keyword config still requires an index rebuild", func(t *testing.T) {
 		requested[0].Features[0].Config["ignore_above"] = 512
-		changed, err := validateMutableSchemaUpdate(context.Background(), current, requested, false)
+		changed, err := validateMutableSchemaUpdate(t.Context(), res, requested)
 		require.NoError(t, err)
 		assert.True(t, changed)
 	})

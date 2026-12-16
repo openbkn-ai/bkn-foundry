@@ -72,7 +72,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			for _, offset := range []int{0, 1} {
 				conn, _, closed := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":3},{"key":{"0":1},"doc_count":1},{"key":{"0":2},"doc_count":2}]`, `{"0":2}`), groupedPage(`[]`, "")}, nil)
 				params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Having: &interfaces.HavingClause{Field: "count(*)", Operation: ">", Value: 0}, Sort: []*interfaces.SortField{{Field: "__value", Direction: direction}}, Paging: interfaces.PagingRequest{Offset: offset, Limit: 1}}
-				result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}}}, params)
+				result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}}}, params)
 				require.NoError(t, err)
 				want := map[string]any{"key": nil, "__value": int64(3)}
 				if direction == interfaces.ASC_DIRECTION {
@@ -97,7 +97,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 					if havingField != "" {
 						params.Having = &interfaces.HavingClause{Field: havingField, Operation: ">", Value: 0}
 					}
-					result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_String}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}, params)
+					result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_String}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}, params)
 					require.NoError(t, err)
 					want := map[string]any{"key": "A", "total": json.Number("0.3")}
 					if operation == "avg" {
@@ -157,7 +157,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 						}
 						page++
 					})
-					result, err := conn.ExecuteQuery(context.Background(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "group_key", Type: interfaces.DataType_Integer}, {Name: "measure_value", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "group_key"}}, Aggregation: &interfaces.Aggregation{Property: "measure_value", Aggr: operation, Alias: "value", AllowApproximate: allow}, Paging: interfaces.PagingRequest{Limit: 100}})
+					result, err := conn.ExecuteQuery(context.Background(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "group_key", OriginalName: "group_key", Type: interfaces.DataType_Integer}, {Name: "measure_value", OriginalName: "measure_value", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "group_key"}}, Aggregation: &interfaces.Aggregation{Property: "measure_value", Aggr: operation, Alias: "value", AllowApproximate: allow}, Paging: interfaces.PagingRequest{Limit: 100}})
 					require.NoError(t, err)
 					want := []map[string]any{{"group_key": nil, "value": json.Number(values[0])}, {"group_key": json.Number("1"), "value": json.Number(values[1])}, {"group_key": json.Number("2"), "value": json.Number(values[2])}}
 					if operation != "count" && operation != "count_distinct" {
@@ -185,7 +185,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			sources := body["aggs"].(map[string]any)["__distinct"].(map[string]any)["composite"].(map[string]any)["sources"].([]any)
 			assert.Equal(t, map[string]any{"terms": map[string]any{"field": "group_key", "missing_bucket": true}}, sources[0].(map[string]any)["0"])
 		})
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{{Name: "group_key", Type: interfaces.DataType_Integer, OriginalType: "long"}, {Name: "measure_value", Type: interfaces.DataType_Integer, OriginalType: "long"}}}, &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "group_key"}}, Aggregation: &interfaces.Aggregation{Property: "measure_value", Aggr: "count_distinct", Alias: "value", AllowApproximate: new(false)}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{{Name: "group_key", OriginalName: "group_key", Type: interfaces.DataType_Integer, OriginalType: "long"}, {Name: "measure_value", OriginalName: "measure_value", Type: interfaces.DataType_Integer, OriginalType: "long"}}}, &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "group_key"}}, Aggregation: &interfaces.Aggregation{Property: "measure_value", Aggr: "count_distinct", Alias: "value", AllowApproximate: new(false)}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"group_key": nil, "value": int64(2)}, {"group_key": json.Number("1"), "value": int64(1)}, {"group_key": json.Number("2"), "value": int64(0)}}, result.Entries)
 		assert.False(t, result.IsApproximate)
@@ -201,7 +201,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
    {"key":{"0":"","1":0},"doc_count":1},
    {"key":{"0":"NULL","1":null},"doc_count":1}
   ]`, `{"0":"NULL","1":null}`), groupedPage(`[]`, "")}, nil)
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "text", Type: interfaces.DataType_String}, {Name: "number", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "text"}, {Property: "number"}}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "text", OriginalName: "text", Type: interfaces.DataType_String}, {Name: "number", OriginalName: "number", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "text"}, {Property: "number"}}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"text": nil, "number": nil}, {"text": nil, "number": json.Number("-1")}, {"text": nil, "number": json.Number("0")}, {"text": "", "number": json.Number("0")}, {"text": "NULL", "number": nil}}, result.Entries)
 		assert.True(t, *closed)
@@ -212,7 +212,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 				groupedPage(`[{"key":{"0":null},"doc_count":3,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":1,"__vega_metric":{"value":10},"__vega_nonnull":{"value":1}}]`, `{"0":1}`),
 				groupedPage(`[{"key":{"0":2},"doc_count":1,"__vega_metric":{"value":30},"__vega_nonnull":{"value":1}},{"key":{"0":3},"doc_count":1,"__vega_metric":{"value":20},"__vega_nonnull":{"value":1}}]`, `{"0":3}`), groupedPage(`[]`, "")}, nil)
 			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}, Having: &interfaces.HavingClause{Field: "total", Operation: ">", Value: 5}, Sort: []*interfaces.SortField{{Field: sortAlias, Direction: "desc"}}, Paging: interfaces.PagingRequest{Offset: 1, Limit: 1}}
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Integer}}}, params)
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}, params)
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"key": json.Number("3"), "total": json.Number("20")}}, result.Entries)
 			assert.Equal(t, 3, *searches)
@@ -225,7 +225,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			if metric {
 				params.Aggregation = &interfaces.Aggregation{Property: "amount", Aggr: "count", Alias: "n"}
 			}
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Integer}}}, params)
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}, params)
 			require.NoError(t, err)
 			want := map[string]any{"key": nil, "__value": int64(6)}
 			if metric {
@@ -244,7 +244,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 				threshold = []any{0, 0}
 			}
 			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":1,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":2,"__vega_metric":{"value":0},"__vega_nonnull":{"value":2}}]`, `{"0":1}`), groupedPage(`[]`, "")}, nil)
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum"}, Having: &interfaces.HavingClause{Field: "__value", Operation: op, Value: threshold}})
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum"}, Having: &interfaces.HavingClause{Field: "__value", Operation: op, Value: threshold}})
 			require.NoError(t, err)
 			switch op {
 			case "==", ">=", "<=", "in", "range":
@@ -256,7 +256,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 	})
 	t.Run("empty result retains execution accuracy", func(t *testing.T) {
 		conn, _, closed := groupedQueryConnector(t, []string{groupedPage(`[]`, "")}, nil)
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "key", Aggr: "count_distinct"}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "key", Aggr: "count_distinct"}})
 		require.NoError(t, err)
 		require.NotNil(t, result.Entries)
 		assert.Empty(t, result.Entries)
@@ -268,7 +268,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		for _, input := range []any{"2026-10-19T00:00:00+08:00", "2026-10-19 00:00:00", json.Number("1792339200000"), "1792339200000"} {
 			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":1,"__vega_metric":{"value":1792339200000}},{"key":{"0":"CN"},"doc_count":1,"__vega_metric":{"value":1792339200001}}]`, `{"0":"CN"}`), groupedPage(`[]`, "")}, nil)
 			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "country"}}, Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min", Alias: "min_created"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: input}}
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "country", Type: interfaces.DataType_String}, {Name: "created", Type: interfaces.DataType_Datetime, OriginalType: "date"}}}, params)
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "country", OriginalName: "country", Type: interfaces.DataType_String}, {Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date"}}}, params)
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"country": "CN", "min_created": json.Number("1792339200001")}}, result.Entries)
 			assert.Equal(t, input, params.Having.Value)
@@ -277,7 +277,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 	t.Run("decimal HAVING uses declared scale", func(t *testing.T) {
 		for _, operation := range []string{"sum", "min", "max"} {
 			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":2,"__vega_metric":{"value":0.30000000000000004},"__vega_nonnull":{"value":2}}]`, `{"0":null}`), groupedPage(`[]`, "")}, nil)
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}, Having: &interfaces.HavingClause{Field: "__value", Operation: "==", Value: json.Number("0.30")}})
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}, Having: &interfaces.HavingClause{Field: "__value", Operation: "==", Value: json.Number("0.30")}})
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 1)
 			assert.Nil(t, result.Entries[0]["key"])
@@ -295,7 +295,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			if operation != "" {
 				params.Aggregation = &interfaces.Aggregation{Property: "amount", Aggr: operation}
 			}
-			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Integer}, {Name: "month", Type: interfaces.DataType_Datetime}, {Name: "day", Type: interfaces.DataType_Datetime}}}, params)
+			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}, {Name: "month", OriginalName: "month", Type: interfaces.DataType_Datetime}, {Name: "day", OriginalName: "day", Type: interfaces.DataType_Datetime}}}, params)
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 2)
 			assert.Nil(t, result.Entries[0]["day"])
@@ -313,8 +313,8 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 				assert.Equal(t, map[string]any{"terms": map[string]any{"field": "body.raw", "missing_bucket": true}}, source)
 			})
 			_, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
-				{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}},
-				{Name: "body_alias", OriginalType: "alias", Type: interfaces.DataType_Text, Attributes: map[string]any{"path": "body"}},
+				{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}},
+				{Name: "body_alias", OriginalName: "body_alias", OriginalType: "alias", Type: interfaces.DataType_Text, Attributes: map[string]any{"path": "body"}},
 			}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: name}}})
 			require.NoError(t, err)
 		}
@@ -331,7 +331,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			}
 			page++
 		})
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Sort: []*interfaces.SortField{{Field: "key", Direction: "desc"}}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Sort: []*interfaces.SortField{{Field: "key", Direction: "desc"}}})
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"key": json.Number("9007199254740993")}, {"key": json.Number("9007199254740992")}, {"key": nil}}, result.Entries)
 	})
@@ -341,8 +341,8 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 	t.Run("schema fields outside grouped output are rejected before source access", func(t *testing.T) {
 		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
-			{Name: "key", Type: interfaces.DataType_Integer},
-			{Name: "amount", Type: interfaces.DataType_Integer},
+			{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer},
+			{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer},
 		}}
 		for _, mode := range []string{"groups only", "explicit aggregation", "implicit count"} {
 			for _, direction := range []string{interfaces.ASC_DIRECTION, interfaces.DESC_DIRECTION} {
@@ -405,7 +405,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 						})})
 					require.NoError(t, err)
 					result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "orders",
-						&interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Integer}}},
+						&interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}},
 						&interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: tc.aggregation, Paging: interfaces.PagingRequest{Limit: 1}})
 					var invalid *interfaces.ConditionBuildError
 					require.ErrorAs(t, err, &invalid)
@@ -420,14 +420,14 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 
 	t.Run("implicit count alias cannot overwrite a group key", func(t *testing.T) {
 		conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":"value"},"doc_count":3}]`, `{"0":"value"}`), groupedPage(`[]`, "")}, nil)
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "__value", Type: interfaces.DataType_String}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "__value"}}, Having: &interfaces.HavingClause{Field: "count(*)", Operation: ">", Value: 0}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "__value", OriginalName: "__value", Type: interfaces.DataType_String}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "__value"}}, Having: &interfaces.HavingClause{Field: "count(*)", Operation: ">", Value: 0}})
 		var conflict *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conflict)
 		assert.Nil(t, result)
 	})
 
 	valid := groupedPage(`[{"key":{"0":null},"doc_count":1,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}}]`, `{"0":null}`)
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Integer}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}
 	t.Run("inexact document total is omitted", func(t *testing.T) {
 		page := strings.Replace(valid, `"relation":"eq"`, `"relation":"gte"`, 1)
 		conn, _, closed := groupedQueryConnector(t, []string{page, groupedPage(`[]`, "")}, nil)
@@ -515,7 +515,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 			pages = append(pages, groupedPage(fmt.Sprintf(`[{"key":{"0":%q},"doc_count":1}]`, key), fmt.Sprintf(`{"0":%q}`, key)))
 		}
 		conn, _, closed := groupedQueryConnector(t, pages, nil)
-		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", Type: interfaces.DataType_String}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}})
+		result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_String}}}, &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}})
 		var budget *interfaces.QueryExecutionBudgetError
 		require.ErrorAs(t, err, &budget)
 		assert.Equal(t, "group_aggregation_group_memory", budget.Budget)

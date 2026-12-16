@@ -14,9 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -210,6 +212,9 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 	}
 	switch res.Category {
 	case interfaces.ResourceCategoryDataset:
+		if err := validateDatasetPropertyNames(ctx, nil, res.SchemaDefinition, res.Builtin); err != nil {
+			return nil, err
+		}
 		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
 		if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
 			return nil, err
@@ -233,6 +238,9 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 			if err := mapFilterabilityError(ctx, rs.lim.ValidateFilterability(res.SchemaDefinition)); err != nil {
 				return nil, err
 			}
+		}
+		if err := ValidateIndexConfigKeyFields(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+			return nil, err
 		}
 		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
 			return nil, err
@@ -263,8 +271,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		}
 	}
 	if err := encodeResourceLogicFields(res); err != nil {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			verrors.VegaBackend_Resource_InternalError_CreateFailed).WithErrorDetails("failed to encode resource definition")
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError_CreateFailed).WithErrorDetails("failed to encode resource definition")
 	}
 	return res, nil
 }
@@ -861,11 +868,11 @@ func (rs *resourceService) InternalList(ctx context.Context, params interfaces.R
 func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateResourceRequest) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update resource")
 	defer span.End()
+
 	if req == nil || req.ID == "" {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID).
 			WithErrorDetails("id is required in the request body")
 	}
-
 	if err := rs.ps.CheckPermission(ctx, interfaces.PermissionResource{
 		Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 		ID:   req.ID,
@@ -920,6 +927,22 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		span.SetStatus(codes.Error, "Invalid resource update scope")
 		return err
 	}
+	validationIndexConfig := res.IndexConfig
+	if acceptsResourceIndexConfig(res.Category) && req.IndexConfig != nil {
+		validationIndexConfig = req.IndexConfig
+	}
+	var preparedAPI *interfaces.Resource
+	apiPublicFieldsChanged := false
+	if res.Category == interfaces.ResourceCategoryAPI {
+		sourceIdentifier := res.SourceIdentifier
+		preparedAPI, err = PrepareAPIResourceUpdate(ctx, res, req)
+		if err != nil {
+			return err
+		}
+		preparedAPI.SourceIdentifier = sourceIdentifier
+		validationIndexConfig = preparedAPI.IndexConfig
+		apiPublicFieldsChanged = HasAvailableLocalIndex(res) && propertyBindingsChanged(res.SchemaDefinition, preparedAPI.SchemaDefinition)
+	}
 	if req.SchemaDefinition != nil && res.Category != interfaces.ResourceCategoryLogicalView && res.Category != interfaces.ResourceCategoryAPI {
 		filterabilityEnabled := false
 		for _, property := range req.SchemaDefinition {
@@ -962,7 +985,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 	// could diverge even though this is not a user-requested schema change.
 	legacyDatasetVectorDimensions := res.Category == interfaces.ResourceCategoryDataset &&
 		hasMissingVectorFeatureDimensions(res.SchemaDefinition)
-	if buildRelevantChanged {
+	if buildRelevantChanged || apiPublicFieldsChanged {
 		if err := rs.rejectResourceOperationWhenActiveBuildTask(ctx, res.ID, true); err != nil {
 			span.SetStatus(codes.Error, "Resource has active build task")
 			return err
@@ -1006,23 +1029,14 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 
 	switch res.Category {
 	case interfaces.ResourceCategoryAPI:
-		sourceIdentifier := res.SourceIdentifier
-		res, err = PrepareAPIResourceUpdate(ctx, res, req)
-		if err != nil {
-			return err
-		}
-		res.SourceIdentifier = sourceIdentifier
+		res = preparedAPI
 	case interfaces.ResourceCategoryLogicalView:
 		res.SchemaDefinition = prepared.SchemaDefinition
 		res.LogicalType = prepared.LogicalType
 		res.LogicalViewDefinition = prepared.Definition
 		res.SourceMetadata = prepared.SourceMetadata
 	default:
-		res.SchemaDefinition = applyMutableSchemaFields(
-			res.SchemaDefinition,
-			req.SchemaDefinition,
-			res.Category == interfaces.ResourceCategoryDataset,
-		)
+		res.SchemaDefinition = applyMutableSchemaFields(res.SchemaDefinition, req.SchemaDefinition, res.Category)
 	}
 	if updateIndexConfig {
 		res.IndexConfig = req.IndexConfig
@@ -1048,7 +1062,14 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 	}
 	// 逻辑视图的准备流程已检查源字段特性，视图本身无需校验本地索引配置。
 	if res.Category != interfaces.ResourceCategoryLogicalView {
-		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
+		// Table 或原生 Index 重扫后可能有待修复的索引键，可先保存 Schema 和资源元数据。
+		physicalSchema := res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryIndex
+		if !physicalSchema || updateIndexConfig {
+			if err := ValidateIndexConfigKeyFields(ctx, res.SchemaDefinition, validationIndexConfig); err != nil {
+				return err
+			}
+		}
+		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, validationIndexConfig, res.Category); err != nil {
 			return err
 		}
 		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
@@ -1141,7 +1162,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 	nextIndexStatus := res.LocalIndexStatus
 	if HasAvailableLocalIndex(res) {
 		switch {
-		case buildRelevantChanged && previousFingerprint != currentFingerprint:
+		case apiPublicFieldsChanged || buildRelevantChanged && previousFingerprint != currentFingerprint:
 			nextIndexStatus = interfaces.ResourceLocalIndexStatusStale
 		case res.Category == interfaces.ResourceCategoryTable && primaryKeysChanged:
 			nextIndexStatus = interfaces.ResourceLocalIndexStatusReadOnly
@@ -1542,6 +1563,155 @@ func (rs *resourceService) InternalUpdateSemanticMetadata(ctx context.Context,
 	return nil
 }
 
+// The discovery field naming function is licensed under the OpenBKN License.
+// See LICENSE-OPENBKN.txt in the project root.
+
+// ResolvePublicPropertyNames assigns a public name to each original name.
+// Saved source and system names take precedence over newly discovered names.
+func ResolvePublicPropertyNames(originalNames []string, savedFields map[string]*interfaces.Property) map[string]string {
+	savedNames, reservedNames := savedPropertyNamesAndReferences(originalNames, savedFields)
+	return resolvePublicPropertyNames(originalNames, savedNames, reservedNames)
+}
+
+// ResolveTablePublicPropertyNames 为 Table 重扫保留索引键已知的别名绑定。
+func ResolveTablePublicPropertyNames(originalNames []string, savedFields map[string]*interfaces.Property, indexConfig *interfaces.ResourceIndexConfig) map[string]string {
+	savedNames, reservedNames := savedPropertyNamesAndReferences(originalNames, savedFields)
+	if indexConfig != nil {
+		// 仅预留上一份 Schema 中的异名绑定，普通列同名恢复时沿用原始名。
+		for originalName, field := range savedFields {
+			if field == nil || field.Name == originalName || !isDiscoveredPropertyName(field.Name, originalName) {
+				continue
+			}
+			if slices.Contains(indexConfig.PrimaryKeyFields, field.Name) || slices.Contains(indexConfig.IncrementalFields, field.Name) {
+				reservedNames[field.Name] = struct{}{}
+			}
+		}
+	}
+	return resolvePublicPropertyNames(originalNames, savedNames, reservedNames)
+}
+
+// ResolveIndexPublicPropertyNames also reserves object names from the source mapping.
+func ResolveIndexPublicPropertyNames(originalNames []string, savedFields map[string]*interfaces.Property, objectFields []string) map[string]string {
+	savedNames, reservedNames := savedPropertyNamesAndReferences(originalNames, savedFields)
+	objectNames := indexObjectNameSet(originalNames, objectFields)
+	for originalName, name := range savedNames {
+		if _, isObject := objectNames[name]; name != originalName && isObject {
+			delete(savedNames, originalName)
+		}
+	}
+	// A source field can publish under its own name even if that name also denotes an object.
+	for _, originalName := range originalNames {
+		delete(objectNames, originalName)
+	}
+	maps.Copy(reservedNames, objectNames)
+	return resolvePublicPropertyNames(originalNames, savedNames, reservedNames)
+}
+
+func savedPropertyNamesAndReferences(originalNames []string, savedFields map[string]*interfaces.Property) (map[string]string, map[string]struct{}) {
+	savedNames := make(map[string]string, len(savedFields))
+	reservedNames := make(map[string]struct{})
+	for _, originalName := range originalNames {
+		field := savedFields[originalName]
+		if field == nil {
+			continue
+		}
+		if isDiscoveredPropertyName(field.Name, originalName) {
+			savedNames[originalName] = field.Name
+		}
+		for _, feature := range field.Features {
+			if feature.RefProperty != "" {
+				reservedNames[feature.RefProperty] = struct{}{}
+			}
+		}
+	}
+	return savedNames, reservedNames
+}
+
+func resolvePublicPropertyNames(originalNames []string, savedNames map[string]string, reservedNames map[string]struct{}) map[string]string {
+	names := make(map[string]string, len(originalNames))
+	used := make(map[string]bool, len(originalNames)+len(reservedNames))
+	for _, originalName := range originalNames {
+		name := savedNames[originalName]
+		if name == "" || used[name] {
+			continue
+		}
+		names[originalName] = name
+		used[name] = true
+	}
+	for name := range reservedNames {
+		used[name] = true
+	}
+	for _, originalName := range originalNames {
+		if names[originalName] == "" && originalName != "" && !used[originalName] && !interfaces.IsReservedPublicFieldName(originalName) {
+			names[originalName] = originalName
+		}
+		// Generated names must also avoid originals whose public names differ.
+		used[originalName] = true
+	}
+	for i, originalName := range originalNames {
+		if names[originalName] != "" {
+			continue
+		}
+		stem := generatedPropertyNameStem(originalName)
+		if stem == "" {
+			stem = "column_" + strconv.Itoa(i+1)
+		}
+		name := generatedPropertyName(stem, 0)
+		for sequence := 2; used[name]; sequence++ {
+			name = generatedPropertyName(stem, sequence)
+		}
+		names[originalName] = name
+		used[name] = true
+	}
+	return names
+}
+
+func generatedPropertyNameStem(originalName string) string {
+	normalized := interfaces.ReplaceUnsupportedPublicFieldNameCharacters(originalName)
+	stem := strings.TrimLeft(normalized, "_")
+	if stem != "" && (strings.HasPrefix(normalized, "_") || (stem[0] >= '0' && stem[0] <= '9')) {
+		return "field_" + stem
+	}
+	return stem
+}
+
+func generatedPropertyName(stem string, sequence int) string {
+	suffix := ""
+	if sequence > 0 {
+		suffix = "_" + strconv.Itoa(sequence)
+	}
+	return stem[:min(len(stem), interfaces.MaxLength_PropertyName-len(suffix))] + suffix
+}
+
+func isDiscoveredPropertyName(name, originalName string) bool {
+	if name == "" || interfaces.IsReservedPublicFieldName(name) {
+		return false
+	}
+	if name == originalName {
+		return true
+	}
+	stem := generatedPropertyNameStem(originalName)
+	if stem == "" {
+		// A source name without usable characters is assigned column_<ordinal>.
+		ordinalAndSuffix, ok := strings.CutPrefix(name, "column_")
+		ordinalText, _, _ := strings.Cut(ordinalAndSuffix, "_")
+		ordinal, err := strconv.Atoi(ordinalText)
+		if !ok || err != nil || ordinal < 1 || strconv.Itoa(ordinal) != ordinalText {
+			return false
+		}
+		stem = "column_" + ordinalText
+	}
+	if name == generatedPropertyName(stem, 0) {
+		return true
+	}
+	separator := strings.LastIndexByte(name, '_')
+	if separator < 0 {
+		return false
+	}
+	sequence, err := strconv.Atoi(name[separator+1:])
+	return err == nil && sequence >= 2 && name == generatedPropertyName(stem, sequence)
+}
+
 func (rs *resourceService) InternalUpdateDiscoveryMetadata(ctx context.Context,
 	tx *sql.Tx, res *interfaces.Resource, expectedUpdateTime int64) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "ResourceService.InternalUpdateDiscoveryMetadata")
@@ -1584,10 +1754,23 @@ func (rs *resourceService) InternalUpdateDiscoveryMetadata(ctx context.Context,
 	}
 	storedProperties := make(map[string]*interfaces.Property, len(current.SchemaDefinition))
 	for _, property := range current.SchemaDefinition {
-		storedProperties[property.Name] = property
+		if property == nil {
+			continue
+		}
+		binding := property.OriginalName
+		if binding == "" && current.Category == interfaces.ResourceCategoryFileset {
+			// Fileset discovery uses the source column name as the public name.
+			binding = property.Name
+		}
+		if binding != "" {
+			storedProperties[binding] = property
+		}
 	}
 	for _, property := range res.SchemaDefinition {
-		if stored, exists := storedProperties[property.Name]; exists && stored.Filterable != nil {
+		if property == nil {
+			continue
+		}
+		if stored := storedProperties[property.OriginalName]; stored != nil && stored.Filterable != nil {
 			property.Filterable = stored.Filterable
 		}
 		property.SetDefaultFilterable()
@@ -1760,6 +1943,25 @@ func (rs *resourceService) rejectResourceOperationWhenActiveDiscoverTask(ctx con
 	return nil
 }
 
+// The property binding comparison is licensed under the OpenBKN License.
+// See LICENSE-OPENBKN.txt in the project root.
+
+func propertyBindingsChanged(currentSch, preparedSch []*interfaces.Property) bool {
+	if len(currentSch) != len(preparedSch) {
+		return true
+	}
+	names := make(map[string]string, len(currentSch))
+	for _, currentProp := range currentSch {
+		names[currentProp.Name] = currentProp.OriginalName
+	}
+	for _, preparedProp := range preparedSch {
+		if names[preparedProp.Name] != preparedProp.OriginalName {
+			return true
+		}
+	}
+	return false
+}
+
 func (rs *resourceService) validateResourceUpdateScope(ctx context.Context, res *interfaces.Resource,
 	req *interfaces.UpdateResourceRequest) (bool, *interfaces.PreparedLogicalView, error) {
 	if res.Category == interfaces.ResourceCategoryAPI {
@@ -1786,24 +1988,21 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context, res 
 	if req.SchemaDefinition == nil {
 		return indexConfigChanged, nil, nil
 	}
+	if res.Category == interfaces.ResourceCategoryDataset {
+		if err := validateDatasetPropertyNames(ctx, res.SchemaDefinition, req.SchemaDefinition, res.Builtin); err != nil {
+			return false, nil, err
+		}
+	}
 	// A stored legacy schema can contain a self-referencing ref_property written by the platform before
 	// migration. The request was normalized at ingress; normalize both sides before comparison so an
 	// ordinary edit without schema changes is not classified as a build-related change.
 	NormalizeSelfReferencingFeatures(res.SchemaDefinition)
-	schemaChanged, err := validateMutableSchemaUpdate(
-		ctx,
-		res.SchemaDefinition,
-		req.SchemaDefinition,
-		res.Category == interfaces.ResourceCategoryDataset,
-	)
+	schemaChanged, err := validateMutableSchemaUpdate(ctx, res, req.SchemaDefinition)
 	return schemaChanged || indexConfigChanged, nil, err
 }
 
 func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema []*interfaces.Property,
 	indexConfig *interfaces.ResourceIndexConfig, category string) error {
-	if err := ValidateIndexConfigKeyFields(ctx, schema, indexConfig); err != nil {
-		return err
-	}
 	defaultEmbeddingModelID := ""
 	if indexConfig != nil {
 		defaultEmbeddingModelID = strings.TrimSpace(indexConfig.DefaultEmbeddingModel)
@@ -1968,16 +2167,13 @@ func ValidateIndexConfigKeyFields(ctx context.Context, schema []*interfaces.Prop
 	for _, field := range indexConfig.PrimaryKeyFields {
 		prop, exists := schemaFields[field]
 		if !exists {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-				verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q is not in the resource schema", field))
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q is not in the resource schema", field))
 		}
 		if _, duplicate := primaryKeys[field]; duplicate {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-				verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields contains duplicate field %q", field))
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields contains duplicate field %q", field))
 		}
 		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
-				verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q has unsupported type %q", field, prop.Type))
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q has unsupported type %q", field, prop.Type))
 		}
 		primaryKeys[field] = struct{}{}
 	}
@@ -2090,6 +2286,7 @@ func validateDatasetVectorOutputs(ctx context.Context, schema []*interfaces.Prop
 	if err := validateLocalIndexVectorOutputs(ctx, schema); err != nil {
 		return err
 	}
+	parents := datasetObjectNames(schema)
 	for _, property := range schema {
 		for _, feature := range property.Features {
 			// HTTP validation rejects this already. Keep the Dataset business
@@ -2098,12 +2295,22 @@ func validateDatasetVectorOutputs(ctx context.Context, schema []*interfaces.Prop
 			if feature.RefProperty != "" {
 				return unsupportedResourceUpdateError(ctx, "dataset does not support ref_property")
 			}
+			if feature.FeatureType == interfaces.PropertyFeatureType_Vector &&
+				(property.Type == interfaces.DataType_String || property.Type == interfaces.DataType_Text) {
+				generated := local_index.VectorFieldName(property.Name)
+				if _, isParent := parents[generated]; isParent {
+					return invalidPropertyNameError(ctx, generated, "generated vector field cannot be the parent of a declared field")
+				}
+			}
 		}
 	}
 	return nil
 }
 
-func validateMutableSchemaUpdate(ctx context.Context, current []*interfaces.Property, requested []*interfaces.Property, allowPropertyAdditions bool) (bool, error) {
+func validateMutableSchemaUpdate(ctx context.Context, res *interfaces.Resource, requested []*interfaces.Property) (bool, error) {
+	current, category := res.SchemaDefinition, res.Category
+	allowPropertyAdditions := category == interfaces.ResourceCategoryDataset
+	physicalSchema := category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryIndex
 	if !allowPropertyAdditions && len(current) != len(requested) {
 		return false, unsupportedResourceUpdateError(ctx, "schema_definition can only update field display_name, description, filterable, and features")
 	}
@@ -2111,31 +2318,60 @@ func validateMutableSchemaUpdate(ctx context.Context, current []*interfaces.Prop
 		return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot remove or rename fields")
 	}
 
-	currentByName := make(map[string]*interfaces.Property, len(current))
+	currentByBinding := make(map[string]*interfaces.Property, len(current))
 	for _, prop := range current {
-		if prop.Name == "" {
+		if prop == nil || prop.Name == "" {
 			return false, unsupportedResourceUpdateError(ctx, "current schema_definition contains an invalid field")
 		}
-		currentByName[prop.Name] = prop
+		binding := prop.OriginalName
+		if binding == "" {
+			return false, invalidPropertyNameError(ctx, prop.Name, "saved field is missing original_name; rediscover the resource")
+		}
+		if currentByBinding[binding] != nil {
+			return false, invalidPropertyNameError(ctx, prop.Name, "source binding is ambiguous")
+		}
+		currentByBinding[binding] = prop
 	}
 
 	schemaChanged := false
-	seen := make(map[string]struct{}, len(requested))
+	seenNames := make(map[string]struct{}, len(requested))
+	seenBindings := make(map[string]struct{}, len(requested))
 	for _, requestedProp := range requested {
-		if requestedProp.Name == "" {
+		if requestedProp == nil || requestedProp.Name == "" {
 			return false, unsupportedResourceUpdateError(ctx, "schema_definition contains an invalid field")
 		}
-		if _, dup := seen[requestedProp.Name]; dup {
-			return false, unsupportedResourceUpdateError(ctx, "schema_definition contains duplicate fields")
+		if _, dup := seenNames[requestedProp.Name]; dup {
+			return false, invalidPropertyNameError(ctx, requestedProp.Name, "duplicate public name")
 		}
-		seen[requestedProp.Name] = struct{}{}
-		currentProp, ok := currentByName[requestedProp.Name]
+		seenNames[requestedProp.Name] = struct{}{}
+		binding := requestedProp.OriginalName
+		if binding == "" {
+			return false, invalidPropertyNameError(ctx, requestedProp.Name, "original_name is required")
+		}
+		if _, dup := seenBindings[binding]; dup {
+			return false, invalidPropertyNameError(ctx, requestedProp.Name, "duplicate source binding")
+		}
+		seenBindings[binding] = struct{}{}
+		currentProp, ok := currentByBinding[binding]
 		if !ok {
 			if !allowPropertyAdditions {
+				if physicalSchema {
+					return false, invalidPropertyNameError(ctx, requestedProp.Name, "source binding is not in the current schema")
+				}
 				return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot add, remove, or rename fields")
 			}
 			schemaChanged = true
 			continue
+		}
+
+		if physicalSchema && !isDiscoveredPropertyName(currentProp.Name, binding) {
+			return false, invalidPropertyNameError(ctx, currentProp.Name, "saved public name does not match the discovery naming rules; rediscover the resource")
+		}
+		if category == interfaces.ResourceCategoryFileset && currentProp.Name != binding {
+			return false, invalidPropertyNameError(ctx, currentProp.Name, "saved public name must match original_name; rediscover the resource")
+		}
+		if requestedProp.Name != currentProp.Name {
+			return false, invalidPropertyNameError(ctx, requestedProp.Name, "saved public name cannot be changed")
 		}
 
 		currentComparable := *currentProp
@@ -2155,9 +2391,9 @@ func validateMutableSchemaUpdate(ctx context.Context, current []*interfaces.Prop
 			schemaChanged = true
 		}
 	}
-	for name := range currentByName {
-		if _, ok := seen[name]; !ok {
-			return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot remove or rename fields")
+	for binding := range currentByBinding {
+		if _, ok := seenBindings[binding]; !ok {
+			return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot remove fields or change their source bindings")
 		}
 	}
 	return schemaChanged, nil
@@ -2228,23 +2464,35 @@ func InitializeJSONIndexAttributes(schema []*interfaces.Property) {
 	}
 }
 
-func applyMutableSchemaFields(current []*interfaces.Property, requested []*interfaces.Property, allowPropertyAdditions bool) []*interfaces.Property {
+func datasetObjectNames(schema []*interfaces.Property) map[string]struct{} {
+	parents := make(map[string]struct{})
+	for _, prop := range schema {
+		name := prop.Name
+		for dot := strings.LastIndexByte(name, '.'); dot > 0; dot = strings.LastIndexByte(name, '.') {
+			name = name[:dot]
+			parents[name] = struct{}{}
+		}
+	}
+	return parents
+}
+
+func applyMutableSchemaFields(current, requested []*interfaces.Property, category string) []*interfaces.Property {
 	if requested == nil {
 		return current
 	}
-	currentByName := make(map[string]*interfaces.Property, len(current))
+	currentByBinding := make(map[string]*interfaces.Property, len(current))
 	for _, prop := range current {
-		currentByName[prop.Name] = prop
+		currentByBinding[prop.OriginalName] = prop
 	}
 	for _, requestedProp := range requested {
-		if currentProp, ok := currentByName[requestedProp.Name]; ok {
+		if currentProp, ok := currentByBinding[requestedProp.OriginalName]; ok {
 			currentProp.DisplayName = requestedProp.DisplayName
 			currentProp.Description = requestedProp.Description
 			currentProp.Filterable = requestedProp.Filterable
 			currentProp.Features = requestedProp.Features
 			continue
 		}
-		if allowPropertyAdditions {
+		if category == interfaces.ResourceCategoryDataset {
 			InitializeJSONIndexAttributes([]*interfaces.Property{requestedProp})
 			current = append(current, requestedProp)
 		}

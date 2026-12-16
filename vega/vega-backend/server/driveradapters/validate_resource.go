@@ -40,8 +40,9 @@ func ValidateCreateResourceRequest(ctx context.Context, req *interfaces.CreateRe
 	return nil
 }
 
-// ValidateUpdateResourceRequest validates the path and the editable Resource metadata.
-func ValidateUpdateResourceRequest(ctx context.Context, req *interfaces.UpdateResourceRequest, pathID string) error {
+// ValidateUpdateResourceRequest 校验更新目标、基础字段和乐观锁版本。
+// 依赖已保存资源的 Schema 校验由资源服务执行。
+func ValidateUpdateResourceRequest(ctx context.Context, pathID string, req *interfaces.UpdateResourceRequest) error {
 	if req.ID == "" {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID).
 			WithErrorDetails("id is required in the request body")

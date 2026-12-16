@@ -63,8 +63,8 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}).
-			DoAndReturn(func(_ context.Context, indexName string, _ []*interfaces.Property, _ map[string]string) error {
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).
+			DoAndReturn(func(_ context.Context, indexName string, _ []*interfaces.Property, _ map[string]string, _ bool) error {
 				assert.Regexp(t, `^vega-dataset-[0-9a-f-]+$`, indexName)
 				return nil
 			})
@@ -79,8 +79,8 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-json"}, SchemaDefinition: []*interfaces.Property{
 			{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true, "source": "jsonb"}},
 		}}
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), gomock.Any(), map[string]string{"resource_id": "dataset-json"}).
-			DoAndReturn(func(_ context.Context, _ string, schema []*interfaces.Property, _ map[string]string) error {
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), gomock.Any(), map[string]string{"resource_id": "dataset-json"}, false).
+			DoAndReturn(func(_ context.Context, _ string, schema []*interfaces.Property, _ map[string]string, _ bool) error {
 				assert.Equal(t, map[string]any{"enabled": false, "source": "jsonb"}, schema[0].Attributes)
 				return nil
 			})
@@ -90,7 +90,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create wraps index error", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}).Return(errors.New("create failed"))
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).Return(errors.New("create failed"))
 
 		err := ds.Create(ctx, resource)
 
@@ -126,7 +126,11 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 func TestDatasetServiceDocumentOperations(t *testing.T) {
 	ctx := context.Background()
-	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1"}
+	resource := &interfaces.Resource{
+		EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
+		LocalIndexName:   "dataset-1",
+		SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String}},
+	}
 	params := &interfaces.ResourceDataQueryParams{}
 	docs := []map[string]any{{"id": 1}}
 	t.Run("delete filters use the capability of the feature target physical field", func(t *testing.T) {
@@ -488,6 +492,21 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	})
 
+	t.Run("forwards undeclared fields in single document writes", func(t *testing.T) {
+		ds, lim := newDatasetServiceMock(t)
+		input := map[string]any{"title": "one", "extra": true}
+		lim.EXPECT().CreateDocuments(gomock.Any(), "dataset-1", []map[string]any{input}).
+			Return([]string{"doc-1"}, nil)
+		lim.EXPECT().IndexDocuments(gomock.Any(), "dataset-1", []interfaces.DocumentWrite{
+			{ID: "doc-1", Document: input},
+		}).Return([]interfaces.DocumentWriteResult{{ID: "doc-1", Status: http.StatusOK}}, nil)
+
+		id, err := ds.CreateDocument(ctx, resource, input)
+		require.NoError(t, err)
+		assert.Equal(t, "doc-1", id)
+		require.NoError(t, ds.ReplaceDocument(ctx, resource, "doc-1", input))
+	})
+
 	t.Run("requires data_write permission for document mutations", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := newDatasetLocalIndexManagerMock(ctrl)
@@ -767,11 +786,37 @@ func assertHTTPError(t *testing.T, err error) {
 
 func TestDatasetServiceBulkReplaceDocuments(t *testing.T) {
 	ctx := context.Background()
+	t.Run("forwards undeclared fields and preserves per-document mapping errors", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		lim := newDatasetLocalIndexManagerMock(ctrl)
+		ds := &datasetService{lim: lim}
+		resource := &interfaces.Resource{LocalIndexName: "index"}
+		expected := []interfaces.DocumentWriteResult{
+			{ID: "valid", Status: http.StatusCreated},
+			{ID: "invalid", Status: http.StatusBadRequest, ErrorCode: interfaces.DocumentInvalid},
+		}
+		lim.EXPECT().IndexDocuments(ctx, "index", []interfaces.DocumentWrite{
+			{ID: "valid", Document: map[string]any{"extra": 1}},
+			{ID: "invalid", Document: map[string]any{"extra": "text"}},
+		}).Return(expected, nil)
+		results, err := ds.BulkReplaceDocuments(ctx, resource, []map[string]any{
+			{"_id": "valid", "extra": 1},
+			{"_id": "invalid", "extra": "text"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, expected, results)
+	})
+
 	t.Run("uses supplied resource and preserves individual results", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := newDatasetLocalIndexManagerMock(ctrl)
 		ds := &datasetService{lim: lim}
-		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset, LocalIndexName: "index"}
+		resource := &interfaces.Resource{
+			EntityMetadata:   interfaces.EntityMetadata{ID: "dataset"},
+			Category:         interfaces.ResourceCategoryDataset,
+			LocalIndexName:   "index",
+			SchemaDefinition: []*interfaces.Property{{Name: "new", Type: interfaces.DataType_String}},
+		}
 
 		input := []map[string]any{
 			{"_id": "ok", "new": "value"},
@@ -932,7 +977,11 @@ func TestDatasetServiceReplaceDocumentChecksIndexResults(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			rs := vmock.NewMockResourceService(ctrl)
 			lim := newDatasetLocalIndexManagerMock(ctrl)
-			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, LocalIndexName: "index"}
+			resource := &interfaces.Resource{
+				EntityMetadata:   interfaces.EntityMetadata{ID: "dataset"},
+				LocalIndexName:   "index",
+				SchemaDefinition: []*interfaces.Property{{Name: "content", Type: interfaces.DataType_String}},
+			}
 			rs.EXPECT().CheckResourcePermission(gomock.Any(), "dataset", interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil)
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: "doc", Document: map[string]any{"content": "hello"}}}).Return(tc.results, tc.err)
 			err := (&datasetService{rs: rs, lim: lim}).ReplaceDocument(context.Background(), resource, "doc", map[string]any{"content": "hello"})

@@ -362,7 +362,7 @@ func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 		return
 	}
 
-	if err := ValidateUpdateResourceRequest(ctx, &req, id); err != nil {
+	if err := ValidateUpdateResourceRequest(ctx, id, &req); err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
 		oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 		rest.ReplyError(c, httpErr)

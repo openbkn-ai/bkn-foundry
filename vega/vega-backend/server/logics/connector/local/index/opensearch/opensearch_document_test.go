@@ -62,7 +62,7 @@ func TestDeleteDocumentsByQueryUsesTheFilterCondition(t *testing.T) {
 
 	client, err := newTestOpenSearchClient(t, opensearch.Config{Addresses: []string{server.URL}})
 	require.NoError(t, err)
-	schema := []*interfaces.Property{{Name: "kind", Type: interfaces.DataType_String}}
+	schema := []*interfaces.Property{{Name: "kind", OriginalName: "kind", Type: interfaces.DataType_String}}
 	condition, err := filter_condition.NewFilterCondition(context.Background(), &interfaces.FilterCondCfg{
 		Field:     "kind",
 		Operation: filter_condition.OperationEqual2,
@@ -486,7 +486,7 @@ func TestOpenSearchConnectorDeleteDocumentsByQuery(t *testing.T) {
 				}),
 			})
 			require.NoError(t, err)
-			schema := []*interfaces.Property{{Name: "kind", Type: interfaces.DataType_String}}
+			schema := []*interfaces.Property{{Name: "kind", OriginalName: "kind", Type: interfaces.DataType_String}}
 			condition, err := filter_condition.NewFilterCondition(context.Background(), &interfaces.FilterCondCfg{Field: "kind", Operation: filter_condition.OperationEqual2, ValueFrom: interfaces.ValueFrom_Const, Value: "remove"}, map[string]*interfaces.Property{"kind": schema[0]})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}

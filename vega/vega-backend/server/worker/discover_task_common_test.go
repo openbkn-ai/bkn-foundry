@@ -63,6 +63,39 @@ func TestDiscoverStatusAfterEnrich(t *testing.T) {
 	}
 }
 
+func TestDiscoverStatusForSourceSchema(t *testing.T) {
+	id := &interfaces.Property{Name: "public_id", OriginalName: "id", OriginalType: "integer", Type: interfaces.DataType_Integer}
+	title := &interfaces.Property{Name: "title", OriginalName: "title", OriginalType: "text", Type: interfaces.DataType_Text}
+	previous := propertiesByOriginalName([]*interfaces.Property{id, title})
+
+	newLabel := *id
+	newLabel.Name, newLabel.DisplayName, newLabel.Description = "id_alias", "ID", "Business ID"
+	newBinding := *id
+	newBinding.OriginalName = "order_id"
+	newNativeType := *id
+	newNativeType.OriginalType = "bigint"
+	newMappedType := *id
+	newMappedType.Type = interfaces.DataType_String
+	newField := &interfaces.Property{OriginalName: "extra", Type: interfaces.DataType_String}
+
+	for _, tc := range []struct {
+		name   string
+		fields []*interfaces.Property
+		want   string
+	}{
+		{"reordered and relabeled", []*interfaces.Property{title, &newLabel}, interfaces.DiscoverStatusUnchanged},
+		{"added field", []*interfaces.Property{id, title, newField}, interfaces.DiscoverStatusUpdated},
+		{"removed field", []*interfaces.Property{id}, interfaces.DiscoverStatusUpdated},
+		{"renamed source", []*interfaces.Property{&newBinding, title}, interfaces.DiscoverStatusUpdated},
+		{"changed native type with the same mapped type", []*interfaces.Property{&newNativeType, title}, interfaces.DiscoverStatusUpdated},
+		{"changed mapped type", []*interfaces.Property{&newMappedType, title}, interfaces.DiscoverStatusUpdated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, discoverStatusForSourceSchema(previous, tc.fields))
+		})
+	}
+}
+
 func TestSourceSnapshotHashIgnoresIndependentStatistics(t *testing.T) {
 	count, countTime := int64(42), int64(100)
 	resource := &interfaces.Resource{RowCount: &count, RowCountTime: &countTime,

@@ -456,7 +456,7 @@ func TestLocalIndexManagerDelegatesToIndexConnector(t *testing.T) {
 			"id": map[string]any{"type": "long"},
 		}
 
-		connector.EXPECT().CreateIndex(ctx, "idx", properties, nil).Return(nil)
+		connector.EXPECT().CreateIndex(ctx, "idx", properties, nil, true).Return(nil)
 		connector.EXPECT().UpdateIndex(ctx, "idx", properties).Return(nil)
 		connector.EXPECT().DeleteIndex(ctx, "idx").Return(nil)
 		connector.EXPECT().CheckIndexExist(ctx, "idx").Return(true, nil)
@@ -470,7 +470,7 @@ func TestLocalIndexManagerDelegatesToIndexConnector(t *testing.T) {
 		connector.EXPECT().DeleteDocument(ctx, "idx", "doc-1").Return(nil)
 		connector.EXPECT().DeleteDocuments(ctx, "idx", []string{"doc-1", "doc-2"}).Return(nil)
 
-		require.NoError(t, manager.CreateIndex(ctx, "idx", schema, nil))
+		require.NoError(t, manager.CreateIndex(ctx, "idx", schema, nil, true))
 		require.NoError(t, manager.UpdateIndex(ctx, "idx", schema))
 		require.NoError(t, manager.DeleteIndex(ctx, "idx"))
 

@@ -1432,8 +1432,8 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				indexes := mock_interfaces.NewMockLocalIndexManager(ctrl)
 				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 				resources := mock_interfaces.NewMockResourceService(ctrl)
-				published := &interfaces.Property{Name: "published", Type: interfaces.DataType_Text, Filterable: new(false)}
-				hidden := &interfaces.Property{Name: "hidden", Type: interfaces.DataType_Text, Filterable: new(false)}
+				published := &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_Text, Filterable: new(false)}
+				hidden := &interfaces.Property{Name: "hidden", OriginalName: "hidden", Type: interfaces.DataType_Text, Filterable: new(false)}
 				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 					Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					SchemaDefinition: []*interfaces.Property{published, hidden}}

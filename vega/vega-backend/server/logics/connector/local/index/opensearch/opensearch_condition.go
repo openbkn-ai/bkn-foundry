@@ -180,7 +180,7 @@ func fulltextFieldName(prop *interfaces.Property) string {
 	if prop == nil {
 		return ""
 	}
-	fieldName := propertyPhysicalFieldName(prop)
+	fieldName := prop.OriginalName
 	if prop.Type == interfaces.DataType_String {
 		for _, f := range prop.Features {
 			if f.FeatureType == interfaces.PropertyFeatureType_Fulltext {
@@ -189,16 +189,6 @@ func fulltextFieldName(prop *interfaces.Property) string {
 		}
 	}
 	return fieldName
-}
-
-func propertyPhysicalFieldName(prop *interfaces.Property) string {
-	if prop == nil {
-		return ""
-	}
-	if prop.OriginalName != "" {
-		return prop.OriginalName
-	}
-	return prop.Name
 }
 
 func featurePhysicalFieldName(fieldName string, configuredName string, defaultName string) string {
@@ -256,17 +246,14 @@ func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.F
 		return nil, fmt.Errorf("condition is not *filter_condition.EqualCond")
 	}
 
-	fieldName := cond.Lfield.OriginalName
-	if fieldName == "" {
-		fieldName = cond.Lfield.Name
-	}
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 			return nil, err
 		}
 		if cond.Lfield.Type == interfaces.DataType_Time {
@@ -286,8 +273,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.F
 			},
 		}, nil
 	case interfaces.ValueFrom_Field:
-		rightFieldName := propertyPhysicalFieldName(cond.Rfield)
-		rightExactField, err := c.exactMatchFieldName(rightFieldName, schemaDefinition)
+		rightOriginalName := cond.Rfield.OriginalName
+		rightExactField, err := c.exactMatchName(rightOriginalName, schemaDefinition)
 		if err != nil {
 			return nil, err
 		}
@@ -305,17 +292,14 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interface
 		return nil, fmt.Errorf("condition is not *filter_condition.NotEqualCond")
 	}
 
-	fieldName := cond.Lfield.OriginalName
-	if fieldName == "" {
-		fieldName = cond.Lfield.Name
-	}
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 			return nil, err
 		}
 		var query map[string]any
@@ -348,8 +332,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interface
 			},
 		}, nil
 	case interfaces.ValueFrom_Field:
-		rightFieldName := propertyPhysicalFieldName(cond.Rfield)
-		rightExactField, err := c.exactMatchFieldName(rightFieldName, schemaDefinition)
+		rightOriginalName := cond.Rfield.OriginalName
+		rightExactField, err := c.exactMatchName(rightOriginalName, schemaDefinition)
 		if err != nil {
 			return nil, err
 		}
@@ -369,12 +353,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionGt(condition interfaces.Filt
 
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+		return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 			"gt": cond.Value,
 		}), nil
 	case interfaces.ValueFrom_Field:
 		return fieldComparisonScript(
-			propertyPhysicalFieldName(cond.Lfield), ">", propertyPhysicalFieldName(cond.Rfield), cond.Lfield.Type, cond.Rfield.Type)
+			cond.Lfield.OriginalName, ">", cond.Rfield.OriginalName, cond.Lfield.Type, cond.Rfield.Type)
 	default:
 		return nil, interfaces.NewConditionBuildError("value_from %s is not supported", cond.Cfg.ValueFrom)
 	}
@@ -390,12 +374,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionGte(condition interfaces.Fil
 
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+		return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 			"gte": cond.Value,
 		}), nil
 	case interfaces.ValueFrom_Field:
 		return fieldComparisonScript(
-			propertyPhysicalFieldName(cond.Lfield), ">=", propertyPhysicalFieldName(cond.Rfield), cond.Lfield.Type, cond.Rfield.Type)
+			cond.Lfield.OriginalName, ">=", cond.Rfield.OriginalName, cond.Lfield.Type, cond.Rfield.Type)
 	default:
 		return nil, interfaces.NewConditionBuildError("value_from %s is not supported", cond.Cfg.ValueFrom)
 	}
@@ -411,12 +395,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionLt(condition interfaces.Filt
 
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+		return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 			"lt": cond.Value,
 		}), nil
 	case interfaces.ValueFrom_Field:
 		return fieldComparisonScript(
-			propertyPhysicalFieldName(cond.Lfield), "<", propertyPhysicalFieldName(cond.Rfield), cond.Lfield.Type, cond.Rfield.Type)
+			cond.Lfield.OriginalName, "<", cond.Rfield.OriginalName, cond.Lfield.Type, cond.Rfield.Type)
 	default:
 		return nil, interfaces.NewConditionBuildError("value_from %s is not supported", cond.Cfg.ValueFrom)
 	}
@@ -432,12 +416,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionLte(condition interfaces.Fil
 
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+		return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 			"lte": cond.Value,
 		}), nil
 	case interfaces.ValueFrom_Field:
 		return fieldComparisonScript(
-			propertyPhysicalFieldName(cond.Lfield), "<=", propertyPhysicalFieldName(cond.Rfield), cond.Lfield.Type, cond.Rfield.Type)
+			cond.Lfield.OriginalName, "<=", cond.Rfield.OriginalName, cond.Lfield.Type, cond.Rfield.Type)
 	default:
 		return nil, interfaces.NewConditionBuildError("value_from %s is not supported", cond.Cfg.ValueFrom)
 	}
@@ -485,15 +469,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionIn(condition interfaces.Filt
 		return nil, fmt.Errorf("condition is not *filter_condition.InCond")
 	}
 
-	fieldName := cond.Lfield.OriginalName
-	if fieldName == "" {
-		fieldName = cond.Lfield.Name
-	}
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 		return nil, err
 	}
 
@@ -520,15 +501,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotIn(condition interfaces.F
 		return nil, fmt.Errorf("condition is not *filter_condition.NotInCond")
 	}
 
-	fieldName := cond.Lfield.OriginalName
-	if fieldName == "" {
-		fieldName = cond.Lfield.Name
-	}
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 		return nil, err
 	}
 
@@ -567,7 +545,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionLike(condition interfaces.Fi
 	if err != nil {
 		return nil, err
 	}
-	exactField, err := c.exactMatchFieldName(propertyPhysicalFieldName(cond.Lfield), schemaDefinition)
+	exactField, err := c.exactMatchName(cond.Lfield.OriginalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +562,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotLike(condition interfaces
 	if err != nil {
 		return nil, err
 	}
-	exactField, err := c.exactMatchFieldName(propertyPhysicalFieldName(cond.Lfield), schemaDefinition)
+	exactField, err := c.exactMatchName(cond.Lfield.OriginalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -604,12 +582,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionContain(condition interfaces
 		return nil, fmt.Errorf("condition is not *filter_condition.ContainCond")
 	}
 
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 		return nil, err
 	}
 
@@ -640,12 +618,12 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotContain(condition interfa
 		return nil, fmt.Errorf("condition is not *filter_condition.NotContainCond")
 	}
 
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(fieldName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 		return nil, err
 	}
 
@@ -679,7 +657,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionRange(condition interfaces.F
 		return nil, interfaces.NewConditionBuildError("range condition requires exactly 2 values")
 	}
 
-	return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+	return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 		"gte": values[0],
 		"lte": values[1],
 	}), nil
@@ -701,10 +679,10 @@ func (c *OpenSearchConnector) ConvertFilterConditionOutRange(condition interface
 	return map[string]any{
 		"bool": map[string]any{
 			"should": []map[string]any{
-				indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+				indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 					"lt": values[0],
 				}),
-				indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+				indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 					"gt": values[1],
 				}),
 			},
@@ -894,8 +872,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionPrefix(condition interfaces.
 		return nil, fmt.Errorf("condition is not *filter_condition.PrefixCond")
 	}
 
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -916,8 +894,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotPrefix(condition interfac
 		return nil, fmt.Errorf("condition is not *filter_condition.NotPrefixCond")
 	}
 
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -947,7 +925,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionBetween(condition interfaces
 		return nil, interfaces.NewConditionBuildError("between condition requires exactly 2 values")
 	}
 
-	return indexTemporalRangeQuery(propertyPhysicalFieldName(cond.Lfield), cond.Lfield.Type, map[string]any{
+	return indexTemporalRangeQuery(cond.Lfield.OriginalName, cond.Lfield.Type, map[string]any{
 		"gte": values[0],
 		"lte": values[1],
 	}), nil
@@ -995,8 +973,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionRegex(condition interfaces.F
 		return nil, fmt.Errorf("condition is not *filter_condition.RegexCond")
 	}
 
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
-	exactField, err := c.exactMatchFieldName(fieldName, schemaDefinition)
+	originalName := cond.Lfield.OriginalName
+	exactField, err := c.exactMatchName(originalName, schemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -1064,7 +1042,7 @@ func indexBeforeQuery(cond *filter_condition.BeforeCond, now time.Time) (map[str
 	if !ok {
 		return nil, interfaces.NewConditionBuildError("before unit must be a string")
 	}
-	fieldName := propertyPhysicalFieldName(cond.Lfield)
+	fieldName := cond.Lfield.OriginalName
 	interval, ok := common.NumberAsInt64(cond.Value[0])
 	// 保持既有索引 before 条件的间隔上限。
 	if !ok || interval <= 0 || interval > math.MaxInt32 {
@@ -1255,17 +1233,17 @@ func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfac
 	}, nil
 }
 
-// exactMatchProperty 为别名查找目标字段，复用目标的 keyword 配置和校验元数据。
+// exactMatchProperty 按原始名查找属性，遇到别名时复用目标的 keyword 配置和校验元数据。
 // 别名不能指向另一个别名；目标不在 schema 中时保留原字段，由调用方保守校验。
-func exactMatchProperty(fieldName string, schemaDefinition []*interfaces.Property) *interfaces.Property {
+func exactMatchProperty(originalName string, schemaDefinition []*interfaces.Property) *interfaces.Property {
 	for _, prop := range schemaDefinition {
-		if prop == nil || propertyPhysicalFieldName(prop) != fieldName {
+		if prop == nil || prop.OriginalName != originalName {
 			continue
 		}
 		if prop.OriginalType == "alias" {
-			path, _ := prop.Attributes["path"].(string)
+			targetOriginalName, _ := prop.Attributes["path"].(string)
 			for _, target := range schemaDefinition {
-				if target != nil && target.OriginalType != "alias" && propertyPhysicalFieldName(target) == path {
+				if target != nil && target.OriginalType != "alias" && target.OriginalName == targetOriginalName {
 					return target
 				}
 			}
@@ -1275,27 +1253,26 @@ func exactMatchProperty(fieldName string, schemaDefinition []*interfaces.Propert
 	return nil
 }
 
-// exactMatchFieldName 将 text 字段或其别名路由到目标字段的 keyword 子字段。
-func (c *OpenSearchConnector) exactMatchFieldName(fieldName string, schemaDefinition []*interfaces.Property) (string, error) {
-	prop := exactMatchProperty(fieldName, schemaDefinition)
+// exactMatchName 根据原始名返回精确匹配使用的索引名称，text 类型使用目标属性的 keyword 子字段。
+func (c *OpenSearchConnector) exactMatchName(originalName string, schemaDefinition []*interfaces.Property) (string, error) {
+	prop := exactMatchProperty(originalName, schemaDefinition)
 	if prop == nil {
-		return "", interfaces.NewConditionBuildError("field %q not found in schema", fieldName)
+		return "", interfaces.NewConditionBuildError("field %q not found in schema", originalName)
 	}
-	physicalName := propertyPhysicalFieldName(prop)
 	if prop.Type != interfaces.DataType_Text {
-		return physicalName, nil
+		return prop.OriginalName, nil
 	}
 	for _, feature := range prop.Features {
 		if feature.FeatureType == interfaces.PropertyFeatureType_Keyword {
-			return featurePhysicalFieldName(physicalName, feature.FeatureName, interfaces.LocalIndexKeywordSubfieldName), nil
+			return featurePhysicalFieldName(prop.OriginalName, feature.FeatureName, interfaces.LocalIndexKeywordSubfieldName), nil
 		}
 	}
-	return "", interfaces.NewConditionBuildError("text field %s has no keyword feature; re-save the resource configuration and rebuild the local index, or use match", fieldName)
+	return "", interfaces.NewConditionBuildError("text field %s has no keyword feature; re-save the resource configuration and rebuild the local index, or use match", originalName)
 }
 
 // validateKeywordValues 使用物理字段配置校验，超限错误保留调用方请求的字段名。
-func validateKeywordValues(physicalFieldName, requestFieldName string, value any, schemaDefinition []*interfaces.Property) error {
-	prop := exactMatchProperty(physicalFieldName, schemaDefinition)
+func validateKeywordValues(originalName, requestName string, value any, schemaDefinition []*interfaces.Property) error {
+	prop := exactMatchProperty(originalName, schemaDefinition)
 	if prop == nil || (prop.Type != interfaces.DataType_String && prop.Type != interfaces.DataType_Text) {
 		return nil
 	}
@@ -1316,7 +1293,7 @@ func validateKeywordValues(physicalFieldName, requestFieldName string, value any
 			// OpenSearch compares ignore_above with Java String.length(), whose
 			// unit is UTF-16 code units rather than Unicode code points.
 			if ok && len(utf16.Encode([]rune(text))) > limit {
-				return interfaces.NewKeywordLimitError(requestFieldName, limit)
+				return interfaces.NewKeywordLimitError(requestName, limit)
 			}
 		}
 		return nil

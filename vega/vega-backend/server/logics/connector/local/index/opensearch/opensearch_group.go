@@ -56,7 +56,7 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		if alias != "" && group.Property == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		field, err := c.exactMatchFieldName(group.Property, resource.SchemaDefinition)
+		field, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}

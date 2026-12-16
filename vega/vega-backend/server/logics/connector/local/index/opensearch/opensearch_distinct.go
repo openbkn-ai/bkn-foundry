@@ -62,7 +62,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	if alias == "" {
 		alias = "__value"
 	}
-	field, err := c.exactMatchFieldName(params.Aggregation.Property, resource.SchemaDefinition)
+	field, err := c.exactMatchPublicName(params.Aggregation.Property, resource.SchemaDefinition)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if group.Property == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		groupField, err := c.exactMatchFieldName(group.Property, resource.SchemaDefinition)
+		groupField, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
@@ -481,24 +481,25 @@ func validateExactDistinctQuery(resource *interfaces.Resource, params *interface
 	for _, group := range params.GroupBy {
 		fields = append(fields, group.Property)
 	}
-	for i, field := range fields {
-		property := exactMatchProperty(field, resource.SchemaDefinition)
-		if property == nil {
-			return interfaces.NewConditionBuildError("field %q not found in schema", field)
+	for i, name := range fields {
+		publicProperty := findPropertyByName(name, resource.SchemaDefinition)
+		if publicProperty == nil {
+			return interfaces.NewConditionBuildError("field %q not found in schema", name)
 		}
+		property := exactMatchProperty(publicProperty.OriginalName, resource.SchemaDefinition)
 		scalar := interfaces.DataType_IsNumber(property.Type) || interfaces.DataType_IsString(property.Type) ||
 			interfaces.DataType_IsDate(property.Type) || property.Type == interfaces.DataType_Boolean
 		if !scalar {
-			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", field)
+			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", name)
 		}
 		var err error
 		switch resource.Category {
 		case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset:
-			err = validateManagedExactDistinctField(field, property)
+			err = validateManagedExactDistinctField(name, property)
 		case interfaces.ResourceCategoryIndex:
 			// 首项是原值去重字段；分组字段可显式选择日历间隔。
 			calendarGroup := i > 0 && params.GroupBy[i-1].CalendarInterval != ""
-			err = validateIndexExactDistinctField(field, property, resource.SchemaDefinition, calendarGroup)
+			err = validateIndexExactDistinctField(name, property, resource.SchemaDefinition, calendarGroup)
 		}
 		if err != nil {
 			return err
@@ -543,7 +544,7 @@ func validateIndexExactDistinctField(field string, property *interfaces.Property
 	}
 	for _, parent := range schema {
 		if parent != nil && (parent.OriginalType == "nested" || parent.Attributes["enabled"] == false) &&
-			strings.HasPrefix(propertyPhysicalFieldName(property), propertyPhysicalFieldName(parent)+".") {
+			strings.HasPrefix(property.OriginalName, parent.OriginalName+".") {
 			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q under its parent configuration", field)
 		}
 	}

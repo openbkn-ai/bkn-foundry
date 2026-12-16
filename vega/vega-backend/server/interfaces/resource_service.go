@@ -26,7 +26,7 @@ type ResourceService interface {
 	GetByIDs(ctx context.Context, ids []string, includeRowCount bool) ([]*Resource, error)
 	// List lists resource summaries with filters.
 	List(ctx context.Context, params ResourcesQueryParams) ([]*ResourceSummary, int64, error)
-	// Update updates a Resource.
+	// Update 按 req.ID 更新资源。
 	Update(ctx context.Context, req *UpdateResourceRequest) error
 	// SetEnabled enables or disables a Resource without changing its discovery status or metadata.
 	SetEnabled(ctx context.Context, id string, enabled bool) (*Resource, error)
@@ -70,7 +70,7 @@ type ResourceService interface {
 	InternalUpdateDiscoveryMetadata(ctx context.Context, tx *sql.Tx, res *Resource, expectedUpdateTime int64) error
 	// InternalUpdateRowCount 仅写入精确数量及时间；tx 为 nil 时直接写库，不创建、提交或回滚事务。
 	InternalUpdateRowCount(ctx context.Context, tx *sql.Tx, res *Resource, count, countTime int64) error
-	// InternalCreate creates an already-authorized res and manages its transaction and failure cleanup.
+	// InternalCreate creates an already-authorized resource and manages its transaction and failure cleanup.
 	InternalCreate(ctx context.Context, req *CreateResourceRequest) (*Resource, error)
 	// InternalUpdateStatus updates a Resource status for internal workers within a transaction.
 	InternalUpdateStatus(ctx context.Context, tx *sql.Tx, id string, status string, statusMessage string) error
