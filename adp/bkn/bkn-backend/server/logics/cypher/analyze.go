@@ -341,9 +341,21 @@ func (b *patternBuilder) addOptionalMatch(match parsing.IOC_MatchContext) error 
 	if err := b.addPattern(match.OC_Pattern()); err != nil {
 		return err
 	}
-	if written := len(b.pattern.Edges) - edgesBefore; written != 1 {
+	switch written := len(b.pattern.Edges) - edgesBefore; {
+	case written == 0:
 		return unsupportedf(match, "an OPTIONAL MATCH over anything but one relationship",
-			"an OPTIONAL MATCH may hold exactly one relationship, got %d", written)
+			"an OPTIONAL MATCH may hold exactly one relationship, got 0; write the relationship "+
+				"that ties its new node to a node an earlier clause found, as in OPTIONAL MATCH (a)-[:R]->(b)")
+	case written > 1:
+		// Name the rewrite, so whoever wrote the query -- often a model -- can
+		// fix it in one step. It is not the same query: b stays bound when
+		// no c is found, which is what a caller reaching for related rows
+		// usually wants, and the hint says so.
+		return unsupportedf(match, "an OPTIONAL MATCH over anything but one relationship",
+			"an OPTIONAL MATCH may hold exactly one relationship, got %d; write one OPTIONAL MATCH per "+
+				"relationship, each starting from a node already found, as in "+
+				"OPTIONAL MATCH (a)-[:R1]->(b) OPTIONAL MATCH (b)-[:R2]->(c), which keeps b when no c is found",
+			written)
 	}
 	switch introduced := len(b.pattern.Nodes) - nodesBefore; {
 	case introduced == 0:
