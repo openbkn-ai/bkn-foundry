@@ -222,11 +222,11 @@ class TestOperationAuditFailureReporting(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code,200)
 
     async def test_user_quota_delete_preserves_user_and_model_relationship(self):
-        from unittest.mock import AsyncMock,MagicMock
+        from unittest.mock import AsyncMock,MagicMock,call
         from starlette.responses import JSONResponse
         request=self.request(path="/api/mf-model-manager/v1/user-quota/delete")
         dao=types.SimpleNamespace(
-            get_model_name_by_quota_config_id=lambda ids:[{"f_model_name":"采购助手"}],
+            get_quota_cache_targets=lambda ids:[{"f_model_name":"采购助手","f_model_id":"model-a","f_user_id":"user-a"}],
             get_user_model_config=lambda conf_id:[{"f_id":conf_id,"f_user_id":"user-a","f_model_conf":"model-conf"}],
             get_model_config=lambda conf_id:[{"f_model_name":"采购助手"}],
             delete_user_model_quota_config_by_id_list=MagicMock())
@@ -239,6 +239,37 @@ class TestOperationAuditFailureReporting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code,200)
         self.assertEqual(published[0]["target"],{"type":"user_model_quota","id":"user-conf-a","name":"用户“李四”在模型“采购助手”的配额"})
         dao.delete_user_model_quota_config_by_id_list.assert_called_once_with(["user-conf-a"])
+        self.assertEqual(namespace["redis_util"].delete_str.await_args_list, [
+            call("dip:model-api:llm-quota:采购助手:list"),
+            call("user-a:dip:model-api:llm-quota:采购助手:list"),
+            call("user-a:dip:model-api:llm-quota:v2:model-a"),
+        ])
+
+    async def test_user_quota_upsert_invalidates_both_cache_versions(self):
+        import json
+        from unittest.mock import AsyncMock, Mock, call
+        from starlette.responses import JSONResponse
+
+        config = dict(f_model_id="model-a", f_model_name="Model A", f_billing_type=1,
+                      f_input_tokens=10, f_output_tokens=10, f_num_type="[1, 1]")
+        dao = Mock()
+        dao.get_model_config.return_value = [config]
+        dao.get_list_from_user_quota_config_by_conf_id.return_value = []
+        redis = types.SimpleNamespace(delete_str=AsyncMock())
+        namespace = self.controller_functions(
+            "model_quota_controller.py", model_quota_dao=dao, redis_util=redis, json=json,
+            num_type_list=[0, 1000], JSONResponse=JSONResponse,
+        )
+        quota = types.SimpleNamespace(model_quota_id="conf-a", user_id="user-a",
+                                      input_tokens=1, output_tokens=1, num_type=[1, 1])
+        response = await namespace["add_user_model_quota_config"](types.SimpleNamespace(list=[quota]), "admin")
+
+        self.assertEqual(response.status_code, 200)
+        dao.add_user_quota_config_by_add_list.assert_called_once_with([quota])
+        self.assertEqual(redis.delete_str.await_args_list, [
+            call("user-a:dip:model-api:llm-quota:Model A:list"),
+            call("user-a:dip:model-api:llm-quota:v2:model-a"),
+        ])
 
     async def test_quota_snapshot_uses_configuration_id_and_model_name(self):
         from unittest.mock import MagicMock

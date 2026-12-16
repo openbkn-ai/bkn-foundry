@@ -8,6 +8,7 @@ from app.utils.param_verify_utils import *
 from app.utils.reshape_utils import *
 from app.utils import log_redact, openai_error
 from sse_starlette import EventSourceResponse
+import json
 import time
 
 
@@ -30,6 +31,19 @@ def envelope_error_response(envelope, status, headers=None):
     """Convert an internal parameter, permission, or quota envelope to OpenAI format."""
     return openai_error_response(
         openai_error.from_envelope(envelope, status), status, headers)
+
+
+def _parse_cached_quota(value):
+    quota_rows = json.loads(value)
+    if quota_rows == []:
+        return quota_rows
+    if not isinstance(quota_rows, list) or len(quota_rows) != 1 or not isinstance(quota_rows[0], dict):
+        raise ValueError("Invalid quota cache structure")
+    input_tokens = quota_rows[0].get("remaining_input_tokens")
+    output_tokens = quota_rows[0].get("remaining_output_tokens")
+    if type(input_tokens) is not int or (type(output_tokens) is not int and output_tokens is not True):
+        raise ValueError("Invalid remaining token values")
+    return quota_rows
 
 
 async def used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
@@ -71,7 +85,6 @@ async def used_model_openai(request, user_id, language, func_module, trace_heade
         if res is not None and isinstance(res, (str, bytes)):
             try:
                 # Parse cached JSON without executing arbitrary expressions.
-                import json
                 if isinstance(res, bytes):
                     res = res.decode('utf-8')
                 model_info = json.loads(res)
@@ -101,7 +114,6 @@ async def used_model_openai(request, user_id, language, func_module, trace_heade
                 else:
                     return envelope_error_response(ModelFactory_DedaultModel_NotExist, 400)
             # Cache the database result as JSON.
-            import json
             await redis_util.set_str(key=cache_key, value=json.dumps(model_info), expire=60 if is_default else 3600 * 24)
     except Exception as e:
         StandLogger.error(e.args)
@@ -124,22 +136,27 @@ async def used_model_openai(request, user_id, language, func_module, trace_heade
         if not permission:
             return envelope_error_response(NotPermissionError, 403)
     if quota:
-        quota_cache_key = f"{user_id}:dip:model-api:llm-quota:{model_name}:list"
-        res = await redis_util.get_str(quota_cache_key)
-        if res is not None and isinstance(res, (str, bytes)):
+        # Version the key so older replicas can keep using their cache during an upgrade.
+        quota_cache_key = f"{user_id}:dip:model-api:llm-quota:v2:{model_id}"
+        cached_quota = await redis_util.get_str(quota_cache_key)
+        model_quota_info = None
+        if cached_quota is not None:
             try:
-                model_quota_info = eval(res)
-            except Exception as e:
-                StandLogger.warn(f"解析缓存数据失败: {str(e)}, key={quota_cache_key}, value={res}")
-                # Fall back to the database when cached quota data is invalid.
-                model_quota_info = llm_model_dao.get_quota_by_user_and_model(user_id, model_id)
-                # Refresh the quota cache.
-                await redis_util.set_str(key=quota_cache_key, value=str(model_quota_info), expire=300)
-        else:
-            # Query the database when quota data is absent or malformed.
-            model_quota_info = llm_model_dao.get_quota_by_user_and_model(user_id, model_id)
-            # Cache the quota result.
-            await redis_util.set_str(key=quota_cache_key, value=str(model_quota_info), expire=300)
+                model_quota_info = _parse_cached_quota(cached_quota)
+            except (TypeError, ValueError, RecursionError):
+                StandLogger.warn(f"Invalid LLM quota cache entry, key={quota_cache_key}")
+        if model_quota_info is None:
+            quota_rows = llm_model_dao.get_quota_by_user_and_model(user_id, model_id)
+            model_quota_info = []
+            if quota_rows:
+                quota_row = quota_rows[0]
+                output_tokens = quota_row["remaining_output_tokens"]
+                # SQL SUM can return Decimal for integral usage. Keep the shared-quota marker.
+                model_quota_info.append({
+                    "remaining_input_tokens": int(quota_row["remaining_input_tokens"]),
+                    "remaining_output_tokens": True if output_tokens is True else int(output_tokens),
+                })
+            await redis_util.set_str(key=quota_cache_key, value=json.dumps(model_quota_info), expire=300)
         if len(model_quota_info) == 0 or model_quota_info[0]["remaining_input_tokens"] <= 0 or model_quota_info[0][
             "remaining_output_tokens"] <= 0:
             error_dict = ModelQuotaControllerUserModelConfigNoLeftSpaceError.copy()
