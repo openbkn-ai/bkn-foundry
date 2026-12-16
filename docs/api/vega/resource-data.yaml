@@ -451,10 +451,12 @@ components:
             $ref: "#/components/schemas/DocumentWriteResult"
     Document:
       description: |
-        文档顶层的业务字段名须与目标 Dataset 的 `schema_definition` 中声明的字段名一致。写入时，未声明的顶层字段返回 HTTP 400
-        `VegaBackend.InvalidParameter.RequestBody`，`metadata.FieldName` 指出被拒绝的字段。
-        Dataset schema 中 string 或 text 字段的 vector Feature 允许显式写入对应的 `<field>_vector`。
-        JSON 类型字段内的对象键由文档内容决定。
+        Dataset 可以写入未在 `schema_definition` 声明的字段。索引使用 OpenSearch 的默认动态映射，
+        遇到映射类型冲突时写入失败。过滤、排序和聚合使用 Schema 及其派生字段。
+        如声明了 `metrics.cpu`，可以写入 `{"metrics":{"cpu":1}}`，查询条件使用 `metrics.cpu`。
+        默认返回完整文档，显式传入 `output_fields` 时按指定字段返回。
+        Dataset Schema 中 string 或 text 字段的 vector Feature 允许显式写入对应的 `<field>_vector`。
+        `_vector` 仅允许写入声明该字段的内置 Dataset。JSON 类型字段保留写入值。
         - `POST /resources/{id}/data`（Override=POST）创建一条文档；不得携带 `_id`。
         - `PUT /resources/{id}/data/{docid}` 如携带 `_id`，以 path 为准。
         - `PUT /resources/{id}/data` 的 entries 直接包含文档，每条必须通过 `_id` 指定文档 ID。

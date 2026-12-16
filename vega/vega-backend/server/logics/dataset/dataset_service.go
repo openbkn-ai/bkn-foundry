@@ -76,8 +76,8 @@ func (ds *datasetService) Create(ctx context.Context, res *interfaces.Resource) 
 	}
 
 	indexName := fmt.Sprintf("%s-%s", interfaces.DatasetIndexPrefix, uuid.NewV7())
-	resourcelogic.InitializeJSONIndexAttributes(res.SchemaDefinition)
-	err = ds.lim.CreateIndex(ctx, indexName, schema, map[string]string{"resource_id": res.ID})
+	resourcelogic.InitializeJSONIndexAttributes(schema)
+	err = ds.lim.CreateIndex(ctx, indexName, schema, map[string]string{"resource_id": res.ID}, false)
 	if err != nil {
 		if httpErr := query_error.DecimalIndexHTTPError(ctx, err); httpErr != nil {
 			return httpErr

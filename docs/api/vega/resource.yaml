@@ -166,8 +166,10 @@ paths:
         - `name` 在 catalog 内唯一；冲突返回 409 `VegaBackend.Resource.NameExists`。
         - 创建请求不提供 `status` 参数，服务端统一初始化为 `active`。
           请求携带该字段时，与其他未声明字段一样忽略，不参与状态初始化。
-        - `category=dataset` 必须给非空 `schema_definition`。新增字段 `name` 必须唯一且匹配
-          `^[A-Za-z][A-Za-z0-9_]{0,254}$`，`_vector` 仅允许内置 Dataset 声明。字段类型及特征也会校验。
+        - `category=dataset` 必须给非空 `schema_definition`。普通和内置 Dataset 均支持 `metrics.cpu` 这样的带点字段名。
+          `name` 必须唯一，完整名称最多 255 个字符，每段须匹配 `^[A-Za-z][A-Za-z0-9_]*$`。
+          如声明 `metrics.cpu`，`metrics` 只作为隐式对象路径使用。`_id` 和 `_score` 为保留名，
+          `_vector` 仅允许内置 Dataset 声明。字段类型及特征也会校验。
           `original_name` 省略或为空字符串时由服务端补齐为 `name`，非空且不同则返回 HTTP 400。
           `display_name` 在校验与保存前去除首尾空白；省略或去空白后为空时使用字段 `name`，
           去空白后重复则返回 400 `VegaBackend.Dataset.Duplicated.FieldDisplayName`。
@@ -617,7 +619,7 @@ paths:
         - Dataset 的已保存字段不可改名。提交完整 Schema 时，服务端将已保存和提交字段的空
           `original_name` 补齐为 `name`，非空且不同则返回 HTTP 400。
           补齐后 `name` 和 `original_name` 相同的已保存带点字段可以沿用原名。
-          新增字段使用创建时的命名规则。
+          新增字段使用创建时的命名规则。已保存的父字段和子字段可保留原有绑定。
         - Dataset 已有物理索引时，即使没有文档，也不允许通过普通更新改变已有全文字段的
           `feature.config.analyzer`；请求返回 409
           `VegaBackend.InvalidParameter.RequestBody`，错误详情标明字段并提示重建 Dataset。

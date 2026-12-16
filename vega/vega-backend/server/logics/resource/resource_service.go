@@ -2286,6 +2286,7 @@ func validateDatasetVectorOutputs(ctx context.Context, schema []*interfaces.Prop
 	if err := validateLocalIndexVectorOutputs(ctx, schema); err != nil {
 		return err
 	}
+	parents := datasetObjectNames(schema)
 	for _, property := range schema {
 		for _, feature := range property.Features {
 			// HTTP validation rejects this already. Keep the Dataset business
@@ -2293,6 +2294,13 @@ func validateDatasetVectorOutputs(ctx context.Context, schema []*interfaces.Prop
 			// HTTP adapter and call the service directly.
 			if feature.RefProperty != "" {
 				return unsupportedResourceUpdateError(ctx, "dataset does not support ref_property")
+			}
+			if feature.FeatureType == interfaces.PropertyFeatureType_Vector &&
+				(property.Type == interfaces.DataType_String || property.Type == interfaces.DataType_Text) {
+				generated := local_index.VectorFieldName(property.Name)
+				if _, isParent := parents[generated]; isParent {
+					return invalidPropertyNameError(ctx, generated, "generated vector field cannot be the parent of a declared field")
+				}
 			}
 		}
 	}
@@ -2454,6 +2462,18 @@ func InitializeJSONIndexAttributes(schema []*interfaces.Property) {
 		attributes["enabled"] = false
 		prop.Attributes = attributes
 	}
+}
+
+func datasetObjectNames(schema []*interfaces.Property) map[string]struct{} {
+	parents := make(map[string]struct{})
+	for _, prop := range schema {
+		name := prop.Name
+		for dot := strings.LastIndexByte(name, '.'); dot > 0; dot = strings.LastIndexByte(name, '.') {
+			name = name[:dot]
+			parents[name] = struct{}{}
+		}
+	}
+	return parents
 }
 
 func applyMutableSchemaFields(current, requested []*interfaces.Property, category string) []*interfaces.Property {

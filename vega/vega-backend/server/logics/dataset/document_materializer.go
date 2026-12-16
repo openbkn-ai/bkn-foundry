@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -68,10 +69,7 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 				}
 				continue
 			}
-			outputField, generated := derivedVectorField(prop, feature)
-			if !generated {
-				continue
-			}
+			outputField := local_index.VectorFieldName(prop.Name)
 			if value, exists := result[outputField]; exists {
 				// An explicit vector wins over inference, but validate it before it
 				// reaches OpenSearch.
@@ -95,33 +93,6 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 	return result, pending, nil
 }
 
-func writableDocumentFields(res *interfaces.Resource) map[string]struct{} {
-	fields := make(map[string]struct{}, len(res.SchemaDefinition)+1)
-	fields[interfaces.FieldID] = struct{}{}
-	for _, prop := range res.SchemaDefinition {
-		if prop == nil || prop.Name == interfaces.FieldVector && !res.Builtin {
-			continue
-		}
-		fields[prop.Name] = struct{}{}
-		for _, feature := range prop.Features {
-			if name, generated := derivedVectorField(prop, feature); generated {
-				fields[name] = struct{}{}
-			}
-		}
-	}
-	return fields
-}
-
-func derivedVectorField(prop *interfaces.Property, feature interfaces.PropertyFeature) (string, bool) {
-	if feature.FeatureType != interfaces.PropertyFeatureType_Vector || feature.RefProperty != "" {
-		return "", false
-	}
-	if prop.Type == interfaces.DataType_String || prop.Type == interfaces.DataType_Text {
-		return local_index.VectorFieldName(prop.Name), true
-	}
-	return "", false
-}
-
 // materializeDocuments 按模型聚合推理，任一文档失败即整体返回错误。
 func (ds *datasetService) materializeDocuments(ctx context.Context,
 	res *interfaces.Resource, documents []map[string]any) ([]interfaces.DocumentWrite, error) {
@@ -132,7 +103,6 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 	if res == nil || strings.TrimSpace(res.LocalIndexName) == "" {
 		return nil, invalidDocumentError(ctx, "dataset resource has no available local index")
 	}
-	writableFields := writableDocumentFields(res)
 	type embeddingTarget struct {
 		document int
 		pendingEmbedding
@@ -149,10 +119,13 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 				return nil, invalidDocumentError(ctx, "document id must be a non-blank valid UTF-8 string of at most 512 bytes")
 			}
 		}
-		for name := range document {
-			if _, allowed := writableFields[name]; !allowed {
-				return nil, invalidDocumentError(ctx, fmt.Sprintf("field %q is not declared as a writable field in the dataset schema", name)).
-					WithMetadata(map[string]any{"FieldName": name})
+		if _, hasVector := document[interfaces.FieldVector]; hasVector {
+			declared := res.Builtin && slices.ContainsFunc(res.SchemaDefinition, func(prop *interfaces.Property) bool {
+				return prop != nil && prop.Name == interfaces.FieldVector
+			})
+			if !declared {
+				return nil, invalidDocumentError(ctx, fmt.Sprintf("field %q must be declared in a built-in dataset", interfaces.FieldVector)).
+					WithMetadata(map[string]any{"FieldName": interfaces.FieldVector})
 			}
 		}
 		result, requests, err := prepareDocument(ctx, res, document)

@@ -277,7 +277,7 @@ func indexObjectNameSet(originalNames, objectFields []string) map[string]struct{
 // The Dataset property name validators are licensed under the OpenBKN License.
 // See LICENSE-OPENBKN.txt in the project root.
 func validateDatasetPropertyNames(ctx context.Context, current, requested []*interfaces.Property, builtin bool) error {
-	legacyDottedNames := make(map[string]struct{})
+	currentPropertiesByName := make(map[string]*interfaces.Property, len(current))
 	for _, currentProp := range current {
 		if currentProp == nil {
 			continue
@@ -285,10 +285,9 @@ func validateDatasetPropertyNames(ctx context.Context, current, requested []*int
 		if err := normalizeDatasetOriginalName(ctx, currentProp); err != nil {
 			return err
 		}
-		if strings.Contains(currentProp.Name, ".") {
-			legacyDottedNames[currentProp.Name] = struct{}{}
-		}
+		currentPropertiesByName[currentProp.Name] = currentProp
 	}
+	requestedPropertiesByName := make(map[string]*interfaces.Property, len(requested))
 	for _, requestedProp := range requested {
 		if requestedProp == nil {
 			return invalidPropertyNameError(ctx, "", "field must not be null")
@@ -296,18 +295,51 @@ func validateDatasetPropertyNames(ctx context.Context, current, requested []*int
 		if err := normalizeDatasetOriginalName(ctx, requestedProp); err != nil {
 			return err
 		}
-		switch {
-		case interfaces.IsReservedPublicFieldName(requestedProp.Name):
-			return invalidPropertyNameError(ctx, requestedProp.Name, "public name is reserved")
-		case requestedProp.Name == interfaces.FieldVector && builtin:
-			continue
-		case interfaces.IsValidCustomPublicFieldName(requestedProp.Name):
+		name := requestedProp.Name
+		requestedPropertiesByName[name] = requestedProp
+		if interfaces.IsReservedPublicFieldName(name) {
+			return invalidPropertyNameError(ctx, name, "public name is reserved")
+		}
+		if name == interfaces.FieldVector && builtin {
 			continue
 		}
-		if _, exists := legacyDottedNames[requestedProp.Name]; exists {
+		if isValidDatasetPropertyName(name) || (strings.Contains(name, ".") && currentPropertiesByName[name] != nil) {
 			continue
 		}
-		return invalidPropertyNameError(ctx, requestedProp.Name, "Dataset public name must match "+interfaces.CustomPublicFieldNamePattern)
+		return invalidPropertyNameError(ctx, name, fmt.Sprintf("Dataset field names must be at most %d characters and each dot-separated segment must match %s",
+			interfaces.MaxLength_PropertyName, interfaces.CustomPublicFieldNamePattern))
+	}
+	for _, prop := range requested {
+		if err := validateDatasetPropertyParents(ctx, prop.Name, currentPropertiesByName, requestedPropertiesByName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isValidDatasetPropertyName(name string) bool {
+	if len(name) > interfaces.MaxLength_PropertyName {
+		return false
+	}
+	for segment := range strings.SplitSeq(name, ".") {
+		if !interfaces.IsValidCustomPublicFieldName(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDatasetPropertyParents(ctx context.Context, name string, current, requested map[string]*interfaces.Property) error {
+	_, exists := current[name]
+	for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
+		parentName := name[:split]
+		if requested[parentName] == nil {
+			continue
+		}
+		if exists && current[parentName] != nil {
+			continue
+		}
+		return invalidPropertyNameError(ctx, name, fmt.Sprintf("object path %q is already declared as a field", parentName))
 	}
 	return nil
 }

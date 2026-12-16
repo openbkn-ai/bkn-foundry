@@ -151,12 +151,12 @@ func (lim *localIndexManager) GetIndexMeta(ctx context.Context, index *interface
 	return lim.lic.GetIndexMeta(ctx, index)
 }
 
-func (lim *localIndexManager) CreateIndex(ctx context.Context, indexName string, schema []*interfaces.Property, mappingMeta map[string]string) error {
+func (lim *localIndexManager) CreateIndex(ctx context.Context, indexName string, schema []*interfaces.Property, mappingMeta map[string]string, strictMapping bool) error {
 	properties, err := buildFieldMappings(schema, true)
 	if err != nil {
 		return err
 	}
-	return lim.lic.CreateIndex(ctx, indexName, properties, mappingMeta)
+	return lim.lic.CreateIndex(ctx, indexName, properties, mappingMeta, strictMapping)
 }
 
 func (lim *localIndexManager) UpdateIndex(ctx context.Context, indexName string, schema []*interfaces.Property) error {

@@ -6,6 +6,7 @@ package resource
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -232,10 +233,19 @@ func TestValidateDatasetPropertyNames(t *testing.T) {
 		{label: "nonempty different original name", name: "field_2", original: "source"},
 		{label: "ordinary Dataset cannot use built-in vector", name: "_vector"},
 		{label: "built-in Dataset can use vector", name: "_vector", builtin: true, allowed: true},
-		{label: "new dotted name equals the request's original name", name: "a.b", original: "a.b"},
-		{label: "existing original dotted name survives", name: "a.b", original: "a.b", hasStored: true, allowed: true},
-		{label: "legacy dotted name cannot change its binding", name: "a.b", original: "a.c", hasStored: true},
+		{label: "ordinary Dataset accepts a new dotted field", name: "a.b_2", original: "a.b_2", allowed: true},
+		{label: "built-in Dataset fills original name for a new dotted field", name: "a.B_2.c", builtin: true, allowed: true},
+		{label: "maximum length counts the entire path", name: strings.Repeat("a", 253) + ".b", allowed: true},
+		{label: "path exceeds maximum length", name: strings.Repeat("a", 254) + ".b"},
+		{label: "empty segment", name: "a..b"},
+		{label: "empty first segment", name: ".a"},
+		{label: "empty last segment", name: "a."},
+		{label: "segment starts with a digit", name: "a.1b"},
+		{label: "new dotted name cannot use invalid punctuation", name: "a-b.c"},
+		{label: "existing dotted name with invalid punctuation survives", name: "a-b.c", original: "a-b.c", hasStored: true, allowed: true},
+		{label: "legacy dotted name cannot change its binding", name: "a-b.c", original: "a-b.d", hasStored: true},
 		{label: "no exemption for a different punctuation", name: "a-b", original: "a-b", hasStored: true},
+		{label: "no exemption for reserved ID", name: "_id", original: "_id", builtin: true},
 		{label: "no exemption for reserved score", name: "_score", original: "_score"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -252,9 +262,101 @@ func TestValidateDatasetPropertyNames(t *testing.T) {
 				assert.Equal(t, tc.name, requested[0].OriginalName)
 				return
 			}
-			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, err, &httpErr)
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 			assert.Equal(t, tc.name, httpErr.Metadata["FieldName"])
+		})
+	}
+
+	for _, tc := range []struct {
+		label      string
+		stored     []*interfaces.Property
+		properties []*interfaces.Property
+		conflict   string
+		reason     string
+	}{
+		{
+			label: "new paths can share implicit object ancestors",
+			properties: []*interfaces.Property{
+				{Name: "a.b.c", Type: interfaces.DataType_Integer},
+				{Name: "a.b.d", Type: interfaces.DataType_Integer},
+				{Name: "a.bc", Type: interfaces.DataType_String},
+			},
+		},
+		{
+			label: "new JSON field cannot be an explicit object ancestor",
+			properties: []*interfaces.Property{
+				{Name: "a.b", Type: interfaces.DataType_Integer},
+				{Name: "a", Type: interfaces.DataType_Json},
+			},
+			conflict: "a.b",
+			reason:   `object path "a" is already declared as a field`,
+		},
+		{
+			label: "nested scalar field cannot be an ancestor",
+			properties: []*interfaces.Property{
+				{Name: "a.b.c", Type: interfaces.DataType_Integer},
+				{Name: "a.b", Type: interfaces.DataType_String},
+			},
+			conflict: "a.b.c",
+			reason:   `object path "a.b" is already declared as a field`,
+		},
+		{
+			label: "top-level scalar field cannot be an ancestor",
+			properties: []*interfaces.Property{
+				{Name: "a", Type: interfaces.DataType_String},
+				{Name: "a.b.c", Type: interfaces.DataType_Integer},
+			},
+			conflict: "a.b.c",
+			reason:   `object path "a" is already declared as a field`,
+		},
+		{
+			label: "update cannot add a field under an existing disabled JSON field",
+			stored: []*interfaces.Property{
+				{Name: "a", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": false}},
+			},
+			properties: []*interfaces.Property{
+				{Name: "a", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": false}},
+				{Name: "a.b.c", Type: interfaces.DataType_Integer},
+			},
+			conflict: "a.b.c",
+			reason:   `object path "a" is already declared as a field`,
+		},
+		{
+			label: "update can retain fields under an existing disabled JSON field",
+			stored: []*interfaces.Property{
+				{Name: "a", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": false}},
+				{Name: "a.b", Type: interfaces.DataType_Integer},
+			},
+			properties: []*interfaces.Property{
+				{Name: "a", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": false}},
+				{Name: "a.b", Type: interfaces.DataType_Integer},
+			},
+		},
+		{
+			label: "update cannot add a parent for an existing child",
+			stored: []*interfaces.Property{
+				{Name: "a.b", Type: interfaces.DataType_Integer},
+			},
+			properties: []*interfaces.Property{
+				{Name: "a.b", Type: interfaces.DataType_Integer},
+				{Name: "a", Type: interfaces.DataType_Json},
+			},
+			conflict: "a.b",
+			reason:   `object path "a" is already declared as a field`,
+		},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			err := validateDatasetPropertyNames(t.Context(), tc.stored, tc.properties, false)
+			if tc.conflict == "" {
+				require.NoError(t, err)
+				for _, prop := range tc.properties {
+					assert.Equal(t, prop.Name, prop.OriginalName)
+				}
+				return
+			}
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+			assert.Equal(t, tc.conflict, httpErr.Metadata["FieldName"])
+			assert.Contains(t, httpErr.ErrorDetails, tc.reason)
 		})
 	}
 }

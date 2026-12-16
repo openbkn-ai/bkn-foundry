@@ -19,12 +19,18 @@ import (
 )
 
 func TestOpenSearchConnectorCreateIndex(t *testing.T) {
-	for _, indexName := range []string{"vega-dataset-test", "vega-build-test"} {
-		t.Run(indexName, func(t *testing.T) {
+	for _, tc := range []struct {
+		indexName     string
+		strictMapping bool
+	}{
+		{indexName: "vega-dataset-test"},
+		{indexName: "vega-build-test", strictMapping: true},
+	} {
+		t.Run(tc.indexName, func(t *testing.T) {
 			calls := 0
 			client, err := newTestOpenSearchClient(t, opensearch.Config{Transport: datasetTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
-				assert.Equal(t, "/"+indexName, r.URL.Path)
+				assert.Equal(t, "/"+tc.indexName, r.URL.Path)
 				status, body := http.StatusNotFound, ""
 				if r.Method == http.MethodPut {
 					var config map[string]any
@@ -32,7 +38,11 @@ func TestOpenSearchConnectorCreateIndex(t *testing.T) {
 					assert.Equal(t, map[string]any{"knn": true}, config["settings"].(map[string]any)["index"])
 					mapping := config["mappings"].(map[string]any)
 					assert.Equal(t, map[string]any{"resource_id": "resource"}, mapping["_meta"])
-					assert.Equal(t, "strict", mapping["dynamic"])
+					if tc.strictMapping {
+						assert.Equal(t, "strict", mapping["dynamic"])
+					} else {
+						assert.NotContains(t, mapping, "dynamic")
+					}
 					status, body = http.StatusOK, `{"acknowledged":true}`
 				} else {
 					assert.Equal(t, http.MethodHead, r.Method)
@@ -40,7 +50,8 @@ func TestOpenSearchConnectorCreateIndex(t *testing.T) {
 				return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 			})})
 			require.NoError(t, err)
-			err = (&OpenSearchConnector{client: client}).CreateIndex(context.Background(), indexName, map[string]any{"title": map[string]any{"type": "keyword"}}, map[string]string{"resource_id": "resource"})
+			err = (&OpenSearchConnector{client: client}).CreateIndex(context.Background(), tc.indexName,
+				map[string]any{"title": map[string]any{"type": "keyword"}}, map[string]string{"resource_id": "resource"}, tc.strictMapping)
 			require.NoError(t, err)
 			assert.Equal(t, 2, calls)
 		})

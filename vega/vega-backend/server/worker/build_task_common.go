@@ -185,7 +185,7 @@ func createManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManag
 	return lim.CreateIndex(ctx, indexName, schema, map[string]string{
 		"resource_id":   resource.ID,
 		"build_task_id": buildTask.ID,
-	})
+	}, true)
 }
 
 func recreateManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
@@ -206,7 +206,7 @@ func recreateManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexMan
 	return lim.CreateIndex(ctx, indexName, schema, map[string]string{
 		"resource_id":   resource.ID,
 		"build_task_id": buildTask.ID,
-	})
+	}, true)
 }
 
 func requireManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string) error {

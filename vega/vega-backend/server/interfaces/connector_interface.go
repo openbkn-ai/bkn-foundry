@@ -213,7 +213,7 @@ type IndexConnector interface {
 	ConvertFilterCondition(filter FilterCondition, properties []*Property) (map[string]any, error)
 
 	// CreateIndex creates indexName with field mappings from properties and mapping metadata from mappingMeta.
-	CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string) error
+	CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string, strictMapping bool) error
 	// UpdateIndex updates field mappings for the specified index.
 	UpdateIndex(ctx context.Context, indexName string, properties map[string]any) error
 	// DeleteIndex deletes the specified index.

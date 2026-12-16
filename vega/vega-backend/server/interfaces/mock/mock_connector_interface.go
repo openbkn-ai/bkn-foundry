@@ -2082,17 +2082,17 @@ func (mr *MockIndexConnectorMockRecorder) CreateDocuments(ctx, indexName, docume
 }
 
 // CreateIndex mocks base method.
-func (m *MockIndexConnector) CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string) error {
+func (m *MockIndexConnector) CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string, strictMapping bool) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateIndex", ctx, indexName, properties, mappingMeta)
+	ret := m.ctrl.Call(m, "CreateIndex", ctx, indexName, properties, mappingMeta, strictMapping)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // CreateIndex indicates an expected call of CreateIndex.
-func (mr *MockIndexConnectorMockRecorder) CreateIndex(ctx, indexName, properties, mappingMeta any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) CreateIndex(ctx, indexName, properties, mappingMeta, strictMapping any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateIndex", reflect.TypeOf((*MockIndexConnector)(nil).CreateIndex), ctx, indexName, properties, mappingMeta)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateIndex", reflect.TypeOf((*MockIndexConnector)(nil).CreateIndex), ctx, indexName, properties, mappingMeta, strictMapping)
 }
 
 // DeleteDocument mocks base method.

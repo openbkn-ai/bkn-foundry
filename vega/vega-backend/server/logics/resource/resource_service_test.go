@@ -324,6 +324,21 @@ func TestValidateLocalIndexVectorOutputs(t *testing.T) {
 	assert.Contains(t, httpErr.ErrorDetails, `generated vector field "content_vector" conflicts with a logical property "content_vector"`)
 }
 
+func TestValidateDatasetVectorOutputsRejectsObjectParent(t *testing.T) {
+	err := validateDatasetVectorOutputs(t.Context(), []*interfaces.Property{
+		{
+			Name: "a.content",
+			Type: interfaces.DataType_Text,
+			Features: []interfaces.PropertyFeature{{
+				FeatureType: interfaces.PropertyFeatureType_Vector,
+			}},
+		},
+		{Name: "a.content_vector.value", Type: interfaces.DataType_String},
+	})
+	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+	assert.Equal(t, "a.content_vector", httpErr.Metadata["FieldName"])
+}
+
 func TestResourceServiceInternalMetadataUpdateConflict(t *testing.T) {
 	t.Run("semantic metadata", func(t *testing.T) {
 		rs, mockRA, _, _, _, _, _ := newTestService(t)

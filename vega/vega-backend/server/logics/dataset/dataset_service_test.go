@@ -63,8 +63,8 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}).
-			DoAndReturn(func(_ context.Context, indexName string, _ []*interfaces.Property, _ map[string]string) error {
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).
+			DoAndReturn(func(_ context.Context, indexName string, _ []*interfaces.Property, _ map[string]string, _ bool) error {
 				assert.Regexp(t, `^vega-dataset-[0-9a-f-]+$`, indexName)
 				return nil
 			})
@@ -79,8 +79,8 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-json"}, SchemaDefinition: []*interfaces.Property{
 			{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true, "source": "jsonb"}},
 		}}
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), gomock.Any(), map[string]string{"resource_id": "dataset-json"}).
-			DoAndReturn(func(_ context.Context, _ string, schema []*interfaces.Property, _ map[string]string) error {
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), gomock.Any(), map[string]string{"resource_id": "dataset-json"}, false).
+			DoAndReturn(func(_ context.Context, _ string, schema []*interfaces.Property, _ map[string]string, _ bool) error {
 				assert.Equal(t, map[string]any{"enabled": false, "source": "jsonb"}, schema[0].Attributes)
 				return nil
 			})
@@ -90,7 +90,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create wraps index error", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}).Return(errors.New("create failed"))
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).Return(errors.New("create failed"))
 
 		err := ds.Create(ctx, resource)
 
@@ -492,19 +492,19 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	})
 
-	t.Run("rejects undeclared fields in single document writes", func(t *testing.T) {
-		ds, _ := newDatasetServiceMock(t)
+	t.Run("forwards undeclared fields in single document writes", func(t *testing.T) {
+		ds, lim := newDatasetServiceMock(t)
 		input := map[string]any{"title": "one", "extra": true}
-		id, createErr := ds.CreateDocument(ctx, resource, input)
-		assert.Empty(t, id)
-		replaceErr := ds.ReplaceDocument(ctx, resource, "doc-1", input)
-		for _, err := range []error{createErr, replaceErr} {
-			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, err, &httpErr)
-			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
-			assert.Equal(t, verrors.VegaBackend_InvalidParameter_RequestBody, httpErr.ErrorCode)
-			assert.Equal(t, "extra", httpErr.Metadata["FieldName"])
-		}
+		lim.EXPECT().CreateDocuments(gomock.Any(), "dataset-1", []map[string]any{input}).
+			Return([]string{"doc-1"}, nil)
+		lim.EXPECT().IndexDocuments(gomock.Any(), "dataset-1", []interfaces.DocumentWrite{
+			{ID: "doc-1", Document: input},
+		}).Return([]interfaces.DocumentWriteResult{{ID: "doc-1", Status: http.StatusOK}}, nil)
+
+		id, err := ds.CreateDocument(ctx, resource, input)
+		require.NoError(t, err)
+		assert.Equal(t, "doc-1", id)
+		require.NoError(t, ds.ReplaceDocument(ctx, resource, "doc-1", input))
 	})
 
 	t.Run("requires data_write permission for document mutations", func(t *testing.T) {
@@ -786,27 +786,25 @@ func assertHTTPError(t *testing.T, err error) {
 
 func TestDatasetServiceBulkReplaceDocuments(t *testing.T) {
 	ctx := context.Background()
-	t.Run("undeclared field rejects the whole batch before inference or writing", func(t *testing.T) {
+	t.Run("forwards undeclared fields and preserves per-document mapping errors", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
-		ds := &datasetService{lim: newDatasetLocalIndexManagerMock(ctrl), mfs: vmock.NewMockModelFactoryService(ctrl)}
-		resource := &interfaces.Resource{
-			LocalIndexName: "index",
-			IndexConfig:    &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "model"},
-			SchemaDefinition: []*interfaces.Property{{
-				Name: "content", Type: interfaces.DataType_Text,
-				Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": 2}}},
-			}},
+		lim := newDatasetLocalIndexManagerMock(ctrl)
+		ds := &datasetService{lim: lim}
+		resource := &interfaces.Resource{LocalIndexName: "index"}
+		expected := []interfaces.DocumentWriteResult{
+			{ID: "valid", Status: http.StatusCreated},
+			{ID: "invalid", Status: http.StatusBadRequest, ErrorCode: interfaces.DocumentInvalid},
 		}
+		lim.EXPECT().IndexDocuments(ctx, "index", []interfaces.DocumentWrite{
+			{ID: "valid", Document: map[string]any{"extra": 1}},
+			{ID: "invalid", Document: map[string]any{"extra": "text"}},
+		}).Return(expected, nil)
 		results, err := ds.BulkReplaceDocuments(ctx, resource, []map[string]any{
-			{"_id": "valid", "content": "hello"},
-			{"_id": "invalid", "extra": nil},
+			{"_id": "valid", "extra": 1},
+			{"_id": "invalid", "extra": "text"},
 		})
-		assert.Nil(t, results)
-		var httpErr *httperrors.HTTPError
-		require.ErrorAs(t, err, &httpErr)
-		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
-		assert.Equal(t, verrors.VegaBackend_InvalidParameter_RequestBody, httpErr.ErrorCode)
-		assert.Equal(t, "extra", httpErr.Metadata["FieldName"])
+		require.NoError(t, err)
+		assert.Equal(t, expected, results)
 	})
 
 	t.Run("uses supplied resource and preserves individual results", func(t *testing.T) {
