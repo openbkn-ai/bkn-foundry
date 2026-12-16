@@ -38,7 +38,7 @@ var errorcodeZhCN = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.ExcludedSystemPropertyInvalid":      "不支持系统属性 {{.field}}；支持 _instance_id、_instance_identity 和 _display。",
 		"OntologyQuery.Validation.Detail.ConditionDecodeFailed":              "解析过滤条件失败：{{.error}}",
 		"OntologyQuery.Validation.Detail.DirectionInvalid":                   "direction 必须为 forward、backward 或 bidirectional，当前为 {{.value}}。",
-		"OntologyQuery.Validation.Detail.PathLengthInvalid":                  "path_length 不能超过 {{.limit}}，当前为 {{.value}}。",
+		"OntologyQuery.Validation.Detail.PathLengthInvalid":                  "path_length 必须在 {{.min}} 到 {{.limit}} 之间，当前为 {{.value}}。",
 		"OntologyQuery.Validation.Detail.SortFieldRequired":                  "必须提供排序字段。",
 		"OntologyQuery.Validation.Detail.SortDirectionRequired":              "必须提供排序方向。",
 		"OntologyQuery.Validation.Detail.SortDirectionInvalid":               "排序方向必须为 desc 或 asc，当前为 {{.value}}。",

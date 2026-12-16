@@ -38,7 +38,7 @@ var errorcodeEnUS = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.ExcludedSystemPropertyInvalid":      "Unsupported system property {{.field}}; supported values are _instance_id, _instance_identity, and _display.",
 		"OntologyQuery.Validation.Detail.ConditionDecodeFailed":              "Failed to decode the filter condition: {{.error}}",
 		"OntologyQuery.Validation.Detail.DirectionInvalid":                   "direction must be forward, backward, or bidirectional; got {{.value}}.",
-		"OntologyQuery.Validation.Detail.PathLengthInvalid":                  "path_length cannot exceed {{.limit}}; got {{.value}}.",
+		"OntologyQuery.Validation.Detail.PathLengthInvalid":                  "path_length must be between {{.min}} and {{.limit}}; got {{.value}}.",
 		"OntologyQuery.Validation.Detail.SortFieldRequired":                  "The sort field is required.",
 		"OntologyQuery.Validation.Detail.SortDirectionRequired":              "The sort direction is required.",
 		"OntologyQuery.Validation.Detail.SortDirectionInvalid":               "The sort direction must be desc or asc; got {{.value}}.",

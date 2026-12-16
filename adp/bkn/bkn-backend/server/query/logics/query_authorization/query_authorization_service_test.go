@@ -1015,6 +1015,53 @@ func TestAuthorizeObjectTypeQueryRejectsObjectTypeWithoutPublishedResource(t *te
 	}
 }
 
+// A downstream refusal of the request itself keeps its status: a bad path query read as
+// a 503 "permission check failed, retry", which no retry could fix (#3682). A downstream
+// failure that is not about the request still fails closed as unavailable.
+func TestAuthorizeSubgraphBySourceKeepsDownstreamRefusalStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusal error
+		want    int
+	}{
+		"bad parameter": {
+			refusal: httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
+				oerrors.OntologyQuery_KnowledgeNetwork_InternalError_GetRelationTypeFailed),
+			want: http.StatusBadRequest,
+		},
+		"missing definition": {
+			refusal: httperrors.NewHTTPError(context.Background(), http.StatusNotFound,
+				oerrors.OntologyQuery_KnowledgeNetwork_InternalError_GetRelationTypeFailed),
+			want: http.StatusNotFound,
+		},
+		"conflict": {
+			refusal: httperrors.NewHTTPError(context.Background(), http.StatusConflict,
+				oerrors.OntologyQuery_KnowledgeNetwork_InternalError_GetRelationTypeFailed),
+			want: http.StatusConflict,
+		},
+		"server error": {
+			refusal: httperrors.NewHTTPError(context.Background(), http.StatusInternalServerError,
+				oerrors.OntologyQuery_KnowledgeNetwork_InternalError_GetRelationTypeFailed),
+			want: http.StatusServiceUnavailable,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			models := omock.NewMockOntologyManagerAccess(ctrl)
+			service := &queryAuthorizationService{models: models, permissions: omock.NewMockPermissionService(ctrl)}
+
+			models.EXPECT().GetObjectType(gomock.Any(), "kn-a", "main", "customer").Return(
+				publishedObjectType("kn-a", "customer", "customer-resource"), true, nil)
+			models.EXPECT().GetRelationTypePathsBaseOnSource(gomock.Any(), "kn-a", "main", gomock.Any()).Return(
+				nil, fmt.Errorf("get relation type paths failed: %w", tc.refusal))
+
+			err := service.AuthorizeSubgraphBySource(context.Background(), &interfaces.SubGraphQueryBaseOnSource{
+				KNID: "kn-a", Branch: "main", SourceObjecTypeId: "customer", Direction: "forward", PathLength: 1,
+			})
+			assertQueryAuthHTTPStatus(t, err, tc.want)
+		})
+	}
+}
+
 func TestAuthorizeSubgraphByObjectsFailsClosedWithoutModelAccess(t *testing.T) {
 	var service *queryAuthorizationService
 	err := service.AuthorizeSubgraphByObjects(context.Background(), &interfaces.SubGraphQueryBaseOnObjects{
