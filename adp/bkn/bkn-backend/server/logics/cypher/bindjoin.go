@@ -494,6 +494,11 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 		Paging:           paging,
 	}
 
+	// The statement reaches the data source as a condition, or as the sort
+	// of a window's one page; a refused read that carries neither is the
+	// read's own, not the statement's.
+	statementSorted := e.window != nil && len(e.plan.OrderBy) > 0
+
 	var rows []map[string]any
 	resourceID := e.plan.Tables[table].ResourceID
 	for {
@@ -502,7 +507,7 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 		}
 		response, err := e.read(ctx, resourceID, params)
 		if err != nil {
-			if params.FilterCondition == nil && conditionRejected(err) {
+			if params.FilterCondition == nil && !statementSorted && conditionRejected(err) {
 				objectType := ""
 				if ot := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; ot != nil {
 					objectType = ot.OTName

@@ -216,6 +216,24 @@ func TestQueryOutsideSQLReportsARejectedUnconditionedReadAsAFailedRead(t *testin
 	}
 }
 
+// A single-table window sorts its one page by the query's ORDER BY, so a
+// refusal of that page may be the statement's to change: it stays a parameter
+// error, as a refused condition is.
+func TestQueryOutsideSQLReportsARejectedSortedWindowAsAParameterError(t *testing.T) {
+	vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}}
+	vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+	service := datasetService(&vega.datasetVega)
+	service.vba = vega
+	_, err := service.Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount LIMIT 10",
+	})
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+		httpErr.ErrorCode != "BknBackend.Cypher.InvalidParameter" {
+		t.Fatalf("err = %v, want a 400 parameter error", err)
+	}
+}
+
 // A continuation page carries the cursor alone, so its refusal is not the
 // condition's either, even when the query has one.
 func TestQueryOutsideSQLReportsARejectedContinuationAsAFailedRead(t *testing.T) {

@@ -501,7 +501,7 @@ RETURN sum(i.amount) AS total
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | The evidence a `collect` reads reaches 10000 rows, or a query on datasets or indexes reads more than the limit or runs out of time |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | Names a masked or structure-only property |
 | 403 | `BknBackend.Cypher.Forbidden` | The data source refused a resource the query reads, and the network's proxy account could not be used |
-| 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run; or the data source of a dataset, an index, an API or another resource rejected a read that carried no condition, which the query cannot fix: `error_details` names the object type, and an administrator needs to check the data resource bound to it |
+| 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run; or the data source of a dataset, an index, an API or another resource rejected a read that carried neither a condition nor the query's ORDER BY, which the query cannot fix: `error_details` names the object type, and an administrator needs to check the data resource bound to it |
 
 Context Loader returns these errors as bkn-backend sent them (HTTP status, `error_code`, `description`, `error_details`, `metadata`), for REST and MCP alike. Only a failed connection, a timeout, or a response that is not a standard error is reported as `agentRetrieval.<status>.CommonExternalServerError`.
 
