@@ -18,10 +18,10 @@ import (
 )
 
 // HasAvailableLocalIndex reports whether a resource may use its managed local index for queries.
-func HasAvailableLocalIndex(resource *interfaces.Resource) bool {
-	return resource != nil &&
-		IsReadableLocalIndexStatus(resource.LocalIndexStatus) &&
-		resource.LocalIndexName != ""
+func HasAvailableLocalIndex(res *interfaces.Resource) bool {
+	return res != nil &&
+		IsReadableLocalIndexStatus(res.LocalIndexStatus) &&
+		res.LocalIndexName != ""
 }
 
 // IsReadableLocalIndexStatus reports whether the published index can serve queries.
@@ -30,21 +30,21 @@ func IsReadableLocalIndexStatus(status string) bool {
 }
 
 // HasWritableLocalIndex reports whether an incremental build may target the published index.
-func HasWritableLocalIndex(resource *interfaces.Resource) bool {
-	return resource != nil &&
-		resource.LocalIndexStatus == interfaces.ResourceLocalIndexStatusAvailable &&
-		resource.LocalIndexName != ""
+func HasWritableLocalIndex(res *interfaces.Resource) bool {
+	return res != nil &&
+		res.LocalIndexStatus == interfaces.ResourceLocalIndexStatusAvailable &&
+		res.LocalIndexName != ""
 }
 
 // ShouldIgnoreLocalIndex 统一物理查询和逻辑视图的选路；表资源的精确去重优先使用源库。
-func ShouldIgnoreLocalIndex(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) bool {
+func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) bool {
 	if params == nil {
 		return false
 	}
 	if params.IgnoreLocalIndex != nil && *params.IgnoreLocalIndex {
 		return true
 	}
-	return resource != nil && resource.Category == interfaces.ResourceCategoryTable &&
+	return res != nil && res.Category == interfaces.ResourceCategoryTable &&
 		params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct" &&
 		params.Aggregation.AllowApproximate != nil && !*params.Aggregation.AllowApproximate
 }

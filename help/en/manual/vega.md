@@ -372,14 +372,26 @@ curl -sk "https://<access-address>/api/vega-backend/v1/catalogs/cat-001/resource
 # Resources: list, get, create, update, delete, data (create/update/delete are REST-only)
 curl -sk "https://<access-address>/api/vega-backend/v1/resources?catalog_id=cat-001&limit=50" \
   -H "Authorization: Bearer $(openbkn auth token)"
+# Create a Dataset. Discovery registers physical tables.
 curl -sk -X POST "https://<access-address>/api/vega-backend/v1/resources" \
   -H "Authorization: Bearer $(openbkn auth token)" \
   -H "Content-Type: application/json" \
-  -d '{"catalog_id":"cat-001","name":"t","category":"table"}'
-curl -sk -X PUT "https://<access-address>/api/vega-backend/v1/resources/res-001" \
+  -d '{
+    "catalog_id":"cat-001",
+    "name":"orders-dataset",
+    "category":"dataset",
+    "schema_definition":[{"name":"order_id","original_name":"order_id","type":"integer","filterable":false}]
+  }'
+# Use jq to read the discovered resource ID, name, tags, and current update version.
+resource_url="https://<access-address>/api/vega-backend/v1/resources/res-001"
+resource_update_payload=$(curl -fsk "$resource_url" \
+  -H "Authorization: Bearer $(openbkn auth token)" | \
+  jq -cse '(.[0].entries[0] // error("Resource not found")) |
+    {id, name, tags, description: "Orders table", expected_update_time: .update_time}') &&
+curl -fsk -X PUT "$resource_url" \
   -H "Authorization: Bearer $(openbkn auth token)" \
   -H "Content-Type: application/json" \
-  -d '{"status":"active"}'
+  -d "$resource_update_payload"
 curl -sk -X DELETE "https://<access-address>/api/vega-backend/v1/resources/res-001" \
   -H "Authorization: Bearer $(openbkn auth token)"
 

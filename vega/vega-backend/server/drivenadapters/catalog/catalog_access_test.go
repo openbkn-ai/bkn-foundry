@@ -672,10 +672,7 @@ func newCatalogAccessMock(t *testing.T) (*catalogAccess, sqlmock.Sqlmock, func()
 
 func sampleCatalog() *interfaces.Catalog {
 	return &interfaces.Catalog{
-		ID:                       "catalog-1",
-		Name:                     "Catalog One",
-		Tags:                     []string{"tag-a", "tag-b"},
-		Description:              "desc",
+		EntityMetadata:           interfaces.EntityMetadata{ID: "catalog-1", Name: "Catalog One", Tags: []string{"tag-a", "tag-b"}, Description: "desc"},
 		Type:                     interfaces.CatalogTypePhysical,
 		Category:                 interfaces.ConnectorCategoryTable,
 		Enabled:                  true,

@@ -80,8 +80,8 @@ func TestBuildScheduleServiceInternalGetByIDs(t *testing.T) {
 func TestBuildScheduleServiceCreate(t *testing.T) {
 	t.Run("allows incremental schedule before baseline and defaults disabled", func(t *testing.T) {
 		f := newServiceFixture(t)
-		f.rs.EXPECT().GetByID(f.ctx, "resource").Return(&interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: interfaces.ResourceCategoryTable}, nil)
-		f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(true, &interfaces.Catalog{ID: "catalog"}, nil)
+		f.rs.EXPECT().GetByID(f.ctx, "resource").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable}, nil)
+		f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
 		f.sa.EXPECT().Create(f.ctx, gomock.Any()).DoAndReturn(func(_ context.Context, s *interfaces.BuildSchedule) error {
 			assert.Equal(t, interfaces.ScheduleStatusNever, s.LastStatus)
 			assert.Equal(t, interfaces.BuildTaskExecuteTypeIncremental, s.ExecuteType)
@@ -162,9 +162,9 @@ func TestBuildScheduleServiceExecuteSchedule(t *testing.T) {
 			schedule := &interfaces.BuildSchedule{ID: "schedule", ResourceID: "resource", CatalogID: "catalog", ExecuteType: interfaces.BuildTaskExecuteTypeIncremental, Creator: interfaces.AccountInfo{ID: "original", Type: "user"}}
 			f.cs.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).DoAndReturn(func(ctx context.Context, _ string, _ []string, _ bool) (bool, *interfaces.Catalog, error) {
 				assert.Equal(t, schedule.Creator, ctx.Value(interfaces.ACCOUNT_INFO_KEY))
-				return true, &interfaces.Catalog{ID: "catalog", Enabled: true}, nil
+				return true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Enabled: true}, nil
 			})
-			f.rs.EXPECT().InternalGetByID(gomock.Any(), nil, "resource").Return(&interfaces.Resource{ID: "resource", CatalogID: "catalog", Enabled: tc.enabled}, nil)
+			f.rs.EXPECT().InternalGetByID(gomock.Any(), nil, "resource").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Enabled: tc.enabled}, nil)
 			if tc.enabled {
 				f.bts.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, req *interfaces.CreateBuildTaskRequest) (string, error) {
 					assert.Equal(t, schedule.Creator, ctx.Value(interfaces.ACCOUNT_INFO_KEY))
@@ -260,7 +260,7 @@ func TestBuildScheduleServiceUpdate(t *testing.T) {
 			req := validRequest()
 			req.Enabled = true
 			req.ExpectedUpdateTime = version
-			f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{ID: "catalog"}, nil)
+			f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
 			f.sa.EXPECT().Update(f.ctx, gomock.Any(), version).DoAndReturn(func(_ context.Context, updated *interfaces.BuildSchedule, expected int64) (int64, error) {
 				assert.Equal(t, version, expected)
 				assert.Equal(t, version+1, updated.UpdateTime)
@@ -294,7 +294,7 @@ func TestBuildScheduleServiceUpdateEnabled(t *testing.T) {
 					f := newServiceFixture(t)
 					version := time.Now().Add(tc.offset).UnixMilli()
 					current := &interfaces.BuildSchedule{ID: "schedule", CatalogID: "catalog", CronExpr: "0 * * * *", Enabled: !enabled, UpdateTime: version, LastStatus: interfaces.ScheduleStatusFailed, LastMessage: "previous", RunID: "previous-trigger"}
-					f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{ID: "catalog"}, nil)
+					f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
 					f.sa.EXPECT().UpdateEnabled(f.ctx, "schedule", enabled, gomock.Any(), version, version+1, interfaces.AccountInfo{ID: "creator", Type: "user"}).Return(int64(1), nil)
 					require.NoError(t, f.s.UpdateEnabled(f.ctx, current, enabled))
 					assert.Equal(t, interfaces.ScheduleStatusFailed, current.LastStatus)
@@ -320,9 +320,9 @@ func TestBuildScheduleServiceGetByID(t *testing.T) {
 	t.Run("returns recent outcome with batched reference names", func(t *testing.T) {
 		f := newServiceFixture(t)
 		f.sa.EXPECT().GetByID(f.ctx, "schedule").Return(&interfaces.BuildSchedule{ID: "schedule", ResourceID: "resource", CatalogID: "catalog", LastStatus: interfaces.ScheduleStatusFailed, LastMessage: "safe error"}, nil)
-		f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{ID: "catalog"}, nil)
-		f.rs.EXPECT().InternalGetByIDs(f.ctx, []string{"resource"}).Return(map[string]*interfaces.Resource{"resource": {ID: "resource", Name: "table"}}, nil)
-		f.cs.EXPECT().InternalGetByIDs(f.ctx, []string{"catalog"}).Return(map[string]*interfaces.Catalog{"catalog": {ID: "catalog", Name: "source"}}, nil)
+		f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
+		f.rs.EXPECT().InternalGetByIDs(f.ctx, []string{"resource"}).Return(map[string]*interfaces.Resource{"resource": {EntityMetadata: interfaces.EntityMetadata{ID: "resource", Name: "table"}}}, nil)
+		f.cs.EXPECT().InternalGetByIDs(f.ctx, []string{"catalog"}).Return(map[string]*interfaces.Catalog{"catalog": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog", Name: "source"}}}, nil)
 		result, err := f.s.GetByID(f.ctx, "schedule")
 		require.NoError(t, err)
 		assert.Equal(t, "table", result.ResourceName)
@@ -334,7 +334,7 @@ func TestBuildScheduleServiceGetByID(t *testing.T) {
 func TestBuildScheduleServiceDelete(t *testing.T) {
 	f := newServiceFixture(t)
 	current := &interfaces.BuildSchedule{ID: "schedule", CatalogID: "catalog"}
-	f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{ID: "catalog"}, nil)
+	f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
 	f.sa.EXPECT().Delete(f.ctx, "schedule").Return(nil)
 	// 只删除计划；BuildTaskService 没有任何调用。
 	require.NoError(t, f.s.Delete(f.ctx, current))

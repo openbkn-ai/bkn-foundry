@@ -185,11 +185,13 @@ func (dtw *DiscoverTaskWorker) reconcileTableResources(ctx context.Context, task
 func (dtw *DiscoverTaskWorker) createTableResource(ctx context.Context, catalog *interfaces.Catalog,
 	table *interfaces.TableMeta, sourceIdentifier string) (*interfaces.Resource, error) {
 
-	req := &interfaces.ResourceRequest{
+	req := &interfaces.CreateResourceRequest{
+		EntityMetadata: interfaces.EntityMetadata{
+			Name:        table.Name,
+			Description: table.Description,
+		},
 		CatalogID:        catalog.ID,
 		Builtin:          &catalog.Builtin,
-		Name:             table.Name,
-		Description:      table.Description,
 		Category:         interfaces.ResourceCategoryTable,
 		Enabled:          true,
 		Schema:           table.Schema,

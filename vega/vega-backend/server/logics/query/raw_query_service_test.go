@@ -540,10 +540,10 @@ func TestRawQueryServiceExecute(t *testing.T) {
 		service := &rawQueryService{cs: mockCS, rs: mockRS}
 
 		expectRawQueryResource(mockRS, "resource-1", &interfaces.Resource{
-			ID: "resource-1", CatalogID: "catalog-1", Enabled: true, SchemaDefinition: []*interfaces.Property{{Name: "id"}},
+			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Enabled: true, SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		})
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: false, ConnectorType: "opensearch"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false, ConnectorType: "opensearch"}, nil)
 
 		_, err := service.Execute(context.Background(), &interfaces.RawQueryRequest{
 			Query:       map[string]any{"resource_id": "resource-1"},
@@ -697,7 +697,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 		archive := builderTestResource()
 		archive.ID, archive.SourceIdentifier, archive.UpdateTime = "archive", "`archive`", 19
 		expectRawQueryResources(rs, []string{"orders", "archive"}, orders, archive)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", ConnectorType: "mysql", Enabled: true}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true}, nil)
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(orders, nil)
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "archive").Return(archive, nil)
 
@@ -830,7 +830,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, id).Return(resource, nil)
 		}
 		expectRawQueryResources(rs, ids, resources...)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", ConnectorType: "mysql", Enabled: true}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true}, nil)
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{
 			Query: "SELECT a.id FROM {{orders}} a LEFT JOIN ({{members}} m JOIN ({{projects}} p) ON m.id=p.id) ON a.id=m.id", QueryFormat: interfaces.QueryFormatSQL,
 		})
@@ -1029,7 +1029,7 @@ func TestRawQueryServiceExecuteInitialSQLQuery(t *testing.T) {
 		mockRS := vmock.NewMockResourceService(ctrl)
 		svc := &rawQueryService{cs: mockCS, rs: mockRS}
 		resource := &interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			SourceIdentifier: `"public"."orders"`,
@@ -1038,7 +1038,7 @@ func TestRawQueryServiceExecuteInitialSQLQuery(t *testing.T) {
 		}
 		expectRawQueryResources(mockRS, []string{"resource-1"}, resource)
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(&interfaces.Catalog{
-			ID: "catalog-1", Enabled: true, ConnectorType: "test-table",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "test-table",
 		}, nil)
 
 		sawDeadline := false
@@ -1113,7 +1113,7 @@ func TestRawQueryServiceExecuteInitialDSLQuery(t *testing.T) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Resource{
-					ID:               "resource-1",
+					EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 					Enabled:          true,
 					CatalogID:        "catalog-1",
 					SourceIdentifier: "events",
@@ -1125,9 +1125,9 @@ func TestRawQueryServiceExecuteInitialDSLQuery(t *testing.T) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Catalog{
-					ID:            "catalog-1",
-					Enabled:       true,
-					ConnectorType: "opensearch",
+					EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+					Enabled:        true,
+					ConnectorType:  "opensearch",
 				}, nil
 			}).Times(4)
 
@@ -1217,14 +1217,14 @@ func TestRawQueryServiceExecuteInitialDSLQuery(t *testing.T) {
 		mockRS := vmock.NewMockResourceService(ctrl)
 		svc := &rawQueryService{cs: mockCS, rs: mockRS}
 		resource := &interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			SourceIdentifier: "events",
 			Status:           interfaces.ResourceStatusActive,
 			SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		}
-		catalog := &interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "opensearch"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "opensearch"}
 		expectRawQueryResource(mockRS, "resource-1", resource)
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(catalog, nil)
 		connectorFactory := vmock.NewMockConnectorFactory(ctrl)
@@ -1291,16 +1291,16 @@ func TestRawQueryServicePrepareOpenSearchCursorQuery(t *testing.T) {
 
 		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
 		mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			SourceIdentifier: "events",
 			SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		}, nil)
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(&interfaces.Catalog{
-			ID:            "catalog-1",
-			Enabled:       true,
-			ConnectorType: "opensearch",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Enabled:        true,
+			ConnectorType:  "opensearch",
 		}, nil)
 
 		prepared, preparedResource, catalog, warning, err := svc.prepareOpenSearchCursorQuery(context.Background(), &interfaces.RawQueryRequest{
@@ -1342,7 +1342,7 @@ func TestRawQueryServiceExecuteInitialOpenSearchCursor(t *testing.T) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Resource{
-					ID:               "resource-1",
+					EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 					Enabled:          true,
 					CatalogID:        "catalog-1",
 					SourceIdentifier: "events",
@@ -1354,9 +1354,9 @@ func TestRawQueryServiceExecuteInitialOpenSearchCursor(t *testing.T) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Catalog{
-					ID:            "catalog-1",
-					Enabled:       true,
-					ConnectorType: "opensearch",
+					EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+					Enabled:        true,
+					ConnectorType:  "opensearch",
 				}, nil
 			})
 
@@ -1406,7 +1406,7 @@ func TestRawQueryServiceOpenSearchReadSession(t *testing.T) {
 	resource := builderTestResource()
 	resource.Category = interfaces.ResourceCategoryIndex
 	resource.SourceIdentifier = "events"
-	catalog := &interfaces.Catalog{ID: resource.CatalogID, Enabled: true, ConnectorType: "opensearch"}
+	catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID}, Enabled: true, ConnectorType: "opensearch"}
 	expectRawQueryResource(rs, resource.ID, resource)
 	expectRawQueryResources(rs, []string{resource.ID}, resource)
 	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil).Times(2)
@@ -1490,7 +1490,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
 			Return(indexConnector, nil).Times(2)
 		svc := &rawQueryService{cf: connectorFactory}
-		catalog := &interfaces.Catalog{ID: "catalog-1", ConnectorType: "opensearch"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "opensearch"}
 		first, err := svc.executeOpenSearchCursorPage(context.Background(), session, catalog, &interfaces.Resource{SourceIdentifier: "events"}, nil)
 		require.NoError(t, err)
 		assert.True(t, first.IsSorted)
@@ -1540,7 +1540,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 			Return(indexConnector, nil)
 		svc := &rawQueryService{cf: connectorFactory}
 		result, err := svc.executeOpenSearchCursorPage(context.Background(), session,
-			&interfaces.Catalog{ID: "catalog-1", ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
+			&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
 		require.NoError(t, err)
 		assert.Nil(t, result.Paging.NextCursor)
 		require.NotNil(t, result.TotalCount)
@@ -1572,7 +1572,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 			Return(indexConnector, nil)
 		svc := &rawQueryService{cf: connectorFactory}
 		_, err = svc.executeOpenSearchCursorPage(context.Background(), session,
-			&interfaces.Catalog{ID: "catalog-1", ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
+			&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
 		require.Error(t, err)
 		assert.Equal(t, expiresAt, atomic.LoadInt64(&session.ExpiresAtSec))
 	})
@@ -1597,7 +1597,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		svc := &rawQueryService{cf: connectorFactory}
 
 		_, err = svc.executeOpenSearchCursorPage(context.Background(), session,
-			&interfaces.Catalog{ID: "catalog-1", ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
+			&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "opensearch"}, &interfaces.Resource{SourceIdentifier: "events"}, nil)
 
 		assertHTTPError(t, err, http.StatusInternalServerError)
 	})
@@ -1624,14 +1624,14 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		session.NeedTotal = true
 
 		resource := &interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
 			Status:           interfaces.ResourceStatusActive,
 			SourceIdentifier: "events",
 			SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		}
-		catalog := &interfaces.Catalog{ID: "catalog-1", Enabled: true, ConnectorType: "opensearch"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "opensearch"}
 		expectRawQueryResources(mockRS, []string{"resource-1"}, resource)
 		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(catalog, nil)
 
@@ -1697,13 +1697,13 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 		svc := &rawQueryService{cs: cs, rs: rs}
 
 		resources := []*interfaces.Resource{
-			{ID: "r1", CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
-			{ID: "r2", CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusDeprecated, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
+			{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
+			{EntityMetadata: interfaces.EntityMetadata{ID: "r2"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusDeprecated, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
 		}
 		expectRawQueryResources(rs, []string{"r1", "r2"}, resources...)
 		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).Return(&interfaces.Catalog{
-			ID:      "catalog-1",
-			Enabled: true,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Enabled:        true,
 		}, nil)
 
 		catalog, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "r2"})
@@ -1730,7 +1730,7 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		svc := &rawQueryService{rs: rs}
 		expectRawQueryResources(rs, []string{"r1", "missing"},
-			&interfaces.Resource{ID: "r1", CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive})
+			&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive})
 
 		catalog, warnings, err := svc.checkSameDataSource(context.Background(), []string{"r1", "missing"})
 
@@ -1745,8 +1745,8 @@ func TestRawQueryServiceCheckSameDataSource(t *testing.T) {
 		svc := &rawQueryService{rs: rs}
 		for range 2 {
 			expectRawQueryResources(rs, []string{"r1", "r2"},
-				&interfaces.Resource{ID: "r1", CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
-				&interfaces.Resource{ID: "r2", CatalogID: "catalog-2", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}})
+				&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "catalog-1", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
+				&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r2"}, CatalogID: "catalog-2", Enabled: true, Status: interfaces.ResourceStatusActive, SchemaDefinition: []*interfaces.Property{{Name: "id"}}})
 		}
 
 		tests := []struct {
@@ -1859,7 +1859,7 @@ func compileTestContext() context.Context {
 }
 
 func builderTestResource() *interfaces.Resource {
-	return &interfaces.Resource{ID: "orders", CatalogID: "catalog", Name: "display label", Category: interfaces.ResourceCategoryTable,
+	return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "orders", Name: "display label"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 		Enabled: true, Status: interfaces.ResourceStatusActive, UpdateTime: 11, SourceIdentifier: "`sales.eu`.`order.items`",
 		SchemaDefinition: []*interfaces.Property{
 			{Name: "id", Type: interfaces.DataType_Integer, OriginalName: "id", OriginalType: "BIGINT"},
@@ -1888,7 +1888,7 @@ func mysqlRawMetadata(rs *vmock.MockResourceService, cs *vmock.MockCatalogServic
 	}
 
 	expectRawQueryResources(rs, []string{"orders"}, resource)
-	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", ConnectorType: connectorType, Enabled: true, UpdateTime: 7}, nil)
+	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: connectorType, Enabled: true, UpdateTime: 7}, nil)
 	if individual {
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "orders").Return(resource, nil)
 	}
@@ -1901,7 +1901,7 @@ func unionRawMetadata(rs *vmock.MockResourceService, cs *vmock.MockCatalogServic
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 	}
 	expectRawQueryResources(rs, ids, resources...)
-	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{ID: "catalog", ConnectorType: "mysql", Enabled: true, UpdateTime: 7}, nil)
+	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true, UpdateTime: 7}, nil)
 }
 
 // nativeSQLConnectorMocks 仅替换数据库打开边界，服务、解析器和连接器均执行生产实现。
@@ -2360,7 +2360,7 @@ func TestRawQueryServiceValidateSQLBuilderCursor(t *testing.T) {
 					resource.SourceIdentifier = "`other`"
 				}
 				expectRawQueryResources(rs, []string{"orders"}, resource)
-				catalog := &interfaces.Catalog{ID: "catalog", ConnectorType: "mysql", Enabled: true, UpdateTime: 7}
+				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "mysql", Enabled: true, UpdateTime: 7}
 				if change == "catalog version" {
 					catalog.UpdateTime++
 				}
@@ -3210,7 +3210,7 @@ func registerSQLTestPreparer(t *testing.T, prepare func(context.Context, *sb.Sel
 }
 
 func sqlExtensionTestResources() (*interfaces.Resource, *interfaces.Resource) {
-	virtual := &interfaces.Resource{ID: "virtual", CatalogID: "logical", Category: interfaces.ResourceCategoryLogicalView,
+	virtual := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "virtual"}, CatalogID: "logical", Category: interfaces.ResourceCategoryLogicalView,
 		Enabled: true, Status: interfaces.ResourceStatusActive, UpdateTime: 21,
 		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
 	physical := builderTestResource()
@@ -3276,7 +3276,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			}
 			expectRawQueryResources(rs, ids, resources...)
 			cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
-				ID: hidden.CatalogID, Enabled: true, ConnectorType: "mysql",
+				EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql",
 			}, nil)
 			registerSQLTestPreparer(t, func(ctx context.Context, query *sb.SelectBuilder, got []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 				assert.Equal(t, resources, got)
@@ -3321,7 +3321,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			prepared.Sources = nil
 			return prepared, err
 		})
-		cs.EXPECT().InternalGetByID(gomock.Any(), physical.CatalogID, true).Return(&interfaces.Catalog{ID: physical.CatalogID, Enabled: true, ConnectorType: "mysql"}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), physical.CatalogID, true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: physical.CatalogID}, Enabled: true, ConnectorType: "mysql"}, nil)
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT a.id,b.id FROM {{virtual}} a JOIN {{orders}} b ON a.id=b.id"})
 		require.NoError(t, err)
@@ -3392,7 +3392,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		hidden.Name, hidden.Status = "private physical source", interfaces.ResourceStatusDeprecated
 		registerSQLTestPreparer(t, sqlTestPrepare(hidden, &sqlTestCursorValidator{}))
 		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
-		cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{ID: hidden.CatalogID, Enabled: true, ConnectorType: "mysql"}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql"}, nil)
 		base := vmock.NewMockTableConnector(gomock.NewController(t))
 		base.EXPECT().Close(gomock.Any()).Return(nil)
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(&builderConnector{
@@ -3413,7 +3413,7 @@ func newSQLExtensionCursorTest(t *testing.T) *sqlExtensionCursorTest {
 	state := &sqlExtensionCursorTest{}
 	state.svc, state.rs, state.cs, state.cf = mysqlRawServices(t)
 	state.virtual, state.physical = sqlExtensionTestResources()
-	state.catalog = &interfaces.Catalog{ID: state.physical.CatalogID, Enabled: true, ConnectorType: "mysql", UpdateTime: 7}
+	state.catalog = &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: state.physical.CatalogID}, Enabled: true, ConnectorType: "mysql", UpdateTime: 7}
 	validator := &sqlTestCursorValidator{validate: func(_ context.Context, direct []*interfaces.Resource) error {
 		state.validatorCalls++
 		require.Len(t, direct, 1)
@@ -3589,7 +3589,7 @@ func TestRawQueryServiceSQLSourceCountAndLogicalLimits(t *testing.T) {
 	physical := builderTestResource()
 	expectRawQueryResources(rs, []string{virtual.ID, physical.ID}, virtual, physical)
 	cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
-		ID: hidden.CatalogID, ConnectorType: "mysql", Enabled: true,
+		EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, ConnectorType: "mysql", Enabled: true,
 	}, nil)
 	registerSQLTestPreparer(t, func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 		union := query.FromPart.(*sb.Union)

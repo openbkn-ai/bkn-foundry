@@ -35,7 +35,7 @@ func TestQueryRefusesAConditionOnAFieldTheLocalIndexLeavesOut(t *testing.T) {
 			resources := mock_interfaces.NewMockResourceService(ctrl)
 			// 不设 ListDocuments 期望：读取不能到达索引。
 			datasets := mock_interfaces.NewMockDatasetService(ctrl)
-			resource := &interfaces.Resource{ID: "dataset", CatalogID: "catalog", Category: interfaces.ResourceCategoryDataset,
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryDataset,
 				Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "dataset-index",
 				LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 				SchemaDefinition: []*interfaces.Property{

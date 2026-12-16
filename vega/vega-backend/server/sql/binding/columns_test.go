@@ -315,12 +315,12 @@ func mustParse(t *testing.T, sql string) *sb.SelectBuilder {
 
 func columnTestResources() map[string]*interfaces.Resource {
 	return map[string]*interfaces.Resource{
-		"a": {ID: "a", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
+		"a": {EntityMetadata: interfaces.EntityMetadata{ID: "a"}, Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
 			{Name: "id", OriginalName: "order.id"}, {Name: "label", OriginalName: "native_label"},
 		}},
-		"b":     {ID: "b", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
-		"v":     {ID: "v", Category: interfaces.ResourceCategoryLogicalView, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "hidden_id"}}},
-		"empty": {ID: "empty", Category: interfaces.ResourceCategoryTable},
+		"b":     {EntityMetadata: interfaces.EntityMetadata{ID: "b"}, Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
+		"v":     {EntityMetadata: interfaces.EntityMetadata{ID: "v"}, Category: interfaces.ResourceCategoryLogicalView, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "hidden_id"}}},
+		"empty": {EntityMetadata: interfaces.EntityMetadata{ID: "empty"}, Category: interfaces.ResourceCategoryTable},
 	}
 }
 

@@ -33,9 +33,9 @@ func newTestDiscoverTaskService(t *testing.T) (*discoverTaskService, *vmock.Mock
 	cf.EXPECT().SupportDiscover("postgresql").Return(true, nil).AnyTimes()
 	// 探查任务的授权判在它所属的目录上（#269）；这些用例验的是别的东西，统一放行。
 	cs.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).
-		Return(true, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
+		Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
 	cs.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).
-		Return(true, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
+		Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
 	cs.EXPECT().ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"catalog-1"}, nil).AnyTimes()
 
 	return &discoverTaskService{
@@ -102,13 +102,13 @@ func TestDiscoverTaskServiceCreate(t *testing.T) {
 				cf.EXPECT().SupportDiscover("postgresql").Return(true, nil).AnyTimes()
 				service := &discoverTaskService{cs: cs, cf: cf, rs: rs, dta: dta, dispatchCh: make(chan struct{}, discoverTaskDispatchBuffer)}
 				cs.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog-1", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).
-					Return(true, &interfaces.Catalog{ID: "catalog-1", Type: tt.catalogType, ConnectorType: "postgresql"}, nil)
+					Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: tt.catalogType, ConnectorType: "postgresql"}, nil)
 				req := &interfaces.CreateDiscoverTaskRequest{CatalogID: "catalog-1", ResourceID: "res", Strategy: interfaces.DiscoverStrategyCountOnly}
 				lookupErr := errors.New("resource lookup failed")
 				if tt.name == "catalog task" {
 					req.ResourceID = ""
 				} else {
-					res := &interfaces.Resource{ID: "res", CatalogID: req.CatalogID, Category: tt.category}
+					res := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res"}, CatalogID: req.CatalogID, Category: tt.category}
 					if tt.missing {
 						res = nil
 					}
@@ -335,9 +335,9 @@ func TestDiscoverTaskServicePopulatesCatalogName(t *testing.T) {
 	// This case verifies name enrichment; list authorization returns its catalog.
 	cs.EXPECT().ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"catalog-1"}, nil).AnyTimes()
 	cs.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).
-		Return(true, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
+		Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
 	cs.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).
-		Return(true, &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
+		Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "postgresql"}, nil).AnyTimes()
 	service := &discoverTaskService{dta: dta, cs: cs, ums: ums}
 
 	t.Run("list batches current page catalog ids", func(t *testing.T) {
@@ -346,7 +346,7 @@ func TestDiscoverTaskServicePopulatesCatalogName(t *testing.T) {
 			{ID: "task-2", CatalogID: "catalog-1"},
 		}
 		dta.EXPECT().List(gomock.Any(), gomock.Any()).Return(tasks, int64(2), nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {ID: "catalog-1", Name: "目录一"}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "目录一"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(2)).Return(nil)
 
 		got, _, err := service.List(context.Background(), interfaces.DiscoverTaskQueryParams{})
@@ -359,7 +359,7 @@ func TestDiscoverTaskServicePopulatesCatalogName(t *testing.T) {
 	t.Run("get populates catalog name", func(t *testing.T) {
 		task := &interfaces.DiscoverTask{ID: "task-3", CatalogID: "catalog-2"}
 		dta.EXPECT().GetByID(gomock.Any(), "task-3").Return(task, nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {ID: "catalog-2", Name: "目录二"}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2", Name: "目录二"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		got, err := service.GetByID(context.Background(), "task-3")
@@ -403,8 +403,8 @@ func TestDiscoverTaskServicePopulatesCatalogName(t *testing.T) {
 		}
 
 		dta.EXPECT().List(gomock.Any(), gomock.Any()).Return(tasks, int64(2), nil)
-		rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-1"}).Return(map[string]*interfaces.Resource{"resource-1": {ID: "resource-1", Name: "orders"}}, nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-4"}).Return(map[string]*interfaces.Catalog{"catalog-4": {ID: "catalog-4", Name: "目录四"}}, nil)
+		rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-1"}).Return(map[string]*interfaces.Resource{"resource-1": {EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Name: "orders"}}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-4"}).Return(map[string]*interfaces.Catalog{"catalog-4": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-4", Name: "目录四"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(2)).Return(nil)
 
 		got, _, err := service.List(context.Background(), interfaces.DiscoverTaskQueryParams{})
@@ -425,8 +425,8 @@ func TestDiscoverTaskServicePopulatesCatalogName(t *testing.T) {
 
 		dta.EXPECT().GetByID(gomock.Any(), "task-7").Return(task, nil)
 		cs.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog-5", []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(true, nil, nil)
-		rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-2"}).Return(map[string]*interfaces.Resource{"resource-2": {ID: "resource-2", Name: "customers"}}, nil)
-		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-5"}).Return(map[string]*interfaces.Catalog{"catalog-5": {ID: "catalog-5", Name: "目录五"}}, nil)
+		rs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-2"}).Return(map[string]*interfaces.Resource{"resource-2": {EntityMetadata: interfaces.EntityMetadata{ID: "resource-2", Name: "customers"}}}, nil)
+		cs.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-5"}).Return(map[string]*interfaces.Catalog{"catalog-5": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-5", Name: "目录五"}}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Len(1)).Return(nil)
 
 		got, err := service.GetByID(context.Background(), "task-7")

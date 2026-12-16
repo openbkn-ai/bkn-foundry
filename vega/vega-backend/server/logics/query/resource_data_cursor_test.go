@@ -30,7 +30,7 @@ func TestOpenResourceTableCursor(t *testing.T) {
 		connector := vmock.NewMockTableConnector(ctrl)
 		reader := vmock.NewMockTableReadSessionConnector(ctrl)
 		session := &interfaces.CursorSession{PageLimit: 1}
-		resource := &interfaces.Resource{ID: "table-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}}
 		params := &interfaces.ResourceDataQueryParams{NeedTotal: true}
 		readParams := *params
 		readParams.Timeout = time.Minute
@@ -59,7 +59,7 @@ func TestOpenResourceTableCursor(t *testing.T) {
 		connector := vmock.NewMockTableConnector(ctrl)
 		reader := vmock.NewMockTableReadSessionConnector(ctrl)
 		session := &interfaces.CursorSession{PageLimit: 1}
-		resource := &interfaces.Resource{ID: "table-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}}
 		params := &interfaces.ResourceDataQueryParams{NeedTotal: true, Timeout: 5 * time.Second}
 		ctx := t.Context()
 		cause := errors.New("source count failed")
@@ -93,7 +93,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		resource := &interfaces.Resource{ID: "api-1", Category: interfaces.ResourceCategoryAPI}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, Category: interfaces.ResourceCategoryAPI}
 		params := &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		}
@@ -135,7 +135,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 
 		_, busyErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, cursor, execute)
 		_, wrongAccountErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-2"), resource, cursor, execute)
-		otherResource := &interfaces.Resource{ID: "api-2", Category: interfaces.ResourceCategoryAPI}
+		otherResource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-2"}, Category: interfaces.ResourceCategoryAPI}
 		_, wrongResourceErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), otherResource, cursor, execute)
 		close(release)
 		require.ErrorIs(t, <-finished, readErr)
@@ -167,7 +167,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 				rawQueryCursorSessions = newCursorSessionManager(10, 9)
 				t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-				resource := &interfaces.Resource{ID: "api-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
 				params := &interfaces.ResourceDataQueryParams{
 					Paging:    interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2},
 					NeedTotal: test.needTotal, OutputFields: []string{"id"},
@@ -266,7 +266,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 
 				zero := 0
 				resource := &interfaces.Resource{
-					ID: "api-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
+					EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
 					APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{Mode: test.mode, PageBase: &zero}},
 				}
 				params := &interfaces.ResourceDataQueryParams{
@@ -332,7 +332,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 				t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
 				resource := &interfaces.Resource{
-					ID: "api-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
+					EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
 					APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{Mode: test.mode}},
 				}
 				params := &interfaces.ResourceDataQueryParams{
@@ -367,7 +367,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "api-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{
 			Mode: interfaces.PagingModeCursor, Offset: math.MaxInt, Limit: 1,
 		}}
@@ -387,7 +387,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{
-			ID: "api-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
+			EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
 			APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{Mode: "page"}},
 		}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{
@@ -419,7 +419,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "api-1", UpdateTime: 1, Category: interfaces.ResourceCategoryAPI}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, UpdateTime: 1, Category: interfaces.ResourceCategoryAPI}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}
 		calls := 0
 		execute := func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -451,7 +451,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
 		params := &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2},
 			Sort:   []*interfaces.SortField{{Field: "id", Direction: interfaces.ASC_DIRECTION}},
@@ -488,7 +488,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
 		params := &interfaces.ResourceDataQueryParams{
 			NeedTotal: true,
 			Paging:    interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
@@ -519,7 +519,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"}
 		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
 			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
 			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -528,7 +528,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, result.Paging.NextCursor)
 
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &interfaces.Resource{ID: "table-2"}, *result.Paging.NextCursor,
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-2"}}, *result.Paging.NextCursor,
 			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil
 			})
@@ -540,7 +540,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "index-1", CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "index-1"}, CatalogID: "catalog-1"}
 		var continuationSearchAfter []any
 		executor := func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 			var resultSearchAfter []any
@@ -567,7 +567,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "index-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryIndex}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "index-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryIndex}
 		pages := []struct {
 			entries     []map[string]any
 			searchAfter []any
@@ -607,7 +607,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "view-1", CatalogID: "catalog-1", UpdateTime: 100}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, CatalogID: "catalog-1", UpdateTime: 100}
 		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
 			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
 			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -641,7 +641,7 @@ func TestExecuteInitialResourceDataCursorWithCategory(t *testing.T) {
 		rawQueryCursorSessions = newCursorSessionManager(10, 9)
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-		resource := &interfaces.Resource{ID: "view-1", Category: interfaces.ResourceCategoryLogicalView, CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView, CatalogID: "catalog-1"}
 		result, err := ExecuteInitialResourceDataCursorWithCategory(cursorTestContext(context.Background(), "account-1"), resource,
 			interfaces.ResourceCategoryIndex,
 			&interfaces.ResourceDataQueryParams{NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
@@ -673,8 +673,8 @@ func TestExecuteResourceDataCursorContinuationWithRunnerRejectsChangedSource(t *
 			rawQueryCursorSessions = newCursorSessionManager(10, 9)
 			t.Cleanup(func() { rawQueryCursorSessions = previousManager })
 
-			view := &interfaces.Resource{ID: "view-1", Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10}
-			source := &interfaces.Resource{ID: "source-1", Category: interfaces.ResourceCategoryTable,
+			view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10}
+			source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "source-1"}, Category: interfaces.ResourceCategoryTable,
 				UpdateTime: 20, LocalIndexName: "source-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable}
 			calls := 0
 			executor := ResourceDataPageExecutor(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -707,7 +707,7 @@ func TestExecuteResourceDataCursorContinuationWithRunnerRejectsChangedSource(t *
 func TestExecuteInitialResourceDataCursor(t *testing.T) {
 	t.Run("a proxy account alone cannot open a cursor", func(t *testing.T) {
 		ctx := interfaces.WithProxyAccount(t.Context(), interfaces.AccountInfo{ID: "proxy", Type: "app"})
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
 		result, err := ExecuteInitialResourceDataCursor(ctx, resource, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		}, func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -723,7 +723,7 @@ func TestExecuteInitialResourceDataCursor(t *testing.T) {
 		manager := newCursorSessionManager(4, 1)
 		rawQueryCursorSessions = manager
 		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
-		resource := &interfaces.Resource{ID: "table-1", CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}
 		execute := func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2))}, nil
@@ -761,7 +761,7 @@ func TestExecuteInitialResourceDataCursor(t *testing.T) {
 		errCh := make(chan error, 1)
 		go func() {
 			result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"),
-				&interfaces.Resource{ID: "table-1", CatalogID: "catalog-1"},
+				&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"},
 				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
 				func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 					close(started)

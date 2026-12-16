@@ -29,31 +29,31 @@ import (
 // configuration without reading Catalog, connector, Model Factory, or other
 // external state. Only decimal precision/scale are read from SourceMetadata;
 // other source metadata and display-only metadata are excluded.
-func BuildIndexConfigContract(resource *interfaces.Resource) (interfaces.IndexConfigContract, error) {
-	if resource == nil {
+func BuildIndexConfigContract(res *interfaces.Resource) (interfaces.IndexConfigContract, error) {
+	if res == nil {
 		return interfaces.IndexConfigContract{}, fmt.Errorf("build index config contract: resource is required")
 	}
 
 	contract := interfaces.IndexConfigContract{
 		PrimaryKeyFields:  make([]string, 0),
 		IncrementalFields: make([]string, 0),
-		Fields:            make([]interfaces.IndexConfigFieldContract, 0, len(resource.SchemaDefinition)),
+		Fields:            make([]interfaces.IndexConfigFieldContract, 0, len(res.SchemaDefinition)),
 	}
 	defaultEmbeddingModel := ""
 	defaultFulltextAnalyzer := ""
-	if resource.IndexConfig != nil {
-		contract.PrimaryKeyFields = append(contract.PrimaryKeyFields, resource.IndexConfig.PrimaryKeyFields...)
-		contract.IncrementalFields = append(contract.IncrementalFields, resource.IndexConfig.IncrementalFields...)
-		defaultEmbeddingModel = strings.TrimSpace(resource.IndexConfig.DefaultEmbeddingModel)
-		defaultFulltextAnalyzer = strings.TrimSpace(resource.IndexConfig.DefaultFulltextAnalyzer)
+	if res.IndexConfig != nil {
+		contract.PrimaryKeyFields = append(contract.PrimaryKeyFields, res.IndexConfig.PrimaryKeyFields...)
+		contract.IncrementalFields = append(contract.IncrementalFields, res.IndexConfig.IncrementalFields...)
+		defaultEmbeddingModel = strings.TrimSpace(res.IndexConfig.DefaultEmbeddingModel)
+		defaultFulltextAnalyzer = strings.TrimSpace(res.IndexConfig.DefaultFulltextAnalyzer)
 	}
 
-	columns, err := table.ColumnMetadata(resource)
+	columns, err := table.ColumnMetadata(res)
 	if err != nil {
 		return interfaces.IndexConfigContract{}, err
 	}
-	seenFields := make(map[string]struct{}, len(resource.SchemaDefinition))
-	for _, property := range resource.SchemaDefinition {
+	seenFields := make(map[string]struct{}, len(res.SchemaDefinition))
+	for _, property := range res.SchemaDefinition {
 		if property == nil || property.Name == "" {
 			return interfaces.IndexConfigContract{}, fmt.Errorf("build index config contract: resource schema contains an invalid property")
 		}
@@ -202,8 +202,8 @@ func effectiveBuildTaskFeatureConfig(feature interfaces.IndexConfigFeatureContra
 
 // SnapshotBuildTaskIndexConfigFields copies normalized index configuration
 // contract fields into the build task configuration snapshot.
-func SnapshotBuildTaskIndexConfigFields(resource *interfaces.Resource) ([]interfaces.IndexConfigFieldContract, error) {
-	contract, err := BuildIndexConfigContract(resource)
+func SnapshotBuildTaskIndexConfigFields(res *interfaces.Resource) ([]interfaces.IndexConfigFieldContract, error) {
+	contract, err := BuildIndexConfigContract(res)
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +333,8 @@ func IndexConfigFingerprint(config interfaces.IndexConfigContract) (string, erro
 
 // ResourceIndexConfigFingerprint builds and fingerprints a Resource's current
 // effective index configuration.
-func ResourceIndexConfigFingerprint(resource *interfaces.Resource) (string, error) {
-	contract, err := BuildIndexConfigContract(resource)
+func ResourceIndexConfigFingerprint(res *interfaces.Resource) (string, error) {
+	contract, err := BuildIndexConfigContract(res)
 	if err != nil {
 		return "", err
 	}

@@ -20,7 +20,7 @@ func tableResource(indexName string) *interfaces.Resource {
 		status = interfaces.ResourceLocalIndexStatusAvailable
 	}
 	return &interfaces.Resource{
-		Name:             "yanfeng_kb.knowledge",
+		EntityMetadata:   interfaces.EntityMetadata{Name: "yanfeng_kb.knowledge"},
 		Category:         interfaces.ResourceCategoryTable,
 		LocalIndexStatus: status,
 		LocalIndexName:   indexName,
@@ -81,7 +81,7 @@ func Test_validateFulltextConditions(t *testing.T) {
 	})
 
 	t.Run("索引类目资源不受此校验约束", func(t *testing.T) {
-		res := &interfaces.Resource{Name: "idx", Category: interfaces.ResourceCategoryIndex}
+		res := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{Name: "idx"}, Category: interfaces.ResourceCategoryIndex}
 		if err := validateFulltextConditions(res, matchCond, true); err != nil {
 			t.Fatalf("index-category resources are natively full-text capable, got %v", err)
 		}

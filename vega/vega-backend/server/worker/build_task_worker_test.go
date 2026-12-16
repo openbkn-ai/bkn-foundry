@@ -291,7 +291,7 @@ func TestBuildTaskWorkerClaim(t *testing.T) {
 				worker.bbw = &batchBuildWorker{rs: rs, cs: cs}
 				rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 				cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-					Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+					Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 			}
 			bts.EXPECT().InternalGetByID(gomock.Any(), "task-1").Return(task, nil)
 			bts.EXPECT().InternalMarkRunning(gomock.Any(), nil, "task-1", nil).
@@ -557,7 +557,7 @@ func TestBuildTaskWorkerRejectsIncrementalWithoutCheckpoint(t *testing.T) {
 				mockDB.ExpectRollback()
 				t.Cleanup(func() { assert.NoError(t, mockDB.ExpectationsWereMet()) })
 				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
-					Return(&interfaces.Catalog{ID: resource.CatalogID, Enabled: true}, nil)
+					Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID}, Enabled: true}, nil)
 				rs.EXPECT().InternalGetByID(gomock.Any(), gomock.AssignableToTypeOf(&sql.Tx{}), resource.ID).
 					Return(&clearedResource, nil)
 			}
@@ -711,7 +711,7 @@ func TestBuildTaskWorkerValidatesCatalogBeforeClaim(t *testing.T) {
 		bts.EXPECT().InternalGetByID(gomock.Any(), "task-1").Return(task, nil)
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 		cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{ID: "catalog-1", Enabled: false}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false}, nil)
 		bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, "task-1", "catalog is disabled", nil).Return(true, nil)
 
 		err := worker.runBatchTask(context.Background(), "task-1")

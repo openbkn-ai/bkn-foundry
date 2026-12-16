@@ -46,7 +46,7 @@ func TestCatalogHealthCheckScheduleHandlerGet(t *testing.T) {
 
 	t.Run("returns schedule for physical catalog", func(t *testing.T) {
 		engine, cs, hcss := setupCatalogHealthCheckScheduleHandlerTest(t)
-		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		hcss.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(&interfaces.CatalogHealthCheckSchedule{
 			CatalogID: "catalog-1",
 			Mode:      interfaces.CatalogHealthCheckScheduleModeInherit,
@@ -62,7 +62,7 @@ func TestCatalogHealthCheckScheduleHandlerGet(t *testing.T) {
 
 	t.Run("rejects logical catalog", func(t *testing.T) {
 		engine, cs, _ := setupCatalogHealthCheckScheduleHandlerTest(t)
-		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypeLogical}, nil)
+		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypeLogical}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/catalogs/catalog-1/health-check-schedule", nil)
 		w := httptest.NewRecorder()
@@ -76,7 +76,7 @@ func TestCatalogHealthCheckScheduleHandlerGet(t *testing.T) {
 	t.Run("returns existing schedule for API catalog", func(t *testing.T) {
 		engine, cs, hcss := setupCatalogHealthCheckScheduleHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "api", false).Return(&interfaces.Catalog{
-			ID: "api", Type: interfaces.CatalogTypePhysical, ConnectorType: "http",
+			EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "http",
 		}, nil)
 		hcss.EXPECT().GetByCatalogID(gomock.Any(), "api").Return(&interfaces.CatalogHealthCheckSchedule{
 			CatalogID: "api", Mode: interfaces.CatalogHealthCheckScheduleModeInherit,
@@ -116,7 +116,7 @@ func TestCatalogHealthCheckScheduleHandlerGet(t *testing.T) {
 	t.Run("uses generic internal error for unexpected schedule service error", func(t *testing.T) {
 		engine, cs, hcss := setupCatalogHealthCheckScheduleHandlerTest(t)
 		cs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(
-			&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+			&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		hcss.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(nil, errors.New("unexpected error"))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/catalogs/catalog-1/health-check-schedule", nil)

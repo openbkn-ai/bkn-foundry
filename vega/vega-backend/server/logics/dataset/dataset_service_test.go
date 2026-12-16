@@ -33,7 +33,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 		for _, operation := range []string{"create", "update"} {
 			t.Run(operation, func(t *testing.T) {
 				ds, _ := newDatasetServiceMock(t)
-				resource := &interfaces.Resource{ID: "dataset-corrupt", LocalIndexName: "index-unchanged", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-corrupt"}, LocalIndexName: "index-unchanged", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 					SourceMetadata: map[string]any{"columns": "private source details"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
 				var err error
 				wantCode := verrors.VegaBackend_Resource_InternalError_CreateFailed
@@ -56,7 +56,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 	})
 	ctx := context.Background()
 	resource := &interfaces.Resource{
-		ID:               "dataset-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "dataset-1"},
 		SourceIdentifier: "source",
 		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer"}},
 	}
@@ -76,7 +76,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create persists disabled JSON indexing", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		resource := &interfaces.Resource{ID: "dataset-json", SchemaDefinition: []*interfaces.Property{
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-json"}, SchemaDefinition: []*interfaces.Property{
 			{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true, "source": "jsonb"}},
 		}}
 		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), gomock.Any(), map[string]string{"resource_id": "dataset-json"}).
@@ -126,7 +126,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 func TestDatasetServiceDocumentOperations(t *testing.T) {
 	ctx := context.Background()
-	resource := &interfaces.Resource{ID: "dataset-1", LocalIndexName: "dataset-1"}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1"}
 	params := &interfaces.ResourceDataQueryParams{}
 	docs := []map[string]any{{"id": 1}}
 	t.Run("delete filters use the capability of the feature target physical field", func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 				feature := interfaces.PropertyFeature{FeatureType: tc.feature, FeatureName: tc.featureName}
 				main := &interfaces.Property{Name: "field", OriginalName: "field", Type: tc.kind, Filterable: &tc.parent, Features: []interfaces.PropertyFeature{feature}}
 				physical := &interfaces.Property{Name: tc.physicalName, OriginalName: tc.physicalName, Type: tc.physicalType, Filterable: &tc.child}
-				resource := &interfaces.Resource{ID: "dataset", LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{main}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{main}}
 				rs.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil)
 				lim.EXPECT().SchemaForQuery(resource.SchemaDefinition).Return([]*interfaces.Property{main, physical}, nil)
 				var value any = "query"
@@ -198,7 +198,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				lim := vmock.NewMockLocalIndexManager(ctrl)
 				rs := vmock.NewMockResourceService(ctrl)
-				resource := &interfaces.Resource{ID: "dataset", LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String}}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String}}}
 				rs.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil)
 				lim.EXPECT().SchemaForQuery(resource.SchemaDefinition).Return(nil, failure.cause)
 				params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "title", Operation: "eq", Value: "value"}}
@@ -224,7 +224,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		rs := vmock.NewMockResourceService(ctrl)
 		ds := &datasetService{lim: lim, rs: rs}
-		resource := &interfaces.Resource{ID: "dataset-1", LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{
 			{Name: "title", Type: interfaces.DataType_String, Filterable: new(true)},
 		}}
 		projected := *resource.SchemaDefinition[0]
@@ -245,7 +245,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 
 	t.Run("delete by query uses LIM filterability without changing resource flags", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		resource := &interfaces.Resource{ID: "dataset-1", Category: interfaces.ResourceCategoryDataset,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Category: interfaces.ResourceCategoryDataset,
 			LocalIndexName: "dataset-1", SchemaDefinition: []*interfaces.Property{
 				{Name: "title", Type: interfaces.DataType_String, Filterable: new(false)},
 			}}
@@ -378,7 +378,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 
 	t.Run("get documents preserves dataset JSON types", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		resource := &interfaces.Resource{ID: "dataset-1", LocalIndexName: "dataset-1", Category: interfaces.ResourceCategoryDataset,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1", Category: interfaces.ResourceCategoryDataset,
 			SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}}}
 		values := []any{map[string]any{"id": "creator"}, []any{"value", true}, int64(42), true, "{incomplete", nil}
 		documents := make([]map[string]any, len(values)+1)
@@ -406,7 +406,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		lim := newDatasetLocalIndexManagerMock(ctrl)
 		rs := vmock.NewMockResourceService(ctrl)
 		ds := &datasetService{lim: lim, rs: rs}
-		resource := &interfaces.Resource{ID: "dataset-1", CatalogID: "catalog-1", LocalIndexName: "dataset-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, CatalogID: "catalog-1", LocalIndexName: "dataset-1"}
 
 		rs.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID,
 			interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
@@ -505,7 +505,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 
 	t.Run("delete by query rejects stored JSON as missing field", func(t *testing.T) {
 		ds, _ := newDatasetServiceMock(t)
-		resource := &interfaces.Resource{ID: "dataset-1", LocalIndexName: "dataset-1", SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1", SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}}}
 		for _, operation := range []string{filter_condition.OperationNotExist, filter_condition.OperationNull} {
 			_, err := ds.DeleteDocumentsByQuery(ctx, resource, &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "payload", Operation: operation}})
 			var httpErr *httperrors.HTTPError
@@ -518,7 +518,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 	t.Run("delete by query wraps error", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
 		resource := &interfaces.Resource{
-			ID:             "dataset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"},
 			LocalIndexName: "dataset-1",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id",
@@ -543,7 +543,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 	t.Run("delete by query defaults nested value sources before index access", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
 		resource := &interfaces.Resource{
-			ID: "dataset-1", LocalIndexName: "dataset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String}},
 		}
 		params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{
@@ -578,7 +578,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ds, _ := newDatasetServiceMock(t)
-				resource := &interfaces.Resource{ID: "dataset-1", LocalIndexName: "dataset-1"}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1"}
 				condition := &interfaces.FilterCondCfg{
 					Field: "title", Operation: tc.operation,
 					Value: "old",
@@ -604,7 +604,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 	t.Run("delete by query rejects unsupported value source before index access", func(t *testing.T) {
 		ds, _ := newDatasetServiceMock(t)
 		resource := &interfaces.Resource{
-			ID: "dataset-1", LocalIndexName: "dataset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, LocalIndexName: "dataset-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "title", Type: interfaces.DataType_String}},
 		}
 		params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{
@@ -658,7 +658,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		ds := &datasetService{lim: lim, rs: rs}
 		resource := &interfaces.Resource{
-			ID:             "dataset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"},
 			LocalIndexName: "dataset-1",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "content",
@@ -696,7 +696,7 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 	t.Run("delete by query returns bad request for an invalid condition", func(t *testing.T) {
 		ds, _ := newDatasetServiceMock(t)
 		resource := &interfaces.Resource{
-			ID:             "dataset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"},
 			LocalIndexName: "dataset-1",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "content",
@@ -771,7 +771,7 @@ func TestDatasetServiceBulkReplaceDocuments(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := newDatasetLocalIndexManagerMock(ctrl)
 		ds := &datasetService{lim: lim}
-		resource := &interfaces.Resource{ID: "dataset", Category: interfaces.ResourceCategoryDataset, LocalIndexName: "index"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset, LocalIndexName: "index"}
 
 		input := []map[string]any{
 			{"_id": "ok", "new": "value"},
@@ -902,7 +902,7 @@ func TestDatasetServiceBulkReplaceDocuments(t *testing.T) {
 
 func TestDatasetServiceDeleteDocumentsByQueryIncompleteResult(t *testing.T) {
 	ds, lim := newDatasetServiceMock(t)
-	resource := &interfaces.Resource{ID: "dataset", LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "kind", Type: interfaces.DataType_String}}}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "kind", Type: interfaces.DataType_String}}}
 	params := &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "kind", Operation: filter_condition.OperationEqual2, Value: "old"}}
 	progress := &interfaces.DeleteByQueryResult{Deleted: 2, TimedOut: true, VersionConflicts: 1, Failures: []interfaces.DocumentWriteResult{{ID: "", Status: 400, ErrorCode: interfaces.DocumentInvalid}}}
 	lim.EXPECT().DeleteDocumentsByQuery(gomock.Any(), "index", resource, params).Return(progress, interfaces.NewDeleteByQueryIncompleteError(progress))
@@ -932,7 +932,7 @@ func TestDatasetServiceReplaceDocumentChecksIndexResults(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			rs := vmock.NewMockResourceService(ctrl)
 			lim := newDatasetLocalIndexManagerMock(ctrl)
-			resource := &interfaces.Resource{ID: "dataset", LocalIndexName: "index"}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, LocalIndexName: "index"}
 			rs.EXPECT().CheckResourcePermission(gomock.Any(), "dataset", interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil)
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: "doc", Document: map[string]any{"content": "hello"}}}).Return(tc.results, tc.err)
 			err := (&datasetService{rs: rs, lim: lim}).ReplaceDocument(context.Background(), resource, "doc", map[string]any{"content": "hello"})

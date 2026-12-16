@@ -21,11 +21,12 @@ import (
 )
 
 // ValidateResourceDataRequest validates the query parameters against the loaded resource.
-func ValidateResourceDataRequest(ctx context.Context, params *interfaces.ResourceDataQueryParams, resource *interfaces.Resource) error {
-	if err := ValidateResourceDataQueryParams(ctx, params, resource.Category); err != nil {
+func ValidateResourceDataRequest(ctx context.Context,
+	params *interfaces.ResourceDataQueryParams, res *interfaces.Resource) error {
+	if err := ValidateResourceDataQueryParams(ctx, params, res.Category); err != nil {
 		return err
 	}
-	return validateResourceDataQueryGroupByFields(ctx, params, resource.SchemaDefinition)
+	return validateResourceDataQueryGroupByFields(ctx, params, res.SchemaDefinition)
 }
 
 // Parameter verification for resource data query

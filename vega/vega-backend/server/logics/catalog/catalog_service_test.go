@@ -522,7 +522,7 @@ func TestCatalogServiceCheckExistByID(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
 		mockCA.EXPECT().GetByID(gomock.Any(), "test-id").
-			Return(&interfaces.Catalog{ID: "test-id"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "test-id"}}, nil)
 
 		cs := &catalogService{ca: mockCA}
 		exists, err := cs.CheckExistByID(context.Background(), "test-id")
@@ -567,7 +567,7 @@ func TestCatalogServiceCheckExistByName(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
 		mockCA.EXPECT().GetByName(gomock.Any(), "test").
-			Return(&interfaces.Catalog{Name: "test"}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{Name: "test"}}, nil)
 
 		cs := &catalogService{ca: mockCA}
 		exists, err := cs.checkExistByName(context.Background(), "test")
@@ -871,7 +871,7 @@ func TestCatalogServiceCreate(t *testing.T) {
 		mockPS := vmock.NewMockPermissionService(ctrl)
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		mockCA.EXPECT().GetByName(gomock.Any(), "duplicate").Return(&interfaces.Catalog{Name: "duplicate"}, nil)
+		mockCA.EXPECT().GetByName(gomock.Any(), "duplicate").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{Name: "duplicate"}}, nil)
 
 		cs := &catalogService{ps: mockPS, ca: mockCA}
 		_, err := cs.Create(context.Background(), &interfaces.CatalogRequest{Name: "duplicate"}, false)
@@ -1130,8 +1130,8 @@ func TestCatalogServiceCreate(t *testing.T) {
 
 		cs := &catalogService{hcss: mockHCSS}
 		err := cs.createHealthCheckSchedule(context.Background(), nil, &interfaces.Catalog{
-			ID:   "catalog-1",
-			Type: interfaces.CatalogTypePhysical,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Type:           interfaces.CatalogTypePhysical,
 		}, nil)
 
 		require.NoError(t, err)
@@ -1141,8 +1141,8 @@ func TestCatalogServiceCreate(t *testing.T) {
 		cs := &catalogService{}
 
 		err := cs.createHealthCheckSchedule(context.Background(), nil, &interfaces.Catalog{
-			ID:   "catalog-1",
-			Type: interfaces.CatalogTypeLogical,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Type:           interfaces.CatalogTypeLogical,
 		}, nil)
 
 		require.NoError(t, err)
@@ -1152,7 +1152,7 @@ func TestCatalogServiceCreate(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockHCSS := vmock.NewMockCatalogHealthCheckScheduleService(ctrl)
 		createErr := errors.New("schedule insert failed")
-		catalog := &interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}
 
 		mockHCSS.EXPECT().Create(gomock.Any(), gomock.Any(), catalog, gomock.Any()).Return(nil, createErr)
 
@@ -1188,7 +1188,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 		connector := vmock.NewMockAPIConnector(ctrl)
 		config := interfaces.ConnectorConfig{"variables": map[string]any{"credential": "ENC:x"}, "sensitive_variables": []string{"credential"}}
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "api-catalog").Return(&interfaces.Catalog{ID: "api-catalog", Type: interfaces.CatalogTypePhysical, Category: interfaces.ResourceCategoryAPI, ConnectorType: "http", Enabled: true, ConnectorCfg: config}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "api-catalog").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-catalog"}, Type: interfaces.CatalogTypePhysical, Category: interfaces.ResourceCategoryAPI, ConnectorType: "http", Enabled: true, ConnectorCfg: config}, nil)
 		cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return([]string{"credential"}, nil)
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "http", gomock.Any()).DoAndReturn(func(_ context.Context, _ string, received interfaces.ConnectorConfig) (interfaces.Connector, error) {
 			variables := received["variables"].(map[string]any)
@@ -1295,7 +1295,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 				var result *interfaces.CatalogHealthCheckStatus
 				var err error
 				if saved {
-					ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Enabled: true, ConnectorType: "custom", ConnectorCfg: cfg}, nil)
+					ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one"}, Enabled: true, ConnectorType: "custom", ConnectorCfg: cfg}, nil)
 					if !failInitialization {
 						ca.EXPECT().UpdateHealthCheckStatus(gomock.Any(), "one", gomock.Any()).Return(nil)
 					}
@@ -1346,7 +1346,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 			connector := vmock.NewMockConnector(ctrl)
 			connector.EXPECT().GetCategory().Return(interfaces.ConnectorCategoryAPI).AnyTimes()
 			config := interfaces.ConnectorConfig{"base_url": "https://api.example.com/", "token": "fixture-secret"}
-			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Enabled: true, ConnectorType: "http", ConnectorCfg: config}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, Enabled: true, ConnectorType: "http", ConnectorCfg: config}, nil)
 			cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return([]string{"token"}, nil)
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "http", config).Return(connector, nil)
 			connector.EXPECT().TestConnection(gomock.Any()).DoAndReturn(func(ctx context.Context) error {
@@ -1403,7 +1403,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 				var result *interfaces.CatalogHealthCheckStatus
 				var err error
 				if saved {
-					ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", ConnectorType: "http"}, nil)
+					ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, ConnectorType: "http"}, nil)
 					ca.EXPECT().UpdateHealthCheckStatus(gomock.Any(), "api-1", gomock.Any()).Return(nil)
 					result, err = cs.TestConnection(context.Background(), "api-1")
 				} else {
@@ -1481,10 +1481,10 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID:            "catalog-1",
-			Type:          interfaces.CatalogTypePhysical,
-			ConnectorType: "mariadb",
-			ConnectorCfg:  config,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Type:           interfaces.CatalogTypePhysical,
+			ConnectorType:  "mariadb",
+			ConnectorCfg:   config,
 		}, nil)
 		connectorFactory.EXPECT().GetSensitiveFields("mariadb", gomock.Any()).Return([]string{"password"}, nil)
 		connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", config).Return(connector, nil)
@@ -1561,8 +1561,8 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 			ID:   "internal-catalog",
 		}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
 		ca.EXPECT().GetByID(gomock.Any(), "internal-catalog").Return(&interfaces.Catalog{
-			ID:      "internal-catalog",
-			Builtin: true,
+			EntityMetadata: interfaces.EntityMetadata{ID: "internal-catalog"},
+			Builtin:        true,
 		}, nil)
 
 		cs := &catalogService{ca: ca, ps: ps}
@@ -1604,9 +1604,9 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID:            "catalog-1",
-			Type:          interfaces.CatalogTypePhysical,
-			ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
+			Type:           interfaces.CatalogTypePhysical,
+			ConnectorType:  "mariadb",
 		}, nil)
 		connector.EXPECT().TestConnection(gomock.Any()).Return(nil)
 		connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -1637,7 +1637,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
 		mockPS := vmock.NewMockPermissionService(ctrl)
 		catalog := &interfaces.Catalog{
-			ID: "catalog-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"},
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 				LastCheckTime:     1234567890,
@@ -1681,7 +1681,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 	t.Run("internal connection test bypasses user permission checks", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
-		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Enabled: true}, nil)
+		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
 
 		cs := &catalogService{ca: mockCA}
 		result, err := cs.InternalTestConnection(context.Background(), "catalog-1")
@@ -1696,7 +1696,7 @@ func TestCatalogServiceTestConnection(t *testing.T) {
 			status  int
 			code    string
 		}{
-			{name: "disabled after scan", catalog: &interfaces.Catalog{ID: "catalog", Enabled: false, ConnectorType: "mariadb"}, status: http.StatusConflict, code: verrors.VegaBackend_Catalog_IsDisabled},
+			{name: "disabled after scan", catalog: &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, Enabled: false, ConnectorType: "mariadb"}, status: http.StatusConflict, code: verrors.VegaBackend_Catalog_IsDisabled},
 			{name: "deleted after scan", catalog: nil, status: http.StatusNotFound, code: verrors.VegaBackend_Catalog_NotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1813,7 +1813,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 				return "", nil
 			}}}
 			req := &interfaces.CatalogRequest{ID: "one", Name: "API", ConnectorType: "http", ConnectorCfg: cfg}
-			ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Name: "API", ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one", Name: "API"}, ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI}, nil)
 			err := cs.Update(context.Background(), req, true)
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
@@ -1837,7 +1837,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		cfg := interfaces.ConnectorConfig{"token": "updated-fixture", "variables": map[string]any{"fixture_option": "literal-client", "rows": []any{map[string]any{"flag": false}}}}
 		before, _ := json.Marshal(cfg)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Name: "API", ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: interfaces.ConnectorConfig{"token": "ENC:previous"}}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one", Name: "API"}, ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: interfaces.ConnectorConfig{"token": "ENC:previous"}}, nil)
 		cf.EXPECT().GetSensitiveFields("http", cfg).Return([]string{"token", "fixture_option"}, nil)
 		checked := false
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "http", gomock.Any()).DoAndReturn(func(flowCtx context.Context, _ string, got interfaces.ConnectorConfig) (interfaces.Connector, error) {
@@ -1911,7 +1911,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 				return "cipher", nil
 			}, decryptFunc: func(string) (string, error) { t.Fatal("plaintext update must not decrypt"); return "", nil }}}
 			req.ID = "one"
-			ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Name: "API", ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one", Name: "API"}, ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI}, nil)
 			err := cs.Update(context.Background(), req, allowUnhealthy)
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
@@ -1931,7 +1931,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		cf.EXPECT().GetSensitiveFields("missing", gomock.Any()).Return(nil, factory.ErrConnectorUnavailable)
 		cs := &catalogService{ps: ps, cf: cf, ca: ca}
 		req := &interfaces.CatalogRequest{ID: "one", Name: "name", ConnectorType: "missing", ConnectorCfg: map[string]any{}}
-		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Name: "name", ConnectorType: "missing"}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one", Name: "name"}, ConnectorType: "missing"}, nil)
 		err := cs.Update(context.Background(), req, true)
 		var httpErr *httperrors.HTTPError
 		require.ErrorAs(t, err, &httpErr)
@@ -1941,7 +1941,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		ps, cf, ca := vmock.NewMockPermissionService(ctrl), vmock.NewMockConnectorFactory(ctrl), vmock.NewMockCatalogAccess(ctrl)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", Name: "name", ConnectorType: "missing", Category: interfaces.ConnectorCategoryAPI}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one", Name: "name"}, ConnectorType: "missing", Category: interfaces.ConnectorCategoryAPI}, nil)
 		cf.EXPECT().GetSensitiveFields("missing", gomock.Any()).Return(nil, factory.ErrConnectorUnavailable)
 		cs := &catalogService{ps: ps, cf: cf, ca: ca}
 		err := cs.Update(context.Background(), &interfaces.CatalogRequest{ID: "one", Name: "name", ConnectorType: "missing"}, true)
@@ -1967,7 +1967,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 			})
 			cs := &catalogService{ps: ps, cf: cf, ca: ca, appSetting: &common.AppSetting{}}
 			req := &interfaces.CatalogRequest{ID: "api-1", Name: "API", ConnectorType: "http", ConnectorCfg: map[string]any{"auth_type": "none"}, ExpectedUpdateTime: 9}
-			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Name: "API", ConnectorType: "http"}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1", Name: "API"}, ConnectorType: "http"}, nil)
 			if allow {
 				db, sqlMock, err := sqlmock.New()
 				require.NoError(t, err)
@@ -2008,7 +2008,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 			cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return(nil, nil)
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "http", gomock.Any()).Return(nil, tc.cause)
 			cs := &catalogService{ps: ps, cf: cf, ca: ca}
-			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Name: "API", ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: map[string]any{"auth_type": "none"}}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1", Name: "API"}, ConnectorType: "http", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: map[string]any{"auth_type": "none"}}, nil)
 			err := cs.Update(context.Background(), &interfaces.CatalogRequest{ID: "api-1", Name: "API", ConnectorType: "http"}, true)
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
@@ -2026,7 +2026,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 			t.Cleanup(func() { _ = db.Close() })
 			stored := interfaces.ConnectorConfig{"base_url": "https://api.example.com/", "auth_type": "bearer", "token": "ENC:fixture"}
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Name: "API", ConnectorType: "kingdee", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: stored, Type: interfaces.CatalogTypePhysical, CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{HealthCheckStatus: interfaces.CatalogHealthStatusUnhealthy, HealthCheckResult: "previous-result"}}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1", Name: "API"}, ConnectorType: "kingdee", Category: interfaces.ConnectorCategoryAPI, ConnectorCfg: stored, Type: interfaces.CatalogTypePhysical, CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{HealthCheckStatus: interfaces.CatalogHealthStatusUnhealthy, HealthCheckResult: "previous-result"}}, nil)
 			cf.EXPECT().GetSensitiveFields("kingdee", gomock.Any()).DoAndReturn(func(_ string, cfg interfaces.ConnectorConfig) ([]string, error) {
 				if replacement {
 					assert.Equal(t, "test-only-value", cfg["token"])
@@ -2099,7 +2099,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 			}
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			ca.EXPECT().GetByID(gomock.Any(), req.ID).Return(&interfaces.Catalog{
-				ID: req.ID, Name: req.Name, ConnectorType: req.ConnectorType,
+				EntityMetadata: interfaces.EntityMetadata{ID: req.ID, Name: req.Name}, ConnectorType: req.ConnectorType,
 				ConnectorCfg: config, CatalogHealthCheckStatus: status, UpdateTime: 42,
 			}, nil)
 			sqlMock.ExpectBegin()
@@ -2162,7 +2162,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "catalog", Enabled: true, ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true, ConnectorType: "mariadb",
 		}, nil)
 
 		cs := &catalogService{ca: mockCA, ps: mockPS}
@@ -2183,7 +2183,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "catalog", Enabled: true, ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true, ConnectorType: "mariadb",
 		}, nil)
 
 		cs := &catalogService{ca: mockCA, ps: mockPS}
@@ -2204,9 +2204,9 @@ func TestCatalogServiceUpdate(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "catalog", Enabled: true, ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true, ConnectorType: "mariadb",
 		}, nil)
-		mockCA.EXPECT().GetByName(gomock.Any(), "duplicate").Return(&interfaces.Catalog{ID: "catalog-2"}, nil)
+		mockCA.EXPECT().GetByName(gomock.Any(), "duplicate").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2"}}, nil)
 
 		cs := &catalogService{ca: mockCA, ps: mockPS}
 		err := cs.Update(context.Background(), &interfaces.CatalogRequest{
@@ -2227,7 +2227,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "physical-catalog", ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "physical-catalog"}, ConnectorType: "mariadb",
 		}, nil)
 		connectorFactory := vmock.NewMockConnectorFactory(ctrl)
 		connectorFactory.EXPECT().GetSensitiveFields("mariadb", gomock.Any()).Return(nil, nil)
@@ -2259,7 +2259,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "physical-catalog", ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "physical-catalog"}, ConnectorType: "mariadb",
 		}, nil)
 		connector.EXPECT().TestConnection(gomock.Any()).Return(errors.New(sensitiveError))
 		connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -2304,7 +2304,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		sqlMock.ExpectCommit()
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "physical-catalog", ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "physical-catalog"}, ConnectorType: "mariadb",
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusUnchecked,
 				LastCheckTime:     111,
@@ -2362,7 +2362,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		sqlMock.ExpectCommit()
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID: "catalog-1", Name: "physical-catalog", ConnectorType: "mariadb",
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "physical-catalog"}, ConnectorType: "mariadb",
 		}, nil)
 		connectorFactory.EXPECT().GetSensitiveFields("mariadb", gomock.Any()).Return(nil, nil)
 		connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(connector, nil)
@@ -2400,7 +2400,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		sqlMock.ExpectBegin()
 		sqlMock.ExpectCommit()
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog"}, nil)
+		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}}, nil)
 		mockCA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0), false).Return(int64(1), nil)
 
 		cs := &catalogService{db: db, ca: mockCA, ps: mockPS}
@@ -2422,7 +2422,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		sqlMock.ExpectBegin()
 		sqlMock.ExpectRollback()
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog"}, nil)
+		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}}, nil)
 		mockCA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), expectedUpdateTime, false).
 			DoAndReturn(func(_ context.Context, _ *sql.Tx, catalog *interfaces.Catalog, expected int64, _ bool) (int64, error) {
 				assert.Equal(t, expectedUpdateTime, expected)
@@ -2455,7 +2455,7 @@ func TestCatalogServiceUpdate(t *testing.T) {
 		sqlMock.ExpectBegin()
 		sqlMock.ExpectRollback()
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Name: "catalog"}, nil)
+		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}}, nil)
 		mockCA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0), false).Return(int64(0), nil)
 
 		cs := &catalogService{db: db, ca: mockCA, ps: mockPS}
@@ -2478,9 +2478,8 @@ func TestCatalogServiceSetEnabled(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID:      "catalog-1",
-			Name:    "catalog",
-			Enabled: false,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"},
+			Enabled:        false,
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 			},
@@ -2511,9 +2510,8 @@ func TestCatalogServiceSetEnabled(t *testing.T) {
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-			ID:      "catalog-1",
-			Name:    "catalog",
-			Enabled: true,
+			EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"},
+			Enabled:        true,
 			CatalogHealthCheckStatus: interfaces.CatalogHealthCheckStatus{
 				HealthCheckStatus: interfaces.CatalogHealthStatusHealthy,
 			},
@@ -2558,7 +2556,7 @@ func TestCatalogServiceSetEnabled(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mockCA := vmock.NewMockCatalogAccess(ctrl)
 		mockPS := vmock.NewMockPermissionService(ctrl)
-		existing := &interfaces.Catalog{ID: "catalog-1", Name: "catalog", Enabled: true}
+		existing := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "catalog"}, Enabled: true}
 
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCA.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(existing, nil)
@@ -2581,7 +2579,7 @@ func TestCatalogServiceInternalGetByIDs(t *testing.T) {
 	assert.Empty(t, empty)
 
 	ids := []string{"missing", "c2", "c1"}
-	rows := map[string]*interfaces.Catalog{"c1": {ID: "c1"}, "c2": {ID: "c2"}}
+	rows := map[string]*interfaces.Catalog{"c1": {EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, "c2": {EntityMetadata: interfaces.EntityMetadata{ID: "c2"}}}
 	mockCA.EXPECT().GetByIDs(gomock.Any(), ids).Return(rows, nil)
 	got, err := cs.InternalGetByIDs(context.Background(), ids)
 	require.NoError(t, err)
@@ -2600,7 +2598,7 @@ func TestCatalogServiceGetByIDs(t *testing.T) {
 			if malformed {
 				cfg["sensitive_variables"] = []any{false}
 			}
-			ca.EXPECT().GetByIDs(gomock.Any(), []string{"one"}).Return(map[string]*interfaces.Catalog{"one": {ID: "one", ConnectorType: "custom", ConnectorCfg: cfg}}, nil)
+			ca.EXPECT().GetByIDs(gomock.Any(), []string{"one"}).Return(map[string]*interfaces.Catalog{"one": {EntityMetadata: interfaces.EntityMetadata{ID: "one"}, ConnectorType: "custom", ConnectorCfg: cfg}}, nil)
 			var metadataErr error
 			if malformed {
 				metadataErr = errors.New("invalid protection metadata")
@@ -2627,7 +2625,7 @@ func TestCatalogServiceGetByIDs(t *testing.T) {
 		t.Run(fmt.Sprintf("batch protection metadata unknown=%t", unknown), func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ca, cf, ps, ums := vmock.NewMockCatalogAccess(ctrl), vmock.NewMockConnectorFactory(ctrl), vmock.NewMockPermissionService(ctrl), vmock.NewMockUserMgmtService(ctrl)
-			ca.EXPECT().GetByIDs(gomock.Any(), []string{"one"}).Return(map[string]*interfaces.Catalog{"one": {ID: "one", ConnectorType: "declared", ConnectorCfg: interfaces.ConnectorConfig{"base_url": "https://api.example.com/"}}}, nil)
+			ca.EXPECT().GetByIDs(gomock.Any(), []string{"one"}).Return(map[string]*interfaces.Catalog{"one": {EntityMetadata: interfaces.EntityMetadata{ID: "one"}, ConnectorType: "declared", ConnectorCfg: interfaces.ConnectorConfig{"base_url": "https://api.example.com/"}}}, nil)
 			var metadataErr error
 			if unknown {
 				metadataErr = factory.ErrConnectorUnavailable
@@ -2654,7 +2652,7 @@ func TestCatalogServiceGetByIDs(t *testing.T) {
 		mockPS := vmock.NewMockPermissionService(ctrl)
 		mockUMS := vmock.NewMockUserMgmtService(ctrl)
 		ids := []string{"c1", "c2"}
-		mockCA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Catalog{"c2": {ID: "c2"}, "c1": {ID: "c1"}}, nil)
+		mockCA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Catalog{"c2": {EntityMetadata: interfaces.EntityMetadata{ID: "c2"}}, "c1": {EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG, ids, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{
 				"c1": {ResourceID: "c1"}, "c2": {ResourceID: "c2"},
@@ -2689,7 +2687,7 @@ func TestCatalogServiceList(t *testing.T) {
 				refs:       []interfaces.CatalogPermissionRef{{CatalogID: "c1"}, {CatalogID: "c2"}, {CatalogID: "c3"}, {CatalogID: "c4"}},
 				permitted:  []string{"c1", "c3", "c4"},
 				pageIDs:    []string{"c1", "c3"},
-				lookupRows: map[string]*interfaces.CatalogSummary{"c3": {ID: "c3"}, "c1": {ID: "c1"}},
+				lookupRows: map[string]*interfaces.CatalogSummary{"c3": {EntityMetadata: interfaces.EntityMetadata{ID: "c3"}}, "c1": {EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}},
 				wantTotal:  3,
 			},
 			{
@@ -2700,7 +2698,7 @@ func TestCatalogServiceList(t *testing.T) {
 				refs:       []interfaces.CatalogPermissionRef{{CatalogID: "c4"}, {CatalogID: "c3"}, {CatalogID: "c2"}, {CatalogID: "c1"}},
 				permitted:  []string{"c4", "c3", "c2", "c1"},
 				pageIDs:    []string{"c3", "c2"},
-				lookupRows: map[string]*interfaces.CatalogSummary{"c2": {ID: "c2"}, "c3": {ID: "c3"}},
+				lookupRows: map[string]*interfaces.CatalogSummary{"c2": {EntityMetadata: interfaces.EntityMetadata{ID: "c2"}}, "c3": {EntityMetadata: interfaces.EntityMetadata{ID: "c3"}}},
 				wantTotal:  4,
 			},
 		} {
@@ -2755,9 +2753,9 @@ func TestCatalogServiceList(t *testing.T) {
 			}, nil)
 		mockCA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"detail-only", "summary-only", "both"}).
 			Return(map[string]*interfaces.CatalogSummary{
-				"detail-only":  {ID: "detail-only"},
-				"summary-only": {ID: "summary-only"},
-				"both":         {ID: "both"},
+				"detail-only":  {EntityMetadata: interfaces.EntityMetadata{ID: "detail-only"}},
+				"summary-only": {EntityMetadata: interfaces.EntityMetadata{ID: "summary-only"}},
+				"both":         {EntityMetadata: interfaces.EntityMetadata{ID: "both"}},
 			}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -2777,7 +2775,7 @@ func TestCatalogServiceList(t *testing.T) {
 		mockUMS := vmock.NewMockUserMgmtService(ctrl)
 
 		refs := []interfaces.CatalogPermissionRef{{CatalogID: "c1"}, {CatalogID: "c2"}, {CatalogID: "c3"}}
-		catalogs := []*interfaces.CatalogSummary{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}}
+		catalogs := []*interfaces.CatalogSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "c2"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "c3"}}}
 		mockCA.EXPECT().ListPermissionRefs(gomock.Any(), gomock.Any()).Return(refs, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ANY).
 			Return(map[string]interfaces.PermissionResourceOps{
@@ -2818,7 +2816,7 @@ func TestCatalogServiceList(t *testing.T) {
 				"c4": {ResourceID: "c4", Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}},
 				"c5": {ResourceID: "c5", Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}},
 			}, nil)
-		catalogs := []*interfaces.CatalogSummary{{ID: "c2"}, {ID: "c3"}}
+		catalogs := []*interfaces.CatalogSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "c2"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "c3"}}}
 		mockCA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"c2", "c3"}).Return(map[string]*interfaces.CatalogSummary{"c2": catalogs[0], "c3": catalogs[1]}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -2873,7 +2871,7 @@ func TestCatalogServiceList(t *testing.T) {
 		mockUMS := vmock.NewMockUserMgmtService(ctrl)
 
 		refs := []interfaces.CatalogPermissionRef{{CatalogID: "c1"}, {CatalogID: "c2"}, {CatalogID: "c3"}}
-		catalogs := []*interfaces.CatalogSummary{{ID: "c1"}, {ID: "c3"}}
+		catalogs := []*interfaces.CatalogSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "c3"}}}
 		mockCA.EXPECT().ListPermissionRefs(gomock.Any(), gomock.Any()).Return(refs, nil)
 		// 权限只返回 c1 和 c3，c2 被过滤
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ANY).
@@ -2926,7 +2924,7 @@ func TestCatalogServiceList(t *testing.T) {
 			Return(map[string]interfaces.PermissionResourceOps{"c1": {
 				ResourceID: "c1", Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL},
 			}}, nil)
-		mockCA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"c1"}).Return(map[string]*interfaces.CatalogSummary{"c1": {ID: "c1"}}, nil)
+		mockCA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"c1"}).Return(map[string]*interfaces.CatalogSummary{"c1": {EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		cs := &catalogService{ca: mockCA, ps: mockPS, ums: mockUMS}
@@ -3072,7 +3070,7 @@ func TestCatalogServiceGetDeletionImpact(t *testing.T) {
 		bsa := vmock.NewMockBuildScheduleAccess(ctrl)
 		suta, hcss := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl), vmock.NewMockCatalogHealthCheckScheduleService(ctrl)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
 		ra.EXPECT().GetByCatalogID(gomock.Any(), "api-1").Return(nil, nil)
 		bta.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil).Times(2)
 		dsa.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil)
@@ -3106,10 +3104,10 @@ func TestCatalogServiceGetDeletionImpact(t *testing.T) {
 		Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1",
 	}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
 	ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{
-		ID: "catalog-1", Type: interfaces.CatalogTypePhysical,
+		EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical,
 	}, nil)
 	ra.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return([]*interfaces.Resource{
-		{ID: "resource-1", Category: interfaces.ResourceCategoryDataset},
+		{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryDataset},
 	}, nil)
 	bta.EXPECT().List(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, params interfaces.BuildTasksQueryParams) ([]*interfaces.BuildTask, int64, error) {
@@ -3197,7 +3195,7 @@ func TestCatalogServiceGetDeletionImpactDependencyFailure(t *testing.T) {
 		dsa := vmock.NewMockDiscoverScheduleAccess(ctrl)
 		bsa := vmock.NewMockBuildScheduleAccess(ctrl)
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog-1"}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		ra.EXPECT().GetByCatalogID(gomock.Any(), "catalog-1").Return(nil, nil)
 		bta.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil).Times(2)
 		dsa.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil)
@@ -3250,9 +3248,9 @@ func expectCatalogDeletionImpact(
 ) {
 	resources := []*interfaces.Resource(nil)
 	if resourceBlocked {
-		resources = []*interfaces.Resource{{ID: "protected", Category: interfaces.ResourceCategoryLogicalView}}
+		resources = []*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "protected"}, Category: interfaces.ResourceCategoryLogicalView}}
 	} else if includeBuildCascade {
-		resources = []*interfaces.Resource{{ID: "r1"}, {ID: "r2"}}
+		resources = []*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}}
 	}
 	ra.EXPECT().GetByCatalogID(gomock.Any(), "c1").Return(resources, nil)
 	if catalogType == interfaces.CatalogTypePhysical {
@@ -3289,7 +3287,7 @@ func TestCatalogServiceDeleteByID(t *testing.T) {
 		bsa := vmock.NewMockBuildScheduleAccess(ctrl)
 		suta, hcss := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl), vmock.NewMockCatalogHealthCheckScheduleService(ctrl)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "http"}, nil)
 		ra.EXPECT().GetByCatalogID(gomock.Any(), "api-1").Return(nil, nil)
 		bta.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil).Times(2)
 		dsa.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), nil)
@@ -3358,7 +3356,7 @@ func TestCatalogServiceDeleteByID(t *testing.T) {
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
 			Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "c1",
 		}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		expectCatalogDeletionImpact(ctrl, ra, bta, dsa, bsa, dta, suta, hcss,
 			interfaces.CatalogTypePhysical, buildTasks, false, true)
 		sqlMock.ExpectBegin()
@@ -3402,7 +3400,7 @@ func TestCatalogServiceDeleteByID(t *testing.T) {
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
 			Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "c1",
 		}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		expectCatalogDeletionImpact(ctrl, ra, bta, dsa, bsa, dta, suta, hcss,
 			interfaces.CatalogTypePhysical, buildTasks, false, true)
 		sqlMock.ExpectBegin()
@@ -3431,7 +3429,7 @@ func TestCatalogServiceDeleteByID(t *testing.T) {
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
 			Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "c1",
 		}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Type: interfaces.CatalogTypeLogical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Type: interfaces.CatalogTypeLogical}, nil)
 		expectCatalogDeletionImpact(ctrl, ra, bta, dsa, bsa, dta, suta, hcss,
 			interfaces.CatalogTypeLogical, nil, true, false)
 
@@ -3456,7 +3454,7 @@ func TestCatalogServiceDeleteByID(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 		ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "c1"}, []string{interfaces.OPERATION_TYPE_DELETE}).Return(nil)
-		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Type: interfaces.CatalogTypePhysical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Type: interfaces.CatalogTypePhysical}, nil)
 		expectCatalogDeletionImpact(ctrl, ra, bta, dsa, bsa, dta, suta, hcss, interfaces.CatalogTypePhysical, nil, false, true)
 		sqlMock.ExpectBegin()
 		var deletionTx *sql.Tx
@@ -3491,7 +3489,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				cf := vmock.NewMockConnectorFactory(ctrl)
 				cs.cf = cf
-				ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{ID: "catalog-1", ConnectorType: "declared", ConnectorCfg: interfaces.ConnectorConfig{"base_url": "https://api.example.com/"}}, nil)
+				ca.EXPECT().GetByID(gomock.Any(), "catalog-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, ConnectorType: "declared", ConnectorCfg: interfaces.ConnectorConfig{"base_url": "https://api.example.com/"}}, nil)
 				ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG, []string{"catalog-1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"catalog-1": {Operations: []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}}}, nil)
 				ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 				var metadataErr error
@@ -3514,7 +3512,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	}
 	t.Run("protected logical catalog skips connector metadata", func(t *testing.T) {
 		cs, ca, ps, ums := newCatalogPermissionTestService(t)
-		ca.EXPECT().GetByID(gomock.Any(), "logical").Return(&interfaces.Catalog{ID: "logical", Type: interfaces.CatalogTypeLogical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "logical").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "logical"}, Type: interfaces.CatalogTypeLogical}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"logical": {}}, nil)
 		ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 		got, err := cs.GetByID(context.Background(), "logical", true)
@@ -3523,7 +3521,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	})
 	t.Run("proxy account cannot bypass internal catalog guard", func(t *testing.T) {
 		cs, ca, _, _ := newCatalogPermissionTestService(t)
-		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "c1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Builtin: true}, nil)
 
 		_, err := cs.GetByID(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), "c1", false)
 		require.Error(t, err)
@@ -3532,7 +3530,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	t.Run("built-in admin reads internal catalog through catalog hierarchy", func(t *testing.T) {
 		cs, ca, ps, ums := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
-			Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Builtin: true}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG,
 			[]string{"c1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{"c1": {ResourceID: "c1", Operations: interfaces.COMMON_OPERATIONS}}, nil)
@@ -3551,7 +3549,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	t.Run("non-admin cannot read internal catalog", func(t *testing.T) {
 		cs, ca, _, _ := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
-			Return(&interfaces.Catalog{ID: "c1", Builtin: true}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Builtin: true}, nil)
 
 		_, err := cs.GetByID(context.Background(), "c1", false)
 		if err == nil {
@@ -3561,7 +3559,7 @@ func TestCatalogServiceGetByID(t *testing.T) {
 	t.Run("rejects a non-internal catalog without account permission", func(t *testing.T) {
 		cs, ca, ps, _ := newCatalogPermissionTestService(t)
 		ca.EXPECT().GetByID(gomock.Any(), "c1").
-			Return(&interfaces.Catalog{ID: "c1", Builtin: false}, nil)
+			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Builtin: false}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_CATALOG,
 			gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{}, nil)
@@ -3740,7 +3738,7 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 					if malformed {
 						cfg["sensitive_variables"] = []any{123}
 					}
-					ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{ID: "one", ConnectorType: "custom", ConnectorCfg: cfg}, nil)
+					ca.EXPECT().GetByID(gomock.Any(), "one").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "one"}, ConnectorType: "custom", ConnectorCfg: cfg}, nil)
 					var metadataErr error
 					if malformed {
 						metadataErr = errors.New("invalid protection metadata")
@@ -3785,7 +3783,7 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 		t.Run(fmt.Sprintf("unavailable API sensitive=%t", sensitive), func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ca, cf := vmock.NewMockCatalogAccess(ctrl), vmock.NewMockConnectorFactory(ctrl)
-			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{ID: "api-1", ConnectorType: "http", ConnectorCfg: interfaces.ConnectorConfig{"token": "fixture"}}, nil)
+			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, ConnectorType: "http", ConnectorCfg: interfaces.ConnectorConfig{"token": "fixture"}}, nil)
 			cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return(nil, factory.ErrConnectorUnavailable)
 			cs := &catalogService{ca: ca, cf: cf}
 			got, err := cs.InternalGetByID(context.Background(), "api-1", sensitive)
@@ -3798,7 +3796,7 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 	t.Run("protected logical catalog does not look up a connector", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		ca := vmock.NewMockCatalogAccess(ctrl)
-		ca.EXPECT().GetByID(gomock.Any(), "logical").Return(&interfaces.Catalog{ID: "logical", Type: interfaces.CatalogTypeLogical}, nil)
+		ca.EXPECT().GetByID(gomock.Any(), "logical").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "logical"}, Type: interfaces.CatalogTypeLogical}, nil)
 		cs := &catalogService{ca: ca}
 		got, err := cs.InternalGetByID(context.Background(), "logical", true)
 		require.NoError(t, err)

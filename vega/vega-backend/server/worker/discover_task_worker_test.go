@@ -105,7 +105,7 @@ func TestDiscoverTaskWorkerFailsTaskWhenCatalogIsDisabled(t *testing.T) {
 	}, nil)
 	dts.EXPECT().InternalMarkRunning(gomock.Any(), "task-1").Return(true, nil)
 	cs.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-		Return(&interfaces.Catalog{ID: "catalog-1", Enabled: false}, nil)
+		Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false}, nil)
 	dts.EXPECT().InternalMarkFailed(gomock.Any(), "task-1", "catalog is disabled").Return(true, nil)
 
 	require.NoError(t, worker.Run(context.Background(), "task-1"))
@@ -381,9 +381,7 @@ func TestUpdateDiscoverResultForEnrichStatus(t *testing.T) {
 func TestSourceSnapshotHashIgnoresDerivedAndUserEditableFields(t *testing.T) {
 	t.Run("ignores derived and user editable fields", func(t *testing.T) {
 		resource := &interfaces.Resource{
-			Description:      "user text",
-			Tags:             []string{"a"},
-			Name:             "users",
+			EntityMetadata:   interfaces.EntityMetadata{Description: "user text", Tags: []string{"a"}, Name: "users"},
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "int", Description: "derived"}},
 			SourceMetadata:   map[string]any{"original_name": "users"},
 		}
@@ -431,8 +429,8 @@ func TestDiscoverTaskWorkerCountResources(t *testing.T) {
 			dts.EXPECT().InternalUpdateProgress(gomock.Any(), "task", gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 			worker := &DiscoverTaskWorker{rs: rs, cf: cf, dts: dts}
 			task := &interfaces.DiscoverTask{ID: "task", CatalogID: "cat", Creator: interfaces.AccountInfo{ID: "user"}, Strategy: interfaces.DiscoverStrategyCountOnly, DiscoverActions: &interfaces.DiscoverActions{Count: true}}
-			catalog := &interfaces.Catalog{ID: "cat", ConnectorType: "test", Type: interfaces.CatalogTypePhysical}
-			resources := []*interfaces.Resource{{ID: "ok", CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders"}, {ID: "bad", CatalogID: "cat", Category: interfaces.ResourceCategoryTable}, {ID: "skip", Category: interfaces.ResourceCategoryFileset}}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, ConnectorType: "test", Type: interfaces.CatalogTypePhysical}
+			resources := []*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "ok"}, CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders"}, {EntityMetadata: interfaces.EntityMetadata{ID: "bad"}, CatalogID: "cat", Category: interfaces.ResourceCategoryTable}, {EntityMetadata: interfaces.EntityMetadata{ID: "skip"}, Category: interfaces.ResourceCategoryFileset}}
 			if scenario == "mixed" {
 				resources[2].Category = interfaces.ResourceCategoryDataset
 			}
@@ -559,8 +557,8 @@ func TestDiscoverTaskWorkerCountDataset(t *testing.T) {
 			rs := vmock.NewMockResourceService(ctrl)
 			cf := vmock.NewMockConnectorFactory(ctrl)
 			worker := &DiscoverTaskWorker{rs: rs, cf: cf}
-			catalog := &interfaces.Catalog{ID: "cat", Type: catalogType}
-			dataset := &interfaces.Resource{ID: "dataset", CatalogID: "cat", Category: interfaces.ResourceCategoryDataset}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, Type: catalogType}
+			dataset := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: "cat", Category: interfaces.ResourceCategoryDataset}
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, dataset.ID).Return(dataset, nil)
 			result, err := worker.countResources(context.Background(), catalog, &interfaces.DiscoverTask{
 				ResourceID: dataset.ID, Strategy: interfaces.DiscoverStrategyCountOnly,
@@ -575,8 +573,8 @@ func TestDiscoverTaskWorkerCountDataset(t *testing.T) {
 			cf := vmock.NewMockConnectorFactory(ctrl)
 			dts := vmock.NewMockDiscoverTaskService(ctrl)
 			worker := &DiscoverTaskWorker{rs: rs, cf: cf, dts: dts}
-			catalog := &interfaces.Catalog{ID: "cat", Type: catalogType}
-			dataset := &interfaces.Resource{ID: "dataset", CatalogID: catalog.ID, Category: interfaces.ResourceCategoryDataset}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, Type: catalogType}
+			dataset := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: catalog.ID, Category: interfaces.ResourceCategoryDataset}
 			rs.EXPECT().InternalGetByCatalogID(gomock.Any(), catalog.ID).Return([]*interfaces.Resource{dataset}, nil)
 			dts.EXPECT().InternalUpdateProgress(gomock.Any(), "task", gomock.Any(), gomock.Any()).Return(true, nil)
 			result, err := worker.countResources(context.Background(), catalog, &interfaces.DiscoverTask{ID: "task"})
@@ -601,8 +599,8 @@ func TestDiscoverTaskWorkerCountResourcesIndexes(t *testing.T) {
 			dts.EXPECT().InternalUpdateProgress(gomock.Any(), "task", gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 			worker := &DiscoverTaskWorker{rs: rs, cf: cf, dts: dts}
 			task := &interfaces.DiscoverTask{ID: "task", CatalogID: "cat", Creator: interfaces.AccountInfo{ID: "user"}, DiscoverActions: &interfaces.DiscoverActions{Count: true}}
-			catalog := &interfaces.Catalog{ID: "cat", Type: interfaces.CatalogTypePhysical, ConnectorType: "opensearch"}
-			resource := &interfaces.Resource{ID: "index", CatalogID: "cat", Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "products"}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "opensearch"}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "index"}, CatalogID: "cat", Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "products"}
 			if scenario == "catalog" {
 				rs.EXPECT().InternalGetByCatalogID(gomock.Any(), "cat").Return([]*interfaces.Resource{resource, {Category: interfaces.ResourceCategoryFileset}}, nil)
 				connector.EXPECT().GetCategory().Return(interfaces.ConnectorCategoryIndex)
@@ -695,9 +693,9 @@ func TestDiscoverTaskWorkerCombinedDiscoveryAndCount(t *testing.T) {
 						actions.MarkStale = scenario == "cleanup and count"
 					}
 					task := &interfaces.DiscoverTask{ID: "task", CatalogID: "cat", DiscoverActions: &actions}
-					catalog := &interfaces.Catalog{ID: "cat", Type: interfaces.CatalogTypePhysical, ConnectorType: "test"}
+					catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, Type: interfaces.CatalogTypePhysical, ConnectorType: "test"}
 					oldProperties := map[string]any{"row_count": int64(7), "row_count_time": int64(10)}
-					resource := &interfaces.Resource{ID: "res", CatalogID: "cat", Category: category, SourceIdentifier: "orders", Status: interfaces.ResourceStatusActive, UpdateTime: 20, LastDiscoverTime: 10, SourceMetadata: map[string]any{"properties": oldProperties, "database": "", "schema": "public", "name": "orders"}}
+					resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res"}, CatalogID: "cat", Category: category, SourceIdentifier: "orders", Status: interfaces.ResourceStatusActive, UpdateTime: 20, LastDiscoverTime: 10, SourceMetadata: map[string]any{"properties": oldProperties, "database": "", "schema": "public", "name": "orders"}}
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
 					if entry == "resource" {
@@ -891,8 +889,8 @@ func TestDiscoverTaskWorkerRunCountOnly(t *testing.T) {
 			connector := vmock.NewMockTableConnector(ctrl)
 			worker := &DiscoverTaskWorker{dts: dts, cs: cs, rs: rs, cf: cf}
 			task := &interfaces.DiscoverTask{ID: "task", CatalogID: "cat", Strategy: interfaces.DiscoverStrategyCountOnly, Status: interfaces.DiscoverTaskStatusPending}
-			resource := &interfaces.Resource{ID: "res", CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders", SourceMetadata: map[string]any{"database": "app", "schema": "app", "name": "orders"}}
-			catalog := &interfaces.Catalog{ID: "cat", Enabled: true, Type: interfaces.CatalogTypePhysical, ConnectorType: "test"}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res"}, CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders", SourceMetadata: map[string]any{"database": "app", "schema": "app", "name": "orders"}}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat"}, Enabled: true, Type: interfaces.CatalogTypePhysical, ConnectorType: "test"}
 			if single {
 				task.ResourceID = resource.ID
 				rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
@@ -934,12 +932,12 @@ func TestDiscoverTaskWorkerCountLogicalView(t *testing.T) {
 			previous := resourcelogic.GetLogicalViewService()
 			resourcelogic.SetLogicalViewService(lvs)
 			t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
-			view := &interfaces.Resource{ID: "view", CatalogID: "logical", Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10,
+			view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view"}, CatalogID: "logical", Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10,
 				LogicalType:           "derived",
 				LogicalViewDefinition: json.RawMessage(`{"source_resource_id":"source","filter_condition":{"field":"status","operation":"==","value":"active"}}`),
 				SourceMetadata:        map[string]any{"properties": map[string]any{"row_count": int64(99), "row_count_time": int64(20)}},
 			}
-			catalog := &interfaces.Catalog{ID: "logical", Type: interfaces.CatalogTypeLogical}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "logical"}, Type: interfaces.CatalogTypeLogical}
 			task := &interfaces.DiscoverTask{ID: "task", ResourceID: "view"}
 			worker := &DiscoverTaskWorker{rs: rs}
 			if scenario == "catalog" {
@@ -1032,7 +1030,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
 		connector := vmock.NewMockTableConnector(ctrl)
-		resource := &interfaces.Resource{ID: "r1", CatalogID: "c1", Name: "business name", Description: "business description", Schema: "public", Category: interfaces.ResourceCategoryTable, SourceIdentifier: `"public"."orders"`, SourceMetadata: map[string]any{"schema": "public", "original_name": "public.orders", "original_description": "old comment"}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "business name", Description: "business description"}, CatalogID: "c1", Schema: "public", Category: interfaces.ResourceCategoryTable, SourceIdentifier: `"public"."orders"`, SourceMetadata: map[string]any{"schema": "public", "original_name": "public.orders", "original_description": "old comment"}}
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(resource, nil)
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "postgresql", gomock.Any()).Return(connector, nil)
 		connector.EXPECT().Connect(gomock.Any()).Return(nil)
@@ -1052,7 +1050,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 			assert.NotContains(t, saved.SourceMetadata, "original_description")
 			return nil
 		})
-		result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{ID: "c1", ConnectorType: "postgresql"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
+		result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, ConnectorType: "postgresql"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
 		require.NoError(t, err)
 		assert.Zero(t, result.FailedCount)
 	})
@@ -1062,7 +1060,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
 		connector := vmock.NewMockIndexConnector(ctrl)
-		resource := &interfaces.Resource{ID: "r1", CatalogID: "c1", Category: interfaces.ResourceCategoryIndex,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1", Category: interfaces.ResourceCategoryIndex,
 			SourceIdentifier: "orders", SourceMetadata: map[string]any{"original_name": "orders", "creation_time": int64(123), "original_description": "old comment", "mapping_meta": map[string]any{"owner": "search"}}}
 		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(resource, nil)
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
@@ -1082,7 +1080,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 			assert.NotContains(t, saved.SourceMetadata, "original_name")
 			return nil
 		})
-		result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{ID: "c1", ConnectorType: "opensearch"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
+		result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, ConnectorType: "opensearch"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
 		require.NoError(t, err)
 		assert.Zero(t, result.FailedCount)
 	})
@@ -1093,7 +1091,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 			rs := vmock.NewMockResourceService(ctrl)
 			cf := vmock.NewMockConnectorFactory(ctrl)
 			connector := vmock.NewMockIndexConnector(ctrl)
-			resource := &interfaces.Resource{ID: "r1", CatalogID: "c1", Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "orders", SourceMetadata: map[string]any{"name": "orders"}}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1", Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "orders", SourceMetadata: map[string]any{"name": "orders"}}
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(resource, nil)
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
 			connector.EXPECT().Connect(gomock.Any()).Return(nil)
@@ -1103,7 +1101,7 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 			} else {
 				connector.EXPECT().ListIndexes(gomock.Any()).Return([]*interfaces.IndexMeta{{Name: "other"}}, nil)
 			}
-			result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{ID: "c1", ConnectorType: "opensearch"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
+			result, err := (&DiscoverTaskWorker{rs: rs, cf: cf}).discoverResource(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, ConnectorType: "opensearch"}, &interfaces.DiscoverTask{ResourceID: "r1"}, &discoverTaskReconcileProgress{lastProgress: 95})
 			require.Error(t, err)
 			assert.Nil(t, result)
 			assert.Equal(t, map[string]any{"name": "orders"}, resource.SourceMetadata)
@@ -1126,8 +1124,8 @@ func TestDiscoverTaskWorkerDiscoverResource(t *testing.T) {
 			cf := vmock.NewMockConnectorFactory(ctrl)
 			connector := vmock.NewMockTableConnector(ctrl)
 			worker := &DiscoverTaskWorker{rs: rs, cf: cf}
-			catalog := &interfaces.Catalog{ID: "c1", ConnectorType: "postgresql"}
-			resource := &interfaces.Resource{ID: "r1", CatalogID: "c1", Category: interfaces.ResourceCategoryTable, SourceIdentifier: `"sales.eu"."order.items"`, SourceMetadata: tc.metadata}
+			catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, ConnectorType: "postgresql"}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1", Category: interfaces.ResourceCategoryTable, SourceIdentifier: `"sales.eu"."order.items"`, SourceMetadata: tc.metadata}
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(resource, nil)
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), catalog.ConnectorType, catalog.ConnectorCfg).Return(connector, nil)
 			connector.EXPECT().Connect(gomock.Any()).Return(nil)
@@ -1177,8 +1175,8 @@ func TestRecordCountQueryFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := &interfaces.DiscoverResult{UpdatedCount: 1}
-			recordCountQueryFailure(result, &interfaces.Resource{ID: "r1", Name: "Orders"}, tc.err)
-			recordCountQueryFailure(result, &interfaces.Resource{ID: "r2", Name: "Items"}, tc.err)
+			recordCountQueryFailure(result, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "Orders"}}, tc.err)
+			recordCountQueryFailure(result, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r2", Name: "Items"}}, tc.err)
 			require.Len(t, result.Failures, 2)
 			assert.Equal(t, 2, result.FailedCount)
 			assert.Equal(t, 1, result.UpdatedCount)
@@ -1192,8 +1190,8 @@ func TestRecordCountQueryFailure(t *testing.T) {
 
 func TestRecordCountSaveFailure(t *testing.T) {
 	result := &interfaces.DiscoverResult{UpdatedCount: 1}
-	recordCountSaveFailure(result, &interfaces.Resource{ID: "r1", Name: "Orders"})
-	recordCountSaveFailure(result, &interfaces.Resource{ID: "r2", Name: "Items"})
+	recordCountSaveFailure(result, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "Orders"}})
+	recordCountSaveFailure(result, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r2", Name: "Items"}})
 	require.Len(t, result.Failures, 2)
 	assert.Equal(t, 2, result.FailedCount)
 	assert.Equal(t, 1, result.UpdatedCount)

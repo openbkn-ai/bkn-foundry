@@ -375,7 +375,7 @@ func TestOperationAuditCatalogDeletionUsesRealHandlerSnapshot(t *testing.T) {
 		if preview {
 			catalogs.EXPECT().GetDeletionImpact(gomock.Any(), "catalog-a").Return(&interfaces.CatalogDeletionImpact{}, nil)
 		} else {
-			catalogs.EXPECT().GetByID(gomock.Any(), "catalog-a", false).Return(&interfaces.Catalog{ID: "catalog-a", Name: "采购目录"}, nil)
+			catalogs.EXPECT().GetByID(gomock.Any(), "catalog-a", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-a", Name: "采购目录"}}, nil)
 			catalogs.EXPECT().DeleteByID(gomock.Any(), "catalog-a").Return(nil)
 		}
 		visitor := hydra.Visitor{ID: "user-1", Type: hydra.VisitorType("user")}
@@ -436,7 +436,7 @@ func TestOperationAuditHealthScheduleRealHandler(t *testing.T) {
 			if lookupFails {
 				catalogs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(nil, fmt.Errorf("unavailable"))
 			} else {
-				catalogs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{Name: "Sales"}, nil)
+				catalogs.EXPECT().GetByID(gomock.Any(), "catalog-1", false).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{Name: "Sales"}}, nil)
 			}
 			v := hydra.Visitor{ID: "user-1", Type: "user"}
 			engine := gin.New()
@@ -573,11 +573,11 @@ func TestOperationAuditRenameRealHandlers(t *testing.T) {
 						return err
 					})
 				} else {
-					body = `{"catalog_id":"catalog-1","name":"New Name","expected_update_time":1,"category":"dataset","schema_definition":[{"name":"title","type":"string"}]}`
+					body = `{"id":"object-1","name":"New Name","expected_update_time":1,"schema_definition":[{"name":"title","type":"string","filterable":false}]}`
 					resources := vmock.NewMockResourceService(ctrl)
 					h.rs = resources
 
-					resources.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
+					resources.EXPECT().Update(gomock.Any(), matchResourceUpdateID("object-1")).DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
 						require.Equal(t, "New Name", req.Name)
 						return err
 					})

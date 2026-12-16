@@ -191,7 +191,7 @@ func TestAPIDefinitionSharedHTTPEntryPoints(t *testing.T) {
 	require.NotNil(t, decoded.PagingRule.PageBase)
 	assert.Zero(t, *decoded.PagingRule.PageBase)
 
-	var request interfaces.ResourceRequest
+	var request interfaces.CreateResourceRequest
 	require.NoError(t, common.BindJSON(strings.NewReader(`{"name":"items","category":"api","schema_definition":[{"name":"amount","type":"float"},{"name":"id","type":"integer"},{"name":"optional","type":"string"}],"api_definition":`+source+`}`), &request))
 	require.NotNil(t, request.APIDefinition)
 	require.Len(t, request.SchemaDefinition, 3)

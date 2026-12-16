@@ -29,7 +29,8 @@ import (
 )
 
 func TestRestHandlerAPIResourceSaveErrorDetails(t *testing.T) {
-	const body = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":false}],"expected_update_time":1}`
+	const createBody = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":false}]}`
+	const updateBody = `{"id":"res-1","name":"orders","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":false}],"expected_update_time":1}`
 	const upstreamBody = `{"message":"upstream fixture details"}`
 	for _, method := range []string{http.MethodPost, http.MethodPut} {
 		t.Run(method, func(t *testing.T) {
@@ -38,11 +39,13 @@ func TestRestHandlerAPIResourceSaveErrorDetails(t *testing.T) {
 				WithErrorDetails(upstreamBody).
 				WithMetadata(map[string]any{"stage": "response", "upstream_status": 503})
 			url := "/api/vega-backend/in/v1/resources"
+			body := createBody
 			if method == http.MethodPost {
 				rs.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil, publicErr)
 			} else {
 				url += "/res-1"
-				rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(publicErr)
+				body = updateBody
+				rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).Return(publicErr)
 			}
 			_, traced := captureResourceFailureTelemetry(t)
 			request := httptest.NewRequest(method, url, strings.NewReader(body))
@@ -71,9 +74,7 @@ func TestRestHandlerResourceStatus(t *testing.T) {
 			for _, status := range []string{"", `,"status":"__unsupported__"`, `,"status":"active"`, `,"status":"stale"`, `,"status":null`, `,"status":42`, `,"status":true`, `,"status":{}`} {
 				t.Run(category+"/"+method+"/"+status, func(t *testing.T) {
 					engine, _, rs := setupResourceHandlerTest(t)
-					check := func(req *interfaces.ResourceRequest) {
-						assert.Equal(t, "resource", req.Name)
-						assert.Equal(t, category, req.Category)
+					check := func(req any) {
 						encoded, err := json.Marshal(req)
 						require.NoError(t, err)
 						var fields map[string]any
@@ -83,13 +84,16 @@ func TestRestHandlerResourceStatus(t *testing.T) {
 					}
 					url, want := "/api/vega-backend/in/v1/resources", http.StatusCreated
 					if method == http.MethodPost {
-						rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+						rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+							assert.Equal(t, "resource", req.Name)
+							assert.Equal(t, category, req.Category)
 							check(req)
-							return &interfaces.Resource{ID: "res-1"}, nil
+							return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}}, nil
 						})
 					} else {
 						url, want = url+"/res-1", http.StatusNoContent
-						rs.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
+						rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+							assert.Equal(t, "resource", req.Name)
 							check(req)
 							return nil
 						})
@@ -98,7 +102,7 @@ func TestRestHandlerResourceStatus(t *testing.T) {
 					if category == "api" {
 						api = `,"api_effect_type":"read","api_definition":{}`
 					}
-					body := fmt.Sprintf(`{"catalog_id":"catalog-1","name":"resource","category":%q,"expected_update_time":1,"unknown_field":{"ignored":true},"schema_definition":[{"name":"id","type":"integer","filterable":false}]%s%s}`, category, api, status)
+					body := fmt.Sprintf(`{"id":"res-1","catalog_id":"catalog-1","name":"resource","category":%q,"expected_update_time":1,"unknown_field":{"ignored":true},"schema_definition":[{"name":"id","type":"integer","filterable":false}]%s%s}`, category, api, status)
 					request := httptest.NewRequest(method, url, strings.NewReader(body))
 					request.Header.Set("Content-Type", "application/json")
 					recorder := httptest.NewRecorder()
@@ -138,41 +142,56 @@ func TestRestHandlerAPIResourceInvalidBody(t *testing.T) {
 	}
 }
 
-func TestRestHandlerAPIResourceValidationInput(t *testing.T) {
-	const body = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":true}],"expected_update_time":1,"validation":{"filter_condition":{"field":"id","operation":"eq","value":9007199254740993},"paging":{"offset":2,"limit":1}}}`
-	for _, method := range []string{http.MethodPost, http.MethodPut} {
-		t.Run(method, func(t *testing.T) {
+func TestRestHandlerAPIValidationInput(t *testing.T) {
+	const apiValidation = `{"filter_condition":{"field":"id","operation":"eq","value":9007199254740993},"paging":{"offset":2,"limit":1}}`
+	const body = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":true}],"expected_update_time":1,"api_validation":` + apiValidation + `}`
+	for _, operation := range []struct {
+		name, method, suffix string
+		status               int
+	}{
+		{name: "create", method: http.MethodPost, status: http.StatusCreated},
+		{name: "update", method: http.MethodPut, suffix: "/res-1", status: http.StatusNoContent},
+		{name: "preview", method: http.MethodPost, suffix: "/preview", status: http.StatusOK},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
 			engine, _, rs := setupResourceHandlerTest(t)
-			check := func(req *interfaces.ResourceRequest) {
-				require.NotNil(t, req.Validation)
-				filter, ok := req.Validation.FilterCondition.(map[string]any)
+			check := func(validation *interfaces.APIValidation) {
+				require.NotNil(t, validation)
+				filter, ok := validation.FilterCondition.(map[string]any)
 				require.True(t, ok)
 				assert.Equal(t, json.Number("9007199254740993"), filter["value"])
-				assert.Equal(t, interfaces.PagingRequest{Offset: 2, Limit: 1}, req.Validation.Paging)
+				assert.Equal(t, interfaces.PagingRequest{Offset: 2, Limit: 1}, validation.Paging)
 			}
-			url := "/api/vega-backend/in/v1/resources"
-			status := http.StatusCreated
-			if method == http.MethodPost {
-				rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
-					check(req)
-					return &interfaces.Resource{ID: "res-1"}, nil
+			url := "/api/vega-backend/in/v1/resources" + operation.suffix
+			switch operation.name {
+			case "create":
+				rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+					check(req.APIValidation)
+					return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}}, nil
 				})
-			} else {
-				url += "/res-1"
-				status = http.StatusNoContent
-				rs.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
-					check(req)
+			case "update":
+				rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+					check(req.APIValidation)
 					return nil
 				})
+			case "preview":
+				rs.EXPECT().Preview(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
+					check(req.APIValidation)
+					return &interfaces.ResourcePreview{}, nil
+				})
 			}
-			request := httptest.NewRequest(method, url, strings.NewReader(body))
+			payload := body
+			if operation.method == http.MethodPut {
+				payload = `{"id":"res-1",` + strings.TrimPrefix(body, "{")
+			}
+			request := httptest.NewRequest(operation.method, url, strings.NewReader(payload))
 			request.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)
-			require.Equal(t, status, recorder.Code, recorder.Body.String())
+			require.Equal(t, operation.status, recorder.Code, recorder.Body.String())
 
-			const datasetBody = `{"catalog_id":"catalog-1","name":"orders","category":"dataset","schema_definition":[{"name":"id","type":"integer","filterable":true}],"expected_update_time":1,"validation":[]}`
-			request = httptest.NewRequest(method, url, strings.NewReader(datasetBody))
+			invalidPayload := strings.Replace(payload, apiValidation, `[]`, 1)
+			request = httptest.NewRequest(operation.method, url, strings.NewReader(invalidPayload))
 			request.Header.Set("Content-Type", "application/json")
 			recorder = httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)
@@ -182,6 +201,12 @@ func TestRestHandlerAPIResourceValidationInput(t *testing.T) {
 			assert.Equal(t, verrors.VegaBackend_InvalidParameter_RequestBody, response.ErrorCode)
 		})
 	}
+}
+
+func matchResourceUpdateID(id string) gomock.Matcher {
+	return gomock.Cond(func(req *interfaces.UpdateResourceRequest) bool {
+		return req != nil && req.ID == id
+	})
 }
 
 func setupResourceHandlerTest(t *testing.T) (*gin.Engine, *vmock.MockCatalogService, *vmock.MockResourceService) {
@@ -332,8 +357,10 @@ func Test_ResourceRestHandler_SetResourceEnabled(t *testing.T) {
 	t.Run("enables disabled resource without changing discovery state", func(t *testing.T) {
 		engine, rs := setup(t)
 		resource := &interfaces.Resource{
-			ID:                 "res-1",
-			Name:               "orders",
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:   "res-1",
+				Name: "orders",
+			},
 			Enabled:            false,
 			Status:             interfaces.ResourceStatusStale,
 			LastDiscoverStatus: interfaces.DiscoverStatusMissing,
@@ -358,7 +385,7 @@ func Test_ResourceRestHandler_SetResourceEnabled(t *testing.T) {
 	t.Run("disable is idempotent", func(t *testing.T) {
 		engine, rs := setup(t)
 		resource := &interfaces.Resource{
-			ID: "res-1", Name: "orders", Enabled: false,
+			EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "orders"}, Enabled: false,
 		}
 		rs.EXPECT().SetEnabled(gomock.Any(), "res-1", false).Return(resource, nil)
 
@@ -373,7 +400,7 @@ func Test_ResourceRestHandler_SetResourceEnabled(t *testing.T) {
 func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	t.Run("creates a read-only POST API resource", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+		rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 			assert.Equal(t, interfaces.ResourceCategoryAPI, req.Category)
 			assert.Equal(t, interfaces.APIEffectRead, req.APIEffectType)
 			require.NotNil(t, req.APIDefinition)
@@ -385,7 +412,7 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 			value, exists := req.APIDefinition.SuccessRule.BodyFilterCondition["value"]
 			assert.True(t, exists)
 			assert.Nil(t, value)
-			return &interfaces.Resource{ID: "api-resource"}, nil
+			return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-resource"}}, nil
 		})
 		body := `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","schema_definition":[{"name":"id","original_name":"id","type":"integer"}],"api_definition":{"request":{"method":"POST","path":"orders","parameters":[{"name":"id","value":9007199254740993}]},"response":{"content_type":"application/json","statuses":{"200":{"description":"orders","schema":{"type":"array","items":{"type":"object"}},"result_rows":""},"default":{"description":"rejected","schema":false}}},"success_rule":{"http_status":[200],"body_filter_condition":{"field":"data","operation":"eq","value":null}}}}`
 		request := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources", strings.NewReader(body))
@@ -404,9 +431,9 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	t.Run("preserves precise numbers in dynamic definitions", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+			func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 				assert.Equal(t, json.Number("9007199254740993"), req.SchemaDefinition[0].Attributes["value"])
-				return &interfaces.Resource{ID: "res-1", Name: req.Name}, nil
+				return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: req.Name}}, nil
 			})
 		preciseBody := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset","category":"dataset","schema_definition":[{"name":"title","type":"string","attributes":{"value":9007199254740993}}]}`
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(preciseBody))
@@ -430,9 +457,9 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	t.Run("creates dataset resource", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+			DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 				assert.Equal(t, "dataset", req.Name)
-				return &interfaces.Resource{ID: "res-1", Name: req.Name}, nil
+				return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: req.Name}}, nil
 			})
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
@@ -463,7 +490,7 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	t.Run("allows duplicate name", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).
-			Return(&interfaces.Resource{ID: "res-1", Name: "dataset"}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "dataset"}}, nil)
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -492,7 +519,7 @@ func TestRestHandlerGetResourceSchemaByIn(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			engine, _, rs := setupResourceHandlerTest(t)
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
-				ID: "resource-1", Name: "orders", Category: "table",
+				EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Name: "orders"}, Category: "table",
 			}, nil)
 			rs.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_VIEW_DETAIL).
 				DoAndReturn(func(ctx context.Context, _, _ string) error {
@@ -522,7 +549,7 @@ func TestRestHandlerGetResourceSchemaByIn(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		resources := vmock.NewMockResourceService(ctrl)
 		resources.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
-			ID:               "resource-1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Category:         "table",
 			SchemaDefinition: []*interfaces.Property{{Name: "order_id", Type: "integer"}},
 		}, nil)
@@ -592,8 +619,8 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().GetByIDs(gomock.Any(), []string{"res-1", "res-2"}, true).
 			Return([]*interfaces.Resource{
-				{ID: "res-1", Name: "one"},
-				{ID: "res-2", Name: "two"},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "one"}},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "res-2", Name: "two"}},
 			}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, url, nil)
@@ -609,8 +636,8 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 	t.Run("preserves empty values of public API variables", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().GetByIDs(gomock.Any(), []string{"res-1"}, true).Return([]*interfaces.Resource{{
-			ID:       "res-1",
-			Category: interfaces.ResourceCategoryAPI,
+			EntityMetadata: interfaces.EntityMetadata{ID: "res-1"},
+			Category:       interfaces.ResourceCategoryAPI,
 			APIDefinition: &interfaces.APIDefinition{Variables: map[string]interfaces.CatalogVariable{
 				"emptyText":   {Value: ""},
 				"emptyArray":  {Value: []any{}},
@@ -645,8 +672,10 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rowCount := int64(7)
 		resource := &interfaces.Resource{
-			ID:             "dataset-1",
-			Name:           "dataset",
+			EntityMetadata: interfaces.EntityMetadata{
+				ID:   "dataset-1",
+				Name: "dataset",
+			},
 			Category:       interfaces.ResourceCategoryDataset,
 			LocalIndexName: "dataset-index-1",
 			RowCount:       &rowCount,
@@ -663,7 +692,7 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 	t.Run("normalizes empty, whitespace, and duplicate ids", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().GetByIDs(gomock.Any(), []string{"res-1", "res-2"}, true).
-			Return([]*interfaces.Resource{{ID: "res-1", Name: "one"}, {ID: "res-2", Name: "two"}}, nil)
+			Return([]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "one"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "res-2", Name: "two"}}}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/resources/%20res-1%20,,res-2,res-1", nil)
 		w := httptest.NewRecorder()
@@ -689,7 +718,7 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 	t.Run("multi-id with a missing id 404s by default", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().GetByIDs(gomock.Any(), []string{"res-1", "res-2"}, true).
-			Return([]*interfaces.Resource{{ID: "res-1", Name: "one"}}, nil)
+			Return([]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "one"}}}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, url, nil)
 		w := httptest.NewRecorder()
@@ -704,7 +733,7 @@ func Test_ResourceRestHandler_GetResources(t *testing.T) {
 	t.Run("ignore_missing skips missing ids in a multi-id batch", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
 		rs.EXPECT().GetByIDs(gomock.Any(), []string{"res-1", "res-2"}, true).
-			Return([]*interfaces.Resource{{ID: "res-1", Name: "one"}}, nil)
+			Return([]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: "one"}}}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, url+"?ignore_missing=true", nil)
 		w := httptest.NewRecorder()
@@ -755,8 +784,8 @@ func Test_ResourceRestHandler_UpdateResource(t *testing.T) {
 
 	t.Run("preserves precise numbers in updated dynamic definitions", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, req *interfaces.ResourceRequest) error {
+		rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(
+			func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
 				assert.Equal(t, json.Number("9007199254740993"), req.SchemaDefinition[0].Attributes["value"])
 				return nil
 			})
@@ -768,40 +797,36 @@ func Test_ResourceRestHandler_UpdateResource(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, w.Code)
 	})
 
-	t.Run("uses path id when body id is omitted", func(t *testing.T) {
-		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
-				assert.Equal(t, "res-1", req.ID)
-				return nil
-			})
-		req := httptest.NewRequest(http.MethodPut, url,
-			strings.NewReader(`{"catalog_id":"catalog-1","name":"dataset-new","category":"dataset","schema_definition":[{"name":"title","type":"string"}],"expected_update_time":1}`))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
+	for _, tc := range []struct {
+		name, bodyID, code string
+		status             int
+	}{
+		{name: "missing body id", code: verrors.VegaBackend_InvalidParameter_ID, status: http.StatusBadRequest},
+		{name: "empty body id", bodyID: `"id":"",`, code: verrors.VegaBackend_InvalidParameter_ID, status: http.StatusBadRequest},
+		{name: "null body id", bodyID: `"id":null,`, code: verrors.VegaBackend_InvalidParameter_ID, status: http.StatusBadRequest},
+		{name: "non-string body id", bodyID: `"id":1,`, code: verrors.VegaBackend_InvalidParameter_RequestBody, status: http.StatusBadRequest},
+		{name: "mismatched body id", bodyID: `"id":"res-2",`, code: verrors.VegaBackend_InvalidParameter_ID, status: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, _, rs := setupResourceHandlerTest(t)
+			rs.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+			body := "{" + tc.bodyID + `"name":"dataset-new","expected_update_time":1}`
+			req := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, req)
 
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusNoContent, w.Result().StatusCode)
-	})
-
-	t.Run("rejects body id different from path", func(t *testing.T) {
-		engine, _, _ := setupResourceHandlerTest(t)
-		req := httptest.NewRequest(http.MethodPut, url,
-			strings.NewReader(`{"id":"res-2","catalog_id":"catalog-1","name":"dataset-new","category":"dataset","schema_definition":[{"name":"title","type":"string"}],"expected_update_time":1}`))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusConflict, w.Result().StatusCode)
-		assert.Contains(t, w.Body.String(), `path id \"res-1\" != body id \"res-2\"`)
-	})
+			require.Equal(t, tc.status, recorder.Code, recorder.Body.String())
+			var response httperrors.BaseError
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+			assert.Equal(t, tc.code, response.ErrorCode)
+		})
+	}
 
 	t.Run("updates resource", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
+		rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).
+			DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
 				assert.Equal(t, "res-1", req.ID)
 				assert.Equal(t, "dataset-new", req.Name)
 				return nil
@@ -814,22 +839,6 @@ func Test_ResourceRestHandler_UpdateResource(t *testing.T) {
 		engine.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusNoContent, w.Result().StatusCode)
-	})
-
-	t.Run("rejects enabled change through put", func(t *testing.T) {
-		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(
-			httperrors.NewHTTPError(context.Background(), http.StatusConflict,
-				verrors.VegaBackend_Resource_EnabledFieldNotAllowed))
-
-		req := httptest.NewRequest(http.MethodPut, url,
-			strings.NewReader(`{"id":"res-1","catalog_id":"catalog-1","name":"dataset","category":"dataset","enabled":false,"schema_definition":[{"name":"title","type":"string"}],"expected_update_time":1}`))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusConflict, w.Result().StatusCode)
-		assert.Contains(t, w.Body.String(), "VegaBackend.Resource.EnabledFieldNotAllowed")
 	})
 
 	t.Run("rejects missing expected update time", func(t *testing.T) {
@@ -845,51 +854,9 @@ func Test_ResourceRestHandler_UpdateResource(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "expected_update_time is required")
 	})
 
-	t.Run("rejects dataset ref property", func(t *testing.T) {
-		engine, _, _ := setupResourceHandlerTest(t)
-
-		body := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset-new","category":"dataset","schema_definition":[{"name":"title_keyword","type":"string"},{"name":"title","type":"text","features":[{"name":"title.keyword","feature_type":"keyword","ref_property":"title_keyword"}]}]}`
-		req := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusBadRequest, w.Result().StatusCode)
-	})
-
-	t.Run("rejects missing category", func(t *testing.T) {
-		engine, _, _ := setupResourceHandlerTest(t)
-
-		body := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset-new","schema_definition":[{"name":"title","type":"string"}]}`
-		req := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusBadRequest, w.Result().StatusCode)
-	})
-
-	t.Run("rejects category change", func(t *testing.T) {
-		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(
-			httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
-				verrors.VegaBackend_InvalidParameter_RequestBody))
-
-		body := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset-new","category":"table","schema_definition":[{"name":"title","type":"string"}],"expected_update_time":1}`
-		req := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		engine.ServeHTTP(w, req)
-
-		require.Equal(t, http.StatusBadRequest, w.Result().StatusCode)
-	})
-
 	t.Run("allows duplicate renamed resource", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+		rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).Return(nil)
 
 		req := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -1001,7 +968,7 @@ func TestRestHandlerDiscoverResource(t *testing.T) {
 			engine := gin.New()
 			engine.POST("/resources/:id/discover", handler.DiscoverResourceByIn)
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, "res").Return(&interfaces.Resource{
-				ID: "res", CatalogID: "cat", Category: tt.category,
+				EntityMetadata: interfaces.EntityMetadata{ID: "res"}, CatalogID: "cat", Category: tt.category,
 			}, nil)
 			dts.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, req *interfaces.CreateDiscoverTaskRequest) (string, error) {
 				assert.Equal(t, "res", req.ResourceID)
@@ -1041,6 +1008,7 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 	bodyForField := func(t *testing.T, edits ...string) string {
 		t.Helper()
 		body := map[string]json.RawMessage{
+			"id":                   json.RawMessage(`"res-1"`),
 			"catalog_id":           json.RawMessage(`"catalog-1"`),
 			"name":                 json.RawMessage(`"resource"`),
 			"category":             json.RawMessage(`"api"`),
@@ -1067,17 +1035,21 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 			engine.ServeHTTP(recorder, request)
 			require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 		})
-		for _, fields := range []string{
-			`"name":false`, `"api_effect_type":123`, `"schema_definition":{}`,
-			`"api_definition":[]`, `"validation":[]`,
-			`"catalog_id":null`, `"catalog_id":" "`, `"catalog_id":123`, `"category":null`, `"category":"unknown"`,
+		invalid := []string{
+			`"name":false`, `"schema_definition":{}`, `"api_definition":[]`, `"api_validation":[]`,
 			`"api_definition":{"request":{"method":false,"path":"read"}}`,
 			`"api_definition":{"response":{"statuses":{"200":{"result_rows":false}}}}`,
-		} {
+		}
+		if method == http.MethodPost {
+			invalid = append(invalid, `"catalog_id":null`, `"category":null`, `"api_effect_type":123`,
+				`"catalog_id":" "`, `"catalog_id":123`, `"category":"unknown"`,
+				`"logical_type":false`)
+		}
+		for _, fields := range invalid {
 			t.Run(method+"/invalid/"+fields, func(t *testing.T) {
 				engine, _, rs := setupResourceHandlerTest(t)
 				rs.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
-				rs.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+				rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).Times(0)
 				request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(bodyForField(t, fields)))
 				request.Header.Set("Content-Type", "application/json")
 				recorder := httptest.NewRecorder()
@@ -1085,11 +1057,16 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 				require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 			})
 		}
-		for _, fields := range [][]string{
-			{`"logical_type":false`}, {`"index_config":[]`}, {`"schema":false`},
-			{`"source_metadata":[]`}, {`"source_identifier":123`}, {`"expected_update_time":{}`},
+		wrongFieldTypes := [][]string{
+			{`"index_config":[]`},
 			{`"category":"logical_view"`, `"logical_type":"composite"`, `"api_definition":[]`},
-		} {
+		}
+		if method == http.MethodPost {
+			wrongFieldTypes = append(wrongFieldTypes, []string{`"schema":false`}, []string{`"source_metadata":[]`}, []string{`"source_identifier":123`})
+		} else {
+			wrongFieldTypes = append(wrongFieldTypes, []string{`"expected_update_time":{}`})
+		}
+		for _, fields := range wrongFieldTypes {
 			t.Run(method+"/wrong field type/"+strings.Join(fields, ","), func(t *testing.T) {
 				engine, _, _ := setupResourceHandlerTest(t)
 				request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(bodyForField(t, fields...)))
@@ -1102,26 +1079,37 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 				assert.Equal(t, verrors.VegaBackend_InvalidParameter_RequestBody, response.ErrorCode)
 			})
 		}
-		t.Run(method+"/active logical type is validated", func(t *testing.T) {
-			engine, _, _ := setupResourceHandlerTest(t)
-			body := bodyForField(t, `"category":"logical_view"`, `"logical_type":false`)
-			request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(body))
-			request.Header.Set("Content-Type", "application/json")
-			recorder := httptest.NewRecorder()
-			engine.ServeHTTP(recorder, request)
-			require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
-		})
-		t.Run(method+"/logical view validates its definition", func(t *testing.T) {
-			engine, _, _ := setupResourceHandlerTest(t)
-			viewService := vmock.NewMockLogicalViewService(gomock.NewController(t))
-			previous := resourcelogic.GetLogicalViewService()
-			resourcelogic.SetLogicalViewService(viewService)
-			t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
-			viewService.EXPECT().ValidateRequest(gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, req *interfaces.ResourceRequest) error {
-					assert.Equal(t, []any{}, req.LogicalViewDefinition)
-					return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter)
-				})
+		if method == http.MethodPost {
+			t.Run(method+"/active logical type is validated", func(t *testing.T) {
+				engine, _, _ := setupResourceHandlerTest(t)
+				body := bodyForField(t, `"category":"logical_view"`, `"logical_type":false`)
+				request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, request)
+				require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+			})
+		}
+		t.Run(method+"/returns logical view definition validation error", func(t *testing.T) {
+			engine, _, rs := setupResourceHandlerTest(t)
+			failure := httperrors.NewHTTPError(t.Context(), http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter)
+			if method == http.MethodPost {
+				viewService := vmock.NewMockLogicalViewService(gomock.NewController(t))
+				previous := resourcelogic.GetLogicalViewService()
+				resourcelogic.SetLogicalViewService(viewService)
+				t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
+				viewService.EXPECT().ValidateRequest(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) error {
+						assert.Equal(t, []any{}, req.LogicalViewDefinition)
+						return failure
+					})
+			} else {
+				rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).
+					DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+						assert.Equal(t, []any{}, req.LogicalViewDefinition)
+						return failure
+					})
+			}
 			body := bodyForField(t, `"category":"logical_view"`, `"logical_type":"derived"`, `"logical_view_definition":[]`)
 			request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
@@ -1130,32 +1118,39 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 			var response httperrors.BaseError
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
-			assert.Equal(t, verrors.VegaBackend_Resource_InvalidParameter, response.ErrorCode)
+			assert.Equal(t, failure.ErrorCode, response.ErrorCode)
 		})
-		t.Run(method+"/logical view ignores API fields", func(t *testing.T) {
+		t.Run(method+"/binds logical view draft", func(t *testing.T) {
 			engine, _, rs := setupResourceHandlerTest(t)
-			viewService := vmock.NewMockLogicalViewService(gomock.NewController(t))
-			previous := resourcelogic.GetLogicalViewService()
-			resourcelogic.SetLogicalViewService(viewService)
-			t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
-			viewService.EXPECT().ValidateRequest(gomock.Any(), gomock.Any()).
-				DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
-					assert.Equal(t, "composite", req.LogicalType)
-					assert.Equal(t, map[string]any{"type": "union_all"}, req.LogicalViewDefinition)
-					require.Len(t, req.SchemaDefinition, 1)
-					assert.Equal(t, "id", req.SchemaDefinition[0].Name)
-					assert.Equal(t, interfaces.DataType_Integer, req.SchemaDefinition[0].Type)
-					return nil
-				})
+			check := func(definition any, schema []*interfaces.Property) {
+				assert.Equal(t, map[string]any{"type": "union_all"}, definition)
+				require.Len(t, schema, 1)
+				assert.Equal(t, "id", schema[0].Name)
+				assert.Equal(t, interfaces.DataType_Integer, schema[0].Type)
+			}
 			status := http.StatusCreated
 			if method == http.MethodPost {
-				rs.EXPECT().Create(gomock.Any(), gomock.Any()).Return(&interfaces.Resource{ID: "res-1"}, nil)
+				viewService := vmock.NewMockLogicalViewService(gomock.NewController(t))
+				previous := resourcelogic.GetLogicalViewService()
+				resourcelogic.SetLogicalViewService(viewService)
+				t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
+				viewService.EXPECT().ValidateRequest(gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) error {
+						assert.Equal(t, "composite", req.LogicalType)
+						check(req.LogicalViewDefinition, req.SchemaDefinition)
+						return nil
+					})
+				rs.EXPECT().Create(gomock.Any(), gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}}, nil)
 			} else {
 				status = http.StatusNoContent
-				rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+				rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).
+					DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+						check(req.LogicalViewDefinition, req.SchemaDefinition)
+						return nil
+					})
 			}
 			body := bodyForField(t, `"category":"logical_view"`, `"logical_type":"composite"`,
-				`"logical_view_definition":{"type":"union_all"}`, `"api_effect_type":"write"`, `"api_definition":{}`, `"validation":{}`)
+				`"logical_view_definition":{"type":"union_all"}`, `"api_effect_type":"write"`, `"api_definition":{}`, `"api_validation":{}`)
 			request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
@@ -1171,32 +1166,36 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 			`"schema_definition":[{"name":"id","type":"integer","filterable":false,"foreign_property":0}]`,
 		}
 		if method == http.MethodPost {
-			accepted = append(accepted, `"expected_update_time":-1`)
+			accepted = append(accepted, `"expected_update_time":-1`, `"expected_update_time":{}`)
+		} else {
+			accepted = append(accepted, `"schema":false`, `"source_metadata":[]`, `"source_identifier":123`,
+				`"catalog_id":123`, `"category":"table"`, `"category":{}`, `"logical_type":false`, `"api_effect_type":123`,
+				`"enabled":[]`, `"built_in":"invalid"`)
 		}
 		for _, fields := range accepted {
 			t.Run(method+"/extra field is accepted/"+fields, func(t *testing.T) {
 				engine, _, rs := setupResourceHandlerTest(t)
-				check := func(req *interfaces.ResourceRequest) {
-					assert.Equal(t, "resource", req.Name)
-					assert.Equal(t, "catalog-1", req.CatalogID)
-					assert.Equal(t, interfaces.ResourceCategoryAPI, req.Category)
-					assert.Equal(t, interfaces.APIEffectRead, req.APIEffectType)
-					assert.Equal(t, &interfaces.APIDefinition{}, req.APIDefinition)
-					require.Len(t, req.SchemaDefinition, 1)
-					assert.Equal(t, "id", req.SchemaDefinition[0].Name)
-					assert.Equal(t, interfaces.DataType_Integer, req.SchemaDefinition[0].Type)
+				check := func(name string, definition *interfaces.APIDefinition, schema []*interfaces.Property) {
+					assert.Equal(t, "resource", name)
+					assert.Equal(t, &interfaces.APIDefinition{}, definition)
+					require.Len(t, schema, 1)
+					assert.Equal(t, "id", schema[0].Name)
+					assert.Equal(t, interfaces.DataType_Integer, schema[0].Type)
 				}
 				status := http.StatusCreated
 				if method == http.MethodPost {
-					rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
-						check(req)
-						return &interfaces.Resource{ID: "res-1"}, nil
+					rs.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+						check(req.Name, req.APIDefinition, req.SchemaDefinition)
+						assert.Equal(t, "catalog-1", req.CatalogID)
+						assert.Equal(t, interfaces.ResourceCategoryAPI, req.Category)
+						assert.Equal(t, interfaces.APIEffectRead, req.APIEffectType)
+						return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}}, nil
 					})
 				} else {
 					status = http.StatusNoContent
-					rs.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) error {
-						check(req)
-						assert.Equal(t, "res-1", req.ID)
+					rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+						check(req.Name, req.APIDefinition, req.SchemaDefinition)
+						assert.Equal(t, int64(1), req.ExpectedUpdateTime)
 						return nil
 					})
 				}
@@ -1221,18 +1220,32 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
 		}
 	})
-	t.Run("API update null definition mapping and effect are omitted for service preservation", func(t *testing.T) {
+	t.Run("update accepts the target id and editable fields", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, request *interfaces.ResourceRequest) error {
-			assert.Equal(t, "res-1", request.ID)
-			assert.Equal(t, "renamed", request.Name)
-			assert.Equal(t, interfaces.ResourceCategoryAPI, request.Category)
-			assert.Nil(t, request.APIDefinition)
-			assert.Nil(t, request.SchemaDefinition)
-			assert.Empty(t, request.APIEffectType)
+		rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(func(_ context.Context, req *interfaces.UpdateResourceRequest) error {
+			assert.Equal(t, "renamed", req.Name)
+			assert.Equal(t, int64(2), req.ExpectedUpdateTime)
+			require.Len(t, req.SchemaDefinition, 1)
+			assert.Equal(t, "renamed_field", req.SchemaDefinition[0].Name)
+			assert.Equal(t, "source_field", req.SchemaDefinition[0].OriginalName)
 			return nil
 		})
-		body := `{"catalog_id":"catalog-1","name":"renamed","category":"api","api_definition":null,"schema_definition":null,"api_effect_type":null,"logical_type":null,"logical_view_definition":null,"expected_update_time":1}`
+		body := `{"id":"res-1","name":"renamed","expected_update_time":2,"source_metadata":false,"schema_definition":[{"name":"renamed_field","original_name":"source_field","type":"integer","filterable":false}]}`
+		request := httptest.NewRequest(http.MethodPut, urlForMethod(http.MethodPut), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
+	})
+	t.Run("API update passes null definition and mapping as absent", func(t *testing.T) {
+		engine, _, rs := setupResourceHandlerTest(t)
+		rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).DoAndReturn(func(_ context.Context, request *interfaces.UpdateResourceRequest) error {
+			assert.Equal(t, "renamed", request.Name)
+			assert.Nil(t, request.APIDefinition)
+			assert.Nil(t, request.SchemaDefinition)
+			return nil
+		})
+		body := `{"id":"res-1","catalog_id":"catalog-1","name":"renamed","category":"api","api_definition":null,"schema_definition":null,"api_effect_type":null,"logical_type":null,"logical_view_definition":null,"expected_update_time":1}`
 		request := httptest.NewRequest(http.MethodPut, "/api/vega-backend/in/v1/resources/res-1", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()
@@ -1251,12 +1264,12 @@ func TestResourceRequestHTTPContract(t *testing.T) {
 				engine, _, rs := setupResourceHandlerTest(t)
 				status := http.StatusCreated
 				if method == http.MethodPost {
-					rs.EXPECT().Create(gomock.Any(), gomock.Any()).Return(&interfaces.Resource{ID: "res-1"}, nil)
+					rs.EXPECT().Create(gomock.Any(), gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1"}}, nil)
 				} else {
 					status = http.StatusNoContent
-					rs.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+					rs.EXPECT().Update(gomock.Any(), matchResourceUpdateID("res-1")).Return(nil)
 				}
-				body := `{"catalog_id":"catalog-1","name":"dataset","category":"dataset","schema_definition":[{"name":"id","type":"integer","filterable":false}],"expected_update_time":1,` + test.fields + `}`
+				body := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset","category":"dataset","schema_definition":[{"name":"id","type":"integer","filterable":false}],"expected_update_time":1,` + test.fields + `}`
 				request := httptest.NewRequest(method, urlForMethod(method), strings.NewReader(body))
 				request.Header.Set("Content-Type", "application/json")
 				recorder := httptest.NewRecorder()
@@ -1300,7 +1313,7 @@ func TestRestHandlerPreviewResource(t *testing.T) {
 	})
 	t.Run("forwards the complete draft and returns metadata for an empty page", func(t *testing.T) {
 		rs.EXPECT().Preview(gomock.Any(), gomock.Any()).DoAndReturn(
-			func(ctx context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+			func(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 				assert.Equal(t, "author", ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo).ID)
 				assert.Equal(t, "view", req.ID)
 				assert.Equal(t, "sales", req.CatalogID)
@@ -1339,7 +1352,7 @@ func TestRestHandlerPreviewResource(t *testing.T) {
 			]
 		}`
 		rs.EXPECT().Preview(gomock.Any(), gomock.Any()).DoAndReturn(
-			func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+			func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 				assert.Equal(t, interfaces.ResourceCategoryLogicalView, req.Category)
 				assert.Equal(t, "derived", req.LogicalType)
 				assert.Equal(t, map[string]any{

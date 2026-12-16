@@ -70,7 +70,7 @@ func newTestService(t *testing.T) (*resourceService,
 	mockCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(),
 		[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
 		DoAndReturn(func(_ context.Context, id string, _ []string, _ bool) (bool, *interfaces.Catalog, error) {
-			return true, &interfaces.Catalog{ID: id, ConnectorType: "test-table"}, nil
+			return true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: id}, ConnectorType: "test-table"}, nil
 		}).AnyTimes()
 	mockDTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	mockPS.EXPECT().UpsertResourceParents(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -136,7 +136,7 @@ func TestResourceServiceCheckResourcePermission(t *testing.T) {
 					for _, denied := range []bool{false, true} {
 						t.Run(fmt.Sprintf("existing resource denied=%t", denied), func(t *testing.T) {
 							service, access, permissions, _, _, _, _ := newTestService(t)
-							resource := &interfaces.Resource{ID: "resource-1", Category: interfaces.ResourceCategoryAPI}
+							resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Category: interfaces.ResourceCategoryAPI}
 							access.EXPECT().GetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 							var permissionErr error
 							if denied {
@@ -166,7 +166,7 @@ func TestResourceServiceCheckResourcePermission(t *testing.T) {
 
 	t.Run("managed proxy cannot read built-in resources even when caller is admin", func(t *testing.T) {
 		service, access, permissions, _, _, _, _ := newTestService(t)
-		resource := &interfaces.Resource{ID: "internal-resource", Builtin: true}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "internal-resource"}, Builtin: true}
 		access.EXPECT().GetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{
@@ -206,7 +206,7 @@ func TestResourceServiceCheckResourcePermission(t *testing.T) {
 
 	t.Run("built-in resource remains restricted", func(t *testing.T) {
 		service, access, permissions, _, _, _, _ := newTestService(t)
-		access.EXPECT().GetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{ID: "resource-1", Builtin: true}, nil)
+		access.EXPECT().GetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, Builtin: true}, nil)
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "test-user"})
 
@@ -221,7 +221,7 @@ func TestResourceServiceInternalLocalIndexTransaction(t *testing.T) {
 	mockRA := vmock.NewMockResourceAccess(ctrl)
 	service := &resourceService{ra: mockRA}
 	tx := &sql.Tx{}
-	resource := &interfaces.Resource{ID: "resource-1", UpdateTime: 42}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, UpdateTime: 42}
 	mockRA.EXPECT().GetByID(gomock.Any(), tx, "resource-1").Return(resource, nil)
 	mockRA.EXPECT().UpdateLocalIndexState(
 		gomock.Any(), tx, "resource-1",
@@ -327,7 +327,7 @@ func TestResourceServiceInternalMetadataUpdateConflict(t *testing.T) {
 	t.Run("semantic metadata", func(t *testing.T) {
 		rs, mockRA, _, _, _, _, _ := newTestService(t)
 		expectedUpdateTime := int64(42)
-		resource := &interfaces.Resource{ID: "r1", UpdateTime: 43}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43}
 		mockRA.EXPECT().UpdateSemanticMetadata(gomock.Any(), nil, resource, expectedUpdateTime).
 			Return(int64(0), nil)
 
@@ -339,8 +339,8 @@ func TestResourceServiceInternalMetadataUpdateConflict(t *testing.T) {
 	t.Run("discovery metadata", func(t *testing.T) {
 		rs, mockRA, _, _, _, _, _ := newTestService(t)
 		expectedUpdateTime := int64(42)
-		resource := &interfaces.Resource{ID: "r1", UpdateTime: 43, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
-		current := &interfaces.Resource{ID: "r1", UpdateTime: expectedUpdateTime, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+		current := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: expectedUpdateTime, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
 		tx := &sql.Tx{}
 		mockRA.EXPECT().GetByID(gomock.Any(), tx, "r1").Return(current, nil)
 		mockRA.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), tx, resource, expectedUpdateTime).
@@ -407,7 +407,7 @@ func TestResourceServiceCheckExistByID(t *testing.T) {
 	t.Run("check exist by idfound", func(t *testing.T) {
 		rs, mockRA, _, _, _, _, _ := newTestService(t)
 		mockRA.EXPECT().GetByID(gomock.Any(), nil, "r1").
-			Return(&interfaces.Resource{ID: "r1"}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}, nil)
 
 		exists, err := rs.checkExistByID(context.Background(), "r1")
 		if err != nil {
@@ -495,7 +495,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 		var schema []*interfaces.Property
 		require.NoError(t, json.Unmarshal([]byte(stored), &schema))
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{
-			ID: "r1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: schema,
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryTable, SchemaDefinition: schema,
 		}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			[]string{"r1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
@@ -521,7 +521,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 
 	t.Run("proxy account cannot bypass internal resource guard", func(t *testing.T) {
 		rs, mockRA, _, _ := newResourcePermissionTestService(t)
-		mockRA.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
+		mockRA.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat-int", Builtin: true}, nil)
 
 		_, err := rs.GetByID(interfaces.WithProxyAccount(context.Background(), interfaces.AccountInfo{ID: "proxy", Type: "app"}), "r1")
 		require.Error(t, err)
@@ -530,7 +530,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 	t.Run("keeps resource when account name lookup fails", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		mockRA.EXPECT().GetByID(gomock.Any(), nil, "r1").
-			Return(&interfaces.Resource{ID: "r1", Name: "test"}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "test"}}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			[]string{"r1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{
@@ -549,7 +549,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 	t.Run("does not query dataset row count for generic service reads", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		mockRA.EXPECT().GetByID(gomock.Any(), nil, "dataset-1").
-			Return(&interfaces.Resource{ID: "dataset-1", Category: interfaces.ResourceCategoryDataset}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Category: interfaces.ResourceCategoryDataset}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			[]string{"dataset-1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{
@@ -586,7 +586,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 	t.Run("built-in admin reads internal resource through resource hierarchy", func(t *testing.T) {
 		rs, ra, ps, ums := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
-			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat-int", Builtin: true}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			[]string{"r1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{"r1": {ResourceID: "r1", Operations: interfaces.COMMON_OPERATIONS}}, nil)
@@ -605,7 +605,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 	t.Run("non-admin cannot read internal resource", func(t *testing.T) {
 		rs, ra, _, _ := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
-			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-int", Builtin: true}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat-int", Builtin: true}, nil)
 
 		_, err := rs.GetByID(context.Background(), "r1")
 		if err == nil {
@@ -615,7 +615,7 @@ func TestResourceServiceGetByID(t *testing.T) {
 	t.Run("rejects a non-internal resource without account permission", func(t *testing.T) {
 		rs, ra, ps, _ := newResourcePermissionTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").
-			Return(&interfaces.Resource{ID: "r1", CatalogID: "cat-user"}, nil)
+			Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat-user"}, nil)
 		ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{}, nil)
@@ -636,8 +636,8 @@ func TestResourceServiceInternalGetByIDs(t *testing.T) {
 
 	ids := []string{"missing", "r2", "r1"}
 	rows := map[string]*interfaces.Resource{
-		"r1": {ID: "r1", SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
-		"r2": {ID: "r2"},
+		"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{{Name: "id"}}},
+		"r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}},
 	}
 	mockRA.EXPECT().GetByIDs(gomock.Any(), ids).Return(rows, nil)
 	got, err := rs.InternalGetByIDs(context.Background(), ids)
@@ -653,7 +653,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		ids := []string{"r1", "r2"}
 		mockRA.EXPECT().GetByIDs(gomock.Any(), ids).
-			Return(map[string]*interfaces.Resource{"r2": {ID: "r2"}, "r1": {ID: "r1"}}, nil)
+			Return(map[string]*interfaces.Resource{"r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}, "r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			ids, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{
@@ -669,7 +669,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 	t.Run("proxy read still requires resource authorization", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		want := []*interfaces.Resource{{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1"},
 			CatalogID:        "cat-user",
 			SchemaDefinition: []*interfaces.Property{{Name: "id"}},
 		}}
@@ -688,7 +688,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		ids := []string{"r2", "missing", "r1"}
 		mockRA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1"}, "r2": {ID: "r2"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}, "r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}},
 		}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ids, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"r1": {ResourceID: "r1"}, "r2": {ResourceID: "r2"}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
@@ -703,19 +703,19 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		count := int64(42)
 		rs, mockRA, mockPS, mockDS, mockUMS, _, _ := newTestService(t)
 		table := &interfaces.Resource{
-			ID:             "table-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "table-1"},
 			RowCount:       &count,
 			Category:       interfaces.ResourceCategoryTable,
 			SourceMetadata: map[string]any{"properties": map[string]any{"row_count": float64(42), "estimated_row_count": float64(41)}},
 		}
 		fileset := &interfaces.Resource{
-			ID:             "fileset-1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "fileset-1"},
 			Category:       interfaces.ResourceCategoryFileset,
 			SourceMetadata: map[string]any{"properties": map[string]any{"estimated_row_count": json.Number("9007199254740993")}},
 		}
-		withoutMetadata := &interfaces.Resource{ID: "api-1", Category: interfaces.ResourceCategoryAPI}
+		withoutMetadata := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, Category: interfaces.ResourceCategoryAPI}
 		staleTime := int64(100)
-		dataset := &interfaces.Resource{ID: "dataset-1", Category: interfaces.ResourceCategoryDataset, RowCountTime: &staleTime}
+		dataset := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Category: interfaces.ResourceCategoryDataset, RowCountTime: &staleTime}
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"table-1", "fileset-1", "api-1", "dataset-1"}).
 			Return(map[string]*interfaces.Resource{"table-1": table, "fileset-1": fileset, "api-1": withoutMetadata, "dataset-1": dataset}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"table-1": {ResourceID: "table-1"}, "fileset-1": {ResourceID: "fileset-1"}, "api-1": {ResourceID: "api-1"}, "dataset-1": {ResourceID: "dataset-1"}}, nil)
@@ -747,8 +747,8 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 		datasetRows := int64(7)
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"table-1", "dataset-1"}).
 			Return(map[string]*interfaces.Resource{
-				"table-1":   {ID: "table-1", Category: interfaces.ResourceCategoryTable, RowCount: &tableRows},
-				"dataset-1": {ID: "dataset-1", Category: interfaces.ResourceCategoryDataset, RowCount: &datasetRows},
+				"table-1":   {EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, Category: interfaces.ResourceCategoryTable, RowCount: &tableRows},
+				"dataset-1": {EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Category: interfaces.ResourceCategoryDataset, RowCount: &datasetRows},
 			}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"table-1": {ResourceID: "table-1"}, "dataset-1": {ResourceID: "dataset-1"}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
@@ -767,7 +767,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 	t.Run("keeps dataset details available when counting rows fails", func(t *testing.T) {
 		rs, mockRA, mockPS, mockDS, mockUMS, _, _ := newTestService(t)
 		staleTime := int64(100)
-		dataset := &interfaces.Resource{ID: "dataset-1", Category: interfaces.ResourceCategoryDataset, RowCountTime: &staleTime}
+		dataset := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-1"}, Category: interfaces.ResourceCategoryDataset, RowCountTime: &staleTime}
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"dataset-1"}).
 			Return(map[string]*interfaces.Resource{"dataset-1": dataset}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"dataset-1": {ResourceID: "dataset-1"}}, nil)
@@ -788,7 +788,7 @@ func TestResourceServiceGetByIDs(t *testing.T) {
 	t.Run("get by ids success", func(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1", "r2"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1"}, "r2": {ID: "r2"}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}, "r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}}, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 			[]string{"r1", "r2"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{
@@ -847,9 +847,7 @@ func TestResourceUpdateUsesFeatureSemanticsForEverySupportedCategory(t *testing.
 						Name: "content", Type: interfaces.DataType_Text, Features: current,
 					}},
 				},
-				&interfaces.ResourceRequest{
-					CatalogID: "catalog-1",
-					Category:  category,
+				&interfaces.UpdateResourceRequest{
 					SchemaDefinition: []*interfaces.Property{{
 						Name: "content", Type: interfaces.DataType_Text, Features: requested,
 					}},
@@ -862,20 +860,22 @@ func TestResourceUpdateUsesFeatureSemanticsForEverySupportedCategory(t *testing.
 	}
 }
 
-func TestValidateResourceUpdateScopeRejectsLogicTypeChange(t *testing.T) {
+func TestValidateResourceUpdateScopeRejectsPreparedLogicalTypeChange(t *testing.T) {
+	views := vmock.NewMockLogicalViewService(gomock.NewController(t))
+	previous := GetLogicalViewService()
+	SetLogicalViewService(views)
+	t.Cleanup(func() { SetLogicalViewService(previous) })
+
 	resource := &interfaces.Resource{
-		CatalogID: "catalog-1", Category: interfaces.ResourceCategoryLogicalView,
-		LogicalType: "derived",
+		CatalogID: "catalog-1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "derived",
 	}
-	for _, logicalType := range []string{"", "composite"} {
-		changed, _, err := (&resourceService{}).validateResourceUpdateScope(context.Background(), resource,
-			&interfaces.ResourceRequest{
-				CatalogID: "catalog-1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: logicalType,
-			})
-		assert.False(t, changed)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "logical_type cannot be changed")
-	}
+	req := &interfaces.UpdateResourceRequest{}
+	views.EXPECT().Prepare(gomock.Any(), logicalViewUpdateDraft(resource, req)).Return(&interfaces.PreparedLogicalView{LogicalType: "composite"}, nil)
+
+	changed, _, err := (&resourceService{}).validateResourceUpdateScope(t.Context(), resource, req)
+	assert.False(t, changed)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "logical_type cannot be changed")
 }
 
 func TestSourceMetadataRowCountHandlesMissingMetadata(t *testing.T) {
@@ -892,7 +892,7 @@ func TestSourceMetadataRowCountHandlesMissingMetadata(t *testing.T) {
 func TestResourceServiceInternalGetByCatalogID(t *testing.T) {
 	rs, mockRA, _, _, _, _, _ := newTestService(t)
 	mockRA.EXPECT().GetByCatalogID(gomock.Any(), "cat1").
-		Return([]*interfaces.Resource{{ID: "r1", CatalogID: "cat1"}}, nil)
+		Return([]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"}}, nil)
 
 	resources, err := rs.InternalGetByCatalogID(context.Background(), "cat1")
 
@@ -931,7 +931,7 @@ func TestResourceServiceList(t *testing.T) {
 				DoAndReturn(func(_ context.Context, ids []string) (map[string]*interfaces.ResourceSummary, error) {
 					result := make(map[string]*interfaces.ResourceSummary, len(ids))
 					for i := len(ids) - 1; i >= 0; i-- {
-						result[ids[i]] = &interfaces.ResourceSummary{ID: ids[i], UpdateTime: 100}
+						result[ids[i]] = &interfaces.ResourceSummary{EntityMetadata: interfaces.EntityMetadata{ID: ids[i]}, UpdateTime: 100}
 					}
 					return result, nil
 				})
@@ -982,7 +982,7 @@ func TestResourceServiceList(t *testing.T) {
 				"r3": {ResourceID: "r3"}, "r2": {ResourceID: "r2"}, "r1": {ResourceID: "r1"},
 			}, nil)
 		mockRA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"r3", "r2"}).
-			Return(map[string]*interfaces.ResourceSummary{"r2": {ID: "r2"}, "r3": {ID: "r3"}}, nil)
+			Return(map[string]*interfaces.ResourceSummary{"r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}, "r3": {EntityMetadata: interfaces.EntityMetadata{ID: "r3"}}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		result, total, err := rs.List(context.Background(), params)
@@ -1009,7 +1009,7 @@ func TestResourceServiceList(t *testing.T) {
 				"r1": {ResourceID: "r1"}, "r2": {ResourceID: "r2"}, "r3": {ResourceID: "r3"}, "r4": {ResourceID: "r4"},
 			}, nil)
 		mockRA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"r2", "r3"}).
-			Return(map[string]*interfaces.ResourceSummary{"r3": {ID: "r3"}, "r2": {ID: "r2"}}, nil)
+			Return(map[string]*interfaces.ResourceSummary{"r3": {EntityMetadata: interfaces.EntityMetadata{ID: "r3"}}, "r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		result, total, err := rs.List(context.Background(), params)
@@ -1026,7 +1026,7 @@ func TestResourceServiceList(t *testing.T) {
 			Return(map[string]interfaces.PermissionResourceOps{
 				"r1": {ResourceID: "r1"}, "r2": {ResourceID: "r2"}, "r3": {ResourceID: "r3"}, "r4": {ResourceID: "r4"},
 			}, nil)
-		summaries := []*interfaces.ResourceSummary{{ID: "r2"}, {ID: "r3"}}
+		summaries := []*interfaces.ResourceSummary{{EntityMetadata: interfaces.EntityMetadata{ID: "r2"}}, {EntityMetadata: interfaces.EntityMetadata{ID: "r3"}}}
 		mockRA.EXPECT().GetSummariesByIDs(gomock.Any(), gomock.Any()).Return(map[string]*interfaces.ResourceSummary{"r2": summaries[0], "r3": summaries[1]}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
@@ -1050,8 +1050,8 @@ func TestResourceServiceList(t *testing.T) {
 		rs, mockRA, mockPS, _, mockUMS, _, _ := newTestService(t)
 		refs := []interfaces.ResourcePermissionRef{{ResourceID: "r1"}, {ResourceID: "r2"}}
 		summaries := []*interfaces.ResourceSummary{
-			{ID: "r1", Category: interfaces.ResourceCategoryDataset, LocalIndexName: "index-1"},
-			{ID: "r2"},
+			{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryDataset, LocalIndexName: "index-1"},
+			{EntityMetadata: interfaces.EntityMetadata{ID: "r2"}},
 		}
 		mockRA.EXPECT().ListPermissionRefs(gomock.Any(), gomock.Any()).Return(refs, nil)
 		mockPS.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
@@ -1111,7 +1111,7 @@ func TestResourceServiceList(t *testing.T) {
 			[]string{"r1"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).
 			Return(map[string]interfaces.PermissionResourceOps{"r1": {ResourceID: "r1"}}, nil)
 		mockRA.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.ResourceSummary{"r1": {ID: "r1"}}, nil)
+			Return(map[string]*interfaces.ResourceSummary{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		mockUMS.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		result, total, err := rs.List(context.Background(), interfaces.ResourcesQueryParams{
@@ -1322,7 +1322,7 @@ func TestResourceServiceCreateUserCategories(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryFileset} {
 		t.Run(category, func(t *testing.T) {
 			rs, _, _, _, _, _, _ := newTestService(t)
-			got, err := rs.Create(t.Context(), &interfaces.ResourceRequest{CatalogID: "cat1", Category: category})
+			got, err := rs.Create(t.Context(), &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: category})
 			assert.Nil(t, got)
 			failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_CategoryNotCreatable)
 			assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
@@ -1357,7 +1357,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 		ps.EXPECT().UpsertResourceParents(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, interfaces.AUTH_RESOURCE_TYPE_CATALOG, []interfaces.PermissionResourceParent{{ResourceID: "physical-id", ParentID: "cat1"}}).Return(nil)
 		ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "scanner"})
 		builtin := true
-		got, err := rs.InternalCreate(ctx, &interfaces.ResourceRequest{ID: "physical-id", CatalogID: "cat1", Builtin: &builtin, Category: interfaces.ResourceCategoryTable, SourceIdentifier: "public.source", SourceMetadata: source, SchemaDefinition: []*interfaces.Property{{Name: "source", Type: interfaces.DataType_String, OriginalType: "varchar"}}})
+		got, err := rs.InternalCreate(ctx, &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "physical-id"}, CatalogID: "cat1", Builtin: &builtin, Category: interfaces.ResourceCategoryTable, SourceIdentifier: "public.source", SourceMetadata: source, SchemaDefinition: []*interfaces.Property{{Name: "source", Type: interfaces.DataType_String, OriginalType: "varchar"}}})
 		require.NoError(t, err)
 		assert.Equal(t, "physical-id", got.ID)
 	})
@@ -1365,7 +1365,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 		for _, internal := range []bool{false, true} {
 			t.Run(map[bool]string{false: "user", true: "internal"}[internal], func(t *testing.T) {
 				rs, _, _, _, _, _, _ := newTestService(t)
-				req := &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector}}}}}
+				req := &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector}}}}}
 				var got *interfaces.Resource
 				var err error
 				if internal {
@@ -1410,7 +1410,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				ra.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				ps.EXPECT().DeleteResourceParents(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				ds.EXPECT().Delete(gomock.Any(), gomock.Any()).Times(0)
-				req := &interfaces.ResourceRequest{ID: "dataset-id", CatalogID: catalogID, Category: interfaces.ResourceCategoryDataset}
+				req := &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-id"}, CatalogID: catalogID, Category: interfaces.ResourceCategoryDataset}
 				var got *interfaces.Resource
 				if internal {
 					got, err = rs.InternalCreate(t.Context(), req)
@@ -1497,7 +1497,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 							}
 						}
 					}
-					req := &interfaces.ResourceRequest{ID: "dataset-id", CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset}
+					req := &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-id"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset}
 					var got *interfaces.Resource
 					if internal {
 						got, err = rs.InternalCreate(creationCtx, req)
@@ -1531,7 +1531,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 			assert.Equal(t, "created-index", r.LocalIndexName)
 			return nil
 		})
-		got, err := rs.InternalCreate(t.Context(), &interfaces.ResourceRequest{CatalogID: "cat1", ID: "r1", Category: interfaces.ResourceCategoryDataset})
+		got, err := rs.InternalCreate(t.Context(), &interfaces.CreateResourceRequest{CatalogID: "cat1", EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryDataset})
 		assert.Nil(t, got)
 		failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InternalError_CreateFailed)
 		assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
@@ -1549,7 +1549,7 @@ func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 				t.Cleanup(func() { SetLogicalViewService(previous) })
 				prepareError := httperrors.NewHTTPError(t.Context(), http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
 					WithErrorDetails("schema_definition is required")
-				view.EXPECT().Prepare(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+				view.EXPECT().Prepare(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
 					assert.Nil(t, req.SourceMetadata)
 					if missingSchema {
 						return nil, prepareError
@@ -1564,7 +1564,7 @@ func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 					}, nil
 				})
 				rs, _, _, _, _, _, _ := newTestService(t)
-				req := &interfaces.ResourceRequest{CatalogID: "cat1", ID: "", Category: interfaces.ResourceCategoryLogicalView, SourceMetadata: map[string]any{"injected": true}}
+				req := &interfaces.CreateResourceRequest{CatalogID: "cat1", EntityMetadata: interfaces.EntityMetadata{ID: ""}, Category: interfaces.ResourceCategoryLogicalView, SourceMetadata: map[string]any{"injected": true}}
 				var got *interfaces.Resource
 				var err error
 				if internal {
@@ -1589,7 +1589,7 @@ func TestResourceServiceCreate(t *testing.T) {
 		t.Run("omitted status starts active", func(t *testing.T) {
 			rs, ra, _, ds, _, _, _ := newTestService(t)
 			expectResourceServiceTransaction(t, rs, true)
-			req := &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset}
+			req := &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset}
 			ds.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
 			ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, resource *interfaces.Resource) error {
 				assert.Equal(t, interfaces.ResourceStatusActive, resource.Status)
@@ -1637,7 +1637,7 @@ func TestResourceServiceCreate(t *testing.T) {
 					if outcome == "extension failure" {
 						extensionErr = httperrors.NewHTTPError(t.Context(), http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed)
 					}
-					extension.EXPECT().PrepareCreate(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, candidate *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+					extension.EXPECT().PrepareCreate(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, candidate *interfaces.Resource, received *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 						assert.Empty(t, candidate.Schema)
 						assert.Nil(t, candidate.SourceMetadata)
 						assert.Nil(t, candidate.IndexConfig)
@@ -1713,8 +1713,8 @@ func TestResourceServiceCreate(t *testing.T) {
 				stored, err = json.Marshal(got)
 				return err
 			})
-		created, err := rs.Create(t.Context(), &interfaces.ResourceRequest{
-			CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, Name: "table",
+		created, err := rs.Create(t.Context(), &interfaces.CreateResourceRequest{
+			CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "default", Type: interfaces.DataType_Integer},
 				{Name: "disabled", Type: interfaces.DataType_Integer, Filterable: &disabled},
@@ -1742,7 +1742,7 @@ func TestResourceServiceCreate(t *testing.T) {
 		previous := GetLogicalViewService()
 		SetLogicalViewService(viewService)
 		t.Cleanup(func() { SetLogicalViewService(previous) })
-		req := &interfaces.ResourceRequest{CatalogID: "cat1", Name: "view", Category: interfaces.ResourceCategoryLogicalView,
+		req := &interfaces.CreateResourceRequest{CatalogID: "cat1", EntityMetadata: interfaces.EntityMetadata{Name: "view"}, Category: interfaces.ResourceCategoryLogicalView,
 			LogicalType: "derived", LogicalViewDefinition: map[string]any{
 				"source_resource_id": "source", "filter_condition": map[string]any{
 					"field": "created", "operation": ">=", "value": "2026-10-19",
@@ -1751,7 +1751,7 @@ func TestResourceServiceCreate(t *testing.T) {
 		invalid := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
 			verrors.VegaBackend_InvalidParameter_RequestBody).
 			WithErrorDetails("field created: invalid datetime value 2026-10-19")
-		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, invalid)
+		viewService.EXPECT().Prepare(gomock.Any(), gomock.Any()).Return(nil, invalid)
 		rs, _, _, _, _, _, _ := newTestService(t)
 		created, err := rs.Create(context.Background(), req)
 		assert.Same(t, invalid, err)
@@ -1776,9 +1776,9 @@ func TestResourceServiceCreate(t *testing.T) {
 				return nil
 			})
 
-		resource, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			Name:     "test-dataset",
-			Category: interfaces.ResourceCategoryDataset,
+		resource, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "test-dataset"},
+			Category:       interfaces.ResourceCategoryDataset,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "code", Type: interfaces.DataType_String},
 				{Name: "body", Type: interfaces.DataType_Text},
@@ -1811,14 +1811,14 @@ func TestResourceServiceCreate(t *testing.T) {
 		sqlMock.ExpectClose()
 		mockCS.EXPECT().CheckCatalogPermission(gomock.Any(), "cat1",
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
-			Return(true, &interfaces.Catalog{ID: "cat1"}, nil)
+			Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat1"}}, nil)
 		mockPS.EXPECT().UpsertResourceParents(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockPS.EXPECT().DeleteResourceParents(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(nil)
-		_, err = rs.Create(context.Background(), &interfaces.ResourceRequest{
-			CatalogID: "cat1",
-			Name:      "resource",
-			Category:  interfaces.ResourceCategoryDataset,
+		_, err = rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			CatalogID:      "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "resource"},
+			Category:       interfaces.ResourceCategoryDataset,
 		})
 
 		require.Error(t, err)
@@ -1846,8 +1846,8 @@ func TestResourceServiceCreate(t *testing.T) {
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			CatalogID: "cat1", Name: "resource", Category: interfaces.ResourceCategoryDataset,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			CatalogID: "cat1", EntityMetadata: interfaces.EntityMetadata{Name: "resource"}, Category: interfaces.ResourceCategoryDataset,
 		})
 
 		require.ErrorContains(t, err, "parent unavailable")
@@ -1866,9 +1866,9 @@ func TestResourceServiceCreate(t *testing.T) {
 				return nil
 			})
 
-		resource, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			Name:     "test-resource",
-			Category: interfaces.ResourceCategoryDataset,
+		resource, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "test-resource"},
+			Category:       interfaces.ResourceCategoryDataset,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1880,11 +1880,11 @@ func TestResourceServiceCreate(t *testing.T) {
 		rs, _, _, _, _, _, _ := newTestService(t)
 		internal := true
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			CatalogID: "cat-normal",
-			Name:      "invalid-internal-resource",
-			Category:  interfaces.ResourceCategoryTable,
-			Builtin:   &internal,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			CatalogID:      "cat-normal",
+			EntityMetadata: interfaces.EntityMetadata{Name: "invalid-internal-resource"},
+			Category:       interfaces.ResourceCategoryTable,
+			Builtin:        &internal,
 		})
 
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
@@ -1897,14 +1897,14 @@ func TestResourceServiceCreate(t *testing.T) {
 		rs := &resourceService{cs: mockCS}
 		mockCS.EXPECT().CheckCatalogPermission(gomock.Any(), "cat-internal",
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
-			Return(true, &interfaces.Catalog{ID: "cat-internal", Builtin: true}, nil)
+			Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat-internal"}, Builtin: true}, nil)
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 
-		_, err := rs.Create(ctx, &interfaces.ResourceRequest{
-			CatalogID: "cat-internal",
-			Name:      "invalid-normal-resource",
-			Category:  interfaces.ResourceCategoryTable,
+		_, err := rs.Create(ctx, &interfaces.CreateResourceRequest{
+			CatalogID:      "cat-internal",
+			EntityMetadata: interfaces.EntityMetadata{Name: "invalid-normal-resource"},
+			Category:       interfaces.ResourceCategoryTable,
 		})
 
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
@@ -1922,11 +1922,11 @@ func TestResourceServiceCreate(t *testing.T) {
 			Return(false, nil, visibilityErr)
 		internal := true
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			CatalogID: "cat-internal",
-			Name:      "internal-resource",
-			Category:  interfaces.ResourceCategoryTable,
-			Builtin:   &internal,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			CatalogID:      "cat-internal",
+			EntityMetadata: interfaces.EntityMetadata{Name: "internal-resource"},
+			Category:       interfaces.ResourceCategoryTable,
+			Builtin:        &internal,
 		})
 
 		httpErr := requireResourceHTTPError(t, err, httperrors.PublicError_Forbidden)
@@ -1940,11 +1940,10 @@ func TestResourceServiceCreate(t *testing.T) {
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
 			Return(false, nil, nil)
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			ID:        "probe-existing-resource",
-			CatalogID: "cat1",
-			Name:      "resource",
-			Category:  interfaces.ResourceCategoryTable,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{ID: "probe-existing-resource", Name: "resource"},
+			CatalogID:      "cat1",
+			Category:       interfaces.ResourceCategoryTable,
 		})
 
 		httpErr := requireResourceHTTPError(t, err, httperrors.PublicError_Forbidden)
@@ -1952,10 +1951,10 @@ func TestResourceServiceCreate(t *testing.T) {
 	})
 	t.Run("rejects duplicate explicit id after catalog permission", func(t *testing.T) {
 		rs, mockRA, _, _, _, _, _ := newTestService(t)
-		mockRA.EXPECT().GetByID(gomock.Any(), nil, "duplicate-id").Return(&interfaces.Resource{ID: "duplicate-id"}, nil)
+		mockRA.EXPECT().GetByID(gomock.Any(), nil, "duplicate-id").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "duplicate-id"}}, nil)
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			ID: "duplicate-id", CatalogID: "cat1", Name: "resource", Category: interfaces.ResourceCategoryTable,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{ID: "duplicate-id", Name: "resource"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 		})
 
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_IDExists)
@@ -1973,8 +1972,8 @@ func TestResourceServiceCreate(t *testing.T) {
 				return nil
 			})
 
-		resource, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
-			CatalogID: "cat-1", Name: "test-resource", Category: interfaces.ResourceCategoryDataset,
+		resource, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
+			CatalogID: "cat-1", EntityMetadata: interfaces.EntityMetadata{Name: "test-resource"}, Category: interfaces.ResourceCategoryDataset,
 		})
 		require.NoError(t, err)
 		assert.NotNil(t, resource)
@@ -1987,9 +1986,9 @@ func TestResourceServiceCreate(t *testing.T) {
 		expectResourceServiceTransaction(t, rs, true)
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(nil)
 
-		resource, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			Name:     "test-resource",
-			Category: interfaces.ResourceCategoryDataset,
+		resource, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "test-resource"},
+			Category:       interfaces.ResourceCategoryDataset,
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "body",
 				Type: interfaces.DataType_Text,
@@ -2013,10 +2012,9 @@ func TestResourceServiceCreate(t *testing.T) {
 		mockRA.EXPECT().GetByID(gomock.Any(), nil, "custom-id").Return(nil, nil)
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(nil)
 
-		resource, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			ID:       "custom-id",
-			Name:     "test-resource",
-			Category: interfaces.ResourceCategoryDataset,
+		resource, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "custom-id", Name: "test-resource"},
+			Category:       interfaces.ResourceCategoryDataset,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -2034,8 +2032,8 @@ func TestResourceServiceCreate(t *testing.T) {
 		expectResourceServiceTransaction(t, rs, false)
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(fmt.Errorf("db error"))
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			Name: "test-resource", Category: interfaces.ResourceCategoryDataset,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "test-resource"}, Category: interfaces.ResourceCategoryDataset,
 		})
 		if err == nil {
 			t.Fatal("expected error")
@@ -2048,9 +2046,9 @@ func TestResourceServiceCreate(t *testing.T) {
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(errors.New("insert failed"))
 		mockDS.EXPECT().Delete(gomock.Any(), gomock.Any()).Return(nil)
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{CatalogID: "cat1",
-			Name:     "test-dataset",
-			Category: interfaces.ResourceCategoryDataset,
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{CatalogID: "cat1",
+			EntityMetadata: interfaces.EntityMetadata{Name: "test-dataset"},
+			Category:       interfaces.ResourceCategoryDataset,
 		})
 
 		require.Error(t, err)
@@ -2062,9 +2060,9 @@ func TestResourceServiceCreate(t *testing.T) {
 		rs.mfs = mockMFS
 		mockMFS.EXPECT().GetModelByID(gomock.Any(), "missing-model-id").Return(nil, fmt.Errorf("model not found"))
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
 			CatalogID:        "cat1",
-			Name:             "table",
+			EntityMetadata:   interfaces.EntityMetadata{Name: "table"},
 			Category:         interfaces.ResourceCategoryDataset,
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{
@@ -2095,9 +2093,9 @@ func TestResourceServiceCreate(t *testing.T) {
 	t.Run("create rejects vector feature without an embedding model", func(t *testing.T) {
 		rs, _, _, _, _, _, _ := newTestService(t)
 
-		_, err := rs.Create(context.Background(), &interfaces.ResourceRequest{
+		_, err := rs.Create(context.Background(), &interfaces.CreateResourceRequest{
 			CatalogID:        "cat1",
-			Name:             "table",
+			EntityMetadata:   interfaces.EntityMetadata{Name: "table"},
 			Category:         interfaces.ResourceCategoryDataset,
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{{
@@ -2136,7 +2134,7 @@ func TestResourceServiceCreate(t *testing.T) {
 
 		mockCS.EXPECT().CheckCatalogPermission(gomock.Any(), "cat-internal",
 			[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true).
-			Return(true, &interfaces.Catalog{ID: "cat-internal", Builtin: true}, nil)
+			Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat-internal"}, Builtin: true}, nil)
 		mockRA.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).
 			DoAndReturn(func(_ context.Context, _ *sql.Tx, resource *interfaces.Resource) error {
 				assert.True(t, resource.Builtin)
@@ -2148,11 +2146,11 @@ func TestResourceServiceCreate(t *testing.T) {
 		ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
 			interfaces.AccountInfo{ID: interfaces.ADMIN_ACCOUNT_ID})
 		internal := true
-		_, err := rs.Create(ctx, &interfaces.ResourceRequest{
-			CatalogID: "cat-internal",
-			Name:      "internal-res",
-			Category:  interfaces.ResourceCategoryDataset,
-			Builtin:   &internal,
+		_, err := rs.Create(ctx, &interfaces.CreateResourceRequest{
+			CatalogID:      "cat-internal",
+			EntityMetadata: interfaces.EntityMetadata{Name: "internal-res"},
+			Category:       interfaces.ResourceCategoryDataset,
+			Builtin:        &internal,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -2213,9 +2211,9 @@ func TestResourceServiceDeleteTransaction(t *testing.T) {
 			ids := []string{"r1", "r2"}
 			expectDeleteGrantedByCatalog(mockRA, mockPS, ids, "cat1")
 			mockRA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Resource{
-				"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+				"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 					Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
-				"r2": {ID: "r2", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+				"r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 					Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
 			}, nil)
 			for _, id := range ids {
@@ -2299,7 +2297,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		rs.lim = mockLIM
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1", Category: "table", LocalIndexName: "vega-build-r1-t1"}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: "table", LocalIndexName: "vega-build-r1-t1"}}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(nil)
 		mockPS.EXPECT().DeleteResources(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, []string{"r1"}).Return(nil)
@@ -2333,7 +2331,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 				{ResourceType: interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ResourceID: "missing", Operation: interfaces.OPERATION_TYPE_DELETE, Allowed: false},
 			}, nil)
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1", "missing"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(nil)
@@ -2345,7 +2343,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		rs, mockRA, mockPS, _, _, _, _ := newTestService(t)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1", "missing"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1", "missing"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"},
 		}, nil)
 
 		httpErr := requireResourceHTTPError(t,
@@ -2363,7 +2361,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(errors.New("delete resource failed"))
@@ -2393,7 +2391,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).DoAndReturn(
@@ -2435,7 +2433,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(nil)
@@ -2458,7 +2456,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1"},
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1"},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(nil)
@@ -2472,7 +2470,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		rs.dta = mockDTA
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1"}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		mockDTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(_ context.Context, params interfaces.DiscoverTaskQueryParams) ([]*interfaces.DiscoverTaskSummary, error) {
 				assert.Equal(t, "r1", params.ResourceID)
@@ -2494,7 +2492,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		gomock.InOrder(
 			mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-				Return(map[string]*interfaces.Resource{"r1": {ID: "r1", Category: interfaces.ResourceCategoryDataset, LocalIndexName: "vega-dataset-index-1"}}, nil),
+				Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryDataset, LocalIndexName: "vega-dataset-index-1"}}, nil),
 			mockBTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(_ context.Context, params interfaces.BuildTasksQueryParams) ([]*interfaces.BuildTaskSummary, error) {
 					assert.Equal(t, "r1", params.ResourceID)
@@ -2514,7 +2512,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		expectResourceServiceTransaction(t, rs, false)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1", Category: interfaces.ResourceCategoryDataset}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryDataset}}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(errors.New("delete resource failed"))
 
@@ -2525,7 +2523,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		rs, mockRA, mockPS, _, _, _, mockBTA := newTestService(t)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1"}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", []*interfaces.BuildTaskSummary{{
 			ID: "task-1", ResourceID: "r1", Status: interfaces.BuildTaskStatusRunning,
 		}})
@@ -2541,7 +2539,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		mockBSA.EXPECT().DeleteByResourceIDs(gomock.Any(), gomock.Not(gomock.Nil()), []string{"r1"}).Return(nil)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).
-			Return(map[string]*interfaces.Resource{"r1": {ID: "r1"}}, nil)
+			Return(map[string]*interfaces.Resource{"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}}, nil)
 		// The access query excludes pending tasks when deleting a resource.
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
 		mockRA.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), []string{"r1"}, false).Return(nil)
@@ -2553,7 +2551,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		rs, mockRA, mockPS, _, _, _, _ := newTestService(t)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 				Status: interfaces.ResourceStatusActive, LastDiscoverStatus: interfaces.DiscoverStatusRestored},
 		}, nil)
 
@@ -2567,7 +2565,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		expectResourceServiceTransaction(t, rs, false)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 				Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
@@ -2587,7 +2585,7 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		mockBSA.EXPECT().DeleteByResourceIDs(gomock.Any(), gomock.Not(gomock.Nil()), []string{"r1"}).Return(nil)
 		expectDeleteGrantedByCatalog(mockRA, mockPS, []string{"r1"}, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), []string{"r1"}).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 				Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
@@ -2603,9 +2601,9 @@ func TestResourceServiceDeleteByIDs(t *testing.T) {
 		ids := []string{"r1", "r2"}
 		expectDeleteGrantedByCatalog(mockRA, mockPS, ids, "cat1")
 		mockRA.EXPECT().GetByIDs(gomock.Any(), ids).Return(map[string]*interfaces.Resource{
-			"r1": {ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+			"r1": {EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 				Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
-			"r2": {ID: "r2", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+			"r2": {EntityMetadata: interfaces.EntityMetadata{ID: "r2"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 				Status: interfaces.ResourceStatusStale, LastDiscoverStatus: interfaces.DiscoverStatusMissing},
 		}, nil)
 		expectResourceBuildTasksForDelete(t, mockBTA, "r1", nil)
@@ -2711,7 +2709,7 @@ func TestResourceServiceUpdateDiscoverStatus(t *testing.T) {
 }
 
 func updateResourceForTest(t *testing.T, rs *resourceService, resource *interfaces.Resource,
-	req *interfaces.ResourceRequest) error {
+	req *interfaces.UpdateResourceRequest) error {
 	t.Helper()
 	// Existing update scenarios submit a complete, valid field contract. Tests
 	// for omitted filterable deliberately call Update directly instead.
@@ -2745,13 +2743,55 @@ func updateResourceForTest(t *testing.T, rs *resourceService, resource *interfac
 	return rs.Update(context.Background(), req)
 }
 
+func TestResourceServiceUpdateRejectsInvalidSchema(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		category   string
+		property   *interfaces.Property
+		wantCode   string
+		wantDetail string
+	}{
+		{
+			name:       "missing filterable",
+			property:   &interfaces.Property{Name: "amount", Type: interfaces.DataType_Integer},
+			wantCode:   verrors.VegaBackend_InvalidParameter_RequestBody,
+			wantDetail: "schema_definition fields require a boolean filterable",
+		},
+		{
+			name:       "invalid Dataset field type",
+			category:   interfaces.ResourceCategoryDataset,
+			property:   &interfaces.Property{Name: "amount", Type: "unknown", Filterable: new(false)},
+			wantCode:   verrors.VegaBackend_Dataset_InvalidParameter_FieldType,
+			wantDetail: "Dataset field 'amount' type 'unknown' is invalid",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rs, resources, permissions, _, _, _, _ := newTestService(t)
+			permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			meta := interfaces.EntityMetadata{ID: "r1", Name: "orders"}
+			if test.category != "" {
+				resources.EXPECT().GetByID(gomock.Any(), nil, meta.ID).Return(&interfaces.Resource{
+					EntityMetadata: meta, CatalogID: "cat1", Category: test.category,
+				}, nil)
+			}
+
+			err := rs.Update(t.Context(), &interfaces.UpdateResourceRequest{
+				EntityMetadata: meta, SchemaDefinition: []*interfaces.Property{test.property},
+			})
+			httpErr := requireResourceHTTPError(t, err, test.wantCode)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, test.wantDetail, httpErr.ErrorDetails)
+		})
+	}
+}
+
 func TestResourceServiceUpdate(t *testing.T) {
 	t.Run("metadata update preserves server managed lifecycle", func(t *testing.T) {
 		for _, current := range []string{"active", "deprecated", "stale", "__legacy__"} {
 			t.Run(current, func(t *testing.T) {
 				rs, ra, ps, _, _, cs, _ := newTestService(t)
-				req := &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "renamed", Enabled: true, ExpectedUpdateTime: 42}
-				resource := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "original", Enabled: true, Status: current, StatusMessage: "lifecycle message", LastDiscoverStatus: interfaces.DiscoverStatusUnchanged, UpdateTime: 42}
+				req := &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "renamed"}, ExpectedUpdateTime: 42}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "original"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Enabled: true, Status: current, StatusMessage: "lifecycle message", LastDiscoverStatus: interfaces.DiscoverStatusUnchanged, UpdateTime: 42}
 				before := *resource
 				ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 				ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(resource, nil)
@@ -2777,27 +2817,25 @@ func TestResourceServiceUpdate(t *testing.T) {
 				previous := GetAPIResourceService()
 				SetAPIResourceService(nil)
 				t.Cleanup(func() { SetAPIResourceService(previous) })
-				req := apiResourceLifecycleRequest()
-				req.APIDefinition.Variables = map[string]interfaces.CatalogVariable{"credential": {Value: "ENC:fixture-protected", Sensitive: true}}
-				stored, err := json.Marshal(req.APIDefinition)
+				create := apiResourceLifecycleRequest()
+				create.APIDefinition.Variables = map[string]interfaces.CatalogVariable{"credential": {Value: "ENC:fixture-protected", Sensitive: true}}
+				stored, err := json.Marshal(create.APIDefinition)
 				require.NoError(t, err)
-				raw := apiResourceLifecycleStored(req, " "+string(stored)+"\n")
+				raw := apiResourceLifecycleStored(create, " "+string(stored)+"\n")
 				require.NoError(t, json.Unmarshal([]byte("{}"), &raw.IndexConfig))
 				if outcome == "same millisecond" {
 					fixed := time.UnixMilli(raw.UpdateTime)
 					t.Cleanup(gomonkey.ApplyFunc(time.Now, func() time.Time { return fixed }).Reset)
 				}
-				req.APIDefinition = nil
-				req.Name = "renamed"
+				req := &interfaces.UpdateResourceRequest{
+					EntityMetadata:     interfaces.EntityMetadata{ID: raw.ID, Name: "renamed"},
+					ExpectedUpdateTime: raw.UpdateTime,
+				}
 				if outcome == "metadata" {
 					raw.SourceIdentifier = "legacy-source"
-					req.SourceIdentifier = "client-source"
 					raw.Schema = "stored-schema"
 					raw.SourceMetadata = map[string]any{"stored": true}
-					req.Schema = "client-schema"
-					req.SourceMetadata = map[string]any{"client": true}
 					req.IndexConfig = &interfaces.ResourceIndexConfig{}
-					req.LogicalType = "foreign-type"
 					req.LogicalViewDefinition = map[string]any{"foreign": true}
 				}
 				if outcome == "prepared definition" {
@@ -2829,7 +2867,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 						if outcome == "extension failure" {
 							extensionErr = httperrors.NewHTTPError(t.Context(), http.StatusGatewayTimeout, verrors.VegaBackend_Query_ExecuteFailed)
 						}
-						extension.EXPECT().PrepareUpdate(gomock.Any(), raw, gomock.Any()).DoAndReturn(func(_ context.Context, current *interfaces.Resource, received *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+						extension.EXPECT().PrepareUpdate(gomock.Any(), raw, gomock.Any()).DoAndReturn(func(_ context.Context, current *interfaces.Resource, received *interfaces.UpdateResourceRequest) (*interfaces.Resource, error) {
 							assert.Nil(t, current.IndexConfig)
 							assert.Equal(t, "ENC:fixture-protected", current.APIDefinition.Variables["credential"].Value)
 							if extensionErr != nil {
@@ -2837,7 +2875,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 							}
 							prepared := deepcopy.Copy(current).(*interfaces.Resource)
 							if outcome == "metadata" {
-								prepared.SourceIdentifier = received.SourceIdentifier
+								prepared.SourceIdentifier = "extension-source"
 							}
 							if outcome == "prepared definition" {
 								prepared.APIDefinition = received.APIDefinition
@@ -2853,7 +2891,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 				persists := outcome == "metadata" || outcome == "prepared definition" || outcome == "optimistic conflict" || outcome == "same millisecond"
 				if persists {
 					expectResourceServiceTransaction(t, rs, outcome != "optimistic conflict")
-					cs.EXPECT().CheckExistByID(gomock.Any(), req.CatalogID).Return(true, nil)
+					cs.EXPECT().CheckExistByID(gomock.Any(), raw.CatalogID).Return(true, nil)
 					ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(42)).DoAndReturn(func(_ context.Context, _ *sql.Tx, prepared *interfaces.Resource, _ int64) (int64, error) {
 						assert.Nil(t, prepared.IndexConfig)
 						assert.Equal(t, raw.SourceIdentifier, prepared.SourceIdentifier)
@@ -2907,7 +2945,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 			t.Run(wire, func(t *testing.T) {
 				rs, _, ps, _, _, _, _ := newTestService(t)
 				ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-				var req interfaces.ResourceRequest
+				var req interfaces.UpdateResourceRequest
 				require.NoError(t, json.Unmarshal([]byte(wire), &req))
 				err := rs.Update(t.Context(), &req)
 				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
@@ -2924,7 +2962,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 				cs.EXPECT().InternalGetByID(gomock.Any(), "cat1", false).Return(&interfaces.Catalog{ConnectorType: "test-table"}, nil).AnyTimes()
 				previous := !next
 				stored := &interfaces.Resource{
-					ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "table",
+					EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "table"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 					LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1", SyncMark: "checkpoint",
 					SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: &previous}},
 				}
@@ -2945,8 +2983,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 						assert.Equal(t, next, *persisted[0].Filterable)
 						return 1, nil
 					})
-				err := rs.Update(t.Context(), &interfaces.ResourceRequest{
-					ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "table",
+				err := rs.Update(t.Context(), &interfaces.UpdateResourceRequest{
+					EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 					SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: &next}},
 				})
 				require.NoError(t, err)
@@ -2957,7 +2995,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 		rs, ra, ps, _, _, cs, _ := newTestService(t)
 		expectResourceServiceTransaction(t, rs, true)
 		allowed, disabled := true, false
-		stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "table",
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "table"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_Integer},
 				{Name: "payload", Type: interfaces.DataType_Json},
@@ -2977,8 +3015,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				assert.Equal(t, "renamed", got.Name)
 				return 1, nil
 			})
-		require.NoError(t, rs.Update(t.Context(), &interfaces.ResourceRequest{
-			ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "renamed",
+		require.NoError(t, rs.Update(t.Context(), &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "renamed"},
 		}))
 	})
 
@@ -3000,16 +3038,16 @@ func TestResourceServiceUpdate(t *testing.T) {
 						return 1, nil
 					})
 				resource := &interfaces.Resource{
-					ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
-					Name: "table", SourceIdentifier: "public.materials",
+					EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "table"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
+					SourceIdentifier: "public.materials",
 					SchemaDefinition: []*interfaces.Property{{Name: "wide", Type: interfaces.DataType_LargeInteger}},
 				}
 				if limit != interfaces.DefaultTextKeywordIgnoreAbove {
 					resource.IndexConfig = &interfaces.ResourceIndexConfig{DefaultKeywordIgnoreAbove: &limit}
 				}
-				err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-					CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
-					Name: "table", SourceIdentifier: "public.materials",
+				err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+
+					EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 					SchemaDefinition: []*interfaces.Property{{
 						Name: "wide", Type: interfaces.DataType_LargeInteger,
 						Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}},
@@ -3029,17 +3067,20 @@ func TestResourceServiceUpdate(t *testing.T) {
 		rs, _, permissions, _, _, _, _ := newTestService(t)
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		stored := &interfaces.Resource{
-			ID: "view", CatalogID: "cat1", Name: "original", Category: interfaces.ResourceCategoryLogicalView,
+			EntityMetadata: interfaces.EntityMetadata{ID: "view", Name: "original"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
 			LogicType: "query", UpdateTime: 42, Enabled: true,
 		}
-		req := &interfaces.ResourceRequest{
-			CatalogID: stored.CatalogID, Name: "renamed", Category: stored.Category, Enabled: true,
-			LogicalType: "query", ExpectedUpdateTime: 41,
+		req := &interfaces.UpdateResourceRequest{
+			EntityMetadata:        interfaces.EntityMetadata{Name: "renamed"},
+			ExpectedUpdateTime:    41,
 			LogicalViewDefinition: map[string]any{"query_format": "sql", "query": "SELECT id FROM {{source}}"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id", Type: interfaces.DataType_String, Filterable: new(true),
 			}},
 		}
+		draft := logicalViewUpdateDraft(stored, req)
+		draft.LogicalType = "query"
+		viewService.EXPECT().ValidateRequest(gomock.Any(), draft).Return(nil)
 		err := updateResourceForTest(t, rs, stored, req)
 		failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_UpdateConflict)
 		assert.Equal(t, http.StatusConflict, failure.HTTPCode)
@@ -3055,12 +3096,12 @@ func TestResourceServiceUpdate(t *testing.T) {
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		storedSchema := []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}}
 		stored := &interfaces.Resource{
-			ID: "view", CatalogID: "cat1", Name: "original", Category: interfaces.ResourceCategoryLogicalView,
+			EntityMetadata: interfaces.EntityMetadata{ID: "view", Name: "original"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
 			LogicType: "query", UpdateTime: 42, Enabled: true, SchemaDefinition: storedSchema,
 		}
-		req := &interfaces.ResourceRequest{
-			CatalogID: stored.CatalogID, Name: "renamed", Category: stored.Category, Enabled: true,
-			LogicalType: "query", ExpectedUpdateTime: stored.UpdateTime,
+		req := &interfaces.UpdateResourceRequest{
+			EntityMetadata:        interfaces.EntityMetadata{Name: "renamed"},
+			ExpectedUpdateTime:    stored.UpdateTime,
 			LogicalViewDefinition: map[string]any{"query_format": "sql", "query": "SELECT id FROM {{source}}"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id", Type: interfaces.DataType_Integer, Filterable: new(false),
@@ -3068,7 +3109,10 @@ func TestResourceServiceUpdate(t *testing.T) {
 		}
 		mismatch := httperrors.NewHTTPError(t.Context(), http.StatusConflict, verrors.VegaBackend_Resource_UpdateConflict).
 			WithErrorDetails("submitted fields differ from the current SQL output")
-		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, mismatch)
+		draft := logicalViewUpdateDraft(stored, req)
+		draft.LogicalType = "query"
+		viewService.EXPECT().ValidateRequest(gomock.Any(), draft).Return(nil)
+		viewService.EXPECT().Prepare(gomock.Any(), draft).Return(nil, mismatch)
 
 		require.Same(t, mismatch, updateResourceForTest(t, rs, stored, req))
 		assert.Equal(t, "original", stored.Name)
@@ -3083,8 +3127,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		previous := GetLogicalViewService()
 		SetLogicalViewService(viewService)
 		t.Cleanup(func() { SetLogicalViewService(previous) })
-		req := &interfaces.ResourceRequest{CatalogID: "cat1", Name: "view", Category: interfaces.ResourceCategoryLogicalView,
-			LogicalType: "derived", LogicalViewDefinition: map[string]any{
+		req := &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{Name: "view"},
+			LogicalViewDefinition: map[string]any{
 				"source_resource_id": "source", "filter_condition": map[string]any{
 					"field": "created", "operation": ">=", "value": "2026-10-19",
 				},
@@ -3092,11 +3136,12 @@ func TestResourceServiceUpdate(t *testing.T) {
 		invalid := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest,
 			verrors.VegaBackend_InvalidParameter_RequestBody).
 			WithErrorDetails("field created: invalid datetime value 2026-10-19")
-		viewService.EXPECT().Prepare(gomock.Any(), req).Return(nil, invalid)
+		viewService.EXPECT().Prepare(gomock.Any(), gomock.Any()).Return(nil, invalid)
+		viewService.EXPECT().ValidateRequest(gomock.Any(), gomock.Any()).Return(nil)
 		rs, _, permissions, _, _, _, _ := newTestService(t)
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		stored := &interfaces.Resource{ID: "view", CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
-			LogicalType: "derived", Name: "original"}
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view", Name: "original"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView,
+			LogicalType: "derived"}
 		err := updateResourceForTest(t, rs, stored, req)
 		assert.Same(t, invalid, err)
 		assert.Equal(t, "original", stored.Name)
@@ -3122,9 +3167,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 						{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: map[string]any{"analyzer": analyzer}},
 					}}
 				}
-				resource := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
 					LocalIndexName: "dataset-index", SchemaDefinition: []*interfaces.Property{property(tc.current)}}
-				req := &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
+				req := &interfaces.UpdateResourceRequest{
 					SchemaDefinition: []*interfaces.Property{property(tc.next)}}
 				err := updateResourceForTest(t, rs, resource, req)
 				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
@@ -3145,7 +3190,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 		rs.lim = lim
 		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "english").Return(true, nil)
-		resource := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
 			LocalIndexName: "dataset-index", IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"},
 			SchemaDefinition: []*interfaces.Property{{Name: "content", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
 				{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": interfaces.DefaultTextKeywordIgnoreAbove}},
@@ -3158,36 +3203,10 @@ func TestResourceServiceUpdate(t *testing.T) {
 			assert.Equal(t, "", fulltextAnalyzerConfigValue(updated.SchemaDefinition[0].Features[1].Config))
 			return nil
 		})
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset,
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
 			IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "english"}})
 		require.NoError(t, err)
 		assert.Equal(t, "english", resource.IndexConfig.DefaultFulltextAnalyzer)
-	})
-	t.Run("authorizes before rejecting an enabled change", func(t *testing.T) {
-		rs, _, mockPS, _, _, _, _ := newTestService(t)
-		resource := &interfaces.Resource{ID: "r1", Enabled: true}
-		mockPS.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
-			Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
-			ID:   "r1",
-		}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
-
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{Enabled: false})
-
-		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_EnabledFieldNotAllowed)
-		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
-	})
-	t.Run("rejects changing internal after creation", func(t *testing.T) {
-		rs, _, mockPS, _, _, _, _ := newTestService(t)
-		internal := true
-		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-
-		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID: "r1", CatalogID: "cat1", Builtin: false,
-		}, &interfaces.ResourceRequest{Builtin: &internal})
-
-		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
-		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
-		assert.Contains(t, httpErr.ErrorDetails, "immutable")
 	})
 	t.Run("allows dataset feature metadata and order changes without rebuilding the index", func(t *testing.T) {
 		rs, mockRA, mockPS, _, _, mockCS, _ := newTestService(t)
@@ -3195,10 +3214,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		resource := &interfaces.Resource{
-			ID:             "r1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:      "cat1",
 			Category:       interfaces.ResourceCategoryDataset,
-			Name:           "dataset",
 			LocalIndexName: "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "content",
@@ -3211,11 +3229,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		}
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(1)).Return(int64(1), nil)
 
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID:          "cat1",
-			Category:           interfaces.ResourceCategoryDataset,
-			Name:               "dataset",
-			Enabled:            resource.Enabled,
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata:     interfaces.EntityMetadata{Name: "dataset"},
 			ExpectedUpdateTime: 1,
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "content",
@@ -3234,7 +3249,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 	t.Run("update missing resource", func(t *testing.T) {
 		rs, _, mockPS, _, _, _, _ := newTestService(t)
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		err := updateResourceForTest(t, rs, nil, &interfaces.ResourceRequest{})
+		err := updateResourceForTest(t, rs, nil, &interfaces.UpdateResourceRequest{})
 		if err == nil {
 			t.Fatal("expected error for missing resource")
 		}
@@ -3247,7 +3262,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 			ID:   "r1",
 		}, []string{interfaces.OPERATION_TYPE_MODIFY}).Return(permissionErr)
 
-		err := rs.Update(context.Background(), &interfaces.ResourceRequest{ID: "r1"})
+		err := rs.Update(context.Background(), &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}})
 
 		assert.ErrorIs(t, err, permissionErr)
 	})
@@ -3272,10 +3287,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), gomock.Any()).Return(true, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).Return(int64(1), nil)
 
-		err := updateResourceForTest(t, rs, &interfaces.Resource{ID: "r1", CatalogID: "cat1", Name: "updated", Category: interfaces.ResourceCategoryTable}, &interfaces.ResourceRequest{
-			CatalogID: "cat1",
-			Name:      "updated",
-			Category:  interfaces.ResourceCategoryTable,
+		err := updateResourceForTest(t, rs, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "updated"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "updated"},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -3300,10 +3313,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 			})
 
 		resource := &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.materials",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "material_number",
@@ -3314,11 +3326,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				}},
 			}},
 		}
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.materials",
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "material_number",
 				Type: interfaces.DataType_Text,
@@ -3338,10 +3347,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockBTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		resource := &interfaces.Resource{
-			ID:             "r1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:      "cat1",
 			Category:       interfaces.ResourceCategoryDataset,
-			Name:           "dataset",
 			LocalIndexName: "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
@@ -3356,10 +3364,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockDS.EXPECT().Update(gomock.Any(), resource).Return(nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(0)).Return(int64(1), nil)
 
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID: "cat1",
-			Category:  interfaces.ResourceCategoryDataset,
-			Name:      "dataset",
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "dataset"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 				{Name: "content", Type: interfaces.DataType_Text},
@@ -3379,10 +3385,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockMFS.EXPECT().GetModelByID(gomock.Any(), "embedding-1").
 			Return(&interfaces.SmallModel{ModelID: "embedding-1", EmbeddingDim: 3}, nil)
 		resource := &interfaces.Resource{
-			ID:             "r1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:      "cat1",
 			Category:       interfaces.ResourceCategoryDataset,
-			Name:           "dataset",
 			LocalIndexName: "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "content", Type: interfaces.DataType_Text,
@@ -3393,12 +3398,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(0)).Return(int64(1), nil)
 		mockDS.EXPECT().Update(gomock.Any(), resource).Return(nil)
 
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryDataset,
-			Name:             "dataset",
-			SchemaDefinition: resource.SchemaDefinition,
-			IndexConfig:      resource.IndexConfig,
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "dataset"},
+			IndexConfig:    resource.IndexConfig,
 		})
 
 		require.NoError(t, err)
@@ -3411,10 +3413,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockBTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		resource := &interfaces.Resource{
-			ID:             "r1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:      "cat1",
 			Category:       interfaces.ResourceCategoryDataset,
-			Name:           "dataset",
 			LocalIndexName: "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
@@ -3424,10 +3425,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockDS.EXPECT().ListDocuments(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(42)).Return(int64(0), nil)
 
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID:          "cat1",
-			Category:           interfaces.ResourceCategoryDataset,
-			Name:               "dataset",
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata:     interfaces.EntityMetadata{Name: "dataset"},
 			ExpectedUpdateTime: 42,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
@@ -3443,20 +3442,17 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockBTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
 		resource := &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryDataset,
-			Name:             "dataset",
 			LocalIndexName:   "vega-dataset-index-1",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
 		}
 		mockDS.EXPECT().ListDocuments(gomock.Any(), resource, gomock.Any()).
 			Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": "doc-1"}}, TotalCount: new(int64(1))}, nil)
 
-		err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-			CatalogID: "cat1",
-			Category:  interfaces.ResourceCategoryDataset,
-			Name:      "dataset",
+		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "dataset"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 				{Name: "content", Type: interfaces.DataType_Text},
@@ -3479,10 +3475,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				return 0, nil
 			})
 
-		err := updateResourceForTest(t, rs, &interfaces.Resource{ID: "r1", CatalogID: "cat1", Name: "updated", Category: interfaces.ResourceCategoryTable}, &interfaces.ResourceRequest{
-			CatalogID:          "cat1",
-			Name:               "updated",
-			Category:           interfaces.ResourceCategoryTable,
+		err := updateResourceForTest(t, rs, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "updated"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable}, &interfaces.UpdateResourceRequest{
+			EntityMetadata:     interfaces.EntityMetadata{Name: "updated"},
 			ExpectedUpdateTime: expectedUpdateTime,
 		})
 
@@ -3498,10 +3492,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), gomock.Any()).Return(true, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).Return(int64(0), nil)
 
-		err := updateResourceForTest(t, rs, &interfaces.Resource{ID: "r1", CatalogID: "cat1", Name: "updated", Category: interfaces.ResourceCategoryTable}, &interfaces.ResourceRequest{
-			CatalogID: "cat1",
-			Name:      "updated",
-			Category:  interfaces.ResourceCategoryTable,
+		err := updateResourceForTest(t, rs, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "updated"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "updated"},
 		})
 
 		var httpErr *httperrors.HTTPError
@@ -3525,17 +3517,13 @@ func TestResourceServiceUpdate(t *testing.T) {
 			})
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id",
 				Type: interfaces.DataType_String,
@@ -3571,11 +3559,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 				return 1, nil
 			})
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table", Description: "old"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			Description:      "old",
 			LocalIndexName:   "vega-build-r1-task-1",
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SyncMark:         `{"mode":"batch","cursor":[]}`,
@@ -3584,12 +3570,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
 				Config: map[string]any{"ignore_above": interfaces.DefaultTextKeywordIgnoreAbove},
 			}}}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			Description:      "new",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table", Description: "new"},
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
 				Config: map[string]any{"ignore_above": interfaces.DefaultTextKeywordIgnoreAbove},
@@ -3634,10 +3616,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 			return true, nil
 		})
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			LocalIndexName:   "vega-build-r1-task-1",
 			SyncMark:         `{"mode":"batch","cursor":[1]}`,
@@ -3646,11 +3627,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
 				Config: map[string]any{"ignore_above": interfaces.DefaultTextKeywordIgnoreAbove},
 			}}}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name: "id",
 				Type: interfaces.DataType_String,
@@ -3678,10 +3656,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		).Return(true, nil)
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusReadOnly,
 			LocalIndexName:   "vega-build-r1-task-1",
 			SyncMark:         `{"mode":"batch","cursor":[1]}`,
@@ -3693,11 +3670,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{
 				FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext,
 			}}}},
@@ -3730,7 +3704,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 						tc.wantStatus, "old-index", "", gomock.Any(), gomock.Any()).Return(true, nil)
 				}
 				resource := &interfaces.Resource{
-					ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "table",
+					EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "table"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable,
 					LocalIndexStatus: tc.status, LocalIndexName: "old-index", SyncMark: tc.previousMark,
 					SourceIdentifier: "public.orders",
 					SchemaDefinition: []*interfaces.Property{
@@ -3738,9 +3712,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 					},
 					IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
 				}
-				err := updateResourceForTest(t, rs, resource, &interfaces.ResourceRequest{
-					CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, Name: "table", SourceIdentifier: "public.orders",
-					IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: tc.primary, IncrementalFields: tc.incremental},
+				err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
+					EntityMetadata: interfaces.EntityMetadata{Name: "table"},
+					IndexConfig:    &interfaces.ResourceIndexConfig{PrimaryKeyFields: tc.primary, IncrementalFields: tc.incremental},
 				})
 				require.NoError(t, err)
 				assert.Equal(t, tc.wantStatus, resource.LocalIndexStatus)
@@ -3765,20 +3739,16 @@ func TestResourceServiceUpdate(t *testing.T) {
 			})
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.orders",
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				PrimaryKeyFields:  []string{"id"},
 				IncrementalFields: []string{"id"},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				PrimaryKeyFields:  []string{"id"},
 				IncrementalFields: []string{"updated_at", "id"},
@@ -3816,10 +3786,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockRA.EXPECT().UpdateLocalIndexState(gomock.Any(), gomock.Not(nil), "r1",
 			interfaces.ResourceLocalIndexStatusAvailable, "vega-build-r1-task-1", "", gomock.Any(), gomock.Any()).Return(true, nil)
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			LocalIndexName:   "vega-build-r1-task-1",
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SyncMark:         `{"mode":"batch","cursor":[]}`,
@@ -3832,11 +3801,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				PrimaryKeyFields:  []string{"id"},
 				IncrementalFields: []string{"id"},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				PrimaryKeyFields:        []string{"id"},
 				IncrementalFields:       []string{"updated_at", "id"},
@@ -3857,10 +3823,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).Return(int64(1), nil)
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			LocalIndexName:   "vega-build-r1-task-1",
 			LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SourceIdentifier: "public.orders",
@@ -3872,11 +3837,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 				PrimaryKeyFields:  []string{"id"},
 				IncrementalFields: []string{"id"},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				PrimaryKeyFields:  []string{"id"},
 				IncrementalFields: []string{"updated_at", "id"},
@@ -3895,10 +3857,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockMFS.EXPECT().GetModelByID(gomock.Any(), "missing-model-id").Return(nil, fmt.Errorf("model not found"))
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{
 				{
@@ -3908,11 +3869,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 					},
 				},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				DefaultEmbeddingModel: "missing-model-id",
 			},
@@ -3941,10 +3899,9 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).Return(int64(1), nil)
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{
 				{
@@ -3954,11 +3911,8 @@ func TestResourceServiceUpdate(t *testing.T) {
 					},
 				},
 			},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			IndexConfig: &interfaces.ResourceIndexConfig{
 				DefaultEmbeddingModel: "missing-model",
 			},
@@ -3983,21 +3937,17 @@ func TestResourceServiceUpdate(t *testing.T) {
 				return 1, nil
 			})
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			LocalIndexName:   "vega-build-r1-task-1",
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{
 				FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword,
 				Config: map[string]any{"ignore_above": interfaces.DefaultTextKeywordIgnoreAbove},
 			}}}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{{
 				Name:        "id",
 				DisplayName: "Order ID",
@@ -4013,13 +3963,16 @@ func TestResourceServiceUpdate(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
-	t.Run("update ignores source metadata changes and preserves lifecycle status", func(t *testing.T) {
+	t.Run("metadata-only update preserves stored resource attributes", func(t *testing.T) {
 		rs, mockRA, mockPS, _, _, mockCS, _ := newTestService(t)
 		expectResourceServiceTransaction(t, rs, true)
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).
 			DoAndReturn(func(_ context.Context, _ *sql.Tx, resource *interfaces.Resource, _ int64) (int64, error) {
+				assert.Equal(t, "cat1", resource.CatalogID)
+				assert.Equal(t, interfaces.ResourceCategoryTable, resource.Category)
+				assert.True(t, resource.Enabled)
 				assert.Equal(t, "public.orders", resource.SourceIdentifier)
 				assert.Equal(t, map[string]any{"owner": "discovery"}, resource.SourceMetadata)
 				assert.Equal(t, "public", resource.Schema)
@@ -4028,101 +3981,33 @@ func TestResourceServiceUpdate(t *testing.T) {
 			})
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
+			Enabled:          true,
 			Status:           interfaces.ResourceStatusActive,
 			Schema:           "public",
 			SourceIdentifier: "public.orders",
 			SourceMetadata:   map[string]any{"owner": "discovery"},
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			Schema:           "archive",
-			SourceIdentifier: "public.customers",
-			SourceMetadata:   map[string]any{"owner": "request"},
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 		})
 
 		require.NoError(t, err)
-	})
-	t.Run("update rejects catalog change", func(t *testing.T) {
-		rs, _, mockPS, _, _, _, _ := newTestService(t)
-		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-
-		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:        "r1",
-			CatalogID: "cat1",
-			Category:  interfaces.ResourceCategoryTable,
-		}, &interfaces.ResourceRequest{
-			CatalogID: "cat2",
-			Category:  interfaces.ResourceCategoryTable,
-		})
-
-		var httpErr *httperrors.HTTPError
-
-		ok := errors.As(err, &httpErr)
-		require.True(t, ok)
-		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
-	})
-	t.Run("update requires category", func(t *testing.T) {
-		rs, _, mockPS, _, _, _, _ := newTestService(t)
-		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-
-		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:        "r1",
-			CatalogID: "cat1",
-			Category:  interfaces.ResourceCategoryDataset,
-		}, &interfaces.ResourceRequest{})
-
-		var httpErr *httperrors.HTTPError
-		ok := errors.As(err, &httpErr)
-		if !ok {
-			t.Fatalf("expected HTTPError, got %T", err)
-		}
-		if httpErr.HTTPCode != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d", httpErr.HTTPCode)
-		}
-	})
-	t.Run("update rejects category change", func(t *testing.T) {
-		rs, _, mockPS, _, _, _, _ := newTestService(t)
-		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-
-		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:        "r1",
-			CatalogID: "cat1",
-			Category:  interfaces.ResourceCategoryDataset,
-		}, &interfaces.ResourceRequest{
-			Category: interfaces.ResourceCategoryTable,
-		})
-
-		var httpErr *httperrors.HTTPError
-		ok := errors.As(err, &httpErr)
-		if !ok {
-			t.Fatalf("expected HTTPError, got %T", err)
-		}
-		if httpErr.HTTPCode != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d", httpErr.HTTPCode)
-		}
 	})
 	t.Run("update rejects schema structure changes", func(t *testing.T) {
 		rs, _, mockPS, _, _, _, _ := newTestService(t)
 		mockPS.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "table"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
 			SourceIdentifier: "public.orders",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryTable,
-			Name:             "table",
-			SourceIdentifier: "public.orders",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 				{Name: "title", Type: interfaces.DataType_String},
@@ -4157,18 +4042,14 @@ func TestResourceServiceUpdate(t *testing.T) {
 				return 1, nil
 			})
 		err := updateResourceForTest(t, rs, &interfaces.Resource{
-			ID:               "r1",
+			EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Name: "dataset"},
 			CatalogID:        "cat1",
 			Category:         interfaces.ResourceCategoryDataset,
-			Name:             "dataset",
 			LocalIndexName:   "vega-build-r1-task-1",
 			SourceIdentifier: "dataset-r1",
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
-		}, &interfaces.ResourceRequest{
-			CatalogID:        "cat1",
-			Category:         interfaces.ResourceCategoryDataset,
-			Name:             "dataset",
-			SourceIdentifier: "dataset-r1",
+		}, &interfaces.UpdateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "dataset"},
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_String},
 				{Name: "title", Type: interfaces.DataType_Text},
@@ -4207,7 +4088,7 @@ func TestResourceServiceSetEnabledAuthorizesIdempotentRequest(t *testing.T) {
 	})
 	t.Run("reports conflict if PUT commits after the resource is read", func(t *testing.T) {
 		rs, ra, ps, _, _, _, _ := newTestService(t)
-		resource := &interfaces.Resource{ID: "r1", Enabled: true, UpdateTime: 42}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Enabled: true, UpdateTime: 42}
 		fixed := time.UnixMilli(42)
 		t.Cleanup(gomonkey.ApplyFunc(time.Now, func() time.Time { return fixed }).Reset)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), []string{interfaces.OPERATION_TYPE_MODIFY}).Return(nil)
@@ -4220,7 +4101,7 @@ func TestResourceServiceSetEnabledAuthorizesIdempotentRequest(t *testing.T) {
 		assert.Nil(t, got)
 	})
 	rs, mockRA, mockPS, _, _, _, _ := newTestService(t)
-	resource := &interfaces.Resource{ID: "r1", Enabled: true}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Enabled: true}
 	mockPS.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
 		Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 		ID:   "r1",
@@ -4343,7 +4224,7 @@ func TestResourceServiceInternalUpdateRowCount(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ra := vmock.NewMockResourceAccess(gomock.NewController(t))
 			rs := &resourceService{ra: ra}
-			source := &interfaces.Resource{ID: "res", CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders", UpdateTime: 10, LastDiscoverTime: 5, Updater: interfaces.AccountInfo{ID: "user"}, SourceMetadata: map[string]any{
+			source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res"}, CatalogID: "cat", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "app.orders", UpdateTime: 10, LastDiscoverTime: 5, Updater: interfaces.AccountInfo{ID: "user"}, SourceMetadata: map[string]any{
 				"properties": map[string]any{"estimated_row_count": int64(99), "row_count": int64(40), "row_count_time": int64(100)}, "custom": "keep",
 			}}
 			switch scenario {
@@ -4425,9 +4306,9 @@ func TestResourceServiceDiscoveryDoesNotSaveStatistics(t *testing.T) {
 	rs, ra, _, _, _, _, _ := newTestService(t)
 	expectResourceServiceTransaction(t, rs, true)
 	count, timestamp := int64(0), int64(1234)
-	resource := &interfaces.Resource{ID: "r1", UpdateTime: 43, RowCount: &count, RowCountTime: &timestamp,
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43, RowCount: &count, RowCountTime: &timestamp,
 		SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
-	current := &interfaces.Resource{ID: "r1", UpdateTime: 42, SchemaDefinition: resource.SchemaDefinition}
+	current := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 42, SchemaDefinition: resource.SchemaDefinition}
 	ra.EXPECT().GetByID(gomock.Any(), gomock.Not(gomock.Nil()), "r1").Return(current, nil)
 	ra.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), gomock.Not(gomock.Nil()), resource, int64(42)).Return(int64(1), nil)
 	require.NoError(t, rs.InternalUpdateDiscoveryMetadata(context.Background(), nil, resource, 42))
@@ -4438,11 +4319,11 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 		rs, ra, _, _, _, _, _ := newTestService(t)
 		expectResourceServiceTransaction(t, rs, false)
 		current := &interfaces.Resource{
-			ID: "r1", UpdateTime: 42, LocalIndexName: "old-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 42, LocalIndexName: "old-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
 		}
 		refreshed := &interfaces.Resource{
-			ID: current.ID, UpdateTime: 42, LocalIndexName: current.LocalIndexName, LocalIndexStatus: current.LocalIndexStatus,
+			EntityMetadata: interfaces.EntityMetadata{ID: current.ID}, UpdateTime: 42, LocalIndexName: current.LocalIndexName, LocalIndexStatus: current.LocalIndexStatus,
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}},
 		}
 		gomock.InOrder(
@@ -4462,7 +4343,7 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 		rs, ra, _, _, _, _, _ := newTestService(t)
 		ra.EXPECT().GetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		ra.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		err := rs.InternalUpdateDiscoveryMetadata(t.Context(), &sql.Tx{}, &interfaces.Resource{ID: "api", Category: interfaces.ResourceCategoryAPI}, 42)
+		err := rs.InternalUpdateDiscoveryMetadata(t.Context(), &sql.Tx{}, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Category: interfaces.ResourceCategoryAPI}, 42)
 		failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter)
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 	})
@@ -4489,10 +4370,10 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 							tx = &sql.Tx{}
 							txMatcher = tx
 						}
-						current := &interfaces.Resource{ID: "r1", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: status, LocalIndexName: "index-r1", SyncMark: "old-checkpoint",
+						current := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryTable, LocalIndexStatus: status, LocalIndexName: "index-r1", SyncMark: "old-checkpoint",
 							SourceMetadata: map[string]any{"columns": raw.value}, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", OriginalType: "int", Type: interfaces.DataType_Integer, Filterable: new(false)}},
 						}
-						refreshed := &interfaces.Resource{ID: "r1", Category: interfaces.ResourceCategoryTable, LocalIndexStatus: status, LocalIndexName: "index-r1", SyncMark: "old-checkpoint",
+						refreshed := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryTable, LocalIndexStatus: status, LocalIndexName: "index-r1", SyncMark: "old-checkpoint",
 							SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "id", Type: "int", Filterable: new(true)}}}, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", OriginalType: "int", Type: interfaces.DataType_Integer, Filterable: new(true)}},
 						}
 						access.EXPECT().GetByID(gomock.Any(), txMatcher, "r1").Return(current, nil)
@@ -4529,13 +4410,13 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 			t.Run(fmt.Sprintf("old corrupt %t", oldCorrupt), func(t *testing.T) {
 				service, access, _, _, _, _, _ := newTestService(t)
 				expectResourceServiceTransaction(t, service, false)
-				current := &interfaces.Resource{ID: "r1", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1",
+				current := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1",
 					SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "id", Type: "int"}}}, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalType: "int", Type: interfaces.DataType_Integer}},
 				}
 				if oldCorrupt {
 					current.SourceMetadata["columns"] = "old-corrupt"
 				}
-				refreshed := &interfaces.Resource{ID: "r1", LocalIndexStatus: current.LocalIndexStatus, LocalIndexName: current.LocalIndexName,
+				refreshed := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexStatus: current.LocalIndexStatus, LocalIndexName: current.LocalIndexName,
 					SourceMetadata: map[string]any{"columns": "new-corrupt"}, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalType: "int", Type: interfaces.DataType_Integer}},
 				}
 				access.EXPECT().GetByID(gomock.Any(), gomock.Not(nil), "r1").Return(current, nil)
@@ -4549,8 +4430,8 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 	t.Run("uncertain index state failure rolls back the repaired metadata", func(t *testing.T) {
 		service, access, _, _, _, _, _ := newTestService(t)
 		expectResourceServiceTransaction(t, service, false)
-		current := &interfaces.Resource{ID: "r1", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1", SourceMetadata: map[string]any{"columns": "old-corrupt"}, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
-		refreshed := &interfaces.Resource{ID: "r1", SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "id", Type: "int"}}}, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+		current := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1", SourceMetadata: map[string]any{"columns": "old-corrupt"}, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+		refreshed := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "id", Type: "int"}}}, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
 		access.EXPECT().GetByID(gomock.Any(), gomock.Not(nil), "r1").Return(current, nil)
 		access.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), gomock.Not(nil), refreshed, int64(42)).Return(int64(1), nil)
 		access.EXPECT().UpdateLocalIndexState(gomock.Any(), gomock.Not(nil), "r1",
@@ -4564,7 +4445,7 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 			rs, ra, _, _, _, _, _ := newTestService(t)
 			allowed, disabled := true, false
 			current := &interfaces.Resource{
-				ID: "r1", UpdateTime: 42, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+				EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 42, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 				LocalIndexName: "index-r1", SyncMark: "checkpoint",
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "disabled", Type: interfaces.DataType_Integer, Filterable: &disabled},
@@ -4572,7 +4453,7 @@ func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
 					{Name: "legacy", Type: interfaces.DataType_Boolean},
 				},
 			}
-			refreshed := &interfaces.Resource{ID: "r1", UpdateTime: 43,
+			refreshed := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43,
 				LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index-r1", SyncMark: "checkpoint",
 				SchemaDefinition: []*interfaces.Property{
 					{Name: "disabled", Type: interfaces.DataType_Integer, Filterable: &allowed},
@@ -4622,7 +4503,7 @@ func TestResourceServiceRowCountReusesCallerTransaction(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			rs, ra, _, _, _, _, _ := newTestService(t)
 			tx := &sql.Tx{}
-			source := &interfaces.Resource{ID: "r1", UpdateTime: 43}
+			source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, UpdateTime: 43}
 			rows := int64(1)
 			var writeErr error
 			if scenario == "write failure" {
@@ -4734,7 +4615,7 @@ func TestChangedDatasetFulltextAnalyzer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resource := &interfaces.Resource{SchemaDefinition: tc.current, IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: tc.currentDefault}}
-			req := &interfaces.ResourceRequest{SchemaDefinition: tc.requested}
+			req := &interfaces.UpdateResourceRequest{SchemaDefinition: tc.requested}
 			if tc.nextDefault != "" {
 				req.IndexConfig = &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: tc.nextDefault}
 			}
@@ -4749,7 +4630,7 @@ func TestResourceServiceReadsRawLogicFields(t *testing.T) {
 		for _, path := range []string{"detail", "details", "internal-detail", "internal-details", "catalog", "enable", "enable-noop"} {
 			t.Run(category+"/"+path, func(t *testing.T) {
 				rs, ra, ps, _, ums, _, _ := newTestService(t)
-				raw := &interfaces.Resource{ID: "r1", Category: category, LogicType: "derived", LogicDefinitionStr: stored}
+				raw := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: category, LogicType: "derived", LogicDefinitionStr: stored}
 				if category == interfaces.ResourceCategoryLogicalView &&
 					(path == "detail" || path == "details" || path == "enable" || path == "enable-noop") {
 					views := vmock.NewMockLogicalViewService(gomock.NewController(t))
@@ -4845,7 +4726,7 @@ func TestResourceQueryViewSourcesInDetail(t *testing.T) {
 	t.Cleanup(func() { SetLogicalViewService(previous) })
 	views.EXPECT().DescribeLogicalView(gomock.Any()).DoAndReturn(describeQueryViewFixture)
 	resource := &interfaces.Resource{
-		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
+		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
 		LogicalType: "query",
 		LogicalViewDefinition: map[string]any{
 			"query_format":        "sql",
@@ -4866,7 +4747,7 @@ func TestResourceQueryViewSourcesInDetail(t *testing.T) {
 		[]string{"view"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
 		Return(map[string]interfaces.PermissionResourceOps{"view": {}}, nil)
 	ra.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"orders", "restricted", "deleted"}).Return(map[string]*interfaces.ResourceSummary{
-		"orders": {ID: "orders", Name: "Renamed Orders"}, "restricted": {ID: "restricted", Name: "Private"},
+		"orders": {EntityMetadata: interfaces.EntityMetadata{ID: "orders", Name: "Renamed Orders"}}, "restricted": {EntityMetadata: interfaces.EntityMetadata{ID: "restricted", Name: "Private"}},
 	}, nil)
 	ps.EXPECT().FilterVisibleResources(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 		[]string{"orders", "restricted"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
@@ -4899,7 +4780,7 @@ func TestResourceCompositeViewSourcesInDetail(t *testing.T) {
 		return interfaces.LogicalViewDetail{Definition: definition, SourceResourceIDs: []string{"table", "table"}}
 	})
 	resource := &interfaces.Resource{
-		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
+		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
 		LogicalType: "composite", LogicalViewDefinition: definition,
 		SourceMetadata: map[string]any{"columns": []map[string]any{{"name": "private_column"}}},
 	}
@@ -4910,7 +4791,7 @@ func TestResourceCompositeViewSourcesInDetail(t *testing.T) {
 		[]string{"view"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
 		Return(map[string]interfaces.PermissionResourceOps{"view": {}}, nil)
 	ra.EXPECT().GetSummariesByIDs(gomock.Any(), []string{"table"}).
-		Return(map[string]*interfaces.ResourceSummary{"table": {ID: "table", Name: "Private"}}, nil)
+		Return(map[string]*interfaces.ResourceSummary{"table": {EntityMetadata: interfaces.EntityMetadata{ID: "table", Name: "Private"}}}, nil)
 	ps.EXPECT().FilterVisibleResources(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE,
 		[]string{"table"}, []string{interfaces.OPERATION_TYPE_VIEW_DETAIL}, interfaces.VISIBILITY_MATCH_ALL).
 		Return(nil, nil)
@@ -4931,7 +4812,7 @@ func TestResourceLogicalViewDetailWithoutExtension(t *testing.T) {
 	rs, ra, ps, _, ums, _, _ := newTestService(t)
 	const stored = `{"private_definition":"internal only"}`
 	resource := &interfaces.Resource{
-		ID: "view", Category: interfaces.ResourceCategoryLogicalView,
+		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
 		LogicType: "query", LogicDefinitionStr: stored,
 		SourceMetadata: map[string]any{
 			"properties": map[string]any{"row_count": 6},
@@ -4959,8 +4840,8 @@ func TestResourceServiceListsRawLogicType(t *testing.T) {
 		t.Run(fmt.Sprint(internal), func(t *testing.T) {
 			rs, ra, ps, _, ums, _, _ := newTestService(t)
 			summaries := []*interfaces.ResourceSummary{
-				{ID: "view", Category: interfaces.ResourceCategoryLogicalView, LogicType: "derived"},
-				{ID: "api", Category: interfaces.ResourceCategoryAPI, LogicType: "read"},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView, LogicType: "derived"},
+				{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Category: interfaces.ResourceCategoryAPI, LogicType: "read"},
 			}
 			params := interfaces.ResourcesQueryParams{PaginationQueryParams: interfaces.PaginationQueryParams{Limit: -1}}
 			var got []*interfaces.ResourceSummary
@@ -4993,7 +4874,7 @@ func TestResourceServiceSemanticUpdateEncodesLogicFields(t *testing.T) {
 	t.Run("API schema and definition remain user managed", func(t *testing.T) {
 		rs, ra, _, _, _, _, _ := newTestService(t)
 		ra.EXPECT().UpdateSemanticMetadata(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		err := rs.InternalUpdateSemanticMetadata(t.Context(), nil, &interfaces.Resource{ID: "api", Category: interfaces.ResourceCategoryAPI}, 42)
+		err := rs.InternalUpdateSemanticMetadata(t.Context(), nil, &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Category: interfaces.ResourceCategoryAPI}, 42)
 		failure := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter)
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 	})
@@ -5053,7 +4934,7 @@ func TestResourceServiceUpdatePreservesOtherCategoriesLogicFields(t *testing.T) 
 			ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			cs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 			const stored = `{ "value": 9007199254740993, "enabled": false }`
-			raw := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: category,
+			raw := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: category,
 				LogicType: "stored-type", LogicDefinitionStr: stored}
 			ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).
 				DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
@@ -5064,8 +4945,8 @@ func TestResourceServiceUpdatePreservesOtherCategoriesLogicFields(t *testing.T) 
 					assert.Nil(t, got.LogicalViewDefinition)
 					return 1, nil
 				})
-			require.NoError(t, updateResourceForTest(t, rs, raw, &interfaces.ResourceRequest{
-				Name: "renamed", CatalogID: "cat1", Category: category,
+			require.NoError(t, updateResourceForTest(t, rs, raw, &interfaces.UpdateResourceRequest{
+				EntityMetadata: interfaces.EntityMetadata{Name: "renamed"},
 			}))
 		})
 	}
@@ -5163,8 +5044,8 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		var historical interfaces.Resource
 		require.NoError(t, json.Unmarshal([]byte(stored), &historical))
 		assert.Nil(t, historical.SchemaDefinition[0].Filterable)
-		require.NoError(t, rs.Update(t.Context(), &interfaces.ResourceRequest{
-			ID: read.ID, Name: read.Name, CatalogID: read.CatalogID, Category: read.Category, Enabled: read.Enabled,
+		require.NoError(t, rs.Update(t.Context(), &interfaces.UpdateResourceRequest{
+			EntityMetadata:   interfaces.EntityMetadata{ID: read.ID, Name: read.Name},
 			SchemaDefinition: read.SchemaDefinition, ExpectedUpdateTime: read.UpdateTime,
 		}))
 		assert.Equal(t, 1, writes)
@@ -5192,8 +5073,8 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 				rs.cf = cf
 				lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 				rs.lim = lim
-				stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: tc.category, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "int", Filterable: flag(true)}}}
-				req := &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: tc.category}
+				stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: tc.category, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "int", Filterable: flag(true)}}}
+				req := &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}
 				if tc.schema {
 					requested := *stored.SchemaDefinition[0]
 					requested.Filterable = flag(tc.enabled)
@@ -5202,7 +5083,6 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 				if tc.category == interfaces.ResourceCategoryLogicalView {
 					stored.LogicType = "derived"
 					stored.LogicDefinitionStr = `{"source_resource_id":"source-1"}`
-					req.LogicalType = "derived"
 					req.LogicalViewDefinition = map[string]any{"source_resource_id": "source-1"}
 					viewService := &prepareViewService{sourceMetadata: map[string]any{"source_resource": map[string]any{"id": "source-1"}}, schemaDefinition: req.SchemaDefinition}
 					previous := GetLogicalViewService()
@@ -5229,8 +5109,8 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 				rs.cf = vmock.NewMockConnectorFactory(gomock.NewController(t))
 				rs.lim = vmock.NewMockLocalIndexManager(gomock.NewController(t))
 				rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
-				stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: flag(false)}, {Name: "other", Type: interfaces.DataType_Integer, Filterable: flag(false)}}}
-				req := &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: flag(true)}, {Name: "other", Type: interfaces.DataType_Integer, Filterable: flag(true)}}}
+				stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: flag(false)}, {Name: "other", Type: interfaces.DataType_Integer, Filterable: flag(false)}}}
+				req := &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: flag(true)}, {Name: "other", Type: interfaces.DataType_Integer, Filterable: flag(true)}}}
 				ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 				ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(stored, nil)
 				var failure error
@@ -5257,7 +5137,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		ra.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
 		rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
-		stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, OriginalName: "source_payload", OriginalType: "json", Filterable: flag(false)}}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "source_payload", Type: "json"}}}}
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, OriginalName: "source_payload", OriginalType: "json", Filterable: flag(false)}}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "source_payload", Type: "json"}}}}
 		requested := *stored.SchemaDefinition[0]
 		requested.Filterable = flag(true)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
@@ -5268,7 +5148,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 			assert.Equal(t, "json", r.SchemaDefinition[0].OriginalType)
 			return interfaces.NewConditionBuildError("field payload does not support filterable=true")
 		})
-		err := rs.Update(context.Background(), &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{&requested}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "source_payload", Type: "int"}}}})
+		err := rs.Update(context.Background(), &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{&requested}})
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	})
@@ -5279,13 +5159,13 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		ra.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
 		rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
-		stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Binary, Filterable: flag(false)}}}
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Filterable: flag(false)}}}
 		requested := *stored.SchemaDefinition[0]
 		requested.Filterable = flag(true)
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(stored, nil)
 		lim.EXPECT().ValidateFilterability(gomock.Any()).Return(interfaces.NewConditionBuildError("unsupported main field"))
-		err := rs.Update(context.Background(), &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{&requested}})
+		err := rs.Update(context.Background(), &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{&requested}})
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	})
@@ -5294,7 +5174,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		expectResourceServiceTransaction(t, rs, true)
 		cf := vmock.NewMockConnectorFactory(gomock.NewController(t))
 		rs.cf = cf
-		stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "int", Filterable: flag(false)}}}
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "int", Filterable: flag(false)}}}
 		requested := *stored.SchemaDefinition[0]
 		requested.Filterable = flag(true)
 		other := &interfaces.Property{Name: "other", Type: interfaces.DataType_Integer, OriginalType: "int", Filterable: flag(false)}
@@ -5320,14 +5200,14 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 			assert.True(t, *r.SchemaDefinition[1].Filterable)
 			return 1, nil
 		})
-		require.NoError(t, rs.Update(context.Background(), &interfaces.ResourceRequest{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{&requested, &requestedOther}}))
+		require.NoError(t, rs.Update(context.Background(), &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{&requested, &requestedOther}}))
 	})
 	t.Run("unrelated legacy update does not require native metadata or capability checks", func(t *testing.T) {
 		rs, ra, ps, _, _, cs, _ := newTestService(t)
 		expectResourceServiceTransaction(t, rs, true)
 		rs.cf = vmock.NewMockConnectorFactory(gomock.NewController(t))
 		rs.lim = vmock.NewMockLocalIndexManager(gomock.NewController(t))
-		stored := &interfaces.Resource{ID: "r1", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		ra.EXPECT().GetByID(gomock.Any(), nil, "r1").Return(stored, nil)
 		cs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
@@ -5336,7 +5216,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 			assert.True(t, *r.SchemaDefinition[0].Filterable)
 			return 1, nil
 		})
-		require.NoError(t, rs.Update(context.Background(), &interfaces.ResourceRequest{ID: "r1", Name: "renamed", CatalogID: "cat1", Category: interfaces.ResourceCategoryTable}))
+		require.NoError(t, rs.Update(context.Background(), &interfaces.UpdateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "renamed"}}))
 	})
 
 }
@@ -5367,7 +5247,7 @@ func TestResourceServiceCreateFilterabilityCapability(t *testing.T) {
 					assert.Equal(t, false, schema[0].Features[0].Config["index"])
 					return interfaces.NewConditionBuildError("field body does not support filterable=true")
 				})
-				req := &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{property}}
+				req := &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{property}}
 				var created *interfaces.Resource
 				var err error
 				switch entry {
@@ -5393,7 +5273,7 @@ func TestResourceServiceCreateClosedFilterability(t *testing.T) {
 			rs.lim = vmock.NewMockLocalIndexManager(gomock.NewController(t))
 			cs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 			closed := false
-			req := &interfaces.ResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: &closed}, {Name: "payload", Type: interfaces.DataType_Json}, {Name: "address", Type: interfaces.DataType_Ip}}}
+			req := &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer, Filterable: &closed}, {Name: "payload", Type: interfaces.DataType_Json}, {Name: "address", Type: interfaces.DataType_Ip}}}
 			ds.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r *interfaces.Resource) error {
 				for _, field := range r.SchemaDefinition {
 					require.NotNil(t, field.Filterable)
@@ -5416,13 +5296,13 @@ func TestResourceServiceCreateClosedFilterability(t *testing.T) {
 }
 
 func apiResourceLifecycleCatalog() *interfaces.Catalog {
-	return &interfaces.Catalog{ID: "api-catalog", Type: interfaces.CatalogTypePhysical, Category: interfaces.ResourceCategoryAPI, ConnectorType: "http", Enabled: true}
+	return &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-catalog"}, Type: interfaces.CatalogTypePhysical, Category: interfaces.ResourceCategoryAPI, ConnectorType: "http", Enabled: true}
 }
 
-func apiResourceLifecycleRequest() *interfaces.ResourceRequest {
+func apiResourceLifecycleRequest() *interfaces.CreateResourceRequest {
 	disabled := false
 	rows := ""
-	return &interfaces.ResourceRequest{ID: "api-resource", CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, Name: "items", Enabled: true, ExpectedUpdateTime: 42,
+	return &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "api-resource", Name: "items"}, CatalogID: "api-catalog", Category: interfaces.ResourceCategoryAPI, Enabled: true,
 		APIEffectType:    interfaces.APIEffectRead,
 		SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer, Filterable: &disabled}},
 		APIDefinition: &interfaces.APIDefinition{
@@ -5435,8 +5315,8 @@ func apiResourceLifecycleRequest() *interfaces.ResourceRequest {
 	}
 }
 
-func apiResourceLifecycleStored(req *interfaces.ResourceRequest, definition string) *interfaces.Resource {
-	return &interfaces.Resource{ID: req.ID, CatalogID: req.CatalogID, Category: interfaces.ResourceCategoryAPI, Name: req.Name, Enabled: true, Status: interfaces.ResourceStatusActive, SourceIdentifier: req.ID, LogicType: interfaces.APIEffectRead, LogicDefinitionStr: definition, SchemaDefinition: req.SchemaDefinition, UpdateTime: 42}
+func apiResourceLifecycleStored(req *interfaces.CreateResourceRequest, definition string) *interfaces.Resource {
+	return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: req.ID, Name: req.Name}, CatalogID: req.CatalogID, Category: interfaces.ResourceCategoryAPI, Enabled: true, Status: interfaces.ResourceStatusActive, SourceIdentifier: req.ID, LogicType: interfaces.APIEffectRead, LogicDefinitionStr: definition, SchemaDefinition: req.SchemaDefinition, UpdateTime: 42}
 }
 
 func TestEncodeResourceLogicFields(t *testing.T) {

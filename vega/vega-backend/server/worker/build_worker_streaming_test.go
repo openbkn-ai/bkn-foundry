@@ -34,7 +34,7 @@ func TestStreamingBuildWorkerRun(t *testing.T) {
 		task := &interfaces.BuildTask{
 			ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusPending, Creator: creator,
 		}
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", CatalogID: "c1"}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1"}, nil)
 
 		var gotAccount interfaces.AccountInfo
 		var hasAccount bool
@@ -78,8 +78,8 @@ func TestStreamingBuildWorkerRun(t *testing.T) {
 		connector.EXPECT().DecodeTableMeta(gomock.Any()).Return(nil, errors.New("incomplete table metadata"))
 		worker := &streamingBuildWorker{cf: cf, bts: bts, rs: rs, cs: cs, lim: vmock.NewMockLocalIndexManager(ctrl)}
 		task := &interfaces.BuildTask{ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusPending}
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", CatalogID: "c1", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "`app`.`orders`"}, nil)
-		cs.EXPECT().InternalGetByID(gomock.Any(), "c1", true).Return(&interfaces.Catalog{ID: "c1", Enabled: true, ConnectorType: "mysql", ConnectorCfg: interfaces.ConnectorConfig{"databases": []string{"app"}}}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "`app`.`orders`"}, nil)
+		cs.EXPECT().InternalGetByID(gomock.Any(), "c1", true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, Enabled: true, ConnectorType: "mysql", ConnectorCfg: interfaces.ConnectorConfig{"databases": []string{"app"}}}, nil)
 		bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, "t1", "incomplete table metadata", nil).Return(true, nil)
 		require.NoError(t, worker.Run(context.Background(), task))
 	})
@@ -94,12 +94,12 @@ func TestStreamingBuildWorkerRun(t *testing.T) {
 		task := &interfaces.BuildTask{
 			ID: "t1", ResourceID: "r1", Status: interfaces.BuildTaskStatusPending,
 		}
-		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{ID: "r1", CatalogID: "c1"}, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, "r1").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "c1"}, nil)
 		cs.EXPECT().InternalGetByID(gomock.Any(), "c1", true).Return(&interfaces.Catalog{
-			ID:            "c1",
-			Enabled:       true,
-			ConnectorType: "postgresql",
-			ConnectorCfg:  interfaces.ConnectorConfig{},
+			EntityMetadata: interfaces.EntityMetadata{ID: "c1"},
+			Enabled:        true,
+			ConnectorType:  "postgresql",
+			ConnectorCfg:   interfaces.ConnectorConfig{},
 		}, nil)
 		bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, "t1", "PostgreSQL streaming build requires connector_config.database", nil).
 			Return(true, nil)
@@ -312,9 +312,9 @@ func TestBuildConnectorConfigUsesCaptureDatabase(t *testing.T) {
 
 	t.Run("uses database include list for MySQL", func(t *testing.T) {
 		config := worker.buildConnectorConfig("build-c1", &interfaces.Catalog{
-			ID:            "c1",
-			ConnectorType: "mysql",
-			ConnectorCfg:  interfaces.ConnectorConfig{},
+			EntityMetadata: interfaces.EntityMetadata{ID: "c1"},
+			ConnectorType:  "mysql",
+			ConnectorCfg:   interfaces.ConnectorConfig{},
 		}, "app,analytics", "")
 
 		assert.Equal(t, "app,analytics", config["config"].(map[string]any)["database.include.list"])
@@ -322,9 +322,9 @@ func TestBuildConnectorConfigUsesCaptureDatabase(t *testing.T) {
 
 	t.Run("uses connection database for PostgreSQL", func(t *testing.T) {
 		config := worker.buildConnectorConfig("build-c1", &interfaces.Catalog{
-			ID:            "c1",
-			ConnectorType: "postgresql",
-			ConnectorCfg:  interfaces.ConnectorConfig{},
+			EntityMetadata: interfaces.EntityMetadata{ID: "c1"},
+			ConnectorType:  "postgresql",
+			ConnectorCfg:   interfaces.ConnectorConfig{},
 		}, "app", "")
 
 		assert.Equal(t, "app", config["config"].(map[string]any)["database.dbname"])
@@ -435,9 +435,9 @@ func TestStreamingBuildWorkerExecuteBuild(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		ka := vmock.NewMockKafkaAccess(ctrl)
 		worker := &streamingBuildWorker{kafkaAccess: ka}
-		resource := &interfaces.Resource{ID: "r1", SourceIdentifier: "`app`.`orders`"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "`app`.`orders`"}
 		ka.EXPECT().CreateTopic(gomock.Any(), interfaces.BuildTopicPrefix+"-c1.app.orders").Return(errors.New("topic creation failed"))
-		err := worker.executeBuild(context.Background(), &interfaces.Catalog{ID: "c1"}, resource, &interfaces.BuildTask{ID: "t1"}, "index", "app", "app.orders")
+		err := worker.executeBuild(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, resource, &interfaces.BuildTask{ID: "t1"}, "index", "app", "app.orders")
 		require.ErrorContains(t, err, "topic creation failed")
 	})
 }
@@ -448,7 +448,7 @@ func TestStreamingBuildWorkerBuildTableName(t *testing.T) {
 		cf := vmock.NewMockConnectorFactory(ctrl)
 		connector := vmock.NewMockTableConnector(ctrl)
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
-		resource := &interfaces.Resource{Name: "business name", Schema: "app", SourceIdentifier: "`app`.`orders`", SourceMetadata: map[string]any{"schema": "app", "original_name": "app.orders", "original_description": "comment"}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{Name: "business name"}, Schema: "app", SourceIdentifier: "`app`.`orders`", SourceMetadata: map[string]any{"schema": "app", "original_name": "app.orders", "original_description": "comment"}}
 		connector.EXPECT().DecodeTableMeta(resource.SourceMetadata).Return(&interfaces.TableMeta{Name: "orders", Schema: "app", Database: "app", Description: "comment"}, nil)
 		connector.EXPECT().BuildOriginalName(&interfaces.TableMeta{Name: "orders", Schema: "app", Database: "app", Description: "comment"}).Return("app.orders")
 		got, err := (&streamingBuildWorker{cf: cf}).buildTableName(context.Background(), &interfaces.Catalog{ConnectorType: "mysql"}, resource)

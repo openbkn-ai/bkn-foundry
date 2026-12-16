@@ -157,7 +157,7 @@ func (r *restHandler) createResource(c *gin.Context, caller hydra.Visitor) {
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
-	var req interfaces.ResourceRequest
+	var req interfaces.CreateResourceRequest
 	if err := common.BindJSON(c.Request.Body, &req); err != nil {
 		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 			verrors.VegaBackend_InvalidParameter_RequestBody).WithErrorDetails("invalid resource request body")
@@ -353,7 +353,7 @@ func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 
 	id := c.Param("id")
 
-	var req interfaces.ResourceRequest
+	var req interfaces.UpdateResourceRequest
 	if err := common.BindJSON(c.Request.Body, &req); err != nil {
 		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 			verrors.VegaBackend_InvalidParameter_RequestBody).WithErrorDetails("invalid resource request body")
@@ -371,7 +371,7 @@ func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 
 	if err := r.rs.Update(ctx, &req); err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
-		oteltrace.AddHttpAttrs4HttpError(span, resourceErrorForTelemetry(req.Category, httpErr))
+		oteltrace.AddHttpAttrs4HttpError(span, redactResourceErrorForTelemetry(httpErr, "Resource operation failed"))
 		rest.ReplyError(c, httpErr)
 		return
 	}
@@ -391,8 +391,12 @@ func resourceErrorForTelemetry(category string, httpErr *httperrors.HTTPError) *
 	if category != interfaces.ResourceCategoryAPI {
 		return httpErr
 	}
+	return redactResourceErrorForTelemetry(httpErr, "API resource operation failed")
+}
+
+func redactResourceErrorForTelemetry(httpErr *httperrors.HTTPError, details string) *httperrors.HTTPError {
 	safeErr := *httpErr
-	safeErr.ErrorDetails = "API resource operation failed"
+	safeErr.ErrorDetails = details
 	safeErr.Metadata = make(map[string]any, 2)
 	for _, field := range []string{"stage", "upstream_status"} {
 		if value, ok := httpErr.Metadata[field]; ok {
@@ -623,7 +627,7 @@ func (r *restHandler) previewResource(c *gin.Context, caller hydra.Visitor) {
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
-	var req interfaces.ResourceRequest
+	var req interfaces.CreateResourceRequest
 	if err := common.BindJSON(c.Request.Body, &req); err != nil {
 		failure := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody)
 		oteltrace.AddHttpAttrs4HttpError(span, failure)

@@ -495,6 +495,7 @@ func RunCommonUpdateTests(suite *TestSuite) {
 
 	Convey("RM303: 更新不存在的resource", func() {
 		updatePayload := map[string]any{
+			"id":                   "non-existent-id-12345",
 			"name":                 "new-name",
 			"expected_update_time": int64(1),
 		}
@@ -516,7 +517,7 @@ func RunCommonUpdateTests(suite *TestSuite) {
 		So(updateResp.StatusCode, ShouldEqual, http.StatusNoContent)
 	})
 
-	Convey("RM305: 更新category", func() {
+	Convey("RM305: 更新时忽略category", func() {
 		// 创建
 		payload := BuildPayloadWithCategory(catalogID, "table")
 		resourceID, resourceData, err := suite.CreateAndGetResource(payload)
@@ -528,6 +529,10 @@ func RunCommonUpdateTests(suite *TestSuite) {
 		})
 		updateResp := suite.Client.PUT("/api/vega-backend/v1/resources/"+resourceID, updatePayload)
 		So(updateResp.StatusCode, ShouldEqual, http.StatusNoContent)
+
+		getResp := suite.Client.GET("/api/vega-backend/v1/resources/" + resourceID)
+		resource := ExtractFromEntriesResponse(getResp)
+		So(resource["category"], ShouldEqual, "table")
 	})
 }
 

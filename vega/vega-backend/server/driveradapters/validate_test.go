@@ -149,17 +149,15 @@ func TestValidateResourceRequestID(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("invalid ID", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, &interfaces.ResourceRequest{
-			ID:   "test.resource",
-			Name: "test-resource",
+		err := validateCreateFieldsForTest(ctx, &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{ID: "test.resource", Name: "test-resource"},
 		})
 		require.Error(t, err)
 	})
 
 	t.Run("valid ID", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, &interfaces.ResourceRequest{
-			ID:   "test-resource_1",
-			Name: "test-resource",
+		err := validateCreateFieldsForTest(ctx, &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{ID: "test-resource_1", Name: "test-resource"},
 		})
 		require.NoError(t, err)
 	})
@@ -207,26 +205,26 @@ func TestValidateCreateResourceCategory(t *testing.T) {
 
 func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 	ctx := context.Background()
-	baseReq := func(props []*interfaces.Property) *interfaces.ResourceRequest {
-		return &interfaces.ResourceRequest{
-			Name:             "ds",
+	baseReq := func(props []*interfaces.Property) *interfaces.CreateResourceRequest {
+		return &interfaces.CreateResourceRequest{
+			EntityMetadata:   interfaces.EntityMetadata{Name: "ds"},
 			Category:         interfaces.ResourceCategoryDataset,
 			SchemaDefinition: props,
 		}
 	}
 
 	t.Run("ValidateResourceRequest rejects nil schema_definition", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq(nil))
+		err := validateCreateFieldsForTest(ctx, baseReq(nil))
 		require.Error(t, err)
 	})
 
 	t.Run("ValidateResourceRequest rejects empty schema_definition", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{}))
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{}))
 		require.Error(t, err)
 	})
 
 	t.Run("ValidateResourceRequest rejects duplicate field names", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{
 			{Name: "dup", Type: interfaces.DataType_String},
 			{Name: "dup", Type: interfaces.DataType_Integer},
 		}))
@@ -234,12 +232,12 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 	})
 
 	t.Run("ValidateResourceRequest rejects nil property", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{nil}))
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{nil}))
 		require.Error(t, err)
 	})
 
 	t.Run("ValidateResourceRequest rejects a qualified text keyword feature name", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{
 			{
 				Name: "content",
 				Type: interfaces.DataType_Text,
@@ -253,7 +251,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 	})
 
 	t.Run("ValidateResourceRequest accepts a relative text keyword feature name", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{{
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{{
 			Name: "content",
 			Type: interfaces.DataType_Text,
 			Features: []interfaces.PropertyFeature{{
@@ -284,7 +282,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 			req := baseReq([]*interfaces.Property{{Name: "id", Type: interfaces.DataType_String}})
 			req.IndexConfig = test.indexConfig
 
-			err := ValidateResourceRequest(ctx, req)
+			err := validateCreateFieldsForTest(ctx, req)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, test.detail)
@@ -304,13 +302,13 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 			},
 		})
 
-		require.NoError(t, ValidateResourceRequest(ctx, req))
+		require.NoError(t, validateCreateFieldsForTest(ctx, req))
 		assert.Equal(t, interfaces.LocalIndexKeywordSubfieldName, req.SchemaDefinition[0].Features[0].FeatureName)
 		assert.Equal(t, interfaces.LocalIndexFulltextSubfieldName, req.SchemaDefinition[0].Features[1].FeatureName)
 	})
 
 	t.Run("ValidateResourceRequest still rejects an unnamed vector feature", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{
 			{
 				Name: "embedding",
 				Type: interfaces.DataType_Vector,
@@ -326,7 +324,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 
 	for _, dataType := range []string{interfaces.DataType_Binary, interfaces.DataType_Other, interfaces.DataType_LargeInteger} {
 		t.Run("ValidateResourceRequest rejects unsupported dataset type "+dataType, func(t *testing.T) {
-			err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{
+			err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{
 				{Name: "unsupported", Type: dataType},
 			}))
 			require.Error(t, err)
@@ -337,7 +335,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 	}
 
 	t.Run("ValidateResourceRequest rejects dataset feature ref_property", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, baseReq([]*interfaces.Property{
+		err := validateCreateFieldsForTest(ctx, baseReq([]*interfaces.Property{
 			{Name: "content_keyword", Type: interfaces.DataType_String},
 			{
 				Name: "content",
@@ -363,16 +361,16 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 			},
 		})
 
-		err := ValidateResourceRequest(ctx, req)
+		err := validateCreateFieldsForTest(ctx, req)
 
 		require.Error(t, err)
 		assert.Equal(t, "content", req.SchemaDefinition[0].Features[0].RefProperty)
 	})
 
 	t.Run("ValidateResourceRequest rejects invalid table feature", func(t *testing.T) {
-		err := ValidateResourceRequest(ctx, &interfaces.ResourceRequest{
-			Name:     "table",
-			Category: interfaces.ResourceCategoryTable,
+		err := validateCreateFieldsForTest(ctx, &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "table"},
+			Category:       interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{
 				{
 					Name: "id",
@@ -477,7 +475,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				require.Error(t, validateSchemaProperties(ctx, tt.fields, true))
+				require.Error(t, resourcelogic.ValidateResourceCreateSchema(ctx, &interfaces.CreateResourceRequest{Category: interfaces.ResourceCategoryTable, SchemaDefinition: tt.fields}))
 			})
 		}
 	})
@@ -492,7 +490,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 		resourcelogic.NormalizeSelfReferencingFeatures(props)
 
 		assert.Empty(t, props[0].Features[0].RefProperty)
-		require.NoError(t, validateSchemaProperties(ctx, props, true))
+		require.NoError(t, resourcelogic.ValidateResourceCreateSchema(ctx, &interfaces.CreateResourceRequest{Category: interfaces.ResourceCategoryTable, SchemaDefinition: props}))
 	})
 
 	t.Run("NormalizeSelfReferencingFeatures keeps ref_property pointing at another field", func(t *testing.T) {
@@ -511,9 +509,9 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 	// 迁移前平台自己写入的形状就是「特征挂在源字段上、ref_property 指向字段自身」。
 	// 这类存量资源必须仍然能被读改写，否则 vega dataset build 无法重建索引。
 	t.Run("ValidateResourceRequest accepts legacy self-referencing feature", func(t *testing.T) {
-		req := &interfaces.ResourceRequest{
-			Name:     "legacy",
-			Category: interfaces.ResourceCategoryTable,
+		req := &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "legacy"},
+			Category:       interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
 					{FeatureName: "title_fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, RefProperty: "title"},
@@ -521,7 +519,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 			},
 		}
 
-		require.NoError(t, ValidateResourceRequest(ctx, req))
+		require.NoError(t, validateCreateFieldsForTest(ctx, req))
 		assert.Empty(t, req.SchemaDefinition[0].Features[0].RefProperty)
 	})
 
@@ -575,7 +573,7 @@ func TestValidateResourceRequestDatasetSchema(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				require.NoError(t, validateSchemaProperties(ctx, tt.fields, true))
+				require.NoError(t, resourcelogic.ValidateResourceCreateSchema(ctx, &interfaces.CreateResourceRequest{Category: interfaces.ResourceCategoryTable, SchemaDefinition: tt.fields}))
 			})
 		}
 	})

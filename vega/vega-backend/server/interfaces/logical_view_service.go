@@ -8,28 +8,6 @@ package interfaces
 
 import "context"
 
-const (
-	//Configuration items of features
-	PropertyFeatureType_Keyword  = "keyword"
-	PropertyFeatureType_Fulltext = "fulltext"
-	PropertyFeatureType_Vector   = "vector"
-)
-
-var (
-	PropertyFeatureTypeMap = map[string]struct{}{
-		PropertyFeatureType_Keyword:  {},
-		PropertyFeatureType_Fulltext: {},
-		PropertyFeatureType_Vector:   {},
-	}
-)
-
-// PreparedQuerySources 保存视图展开后的额外物理来源和游标复核状态。
-// Sources 中的 ID 唯一，直接引用的表由查询引擎提供。SQL 查询要求 CursorValidator 非空。
-type PreparedQuerySources struct {
-	Sources         []*Resource
-	CursorValidator SQLQueryCursorValidator
-}
-
 // SQLQueryCursorValidator retains one query's extension-owned dependency state.
 // ValidateSQLCursor rechecks capability and dependencies using freshly authorized
 // direct resources. The query engine owns cursor invalidation and row cleanup.
@@ -37,29 +15,13 @@ type SQLQueryCursorValidator interface {
 	ValidateSQLCursor(context.Context, []*Resource) error
 }
 
-// PreparedLogicalView contains the validated definition and its generated metadata for persistence.
-type PreparedLogicalView struct {
-	LogicalType      string
-	Definition       any
-	SchemaDefinition []*Property
-	SourceMetadata   map[string]any
-}
-
-// LogicalViewDetail contains the view fields safe to expose in Resource responses.
-// SourceResourceIDs identifies direct dependencies whose names Core resolves under the caller's permissions.
-type LogicalViewDetail struct {
-	Definition        any
-	SourceResourceIDs []string
-	SourceMetadata    map[string]any
-}
-
 //go:generate mockgen -source ../interfaces/logical_view_service.go -destination ../interfaces/mock/mock_logical_view_service.go
 type LogicalViewService interface {
 	// ValidateRequest checks the logic-view definition before persistence.
-	ValidateRequest(ctx context.Context, req *ResourceRequest) error
+	ValidateRequest(ctx context.Context, req *CreateResourceRequest) error
 
 	// PreviewLogicalView 校验可预览的逻辑视图草稿并返回字段和样例行。
-	PreviewLogicalView(ctx context.Context, req *ResourceRequest) (*ResourcePreview, error)
+	PreviewLogicalView(ctx context.Context, req *CreateResourceRequest) (*ResourcePreview, error)
 
 	// Prepare resolves the sources and returns the validated view without modifying req.
 	// A successful call returns a non-nil result with a valid definition and a
@@ -68,7 +30,7 @@ type LogicalViewService interface {
 	// and order, and returns SchemaMismatch on a difference.
 	// The returned schema includes the validated display names, descriptions, and
 	// filterability supplied in the request.
-	Prepare(ctx context.Context, req *ResourceRequest) (*PreparedLogicalView, error)
+	Prepare(ctx context.Context, req *CreateResourceRequest) (*PreparedLogicalView, error)
 
 	// DescribeLogicalView projects an already-authorized Resource for presentation.
 	// It performs no I/O or entitlement checks and does not mutate the Resource.

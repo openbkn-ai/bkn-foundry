@@ -1186,12 +1186,13 @@ func newResourceAccessMock(t *testing.T) (*resourceAccess, sqlmock.Sqlmock, func
 
 func sampleResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		LogicDefinitionStr: "[]",
-		ID:                 "resource-1",
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          "resource-1",
+			Name:        "orders",
+			Tags:        []string{"pii", "core"},
+			Description: "desc",
+		},
 		CatalogID:          "catalog-1",
-		Name:               "orders",
-		Tags:               []string{"pii", "core"},
-		Description:        "desc",
 		Category:           interfaces.ResourceCategoryTable,
 		Enabled:            true,
 		Builtin:            false,
@@ -1202,6 +1203,7 @@ func sampleResource() *interfaces.Resource {
 		SourceIdentifier:   "public.orders",
 		SourceMetadata:     map[string]any{"properties": map[string]any{"row_count": 42}},
 		SchemaDefinition:   []*interfaces.Property{{Name: "id", Type: "integer"}},
+		LogicDefinitionStr: "[]",
 		IndexConfig: &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields:        []string{"id"},
 			IncrementalFields:       []string{"updated_at", "id"},

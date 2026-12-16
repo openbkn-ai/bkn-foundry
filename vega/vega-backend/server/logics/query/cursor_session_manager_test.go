@@ -147,7 +147,7 @@ func TestCursorSessionManagerCreate(t *testing.T) {
 		manager := newCursorSessionManager(4, 1)
 		_, err := manager.create(cursorTestAccount("account-a"), "catalog-1", nil, 1, 60, 30)
 		require.NoError(t, err)
-		resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1"}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
 		_, err = manager.createResourceData(cursorTestAccount("account-a"), resource, params)
 		require.ErrorIs(t, err, errCursorAccountLimitReached)
@@ -172,7 +172,7 @@ func TestCursorSessionManagerCreate(t *testing.T) {
 	})
 	t.Run("resource data assigns quota and ownership to the caller", func(t *testing.T) {
 		manager := newCursorSessionManager(4, 1)
-		resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1"}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
 		first, err := manager.createResourceData(cursorTestAccount("caller-a"), resource, params)
 		require.NoError(t, err)
@@ -340,7 +340,7 @@ func TestCursorSessionManagerReclaimThresholds(t *testing.T) {
 		}
 		require.Empty(t, manager.reclaimRequested)
 
-		resource := &interfaces.Resource{ID: "resource", CatalogID: "catalog"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog"}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
 		_, err := manager.createResourceData(cursorTestAccount("caller"), resource, params)
 		require.NoError(t, err)
@@ -398,7 +398,7 @@ func TestCursorSessionManagerMarkPageSuccess(t *testing.T) {
 func TestCursorSessionManagerRenewResourceDataCursor(t *testing.T) {
 	manager := newCursorSessionManager(4, 1)
 	owner := cursorTestAccount("account-a")
-	resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1"}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1"}
 	params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
 	session, err := manager.createResourceData(owner, resource, params)
 	require.NoError(t, err)

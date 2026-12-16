@@ -24,11 +24,11 @@ import (
 
 type validatingViewService struct{ err error }
 
-func (service *validatingViewService) ValidateRequest(context.Context, *interfaces.ResourceRequest) error {
+func (service *validatingViewService) ValidateRequest(context.Context, *interfaces.CreateResourceRequest) error {
 	return service.err
 }
 
-func (*validatingViewService) Prepare(context.Context, *interfaces.ResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func (*validatingViewService) Prepare(context.Context, *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
 	return nil, errors.New("preparation is not expected")
 }
 
@@ -36,7 +36,7 @@ func (*validatingViewService) QueryWithPaging(context.Context, *interfaces.Resou
 	return nil, errors.New("query is not expected")
 }
 
-func (*validatingViewService) PreviewLogicalView(context.Context, *interfaces.ResourceRequest) (*interfaces.ResourcePreview, error) {
+func (*validatingViewService) PreviewLogicalView(context.Context, *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
 	return nil, errors.New("preview is not expected")
 }
 
@@ -55,35 +55,33 @@ func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.Qu
 func TestValidateResourceRequestLogicalViewService(t *testing.T) {
 	previous := resourcelogic.GetLogicalViewService()
 	t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
-	req := &interfaces.ResourceRequest{Name: "view", Category: interfaces.ResourceCategoryLogicalView}
+	req := &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{Name: "view"}, Category: interfaces.ResourceCategoryLogicalView}
 	want := errors.New("invalid view")
 	resourcelogic.SetLogicalViewService(&validatingViewService{err: want})
-	require.ErrorIs(t, ValidateResourceRequest(context.Background(), req), want)
+	require.ErrorIs(t, validateCreateFieldsForTest(context.Background(), req), want)
 
 	resourcelogic.SetLogicalViewService(nil)
 	var httpErr *httperrors.HTTPError
-	require.ErrorAs(t, ValidateResourceRequest(context.Background(), req), &httpErr)
+	require.ErrorAs(t, validateCreateFieldsForTest(context.Background(), req), &httpErr)
 	require.Equal(t, http.StatusNotImplemented, httpErr.HTTPCode)
 }
 
-func TestValidateResourceRequestIgnoresExpectedUpdateTime(t *testing.T) {
-	err := ValidateResourceRequest(context.Background(), &interfaces.ResourceRequest{
-		Name:               "resource",
-		Category:           interfaces.ResourceCategoryTable,
-		ExpectedUpdateTime: -1,
-	})
-	require.NoError(t, err)
+func validateCreateFieldsForTest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
+	if err := validateResourceRequestBase(ctx, req.EntityMetadata); err != nil {
+		return err
+	}
+	return resourcelogic.ValidateResourceCreateSchema(ctx, req)
 }
 
 func TestValidateResourceRequestRejectsNullField(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset} {
 		t.Run(category, func(t *testing.T) {
-			req := &interfaces.ResourceRequest{
-				Name: "resource", CatalogID: "catalog", Category: category,
+			req := &interfaces.CreateResourceRequest{
+				EntityMetadata: interfaces.EntityMetadata{Name: "resource"}, CatalogID: "catalog", Category: category,
 				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, nil},
 			}
 			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, ValidateResourceRequest(t.Context(), req), &httpErr)
+			require.ErrorAs(t, validateCreateFieldsForTest(t.Context(), req), &httpErr)
 			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 			assert.Equal(t, verrors.VegaBackend_Dataset_InvalidParameter_FieldName, httpErr.ErrorCode)
 		})
@@ -91,21 +89,21 @@ func TestValidateResourceRequestRejectsNullField(t *testing.T) {
 }
 
 func TestValidateResourceRequestDatasetDisplayName(t *testing.T) {
-	newRequest := func(props ...*interfaces.Property) *interfaces.ResourceRequest {
-		return &interfaces.ResourceRequest{
-			Name: "dataset", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: props,
+	newRequest := func(props ...*interfaces.Property) *interfaces.CreateResourceRequest {
+		return &interfaces.CreateResourceRequest{
+			EntityMetadata: interfaces.EntityMetadata{Name: "dataset"}, Category: interfaces.ResourceCategoryDataset, SchemaDefinition: props,
 		}
 	}
 
 	t.Run("trims display name before saving", func(t *testing.T) {
 		req := newRequest(&interfaces.Property{Name: "field", Type: interfaces.DataType_String, DisplayName: "  Title \t"})
-		require.NoError(t, ValidateResourceRequest(context.Background(), req))
+		require.NoError(t, validateCreateFieldsForTest(context.Background(), req))
 		assert.Equal(t, "Title", req.SchemaDefinition[0].DisplayName)
 	})
 
 	t.Run("blank display name falls back to field name", func(t *testing.T) {
 		req := newRequest(&interfaces.Property{Name: "field", Type: interfaces.DataType_String, DisplayName: " \t "})
-		require.NoError(t, ValidateResourceRequest(context.Background(), req))
+		require.NoError(t, validateCreateFieldsForTest(context.Background(), req))
 		assert.Equal(t, "field", req.SchemaDefinition[0].DisplayName)
 	})
 
@@ -114,7 +112,7 @@ func TestValidateResourceRequestDatasetDisplayName(t *testing.T) {
 			Name: "field", Type: interfaces.DataType_String,
 			DisplayName: " " + strings.Repeat("a", interfaces.MaxLength_PropertyDisplayName) + " ",
 		})
-		require.NoError(t, ValidateResourceRequest(context.Background(), req))
+		require.NoError(t, validateCreateFieldsForTest(context.Background(), req))
 		assert.Equal(t, strings.Repeat("a", interfaces.MaxLength_PropertyDisplayName), req.SchemaDefinition[0].DisplayName)
 	})
 
@@ -124,7 +122,7 @@ func TestValidateResourceRequestDatasetDisplayName(t *testing.T) {
 			&interfaces.Property{Name: "second", Type: interfaces.DataType_String, DisplayName: " Title "},
 		)
 		var httpErr *httperrors.HTTPError
-		require.ErrorAs(t, ValidateResourceRequest(context.Background(), req), &httpErr)
+		require.ErrorAs(t, validateCreateFieldsForTest(context.Background(), req), &httpErr)
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 		assert.Equal(t, verrors.VegaBackend_Dataset_Duplicated_FieldDisplayName, httpErr.ErrorCode)
 		assert.Equal(t, "Title", req.SchemaDefinition[1].DisplayName)
@@ -136,17 +134,17 @@ func TestValidateResourceRequestDatasetDisplayName(t *testing.T) {
 			&interfaces.Property{Name: "second", Type: interfaces.DataType_String, DisplayName: "  "},
 		)
 		var httpErr *httperrors.HTTPError
-		require.ErrorAs(t, ValidateResourceRequest(context.Background(), req), &httpErr)
+		require.ErrorAs(t, validateCreateFieldsForTest(context.Background(), req), &httpErr)
 		assert.Equal(t, verrors.VegaBackend_Dataset_Duplicated_FieldDisplayName, httpErr.ErrorCode)
 	})
 }
 
 func TestValidateResourceRequestRawDisplayNameUnchanged(t *testing.T) {
-	req := &interfaces.ResourceRequest{
-		Name: "table", Category: interfaces.ResourceCategoryTable,
+	req := &interfaces.CreateResourceRequest{
+		EntityMetadata: interfaces.EntityMetadata{Name: "table"}, Category: interfaces.ResourceCategoryTable,
 		SchemaDefinition: []*interfaces.Property{{Name: "field", Type: interfaces.DataType_String, DisplayName: " Title "}},
 	}
-	require.NoError(t, ValidateResourceRequest(context.Background(), req))
+	require.NoError(t, validateCreateFieldsForTest(context.Background(), req))
 	assert.Equal(t, " Title ", req.SchemaDefinition[0].DisplayName)
 }
 
@@ -163,9 +161,9 @@ func TestValidateResourceRequestRejectsDuplicateFeatureTypes(t *testing.T) {
 				{name: "both default", firstDefault: true, lastDefault: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					req := &interfaces.ResourceRequest{
-						Name:     "resource",
-						Category: category,
+					req := &interfaces.CreateResourceRequest{
+						EntityMetadata: interfaces.EntityMetadata{Name: "resource"},
+						Category:       category,
 						SchemaDefinition: []*interfaces.Property{{
 							Name: "title",
 							Type: interfaces.DataType_Text,
@@ -177,7 +175,7 @@ func TestValidateResourceRequestRejectsDuplicateFeatureTypes(t *testing.T) {
 					}
 
 					var httpErr *httperrors.HTTPError
-					require.ErrorAs(t, ValidateResourceRequest(i18n.WithLanguage(context.Background(), i18n.AmericanEnglish), req), &httpErr)
+					require.ErrorAs(t, validateCreateFieldsForTest(i18n.WithLanguage(context.Background(), i18n.AmericanEnglish), req), &httpErr)
 					require.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 					require.Equal(t, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType, httpErr.ErrorCode)
 					require.Equal(t, map[string]any{"FieldName": "title", "FieldFeatureType": interfaces.PropertyFeatureType_Fulltext}, httpErr.Metadata)

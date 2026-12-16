@@ -24,24 +24,24 @@ import (
 //
 // Vector retrieval does not go here: resolveVectorConditions has already provided more precise judgments in the field parsing stage
 // (Whether a certain field has vector characteristics or not), this function only fills in half of the full text.
-func validateFulltextConditions(resource *interfaces.Resource, cfg *interfaces.FilterCondCfg, ignoreLocalIndex bool) error {
-	if resource == nil || cfg == nil {
+func validateFulltextConditions(res *interfaces.Resource, cfg *interfaces.FilterCondCfg, ignoreLocalIndex bool) error {
+	if res == nil || cfg == nil {
 		return nil
 	}
 	// The index category and the dataset themselves are stored by OpenSearch and do not rely on the local index produced by the build task.
-	if resource.Category != interfaces.ResourceCategoryTable ||
-		(resourcelogic.HasAvailableLocalIndex(resource) && !ignoreLocalIndex) {
+	if res.Category != interfaces.ResourceCategoryTable ||
+		(resourcelogic.HasAvailableLocalIndex(res) && !ignoreLocalIndex) {
 		return nil
 	}
-	return rejectFulltext(resource, cfg, ignoreLocalIndex)
+	return rejectFulltext(res, cfg, ignoreLocalIndex)
 }
 
-func rejectFulltext(resource *interfaces.Resource, cfg *interfaces.FilterCondCfg, ignoreLocalIndex bool) error {
+func rejectFulltext(res *interfaces.Resource, cfg *interfaces.FilterCondCfg, ignoreLocalIndex bool) error {
 	if cfg == nil {
 		return nil
 	}
 	for _, sub := range cfg.SubConds {
-		if err := rejectFulltext(resource, sub, ignoreLocalIndex); err != nil {
+		if err := rejectFulltext(res, sub, ignoreLocalIndex); err != nil {
 			return err
 		}
 	}
@@ -53,5 +53,5 @@ func rejectFulltext(resource *interfaces.Resource, cfg *interfaces.FilterCondCfg
 			cfg.Operation, cfg.Field)
 	}
 	return fmt.Errorf("condition [%s] on field %q: resource %q has no local index; build one before full-text search",
-		cfg.Operation, cfg.Field, resource.Name)
+		cfg.Operation, cfg.Field, res.Name)
 }

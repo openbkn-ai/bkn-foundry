@@ -176,7 +176,7 @@ func TestSemanticUnderstandingTaskServiceCreate(t *testing.T) {
 					wakeCh: make(chan struct{}, semanticTaskWakeupBuffer),
 				}
 				resourceService.EXPECT().InternalGetByID(gomock.Any(), nil, "api-resource").
-					Return(&interfaces.Resource{ID: "api-resource", CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}, nil)
+					Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-resource"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}, nil)
 				catalogService.EXPECT().CheckCatalogPermission(gomock.Any(), "catalog-1",
 					[]string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).Return(allowed, nil, nil)
 
@@ -891,11 +891,11 @@ func TestSemanticUnderstandingTaskServiceStatusUpdates(t *testing.T) {
 	taskAccess := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl)
 	permRS := vmock.NewMockResourceService(ctrl)
 	permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-	permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+	permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 	permCS := vmock.NewMockCatalogService(ctrl)
 	permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 	permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-	permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+	permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 	service := &semanticUnderstandingTaskService{suta: taskAccess, rs: permRS, cs: permCS}
 
 	taskAccess.EXPECT().
@@ -1011,11 +1011,11 @@ func TestSemanticUnderstandingTaskServiceGetByID(t *testing.T) {
 		userMgmtService := vmock.NewMockUserMgmtService(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, ums: userMgmtService, rs: permRS, cs: permCS}
 		task := &interfaces.SemanticUnderstandingTask{
 			ID:      "semantic-task-1",
@@ -1043,11 +1043,11 @@ func TestSemanticUnderstandingTaskServiceGetByID(t *testing.T) {
 		taskAccess := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, rs: permRS, cs: permCS}
 
 		taskAccess.EXPECT().GetByID(gomock.Any(), nil, "missing").Return(nil, nil)
@@ -1066,11 +1066,11 @@ func TestSemanticUnderstandingTaskServiceGetByID(t *testing.T) {
 		userMgmtService := vmock.NewMockUserMgmtService(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, ums: userMgmtService, rs: permRS, cs: permCS}
 		task := &interfaces.SemanticUnderstandingTask{ID: "semantic-task-2"}
 
@@ -1094,12 +1094,12 @@ func TestSemanticUnderstandingTaskServicePopulatesReferenceNames(t *testing.T) {
 	catalogService.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).
 		Return(true, nil, nil).AnyTimes()
 	catalogService.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(&interfaces.Catalog{ID: "catalog-2"}, nil).AnyTimes()
+		Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2"}}, nil).AnyTimes()
 	resourceService := vmock.NewMockResourceService(ctrl)
 	resourceService.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(nil).AnyTimes()
 	resourceService.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).
-		Return(&interfaces.Resource{ID: "resource-2"}, nil).AnyTimes()
+		Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-2"}}, nil).AnyTimes()
 	// This case verifies name enrichment; list authorization returns its catalog.
 	catalogService.EXPECT().ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"catalog-1"}, nil).AnyTimes()
 	userMgmtService := vmock.NewMockUserMgmtService(ctrl)
@@ -1118,8 +1118,8 @@ func TestSemanticUnderstandingTaskServicePopulatesReferenceNames(t *testing.T) {
 		taskAccess.EXPECT().List(gomock.Any(), gomock.Any()).Return(tasks, int64(2), nil)
 		catalogService.EXPECT().ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"catalog-1"}, nil).AnyTimes()
 		catalogService.EXPECT().ListPermittedCatalogIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"catalog-1"}, nil).AnyTimes()
-		resourceService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-1"}).Return(map[string]*interfaces.Resource{"resource-1": {ID: "resource-1", Name: "资源一"}}, nil)
-		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {ID: "catalog-1", Name: "目录一"}}, nil)
+		resourceService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-1"}).Return(map[string]*interfaces.Resource{"resource-1": {EntityMetadata: interfaces.EntityMetadata{ID: "resource-1", Name: "资源一"}}}, nil)
+		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-1"}).Return(map[string]*interfaces.Catalog{"catalog-1": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1", Name: "目录一"}}}, nil)
 
 		got, _, err := service.List(context.Background(), interfaces.SemanticUnderstandingTaskQueryParams{})
 
@@ -1131,8 +1131,8 @@ func TestSemanticUnderstandingTaskServicePopulatesReferenceNames(t *testing.T) {
 	t.Run("get populates reference names", func(t *testing.T) {
 		task := &interfaces.SemanticUnderstandingTask{ID: "task-3", CatalogID: "catalog-2", ResourceID: "resource-2"}
 		taskAccess.EXPECT().GetByID(gomock.Any(), nil, "task-3").Return(task, nil)
-		resourceService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-2"}).Return(map[string]*interfaces.Resource{"resource-2": {ID: "resource-2", Name: "资源二"}}, nil)
-		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {ID: "catalog-2", Name: "目录二"}}, nil)
+		resourceService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-2"}).Return(map[string]*interfaces.Resource{"resource-2": {EntityMetadata: interfaces.EntityMetadata{ID: "resource-2", Name: "资源二"}}}, nil)
+		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-2"}).Return(map[string]*interfaces.Catalog{"catalog-2": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-2", Name: "目录二"}}}, nil)
 		userMgmtService.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
 
 		got, err := service.GetByID(context.Background(), "task-3")
@@ -1146,7 +1146,7 @@ func TestSemanticUnderstandingTaskServicePopulatesReferenceNames(t *testing.T) {
 		tasks := []*interfaces.SemanticUnderstandingTaskSummary{{ID: "task-4", CatalogID: "catalog-3", ResourceID: "resource-3"}}
 		taskAccess.EXPECT().List(gomock.Any(), gomock.Any()).Return(tasks, int64(1), nil)
 		resourceService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"resource-3"}).Return(nil, errors.New("resource service down"))
-		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-3"}).Return(map[string]*interfaces.Catalog{"catalog-3": {ID: "catalog-3", Name: "目录三"}}, nil)
+		catalogService.EXPECT().InternalGetByIDs(gomock.Any(), []string{"catalog-3"}).Return(map[string]*interfaces.Catalog{"catalog-3": {EntityMetadata: interfaces.EntityMetadata{ID: "catalog-3", Name: "目录三"}}}, nil)
 
 		got, total, err := service.List(context.Background(), interfaces.SemanticUnderstandingTaskQueryParams{})
 
@@ -1187,11 +1187,11 @@ func TestSemanticUnderstandingTaskServiceDeleteByIDs(t *testing.T) {
 		taskAccess := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, rs: permRS, cs: permCS}
 
 		taskAccess.EXPECT().
@@ -1215,11 +1215,11 @@ func TestSemanticUnderstandingTaskServiceDeleteByIDs(t *testing.T) {
 		taskAccess := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, rs: permRS, cs: permCS}
 
 		taskAccess.EXPECT().
@@ -1241,11 +1241,11 @@ func TestSemanticUnderstandingTaskServiceDeleteByIDs(t *testing.T) {
 		taskAccess := vmock.NewMockSemanticUnderstandingTaskAccess(ctrl)
 		permRS := vmock.NewMockResourceService(ctrl)
 		permRS.EXPECT().CheckResourcePermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
-		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{ID: "r-1"}, nil).AnyTimes()
+		permRS.EXPECT().InternalGetByID(gomock.Any(), nil, gomock.Any()).Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r-1"}}, nil).AnyTimes()
 		permCS := vmock.NewMockCatalogService(ctrl)
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
 		permCS.EXPECT().CheckCatalogPermission(gomock.Any(), gomock.Any(), gomock.Any(), true).Return(true, nil, nil).AnyTimes()
-		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{ID: "c-1"}, nil).AnyTimes()
+		permCS.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c-1"}}, nil).AnyTimes()
 		service := &semanticUnderstandingTaskService{suta: taskAccess, rs: permRS, cs: permCS}
 
 		taskAccess.EXPECT().
@@ -1264,7 +1264,7 @@ func TestSemanticUnderstandingTaskServiceDeleteByIDs(t *testing.T) {
 
 func TestNormalizeResourceSemanticUnderstandingRequest(t *testing.T) {
 	t.Run("new task stores complete attribute snapshot with numeric precision", func(t *testing.T) {
-		resource := &interfaces.Resource{ID: "resource-1", CatalogID: "catalog-1", Category: "table", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: map[string]any{"limit": json.Number("9007199254740993"), "nested": map[string]any{"nullable": true}}}}}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1", Category: "table", SourceIdentifier: "orders", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer", Attributes: map[string]any{"limit": json.Number("9007199254740993"), "nested": map[string]any{"nullable": true}}}}}
 		task, err := normalizeResourceSemanticUnderstandingRequest(context.Background(), resource, &interfaces.CreateSemanticUnderstandingTaskRequest{ApplyMode: "dry_run"})
 		require.NoError(t, err)
 		var snapshot interfaces.SemanticUnderstandingResourceAgentInput
@@ -1354,14 +1354,12 @@ func TestNormalizeResourceSemanticUnderstandingRequest(t *testing.T) {
 
 func sampleSemanticResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		ID:               "resource-1",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1", Name: "orders", Description: "order table"},
 		Enabled:          true,
 		CatalogID:        "catalog-1",
-		Name:             "orders",
 		Category:         interfaces.ResourceCategoryTable,
 		Schema:           "sales",
 		SourceIdentifier: "orders",
-		Description:      "order table",
 		SchemaDefinition: []*interfaces.Property{
 			{
 				Name:                "order_id",

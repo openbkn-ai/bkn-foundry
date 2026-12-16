@@ -268,10 +268,12 @@ func (cs *catalogService) Create(ctx context.Context, req *interfaces.CatalogReq
 		id = uuid.NewV7().String()
 	}
 	catalog := &interfaces.Catalog{
-		ID:            id,
-		Name:          req.Name,
-		Tags:          req.Tags,
-		Description:   req.Description,
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          id,
+			Name:        req.Name,
+			Tags:        req.Tags,
+			Description: req.Description,
+		},
 		Type:          catalogType,
 		Enabled:       req.Enabled,
 		Builtin:       req.Builtin,

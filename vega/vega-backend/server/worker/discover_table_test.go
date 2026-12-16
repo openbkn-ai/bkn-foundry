@@ -63,10 +63,10 @@ func TestReconcileTableResources(t *testing.T) {
 		rs := vmock.NewMockResourceService(ctrl)
 		connector := vmock.NewMockTableConnector(ctrl)
 		dh := &DiscoverTaskWorker{rs: rs}
-		created := &interfaces.Resource{ID: "r1", SourceIdentifier: "users", Status: interfaces.ResourceStatusActive}
+		created := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "users", Status: interfaces.ResourceStatusActive}
 		rs.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
-		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.ResourceRequest{})).
-			DoAndReturn(func(_ context.Context, req *interfaces.ResourceRequest) (*interfaces.Resource, error) {
+		rs.EXPECT().InternalCreate(gomock.Any(), gomock.AssignableToTypeOf(&interfaces.CreateResourceRequest{})).
+			DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
 				assert.Empty(t, req.SchemaDefinition)
 				require.NotNil(t, req.Builtin)
 				assert.True(t, *req.Builtin)
@@ -80,7 +80,7 @@ func TestReconcileTableResources(t *testing.T) {
 		connector.EXPECT().BuildSourceIdentifier(gomock.Any()).Return("users").AnyTimes()
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
 
-		result, items, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "cat1", Builtin: true},
+		result, items, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat1"}, Builtin: true},
 			[]*interfaces.TableMeta{{Name: "users", Schema: "app", Database: "app", Description: "source comment"}}, nil, connector)
 
 		require.NoError(t, err)
@@ -98,8 +98,8 @@ func TestReconcileTableResources(t *testing.T) {
 		connector.EXPECT().BuildSourceIdentifier(gomock.Any()).Return("users").AnyTimes()
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
 
-		result, _, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "cat1"}, nil,
-			[]*interfaces.Resource{{ID: "r1", SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Status: interfaces.ResourceStatusStale}}, connector)
+		result, _, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat1"}}, nil,
+			[]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Status: interfaces.ResourceStatusStale}}, connector)
 
 		require.NoError(t, err)
 		assert.Zero(t, result.StaleCount)
@@ -113,9 +113,9 @@ func TestReconcileTableResources(t *testing.T) {
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
 		reference := "`sales.eu`.`order.items`"
 		connector.EXPECT().BuildSourceIdentifier(gomock.Any()).Return(reference)
-		resource := &interfaces.Resource{ID: "stable-id", Category: interfaces.ResourceCategoryTable, SourceIdentifier: reference, Status: interfaces.ResourceStatusActive}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "stable-id"}, Category: interfaces.ResourceCategoryTable, SourceIdentifier: reference, Status: interfaces.ResourceStatusActive}
 		table := &interfaces.TableMeta{Database: "sales.eu", Schema: "sales.eu", Name: "order.items"}
-		result, items, err := worker.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "c1"}, []*interfaces.TableMeta{table}, []*interfaces.Resource{resource}, connector)
+		result, items, err := worker.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, []*interfaces.TableMeta{table}, []*interfaces.Resource{resource}, connector)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		assert.Same(t, resource, items[0].resource)
@@ -134,8 +134,8 @@ func TestReconcileTableResources(t *testing.T) {
 		connector.EXPECT().BuildSourceIdentifier(gomock.Any()).Return("users").AnyTimes()
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
 
-		result, _, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "cat1"}, nil,
-			[]*interfaces.Resource{{ID: "r1", SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Enabled: false, Status: interfaces.ResourceStatusActive}}, connector)
+		result, _, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat1"}}, nil,
+			[]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Enabled: false, Status: interfaces.ResourceStatusActive}}, connector)
 
 		require.NoError(t, err)
 		assert.Equal(t, 1, result.StaleCount)
@@ -151,9 +151,9 @@ func TestReconcileTableResources(t *testing.T) {
 		connector.EXPECT().BuildSourceIdentifier(gomock.Any()).Return("users").AnyTimes()
 		actions := interfaces.ActionsFromDiscoverStrategy(interfaces.DiscoverStrategyFullSync)
 
-		result, items, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{ID: "cat1"},
+		result, items, err := dh.reconcileTableResources(context.Background(), &interfaces.DiscoverTask{DiscoverActions: &actions}, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "cat1"}},
 			[]*interfaces.TableMeta{{Name: "users"}},
-			[]*interfaces.Resource{{ID: "r1", SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Status: interfaces.ResourceStatusStale}}, connector)
+			[]*interfaces.Resource{{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "users", Category: interfaces.ResourceCategoryTable, Status: interfaces.ResourceStatusStale}}, connector)
 
 		require.NoError(t, err)
 		require.Len(t, items, 1)
@@ -168,9 +168,9 @@ func TestEnrichTableMetadataContinuesWhenOneTableFails(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		rs := vmock.NewMockResourceService(ctrl)
 		dh := &DiscoverTaskWorker{rs: rs}
-		inaccessible := &interfaces.Resource{ID: "r1", SourceIdentifier: "public.no_access", LastDiscoverStatus: interfaces.DiscoverStatusNew}
+		inaccessible := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "public.no_access", LastDiscoverStatus: interfaces.DiscoverStatusNew}
 		accessible := &interfaces.Resource{
-			ID:                 "r2",
+			EntityMetadata:     interfaces.EntityMetadata{ID: "r2"},
 			SourceIdentifier:   `"public"."erp_material"`,
 			LastDiscoverStatus: interfaces.DiscoverStatusNew,
 			StatusMessage:      "discover metadata failed: table metadata not found or inaccessible: public.erp_material",
@@ -235,7 +235,7 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 				// Internal reads complete the historical missing flag for the old type.
 				property := &interfaces.Property{Name: "field", Type: previousType}
 				property.SetDefaultFilterable()
-				resource := &interfaces.Resource{ID: "r1", SchemaDefinition: []*interfaces.Property{property}}
+				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{property}}
 				table := &interfaces.TableMeta{Name: "orders"}
 				connector.EXPECT().GetTableMeta(gomock.Any(), table, false).DoAndReturn(
 					func(_ context.Context, metadata *interfaces.TableMeta, _ bool) error {
@@ -262,8 +262,7 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		ID:               "r1",
-		Description:      "人工资源说明",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Description: "人工资源说明"},
 		SourceIdentifier: "public.departments",
 		SourceMetadata: map[string]any{
 			"description":          "旧源端表注释",
@@ -356,7 +355,7 @@ func TestEnrichTableMetadataUsesNormalizedEnumType(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
-	resource := &interfaces.Resource{ID: "r1", SourceIdentifier: "public.orders"}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "public.orders"}
 	connector := vmock.NewMockTableConnector(ctrl)
 	connector.EXPECT().
 		GetTableMeta(gomock.Any(), &interfaces.TableMeta{Name: "orders", Schema: "public"}, false).
@@ -388,8 +387,7 @@ func TestEnrichTableMetadataSynchronizesSourceDescriptions(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		ID:               "r1",
-		Description:      "旧源端表注释",
+		EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Description: "旧源端表注释"},
 		SourceIdentifier: "public.departments",
 		SourceMetadata: map[string]any{
 			"description": "旧源端表注释",
@@ -502,7 +500,7 @@ func TestEnrichTableMetadataComparesHistoricalSnapshot(t *testing.T) {
 			legacyJSON, err = json.Marshal(legacyMetadata)
 			require.NoError(t, err)
 			resource := &interfaces.Resource{
-				ID: "r1", Category: interfaces.ResourceCategoryTable, SourceIdentifier: "orders", SourceMetadata: legacyMetadata,
+				EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryTable, SourceIdentifier: "orders", SourceMetadata: legacyMetadata,
 			}
 			if tc.changeColumn {
 				table.Columns[0].NumPrecision++
@@ -569,7 +567,7 @@ func TestEnrichTableMetadataCountFailure(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			rs := vmock.NewMockResourceService(ctrl)
 			connector := vmock.NewMockTableConnector(ctrl)
-			resource := &interfaces.Resource{ID: "r1", Name: "Business Orders", Description: "Business description", SourceIdentifier: `"sales"."orders"`, UpdateTime: 20}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "Business Orders", Description: "Business description"}, SourceIdentifier: `"sales"."orders"`, UpdateTime: 20}
 			oldCount, oldTime := int64(7), int64(10)
 			if tc.existing {
 				resource.RowCount, resource.RowCountTime = &oldCount, &oldTime
@@ -633,7 +631,7 @@ func TestEnrichTableMetadataPreservesQualifiedSourceAndLargeInteger(t *testing.T
 	connector := vmock.NewMockTableConnector(ctrl)
 	worker := &DiscoverTaskWorker{rs: rs}
 	reference := "`hive`.`sales.eu`.`order.items`"
-	resource := &interfaces.Resource{ID: "r1", SourceIdentifier: reference, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}, {Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT", Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, IsDefault: true}}}}}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: reference, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}, {Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT", Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, IsDefault: true}}}}}
 	table := &interfaces.TableMeta{SourceCatalog: "hive", Database: "sales.eu", Schema: "sales.eu", Name: "order.items"}
 	connector.EXPECT().GetTableMeta(gomock.Any(), table, false).DoAndReturn(func(_ context.Context, meta *interfaces.TableMeta, _ bool) error {
 		meta.Columns = []interfaces.TableColumnMeta{{Name: "wide", Type: "LARGEINT"}, {Name: "payload", Type: "JSON"}, {Name: "new_payload", Type: "JSON"}}
@@ -664,7 +662,7 @@ func TestEnrichTableMetadataJSON(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	connector := vmock.NewMockTableConnector(ctrl)
-	resource := &interfaces.Resource{ID: "r1", SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}}}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}}}
 	table := &interfaces.TableMeta{Name: "orders", Schema: "public"}
 	connector.EXPECT().GetTableMeta(gomock.Any(), table, false).DoAndReturn(func(_ context.Context, meta *interfaces.TableMeta, _ bool) error {
 		meta.Columns = []interfaces.TableColumnMeta{{Name: "payload", Type: "jsonb"}, {Name: "added", Type: "jsonb"}}
@@ -715,7 +713,7 @@ func TestDiscoverTaskWorkerEnrichResourceTableRowCount(t *testing.T) {
 			rs := vmock.NewMockResourceService(ctrl)
 			connector := vmock.NewMockTableConnector(ctrl)
 			oldCount, oldTime := int64(7), int64(10)
-			resource := &interfaces.Resource{ID: "r1", Name: "Orders", SourceIdentifier: "orders", RowCount: &oldCount, RowCountTime: &oldTime}
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "Orders"}, SourceIdentifier: "orders", RowCount: &oldCount, RowCountTime: &oldTime}
 			connector.EXPECT().CountRows(gomock.Any(), "orders").Return(tc.count, tc.countErr)
 			if tc.countErr == nil && tc.count >= 0 {
 				rs.EXPECT().InternalUpdateRowCount(gomock.Any(), nil, resource, tc.count, gomock.Any()).Return(tc.saveErr)

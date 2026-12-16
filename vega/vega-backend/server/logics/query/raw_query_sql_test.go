@@ -58,7 +58,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 	t.Run("executes a draft against the supplied physical source", func(t *testing.T) {
 		svc, _, cs, cf := mysqlRawServices(t)
 		source := builderTestResource()
-		catalog := &interfaces.Catalog{ID: source.CatalogID, Enabled: true, ConnectorType: "mysql"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 		cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 		base := vmock.NewMockTableConnector(gomock.NewController(t))
 		base.EXPECT().Close(gomock.Any()).Return(nil)
@@ -84,7 +84,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 		svc, _, cs, cf := mysqlRawServices(t)
 		first, second := builderTestResource(), builderTestResource()
 		second.ID, second.SourceIdentifier = "archive", "archive_orders"
-		catalog := &interfaces.Catalog{ID: first.CatalogID, Enabled: true, ConnectorType: "mysql"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: first.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 		cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 		base := vmock.NewMockTableConnector(gomock.NewController(t))
 		base.EXPECT().Close(gomock.Any()).Return(nil)
@@ -145,7 +145,7 @@ func TestRawQueryServiceSortMetadata(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/implicit=%t", mode, implicit), func(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				view, source := sqlExtensionTestResources()
-				catalog := &interfaces.Catalog{ID: source.CatalogID, Enabled: true, ConnectorType: "mysql"}
+				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 				expectRawQueryResources(rs, []string{view.ID}, view)
 				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 				connections := 1
@@ -228,7 +228,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 			view, source := sqlExtensionTestResources()
 			view.CatalogID = "logical-catalog"
 			catalog := &interfaces.Catalog{
-				ID: source.CatalogID, Enabled: true, ConnectorType: "mysql",
+				EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql",
 				ConnectorCfg: interfaces.ConnectorConfig{"concurrent": int64(1)},
 			}
 			svc.cl = rate.NewConcurrencyLimiter(rate.ConcurrencyConfig{
@@ -322,7 +322,7 @@ func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	svc, rs, cs, cf := mysqlRawServices(t)
 	rawQueryCursorSessions.configure(10, 1)
 	view, source := sqlExtensionTestResources()
-	catalog := &interfaces.Catalog{ID: source.CatalogID, Enabled: true, ConnectorType: "mysql"}
+	catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 	for range 3 {
 		expectRawQueryResources(rs, []string{view.ID}, view)
 	}
@@ -474,7 +474,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 	t.Run("reopens resource data cursor after the count connection is discarded", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		view, source := sqlExtensionTestResources()
-		catalog := &interfaces.Catalog{ID: source.CatalogID, Enabled: true, ConnectorType: "mysql"}
+		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 		expectRawQueryResources(rs, []string{view.ID}, view)
 		cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 
@@ -515,7 +515,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/resource_data=%t", mode, resourceData), func(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
 				view, source := sqlExtensionTestResources()
-				catalog := &interfaces.Catalog{ID: source.CatalogID, Enabled: true, ConnectorType: "mysql"}
+				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 				expectRawQueryResources(rs, []string{view.ID}, view)
 				if !resourceData {
 					registerSQLTestPreparer(t, sqlTestPrepare(source, &sqlTestCursorValidator{}))

@@ -514,7 +514,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		bbw := &batchBuildWorker{lim: lim}
 		resource := &interfaces.Resource{
-			ID: "r1",
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1"},
 			SchemaDefinition: []*interfaces.Property{
 				{
 					Name: "content", Type: interfaces.DataType_String,
@@ -533,7 +533,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim.EXPECT().CreateIndex(gomock.Any(), buildIndexName("r1", "t1"), gomock.Any(), gomock.Any()).
 			Return(errors.New("opensearch unavailable"))
 
-		err := bbw.executeBuild(context.Background(), &interfaces.Catalog{ID: "c1"}, resource, buildTask)
+		err := bbw.executeBuild(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, resource, buildTask)
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "prepare local index failed: opensearch unavailable")
 	})
@@ -596,7 +596,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		mockDB.ExpectCommit()
 		bts.EXPECT().InternalNotifyFinished(gomock.Any(), task.ID)
 
-		err = bbw.executeBuild(context.Background(), &interfaces.Catalog{ID: "c1", ConnectorType: "mysql"}, resource, task)
+		err = bbw.executeBuild(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}, ConnectorType: "mysql"}, resource, task)
 
 		require.NoError(t, err)
 		assert.Equal(t, []int64{0}, totalCounts)
@@ -1483,7 +1483,7 @@ func buildTaskWithVector(field string) *interfaces.BuildTask {
 
 func TestBuildLocalIndexSchemaAppliesTaskIndexConfigWithoutMutatingResourceSchema(t *testing.T) {
 	t.Run("single analyzer and vector field", func(t *testing.T) {
-		res := &interfaces.Resource{ID: "r1", SchemaDefinition: []*interfaces.Property{
+		res := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{
 			{Name: "title", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{
 				{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
 			}},
@@ -1515,7 +1515,7 @@ func TestBuildLocalIndexSchemaAppliesTaskIndexConfigWithoutMutatingResourceSchem
 	})
 
 	t.Run("keeps different analyzers and vector dimensions per field", func(t *testing.T) {
-		res := &interfaces.Resource{ID: "r1", SchemaDefinition: []*interfaces.Property{
+		res := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SchemaDefinition: []*interfaces.Property{
 			{Name: "title", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{
 				{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
 				{FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": 768}},

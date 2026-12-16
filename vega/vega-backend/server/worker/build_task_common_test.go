@@ -42,7 +42,7 @@ func TestUpdateResourceIndexName(t *testing.T) {
 	t.Run("updates empty old index", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		rs := vmock.NewMockResourceService(ctrl)
-		resource := &interfaces.Resource{ID: "r1"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}}
 
 		rs.EXPECT().InternalUpdateLocalIndexName(gomock.Any(), nil, "r1", "new-index").DoAndReturn(func(_ context.Context, _ *sql.Tx, id, indexName string) error {
 			assert.Equal(t, "r1", id)
@@ -56,7 +56,7 @@ func TestUpdateResourceIndexName(t *testing.T) {
 	t.Run("skips unchanged index", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		rs := vmock.NewMockResourceService(ctrl)
-		resource := &interfaces.Resource{ID: "r1", LocalIndexName: "same-index"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: "same-index"}
 
 		require.NoError(t, updateResourceIndexName(context.Background(), resource, rs, "same-index"))
 	})
@@ -64,7 +64,7 @@ func TestUpdateResourceIndexName(t *testing.T) {
 	t.Run("keeps old index after update failure", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		rs := vmock.NewMockResourceService(ctrl)
-		resource := &interfaces.Resource{ID: "r1", LocalIndexName: "old-index"}
+		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, LocalIndexName: "old-index"}
 
 		rs.EXPECT().InternalUpdateLocalIndexName(gomock.Any(), nil, "r1", "new-index").DoAndReturn(func(_ context.Context, _ *sql.Tx, id, indexName string) error {
 			assert.Equal(t, "r1", id)
@@ -569,8 +569,8 @@ func TestCompleteFullBuildTask(t *testing.T) {
 
 func workerTestResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		ID:       "r1",
-		Category: interfaces.ResourceCategoryTable,
+		EntityMetadata: interfaces.EntityMetadata{ID: "r1"},
+		Category:       interfaces.ResourceCategoryTable,
 		IndexConfig: &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields:  []string{"id"},
 			IncrementalFields: []string{"id"},
