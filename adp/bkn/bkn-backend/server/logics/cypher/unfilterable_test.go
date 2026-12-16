@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
@@ -151,6 +152,94 @@ func (v *rejectingVega) GetResourcesByIDs(ctx context.Context, ids []string, isP
 		return nil, errors.New("vega-backend unavailable")
 	}
 	return v.datasetVega.GetResourcesByIDs(ctx, ids, isProxyReq)
+}
+
+// continuationRejectingVega serves every first page with a cursor to more
+// rows and refuses every continuation as a bad request.
+type continuationRejectingVega struct {
+	datasetVega
+	readErr error
+}
+
+func (v *continuationRejectingVega) QueryResourceData(_ context.Context, _ string,
+	params *interfaces.ResourceDataQueryParams, _ bool) (*interfaces.DatasetQueryResponse, error) {
+	if params.Paging.Cursor != "" {
+		return nil, v.readErr
+	}
+	cursor := "next"
+	return &interfaces.DatasetQueryResponse{
+		Entries: []map[string]any{{"f_id": "o-1"}},
+		Paging:  &interfaces.ResourceDataPagingResult{NextCursor: &cursor},
+	}, nil
+}
+
+func readRejectedDetails(t *testing.T, objectType string) string {
+	t.Helper()
+	text, err := i18n.Render(i18n.GetLanguageByCtx(callerContext()),
+		"BknBackend.Cypher.QueryFailed.Detail.ReadRejected", map[string]any{"objectType": objectType})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	return text
+}
+
+// A read that carried no condition and is still refused as a bad request is
+// not the statement's doing: the caller is not sent to WHERE, and the object
+// type whose resource refused it is named (the HTTP API resource case: no
+// property filterable, the read refused for how it pages).
+func TestQueryOutsideSQLReportsARejectedUnconditionedReadAsAFailedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		readErr error
+	}{
+		{"generic bad request", interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyDownstreamError, http.StatusBadRequest)},
+		{"known parameter error", &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &rejectingVega{readErr: tc.readErr}
+			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) RETURN o.id AS id LIMIT 25",
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusInternalServerError ||
+				httpErr.ErrorCode != "BknBackend.Cypher.QueryFailed" {
+				t.Fatalf("err = %v, want a 500 failed query", err)
+			}
+			if details, _ := httpErr.ErrorDetails.(string); details != readRejectedDetails(t, "Order") {
+				t.Errorf("details = %q, want the refused read of Order", details)
+			}
+		})
+	}
+}
+
+// A continuation page carries the cursor alone, so its refusal is not the
+// condition's either, even when the query has one.
+func TestQueryOutsideSQLReportsARejectedContinuationAsAFailedRead(t *testing.T) {
+	vega := &continuationRejectingVega{
+		readErr: interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyDownstreamError, http.StatusBadRequest),
+	}
+	vega.resources = map[string]*interfaces.VegaResource{
+		"res_order":    {ID: "res_order", Category: "dataset"},
+		"res_customer": {ID: "res_customer", Category: "dataset"},
+	}
+	service := datasetService(&vega.datasetVega)
+	service.vba = vega
+	_, err := service.Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE o.id = 'o-1' RETURN o.id AS id, c.name AS name",
+	})
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusInternalServerError ||
+		httpErr.ErrorCode != "BknBackend.Cypher.QueryFailed" {
+		t.Fatalf("err = %v, want a 500 failed query", err)
+	}
+	details, _ := httpErr.ErrorDetails.(string)
+	if details != readRejectedDetails(t, "Order") && details != readRejectedDetails(t, "Customer") {
+		t.Errorf("details = %q, want the refused read of a node's object type", details)
+	}
 }
 
 // A read the data source refuses as a bad request is the statement's to

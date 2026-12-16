@@ -1280,6 +1280,20 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_Unsupported).
 			WithErrorDetails(localizedText)
 	}
+	var readRejected *ReadRejectedError
+	if errors.As(err, &readRejected) {
+		// No condition reached the data source, so pointing the caller at
+		// WHERE would send them rewriting a statement that is not at fault.
+		// The resource behind the object type does not take the read.
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.QueryFailed.Detail.ReadRejected",
+			map[string]any{"objectType": readRejected.ObjectType})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
+			WithErrorDetails(localizedText)
+	}
 	if conditionRejected(err) {
 		// The read carried only what the statement wrote, so the data source
 		// refusing it is the statement's to change, not a failure to retry.
