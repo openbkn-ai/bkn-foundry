@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated_by": "python3 tools/check_hardcoded_chinese.py --update-baseline",
-  "violation_count": 2019,
+  "violation_count": 2018,
   "violations": {
     "adp/bkn/bkn-backend/script/delete_concept_index/script.py": [
       "028026370fec2a882dbb",
@@ -1421,8 +1421,7 @@
     ],
     "infra/mf-model-api/app/controller/llm_controller.py": [
       "a75ec308676a39756e75",
-      "4f61806ed13de061b328",
-      "32cd26b9e6edba662874"
+      "4f61806ed13de061b328"
     ],
     "infra/mf-model-api/app/controller/model_audit_controller.py": [
       "a97f7729e7828d1a1ca1",
