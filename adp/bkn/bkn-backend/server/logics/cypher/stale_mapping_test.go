@@ -147,6 +147,38 @@ func TestQueryKeepsItsFailureWhenTheMappingsHold(t *testing.T) {
 	}
 }
 
+// With every mapping intact, a statement the data source refused is blamed on a
+// missing column only when the source said so. Oracle refusing a date compared
+// as a string was told its column was gone and to map it again (openbkn-ee#1702).
+func TestQueryRefusalSaysWhetherAColumnIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    interfaces.DependencyErrorKind
+		want    string
+		notWant string
+	}{
+		{name: "a value the source will not take", kind: interfaces.DependencyDownstreamError,
+			want: "取值与列的类型不符", notWant: "重新扫描"},
+		{name: "a column the source does not have", kind: interfaces.DependencyUnknownColumn,
+			want: "重新扫描数据资源", notWant: "取值与列的类型不符"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &staleVega{
+				recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query", tc.kind, http.StatusBadRequest)},
+				fields:        []string{"f_id", "f_total"},
+			}
+			err := runStale(vega, "MATCH (o:Order) WHERE o.amount > '2025-01-01' RETURN o.id AS id")
+			if got := errorCodeOf(t, err); got != berrors.BknBackend_Cypher_InvalidParameter {
+				t.Fatalf("code = %s, want %s", got, berrors.BknBackend_Cypher_InvalidParameter)
+			}
+			details := errorDetailsOf(t, err)
+			if !strings.Contains(details, tc.want) || strings.Contains(details, tc.notWant) {
+				t.Errorf("details = %q, want %q and not %q", details, tc.want, tc.notWant)
+			}
+		})
+	}
+}
+
 // A refusal and a timeout keep their own answers: the mapping check only explains
 // a failure the data source gave no reason for. A failure whose schemas cannot be
 // read, or that come without fields, is reported as it is.

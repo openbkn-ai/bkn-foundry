@@ -890,6 +890,44 @@ func TestRawQuerySourceUnsupported(t *testing.T) {
 	}
 }
 
+// A raw query refused for a column its table lacks is told apart from one
+// refused for a value the source will not take, which vega-backend answers
+// with the same code (openbkn-ee#1702).
+func TestRawQueryUnknownColumn(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{http.StatusBadRequest, `{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"query references an unknown column \"F_TOTAL\""}`, true},
+		{http.StatusBadRequest, `{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"query references an unknown column"}`, true},
+		{http.StatusBadRequest, `{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"invalid source query parameter"}`, false},
+		{http.StatusBadRequest, `{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"unsupported connector type: opensearch"}`, false},
+		{http.StatusBadRequest, `{"error_code":"VegaBackend.Query.ExecuteFailed","error_details":"query references an unknown column"}`, false},
+		{http.StatusInternalServerError, `{"error_code":"VegaBackend.Query.InvalidParameter","error_details":"query references an unknown column"}`, false},
+		{http.StatusBadRequest, `not json`, false},
+	} {
+		if got := rawQueryUnknownColumn(tc.status, []byte(tc.body)); got != tc.want {
+			t.Errorf("%d %s: got %v, want %v", tc.status, tc.body, got, tc.want)
+		}
+	}
+
+	// RawQuery reports it by kind alone: the column belongs to the statement.
+	mockHTTPClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+	mockHTTPClient.EXPECT().
+		PostNoUnmarshal(gomock.Any(), "http://vega/resources/query", gomock.Any(), gomock.Any()).
+		Return(http.StatusBadRequest, []byte(`{"error_code":"VegaBackend.Query.InvalidParameter",`+
+			`"error_details":"query references an unknown column \"F_TOTAL\""}`), nil)
+	access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
+	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
+		interfaces.AccountInfo{ID: "user-42", Type: "user"})
+	_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{Query: "SELECT o.F_TOTAL FROM {{.r1}} o"}, false)
+	var dependencyErr *interfaces.DependencyError
+	require.ErrorAs(t, err, &dependencyErr)
+	assert.Equal(t, interfaces.DependencyUnknownColumn, dependencyErr.Kind)
+	assert.NotContains(t, err.Error(), "F_TOTAL")
+}
+
 func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusNotFound} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
