@@ -699,7 +699,9 @@ func matchingRows(row map[string]any, sides []joinSide, indexes []map[string][]i
 // readKeyed reads the rows of table next whose join keys appear among the
 // bindings, in batches of batchSize keys run workers at a time. A row read by
 // more than one batch -- possible with a composite key or an undirected
-// relationship -- is kept once, by primary key.
+// relationship -- is kept once, by primary key. A table whose resource cannot
+// filter on a key column is read whole instead, but for its own conditions;
+// hop matches its rows to the bindings either way.
 func (e *bindJoinExecutor) readKeyed(ctx context.Context, bindings []binding, boundTable, next int,
 	sides []joinSide) ([]map[string]any, error) {
 	type batch struct {
@@ -732,6 +734,9 @@ func (e *bindJoinExecutor) readKeyed(ctx context.Context, bindings []binding, bo
 	}
 	if len(batches) == 0 {
 		return nil, nil
+	}
+	if e.keyUnfilterable(next, sides) {
+		return e.readTable(ctx, next, nil)
 	}
 
 	// The first failure stops the other batches; it is the one reported, not

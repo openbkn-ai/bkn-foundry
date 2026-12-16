@@ -437,7 +437,7 @@ Only the basic forms are available there:
 | `collect` | No |
 
 - A form that is not available returns 400, naming what cannot be used. explain only compiles and cannot see where an object type's data lives, so this refusal comes when the query runs.
-- A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE or inline condition on it returns 400 `Unsupported` naming the property, before any data is read; returning it and filtering on other properties are unaffected, so to compare its values, return them and compare.
+- A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE or inline condition on it returns 400 `Unsupported` naming the property, before any data is read; returning it and filtering on other properties are unaffected, so to compare its values, return them and compare. A relation type whose key fields cannot be filtered on, common on API resources, is not refused: the object type at the other end is read whole, under its own conditions, and the rows are matched on the key here, which reads more data.
 - Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`, so narrow it with conditions.
 - Only relation types join by key here. Two nodes connected only by an equality such as `a.code = b.code` are read in full, combined pairwise and then filtered, which easily exceeds the limit; use a relation type where there is one. explain gives no warning for this.
 

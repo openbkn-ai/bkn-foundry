@@ -337,7 +337,9 @@ components:
             property its resource can return but not filter on (filterable false on the
             object type's data property, the default for a JSON field) may be returned, but a
             WHERE or inline condition on it is refused with 400 naming the property, before
-            any data is read.
+            any data is read. A relation whose key fields cannot be filtered on, as on most
+            API resources, is not refused: the other end is read whole under its own
+            conditions and matched on the key after the read.
 
             In the semi-join form each row of the second stage is kept once if its value is
             among the first stage's, however often the first stage produced it; v may also be
