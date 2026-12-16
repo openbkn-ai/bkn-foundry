@@ -26,9 +26,10 @@ func (lim *localIndexManager) GeneratedFields(schemaDefinition []*interfaces.Pro
 			mapping, _ := mappings[generatedName].(map[string]any)
 			filterable := lim.lic.IsFilterable(indexFieldMeta(generatedName, mapping))
 			generated[generatedName] = &interfaces.Property{
-				Name:       generatedName,
-				Type:       interfaces.DataType_Vector,
-				Filterable: &filterable,
+				Name:         generatedName,
+				OriginalName: generatedName,
+				Type:         interfaces.DataType_Vector,
+				Filterable:   &filterable,
 				Features: []interfaces.PropertyFeature{{
 					FeatureType: interfaces.PropertyFeatureType_Vector,
 					Config:      feature.Config,

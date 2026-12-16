@@ -221,6 +221,54 @@ func TestEnrichTableMetadataContinuesWhenOneTableFails(t *testing.T) {
 }
 
 func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
+	t.Run("retargets a feature when repairing its referenced public name", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs := vmock.NewMockResourceService(ctrl)
+		connector := vmock.NewMockTableConnector(ctrl)
+		storedLabel := &interfaces.Property{
+			Name: "label", OriginalName: "label", Type: interfaces.DataType_String, OriginalType: "varchar",
+			Features: []interfaces.PropertyFeature{
+				{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, RefProperty: "_score"},
+				{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
+			},
+		}
+		resource := &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "r1"},
+			Category:       interfaces.ResourceCategoryTable,
+			IndexConfig:    &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"_score"}},
+			SchemaDefinition: []*interfaces.Property{
+				storedLabel,
+				{Name: "_score", OriginalName: "_score", Type: interfaces.DataType_String, OriginalType: "varchar"},
+			},
+		}
+		table := &interfaces.TableMeta{Name: "orders", Columns: []interfaces.TableColumnMeta{
+			{Name: "label", Type: "varchar"},
+			{Name: "_score", Type: "varchar"},
+		}}
+		connector.EXPECT().GetTableMeta(gomock.Any(), table, false).Return(nil)
+		connector.EXPECT().MapType("varchar").Return(interfaces.DataType_String).Times(2)
+		rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, int64(0)).
+			DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
+				assert.Equal(t, interfaces.DiscoverStatusUnchanged, saved.LastDiscoverStatus)
+				assert.Equal(t, []string{"_score"}, saved.IndexConfig.PrimaryKeyFields)
+				require.Len(t, saved.SchemaDefinition, 2)
+				label, score := saved.SchemaDefinition[0], saved.SchemaDefinition[1]
+				assert.Equal(t, "label", label.Name)
+				assert.Equal(t, "field_score", score.Name)
+				assert.Equal(t, "_score", score.OriginalName)
+				assert.Equal(t, []interfaces.PropertyFeature{
+					{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, RefProperty: "field_score"},
+					{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext},
+				}, label.Features)
+				assert.NoError(t, validateBuildTaskSchemaFeatures(interfaces.ResourceCategoryTable, saved.SchemaDefinition))
+				assert.Equal(t, "_score", storedLabel.Features[0].RefProperty)
+				return nil
+			})
+		require.NoError(t, (&DiscoverTaskWorker{rs: rs}).enrichTableMetadata(t.Context(), &interfaces.DiscoverTask{}, connector,
+			[]tableDiscoverItem{{resource: resource, tableMeta: table, markAfterEnrich: true}}, &interfaces.DiscoverResult{},
+			&discoverTaskReconcileProgress{lastProgress: 95}))
+	})
+
 	t.Run("does not preserve a previous type default as a stored override", func(t *testing.T) {
 		for _, nextType := range []string{interfaces.DataType_Binary, interfaces.DataType_Integer} {
 			t.Run(nextType, func(t *testing.T) {
@@ -262,7 +310,10 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Description: "人工资源说明"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          "r1",
+			Description: "人工资源说明",
+		},
 		SourceIdentifier: "public.departments",
 		SourceMetadata: map[string]any{
 			"description":          "旧源端表注释",
@@ -277,6 +328,7 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 		SchemaDefinition: []*interfaces.Property{
 			{
 				Name:                "department_id",
+				OriginalName:        "department_id",
 				DisplayName:         "部门ID",
 				Description:         "部门的唯一标识",
 				Type:                "integer",
@@ -322,6 +374,7 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 
 			existing := updated.SchemaDefinition[0]
 			assert.Equal(t, "department_id", existing.Name)
+			assert.Equal(t, "department_id", existing.OriginalName)
 			assert.Equal(t, "部门ID", existing.DisplayName)
 			assert.Equal(t, "部门的唯一标识", existing.Description)
 			assert.Equal(t, interfaces.DataType_String, existing.Type)
@@ -334,10 +387,10 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 
 			added := updated.SchemaDefinition[1]
 			assert.Equal(t, "department_name", added.Name)
+			assert.Equal(t, "department_name", added.OriginalName)
 			assert.Equal(t, "department_name", added.DisplayName)
 			assert.Equal(t, "部门名称", added.Description)
 			assert.Equal(t, "部门名称", added.OriginalDescription)
-			assert.Equal(t, []string{"department_id", "department_name"}, []string{existing.Name, added.Name})
 			return nil
 		})
 
@@ -349,6 +402,57 @@ func TestEnrichTableMetadataPreservesBusinessMetadata(t *testing.T) {
 	}}, &interfaces.DiscoverResult{}, &discoverTaskReconcileProgress{lastProgress: 95})
 
 	require.NoError(t, err)
+}
+
+func TestEnrichTableMetadataKeepsKnownIndexKeyBindings(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	rs := vmock.NewMockResourceService(ctrl)
+	connector := vmock.NewMockTableConnector(ctrl)
+	table := &interfaces.TableMeta{Name: "orders", Columns: []interfaces.TableColumnMeta{
+		{Name: "source_id", Type: "int4"},
+		{Name: "id", Type: "int4"},
+		{Name: "revision", Type: "int4"},
+		{Name: "field_id", Type: "int4"},
+		{Name: "field_score", Type: "int4"},
+	}}
+	resource := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "r1"},
+		Category:       interfaces.ResourceCategoryTable,
+		IndexConfig: &interfaces.ResourceIndexConfig{
+			PrimaryKeyFields: []string{"id", "field_id"}, IncrementalFields: []string{"revision", "field_score"},
+		},
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "source_id", OriginalName: "source_id", Type: interfaces.DataType_Integer, OriginalType: "int4"},
+			{Name: "field_id", OriginalName: "_id", Type: interfaces.DataType_Integer, OriginalType: "int4"},
+			{Name: "field_score", OriginalName: "_score", Type: interfaces.DataType_Integer, OriginalType: "int4"},
+		},
+	}
+	connector.EXPECT().GetTableMeta(gomock.Any(), table, false).Return(nil).Times(2)
+	connector.EXPECT().MapType("int4").Return(interfaces.DataType_Integer).Times(10)
+	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
+			assert.Equal(t, []string{"id", "field_id"}, saved.IndexConfig.PrimaryKeyFields)
+			assert.Equal(t, []string{"revision", "field_score"}, saved.IndexConfig.IncrementalFields)
+			publicNames := make(map[string]string, len(saved.SchemaDefinition))
+			for _, field := range saved.SchemaDefinition {
+				publicNames[field.OriginalName] = field.Name
+			}
+			assert.Equal(t, map[string]string{
+				"source_id":   "source_id",
+				"id":          "id",
+				"revision":    "revision",
+				"field_id":    "field_id_2",
+				"field_score": "field_score_2",
+			}, publicNames)
+			return nil
+		}).Times(2)
+
+	worker := &DiscoverTaskWorker{rs: rs}
+	for range 2 {
+		require.NoError(t, worker.enrichTableMetadata(t.Context(), &interfaces.DiscoverTask{}, connector,
+			[]tableDiscoverItem{{resource: resource, tableMeta: table, markAfterEnrich: true}}, &interfaces.DiscoverResult{},
+			&discoverTaskReconcileProgress{lastProgress: 95}))
+	}
 }
 
 func TestEnrichTableMetadataUsesNormalizedEnumType(t *testing.T) {
@@ -387,15 +491,18 @@ func TestEnrichTableMetadataSynchronizesSourceDescriptions(t *testing.T) {
 	rs := vmock.NewMockResourceService(ctrl)
 	dh := &DiscoverTaskWorker{rs: rs}
 	resource := &interfaces.Resource{
-		EntityMetadata:   interfaces.EntityMetadata{ID: "r1", Description: "旧源端表注释"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:          "r1",
+			Description: "旧源端表注释",
+		},
 		SourceIdentifier: "public.departments",
 		SourceMetadata: map[string]any{
 			"description": "旧源端表注释",
 		},
 		SchemaDefinition: []*interfaces.Property{
-			{Name: "empty_description", Description: "", OriginalDescription: ""},
-			{Name: "source_description", Description: "旧源端字段注释", OriginalDescription: "旧源端字段注释"},
-			{Name: "business_description", Description: "人工字段说明", OriginalDescription: "旧源端字段注释"},
+			{Name: "empty_description", OriginalName: "empty_description", Description: "", OriginalDescription: ""},
+			{Name: "source_description", OriginalName: "source_description", Description: "旧源端字段注释", OriginalDescription: "旧源端字段注释"},
+			{Name: "business_description", OriginalName: "business_description", Description: "人工字段说明", OriginalDescription: "旧源端字段注释"},
 		},
 	}
 	connector := vmock.NewMockTableConnector(ctrl)
@@ -461,19 +568,29 @@ func TestEnrichTableMetadataComparesHistoricalSnapshot(t *testing.T) {
 		nestedColumns    bool
 		omitNumericZeros bool
 		changeColumn     bool
+		changeType       bool
+		missingBinding   bool
+		renamePublicName bool
 		wantStatus       string
 		wantUpdated      int
 		wantUnchanged    int
 	}{
-		{name: "omitted numeric zeros become explicit", emptyCollections: true, omitNumericZeros: true, wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
+		{name: "omitted numeric zeros become explicit", emptyCollections: true, omitNumericZeros: true, wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
 		{name: "stored numeric zeros remain unchanged", emptyCollections: true, wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
-		{name: "null top-level containers become empty", wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
-		{name: "null nested column lists become empty", emptyCollections: true, nestedColumns: true, wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
-		{name: "changed column precision", emptyCollections: true, changeColumn: true, wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
+		{name: "null top-level containers become empty", wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
+		{name: "null nested column lists become empty", emptyCollections: true, nestedColumns: true, wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
+		{name: "public name repair with unchanged source", emptyCollections: true, renamePublicName: true, wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
+		{name: "changed column precision", emptyCollections: true, changeColumn: true, wantStatus: interfaces.DiscoverStatusUnchanged, wantUnchanged: 1},
+		{name: "changed source type", emptyCollections: true, changeType: true, wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
+		{name: "rediscovers field without a stored source binding", emptyCollections: true, missingBinding: true, wantStatus: interfaces.DiscoverStatusUpdated, wantUpdated: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			originalName := "id"
+			if tc.renamePublicName {
+				originalName = "_id"
+			}
 			table := &interfaces.TableMeta{
-				Name: "orders", Columns: []interfaces.TableColumnMeta{{Name: "id", Type: "int4"}},
+				Name: "orders", Columns: []interfaces.TableColumnMeta{{Name: originalName, Type: "int4"}},
 			}
 			if tc.emptyCollections {
 				table.Properties = map[string]any{}
@@ -502,6 +619,17 @@ func TestEnrichTableMetadataComparesHistoricalSnapshot(t *testing.T) {
 			resource := &interfaces.Resource{
 				EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, Category: interfaces.ResourceCategoryTable, SourceIdentifier: "orders", SourceMetadata: legacyMetadata,
 			}
+			storedField := &interfaces.Property{
+				Name: originalName, OriginalName: originalName, Type: interfaces.DataType_Integer, OriginalType: "int4",
+				DisplayName: "Saved label",
+			}
+			resource.SchemaDefinition = []*interfaces.Property{storedField}
+			if tc.missingBinding {
+				storedField.OriginalName = ""
+			}
+			if tc.changeType {
+				table.Columns[0].Type = "int8"
+			}
 			if tc.changeColumn {
 				table.Columns[0].NumPrecision++
 			}
@@ -510,11 +638,20 @@ func TestEnrichTableMetadataComparesHistoricalSnapshot(t *testing.T) {
 			rs := vmock.NewMockResourceService(ctrl)
 			connector := vmock.NewMockTableConnector(ctrl)
 			connector.EXPECT().GetTableMeta(gomock.Any(), table, false).Return(nil)
-			connector.EXPECT().MapType("int4").Return(interfaces.DataType_Integer)
+			connector.EXPECT().MapType(table.Columns[0].Type).Return(interfaces.DataType_Integer)
 			var savedMetadata map[string]any
 			rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, int64(0)).
 				DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
 					assert.Equal(t, tc.wantStatus, saved.LastDiscoverStatus)
+					require.Len(t, saved.SchemaDefinition, 1)
+					field := saved.SchemaDefinition[0]
+					assert.Equal(t, originalName, field.OriginalName)
+					if tc.renamePublicName {
+						assert.Equal(t, "field_id", field.Name)
+					}
+					if tc.missingBinding {
+						assert.Equal(t, "id", field.DisplayName)
+					}
 					savedMetadata = saved.SourceMetadata
 					return nil
 				})
@@ -631,7 +768,7 @@ func TestEnrichTableMetadataPreservesQualifiedSourceAndLargeInteger(t *testing.T
 	connector := vmock.NewMockTableConnector(ctrl)
 	worker := &DiscoverTaskWorker{rs: rs}
 	reference := "`hive`.`sales.eu`.`order.items`"
-	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: reference, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}, {Name: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT", Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, IsDefault: true}}}}}
+	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: reference, SchemaDefinition: []*interfaces.Property{{Name: "payload", OriginalName: "payload", Type: interfaces.DataType_Json, Attributes: map[string]any{"enabled": true}}, {Name: "wide", OriginalName: "wide", Type: interfaces.DataType_LargeInteger, OriginalType: "LARGEINT", Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword, IsDefault: true}}}}}
 	table := &interfaces.TableMeta{SourceCatalog: "hive", Database: "sales.eu", Schema: "sales.eu", Name: "order.items"}
 	connector.EXPECT().GetTableMeta(gomock.Any(), table, false).DoAndReturn(func(_ context.Context, meta *interfaces.TableMeta, _ bool) error {
 		meta.Columns = []interfaces.TableColumnMeta{{Name: "wide", Type: "LARGEINT"}, {Name: "payload", Type: "JSON"}, {Name: "new_payload", Type: "JSON"}}

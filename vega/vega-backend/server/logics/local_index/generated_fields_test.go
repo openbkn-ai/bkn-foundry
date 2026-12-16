@@ -62,6 +62,7 @@ func TestLocalIndexManagerGeneratedFields(t *testing.T) {
 	require.NoError(t, projectionErr)
 	require.Len(t, generated, 1)
 	assert.Equal(t, interfaces.DataType_Vector, generated["stadium_name_vector"].Type)
+	assert.Equal(t, "stadium_name_vector", generated["stadium_name_vector"].OriginalName)
 	assert.NotContains(t, generated, "summary_vector")
 	assert.NotContains(t, generated, "embedding_vector")
 }

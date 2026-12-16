@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,12 +24,13 @@ import (
 var _ index.IndexSessionSnapshot = (*openSearchPointInTime)(nil)
 
 type openSearchPointInTime struct {
-	connector     *OpenSearchConnector
+	conn          *OpenSearchConnector
 	pitID         opensearchapi.PITID
 	indexName     string
 	keepAlive     string
 	query         map[string]any
-	resource      *interfaces.Resource
+	res           *interfaces.Resource
+	outputFields  []string
 	rawFieldTypes map[string]string
 }
 
@@ -45,10 +47,13 @@ func (c *OpenSearchConnector) OpenIndexRead(ctx context.Context, indexName strin
 		return nil, err
 	}
 	snapshot := &openSearchPointInTime{
-		connector: c,
+		conn:      c,
 		indexName: indexName,
-		resource:  resource,
+		res:       resource,
 		query:     query,
+	}
+	if params != nil {
+		snapshot.outputFields = slices.Clone(params.OutputFields)
 	}
 	return snapshot.open(ctx, keepAlive)
 }
@@ -69,7 +74,10 @@ func (c *OpenSearchConnector) OpenRawIndexRead(ctx context.Context, resource *in
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
 	snapshot := &openSearchPointInTime{
-		connector: c, indexName: resource.SourceIdentifier, query: query, rawFieldTypes: rawQueryFieldTypes(resource),
+		conn:          c,
+		indexName:     resource.SourceIdentifier,
+		query:         query,
+		rawFieldTypes: rawQueryFieldTypes(resource),
 	}
 	return snapshot.open(ctx, keepAlive)
 }
@@ -81,11 +89,11 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 	if s.query["sort"] == nil || keepAlive <= 0 {
 		return nil, interfaces.NewConditionBuildError("index cursor requires a sort and positive keep-alive")
 	}
-	if err := s.connector.Connect(ctx); err != nil {
+	if err := s.conn.Connect(ctx); err != nil {
 		return nil, err
 	}
 	lease := strconv.FormatInt(keepAlive.Milliseconds(), 10) + "ms"
-	opened, err := s.connector.client.PIT.Create(ctx, &opensearchapi.CreatePITReq{
+	opened, err := s.conn.client.PIT.Create(ctx, &opensearchapi.CreatePITReq{
 		Indices: []string{s.indexName},
 		Params:  &opensearchapi.CreatePITParams{KeepAlive: keepAlive, AllowPartialPITCreation: new(false)},
 	})
@@ -126,14 +134,14 @@ func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after
 		query["search_after"] = after
 	}
 	if s.rawFieldTypes != nil {
-		result, err := s.connector.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, true)
+		result, err := s.conn.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		page := &interfaces.QueryPage{Entries: result.Entries, Columns: result.Columns, TotalCount: result.TotalCount}
 		return page, result.SearchAfter, nil
 	}
-	result, err := s.connector.executeDocumentQuery(ctx, s.indexName, s.resource, query, true)
+	result, err := s.conn.executeDocumentQuery(ctx, s.indexName, s.res, query, s.outputFields, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -149,7 +157,7 @@ func (s *openSearchPointInTime) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	result, err := s.connector.client.PIT.Delete(ctx, &req)
+	result, err := s.conn.client.PIT.Delete(ctx, &req)
 	if err != nil {
 		if resp := result.Inspect().Response; resp != nil {
 			if resp.StatusCode == http.StatusNotFound {

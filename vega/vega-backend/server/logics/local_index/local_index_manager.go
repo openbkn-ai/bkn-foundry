@@ -473,7 +473,7 @@ func (lim *localIndexManager) validateQueryFields(resource *interfaces.Resource,
 	fields := make([]string, 0, len(params.Sort)+len(params.GroupBy)+1)
 	for _, sort := range params.Sort {
 		if sort != nil {
-			if params.Aggregation == nil && len(params.GroupBy) == 0 && (sort.Field == "_score" || sort.Field == "_id") {
+			if params.Aggregation == nil && len(params.GroupBy) == 0 && (sort.Field == interfaces.FieldScore || sort.Field == interfaces.FieldID) {
 				continue
 			}
 			// 聚合结果别名不是源字段，不能按源字段类型拒绝排序。

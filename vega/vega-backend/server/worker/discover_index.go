@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/semantic_understanding_task"
 )
 
@@ -216,8 +219,6 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 			continue
 		}
 
-		beforeHash := sourceSnapshotHash(resource)
-
 		if err := indexConnector.GetIndexMeta(ctx, idx); err != nil {
 			logger.Warnf("Failed to get metadata for index %s: %v", idx.Name, err)
 			resource.LastDiscoverStatus = interfaces.DiscoverStatusError
@@ -263,15 +264,16 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 			exactCount = &count
 		}
 
-		existingProperties := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
-		for _, property := range resource.SchemaDefinition {
-			if property != nil {
-				existingProperties[property.Name] = property
-			}
-		}
+		existingProperties := propertiesByOriginalName(resource.SchemaDefinition)
+		originalNames := slices.Sorted(maps.Keys(idx.Mapping))
+		publicNames := resourcelogic.ResolveIndexPublicPropertyNames(originalNames, existingProperties, idx.ObjectFields)
 
 		var props []*interfaces.Property
-		for _, field := range idx.Mapping {
+		for _, originalName := range originalNames {
+			if originalName == "" {
+				return fmt.Errorf("index %q returned a field without a source name", idx.Name)
+			}
+			field := idx.Mapping[originalName]
 			delete(field.Attributes, "type")
 			nativeType := field.Type
 			if field.ResolvedType != "" {
@@ -279,26 +281,27 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 			}
 
 			property := &interfaces.Property{
-				Name:        field.Name,
-				DisplayName: field.Name,
+				Name:        publicNames[originalName],
+				DisplayName: originalName,
 				Type:        indexConnector.MapType(nativeType),
 				Description: field.Description,
 
-				OriginalName:        field.Name,
+				OriginalName:        originalName,
 				OriginalType:        field.Type,
 				OriginalDescription: field.Description,
 				Attributes:          field.Attributes,
-				Features:            buildSubFieldFeatures(field.Name, field.SubFields),
+				Features:            buildSubFieldFeatures(originalName, field.SubFields),
 
 				Filterable: field.Filterable,
 			}
-			if existing, ok := existingProperties[field.Name]; ok {
+			if existing, ok := existingProperties[originalName]; ok {
 				property.DisplayName = existing.DisplayName
 				property.Description = resolveSourceDescription(existing.Description, existing.OriginalDescription, field.Description)
 				property.Features = mergeIndexFeatures(existing.Features, property.Features)
 			}
 			props = append(props, property)
 		}
+		updateDiscoveredFeatureReferences(existingProperties, props)
 		resource.SchemaDefinition = props
 
 		resource.Description = resolveSourceDescription(resource.Description, semantic_understanding_task.SourceOriginalDescription(resource.SourceMetadata), idx.Description)
@@ -322,7 +325,7 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 
 		discoverStatus := resource.LastDiscoverStatus
 		if item.markAfterEnrich {
-			discoverStatus = discoverStatusAfterEnrich(resource, beforeHash)
+			discoverStatus = discoverStatusForSourceSchema(existingProperties, props)
 			updateDiscoverResultForEnrichStatus(result, discoverStatus)
 		}
 

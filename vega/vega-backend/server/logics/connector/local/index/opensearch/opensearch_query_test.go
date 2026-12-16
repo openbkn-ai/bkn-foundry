@@ -33,6 +33,246 @@ import (
 
 const completeSearchMetadata = `"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0}`
 
+func TestOpenSearchQueryResolvesRenamedPublicFields(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+			assert.Equal(t, []any{"weather.city", "_score"}, body["_source"])
+			assert.Equal(t, []any{map[string]any{"weather.city": map[string]any{"order": "asc"}}}, body["sort"])
+			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc","_score":0.5,"_source":{"weather":{"city":"Paris"},"_score":4}}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "city_name", OriginalName: "weather.city", Type: interfaces.DataType_String},
+			{Name: "field_score", OriginalName: "_score", Type: interfaces.DataType_Integer},
+		},
+	}
+	params := &interfaces.ResourceDataQueryParams{
+		OutputFields: []string{"city_name", "field_score"},
+		Sort:         []*interfaces.SortField{{Field: "city_name", Direction: "asc"}},
+	}
+	result, err := connector.ExecuteQuery(context.Background(), "weather", resource, params)
+	require.NoError(t, err)
+	require.Len(t, result.Entries, 1)
+	entry := result.Entries[0]
+	assert.Equal(t, "Paris", entry["city_name"])
+	assert.Equal(t, json.Number("4"), entry["field_score"])
+	assert.Equal(t, 0.5, entry["_score"])
+	assert.NotContains(t, entry, "weather")
+}
+
+func TestOpenSearchQueryRejectsUnpublishedOriginalName(t *testing.T) {
+	requests := 0
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
+			requests++
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Body:       io.NopCloser(strings.NewReader(`{"error":"unexpected request"}`)),
+			}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	res := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "field_score_3", OriginalName: "field_score", Type: interfaces.DataType_String, OriginalType: "keyword"},
+		},
+	}
+	for _, tc := range []struct {
+		name   string
+		params *interfaces.ResourceDataQueryParams
+	}{
+		{"sort", &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: "field_score", Direction: "asc"}}}},
+		{"aggregation", &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "field_score", Aggr: "count"}}},
+		{"exact distinct", &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "field_score", Aggr: "count_distinct", AllowApproximate: new(false)}}},
+		{"group", &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "field_score"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := connector.ExecuteQuery(t.Context(), "events", res, tc.params)
+			var invalidField *interfaces.ConditionBuildError
+			assert.ErrorAs(t, err, &invalidField)
+			assert.ErrorContains(t, err, `"field_score"`)
+			assert.Nil(t, result)
+		})
+	}
+	assert.Zero(t, requests)
+}
+
+func TestOpenSearchDocumentProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		schema []*interfaces.Property
+		output []string
+		hit    string
+		query  map[string]any
+		entry  map[string]any
+	}{
+		{
+			name: "two public names read the same source key",
+			schema: []*interfaces.Property{
+				{Name: "city_name", OriginalName: "city", Type: interfaces.DataType_String},
+				{Name: "city", OriginalName: "city_alias", OriginalType: "alias", Type: interfaces.DataType_String, Attributes: map[string]any{"path": "city"}},
+			},
+			output: []string{"city_name", "city"},
+			hit:    `{"_id":"doc","_source":{"city":"Paris"}}`,
+			entry:  map[string]any{"_id": "doc", "city_name": "Paris", "city": "Paris"},
+		},
+		{
+			name: "literal wildcard source name cannot add an unrequested property",
+			schema: []*interfaces.Property{
+				{Name: "price_label", OriginalName: "price*", Type: interfaces.DataType_String},
+				{Name: "price_usd", OriginalName: "price_usd", Type: interfaces.DataType_String},
+			},
+			output: []string{"price_label"},
+			hit:    `{"_id":"doc","_source":{"price*":"tag","price_usd":"10"}}`,
+			query:  map[string]any{"_source": []any{"price*"}},
+			entry:  map[string]any{"_id": "doc", "price_label": "tag"},
+		},
+		{
+			name: "selected nested paths keep their objects and array positions",
+			schema: []*interfaces.Property{
+				{Name: "address.city", OriginalName: "address.city", Type: interfaces.DataType_String},
+			},
+			output: []string{"address.city"},
+			hit:    `{"_id":"doc","_source":{"address":[{"city":"Paris","postcode":"75000"},{"postcode":"10115"},null,{"city":"Berlin"}]}}`,
+			entry:  map[string]any{"_id": "doc", "address": []any{map[string]any{"city": "Paris"}, map[string]any{}, nil, map[string]any{"city": "Berlin"}}},
+		},
+		{
+			name: "renamed nested child remains in the requested parent document",
+			schema: []*interfaces.Property{
+				{Name: "address", OriginalName: "address", OriginalType: "nested", Type: interfaces.DataType_Json},
+				{Name: "city_name", OriginalName: "address.city", Type: interfaces.DataType_String},
+			},
+			output: []string{"address", "city_name"},
+			hit:    `{"_id":"doc","_source":{"address":[{"city":"Paris","postcode":"75000"}]}}`,
+			entry: map[string]any{
+				"_id": "doc", "address": json.RawMessage(`[{"city":"Paris","postcode":"75000"}]`), "city_name": []any{"Paris"},
+			},
+		},
+		{
+			name: "renamed nested parent does not erase the requested child",
+			schema: []*interfaces.Property{
+				{Name: "public_address", OriginalName: "address", OriginalType: "nested", Type: interfaces.DataType_Json},
+				{Name: "address.city", OriginalName: "address.city", Type: interfaces.DataType_String},
+			},
+			output: []string{"public_address", "address.city"},
+			hit:    `{"_id":"doc","_source":{"address":[{"city":"Paris"}]}}`,
+			entry: map[string]any{
+				"_id": "doc", "public_address": json.RawMessage(`[{"city":"Paris"}]`), "address": []any{map[string]any{"city": "Paris"}},
+			},
+		},
+		{
+			name: "renamed property cannot overwrite a requested nested value",
+			schema: []*interfaces.Property{
+				{Name: "address", OriginalName: "summary", Type: interfaces.DataType_String},
+				{Name: "address.city", OriginalName: "address.city", Type: interfaces.DataType_String},
+			},
+			output: []string{"address", "address.city"},
+			hit:    `{"_id":"doc","_source":{"summary":"office","address":{"city":"Paris"}}}`,
+			entry:  map[string]any{"_id": "doc", "address": "office", "address.city": "Paris"},
+		},
+		{
+			name: "multi-field alias uses mapping-aware projection",
+			schema: []*interfaces.Property{
+				{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text},
+				{Name: "title_exact", OriginalName: "title_keyword_alias", OriginalType: "alias", Type: interfaces.DataType_String, Attributes: map[string]any{"path": "title.keyword"}},
+			},
+			output: []string{"title_exact"},
+			hit:    `{"_id":"doc","fields":{"title_keyword_alias":["example"]}}`,
+			query:  map[string]any{"_source": false, "fields": []any{"title_keyword_alias"}},
+			entry:  map[string]any{"_id": "doc", "title_exact": "example"},
+		},
+		{
+			name: "multi-field alias and source values use separate projections by default",
+			schema: []*interfaces.Property{
+				{Name: "title", OriginalName: "title", Type: interfaces.DataType_Text},
+				{Name: "title_exact", OriginalName: "title_keyword_alias", OriginalType: "alias", Type: interfaces.DataType_String, Attributes: map[string]any{"path": "title.keyword"}},
+			},
+			hit:   `{"_id":"doc","_source":{"title":["Example","Other"]},"fields":{"title_keyword_alias":["example","other"]}}`,
+			query: map[string]any{"fields": []any{"title_keyword_alias"}},
+			entry: map[string]any{"_id": "doc", "title": []any{"Example", "Other"}, "title_exact": []any{"example", "other"}},
+		},
+		{
+			name: "missing legacy business score does not fall back to relevance",
+			schema: []*interfaces.Property{
+				{Name: "_score", OriginalName: "_score", Type: interfaces.DataType_Integer},
+			},
+			output: []string{"_score"},
+			hit:    `{"_id":"doc","_score":1,"_source":{}}`,
+			query:  map[string]any{"_source": []any{"_score"}},
+			entry:  map[string]any{"_id": "doc"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+					var body map[string]any
+					require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+					for key, value := range tc.query {
+						assert.Equal(t, value, body[key], key)
+					}
+					response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[` + tc.hit + `]}}`
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: tc.schema}
+			result, err := connector.ExecuteQuery(t.Context(), "places", resource, &interfaces.ResourceDataQueryParams{OutputFields: tc.output})
+			require.NoError(t, err)
+			require.Len(t, result.Entries, 1)
+			for name, expected := range tc.entry {
+				if wantJSON, ok := expected.(json.RawMessage); ok {
+					actual, ok := result.Entries[0][name].(string)
+					require.True(t, ok, "expected JSON text in %q", name)
+					assert.JSONEq(t, string(wantJSON), actual)
+					result.Entries[0][name] = wantJSON
+				}
+			}
+			assert.Equal(t, []map[string]any{tc.entry}, result.Entries)
+		})
+	}
+}
+
+func TestOpenSearchDocumentSortRejectsBusinessScore(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			t.Errorf("unexpected request: %s %s", request.Method, request.URL.Path)
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`{"error":"unexpected request"}`))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	for _, name := range []string{"field_score", "_score"} {
+		t.Run(name, func(t *testing.T) {
+			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{
+				{Name: name, OriginalName: "_score", Type: interfaces.DataType_Integer},
+			}}
+			params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: name, Direction: "asc"}}}
+			_, err := connector.ExecuteQuery(t.Context(), "places", resource, params)
+			var conditionErr *interfaces.ConditionBuildError
+			require.ErrorAs(t, err, &conditionErr)
+			assert.ErrorContains(t, err, name)
+
+			_, err = connector.OpenIndexRead(t.Context(), "places", resource, params, time.Minute)
+			require.ErrorAs(t, err, &conditionErr)
+			assert.ErrorContains(t, err, name)
+		})
+	}
+}
+
 func TestOpenSearchQueryScoreAndSearchAfter(t *testing.T) {
 	for _, scoreSort := range []bool{true, false} {
 		name := "explicit primary key sort"
@@ -76,7 +316,7 @@ func TestOpenSearchQueryScoreAndSearchAfter(t *testing.T) {
 			})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
-			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 			params := &interfaces.ResourceDataQueryParams{OutputFields: []string{"id", "_score"},
 				Sort: []*interfaces.SortField{{Field: "id", Direction: "asc"}}, Paging: interfaces.PagingRequest{Limit: 2}}
 			if scoreSort {
@@ -112,7 +352,7 @@ func TestValidateStoredFilterConditionPreservesErrorSource(t *testing.T) {
 							return nil, errors.New("unexpected search")
 						})})
 					require.NoError(t, err)
-					field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
+					field := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
 					actual := &filter_condition.BeforeCond{Lfield: field, Value: []any{int64(2147483647), "day"}}
 					params := &interfaces.ResourceDataQueryParams{ActualFilterCond: actual}
 					if stored {
@@ -175,7 +415,7 @@ func TestOpenSearchQueryTracksTotalOnlyWhenRequested(t *testing.T) {
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{Config: &opensearchConfig{Host: host, Port: port}}
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "status", Type: interfaces.DataType_String}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "status", OriginalName: "status", Type: interfaces.DataType_String}}}
 
 	_, err = connector.ExecuteQuery(context.Background(), "events", resource, &interfaces.ResourceDataQueryParams{})
 	require.NoError(t, err)
@@ -218,8 +458,9 @@ func TestOpenSearchQueryUsesTextKeywordField(t *testing.T) {
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{Config: &opensearchConfig{Host: host, Port: port}}
 			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{
-				Name: "body",
-				Type: interfaces.DataType_Text,
+				Name:         "body",
+				OriginalName: "body",
+				Type:         interfaces.DataType_Text,
 				Features: []interfaces.PropertyFeature{{
 					FeatureName: "raw",
 					FeatureType: interfaces.PropertyFeatureType_Keyword,
@@ -263,7 +504,7 @@ func TestOpenSearchQueryRejectsTextSortWithoutKeyword(t *testing.T) {
 	port, err := strconv.Atoi(portText)
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{Config: &opensearchConfig{Host: host, Port: port}}
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text}}}
 
 	result, err := connector.ExecuteQuery(context.Background(), "events", resource, &interfaces.ResourceDataQueryParams{
 		Sort: []*interfaces.SortField{{Field: "body", Direction: "asc"}},
@@ -460,7 +701,7 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 	t.Setenv("TZ", "Asia/Shanghai")
 	connector := &OpenSearchConnector{}
-	field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
+	field := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
 	for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range"} {
 		t.Run(operation+" equivalent datetime inputs", func(t *testing.T) {
 			var expected map[string]any
@@ -516,7 +757,7 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		}
 	})
 	t.Run("decimal HAVING uses the output scale and exact thresholds", func(t *testing.T) {
-		field := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}
+		field := &interfaces.Property{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}
 		for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range"} {
 			t.Run(operation, func(t *testing.T) {
 				value := any(json.Number("0.300000000000000001"))
@@ -626,12 +867,12 @@ func TestOpenSearchJSONQueryResults(t *testing.T) {
 			require.NoError(t, err)
 			c := &OpenSearchConnector{client: client, enabled: true}
 			resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{
-				{Name: "object", Type: interfaces.DataType_Json}, {Name: "array", Type: interfaces.DataType_Json},
-				{Name: "text", Type: interfaces.DataType_Json}, {Name: "empty", Type: interfaces.DataType_Json}, {Name: "nothing", Type: interfaces.DataType_Json}, {Name: "number", Type: interfaces.DataType_Json}, {Name: "boolean", Type: interfaces.DataType_Json}, {Name: "null_text", Type: interfaces.DataType_Json},
-				{Name: "id", Type: interfaces.DataType_Integer}, {Name: "vector", Type: interfaces.DataType_Vector},
+				{Name: "object", OriginalName: "object", Type: interfaces.DataType_Json}, {Name: "array", OriginalName: "array", Type: interfaces.DataType_Json},
+				{Name: "text", OriginalName: "text", Type: interfaces.DataType_Json}, {Name: "empty", OriginalName: "empty", Type: interfaces.DataType_Json}, {Name: "nothing", OriginalName: "nothing", Type: interfaces.DataType_Json}, {Name: "number", OriginalName: "number", Type: interfaces.DataType_Json}, {Name: "boolean", OriginalName: "boolean", Type: interfaces.DataType_Json}, {Name: "null_text", OriginalName: "null_text", Type: interfaces.DataType_Json},
+				{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}, {Name: "vector", OriginalName: "vector", Type: interfaces.DataType_Vector},
 			}}
 			if mode != "structured" {
-				resource.SchemaDefinition[0] = &interfaces.Property{Name: "object.n", Type: interfaces.DataType_Integer}
+				resource.SchemaDefinition[0] = &interfaces.Property{Name: "object.n", OriginalName: "object.n", Type: interfaces.DataType_Integer}
 				resource.SourceMetadata = map[string]any{"object_fields": []any{"disabled", "object", "id"}}
 			}
 			var entries []map[string]any
@@ -750,7 +991,7 @@ func TestOpenSearchConnectorExecuteQueryRequiresCompleteShards(t *testing.T) {
 			})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
-			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 			params := &interfaces.ResourceDataQueryParams{
 				Paging: interfaces.PagingRequest{Limit: 1}, NeedTotal: true,
 			}
@@ -775,7 +1016,7 @@ func TestOpenSearchConnectorExecuteQueryRequiresCompleteShards(t *testing.T) {
 }
 
 func TestOpenSearchSearchEntryPointsRejectPartialShards(t *testing.T) {
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}}}
 	for _, tc := range []struct {
 		name string
 		run  func(context.Context, *OpenSearchConnector) error
@@ -827,7 +1068,7 @@ func TestOpenSearchConnectorExecuteQueryPreservesBackendErrors(t *testing.T) {
 			})})
 			require.NoError(t, err)
 			cfg := &interfaces.FilterCondCfg{Field: "embedding", Operation: filter_condition.OperationKnnVector, Value: make([]float32, 3)}
-			actual, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"embedding": {Name: "embedding", Type: interfaces.DataType_Vector}})
+			actual, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"embedding": {Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector}})
 			require.NoError(t, err)
 			require.NotNil(t, actual)
 			result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(context.Background(), "index", &interfaces.Resource{}, &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg, ActualFilterCond: actual})
@@ -846,20 +1087,20 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 		fields       []any
 		wantPhysical string
 	}{
-		{name: "native pattern in a non-sole field list", field: &interfaces.Property{Name: "foo*", Type: interfaces.DataType_Text}, fields: []any{"foo*", "body"}},
-		{name: "native boost syntax", field: &interfaces.Property{Name: "foo^2", Type: interfaces.DataType_Text}, fields: []any{"foo^2"}},
+		{name: "native pattern in a non-sole field list", field: &interfaces.Property{Name: "foo*", OriginalName: "foo*", Type: interfaces.DataType_Text}, fields: []any{"foo*", "body"}},
+		{name: "native boost syntax", field: &interfaces.Property{Name: "foo^2", OriginalName: "foo^2", Type: interfaces.DataType_Text}, fields: []any{"foo^2"}},
 		{name: "safe alias with a physical pattern", field: &interfaces.Property{Name: "published", OriginalName: "foo*", Type: interfaces.DataType_Text}, fields: []any{"published"}},
 		{name: "safe alias with physical boost syntax", field: &interfaces.Property{Name: "published", OriginalName: "foo^2", Type: interfaces.DataType_Text}, fields: []any{"published"}},
 		{name: "managed fulltext feature pattern", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "foo*"}}}, fields: []any{"published"}},
 		{name: "managed fulltext feature boost syntax", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "foo^2"}}}, fields: []any{"published"}},
-		{name: "empty bound fields", field: &interfaces.Property{Name: "published", Type: interfaces.DataType_Text}, fields: []any{}},
-		{name: "ordinary native field", field: &interfaces.Property{Name: "published", Type: interfaces.DataType_Text}, fields: []any{"published"}, wantPhysical: "published"},
+		{name: "empty bound fields", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_Text}, fields: []any{}},
+		{name: "ordinary native field", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_Text}, fields: []any{"published"}, wantPhysical: "published"},
 		{name: "ordinary physical alias", field: &interfaces.Property{Name: "published", OriginalName: "body.text", Type: interfaces.DataType_Text}, fields: []any{"published"}, wantPhysical: "body.text"},
 		{name: "ordinary managed fulltext feature", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext}}}, fields: []any{"published"}, wantPhysical: "published.fulltext"},
-		{name: "raw wildcard binds a concrete field", field: &interfaces.Property{Name: "published", Type: interfaces.DataType_Text}, fields: []any{"*"}, wantPhysical: "published"},
+		{name: "raw wildcard binds a concrete field", field: &interfaces.Property{Name: "published", OriginalName: "published", Type: interfaces.DataType_Text}, fields: []any{"*"}, wantPhysical: "published"},
 	} {
 		for _, aggregate := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/aggregate=%v", tc.name, aggregate), func(t *testing.T) {
@@ -883,7 +1124,7 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 				fields := map[string]*interfaces.Property{tc.field.Name: tc.field}
 				schema := []*interfaces.Property{tc.field}
 				if len(tc.fields) > 1 {
-					fields["body"] = &interfaces.Property{Name: "body", Type: interfaces.DataType_Text}
+					fields["body"] = &interfaces.Property{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text}
 					schema = append(schema, fields["body"])
 				}
 				cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationMultiMatch, ValueFrom: interfaces.ValueFrom_Const,
@@ -892,7 +1133,7 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 				require.NoError(t, err)
 				params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg, ActualFilterCond: actual}
 				if aggregate {
-					schema = append(schema, &interfaces.Property{Name: "id", Type: interfaces.DataType_Integer})
+					schema = append(schema, &interfaces.Property{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer})
 					params.Aggregation = &interfaces.Aggregation{Aggr: "count", Property: "id"}
 				}
 				result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "events", &interfaces.Resource{SchemaDefinition: schema}, params)
@@ -941,7 +1182,7 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 					}),
 				})
 				require.NoError(t, err)
-				resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}}}
+				resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"scale": 2}}}}
 				params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation, Alias: "total"}, Having: &interfaces.HavingClause{Field: "total", Operation: ">", Value: json.Number("0.30")}}
 				if countOnly {
 					params.Having.Field = "count(*)"
@@ -977,7 +1218,7 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{` + completeSearchMetadata + `,"aggregations":` + string(data) + `}`))}, nil
 				})})
 			require.NoError(t, err)
-			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "created", Type: interfaces.DataType_Datetime}}}
+			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime}}}
 			params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min", Alias: "min_created"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-10-19T00:00:00Z"}}
 			if countOnly {
 				params.Aggregation = nil

@@ -81,7 +81,10 @@ func expectValidatedResourceDataQuery(t *testing.T, rds *vmock.MockResourceDataS
 
 func sampleDatasetResource() *interfaces.Resource {
 	return &interfaces.Resource{
-		EntityMetadata:   interfaces.EntityMetadata{ID: "res-1", Name: "dataset"},
+		EntityMetadata: interfaces.EntityMetadata{
+			ID:   "res-1",
+			Name: "dataset",
+		},
 		Category:         interfaces.ResourceCategoryDataset,
 		Enabled:          true,
 		Status:           interfaces.ResourceStatusActive,

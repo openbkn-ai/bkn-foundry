@@ -381,7 +381,11 @@ func TestUpdateDiscoverResultForEnrichStatus(t *testing.T) {
 func TestSourceSnapshotHashIgnoresDerivedAndUserEditableFields(t *testing.T) {
 	t.Run("ignores derived and user editable fields", func(t *testing.T) {
 		resource := &interfaces.Resource{
-			EntityMetadata:   interfaces.EntityMetadata{Description: "user text", Tags: []string{"a"}, Name: "users"},
+			EntityMetadata: interfaces.EntityMetadata{
+				Description: "user text",
+				Tags:        []string{"a"},
+				Name:        "users",
+			},
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "int", Description: "derived"}},
 			SourceMetadata:   map[string]any{"original_name": "users"},
 		}
@@ -854,7 +858,11 @@ func TestDiscoverTaskWorkerCombinedDiscoveryAndCount(t *testing.T) {
 						return
 					}
 					require.NoError(t, err)
-					if scenario == "success" || countWithoutRefresh {
+					if scenario == "success" {
+						require.Zero(t, result.UpdatedCount)
+						require.Equal(t, 1, result.UnchangedCount)
+						require.Zero(t, result.FailedCount)
+					} else if countWithoutRefresh {
 						require.Equal(t, 1, result.UpdatedCount)
 						require.Zero(t, result.FailedCount)
 					} else {

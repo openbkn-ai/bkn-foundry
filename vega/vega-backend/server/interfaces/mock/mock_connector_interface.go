@@ -256,17 +256,17 @@ func (mr *MockConnectorMockRecorder) TestConnection(ctx any) *gomock.Call {
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockConnector)(nil).ValidateBuildSchema), res)
 }
 
 // MockTableConnector is a mock of TableConnector interface.
@@ -395,18 +395,18 @@ func (mr *MockTableConnectorMockRecorder) DecodeTableMeta(metadata any) *gomock.
 }
 
 // ExecuteQuery mocks base method.
-func (m *MockTableConnector) ExecuteQuery(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockTableConnector) ExecuteQuery(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, resource, params)
+	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, res, params)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteQuery indicates an expected call of ExecuteQuery.
-func (mr *MockTableConnectorMockRecorder) ExecuteQuery(ctx, resource, params any) *gomock.Call {
+func (mr *MockTableConnectorMockRecorder) ExecuteQuery(ctx, res, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockTableConnector)(nil).ExecuteQuery), ctx, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockTableConnector)(nil).ExecuteQuery), ctx, res, params)
 }
 
 // ExecuteSQLBuilder mocks base method.
@@ -696,17 +696,17 @@ func (mr *MockTableConnectorMockRecorder) TestConnection(ctx any) *gomock.Call {
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockTableConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockTableConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockTableConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockTableConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockTableConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockTableConnector)(nil).ValidateBuildSchema), res)
 }
 
 // MockTableReadSessionConnector is a mock of TableReadSessionConnector interface.
@@ -1151,17 +1151,17 @@ func (mr *MockFileConnectorMockRecorder) TestConnection(ctx any) *gomock.Call {
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockFileConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockFileConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockFileConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockFileConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockFileConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockFileConnector)(nil).ValidateBuildSchema), res)
 }
 
 // MockFilesetConnector is a mock of FilesetConnector interface.
@@ -1217,18 +1217,18 @@ func (mr *MockFilesetConnectorMockRecorder) Connect(ctx any) *gomock.Call {
 }
 
 // ExecuteQuery mocks base method.
-func (m *MockFilesetConnector) ExecuteQuery(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockFilesetConnector) ExecuteQuery(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, resource, params)
+	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, res, params)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteQuery indicates an expected call of ExecuteQuery.
-func (mr *MockFilesetConnectorMockRecorder) ExecuteQuery(ctx, resource, params any) *gomock.Call {
+func (mr *MockFilesetConnectorMockRecorder) ExecuteQuery(ctx, res, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockFilesetConnector)(nil).ExecuteQuery), ctx, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockFilesetConnector)(nil).ExecuteQuery), ctx, res, params)
 }
 
 // GetCategory mocks base method.
@@ -1444,31 +1444,31 @@ func (mr *MockFilesetConnectorMockRecorder) TestConnection(ctx any) *gomock.Call
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockFilesetConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockFilesetConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockFilesetConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockFilesetConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockFilesetConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockFilesetConnector)(nil).ValidateBuildSchema), res)
 }
 
 // ValidateFilterability mocks base method.
-func (m *MockFilesetConnector) ValidateFilterability(resource *interfaces.Resource) error {
+func (m *MockFilesetConnector) ValidateFilterability(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateFilterability", resource)
+	ret := m.ctrl.Call(m, "ValidateFilterability", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateFilterability indicates an expected call of ValidateFilterability.
-func (mr *MockFilesetConnectorMockRecorder) ValidateFilterability(resource any) *gomock.Call {
+func (mr *MockFilesetConnectorMockRecorder) ValidateFilterability(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFilterability", reflect.TypeOf((*MockFilesetConnector)(nil).ValidateFilterability), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFilterability", reflect.TypeOf((*MockFilesetConnector)(nil).ValidateFilterability), res)
 }
 
 // MockTopicConnector is a mock of TopicConnector interface.
@@ -1707,17 +1707,17 @@ func (mr *MockTopicConnectorMockRecorder) TestConnection(ctx any) *gomock.Call {
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockTopicConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockTopicConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockTopicConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockTopicConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockTopicConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockTopicConnector)(nil).ValidateBuildSchema), res)
 }
 
 // MockMetricConnector is a mock of MetricConnector interface.
@@ -1956,17 +1956,17 @@ func (mr *MockMetricConnectorMockRecorder) TestConnection(ctx any) *gomock.Call 
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockMetricConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockMetricConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockMetricConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockMetricConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockMetricConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockMetricConnector)(nil).ValidateBuildSchema), res)
 }
 
 // MockIndexConnector is a mock of IndexConnector interface.
@@ -2153,48 +2153,48 @@ func (mr *MockIndexConnectorMockRecorder) DeleteIndex(ctx, indexName any) *gomoc
 }
 
 // ExecuteQuery mocks base method.
-func (m *MockIndexConnector) ExecuteQuery(ctx context.Context, indexName string, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockIndexConnector) ExecuteQuery(ctx context.Context, indexName string, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, indexName, resource, params)
+	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, indexName, res, params)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteQuery indicates an expected call of ExecuteQuery.
-func (mr *MockIndexConnectorMockRecorder) ExecuteQuery(ctx, indexName, resource, params any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ExecuteQuery(ctx, indexName, res, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQuery), ctx, indexName, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQuery), ctx, indexName, res, params)
 }
 
 // ExecuteQueryWithDsl mocks base method.
-func (m *MockIndexConnector) ExecuteQueryWithDsl(ctx context.Context, resource *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockIndexConnector) ExecuteQueryWithDsl(ctx context.Context, res *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQueryWithDsl", ctx, resource, dsl)
+	ret := m.ctrl.Call(m, "ExecuteQueryWithDsl", ctx, res, dsl)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteQueryWithDsl indicates an expected call of ExecuteQueryWithDsl.
-func (mr *MockIndexConnectorMockRecorder) ExecuteQueryWithDsl(ctx, resource, dsl any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ExecuteQueryWithDsl(ctx, res, dsl any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQueryWithDsl", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQueryWithDsl), ctx, resource, dsl)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQueryWithDsl", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQueryWithDsl), ctx, res, dsl)
 }
 
 // ExecuteRawQuery mocks base method.
-func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, resource *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteRawQuery", ctx, resource, query)
+	ret := m.ctrl.Call(m, "ExecuteRawQuery", ctx, res, query)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteRawQuery indicates an expected call of ExecuteRawQuery.
-func (mr *MockIndexConnectorMockRecorder) ExecuteRawQuery(ctx, resource, query any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ExecuteRawQuery(ctx, res, query any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteRawQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteRawQuery), ctx, resource, query)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteRawQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteRawQuery), ctx, res, query)
 }
 
 // GetCategory mocks base method.
@@ -2527,31 +2527,31 @@ func (mr *MockIndexConnectorMockRecorder) ValidateAnalyzer(ctx, analyzer any) *g
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockIndexConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockIndexConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockIndexConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockIndexConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockIndexConnector)(nil).ValidateBuildSchema), res)
 }
 
 // ValidateFilterability mocks base method.
-func (m *MockIndexConnector) ValidateFilterability(resource *interfaces.Resource) error {
+func (m *MockIndexConnector) ValidateFilterability(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateFilterability", resource)
+	ret := m.ctrl.Call(m, "ValidateFilterability", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateFilterability indicates an expected call of ValidateFilterability.
-func (mr *MockIndexConnectorMockRecorder) ValidateFilterability(resource any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ValidateFilterability(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFilterability", reflect.TypeOf((*MockIndexConnector)(nil).ValidateFilterability), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFilterability", reflect.TypeOf((*MockIndexConnector)(nil).ValidateFilterability), res)
 }
 
 // MockAPIConnector is a mock of APIConnector interface.
@@ -2607,18 +2607,33 @@ func (mr *MockAPIConnectorMockRecorder) Connect(ctx any) *gomock.Call {
 }
 
 // ExecuteQuery mocks base method.
-func (m *MockAPIConnector) ExecuteQuery(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockAPIConnector) ExecuteQuery(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, resource, params)
+	ret := m.ctrl.Call(m, "ExecuteQuery", ctx, res, params)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteQuery indicates an expected call of ExecuteQuery.
-func (mr *MockAPIConnectorMockRecorder) ExecuteQuery(ctx, resource, params any) *gomock.Call {
+func (mr *MockAPIConnectorMockRecorder) ExecuteQuery(ctx, res, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockAPIConnector)(nil).ExecuteQuery), ctx, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockAPIConnector)(nil).ExecuteQuery), ctx, res, params)
+}
+
+// ExecuteQueryVerifyingOriginalNames mocks base method.
+func (m *MockAPIConnector) ExecuteQueryVerifyingOriginalNames(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams, originalNames []string) (*interfaces.ResourceDataQueryResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExecuteQueryVerifyingOriginalNames", ctx, res, params, originalNames)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ExecuteQueryVerifyingOriginalNames indicates an expected call of ExecuteQueryVerifyingOriginalNames.
+func (mr *MockAPIConnectorMockRecorder) ExecuteQueryVerifyingOriginalNames(ctx, res, params, originalNames any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQueryVerifyingOriginalNames", reflect.TypeOf((*MockAPIConnector)(nil).ExecuteQueryVerifyingOriginalNames), ctx, res, params, originalNames)
 }
 
 // GetCategory mocks base method.
@@ -2765,18 +2780,18 @@ func (mr *MockAPIConnectorMockRecorder) Ping(ctx any) *gomock.Call {
 }
 
 // Preview mocks base method.
-func (m *MockAPIConnector) Preview(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourcePreview, error) {
+func (m *MockAPIConnector) Preview(ctx context.Context, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourcePreview, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Preview", ctx, resource, params)
+	ret := m.ctrl.Call(m, "Preview", ctx, res, params)
 	ret0, _ := ret[0].(*interfaces.ResourcePreview)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Preview indicates an expected call of Preview.
-func (mr *MockAPIConnectorMockRecorder) Preview(ctx, resource, params any) *gomock.Call {
+func (mr *MockAPIConnectorMockRecorder) Preview(ctx, res, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockAPIConnector)(nil).Preview), ctx, resource, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockAPIConnector)(nil).Preview), ctx, res, params)
 }
 
 // SetEnabled mocks base method.
@@ -2820,17 +2835,17 @@ func (mr *MockAPIConnectorMockRecorder) TestConnection(ctx any) *gomock.Call {
 }
 
 // ValidateBuildSchema mocks base method.
-func (m *MockAPIConnector) ValidateBuildSchema(resource *interfaces.Resource) error {
+func (m *MockAPIConnector) ValidateBuildSchema(res *interfaces.Resource) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ValidateBuildSchema", resource)
+	ret := m.ctrl.Call(m, "ValidateBuildSchema", res)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // ValidateBuildSchema indicates an expected call of ValidateBuildSchema.
-func (mr *MockAPIConnectorMockRecorder) ValidateBuildSchema(resource any) *gomock.Call {
+func (mr *MockAPIConnectorMockRecorder) ValidateBuildSchema(res any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockAPIConnector)(nil).ValidateBuildSchema), resource)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateBuildSchema", reflect.TypeOf((*MockAPIConnector)(nil).ValidateBuildSchema), res)
 }
 
 // ValidateDefinition mocks base method.

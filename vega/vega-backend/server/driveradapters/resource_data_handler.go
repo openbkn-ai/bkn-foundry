@@ -410,12 +410,12 @@ func (r *restHandler) putResourceDataDoc(c *gin.Context, caller hydra.Visitor) {
 	if doc == nil {
 		doc = map[string]any{}
 	}
-	if bodyID, exists := doc["_id"]; exists {
+	if bodyID, exists := doc[interfaces.FieldID]; exists {
 		if s, ok := bodyID.(string); !ok || s != docID {
 			logger.Warnf("PutResourceDataDoc: body._id (%v) overridden by path docid (%s)", bodyID, docID)
 		}
 	}
-	doc["_id"] = docID
+	doc[interfaces.FieldID] = docID
 
 	if err := r.ds.ReplaceDocument(ctx, resource, docID, doc); err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError_UpdateFailed)

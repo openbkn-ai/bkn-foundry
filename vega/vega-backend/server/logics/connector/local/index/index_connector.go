@@ -37,3 +37,24 @@ func FieldMetadata(resource *interfaces.Resource) (map[string]interfaces.IndexFi
 	}
 	return result, nil
 }
+
+// ObjectFieldNames returns the original object names recorded during index discovery.
+func ObjectFieldNames(resource *interfaces.Resource) []string {
+	if resource == nil {
+		return nil
+	}
+	switch raw := resource.SourceMetadata["object_fields"].(type) {
+	case []string:
+		return raw
+	case []any:
+		var names []string
+		for _, value := range raw {
+			if name, ok := value.(string); ok {
+				names = append(names, name)
+			}
+		}
+		return names
+	default:
+		return nil
+	}
+}

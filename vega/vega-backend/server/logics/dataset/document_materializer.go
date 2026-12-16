@@ -37,21 +37,12 @@ func (ds *datasetService) materializeDocument(ctx context.Context, res *interfac
 }
 
 func prepareDocument(ctx context.Context, res *interfaces.Resource, document map[string]any) (map[string]any, []pendingEmbedding, error) {
-	// Protect the internal service boundary: a caller must not write when the
-	// Dataset resource has already lost its physical index.
-	if res == nil || strings.TrimSpace(res.LocalIndexName) == "" {
-		return nil, nil, invalidDocumentError(ctx, "dataset resource has no available local index")
-	}
-	// A nil map cannot be materialized or sent to the local index.
-	if document == nil {
-		return nil, nil, invalidDocumentError(ctx, "document is required")
-	}
 	encoded, err := local_index.EncodeDecimalDocument(res, document)
 	if err != nil {
 		return nil, nil, query_error.DecimalIndexHTTPError(ctx, err)
 	}
 	result := encoded
-	delete(result, "_id")
+	delete(result, interfaces.FieldID)
 
 	pending := []pendingEmbedding{}
 
@@ -77,7 +68,10 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 				}
 				continue
 			}
-			outputField := local_index.VectorFieldName(prop.Name)
+			outputField, generated := derivedVectorField(prop, feature)
+			if !generated {
+				continue
+			}
 			if value, exists := result[outputField]; exists {
 				// An explicit vector wins over inference, but validate it before it
 				// reaches OpenSearch.
@@ -101,6 +95,33 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 	return result, pending, nil
 }
 
+func writableDocumentFields(res *interfaces.Resource) map[string]struct{} {
+	fields := make(map[string]struct{}, len(res.SchemaDefinition)+1)
+	fields[interfaces.FieldID] = struct{}{}
+	for _, prop := range res.SchemaDefinition {
+		if prop == nil || prop.Name == interfaces.FieldVector && !res.Builtin {
+			continue
+		}
+		fields[prop.Name] = struct{}{}
+		for _, feature := range prop.Features {
+			if name, generated := derivedVectorField(prop, feature); generated {
+				fields[name] = struct{}{}
+			}
+		}
+	}
+	return fields
+}
+
+func derivedVectorField(prop *interfaces.Property, feature interfaces.PropertyFeature) (string, bool) {
+	if feature.FeatureType != interfaces.PropertyFeatureType_Vector || feature.RefProperty != "" {
+		return "", false
+	}
+	if prop.Type == interfaces.DataType_String || prop.Type == interfaces.DataType_Text {
+		return local_index.VectorFieldName(prop.Name), true
+	}
+	return "", false
+}
+
 // materializeDocuments 按模型聚合推理，任一文档失败即整体返回错误。
 func (ds *datasetService) materializeDocuments(ctx context.Context,
 	res *interfaces.Resource, documents []map[string]any) ([]interfaces.DocumentWrite, error) {
@@ -108,6 +129,10 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 	if len(documents) == 0 {
 		return results, nil
 	}
+	if res == nil || strings.TrimSpace(res.LocalIndexName) == "" {
+		return nil, invalidDocumentError(ctx, "dataset resource has no available local index")
+	}
+	writableFields := writableDocumentFields(res)
 	type embeddingTarget struct {
 		document int
 		pendingEmbedding
@@ -115,17 +140,26 @@ func (ds *datasetService) materializeDocuments(ctx context.Context,
 	pending := map[string][]embeddingTarget{}
 	modelOrder := []string{}
 	for i, document := range documents {
-		if value, exists := document["_id"]; exists {
+		if document == nil {
+			return nil, invalidDocumentError(ctx, "document is required")
+		}
+		if value, exists := document[interfaces.FieldID]; exists {
 			id, ok := value.(string)
 			if !ok || strings.TrimSpace(id) == "" || len(id) > 512 || !utf8.ValidString(id) {
 				return nil, invalidDocumentError(ctx, "document id must be a non-blank valid UTF-8 string of at most 512 bytes")
+			}
+		}
+		for name := range document {
+			if _, allowed := writableFields[name]; !allowed {
+				return nil, invalidDocumentError(ctx, fmt.Sprintf("field %q is not declared as a writable field in the dataset schema", name)).
+					WithMetadata(map[string]any{"FieldName": name})
 			}
 		}
 		result, requests, err := prepareDocument(ctx, res, document)
 		if err != nil {
 			return nil, err
 		}
-		id, _ := document["_id"].(string)
+		id, _ := document[interfaces.FieldID].(string)
 		results[i] = interfaces.DocumentWrite{ID: id, Document: result}
 
 		for _, request := range requests {
@@ -255,6 +289,6 @@ func vectorElementNumber(value any) (float64, bool) {
 	}
 }
 
-func invalidDocumentError(ctx context.Context, details string) error {
+func invalidDocumentError(ctx context.Context, details string) *httperrors.HTTPError {
 	return httperrors.NewHTTPError(ctx, 400, verrors.VegaBackend_InvalidParameter_RequestBody).WithErrorDetails(details)
 }

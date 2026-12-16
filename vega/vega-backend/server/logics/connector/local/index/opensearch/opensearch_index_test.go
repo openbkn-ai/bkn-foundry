@@ -30,7 +30,9 @@ func TestOpenSearchConnectorCreateIndex(t *testing.T) {
 					var config map[string]any
 					require.NoError(t, json.NewDecoder(r.Body).Decode(&config))
 					assert.Equal(t, map[string]any{"knn": true}, config["settings"].(map[string]any)["index"])
-					assert.Equal(t, map[string]any{"resource_id": "resource"}, config["mappings"].(map[string]any)["_meta"])
+					mapping := config["mappings"].(map[string]any)
+					assert.Equal(t, map[string]any{"resource_id": "resource"}, mapping["_meta"])
+					assert.Equal(t, "strict", mapping["dynamic"])
 					status, body = http.StatusOK, `{"acknowledged":true}`
 				} else {
 					assert.Equal(t, http.MethodHead, r.Method)

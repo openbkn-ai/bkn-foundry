@@ -60,7 +60,7 @@ type Connector interface {
 	GetMetadata(ctx context.Context) (map[string]any, error)
 
 	// ValidateBuildSchema checks source-specific local-index and build-key restrictions on a valid resource schema without connecting to the source or modifying the resource. It must work on the registered builder and return caller-safe ordinary errors.
-	ValidateBuildSchema(resource *Resource) error
+	ValidateBuildSchema(res *Resource) error
 }
 
 // TableConnector defines the interface for relational database connectors.
@@ -93,7 +93,7 @@ type TableConnector interface {
 	// 所有表连接器的明细投影均尝试读取 other，直接返回源值，不按类型排除或包装；真实 NULL 保留。
 	// 内部调用的 BinaryMode=nil 表示不读取 Binary，返回 not_requested；HTTP 入口默认使用 metadata。
 	// other 类型本身不代表不可读取。
-	ExecuteQuery(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	ExecuteQuery(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 
 	// ExecuteSQLBuilder generates SQL and bound parameters, executes the query,
 	// and reads the complete result before closing its Rows. TotalCount is the
@@ -159,7 +159,7 @@ type FilesetConnector interface {
 	Connector
 
 	// ValidateFilterability 根据可信来源元数据校验显式开启的字段，不连接源端或修改资源。
-	ValidateFilterability(resource *Resource) error
+	ValidateFilterability(res *Resource) error
 
 	// IsFilterable 判断文件集字段能力，忽略已有 Filterable，不访问源端。
 	IsFilterable(column *FilesetColumnMeta) bool
@@ -167,7 +167,7 @@ type FilesetConnector interface {
 	// ListFilesets lists files and directories within the discovery scope, returning fileset metadata.
 	ListFilesets(ctx context.Context) ([]*FilesetMeta, error)
 	// ExecuteQuery queries a fileset using the resource and query parameters and returns the query result.
-	ExecuteQuery(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	ExecuteQuery(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 }
 
 // TopicConnector defines the interface for message queue connectors.
@@ -188,7 +188,7 @@ type IndexConnector interface {
 	Connector
 
 	// ValidateFilterability 根据可信来源 mapping 校验显式开启的字段，不连接源端或修改资源。
-	ValidateFilterability(resource *Resource) error
+	ValidateFilterability(res *Resource) error
 
 	// MapType maps a native source type to a VEGA unified type.
 	MapType(nativeType string) string
@@ -203,11 +203,11 @@ type IndexConnector interface {
 	CountRows(ctx context.Context, index *IndexMeta) (int64, error)
 
 	// ExecuteQuery queries indexName using the resource field definitions and query parameters.
-	ExecuteQuery(ctx context.Context, indexName string, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	ExecuteQuery(ctx context.Context, indexName string, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 	// ExecuteQueryWithDsl runs source-native DSL using the Resource's index and schema.
-	ExecuteQueryWithDsl(ctx context.Context, resource *Resource, dsl string) (*ResourceDataQueryResult, error)
+	ExecuteQueryWithDsl(ctx context.Context, res *Resource, dsl string) (*ResourceDataQueryResult, error)
 	// ExecuteRawQuery runs a native query using the Resource's index and schema.
-	ExecuteRawQuery(ctx context.Context, resource *Resource, query map[string]any) (*ResourceDataQueryResult, error)
+	ExecuteRawQuery(ctx context.Context, res *Resource, query map[string]any) (*ResourceDataQueryResult, error)
 
 	// ConvertFilterCondition 使用索引字段定义转换完整条件树，不连接源端。
 	ConvertFilterCondition(filter FilterCondition, properties []*Property) (map[string]any, error)
@@ -246,9 +246,12 @@ type IndexConnector interface {
 type APIConnector interface {
 	Connector
 	// Preview executes a bounded read using a draft request and infers a candidate response and mapping.
-	Preview(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourcePreview, error)
+	Preview(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourcePreview, error)
 	// ValidateDefinition 仅在持久化前校验 API 操作和输出字段映射，不访问上游。
 	ValidateDefinition(ctx context.Context, definition *APIDefinition, schemaDefinition []*Property) error
 	// ExecuteQuery 使用已校验的 Resource 定义执行一次查询，负责在访问上游前建立连接。
-	ExecuteQuery(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	ExecuteQuery(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	// ExecuteQueryVerifyingOriginalNames 执行保存前查询，并验证指定的原始属性名出现在上游响应中。
+	ExecuteQueryVerifyingOriginalNames(ctx context.Context, res *Resource, params *ResourceDataQueryParams,
+		originalNames []string) (*ResourceDataQueryResult, error)
 }

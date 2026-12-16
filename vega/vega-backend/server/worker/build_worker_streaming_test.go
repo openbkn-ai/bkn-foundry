@@ -152,7 +152,7 @@ func TestGetKafkaKeyValuesUsesConfiguredDocumentIDFields(t *testing.T) {
 	values, err := getKafkaKeyValues([]string{"id", "payload"}, map[string]any{
 		"id":      1,
 		"payload": map[string]any{"region": "cn"},
-	})
+	}, []*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "payload", OriginalName: "payload"}})
 
 	require.NoError(t, err)
 	assert.Equal(t, []interfaces.KeyValue{
@@ -161,15 +161,20 @@ func TestGetKafkaKeyValuesUsesConfiguredDocumentIDFields(t *testing.T) {
 	}, values)
 }
 
-func TestFilterBuildDocumentFieldsExcludesUnsupportedFields(t *testing.T) {
-	document := filterBuildDocumentFields(
+func TestProjectStreamingFieldsExcludesUnsupportedFields(t *testing.T) {
+	document := projectStreamingFields(
 		map[string]any{
 			"id":         2,
 			"title":      "created",
 			"attachment": []byte("blob"),
 			"metadata":   []string{"a", "b"},
 		},
-		[]string{"id", "title"},
+		buildIndexableSchema([]*interfaces.Property{
+			{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer},
+			{Name: "title", OriginalName: "title", Type: interfaces.DataType_String},
+			{Name: "attachment", OriginalName: "attachment", Type: interfaces.DataType_Binary},
+			{Name: "metadata", OriginalName: "metadata", Type: interfaces.DataType_Other},
+		}),
 	)
 
 	assert.Equal(t, map[string]any{"id": 2, "title": "created"}, document)
@@ -195,9 +200,55 @@ func TestHandleCreateOperationExcludesUnsupportedFields(t *testing.T) {
 		"index-1",
 		buildTask,
 		&embeddingPipeline{},
-		[]string{"id", "title"},
-		nil,
+		[]*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "title", OriginalName: "title"}},
 		nil))
+}
+
+func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
+	for _, documentKey := range []string{"id", "order_id"} {
+		t.Run(documentKey, func(t *testing.T) {
+			lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+			worker := &streamingBuildWorker{lim: lim}
+			task := &interfaces.BuildTask{IndexConfig: &interfaces.BuildTaskIndexConfig{
+				IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{documentKey}},
+			}}
+			schema := []*interfaces.Property{
+				{Name: documentKey, OriginalName: "id", Type: interfaces.DataType_Integer},
+				{Name: "order_time", OriginalName: "source_time", Type: interfaces.DataType_Time},
+				{Name: "order_label", OriginalName: "source_label", Type: interfaces.DataType_String},
+				{Name: "order_payload", OriginalName: "source_payload", Type: interfaces.DataType_Json},
+			}
+			var eventSchema map[string]any
+			require.NoError(t, jsoncodec.Unmarshal([]byte(`{"fields":[{"field":"after","fields":[
+				{"field":"source_time","name":"io.debezium.time.MicroTime"},
+				{"field":"order_time","name":"io.debezium.time.NanoTime"}
+			]}]}`), &eventSchema))
+			docID, err := generateDocumentID([]interfaces.KeyValue{{Key: documentKey, Value: 2}})
+			require.NoError(t, err)
+			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: docID, Document: map[string]any{
+				documentKey: 2, "order_time": "12:00:00.123456", "order_label": "first",
+				"order_payload": map[string]any{"enabled": true},
+			}}}).DoAndReturn(successfulIndexDocuments)
+			after := map[string]any{"id": 2, "source_time": json.Number("43200123456"), "source_label": "first", "source_payload": `{"enabled":true}`}
+			require.NoError(t, worker.handleCreateOperation(t.Context(), map[string]any{"id": 2}, after,
+				"index", task, &embeddingPipeline{}, schema, eventSchema))
+			assert.Equal(t, json.Number("43200123456"), after["source_time"])
+
+			updatedID, err := generateDocumentID([]interfaces.KeyValue{{Key: documentKey, Value: 3}})
+			require.NoError(t, err)
+			gomock.InOrder(
+				lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: updatedID, Document: map[string]any{
+					documentKey: 3, "order_time": "12:00:00.123456", "order_label": "updated",
+				}}}).DoAndReturn(successfulIndexDocuments),
+				lim.EXPECT().DeleteDocument(gomock.Any(), "index", docID).Return(nil),
+				lim.EXPECT().DeleteDocument(gomock.Any(), "index", updatedID).Return(nil),
+			)
+			updated := map[string]any{"id": 3, "source_time": json.Number("43200123456"), "source_label": "updated"}
+			require.NoError(t, worker.handleUpdateOperation(t.Context(), map[string]any{"id": 2}, updated,
+				"index", task, &embeddingPipeline{}, schema, eventSchema))
+			require.NoError(t, worker.handleDeleteOperation(t.Context(), map[string]any{"id": 3}, "index", task, schema))
+		})
+	}
 }
 
 func TestHandleUpdateOperationWritesReplacementBeforeDeletingOldDocument(t *testing.T) {
@@ -229,8 +280,7 @@ func TestHandleUpdateOperationWritesReplacementBeforeDeletingOldDocument(t *test
 		"index-1",
 		buildTask,
 		&embeddingPipeline{},
-		[]string{"id", "title"},
-		nil,
+		[]*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "title", OriginalName: "title"}},
 		nil))
 }
 
@@ -260,8 +310,7 @@ func TestHandleUpdateOperationExcludesUnsupportedFields(t *testing.T) {
 		"index-1",
 		buildTask,
 		&embeddingPipeline{},
-		[]string{"id"},
-		nil,
+		[]*interfaces.Property{{Name: "id", OriginalName: "id"}},
 		nil))
 }
 
@@ -295,8 +344,7 @@ func TestHandleUpdateOperationKeepsOldDocumentWhenReplacementWriteFails(t *testi
 				"index-1",
 				buildTask,
 				&embeddingPipeline{},
-				[]string{"id"},
-				nil,
+				[]*interfaces.Property{{Name: "id", OriginalName: "id"}},
 				nil)
 			if requestFailure {
 				require.ErrorContains(t, err, "write failed")
@@ -349,11 +397,15 @@ func TestStreamingHandlersNormalizeDocuments(t *testing.T) {
 					id, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: json.Number("2")}})
 					require.NoError(t, err)
 					lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: id, Document: map[string]any{"id": json.Number("2"), "clock": tc.want, "day": "2026-10-19"}}}).DoAndReturn(successfulIndexDocuments)
-					fields := []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}, {Name: "day", Type: interfaces.DataType_Date}}
+					fields := []*interfaces.Property{
+						{Name: "id", OriginalName: "id"},
+						{Name: "clock", OriginalName: "clock", Type: interfaces.DataType_Time},
+						{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+					}
 					if operation == "create" {
-						err = worker.handleCreateOperation(context.Background(), map[string]any{"id": json.Number("2")}, after, "index", task, &embeddingPipeline{}, []string{"id", "clock", "day"}, fields, event["schema"])
+						err = worker.handleCreateOperation(context.Background(), map[string]any{"id": json.Number("2")}, after, "index", task, &embeddingPipeline{}, fields, event["schema"])
 					} else {
-						err = worker.handleUpdateOperation(context.Background(), map[string]any{"id": json.Number("2")}, after, "index", task, &embeddingPipeline{}, []string{"id", "clock", "day"}, fields, event["schema"])
+						err = worker.handleUpdateOperation(context.Background(), map[string]any{"id": json.Number("2")}, after, "index", task, &embeddingPipeline{}, fields, event["schema"])
 					}
 					require.NoError(t, err)
 					assert.Equal(t, json.Number(tc.raw), after["clock"])
@@ -389,7 +441,7 @@ func TestStreamingHandlersNormalizeDocuments(t *testing.T) {
 				lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 				worker := &streamingBuildWorker{lim: lim}
 				task := &interfaces.BuildTask{IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}}}}
-				schema := []*interfaces.Property{{Name: "payload", Type: tc.fieldType}}
+				schema := []*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "payload", OriginalName: "payload", Type: tc.fieldType}}
 				after := map[string]any{"id": 2, "payload": tc.value}
 				if !tc.invalid {
 					docID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: 2}})
@@ -403,9 +455,9 @@ func TestStreamingHandlersNormalizeDocuments(t *testing.T) {
 				}
 				var err error
 				if operation == "create" {
-					err = worker.handleCreateOperation(context.Background(), map[string]any{"id": 2}, after, "index", task, &embeddingPipeline{}, []string{"id", "payload"}, schema, nil)
+					err = worker.handleCreateOperation(context.Background(), map[string]any{"id": 2}, after, "index", task, &embeddingPipeline{}, schema, nil)
 				} else {
-					err = worker.handleUpdateOperation(context.Background(), map[string]any{"id": 1}, after, "index", task, &embeddingPipeline{}, []string{"id", "payload"}, schema, nil)
+					err = worker.handleUpdateOperation(context.Background(), map[string]any{"id": 1}, after, "index", task, &embeddingPipeline{}, schema, nil)
 				}
 				if tc.invalid {
 					require.ErrorContains(t, err, `field "payload"`)
@@ -424,7 +476,8 @@ func TestStreamingHandlersNormalizeDocuments(t *testing.T) {
 		require.NoError(t, err)
 		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: id, Document: map[string]any{"clock": "12:00:00.1"}}}).DoAndReturn(successfulIndexDocuments)
 		after := map[string]any{"clock": "12:00:00.100"}
-		require.NoError(t, worker.handleUpdateOperation(context.Background(), map[string]any{"clock": "12:00:00.100"}, after, "index", task, &embeddingPipeline{}, []string{"clock"}, []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}}, nil))
+		schema := []*interfaces.Property{{Name: "clock", OriginalName: "clock", Type: interfaces.DataType_Time}}
+		require.NoError(t, worker.handleUpdateOperation(context.Background(), map[string]any{"clock": "12:00:00.100"}, after, "index", task, &embeddingPipeline{}, schema, nil))
 		assert.Equal(t, "12:00:00.100", after["clock"])
 	})
 }

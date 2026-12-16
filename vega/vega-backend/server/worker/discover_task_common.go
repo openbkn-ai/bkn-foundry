@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"slices"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
@@ -70,6 +71,62 @@ func sourceSnapshotHash(resource *interfaces.Resource) string {
 	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func propertiesByOriginalName(schema []*interfaces.Property) map[string]*interfaces.Property {
+	fields := make(map[string]*interfaces.Property, len(schema))
+	for _, field := range schema {
+		if field != nil && field.OriginalName != "" {
+			fields[field.OriginalName] = field
+		}
+	}
+	return fields
+}
+
+// updateDiscoveredFeatureReferences 保留特性对同一源字段的引用。
+func updateDiscoveredFeatureReferences(previous map[string]*interfaces.Property, discovered []*interfaces.Property) {
+	renamed := make(map[string]string)
+	for _, field := range discovered {
+		old := previous[field.OriginalName]
+		if old != nil && old.Name != "" && old.Name != field.Name {
+			renamed[old.Name] = field.Name
+		}
+	}
+	if len(renamed) == 0 {
+		return
+	}
+
+	for _, field := range discovered {
+		var features []interfaces.PropertyFeature
+		for i, feature := range field.Features {
+			name, changed := renamed[feature.RefProperty]
+			if !changed {
+				continue
+			}
+			if features == nil {
+				// Table 重扫会复用旧特性切片，改写前复制。
+				features = slices.Clone(field.Features)
+			}
+			features[i].RefProperty = name
+		}
+		if features != nil {
+			field.Features = features
+		}
+	}
+}
+
+func discoverStatusForSourceSchema(previous map[string]*interfaces.Property, discovered []*interfaces.Property) string {
+	if len(previous) != len(discovered) {
+		return interfaces.DiscoverStatusUpdated
+	}
+	for _, field := range discovered {
+		old := previous[field.OriginalName]
+		if old == nil || old.Type != field.Type ||
+			(old.OriginalType != "" && old.OriginalType != field.OriginalType) {
+			return interfaces.DiscoverStatusUpdated
+		}
+	}
+	return interfaces.DiscoverStatusUnchanged
 }
 
 func updateDiscoverResultForEnrichStatus(result *interfaces.DiscoverResult, status string) {

@@ -1014,7 +1014,7 @@ func (rds *resourceDataService) validateOutputFieldsParams(res *interfaces.Resou
 	for _, name := range params.OutputFields {
 		field := outputFields[name]
 		if field == nil {
-			if name == "_score" && !aggregate && (indexChannel || res.Category == interfaces.ResourceCategoryLogicalView) {
+			if name == interfaces.FieldScore && !aggregate && (indexChannel || res.Category == interfaces.ResourceCategoryLogicalView) {
 				continue
 			}
 			return interfaces.NewOutputFieldError(interfaces.OutputFieldUnknown, name)

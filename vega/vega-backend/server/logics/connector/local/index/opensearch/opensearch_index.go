@@ -32,6 +32,7 @@ func (c *OpenSearchConnector) CreateIndex(ctx context.Context, indexName string,
 	}
 
 	mappings := map[string]any{
+		"dynamic":    "strict",
 		"properties": properties,
 	}
 	if len(mappingMeta) > 0 {

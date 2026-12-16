@@ -94,10 +94,7 @@ func normalizeBuildDocumentFields(document map[string]any, properties []*interfa
 		}
 
 		if property.Type == interfaces.DataType_Time || property.Type == interfaces.DataType_Date {
-			logicalType := sourceTypes[property.Name]
-			if logicalType == "" {
-				logicalType = sourceTypes[property.OriginalName]
-			}
+			logicalType := sourceTypes[property.OriginalName]
 			document[property.Name] = normalizeBuildTemporalValue(property.Type, value, logicalType)
 		} else {
 			normalized, err := normalizeJSONValue(value)

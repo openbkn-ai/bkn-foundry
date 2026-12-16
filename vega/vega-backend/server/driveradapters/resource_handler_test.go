@@ -144,7 +144,7 @@ func TestRestHandlerAPIResourceInvalidBody(t *testing.T) {
 
 func TestRestHandlerAPIValidationInput(t *testing.T) {
 	const apiValidation = `{"filter_condition":{"field":"id","operation":"eq","value":9007199254740993},"paging":{"offset":2,"limit":1}}`
-	const body = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":true}],"expected_update_time":1,"api_validation":` + apiValidation + `}`
+	const body = `{"catalog_id":"catalog-1","name":"orders","category":"api","api_effect_type":"read","api_definition":{},"schema_definition":[{"name":"id","type":"integer","filterable":true}],"expected_update_time":1,"validation":[],"api_validation":` + apiValidation + `}`
 	for _, operation := range []struct {
 		name, method, suffix string
 		status               int
@@ -426,7 +426,8 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 	defer restoreGinMode()
 
 	const url = "/api/vega-backend/in/v1/resources"
-	body := `{"id":"res-1","catalog_id":"catalog-1","name":"dataset","category":"dataset","schema_definition":[{"name":"title","type":"string"}]}`
+	const datasetFields = `"catalog_id":"catalog-1","name":"dataset","category":"dataset","schema_definition":[{"name":"title","type":"string"}]`
+	body := `{"id":"res-1",` + datasetFields + `}`
 
 	t.Run("preserves precise numbers in dynamic definitions", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)
@@ -454,23 +455,35 @@ func Test_ResourceRestHandler_CreateResource(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "VegaBackend.Resource.CategoryNotCreatable")
 	})
 
-	t.Run("creates dataset resource", func(t *testing.T) {
-		engine, _, rs := setupResourceHandlerTest(t)
-		rs.EXPECT().Create(gomock.Any(), gomock.Any()).
-			DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
-				assert.Equal(t, "dataset", req.Name)
-				return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: req.Name}}, nil
-			})
+	for _, tc := range []struct {
+		name   string
+		idJSON string
+		wantID string
+	}{
+		{name: "supplied id", idJSON: `"id":"res-1",`, wantID: "res-1"},
+		{name: "omitted id"},
+		{name: "empty id", idJSON: `"id":"",`},
+	} {
+		t.Run("creates dataset with "+tc.name, func(t *testing.T) {
+			engine, _, rs := setupResourceHandlerTest(t)
+			rs.EXPECT().Create(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+					assert.Equal(t, tc.wantID, req.ID)
+					assert.Equal(t, "dataset", req.Name)
+					return &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "res-1", Name: req.Name}}, nil
+				})
 
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
+			body := `{` + tc.idJSON + datasetFields + `}`
+			req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
 
-		engine.ServeHTTP(w, req)
+			engine.ServeHTTP(w, req)
 
-		require.Equal(t, http.StatusCreated, w.Result().StatusCode)
-		assert.Contains(t, w.Body.String(), `"id":"res-1"`)
-	})
+			require.Equal(t, http.StatusCreated, w.Result().StatusCode)
+			assert.JSONEq(t, `{"id":"res-1"}`, w.Body.String())
+		})
+	}
 
 	t.Run("rejects missing catalog", func(t *testing.T) {
 		engine, _, rs := setupResourceHandlerTest(t)

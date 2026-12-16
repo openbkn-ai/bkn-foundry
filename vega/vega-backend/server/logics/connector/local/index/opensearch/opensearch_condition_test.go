@@ -31,16 +31,16 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 			}{
 				{name: "no bound fields"},
 				{name: "empty physical name", fields: []*interfaces.Property{{Type: interfaces.DataType_Text}}},
-				{name: "literal star", fields: []*interfaces.Property{{Name: "*", Type: interfaces.DataType_Text}}},
+				{name: "literal star", fields: []*interfaces.Property{{Name: "*", OriginalName: "*", Type: interfaces.DataType_Text}}},
 				{name: "source name pattern", fields: []*interfaces.Property{{Name: "published", OriginalName: "body*", Type: interfaces.DataType_Text}}},
-				{name: "backslash does not escape expansion", fields: []*interfaces.Property{{Name: `body\*`, Type: interfaces.DataType_Text}}},
+				{name: "backslash does not escape expansion", fields: []*interfaces.Property{{Name: `body\*`, OriginalName: `body\*`, Type: interfaces.DataType_Text}}},
 				{name: "source name boost", fields: []*interfaces.Property{{Name: "published", OriginalName: "body^2", Type: interfaces.DataType_Text}}},
-				{name: "invalid boost suffix", fields: []*interfaces.Property{{Name: "body^literal", Type: interfaces.DataType_Text}}},
-				{name: "fulltext feature pattern", fields: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_String,
+				{name: "invalid boost suffix", fields: []*interfaces.Property{{Name: "body^literal", OriginalName: "body^literal", Type: interfaces.DataType_Text}}},
+				{name: "fulltext feature pattern", fields: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_String,
 					Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "search*"}}}}},
-				{name: "fulltext feature boost", fields: []*interfaces.Property{{Name: "body", Type: interfaces.DataType_String,
+				{name: "fulltext feature boost", fields: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_String,
 					Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "search^2"}}}}},
-				{name: "unsafe field after safe field", fields: []*interfaces.Property{{Name: "safe", Type: interfaces.DataType_Text}, {Name: "*", Type: interfaces.DataType_Text}}},
+				{name: "unsafe field after safe field", fields: []*interfaces.Property{{Name: "safe", OriginalName: "safe", Type: interfaces.DataType_Text}, {Name: "*", OriginalName: "*", Type: interfaces.DataType_Text}}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationMultiMatch, Value: "query"}
@@ -58,8 +58,8 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 				{Name: "*", OriginalName: "safe_source", Type: interfaces.DataType_Text},
 				{Name: "body", OriginalName: "body_source", Type: interfaces.DataType_String,
 					Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, FeatureName: "search"}}},
-				{Name: "question?mark", Type: interfaces.DataType_Text},
-				{Name: "中文", Type: interfaces.DataType_Text},
+				{Name: "question?mark", OriginalName: "question?mark", Type: interfaces.DataType_Text},
+				{Name: "中文", OriginalName: "中文", Type: interfaces.DataType_Text},
 			}
 			condition := &filter_condition.MultiMatchCond{Cfg: &interfaces.FilterCondCfg{Operation: filter_condition.OperationMultiMatch, Value: "query"},
 				Fields: fields, MatchType: matchType}
@@ -145,7 +145,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		now := time.Date(2024, 3, 31, 0, 0, 0, 0, time.UTC)
 		clock := gomonkey.ApplyFunc(time.Now, func() time.Time { return now })
 		t.Cleanup(clock.Reset)
-		field := &interfaces.Property{Name: "nano_time", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
+		field := &interfaces.Property{Name: "nano_time", OriginalName: "nano_time", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
 		bad := &filter_condition.BeforeCond{Lfield: field, Value: []any{int64(2147483647), "day"}}
 		valid := &filter_condition.BeforeCond{Lfield: field, Value: []any{int64(1), "day"}}
 		for name, condition := range map[string]interfaces.FilterCondition{
@@ -820,20 +820,20 @@ func TestOpenSearchConnectorConvertFilterConditionNotEqual(t *testing.T) {
 			exactField string
 			match      map[string]any
 		}{
-			{"boolean true", &interfaces.Property{Name: "flag", Type: interfaces.DataType_Boolean}, true, "flag", map[string]any{"term": map[string]any{"flag": true}}},
-			{"boolean false", &interfaces.Property{Name: "flag", Type: interfaces.DataType_Boolean}, false, "flag", map[string]any{"term": map[string]any{"flag": false}}},
+			{"boolean true", &interfaces.Property{Name: "flag", OriginalName: "flag", Type: interfaces.DataType_Boolean}, true, "flag", map[string]any{"term": map[string]any{"flag": true}}},
+			{"boolean false", &interfaces.Property{Name: "flag", OriginalName: "flag", Type: interfaces.DataType_Boolean}, false, "flag", map[string]any{"term": map[string]any{"flag": false}}},
 			{"physical boolean name", &interfaces.Property{Name: "flag", OriginalName: "physical_flag", Type: interfaces.DataType_Boolean}, true, "physical_flag", map[string]any{"term": map[string]any{"physical_flag": true}}},
-			{"integer", &interfaces.Property{Name: "age", Type: interfaces.DataType_Integer}, 18, "age", map[string]any{"term": map[string]any{"age": 18}}},
-			{"string with keyword limit", &interfaces.Property{Name: "name", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}, "alice", "name", map[string]any{"term": map[string]any{"name": "alice"}}},
+			{"integer", &interfaces.Property{Name: "age", OriginalName: "age", Type: interfaces.DataType_Integer}, 18, "age", map[string]any{"term": map[string]any{"age": 18}}},
+			{"string with keyword limit", &interfaces.Property{Name: "name", OriginalName: "name", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}, "alice", "name", map[string]any{"term": map[string]any{"name": "alice"}}},
 			{
 				name: "text keyword subfield with length limit",
 				field: &interfaces.Property{Name: "body", OriginalName: "physical_body", Type: interfaces.DataType_Text,
 					Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, FeatureName: "raw", Config: map[string]any{"ignore_above": 256}}}},
 				value: "hello", exactField: "physical_body.raw", match: map[string]any{"term": map[string]any{"physical_body.raw": "hello"}},
 			},
-			{"datetime", &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}, "2026-10-19T00:00:00Z", "created",
+			{"datetime", &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime}, "2026-10-19T00:00:00Z", "created",
 				map[string]any{"range": map[string]any{"created": map[string]any{"gte": "2026-10-19T00:00:00.000000000Z", "lte": "2026-10-19T00:00:00.000000000Z", "format": "strict_date_optional_time_nanos"}}}},
-			{"time", &interfaces.Property{Name: "clock", Type: interfaces.DataType_Time}, "12:00:00", "clock",
+			{"time", &interfaces.Property{Name: "clock", OriginalName: "clock", Type: interfaces.DataType_Time}, "12:00:00", "clock",
 				map[string]any{"terms": map[string]any{"clock": []any{"12:00:00", "12:00:00.0", "12:00:00.00", "12:00:00.000", "12:00:00.0000", "12:00:00.00000", "12:00:00.000000", "12:00:00.0000000", "12:00:00.00000000", "12:00:00.000000000"}}}},
 		}
 		for _, tc := range tests {
@@ -887,11 +887,11 @@ func TestOpenSearchConnectorConvertFilterConditionNotIn(t *testing.T) {
 		values     []any
 		exactField string
 	}{
-		{"boolean true", &interfaces.Property{Name: "flag", Type: interfaces.DataType_Boolean}, []any{true}, "flag"},
-		{"boolean false", &interfaces.Property{Name: "flag", Type: interfaces.DataType_Boolean}, []any{false}, "flag"},
-		{"both boolean values", &interfaces.Property{Name: "flag", Type: interfaces.DataType_Boolean}, []any{true, false}, "flag"},
+		{"boolean true", &interfaces.Property{Name: "flag", OriginalName: "flag", Type: interfaces.DataType_Boolean}, []any{true}, "flag"},
+		{"boolean false", &interfaces.Property{Name: "flag", OriginalName: "flag", Type: interfaces.DataType_Boolean}, []any{false}, "flag"},
+		{"both boolean values", &interfaces.Property{Name: "flag", OriginalName: "flag", Type: interfaces.DataType_Boolean}, []any{true, false}, "flag"},
 		{"physical integer name", &interfaces.Property{Name: "age", OriginalName: "physical_age", Type: interfaces.DataType_Integer}, []any{18, 30}, "physical_age"},
-		{"string with keyword limit", &interfaces.Property{Name: "name", Type: interfaces.DataType_String,
+		{"string with keyword limit", &interfaces.Property{Name: "name", OriginalName: "name", Type: interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}, []any{"alice", "bob"}, "name"},
 		{"text keyword subfield with length limit", &interfaces.Property{Name: "body", OriginalName: "physical_body", Type: interfaces.DataType_Text,
 			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, FeatureName: "raw", Config: map[string]any{"ignore_above": 256}}}}, []any{"hello", "world"}, "physical_body.raw"},
@@ -1100,11 +1100,12 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		require.ErrorAs(t, err, &buildErr)
 	})
 
-	t.Run("rejects oversized exact text value when original name is empty", func(t *testing.T) {
+	t.Run("uses the physical name for keyword limits and reports the public name", func(t *testing.T) {
 		conn := &OpenSearchConnector{}
-		cond := mustOSCondition(t, osConstCfg("body", filter_condition.OperationEqual, strings.Repeat("字", 257)))
+		cond := mustOSCondition(t, osConstCfg("body", filter_condition.OperationEqual, strings.Repeat("字", 257))).(*filter_condition.EqualCond)
+		cond.Lfield.OriginalName = "physical.body"
 		schema := opensearchConditionSchema()
-		schema[1].OriginalName = ""
+		schema[1].OriginalName = "physical.body"
 		schema[1].Features[0].Config = map[string]any{"ignore_above": 256}
 
 		got, err := conn.ConvertFilterConditionEqual(cond, schema)
@@ -1245,8 +1246,9 @@ func opensearchConditionSchema() []*interfaces.Property {
 func TestFulltextFieldName(t *testing.T) {
 	t.Run("fulltext field name string uses subfield", func(t *testing.T) {
 		prop := &interfaces.Property{
-			Name: "team_name",
-			Type: interfaces.DataType_String,
+			Name:         "team_name",
+			OriginalName: "team_name",
+			Type:         interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{
 				{FeatureName: "user-defined-name", FeatureType: interfaces.PropertyFeatureType_Fulltext},
 			},
@@ -1270,8 +1272,9 @@ func TestFulltextFieldName(t *testing.T) {
 
 	t.Run("fulltext feature matching property name remains a subfield", func(t *testing.T) {
 		prop := &interfaces.Property{
-			Name: "team_name",
-			Type: interfaces.DataType_String,
+			Name:         "team_name",
+			OriginalName: "team_name",
+			Type:         interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{
 				{FeatureName: "team_name", FeatureType: interfaces.PropertyFeatureType_Fulltext},
 			},
@@ -1281,15 +1284,16 @@ func TestFulltextFieldName(t *testing.T) {
 	})
 
 	t.Run("fulltext field name text uses bare name", func(t *testing.T) {
-		prop := &interfaces.Property{Name: "body", Type: interfaces.DataType_Text}
+		prop := &interfaces.Property{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text}
 
 		assert.Equal(t, "body", fulltextFieldName(prop))
 	})
 
 	t.Run("fulltext field name uses default when feature name is empty", func(t *testing.T) {
 		prop := &interfaces.Property{
-			Name: "team_name",
-			Type: interfaces.DataType_String,
+			Name:         "team_name",
+			OriginalName: "team_name",
+			Type:         interfaces.DataType_String,
 			Features: []interfaces.PropertyFeature{
 				{FeatureType: interfaces.PropertyFeatureType_Fulltext},
 			},
@@ -1299,25 +1303,25 @@ func TestFulltextFieldName(t *testing.T) {
 	})
 
 	t.Run("fulltext field name string no fulltext bare name", func(t *testing.T) {
-		prop := &interfaces.Property{Name: "code", Type: interfaces.DataType_String}
+		prop := &interfaces.Property{Name: "code", OriginalName: "code", Type: interfaces.DataType_String}
 
 		assert.Equal(t, "code", fulltextFieldName(prop))
 	})
 }
 
-func TestOpenSearchConnectorExactMatchFieldName(t *testing.T) {
+func TestOpenSearchConnectorExactMatchName(t *testing.T) {
 	conn := &OpenSearchConnector{}
-	schema := []*interfaces.Property{{Name: "id", OriginalName: "physical_id", Type: interfaces.DataType_Integer}, {Name: "order.items", Type: interfaces.DataType_String}}
-	for _, name := range []string{"missing", "payload.id", "physical_id.child"} {
-		field, err := conn.exactMatchFieldName(name, schema)
+	schema := []*interfaces.Property{{Name: "id", OriginalName: "physical_id", Type: interfaces.DataType_Integer}, {Name: "order.items", OriginalName: "order.items", Type: interfaces.DataType_String}}
+	for _, originalName := range []string{"missing", "payload.id", "physical_id.child"} {
+		field, err := conn.exactMatchName(originalName, schema)
 		require.Error(t, err)
 		assert.Empty(t, field)
 		assert.Contains(t, err.Error(), "not found")
 	}
-	for _, name := range []string{"physical_id", "order.items"} {
-		field, err := conn.exactMatchFieldName(name, schema)
+	for _, originalName := range []string{"physical_id", "order.items"} {
+		field, err := conn.exactMatchName(originalName, schema)
 		require.NoError(t, err)
-		assert.Equal(t, name, field)
+		assert.Equal(t, originalName, field)
 	}
 }
 
@@ -1337,7 +1341,7 @@ func TestValidateKeywordValues(t *testing.T) {
 			{"valid set", []any{"CLOSED", "OPEN"}, false},
 		} {
 			t.Run(typ+"/"+tc.name, func(t *testing.T) {
-				schema := []*interfaces.Property{{Name: "status", Type: typ, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}}
+				schema := []*interfaces.Property{{Name: "status", OriginalName: "status", Type: typ, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}}
 				err := validateKeywordValues("status", "status", tc.value, schema)
 				if !tc.rejected {
 					require.NoError(t, err)
@@ -1432,7 +1436,7 @@ func TestIndexBeforeQuery(t *testing.T) {
 			for _, input := range tc.inputs {
 				t.Run(tc.originalType+"/"+input, func(t *testing.T) {
 					cond := &filter_condition.BeforeCond{
-						Lfield: &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, OriginalType: tc.originalType},
+						Lfield: &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: tc.originalType},
 						Value:  []any{int64(2147483647), input},
 					}
 					dsl, err := indexBeforeQuery(cond, now)
@@ -1514,7 +1518,7 @@ func TestIndexBeforeQuery(t *testing.T) {
 				anchor, err := time.Parse(time.RFC3339Nano, value)
 				require.NoError(t, err)
 				want := anchor.In(location).AddDate(0, 0, -1)
-				cond := &filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}, Value: []any{int64(1), "day"}}
+				cond := &filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}, Value: []any{int64(1), "day"}}
 				dsl, err := indexBeforeQuery(cond, anchor)
 				require.NoError(t, err)
 				assert.Equal(t, map[string]any{"range": map[string]any{"at": map[string]any{
@@ -1525,7 +1529,7 @@ func TestIndexBeforeQuery(t *testing.T) {
 	})
 	t.Run("rejects reference timestamps as units", func(t *testing.T) {
 		for _, reference := range []string{"2026-10-30T00:00:00Z", "1970-01-01T01:00:00.9Z"} {
-			cond := &filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), reference}}
+			cond := &filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), reference}}
 			got, err := indexBeforeQuery(cond, now)
 			var buildErr *interfaces.ConditionBuildError
 			require.ErrorAs(t, err, &buildErr)
@@ -1535,13 +1539,13 @@ func TestIndexBeforeQuery(t *testing.T) {
 	})
 	t.Run("invalid zone retains server configuration classification", func(t *testing.T) {
 		t.Setenv("TZ", "Invalid/Zone")
-		_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), "day"}}, now)
+		_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), "day"}}, now)
 		var zoneErr *interfaces.ServerTimeZoneError
 		require.ErrorAs(t, err, &zoneErr)
 	})
 	for _, values := range [][]any{{float64(0), "day"}, {float64(-1), "month"}, {float64(1.5), "day"}, {float64(2147483648), "day"}, {float64(3), "unknown"}} {
 		t.Run(fmt.Sprint(values), func(t *testing.T) {
-			_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", Type: interfaces.DataType_Datetime}, Value: values}, now)
+			_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime}, Value: values}, now)
 			var buildErr *interfaces.ConditionBuildError
 			require.ErrorAs(t, err, &buildErr)
 		})
@@ -1565,7 +1569,7 @@ func TestValidateIndexTimeBoundary(t *testing.T) {
 			cutoff, err := time.Parse(time.RFC3339Nano, tc.value)
 			require.NoError(t, err)
 			cfg := &interfaces.FilterCondCfg{Field: "at", Operation: "before", Value: []any{1, "day"}}
-			cond := &filter_condition.BeforeCond{Cfg: cfg, Lfield: &interfaces.Property{Name: "at", OriginalType: tc.typ}}
+			cond := &filter_condition.BeforeCond{Cfg: cfg, Lfield: &interfaces.Property{Name: "at", OriginalName: "at", OriginalType: tc.typ}}
 			err = validateIndexTimeBoundary(cond, cutoff, 1, "day")
 			if tc.bad {
 				var rangeErr *interfaces.TemporalRangeError
@@ -1579,7 +1583,7 @@ func TestValidateIndexTimeBoundary(t *testing.T) {
 	}
 	t.Run("captures the actual field without retaining the condition", func(t *testing.T) {
 		cfg := &interfaces.FilterCondCfg{Field: "published_at"}
-		field := &interfaces.Property{Name: "source_at", OriginalType: "date_nanos"}
+		field := &interfaces.Property{Name: "source_at", OriginalName: "source_at", OriginalType: "date_nanos"}
 		cond := &filter_condition.BeforeCond{Cfg: cfg, Lfield: field}
 		err := validateIndexTimeBoundary(cond, time.Unix(0, -1), 1, "day")
 		var temporal *interfaces.TemporalRangeError

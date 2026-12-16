@@ -24,7 +24,10 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-const defaultBulkRequestMaxBytes = 32 * 1024 * 1024
+const (
+	defaultBulkRequestMaxBytes = 32 * 1024 * 1024
+	bulkIndexField             = "_index"
+)
 
 type bulkRequestError struct {
 	statusCode int
@@ -39,7 +42,7 @@ func (e *bulkRequestError) Error() string {
 func (c *OpenSearchConnector) CreateDocuments(ctx context.Context, indexName string, documents []map[string]any) ([]string, error) {
 	writes := make([]interfaces.DocumentWrite, len(documents))
 	for i, document := range documents {
-		id, _ := document["_id"].(string)
+		id, _ := document[interfaces.FieldID].(string)
 		if id == "" {
 			// 首次写入可能成功但响应丢失，重试同一个 ID 才不会创建第二条文档。
 			id = uuid.NewV7().String()
@@ -73,11 +76,11 @@ func encodeBulkDocument(indexName, id string, document map[string]any, maxBytes 
 		return nil, errors.New("bulk document is required")
 	}
 
-	opMeta := map[string]string{"_index": indexName}
+	opMeta := map[string]string{bulkIndexField: indexName}
 	if id != "" {
-		opMeta["_id"] = id
+		opMeta[interfaces.FieldID] = id
 	}
-	delete(document, "_id")
+	delete(document, interfaces.FieldID)
 	opBytes, err := jsoncodec.Marshal(map[string]any{"index": opMeta})
 	if err != nil {
 		return nil, fmt.Errorf("marshal bulk operation metadata: %w", err)
@@ -172,7 +175,7 @@ func documentSource(doc opensearchapi.GetResult) (map[string]any, error) {
 	if source == nil {
 		return nil, errors.New("document not found")
 	}
-	source["_id"] = doc.ID
+	source[interfaces.FieldID] = doc.ID
 	return source, nil
 }
 
@@ -254,8 +257,8 @@ func (c *OpenSearchConnector) UpsertDocuments(ctx context.Context, indexName str
 
 		metadata := map[string]map[string]string{
 			"update": {
-				"_index": indexName,
-				"_id":    docID,
+				bulkIndexField:     indexName,
+				interfaces.FieldID: docID,
 			},
 		}
 		if err := jsonv2.MarshalEncode(encoder, metadata); err != nil {
@@ -315,8 +318,8 @@ func (c *OpenSearchConnector) DeleteDocuments(ctx context.Context, indexName str
 	for _, docID := range docIDs {
 		metadata := map[string]map[string]string{
 			"delete": {
-				"_index": indexName,
-				"_id":    docID,
+				bulkIndexField:     indexName,
+				interfaces.FieldID: docID,
 			},
 		}
 		if err := jsonv2.MarshalEncode(encoder, metadata); err != nil {
