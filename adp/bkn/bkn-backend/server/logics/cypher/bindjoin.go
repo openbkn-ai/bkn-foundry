@@ -87,6 +87,21 @@ func (e *ReadRejectedError) Error() string {
 
 func (e *ReadRejectedError) Unwrap() error { return e.err }
 
+// SortedReadRejectedError is the data source refusing, as a bad request, the
+// one page of a single-table window, which carries the query's ORDER BY as its
+// sort. The sort, or the condition that went with it, is the statement's to
+// change; Conditioned says whether a condition went with it.
+type SortedReadRejectedError struct {
+	Conditioned bool
+	err         error
+}
+
+func (e *SortedReadRejectedError) Error() string {
+	return fmt.Sprintf("the data source rejected a read sorted by the query's ORDER BY: %v", e.err)
+}
+
+func (e *SortedReadRejectedError) Unwrap() error { return e.err }
+
 // residual is a condition the executor evaluates itself, as soon as every
 // table it reads is bound.
 type residual struct {
@@ -507,7 +522,10 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 		}
 		response, err := e.read(ctx, resourceID, params)
 		if err != nil {
-			if params.FilterCondition == nil && !statementSorted && conditionRejected(err) {
+			if statementSorted && conditionRejected(err) {
+				return nil, &SortedReadRejectedError{Conditioned: params.FilterCondition != nil, err: err}
+			}
+			if params.FilterCondition == nil && conditionRejected(err) {
 				objectType := ""
 				if ot := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; ot != nil {
 					objectType = ot.OTName

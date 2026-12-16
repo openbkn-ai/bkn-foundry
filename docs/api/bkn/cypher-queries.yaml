@@ -104,7 +104,8 @@ paths:
             again in its object type),
             BknBackend.Cypher.LimitExceeded (LIMIT above the ceiling),
             BknBackend.Cypher.InvalidParameter (missing or oversized query, a read carrying a
-            condition or the query's ORDER BY that the data source of a dataset or index rejected,
+            condition or the query's ORDER BY that the data source of a dataset, an index, an API
+            or another resource rejected,
             or a compiled statement the data source rejected as a bad request; its message is not
             passed through, and retrying does not help),
             BknBackend.Cypher.ReadBudgetExceeded (the evidence a collect(...) query reads

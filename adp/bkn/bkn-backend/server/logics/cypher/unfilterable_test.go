@@ -218,19 +218,39 @@ func TestQueryOutsideSQLReportsARejectedUnconditionedReadAsAFailedRead(t *testin
 
 // A single-table window sorts its one page by the query's ORDER BY, so a
 // refusal of that page may be the statement's to change: it stays a parameter
-// error, as a refused condition is.
+// error, as a refused condition is, and the caller is sent to ORDER BY as well
+// as to any condition the page carried.
 func TestQueryOutsideSQLReportsARejectedSortedWindowAsAParameterError(t *testing.T) {
-	vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}}
-	vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
-	service := datasetService(&vega.datasetVega)
-	service.vba = vega
-	_, err := service.Query(callerContext(), interfaces.CypherQuery{
-		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount LIMIT 10",
-	})
-	var httpErr *httperrors.HTTPError
-	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
-		httpErr.ErrorCode != "BknBackend.Cypher.InvalidParameter" {
-		t.Fatalf("err = %v, want a 400 parameter error", err)
+	for _, tc := range []struct {
+		name        string
+		query       string
+		conditioned bool
+	}{
+		{"sort alone", "MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount LIMIT 10", false},
+		{"sort and condition", "MATCH (o:Order) WHERE o.amount > 5 RETURN o.id AS id ORDER BY o.amount LIMIT 10", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}}
+			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: tc.query,
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != "BknBackend.Cypher.InvalidParameter" {
+				t.Fatalf("err = %v, want a 400 parameter error", err)
+			}
+			want, renderErr := i18n.Render(i18n.GetLanguageByCtx(callerContext()),
+				"BknBackend.Cypher.InvalidParameter.Detail.SortedReadRejected", map[string]any{"conditioned": tc.conditioned})
+			if renderErr != nil || want == "" {
+				t.Fatalf("render: %q, %v", want, renderErr)
+			}
+			if details, _ := httpErr.ErrorDetails.(string); details != want {
+				t.Errorf("details = %q, want %q", details, want)
+			}
+		})
 	}
 }
 

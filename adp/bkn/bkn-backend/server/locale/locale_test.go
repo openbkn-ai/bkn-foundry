@@ -5,6 +5,7 @@
 package locale
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
@@ -62,6 +63,31 @@ func TestAuditMessagesPreserveBusinessLanguageAndLiteralNames(t *testing.T) {
 
 // The refused-read detail names the object type when there is one; the backing
 // resource of an indirect relation has none.
+func TestCypherSortedReadRejectedDetailRenders(t *testing.T) {
+	Register()
+	tests := []struct {
+		conditioned bool
+		zh          string
+		en          string
+	}{
+		{false, "数据源拒绝了查询里的 ORDER BY 排序，常见原因是按数据源不支持排序的属性排序。请检查 ORDER BY 用到的属性，改用其他属性。",
+			"The data source rejected the ORDER BY sort in the query, usually a sort on a property it cannot sort on. Check the properties in ORDER BY, and use another property."},
+		{true, "数据源拒绝了查询里的条件或 ORDER BY 排序，常见原因是按数据源不支持过滤或排序的属性过滤或排序。请检查 WHERE 里的条件和 ORDER BY 用到的属性，改用其他属性。",
+			"The data source rejected a condition or the ORDER BY sort in the query, usually a filter or a sort on a property it cannot filter or sort on. Check the conditions in WHERE and the properties in ORDER BY, and use another property."},
+	}
+	for _, tt := range tests {
+		for language, want := range map[i18n.Language]string{i18n.SimplifiedChinese: tt.zh, i18n.AmericanEnglish: tt.en} {
+			t.Run(fmt.Sprintf("conditioned=%v/%s", tt.conditioned, language), func(t *testing.T) {
+				got, err := i18n.Render(language, "BknBackend.Cypher.InvalidParameter.Detail.SortedReadRejected",
+					map[string]any{"conditioned": tt.conditioned})
+				if err != nil || got != want {
+					t.Fatalf("Render() = %q, %v; want %q", got, err, want)
+				}
+			})
+		}
+	}
+}
+
 func TestCypherReadRejectedDetailRenders(t *testing.T) {
 	Register()
 	tests := []struct {
