@@ -150,15 +150,26 @@ func TestCompileOptionalMatchRejections(t *testing.T) {
 			want:  "a query that starts with OPTIONAL MATCH",
 		},
 		{
+			// The error names the rewrite, so a model that wrote the query
+			// can fix it in one step: TestCompileChainedOptionalMatches
+			// compiles the shape it suggests.
 			name: "more than one relationship in it",
 			query: "MATCH (i:Item) OPTIONAL MATCH (i)-[:BELONGS_TO]->(o:Order)-[:PLACED_BY]->(c:Customer) " +
 				"RETURN i.id",
-			want: "an OPTIONAL MATCH over anything but one relationship",
+			want: "an OPTIONAL MATCH over anything but one relationship is not supported: " +
+				"an OPTIONAL MATCH may hold exactly one relationship, got 2; write one OPTIONAL MATCH per relationship",
+		},
+		{
+			name: "two comma-separated relationships in it",
+			query: "MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer), (o)<-[:BELONGS_TO]-(i:Item) " +
+				"RETURN o.id",
+			want: "got 2; write one OPTIONAL MATCH per relationship",
 		},
 		{
 			name:  "no relationship in it",
 			query: "MATCH (o:Order) OPTIONAL MATCH (c:Customer) RETURN o.id",
-			want:  "an OPTIONAL MATCH over anything but one relationship",
+			want: "an OPTIONAL MATCH over anything but one relationship is not supported: " +
+				"an OPTIONAL MATCH may hold exactly one relationship, got 0; write the relationship that ties its new node",
 		},
 		{
 			name: "both ends already matched",
