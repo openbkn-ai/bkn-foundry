@@ -371,7 +371,7 @@ func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 
 	if err := r.rs.Update(ctx, &req); err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
-		oteltrace.AddHttpAttrs4HttpError(span, resourceErrorForTelemetry("", httpErr))
+		oteltrace.AddHttpAttrs4HttpError(span, redactResourceErrorForTelemetry(httpErr, "Resource operation failed"))
 		rest.ReplyError(c, httpErr)
 		return
 	}
@@ -388,14 +388,15 @@ func (r *restHandler) updateResource(c *gin.Context, caller hydra.Visitor) {
 
 // resourceErrorForTelemetry 为 API Resource 保留安全的诊断信息，正文只随原错误响应返回。
 func resourceErrorForTelemetry(category string, httpErr *httperrors.HTTPError) *httperrors.HTTPError {
-	if category != "" && category != interfaces.ResourceCategoryAPI {
+	if category != interfaces.ResourceCategoryAPI {
 		return httpErr
 	}
+	return redactResourceErrorForTelemetry(httpErr, "API resource operation failed")
+}
+
+func redactResourceErrorForTelemetry(httpErr *httperrors.HTTPError, details string) *httperrors.HTTPError {
 	safeErr := *httpErr
-	safeErr.ErrorDetails = "Resource operation failed"
-	if category == interfaces.ResourceCategoryAPI {
-		safeErr.ErrorDetails = "API resource operation failed"
-	}
+	safeErr.ErrorDetails = details
 	safeErr.Metadata = make(map[string]any, 2)
 	for _, field := range []string{"stage", "upstream_status"} {
 		if value, ok := httpErr.Metadata[field]; ok {

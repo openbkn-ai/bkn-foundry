@@ -1453,6 +1453,30 @@ func TestRestHandlerAPIResourceQueryErrorDetails(t *testing.T) {
 	assert.NotContains(t, (*traced)[0].ErrorDetails, "upstream fixture details")
 }
 
+func TestRestHandlerResourceQueryErrorBeforeLoadingResource(t *testing.T) {
+	engine, _, _, rds := setupResourceDataHandlerTest(t)
+	const details = "resource permission check failed"
+	httpErr := httperrors.NewHTTPError(t.Context(), http.StatusInternalServerError,
+		verrors.VegaBackend_InternalError_CheckPermissionFailed).WithErrorDetails(details)
+	rds.EXPECT().QueryByID(gomock.Any(), "resource-1", gomock.Any()).Return(nil, "", httpErr)
+	logged, traced := captureResourceFailureTelemetry(t)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/resource-1/data", strings.NewReader(`{}`))
+	request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+	var response httperrors.BaseError
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.Equal(t, details, response.ErrorDetails)
+	require.Len(t, *logged, 1)
+	assert.Contains(t, (*logged)[0], details)
+	require.Len(t, *traced, 1)
+	assert.Equal(t, details, (*traced)[0].ErrorDetails)
+}
+
 func captureResourceFailureTelemetry(t *testing.T) (*[]string, *[]httperrors.HTTPError) {
 	t.Helper()
 	var logged []string
