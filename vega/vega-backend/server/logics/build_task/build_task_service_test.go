@@ -26,6 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
+
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -1343,6 +1344,57 @@ func TestValidateKeys(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{sameKey, otherKey}, got)
 		assert.Equal(t, json.Number("18446744073709551615"), key["id"])
+	})
+	t.Run("normalizes declared Oracle integer NUMBER keys without a floating point conversion", func(t *testing.T) {
+		resource := &interfaces.Resource{
+			Category:         interfaces.ResourceCategoryTable,
+			IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
+			SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "ID", Type: interfaces.DataType_Decimal}},
+			SourceMetadata:   map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "ID", Type: "number", NumPrecision: 38}}},
+		}
+		values := []string{"100", "100.0", "1e2", "9007199254740992", "9007199254740993", "-9223372036854775808", "9223372036854775807"}
+		keys := make([]map[string]any, 0, len(values))
+		for _, value := range values {
+			keys = append(keys, map[string]any{"id": json.Number(value)})
+		}
+
+		got, err := ValidateKeys(resource, keys)
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{
+			{"id": int64(100)}, {"id": int64(9007199254740992)}, {"id": int64(9007199254740993)},
+			{"id": int64(-9223372036854775808)}, {"id": int64(9223372036854775807)},
+		}, got)
+		for _, rejected := range []string{"100.1", "-9223372036854775809", "9223372036854775808", "1e1000000000"} {
+			got, err := ValidateKeys(resource, []map[string]any{{"id": json.Number(rejected)}})
+			require.ErrorContains(t, err, `primary key field "id"`)
+			assert.NotContains(t, err.Error(), rejected)
+			assert.Nil(t, got)
+		}
+	})
+	t.Run("normalizes request keys without reapplying declared precision or scale", func(t *testing.T) {
+		for _, test := range []struct {
+			name       string
+			precision  int
+			scale      int
+			requestKey json.Number
+			want       int64
+		}{
+			{name: "key exceeds declared precision", precision: 2, requestKey: "123", want: 123},
+			{name: "key is not a declared scale multiple", precision: 8, scale: -2, requestKey: "201", want: 201},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				resource := &interfaces.Resource{
+					Category:         interfaces.ResourceCategoryTable,
+					IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
+					SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "ID", Type: interfaces.DataType_Decimal}},
+					SourceMetadata:   map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "ID", Type: "numeric", NumPrecision: test.precision, NumScale: test.scale}}},
+				}
+
+				got, err := ValidateKeys(resource, []map[string]any{{"id": test.requestKey}})
+				require.NoError(t, err)
+				assert.Equal(t, []map[string]any{{"id": test.want}}, got)
+			})
+		}
 	})
 	for _, test := range []struct {
 		name string

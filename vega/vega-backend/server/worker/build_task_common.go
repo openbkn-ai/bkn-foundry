@@ -189,24 +189,27 @@ func createManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManag
 }
 
 func recreateManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
-	buildTask *interfaces.BuildTask, resource *interfaces.Resource) error {
+	buildTask *interfaces.BuildTask, resource *interfaces.Resource) ([]*interfaces.Property, error) {
 	schema, err := buildLocalIndexSchema(buildTask, resource)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	exists, err := lim.CheckIndexExist(ctx, indexName)
 	if err != nil {
-		return fmt.Errorf("check local index exist failed: %w", err)
+		return nil, fmt.Errorf("check local index exist failed: %w", err)
 	}
 	if exists {
 		if err := lim.DeleteIndex(ctx, indexName); err != nil {
-			return fmt.Errorf("delete local index before full rebuild: %w", err)
+			return nil, fmt.Errorf("delete local index before full rebuild: %w", err)
 		}
 	}
-	return lim.CreateIndex(ctx, indexName, schema, map[string]string{
+	if err := lim.CreateIndex(ctx, indexName, schema, map[string]string{
 		"resource_id":   resource.ID,
 		"build_task_id": buildTask.ID,
-	}, true)
+	}, true); err != nil {
+		return nil, err
+	}
+	return schema, nil
 }
 
 func requireManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string) error {

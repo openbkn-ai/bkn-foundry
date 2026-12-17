@@ -279,7 +279,7 @@ func validateBuildTaskKeyRequirements(ctx context.Context, resource *interfaces.
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildTask_InvalidParameter_IncrementalFields).
 			WithErrorDetails("incremental build requires at least one incremental_fields entry")
 	}
-	err := resourcelogic.ValidateIndexConfigKeyFields(ctx, resource.SchemaDefinition, resource.IndexConfig)
+	err := resourcelogic.ValidateIndexConfigKeyFields(ctx, resource, resource.IndexConfig)
 	var validationErr *httperrors.HTTPError
 	if !errors.As(err, &validationErr) {
 		return err
@@ -296,7 +296,7 @@ func validateBuildTaskKeyRequirements(ctx context.Context, resource *interfaces.
 	}
 }
 
-// ValidateKeys validates complete primary keys and keeps the first occurrence of each tuple.
+// ValidateKeys validates complete values for admitted primary key fields and deduplicates tuples.
 func ValidateKeys(resource *interfaces.Resource, keys []map[string]any) ([]map[string]any, error) {
 	if len(keys) == 0 || len(keys) > interfaces.MaxBuildTaskKeys {
 		return nil, fmt.Errorf("keys must contain between 1 and %d entries", interfaces.MaxBuildTaskKeys)
@@ -328,7 +328,7 @@ func ValidateKeys(resource *interfaces.Resource, keys []map[string]any) ([]map[s
 			if value, ok := value.(string); ok && (len(value) == 0 || len(value) > maxBuildTaskKeyValueBytes) {
 				return nil, fmt.Errorf("keys[%d] primary key field %q must contain 1 to %d bytes", i, field, maxBuildTaskKeyValueBytes)
 			}
-			normalized, err := interfaces.NormalizeIndexKeyValue(value, schemaTypes[field])
+			normalized, err := local_index.NormalizeKeyValue(field, schemaTypes[field], value)
 			if err != nil {
 				// 转换错误可能包含原始主键值，对外只返回失败字段。
 				return nil, fmt.Errorf("keys[%d] primary key field %q does not match the resource schema", i, field)

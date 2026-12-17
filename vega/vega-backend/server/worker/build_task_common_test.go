@@ -232,14 +232,27 @@ func TestPrepareFullBuildIndex(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		resource := workerTestResource()
+		amount := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
+		resource.SchemaDefinition = append(resource.SchemaDefinition, amount)
 		task := workerTestFullTask(t, resource)
 		indexName := buildIndexName(resource.ID, task.ID)
 
 		lim.EXPECT().CheckIndexExist(gomock.Any(), indexName).Return(true, nil)
 		lim.EXPECT().DeleteIndex(gomock.Any(), indexName).Return(nil)
-		lim.EXPECT().CreateIndex(gomock.Any(), indexName, gomock.Any(), gomock.Any(), true).Return(nil)
+		var createdSchema []*interfaces.Property
+		lim.EXPECT().CreateIndex(gomock.Any(), indexName, gomock.Any(), gomock.Any(), true).DoAndReturn(
+			func(_ context.Context, _ string, schema []*interfaces.Property, _ map[string]string, _ bool) error {
+				createdSchema = schema
+				return nil
+			},
+		)
 
-		require.NoError(t, recreateManagedLocalIndex(context.Background(), lim, indexName, task, resource))
+		schema, err := recreateManagedLocalIndex(context.Background(), lim, indexName, task, resource)
+		require.NoError(t, err)
+		require.Len(t, schema, 2)
+		assert.Same(t, createdSchema[1], schema[1])
+		assert.Equal(t, map[string]any{"precision": 12, "scale": 2}, schema[1].Attributes)
+		assert.Nil(t, amount.Attributes)
 	})
 
 	t.Run("nonempty mark cannot resume a missing task index", func(t *testing.T) {

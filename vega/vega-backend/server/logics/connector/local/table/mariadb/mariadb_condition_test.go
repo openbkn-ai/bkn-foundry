@@ -21,6 +21,19 @@ import (
 )
 
 func TestMariaDBConnectorConvertFilterConditionEqual(t *testing.T) {
+	t.Run("decimal key predicates bind exact signed integer arguments", func(t *testing.T) {
+		const key int64 = 9007199254740993
+		field := &interfaces.Property{Name: "id", Type: interfaces.DataType_Decimal, OriginalType: "decimal(18,0)"}
+		cfg := &interfaces.FilterCondCfg{Field: field.Name, Operation: filter_condition.OperationEqual, Value: key}
+		cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		query, args := toSQL(t, &MariaDBConnector{}, cond)
+		assert.Equal(t, "(`id` = ?)", query)
+		assert.Equal(t, []any{key}, args)
+		bound, err := sqlBuilderArguments(args)
+		require.NoError(t, err)
+		assert.Equal(t, []any{key}, bound)
+	})
 	t.Run("convert equal const", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "name", "==", "alice")

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -376,11 +377,11 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 	}
 
 	t.Run("allows an empty key configuration", func(t *testing.T) {
-		require.NoError(t, ValidateIndexConfigKeyFields(context.Background(), schema, nil))
+		require.NoError(t, ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, nil))
 	})
 
 	t.Run("allows configured primary and incremental fields", func(t *testing.T) {
-		err := ValidateIndexConfigKeyFields(context.Background(), schema, &interfaces.ResourceIndexConfig{
+		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields:  []string{"id"},
 			IncrementalFields: []string{"updated_at", "id"},
 		})
@@ -388,7 +389,7 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 	})
 
 	t.Run("rejects primary keys absent from schema", func(t *testing.T) {
-		err := ValidateIndexConfigKeyFields(context.Background(), schema, &interfaces.ResourceIndexConfig{
+		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields: []string{"missing_id"},
 		})
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields)
@@ -397,7 +398,7 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 	})
 
 	t.Run("rejects unsupported primary key types", func(t *testing.T) {
-		err := ValidateIndexConfigKeyFields(context.Background(), schema, &interfaces.ResourceIndexConfig{
+		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields: []string{"body"},
 		})
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields)
@@ -406,16 +407,60 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 	})
 
 	t.Run("rejects duplicate primary keys and unsupported incremental types", func(t *testing.T) {
-		err := ValidateIndexConfigKeyFields(context.Background(), schema, &interfaces.ResourceIndexConfig{
+		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields: []string{"id", "id"},
 		})
 		_ = requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields)
 
-		err = ValidateIndexConfigKeyFields(context.Background(), schema, &interfaces.ResourceIndexConfig{
+		err = ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			IncrementalFields: []string{"body"},
 		})
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields)
 		assert.Contains(t, httpErr.ErrorDetails, `unsupported type "text"`)
+	})
+	t.Run("allows exact integer decimal keys regardless of connector", func(t *testing.T) {
+		for _, test := range []struct {
+			name, nativeType, originalName, originalType string
+			precision, scale                             int
+			attributes                                   map[string]any
+			eligible                                     bool
+		}{
+			{name: "integer NUMBER", nativeType: "number", originalName: "ID", precision: 38, eligible: true},
+			{name: "bare NUMBER", nativeType: "number", originalName: "ID"},
+			{name: "source positive scale wins over attributes", nativeType: "number", originalName: "ID", precision: 18, scale: 2,
+				attributes: map[string]any{"precision": 18, "scale": 0}},
+			{name: "negative scale", nativeType: "numeric", originalName: "ID", precision: 18, scale: -2, eligible: true},
+			{name: "zero scale", nativeType: "decimal", originalName: "ID", precision: 18, eligible: true},
+			{name: "unmatched source column", nativeType: "number", originalName: "OTHER_ID", precision: 18},
+			{name: "effective attribute fallback", nativeType: "numeric", originalName: "ID", originalType: "numeric(18,3)",
+				attributes: map[string]any{"precision": 10, "scale": -2}, eligible: true},
+			{name: "effective original type fallback", nativeType: "numeric", originalName: "ID", originalType: "numeric(18,-3)",
+				eligible: true},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				config := &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"key"}, IncrementalFields: []string{"key"}}
+				resource := &interfaces.Resource{
+					Category:    interfaces.ResourceCategoryTable,
+					IndexConfig: config,
+					SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: test.originalName, OriginalType: test.originalType,
+						Type: interfaces.DataType_Decimal, Attributes: test.attributes}},
+					SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "ID", Type: test.nativeType, NumPrecision: test.precision, NumScale: test.scale}}},
+				}
+				originalAttributes := maps.Clone(test.attributes)
+				err := ValidateIndexConfigKeyFields(t.Context(), resource, config)
+				assert.Equal(t, originalAttributes, resource.SchemaDefinition[0].Attributes)
+				if test.eligible {
+					require.NoError(t, err)
+					return
+				}
+				primaryError := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields)
+				assert.Equal(t, http.StatusBadRequest, primaryError.HTTPCode)
+				config.PrimaryKeyFields = nil
+				err = ValidateIndexConfigKeyFields(t.Context(), resource, config)
+				incrementalError := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields)
+				assert.Equal(t, http.StatusBadRequest, incrementalError.HTTPCode)
+			})
+		}
 	})
 }
 
