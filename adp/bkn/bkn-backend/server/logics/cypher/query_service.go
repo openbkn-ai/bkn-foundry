@@ -1294,6 +1294,19 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
 			WithErrorDetails(localizedText)
 	}
+	var sortedRejected *SortedReadRejectedError
+	if errors.As(err, &sortedRejected) {
+		// The page carried the query's ORDER BY as its sort, so the caller is
+		// sent to it as well as to WHERE, not to WHERE alone.
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.InvalidParameter.Detail.SortedReadRejected",
+			map[string]any{"conditioned": sortedRejected.Conditioned})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+			WithErrorDetails(localizedText)
+	}
 	if conditionRejected(err) {
 		// The read carried only what the statement wrote, so the data source
 		// refusing it is the statement's to change, not a failure to retry.
