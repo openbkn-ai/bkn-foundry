@@ -7,15 +7,53 @@ package knowledge_network
 import (
 	"context"
 	"database/sql"
+	"net/http"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	bmock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/mock"
 )
+
+func TestPublishKNMainRefusesDraftWithDuplicatePrimaryKeys(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	kna := bmock.NewMockKNAccess(ctrl)
+	cga := bmock.NewMockConceptGroupAccess(ctrl)
+	ota := bmock.NewMockObjectTypeAccess(ctrl)
+	rta := bmock.NewMockRelationTypeAccess(ctrl)
+	ata := bmock.NewMockActionTypeAccess(ctrl)
+	service := &knowledgeNetworkService{kna: kna, cga: cga, ota: ota, rta: rta, ata: ata}
+	for _, branch := range []string{interfaces.MAIN_BRANCH, interfaces.DRAFT_BRANCH} {
+		kna.EXPECT().GetKNByID(gomock.Any(), "kn-1", branch).
+			Return(&interfaces.KN{KNID: "kn-1", Branch: branch}, nil)
+	}
+	cga.EXPECT().ListConceptGroups(gomock.Any(), gomock.Any()).Return(nil, nil).Times(2)
+	rta.EXPECT().ListRelationTypes(gomock.Any(), gomock.Any()).Return(nil, nil).Times(2)
+	ata.EXPECT().ListActionTypes(gomock.Any(), gomock.Any()).Return(nil, nil).Times(2)
+	gomock.InOrder(
+		ota.EXPECT().ListObjectTypes(gomock.Any(), nil, gomock.Any()).Return(nil, nil),
+		ota.EXPECT().ListObjectTypes(gomock.Any(), nil, gomock.Any()).Return([]*interfaces.ObjectType{{
+			ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+				OTID: "device", OTName: "Device", PrimaryKeys: []string{"code", "code"},
+			},
+		}}, nil),
+	)
+
+	err := service.PublishKNMain(t.Context(), "kn-1", interfaces.DRAFT_BRANCH, func(context.Context, *sql.Tx) error {
+		t.Fatal("invalid draft reached the publication write")
+		return nil
+	})
+	httpErr, ok := err.(*httperrors.HTTPError)
+	if !ok || httpErr.HTTPCode != http.StatusBadRequest ||
+		httpErr.BaseError.ErrorCode != berrors.BknBackend_ObjectType_InvalidParameter {
+		t.Fatalf("expected invalid parameter HTTP 400, got %v", err)
+	}
+}
 
 // A versioned publish (draft) and a version switch (v<k>) replace main with another branch. The
 // capability bindings mounted there come along with the copy, so the proxy grants planned for

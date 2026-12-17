@@ -13,6 +13,8 @@ import (
 	"slices"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	bknsdk "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/bkn-specification/bkn"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
@@ -26,8 +28,31 @@ import (
 // the declarations its request leaves out; an overwrite with a file that does not carry them clears
 // them only once confirmed.
 
+// ValidatePrimaryKeyUniqueness rejects repeated fields without changing their order.
+func ValidatePrimaryKeyUniqueness(ctx context.Context, objectType *interfaces.ObjectType) error {
+	seen := make(map[string]struct{}, len(objectType.PrimaryKeys))
+	for _, key := range objectType.PrimaryKeys {
+		if _, duplicate := seen[key]; duplicate {
+			detail, err := i18n.Render(i18n.GetLanguageByCtx(ctx),
+				"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyDuplicated",
+				map[string]any{"objectType": objectType.OTName, "key": key})
+			if err != nil {
+				logger.Errorf("localized message rendering failed: %v", err)
+			}
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_ObjectType_InvalidParameter).
+				WithErrorDetails(detail)
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
 // validateDeclarations checks the property declarations of an object type before it is saved.
 func validateDeclarations(ctx context.Context, objectType *interfaces.ObjectType) error {
+	if err := ValidatePrimaryKeyUniqueness(ctx, objectType); err != nil {
+		return err
+	}
+
 	for _, p := range objectType.DataProperties {
 		if p == nil {
 			continue

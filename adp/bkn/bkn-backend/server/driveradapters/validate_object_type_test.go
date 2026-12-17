@@ -9,6 +9,8 @@ package driveradapters
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -712,6 +714,39 @@ func TestValidateObjectTypeLocalizesInvalidParameterDetails(t *testing.T) {
 			}
 			if got, ok := httpErr.ErrorDetails.(string); !ok || got != testCase.want {
 				t.Fatalf("error_details = %#v, want %q", httpErr.ErrorDetails, testCase.want)
+			}
+		})
+	}
+}
+
+func TestObjectTypeRejectsDuplicatePrimaryKeys(t *testing.T) {
+	ctx := i18n.WithLanguage(t.Context(), i18n.AmericanEnglish)
+	for _, strictMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("strict=%t", strictMode), func(t *testing.T) {
+			objectType := &interfaces.ObjectType{ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+				OTID: "device", OTName: "Device",
+			}}
+			for index := 0; index < 17; index++ {
+				name := fmt.Sprintf("key_%d", index)
+				objectType.DataProperties = append(objectType.DataProperties, &interfaces.DataProperty{
+					Name: name, Type: "string", DisplayName: name,
+				})
+				objectType.PrimaryKeys = append(objectType.PrimaryKeys, name)
+			}
+			objectType.DisplayKey = objectType.PrimaryKeys[0]
+			if err := ValidateObjectType(ctx, objectType, strictMode); err != nil {
+				t.Fatalf("17 distinct primary keys should remain valid: %v", err)
+			}
+
+			objectType.PrimaryKeys = []string{"key_0", "key_1", "key_0"}
+			err := ValidateObjectType(ctx, objectType, strictMode)
+			httpErr, ok := err.(*httperrors.HTTPError)
+			if !ok || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.BaseError.ErrorCode != berrors.BknBackend_ObjectType_InvalidParameter {
+				t.Fatalf("expected invalid parameter HTTP 400, got %v", err)
+			}
+			if detail, _ := httpErr.ErrorDetails.(string); !strings.Contains(detail, "key_0") {
+				t.Fatalf("error details do not identify the duplicate key: %q", detail)
 			}
 		})
 	}

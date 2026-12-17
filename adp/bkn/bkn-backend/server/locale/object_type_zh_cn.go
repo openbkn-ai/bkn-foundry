@@ -42,6 +42,7 @@ var objectTypeZhCN = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.DataSourceTypeNotSupported":             "对象类 {{.objectType}} 的数据来源类型 {{.type}} 不支持，仅支持 resource。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DataPropertiesExceeded":                 "对象类 {{.objectType}} 的数据属性数量为 {{.count}}，超过最大限制 {{.limit}}。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyNotFound":                     "对象类 {{.objectType}} 的主键 {{.key}} 不存在。",
+		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyDuplicated":                   "对象类 {{.objectType}} 的主键 {{.key}} 重复。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyTypeInvalid":                  "对象类 {{.objectType}} 的主键 {{.key}} 类型 {{.type}} 无效，仅支持 integer、unsigned integer、string 和 text。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DisplayKeyNotFound":                     "对象类 {{.objectType}} 的显示键 {{.key}} 不存在。",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DisplayKeyTypeInvalid":                  "对象类 {{.objectType}} 的显示键 {{.key}} 类型 {{.type}} 无效。",

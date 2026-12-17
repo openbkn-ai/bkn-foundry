@@ -22,6 +22,7 @@ import (
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/cypher"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 )
 
 func ValidateObjectTypes(ctx context.Context, knID string, objectTypes []*interfaces.ObjectType, strictMode bool) error {
@@ -185,6 +186,10 @@ func validateObjectTypeDataProperties(ctx context.Context, objectType *interface
 // Strict mode requires primary_keys and display_key.
 // Non-strict mode allows them to be omitted, but configured keys must reference valid fields.
 func validateObjectTypeKeys(ctx context.Context, objectType *interfaces.ObjectType, dataPropMap map[string]*interfaces.DataProperty, strictMode bool) error {
+	if err := object_type.ValidatePrimaryKeyUniqueness(ctx, objectType); err != nil {
+		return err
+	}
+
 	// Validate primary keys. Strict mode requires them; configured keys must exist and use supported types.
 	if len(objectType.PrimaryKeys) == 0 {
 		if strictMode {
