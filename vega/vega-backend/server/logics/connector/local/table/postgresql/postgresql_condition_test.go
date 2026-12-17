@@ -194,6 +194,16 @@ func TestPostgresqlConnectorConvertFilterCondition(t *testing.T) {
 			assert.Equal(t, value, cfg.Value)
 		}
 	})
+	t.Run("negative-scale decimal cursors bind exact signed integer arguments", func(t *testing.T) {
+		const cursor int64 = 36028797018964100
+		field := &interfaces.Property{Name: "id", Type: interfaces.DataType_Decimal, OriginalType: "numeric(18,-2)"}
+		cfg := &interfaces.FilterCondCfg{Field: field.Name, Operation: filter_condition.OperationGt, Value: cursor}
+		cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		query, args := toSQL(t, &PostgresqlConnector{}, cond)
+		assert.Equal(t, `("id" > CAST($1 AS BIGINT))`, query)
+		assert.Equal(t, []any{cursor}, args)
+	})
 
 	t.Run("conditions compose directly into the shared Builder", func(t *testing.T) {
 		cond := mustNewCond(t, "age", ">=", 18)

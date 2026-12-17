@@ -17,6 +17,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 )
 
 const ModeBatch = "batch"
@@ -118,7 +119,7 @@ func ValidateCursor(checkpoint *SyncCheckpoint, incrementalFields []string, sche
 		if !exists {
 			return fmt.Errorf("validate batch checkpoint: build key %q is absent from the resource schema", field)
 		}
-		value, err := interfaces.NormalizeIndexKeyValue(cursorValue.Value, dataType)
+		value, err := local_index.NormalizeKeyValue(field, dataType, cursorValue.Value)
 		if err != nil {
 			return fmt.Errorf("validate batch checkpoint key %q: %w", field, err)
 		}

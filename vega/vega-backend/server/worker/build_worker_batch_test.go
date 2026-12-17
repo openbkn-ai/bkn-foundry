@@ -26,6 +26,16 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
 )
 
+type countedColumnMetadata struct {
+	columns  []interfaces.TableColumnMeta
+	marshals int
+}
+
+func (m *countedColumnMetadata) MarshalJSON() ([]byte, error) {
+	m.marshals++
+	return json.Marshal(m.columns)
+}
+
 func TestBuildBatchCursorFilter(t *testing.T) {
 	t.Run("temporal checkpoint round trip", func(t *testing.T) {
 		t.Setenv("TZ", "Asia/Shanghai")
@@ -271,85 +281,122 @@ type streamTableConnector struct {
 }
 
 func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
-	t.Run("primary key only full build resumes and publishes without a baseline", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		lim := vmock.NewMockLocalIndexManager(ctrl)
-		bts := vmock.NewMockBuildTaskService(ctrl)
-		rs := vmock.NewMockResourceService(ctrl)
-		cf := vmock.NewMockConnectorFactory(ctrl)
-		connector := &streamTableConnector{vmock.NewMockTableConnector(ctrl), vmock.NewMockTableReadSessionConnector(ctrl)}
-		reportedTotal := int64(0)
-		snapshot := vmock.NewMockQueryPageSession(ctrl)
-		resource := workerTestResource()
-		resource.IndexConfig.IncrementalFields = nil
-		resource.SyncMark = `{"mode":"batch","cursor":[{"key":"id","value":17}]}`
-		task := workerTestFullTask(t, resource)
-		task.IndexConfig.IncrementalFields = nil
-		task.SyncedMark = `{"mode":"batch","cursor":[{"key":"id","value":20}]}`
-		task.SyncedCount = 20
-		worker := &batchBuildWorker{lim: lim, bts: bts, rs: rs, cf: cf}
+	for _, test := range []struct {
+		connector string
+		offset    int64
+	}{{connector: "mysql"}, {connector: "oracle", offset: 9007199254740992}} {
+		t.Run(test.connector+" primary key only full build resumes and publishes without a baseline", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			lim := vmock.NewMockLocalIndexManager(ctrl)
+			bts := vmock.NewMockBuildTaskService(ctrl)
+			rs := vmock.NewMockResourceService(ctrl)
+			cf := vmock.NewMockConnectorFactory(ctrl)
+			connector := &streamTableConnector{vmock.NewMockTableConnector(ctrl), vmock.NewMockTableReadSessionConnector(ctrl)}
+			reportedTotal := int64(0)
+			snapshot := vmock.NewMockQueryPageSession(ctrl)
+			resource := workerTestResource()
+			if test.connector == "oracle" {
+				resource = decimalWorkerTestResource("number", 0)
+				resource.SchemaDefinition = append(resource.SchemaDefinition,
+					&interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "number(18,-2)"},
+					&interfaces.Property{Name: "tax", Type: interfaces.DataType_Decimal, OriginalType: "number(12,2)"},
+				)
+			}
+			sourceRow := func(id int64) map[string]any {
+				if test.connector == "oracle" {
+					return map[string]any{"id": json.Number(fmt.Sprintf("%d.0", id)), "amount": "9007199254741000", "tax": "12.34"}
+				}
+				return map[string]any{"id": id}
+			}
+			resource.IndexConfig.IncrementalFields = nil
+			resource.SyncMark = fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"id","value":%d}]}`, test.offset+17)
+			task := workerTestFullTask(t, resource)
+			var columnMetadata *countedColumnMetadata
+			if test.connector == "oracle" {
+				columnMetadata = &countedColumnMetadata{columns: resource.SourceMetadata["columns"].([]interfaces.TableColumnMeta)}
+				resource.SourceMetadata["columns"] = columnMetadata
+			}
+			task.IndexConfig.IncrementalFields = nil
+			task.SyncedMark = fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"id","value":%d}]}`, test.offset+20)
+			task.SyncedCount = 20
+			worker := &batchBuildWorker{lim: lim, bts: bts, rs: rs, cf: cf}
 
-		db, mockDB, err := sqlmock.New()
-		require.NoError(t, err)
-		oldDB := logics.DB
-		logics.DB = db
-		t.Cleanup(func() {
-			logics.DB = oldDB
-			_ = db.Close()
+			db, mockDB, err := sqlmock.New()
+			require.NoError(t, err)
+			oldDB := logics.DB
+			logics.DB = db
+			t.Cleanup(func() {
+				logics.DB = oldDB
+				_ = db.Close()
+			})
+			mockDB.ExpectBegin()
+			mockDB.ExpectCommit()
+
+			lim.EXPECT().CheckIndexExist(gomock.Any(), task.IndexName).Return(true, nil)
+			cf.EXPECT().CreateConnectorInstance(gomock.Any(), test.connector, gomock.Any()).Return(connector, nil)
+			bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil).Times(2)
+			var taskCheckpoint string
+			var totalProgress, syncedProgress []int64
+			bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).DoAndReturn(
+				func(_ context.Context, _ *sql.Tx, _ string, progress interfaces.BuildTaskProgress, _ []string) (bool, error) {
+					if progress.TotalCount != nil {
+						totalProgress = append(totalProgress, *progress.TotalCount)
+					}
+					if progress.SyncedCount != nil {
+						syncedProgress = append(syncedProgress, *progress.SyncedCount)
+					}
+					if progress.SyncedMark != nil {
+						taskCheckpoint = *progress.SyncedMark
+					}
+					return true, nil
+				},
+			).Times(3)
+			for _, id := range []int64{test.offset + 21, test.offset + 22} {
+				expectedID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: id}})
+				require.NoError(t, err)
+				expected := map[string]any{"id": id}
+				if test.connector == "oracle" {
+					expected["amount"] = int64(9007199254741000)
+					expected["tax"] = "12.34"
+				}
+				lim.EXPECT().IndexDocuments(gomock.Any(), task.IndexName,
+					[]interfaces.DocumentWrite{{ID: expectedID, Document: expected}}).DoAndReturn(successfulIndexDocuments)
+			}
+			txMatcher := gomock.AssignableToTypeOf(&sql.Tx{})
+			mark := fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"id","value":%d}]}`, test.offset+22)
+			readCtx := gomock.Cond(func(ctx context.Context) bool { return ctx.Done() == nil })
+			gomock.InOrder(
+				connector.MockTableConnector.EXPECT().Connect(gomock.Any()).Return(nil),
+				connector.MockTableReadSessionConnector.EXPECT().OpenTableRead(readCtx, resource, gomock.Any()).DoAndReturn(
+					func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (interfaces.QueryPageSession, error) {
+						assert.True(t, params.NeedTotal)
+						assert.Zero(t, params.Paging.Limit)
+						cursor := params.FilterCondCfg.SubConds[0].SubConds[0].Value
+						if test.connector == "oracle" {
+							assert.Equal(t, 1, columnMetadata.marshals)
+						}
+						assert.Equal(t, test.offset+20, cursor)
+						return snapshot, nil
+					}),
+				snapshot.EXPECT().ReadTotal(readCtx).Return(&reportedTotal, nil),
+				snapshot.EXPECT().ReadPage(readCtx, 1000).Return(&interfaces.QueryPage{Entries: []map[string]any{sourceRow(test.offset + 21)}, TotalCount: &reportedTotal, HasMore: true}, nil),
+				snapshot.EXPECT().ReadPage(readCtx, 1000).Return(&interfaces.QueryPage{Entries: []map[string]any{sourceRow(test.offset + 22)}}, nil),
+				snapshot.EXPECT().Close().Return(nil),
+				rs.EXPECT().InternalGetByID(gomock.Any(), txMatcher, resource.ID).Return(resource, nil),
+				rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), txMatcher, resource.ID, task.IndexName, "", resource.UpdateTime).Return(true, nil),
+				bts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, task.ID).Return(true, nil),
+				connector.MockTableConnector.EXPECT().Close(gomock.Any()).Return(nil),
+			)
+
+			require.NoError(t, worker.executeBuild(t.Context(), &interfaces.Catalog{ConnectorType: test.connector}, resource, task))
+			assert.Equal(t, []int64{20}, totalProgress)
+			assert.Equal(t, []int64{21, 22}, syncedProgress)
+			assert.Equal(t, mark, taskCheckpoint)
+			assert.Empty(t, resource.SyncMark)
+			assert.Equal(t, interfaces.ResourceLocalIndexStatusAvailable, resource.LocalIndexStatus)
+			require.NoError(t, mockDB.ExpectationsWereMet())
 		})
-		mockDB.ExpectBegin()
-		mockDB.ExpectCommit()
-
-		lim.EXPECT().CheckIndexExist(gomock.Any(), task.IndexName).Return(true, nil)
-		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
-		bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil).Times(2)
-		var taskCheckpoint string
-		var totalProgress, syncedProgress []int64
-		bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).DoAndReturn(
-			func(_ context.Context, _ *sql.Tx, _ string, progress interfaces.BuildTaskProgress, _ []string) (bool, error) {
-				if progress.TotalCount != nil {
-					totalProgress = append(totalProgress, *progress.TotalCount)
-				}
-				if progress.SyncedCount != nil {
-					syncedProgress = append(syncedProgress, *progress.SyncedCount)
-				}
-				if progress.SyncedMark != nil {
-					taskCheckpoint = *progress.SyncedMark
-				}
-				return true, nil
-			},
-		).Times(3)
-		lim.EXPECT().IndexDocuments(gomock.Any(), task.IndexName, gomock.Len(1)).DoAndReturn(successfulIndexDocuments).Times(2)
-		txMatcher := gomock.AssignableToTypeOf(&sql.Tx{})
-		mark := `{"mode":"batch","cursor":[{"key":"id","value":22}]}`
-		readCtx := gomock.Cond(func(ctx context.Context) bool { return ctx.Done() == nil })
-		gomock.InOrder(
-			connector.MockTableConnector.EXPECT().Connect(gomock.Any()).Return(nil),
-			connector.MockTableReadSessionConnector.EXPECT().OpenTableRead(readCtx, resource, gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (interfaces.QueryPageSession, error) {
-					assert.True(t, params.NeedTotal)
-					assert.Zero(t, params.Paging.Limit)
-					assert.Equal(t, int64(20), params.FilterCondCfg.SubConds[0].SubConds[0].Value)
-					return snapshot, nil
-				}),
-			snapshot.EXPECT().ReadTotal(readCtx).Return(&reportedTotal, nil),
-			snapshot.EXPECT().ReadPage(readCtx, 1000).Return(&interfaces.QueryPage{Entries: []map[string]any{{"id": int64(21)}}, TotalCount: &reportedTotal, HasMore: true}, nil),
-			snapshot.EXPECT().ReadPage(readCtx, 1000).Return(&interfaces.QueryPage{Entries: []map[string]any{{"id": int64(22)}}}, nil),
-			snapshot.EXPECT().Close().Return(nil),
-			rs.EXPECT().InternalGetByID(gomock.Any(), txMatcher, resource.ID).Return(resource, nil),
-			rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), txMatcher, resource.ID, task.IndexName, "", resource.UpdateTime).Return(true, nil),
-			bts.EXPECT().InternalMarkCompleted(gomock.Any(), txMatcher, task.ID).Return(true, nil),
-			connector.MockTableConnector.EXPECT().Close(gomock.Any()).Return(nil),
-		)
-
-		require.NoError(t, worker.executeBuild(t.Context(), &interfaces.Catalog{ConnectorType: "mysql"}, resource, task))
-		assert.Equal(t, []int64{20}, totalProgress)
-		assert.Equal(t, []int64{21, 22}, syncedProgress)
-		assert.Equal(t, mark, taskCheckpoint)
-		assert.Empty(t, resource.SyncMark)
-		assert.Equal(t, interfaces.ResourceLocalIndexStatusAvailable, resource.LocalIndexStatus)
-		require.NoError(t, mockDB.ExpectationsWereMet())
-	})
+	}
 
 	t.Run("full snapshot errors and interruptions release the source without publishing", func(t *testing.T) {
 		fail := errors.New("snapshot failed")
@@ -475,6 +522,53 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			assert.EqualValues(t, 8000, task.SyncedCount)
 		})
 	}
+	for _, test := range []struct {
+		name, connector, nativeType string
+		scale                       int
+		invalid                     any
+		reason                      string
+	}{
+		{name: "Oracle overflow", connector: "oracle", nativeType: "number", invalid: json.Number("9223372036854775808"), reason: "value_out_of_range"},
+		{name: "PostgreSQL floating point source key", connector: "postgresql", nativeType: "numeric", scale: -2, invalid: float64(300), reason: "unsafe_integer_input"},
+		{name: "Oracle null source key", connector: "oracle", nativeType: "number", reason: "invalid_value"},
+		{name: "Oracle multi-value source key", connector: "oracle", nativeType: "number", invalid: []any{json.Number("300")}, reason: "invalid_value"},
+	} {
+		t.Run(test.name+" cannot write a partial batch or advance the checkpoint", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			lim := vmock.NewMockLocalIndexManager(ctrl)
+			bts := vmock.NewMockBuildTaskService(ctrl)
+			cf := vmock.NewMockConnectorFactory(ctrl)
+			resource := decimalWorkerTestResource(test.nativeType, test.scale)
+			resource.IndexConfig.PrimaryKeyFields = []string{"source_id"}
+			resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "source_id", Type: interfaces.DataType_Integer})
+			resource.LocalIndexName = "index"
+			mark := `{"mode":"batch","cursor":[{"key":"id","value":100},{"key":"source_id","value":1}]}`
+			task := workerTestFullTask(t, resource)
+			task.IndexConfig.PrimaryKeyFields = resource.IndexConfig.PrimaryKeyFields
+			task.IndexName = resource.LocalIndexName
+			task.ExecuteType = interfaces.BuildTaskExecuteTypeIncremental
+			task.SyncedMark = mark
+			task.SyncedCount = 1
+			connector := vmock.NewMockTableConnector(ctrl)
+			lim.EXPECT().CheckIndexExist(gomock.Any(), task.IndexName).Return(true, nil)
+			cf.EXPECT().CreateConnectorInstance(gomock.Any(), test.connector, gomock.Any()).Return(connector, nil)
+			connector.EXPECT().Connect(gomock.Any()).Return(nil)
+			connector.EXPECT().Close(gomock.Any()).Return(nil)
+			bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil)
+			connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
+				Entries: []map[string]any{{"id": json.Number("200"), "source_id": int64(2)}, {"id": test.invalid, "source_id": int64(3)}},
+			}, nil)
+
+			worker := &batchBuildWorker{lim: lim, bts: bts, cf: cf}
+			err := worker.executeBuild(t.Context(), &interfaces.Catalog{ConnectorType: test.connector}, resource, task)
+			var failure *interfaces.DecimalIndexError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, "id", failure.Field)
+			assert.Equal(t, test.reason, failure.Reason)
+			assert.Equal(t, mark, task.SyncedMark)
+			assert.EqualValues(t, 1, task.SyncedCount)
+		})
+	}
 
 	t.Run("invalid decimal values cannot write or advance incremental checkpoints", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -490,7 +584,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
 		connector.EXPECT().Connect(gomock.Any()).Return(nil)
 		connector.EXPECT().Close(gomock.Any()).Return(nil)
-		connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{TotalCount: new(int64(1)), Entries: []map[string]any{{"id": int64(8001), "amount": "1.234"}}}, nil)
+		connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{TotalCount: new(int64(1)), Entries: []map[string]any{{"amount": "1.234"}}}, nil)
 		bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil)
 		bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).DoAndReturn(func(_ context.Context, _ *sql.Tx, _ string, progress interfaces.BuildTaskProgress, _ []string) (bool, error) {
 			assert.Nil(t, progress.SyncedMark)
@@ -503,9 +597,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		require.ErrorAs(t, err, &failure)
 		assert.Equal(t, "amount", failure.Field)
 		assert.Equal(t, "value_out_of_range", failure.Reason)
-		docID, idErr := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: int64(8001)}})
-		require.NoError(t, idErr)
-		assert.ErrorContains(t, err, fmt.Sprintf("build document %q:", docID))
+		assert.ErrorContains(t, err, "encode build row 1:")
 		assert.NotContains(t, err.Error(), "1.234")
 		assert.Equal(t, mark, task.SyncedMark)
 		assert.EqualValues(t, 8000, task.SyncedCount)
@@ -550,10 +642,14 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusReadOnly
 		resource.LocalIndexName = "published-readonly"
 		resource.SchemaDefinition = append(resource.SchemaDefinition,
+			&interfaces.Property{Name: "amount", OriginalName: "AMOUNT", Type: interfaces.DataType_Decimal},
 			&interfaces.Property{Name: "attachment", Type: interfaces.DataType_Binary},
 			&interfaces.Property{Name: "metadata", Type: interfaces.DataType_Other},
 		)
+		columnMetadata := &countedColumnMetadata{columns: []interfaces.TableColumnMeta{{Name: "AMOUNT", NumPrecision: 12, NumScale: 2}}}
+		resource.SourceMetadata = map[string]any{"columns": columnMetadata}
 		task := workerTestFullTask(t, resource)
+		columnMetadata.marshals = 0
 		indexName := buildIndexName(resource.ID, task.ID)
 		bbw := &batchBuildWorker{lim: lim, bts: bts, rs: rs, cf: cf}
 
@@ -582,7 +678,8 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		connector.EXPECT().Connect(gomock.Any()).Return(nil)
 		connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				assert.Equal(t, []string{"id"}, params.OutputFields)
+				assert.Equal(t, []string{"id", "amount"}, params.OutputFields)
+				assert.Equal(t, 1, columnMetadata.marshals)
 				return &interfaces.ResourceDataQueryResult{TotalCount: new(int64(0))}, nil
 			},
 		)
@@ -899,6 +996,7 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
+		oracle   bool
 		page     *interfaces.QueryPage
 		openErr  error
 		readErr  error
@@ -910,6 +1008,8 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 	}{
 		{name: "refreshes found key and deletes absent key from current index", recheck: true,
 			page: &interfaces.QueryPage{Entries: []map[string]any{found}}},
+		{name: "reconciles an exact Oracle NUMBER key independent of its source spelling", oracle: true, recheck: true,
+			page: &interfaces.QueryPage{Entries: []map[string]any{{"tenant": "north", "id": json.Number("9007199254740993.0"), "title": "new title"}}}},
 		{name: "incomplete page cannot cause deletions",
 			page: &interfaces.QueryPage{HasMore: true}, wantErr: "could not complete the source key read"},
 		{name: "query permission failure cannot cause deletions",
@@ -934,6 +1034,11 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 			factory := vmock.NewMockConnectorFactory(ctrl)
 			session := vmock.NewMockQueryPageSession(ctrl)
 			resource := workerTestResource()
+			catalog := &interfaces.Catalog{ConnectorType: "postgresql", Enabled: true}
+			if tc.oracle {
+				resource = decimalWorkerTestResource("number", 0)
+				catalog.ConnectorType = "oracle"
+			}
 			resource.Enabled = true
 			resource.CatalogID = "catalog-1"
 			resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
@@ -945,6 +1050,11 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 			)
 			resource.IndexConfig.PrimaryKeyFields = []string{"tenant", "id"}
 			task := workerTestFullTask(t, resource)
+			var columnMetadata *countedColumnMetadata
+			if tc.oracle {
+				columnMetadata = &countedColumnMetadata{columns: resource.SourceMetadata["columns"].([]interfaces.TableColumnMeta)}
+				resource.SourceMetadata["columns"] = columnMetadata
+			}
 			task.IndexConfig.PrimaryKeyFields = resource.IndexConfig.PrimaryKeyFields
 			task.ExecuteType = interfaces.BuildTaskExecuteTypeKeys
 			task.IndexName = resource.LocalIndexName
@@ -953,11 +1063,13 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 				{"tenant": "south", "id": json.Number("7")},
 				{"tenant": "north", "id": json.Number("9007199254740993")},
 			}
-			catalog := &interfaces.Catalog{ConnectorType: "postgresql", Enabled: true}
 			connector := &streamTableConnector{vmock.NewMockTableConnector(ctrl), vmock.NewMockTableReadSessionConnector(ctrl)}
 			open := func(_ context.Context, gotResource *interfaces.Resource,
 				params *interfaces.ResourceDataQueryParams) (interfaces.QueryPageSession, error) {
 				assert.Same(t, resource, gotResource)
+				if tc.oracle {
+					assert.Equal(t, 1, columnMetadata.marshals)
+				}
 				assert.ElementsMatch(t, []string{"id", "tenant", "title"}, params.OutputFields)
 				assert.False(t, params.NeedTotal)
 				assert.Zero(t, params.Paging.Offset)
@@ -1140,6 +1252,24 @@ func TestBatchBuildWorkerCommitIncrementalProgress(t *testing.T) {
 }
 
 func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
+	t.Run("integer keys", func(t *testing.T) { testBatchBuildWorkerIncrementalPages(t, "mysql", "", 0, 20, 1) })
+	t.Run("Oracle NUMBER keys beyond the safe JSON integer range", func(t *testing.T) {
+		testBatchBuildWorkerIncrementalPages(t, "oracle", "number", 0, 9007199254740992, 1)
+	})
+	t.Run("PostgreSQL negative-scale decimal keys beyond the safe JSON integer range", func(t *testing.T) {
+		testBatchBuildWorkerIncrementalPages(t, "postgresql", "numeric", -2, 9007199254741000, 100)
+	})
+}
+
+func decimalWorkerTestResource(nativeType string, scale int) *interfaces.Resource {
+	resource := workerTestResource()
+	resource.SchemaDefinition[0] = &interfaces.Property{Name: "id", OriginalName: "ID", OriginalType: nativeType, Type: interfaces.DataType_Decimal}
+	resource.SourceMetadata = map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "ID", Type: nativeType, NumPrecision: 38, NumScale: scale}}}
+	return resource
+}
+
+func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDecimalType string, scale int, initialID, step int64) {
+	t.Helper()
 	ctrl := gomock.NewController(t)
 	lim := vmock.NewMockLocalIndexManager(ctrl)
 	bts := vmock.NewMockBuildTaskService(ctrl)
@@ -1147,6 +1277,9 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 	cf := vmock.NewMockConnectorFactory(ctrl)
 	connector := vmock.NewMockTableConnector(ctrl)
 	resource := workerTestResource()
+	if nativeDecimalType != "" {
+		resource = decimalWorkerTestResource(nativeDecimalType, scale)
+	}
 	filterable := false
 	for _, property := range resource.SchemaDefinition {
 		if property.Name == "id" {
@@ -1158,7 +1291,7 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 	resource.IndexConfig.IncrementalFields = []string{"ingested_at"}
 	resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
 	resource.LocalIndexName = "current-index"
-	resource.SyncMark = `{"mode":"batch","cursor":[{"key":"ingested_at","value":"T0"},{"key":"id","value":20}]}`
+	resource.SyncMark = fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":"T0"},{"key":"id","value":%d}]}`, initialID)
 	task := workerTestFullTask(t, resource)
 	task.IndexConfig.IncrementalFields = []string{"ingested_at"}
 	task.ExecuteType = interfaces.BuildTaskExecuteTypeIncremental
@@ -1175,11 +1308,23 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 	defer func() { logics.DB = oldDB }()
 
 	lim.EXPECT().CheckIndexExist(gomock.Any(), "current-index").Return(true, nil)
-	cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
+	cf.EXPECT().CreateConnectorInstance(gomock.Any(), connectorType, gomock.Any()).Return(connector, nil)
 	connector.EXPECT().Connect(gomock.Any()).Return(nil)
 	sourceRows := make([]map[string]any, 1500)
 	for i := range sourceRows {
-		sourceRows[i] = map[string]any{"id": int64(i + 21), "ingested_at": "T1"}
+		id := initialID + (int64(i)+1)*step
+		var sourceID any = id
+		switch connectorType {
+		case "oracle":
+			sourceID = json.Number(fmt.Sprintf("%d.0", id))
+		case "postgresql":
+			text := fmt.Sprint(id)
+			sourceID = text
+			if i%2 == 0 {
+				sourceID = []byte(text)
+			}
+		}
+		sourceRows[i] = map[string]any{"id": sourceID, "ingested_at": "T1"}
 	}
 	queryCount := 0
 	connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Times(2).DoAndReturn(
@@ -1196,19 +1341,19 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 			assert.Equal(t, "ingested_at", params.Sort[0].Field)
 			assert.Equal(t, "id", params.Sort[1].Field)
 			require.NotNil(t, params.FilterCondCfg)
+			idCondition := params.FilterCondCfg.SubConds[1].SubConds[1]
+			assert.Equal(t, "id", idCondition.Field)
+			assert.Equal(t, "gt", idCondition.Operation)
+			cursorID := initialID
 			if queryCount == 2 {
-				require.Len(t, params.FilterCondCfg.SubConds, 2)
-				idCondition := params.FilterCondCfg.SubConds[1].SubConds[1]
-				assert.Equal(t, "id", idCondition.Field)
-				assert.Equal(t, "gt", idCondition.Operation)
-				assert.Equal(t, int64(1020), idCondition.Value)
+				cursorID += 1000 * step
 			}
+			assert.Equal(t, cursorID, idCondition.Value)
 			cursorTime := params.FilterCondCfg.SubConds[0].SubConds[0].Value.(string)
-			cursorID := params.FilterCondCfg.SubConds[1].SubConds[1].Value.(int64)
 			entries := make([]map[string]any, 0, params.Paging.Limit)
-			for _, row := range sourceRows {
+			for i, row := range sourceRows {
 				rowTime := row["ingested_at"].(string)
-				rowID := row["id"].(int64)
+				rowID := initialID + (int64(i)+1)*step
 				if rowTime > cursorTime || rowTime == cursorTime && rowID > cursorID {
 					entries = append(entries, row)
 					if len(entries) == params.Paging.Limit {
@@ -1234,6 +1379,15 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 	lim.EXPECT().IndexDocuments(gomock.Any(), "current-index", gomock.Any()).Times(2).DoAndReturn(
 		func(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 			batchSizes = append(batchSizes, len(documents))
+			if nativeDecimalType != "" {
+				for _, document := range documents {
+					id, ok := document.Document["id"].(int64)
+					require.True(t, ok)
+					expected, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: id}})
+					require.NoError(t, err)
+					assert.Equal(t, expected, document.ID)
+				}
+			}
 			return successfulIndexDocuments(ctx, indexName, documents)
 		})
 	for range 2 {
@@ -1256,7 +1410,7 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 		interfaces.ResourceLocalIndexStatusAvailable, gomock.Any(), gomock.Any()).Return(true, nil).Times(2)
 	bts.EXPECT().InternalMarkCompleted(gomock.Any(), nil, task.ID).Return(true, nil)
 
-	err = bbw.executeBuild(context.Background(), &interfaces.Catalog{ConnectorType: "mysql"}, resource, task)
+	err = bbw.executeBuild(context.Background(), &interfaces.Catalog{ConnectorType: connectorType}, resource, task)
 
 	require.NoError(t, err)
 	assert.Equal(t, []int{1000, 500}, batchSizes)
@@ -1269,7 +1423,7 @@ func TestBatchBuildWorkerReadsSameIncrementalValueAcrossPages(t *testing.T) {
 	require.NotNil(t, finalProgress.SyncedCount)
 	assert.EqualValues(t, 1500, *finalProgress.SyncedCount)
 	require.NotNil(t, finalProgress.SyncedMark)
-	assert.JSONEq(t, `{"mode":"batch","cursor":[{"key":"ingested_at","value":"T1"},{"key":"id","value":1520}]}`, *finalProgress.SyncedMark)
+	assert.Equal(t, fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":"T1"},{"key":"id","value":%d}]}`, initialID+1500*step), *finalProgress.SyncedMark)
 	require.NoError(t, mockDB.ExpectationsWereMet())
 }
 

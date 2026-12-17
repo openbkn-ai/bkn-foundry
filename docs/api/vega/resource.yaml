@@ -947,7 +947,9 @@ components:
           maximum: 8191
           default: 256
         primary_key_fields:
-          description: Required for full and incremental builds. The fields must identify a unique source row. Fields absent from incremental_fields are appended to the internal batch cursor.
+          description: |
+            Required for full and incremental builds. The fields must identify a unique source row. Fields absent from incremental_fields are appended to the internal batch cursor.
+            Decimal table fields with a positive precision and a nonpositive scale are eligible. Their key values use the signed 64-bit integer representation.
           type: array
           items:
             type: string
@@ -955,6 +957,7 @@ components:
           description: |
             Ordered cursor fields. Required for incremental builds. A full build with these fields establishes an incremental baseline when it publishes the index, including when the source is empty.
             A full build without them clears any existing incremental baseline when it publishes the index and uses the primary key for its task checkpoints. A missing incremental baseline requires a new full build after configuring incremental fields.
+            Decimal fields follow the same precision, scale, and value constraints as primary_key_fields.
           type: array
           items:
             type: string

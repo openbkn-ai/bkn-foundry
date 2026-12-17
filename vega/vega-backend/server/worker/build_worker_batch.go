@@ -294,7 +294,7 @@ func buildBatchCursorFilter(keys []string, keyValues []interfaces.KeyValue) (*in
 }
 
 // buildBatchReadParams converts the checkpoint into the filter for a new source query.
-func buildBatchReadParams(ctx context.Context, resource *interfaces.Resource, limit int, needTotal bool,
+func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
 	sortFields []*interfaces.SortField, outputFields, effectiveCursorFields []string,
 	lastBatchKeyValues []interfaces.KeyValue) (*interfaces.ResourceDataQueryParams, error) {
 
@@ -312,20 +312,6 @@ func buildBatchReadParams(ctx context.Context, resource *interfaces.Resource, li
 		}
 		params.FilterCondCfg = filter
 
-		// Convert FilterCondCfg to ActualFilterCond
-		fieldMap := map[string]*interfaces.Property{}
-		for _, prop := range resource.SchemaDefinition {
-			fieldMap[prop.Name] = prop
-		}
-		// Internal keyset pagination is not a caller-supplied filter.
-		// Permit cursor comparisons on copies without changing public metadata.
-		for _, name := range effectiveCursorFields {
-			if property, exists := fieldMap[name]; exists {
-				copied := *property
-				copied.Filterable = new(true)
-				fieldMap[name] = &copied
-			}
-		}
 		actualFilterCond, err := filter_condition.NewFilterCondition(ctx, params.FilterCondCfg, fieldMap)
 		if err != nil {
 			return nil, fmt.Errorf("create filter condition failed: %w", err)
@@ -334,6 +320,23 @@ func buildBatchReadParams(ctx context.Context, resource *interfaces.Resource, li
 	}
 
 	return params, nil
+}
+
+// buildKeyFilterSchema lets internal key predicates use configured keys regardless of public filterability.
+func buildKeyFilterSchema(schema []*interfaces.Property, keyFields []string) map[string]*interfaces.Property {
+	fields := make(map[string]*interfaces.Property, len(schema))
+	for _, property := range schema {
+		if property == nil {
+			continue
+		}
+		if slices.Contains(keyFields, property.Name) {
+			copied := *property
+			copied.Filterable = new(true)
+			property = &copied
+		}
+		fields[property.Name] = property
+	}
+	return fields
 }
 
 // executeBuild executes the build logic
@@ -347,26 +350,30 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	if isIncremental && indexName != resource.LocalIndexName {
 		return errors.New("resource local index changed before incremental build")
 	}
-	columns, err := table.ColumnMetadata(resource)
-	if err != nil {
-		return err
-	}
 	restartFromBeginning := buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull &&
 		buildTaskInfo.SyncedMark == ""
+	var decimalSchema []*interfaces.Property
 	switch {
 	case restartFromBeginning:
-		err = recreateManagedLocalIndex(ctx, bbw.lim, indexName, buildTaskInfo, resource)
+		schema, err := recreateManagedLocalIndex(ctx, bbw.lim, indexName, buildTaskInfo, resource)
+		if err != nil {
+			return fmt.Errorf("prepare local index failed: %w", err)
+		}
+		decimalSchema = schema
 	case buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull || isIncremental:
-		err = requireManagedLocalIndex(ctx, bbw.lim, indexName)
+		columns, err := table.ColumnMetadata(resource)
+		if err != nil {
+			return err
+		}
+		if err := requireManagedLocalIndex(ctx, bbw.lim, indexName); err != nil {
+			return fmt.Errorf("prepare local index failed: %w", err)
+		}
+		decimalSchema, err = local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
+		if err != nil {
+			return err
+		}
 	default:
-		err = fmt.Errorf("unsupported batch build execute type %q", buildTaskInfo.ExecuteType)
-	}
-	if err != nil {
-		return fmt.Errorf("prepare local index failed: %w", err)
-	}
-	decimalSchema, err := local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
-	if err != nil {
-		return err
+		return fmt.Errorf("prepare local index failed: unsupported batch build execute type %q", buildTaskInfo.ExecuteType)
 	}
 	validationResource := &interfaces.Resource{SchemaDefinition: decimalSchema}
 
@@ -390,6 +397,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	primaryKeyFields := buildTaskInfo.IndexConfig.PrimaryKeyFields
 	incrementalFields := buildTaskInfo.IndexConfig.IncrementalFields
 	effectiveCursorFields := sync_checkpoint.EffectiveCursorFields(incrementalFields, primaryKeyFields)
+	fieldMap := buildKeyFilterSchema(decimalSchema, effectiveCursorFields)
 	var lastBatchKeyValues []interfaces.KeyValue
 	if lastSyncedMark != "" {
 		checkpoint, err := sync_checkpoint.DecodeBatch(lastSyncedMark)
@@ -493,7 +501,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			if streamConnector != nil {
 				limit = 0 // 会话只执行一次数据查询，批大小由读取循环控制。
 			}
-			params, paramsErr := buildBatchReadParams(ctx, resource, limit, firstQuery,
+			params, paramsErr := buildBatchReadParams(ctx, fieldMap, limit, firstQuery,
 				sortFields, outputFields, effectiveCursorFields, lastBatchKeyValues)
 			if paramsErr != nil {
 				return paramsErr
@@ -550,14 +558,18 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		}
 
 		if readRows > 0 {
-			// Update lastBatchKeyValues with the last values in this batch
-			lastItem := result.Entries[readRows-1]
-			lastBatchKeyValues, err = extractKeyValues(effectiveCursorFields, lastItem)
-			if err != nil {
-				return fmt.Errorf("extract cursor key values: %w", err)
-			}
 			indexDocuments := make(map[string]map[string]any, readRows)
-			for _, doc := range result.Entries {
+			for i, row := range result.Entries {
+				doc, err := local_index.EncodeDecimalDocument(validationResource, row, effectiveCursorFields...)
+				if err != nil {
+					return fmt.Errorf("encode build row %d: %w", i+1, err)
+				}
+				if i == readRows-1 {
+					lastBatchKeyValues, err = extractKeyValues(effectiveCursorFields, doc)
+					if err != nil {
+						return fmt.Errorf("extract cursor key values: %w", err)
+					}
+				}
 				keyValues, err := extractKeyValues(primaryKeyFields, doc)
 				if err != nil {
 					return err
@@ -569,8 +581,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 				if _, exists := indexDocuments[docID]; exists {
 					return fmt.Errorf("build document ID: duplicate primary key values %q", docID)
 				}
-				doc, err = encodeBatchBuildDocument(validationResource, resource, doc)
-				if err != nil {
+				if err := normalizeBuildDocumentFields(doc, resource.SchemaDefinition, nil); err != nil {
 					return fmt.Errorf("build document %q: %w", docID, err)
 				}
 				indexDocuments[docID] = doc
@@ -655,7 +666,8 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 	if err != nil {
 		return err
 	}
-	params, requested, err := buildKeyReadParams(ctx, resource, keys)
+	fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
+	params, requested, err := buildKeyReadParams(ctx, resource, keys, fieldMap)
 	if err != nil {
 		return err
 	}
@@ -760,7 +772,7 @@ func (bbw *batchBuildWorker) readKeyRows(ctx context.Context, catalog *interface
 }
 
 func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
-	keys []map[string]any) (*interfaces.ResourceDataQueryParams, map[string]struct{}, error) {
+	keys []map[string]any, fieldMap map[string]*interfaces.Property) (*interfaces.ResourceDataQueryParams, map[string]struct{}, error) {
 	fields := resource.IndexConfig.PrimaryKeyFields
 	branches := make([]*interfaces.FilterCondCfg, 0, len(keys))
 	requested := make(map[string]struct{}, len(keys))
@@ -783,20 +795,8 @@ func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
 		}
 		branches = append(branches, combineKeyConditions("and", conditions))
 	}
-	props := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
-	for _, prop := range resource.SchemaDefinition {
-		if prop == nil {
-			continue
-		}
-		copied := *prop
-		if slices.Contains(fields, prop.Name) {
-			// Internal PK lookup is independent of user-configured filter exposure.
-			copied.Filterable = new(true)
-		}
-		props[prop.Name] = &copied
-	}
 	filter := combineKeyConditions("or", branches)
-	actual, err := filter_condition.NewFilterCondition(ctx, filter, props)
+	actual, err := filter_condition.NewFilterCondition(ctx, filter, fieldMap)
 	if err != nil {
 		return nil, nil, errors.New("could not construct a source primary key lookup")
 	}
@@ -824,9 +824,14 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		return nil, nil, errors.New("could not prepare the index schema")
 	}
 	validationResource := &interfaces.Resource{SchemaDefinition: schema}
+	primaryKeyFields := resource.IndexConfig.PrimaryKeyFields
 	documents := make(map[string]map[string]any, len(rows))
 	for _, row := range rows {
-		tuple, err := extractKeyValues(resource.IndexConfig.PrimaryKeyFields, row)
+		document, err := local_index.EncodeDecimalDocument(validationResource, row, primaryKeyFields...)
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not encode a source row for the local index: %w", err)
+		}
+		tuple, err := extractKeyValues(primaryKeyFields, document)
 		if err != nil {
 			return nil, nil, errors.New("source row is missing its primary key")
 		}
@@ -842,8 +847,7 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if _, duplicate := documents[id]; duplicate {
 			return nil, nil, errors.New("source returned multiple rows with the same primary key")
 		}
-		document, err := encodeBatchBuildDocument(validationResource, resource, row)
-		if err != nil {
+		if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
 			return nil, nil, errors.New("could not encode a source row for the local index")
 		}
 		documents[id] = document
@@ -857,17 +861,6 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 	}
 	slices.Sort(missing)
 	return documents, missing, nil
-}
-
-func encodeBatchBuildDocument(validationResource, resource *interfaces.Resource, doc map[string]any) (map[string]any, error) {
-	document, err := local_index.EncodeDecimalDocument(validationResource, doc)
-	if err != nil {
-		return nil, err
-	}
-	if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
-		return nil, err
-	}
-	return document, nil
 }
 
 func formatEmbeddingFields(config map[string]*interfaces.SmallModel) string {
