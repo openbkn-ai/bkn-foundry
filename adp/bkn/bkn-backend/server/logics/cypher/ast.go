@@ -361,6 +361,9 @@ type Literal struct {
 func (l Literal) describe() string {
 	switch l.Kind {
 	case LiteralString:
+		if l.Now {
+			return l.Temporal + "()"
+		}
 		return fmt.Sprintf("string %q", l.String)
 	case LiteralInteger:
 		return fmt.Sprintf("integer %d", l.Integer)

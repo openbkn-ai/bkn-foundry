@@ -641,3 +641,12 @@ func TestDateArithmeticAfterWith(t *testing.T) {
 		t.Fatalf("SQL lacks the shift:\n%s", sql)
 	}
 }
+
+// A constant is not a column: date() cannot be returned on its own, and the
+// refusal names it rather than showing an empty string.
+func TestCurrentDateAloneIsNotReturned(t *testing.T) {
+	_, _, err := compileShipment(t, "MATCH (s:Shipment) RETURN date() AS today", nil, fixedNow)
+	if err == nil || !strings.Contains(err.Error(), "date()") {
+		t.Fatalf("err = %v, want it to name date()", err)
+	}
+}
