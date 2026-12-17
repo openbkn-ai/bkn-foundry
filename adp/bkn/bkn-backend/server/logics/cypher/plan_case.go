@@ -104,6 +104,7 @@ func (p *planner) planResult(value Expression) (PlanExpression, numberKind, erro
 		}
 		return PlanValueColumn{Table: table, Column: column, Property: node.Property}, kind, nil
 	case Literal:
+		node = p.currentDate(node)
 		kind := literalKind(node)
 		if node.Kind == LiteralNull {
 			kind = kindNull
@@ -134,7 +135,7 @@ func resultKind(kinds []numberKind, pos Position, what string) (numberKind, erro
 	for _, valueKind := range kinds {
 		switch valueKind {
 		case kindNull:
-		case kindNotNumber:
+		case kindNotNumber, kindDate:
 			others++
 		case kindFloat:
 			numbers++
@@ -188,6 +189,10 @@ func caseValues(value PlanExpression) []PlanExpression {
 	case PlanCoalesce:
 		return node.Arguments
 	case PlanScalarFunction:
+		return node.Arguments
+	case PlanDateShift:
+		return node.Arguments
+	case PlanDateDiff:
 		return node.Arguments
 	default:
 		return nil

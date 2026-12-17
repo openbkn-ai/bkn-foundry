@@ -352,7 +352,10 @@ type Literal struct {
 	// date('2026-08-13'). The value stays the text it was written as, and is
 	// compared only with a date or time property.
 	Temporal string
-	Pos      Position
+	// Now is set for date() and datetime() with no argument: the start of the
+	// query, which the planner writes into String when it knows the clock.
+	Now bool
+	Pos Position
 }
 
 func (l Literal) describe() string {

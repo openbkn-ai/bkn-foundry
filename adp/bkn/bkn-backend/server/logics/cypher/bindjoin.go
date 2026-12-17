@@ -1265,6 +1265,10 @@ func expressionType(plan *Plan, schema *Schema, value PlanExpression) string {
 		return expressionType(plan, schema, node.Operand)
 	case PlanConditionValue:
 		return "boolean"
+	case PlanDateShift:
+		return node.Result
+	case PlanDateDiff:
+		return "integer"
 	case PlanCarriedValue:
 		// The value is a column the carried stage selects, typed as that
 		// stage types it.

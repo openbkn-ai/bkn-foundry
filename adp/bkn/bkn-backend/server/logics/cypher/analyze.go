@@ -899,7 +899,7 @@ func analyzeSortKey(ctx parsing.IOC_ExpressionContext) (*SortKey, error) {
 			return &SortKey{Property: &value, Pos: value.Pos}, nil
 		case Aggregate:
 			return &SortKey{Aggregate: &value, Pos: value.Pos}, nil
-		case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction:
+		case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction, DateShift, DateDiffDays:
 		default:
 			return nil, unsupportedf(ctx, "sorting by a constant", "sort by a property, an aggregate or a returned column")
 		}
@@ -1010,7 +1010,7 @@ func analyzeAggregateAtom(atom parsing.IOC_AtomContext) (*Aggregate, bool, error
 		case PropertyRef:
 			aggregate.Property = &value
 			return aggregate, true, nil
-		case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction:
+		case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction, DateShift, DateDiffDays:
 		default:
 			return nil, false, unsupportedf(arguments[0], "an expression here",
 				"only variable.property references are supported")
@@ -1076,7 +1076,7 @@ func computedSum(sum parsing.IOC_AddOrSubtractExpressionContext) bool {
 		return false
 	}
 	atom := listOperator.OC_PropertyOrLabelsExpression().OC_Atom()
-	if atom.OC_ParenthesizedExpression() != nil || caseOrCoalesce(atom) {
+	if atom.OC_ParenthesizedExpression() != nil || caseOrCoalesce(atom) || durationAtom(atom) != "" {
 		return true
 	}
 	return negates(unaries[0]) && atom.OC_Literal() == nil
@@ -1129,7 +1129,7 @@ func analyzeComputedProjection(ctx parsing.IOC_ExpressionContext) (*Projection, 
 		return &Projection{Property: &value, Alias: alias, Pos: value.Pos}, nil
 	case Aggregate:
 		return &Projection{Aggregate: &value, Alias: alias, Pos: value.Pos}, nil
-	case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction:
+	case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction, DateShift, DateDiffDays:
 	default:
 		return nil, unsupportedf(ctx, "an expression here", "only variable.property references are supported")
 	}
@@ -1179,6 +1179,9 @@ func readSum(ctx parsing.IOC_AddOrSubtractExpressionContext, term termReader) (E
 		if left, err = arithmetic(operators[i], left, right); err != nil {
 			return nil, err
 		}
+	}
+	if err := refuseBareDuration(left); err != nil {
+		return nil, err
 	}
 	return left, nil
 }
@@ -1247,6 +1250,9 @@ func readSignedTerm(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext, term te
 }
 
 func analyzeTerm(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext) (Expression, error) {
+	if value, ok, err := analyzeDateAtom(ctx, atom, patternCaseReaders()); ok || err != nil {
+		return value, err
+	}
 	if len(ctx.AllOC_PropertyLookup()) == 0 {
 		if parenthesized := atom.OC_ParenthesizedExpression(); parenthesized != nil {
 			return analyzeExpression(parenthesized.OC_Expression())
@@ -1281,6 +1287,10 @@ func analyzeTerm(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing
 // as an operand, and a literal zero on the right of / or %. Properties and
 // parameters are checked once the planner knows their types.
 func arithmetic(operator antlr.Token, left, right Expression) (Expression, error) {
+	at := Position{Line: operator.GetLine(), Column: operator.GetColumn()}
+	if shift, ok, err := dateOperation(operator.GetText(), at, left, right); ok || err != nil {
+		return shift, err
+	}
 	if err := refuseNonNumeric(left); err != nil {
 		return nil, err
 	}
@@ -1304,9 +1314,16 @@ func arithmetic(operator antlr.Token, left, right Expression) (Expression, error
 // concatenate strings with + and SQL would quietly convert them to numbers, so
 // a string is refused rather than given either reading.
 func refuseNonNumeric(value Expression) error {
+	if duration, ok := value.(Duration); ok {
+		return errBareDurationAt(duration.Pos)
+	}
 	literal, ok := value.(Literal)
 	if !ok || literal.Kind == LiteralInteger || literal.Kind == LiteralFloat {
 		return nil
+	}
+	if literal.Temporal != "" {
+		return unsupportedAt(literal.Pos, "arithmetic on a date",
+			"arithmetic takes numbers; add days to a date with a duration, as in date('2026-08-13') + duration({days: 30})")
 	}
 	if literal.Kind == LiteralNull {
 		return unsupportedAt(literal.Pos, "arithmetic on null", "the result would be null on every row")
@@ -2229,7 +2246,8 @@ func analyzeAtomLiteral(ctx parsing.IOC_AtomContext) (operand, error) {
 // the WITH reader name, not as a function of any value.
 const supportedFunctions = "the aggregates count, sum, avg, min, max and collect, coalesce, " +
 	"round, abs, toUpper, toLower, toString, toInteger and toFloat, " +
-	"and date, datetime and localdatetime over a date string"
+	"date and datetime with no argument, date, datetime and localdatetime over a date string, " +
+	"and duration({...}) and duration.inDays(a, b).days in date arithmetic"
 
 // unsupportedFunction refuses a call to a function the subset does not have,
 // naming it: in a statement with several calls, "function calls" alone does
@@ -2420,14 +2438,22 @@ func codePoint(value uint64, digits string) (rune, error) {
 var temporalFunctions = map[string]bool{"date": true, "datetime": true, "localdatetime": true}
 
 // analyzeTemporal reads date('...') and its kin as a date constant. Every
-// other function is still refused, and so is date() with no argument: the
-// current date depends on a clock and a time zone the query does not name.
+// other function is still refused. date() and datetime() with no argument are
+// the start of the query, in the platform's time zone.
 func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand, error) {
 	name := strings.ToLower(identifier(invocation.OC_FunctionName().GetText()))
 	if !temporalFunctions[name] {
 		return operand{}, unsupportedFunction(invocation)
 	}
 	arguments := invocation.AllOC_Expression()
+	if len(arguments) == 0 && invocation.DISTINCT() == nil {
+		if name == "localdatetime" {
+			return operand{}, unsupportedf(invocation, "localdatetime() with no argument",
+				"write datetime() for the start of the query")
+		}
+		// The start of the query, read when the query is planned.
+		return operand{literal: &Literal{Kind: LiteralString, Temporal: name, Now: true, Pos: positionOf(invocation)}}, nil
+	}
 	if len(arguments) != 1 || invocation.DISTINCT() != nil {
 		return operand{}, unsupportedf(invocation, name+"() without one string",
 			"write the date itself, as in %s('2026-08-13')", name)

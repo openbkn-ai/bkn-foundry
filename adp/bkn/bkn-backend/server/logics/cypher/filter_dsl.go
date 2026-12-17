@@ -132,6 +132,14 @@ func walkExpressionColumns(value PlanExpression, visit func(table int, column st
 		walkExpressionColumns(node.Right, visit)
 	case PlanNegative:
 		walkExpressionColumns(node.Operand, visit)
+	case PlanDateShift:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
+	case PlanDateDiff:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
 	case PlanConditionValue:
 		walkPredicateColumns(node.Predicate, visit)
 	}
@@ -390,6 +398,8 @@ func dateValue(value PlanExpression, isDate func(table int, column string) bool)
 	case PlanAggregate:
 		return (node.Function == "MIN" || node.Function == "MAX") && !node.Star && node.Argument == nil &&
 			node.Column != "" && isDate(node.Table, node.Column)
+	case PlanDateShift:
+		return true
 	default:
 		return false
 	}

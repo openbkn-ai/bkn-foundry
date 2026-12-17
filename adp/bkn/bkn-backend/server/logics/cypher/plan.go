@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	dtype "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/data_type"
@@ -283,7 +284,7 @@ func planContainsAggregate(value PlanExpression) bool {
 		return planContainsAggregate(node.Left) || planContainsAggregate(node.Right)
 	case PlanNegative:
 		return planContainsAggregate(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		for _, part := range caseValues(value) {
 			if planContainsAggregate(part) {
 				return true
@@ -463,7 +464,9 @@ func planErrorf(pos Position, format string, args ...any) error {
 type planner struct {
 	schema     *Schema
 	parameters map[string]any
-	plan       *Plan
+	// now is the start of the query; see CompileOptions.Now.
+	now  time.Time
+	plan *Plan
 	// hops records what each relationship of the pattern ended up connecting,
 	// which is what the relationship-uniqueness rule compares.
 	hops []plannedHop
@@ -496,10 +499,18 @@ type CompileOptions struct {
 	// ObjectProperties names, per node variable, the properties a returned
 	// node value carries besides its identity.
 	ObjectProperties map[string][]string
+	// Now is the start of the query, which date() and datetime() with no
+	// argument stand for. It is read once and passed to every part of the
+	// query, so each of them sees the same instant; the current time is used
+	// when it is zero.
+	Now time.Time
 }
 
 // Compile binds a query to a knowledge network and produces its plan.
 func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error) {
+	if options.Now.IsZero() {
+		options.Now = time.Now()
+	}
 	if err := bindRowCounts(query, options.Parameters); err != nil {
 		return nil, err
 	}
@@ -532,6 +543,7 @@ func compilePattern(query *Query, schema *Schema, options CompileOptions) (*Plan
 	p := &planner{
 		schema:     schema,
 		parameters: options.Parameters,
+		now:        options.Now,
 		plan: &Plan{
 			NetworkID: schema.KNID, Branch: schema.Branch,
 			Distinct: query.Distinct, Skip: query.Skip, Limit: query.Limit,
@@ -1137,6 +1149,9 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 // A CASE or coalesce may give a string, so a string literal or parameter is
 // planned as one and compared with it.
 func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredicate, error) {
+	if isDateArithmetic(node.Left) || isDateArithmetic(node.Right) {
+		return p.planDateComparison(node)
+	}
 	sides := [2]Expression{node.Left, node.Right}
 	planned := [2]PlanExpression{}
 	kinds := [2]numberKind{}
@@ -1197,6 +1212,7 @@ func (p *planner) checkAggregateDate(sides [2]Expression, planned [2]PlanExpress
 func (p *planner) planComparedValue(side Expression) (PlanExpression, numberKind, error) {
 	switch node := side.(type) {
 	case Literal:
+		node = p.currentDate(node)
 		if node.Kind == LiteralBoolean {
 			return nil, kindUnknown, planErrorf(node.Pos, "comparing a computed value with %s", node.describe())
 		}
@@ -1308,7 +1324,7 @@ func (p *planner) resolveListParameter(parameter ParameterRef) ([]Literal, error
 // literals and the escaping rules apply to both the same way.
 func (p *planner) resolveValue(value Operand, pos Position) (Literal, error) {
 	if value.Literal != nil {
-		return *value.Literal, nil
+		return p.currentDate(*value.Literal), nil
 	}
 	if value.Parameter == nil {
 		return Literal{}, planErrorf(pos, "a comparison with no value")
@@ -1444,7 +1460,7 @@ func ungroupedColumns(value PlanExpression) []PlanValueColumn {
 		return append(ungroupedColumns(node.Left), ungroupedColumns(node.Right)...)
 	case PlanNegative:
 		return ungroupedColumns(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		var columns []PlanValueColumn
 		for _, condition := range caseConditions(value) {
 			for _, column := range havingColumns(condition) {
@@ -1611,6 +1627,9 @@ const (
 	kindNotNumber
 	// kindNull is a null literal, which only CASE and coalesce take as a value.
 	kindNull
+	// kindDate is what date arithmetic gives: a date or a datetime, which no
+	// arithmetic on numbers takes.
+	kindDate
 )
 
 var integerTypes = map[string]struct{}{
@@ -1652,13 +1671,18 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 		}
 		kind, declared := p.propertyKind(table, node.Property)
 		if kind == kindNotNumber {
+			if isIn(calendarTypes, strings.ToLower(declared)) {
+				return nil, kindUnknown, planErrorf(node.Pos,
+					"arithmetic takes numbers; %s is %s. To move a date by days, write %s + duration({days: 30}), and to count days between two dates, write duration.inDays(a, b).days",
+					node, declared, node)
+			}
 			return nil, kindUnknown, planErrorf(node.Pos,
 				"arithmetic takes numbers; %s is %s", node, declared)
 		}
 		return PlanValueColumn{Table: table, Column: column, Property: node.Property}, kind, nil
 
 	case Literal:
-		return PlanValueLiteral{Value: node, InputPointer: "$.query"}, literalKind(node), nil
+		return PlanValueLiteral{Value: p.currentDate(node), InputPointer: "$.query"}, literalKind(node), nil
 
 	case ParameterRef:
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)
@@ -1680,7 +1704,7 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 		if err != nil {
 			return nil, kindUnknown, err
 		}
-		if kind == kindNotNumber {
+		if kind == kindNotNumber || kind == kindDate {
 			return nil, kindUnknown, planErrorf(node.Pos, "arithmetic takes numbers; this value is not one")
 		}
 		return PlanNegative{Operand: operand}, kind, nil
@@ -1703,6 +1727,19 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 
 	case ScalarFunction:
 		return p.planScalarFunction(node)
+
+	case DateShift:
+		planned, _, err := p.planDateShift(node)
+		if err != nil {
+			return nil, kindUnknown, err
+		}
+		return planned, kindDate, nil
+
+	case DateDiffDays:
+		return p.planDateDiff(node)
+
+	case Duration:
+		return nil, kindUnknown, errBareDurationAt(node.Pos)
 
 	case CarriedValue:
 		kind, known := p.carriedKinds[node.Name]
@@ -1770,6 +1807,11 @@ func (p *planner) planArithmetic(node Arithmetic) (PlanExpression, numberKind, e
 	right, rightKind, err := p.planExpression(node.Right)
 	if err != nil {
 		return nil, kindUnknown, err
+	}
+	if leftKind == kindDate || rightKind == kindDate {
+		return nil, kindUnknown, planErrorf(node.Pos,
+			"arithmetic takes numbers; a date plus a duration is a date. For the days between two dates, "+
+				"write duration.inDays(a, b).days")
 	}
 	if leftKind == kindNotNumber || rightKind == kindNotNumber {
 		// Only CASE and coalesce get here with something else: every other
@@ -2257,7 +2299,7 @@ func (p *planner) planSemiJoin(node SemiJoin) (PlanPredicate, error) {
 	if err != nil {
 		return nil, err
 	}
-	sub, err := Compile(node.Sub, p.schema, CompileOptions{Parameters: p.parameters})
+	sub, err := Compile(node.Sub, p.schema, CompileOptions{Parameters: p.parameters, Now: p.now})
 	if err != nil {
 		return nil, err
 	}

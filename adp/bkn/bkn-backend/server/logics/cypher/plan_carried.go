@@ -66,7 +66,7 @@ func (p *planner) planCarried(node *CarriedStage) error {
 			keys = append(keys, PlanCarriedKey{Table: table, Column: column, Alias: alias})
 		}
 	}
-	sub, err := Compile(&stage, p.schema, CompileOptions{Parameters: p.parameters})
+	sub, err := Compile(&stage, p.schema, CompileOptions{Parameters: p.parameters, Now: p.now})
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func ungroupedCarried(value PlanExpression) []string {
 		return append(ungroupedCarried(node.Left), ungroupedCarried(node.Right)...)
 	case PlanNegative:
 		return ungroupedCarried(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		var names []string
 		for _, part := range caseValues(value) {
 			names = append(names, ungroupedCarried(part)...)
