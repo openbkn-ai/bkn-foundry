@@ -38,6 +38,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/permission"
@@ -239,7 +240,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 				return nil, err
 			}
 		}
-		if err := ValidateIndexConfigKeyFields(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+		if err := ValidateIndexConfigKeyFields(ctx, res, res.IndexConfig); err != nil {
 			return nil, err
 		}
 		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
@@ -1065,7 +1066,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		// Table 或原生 Index 重扫后可能有待修复的索引键，可先保存 Schema 和资源元数据。
 		physicalSchema := res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryIndex
 		if !physicalSchema || updateIndexConfig {
-			if err := ValidateIndexConfigKeyFields(ctx, res.SchemaDefinition, validationIndexConfig); err != nil {
+			if err := ValidateIndexConfigKeyFields(ctx, res, validationIndexConfig); err != nil {
 				return err
 			}
 		}
@@ -2152,17 +2153,43 @@ func fulltextAnalyzerConfigValue(config map[string]any) string {
 }
 
 // ValidateIndexConfigKeyFields 校验资源配置中的主键和增量字段是否仍与当前 schema 一致。
-func ValidateIndexConfigKeyFields(ctx context.Context, schema []*interfaces.Property, indexConfig *interfaces.ResourceIndexConfig) error {
+func ValidateIndexConfigKeyFields(ctx context.Context, res *interfaces.Resource, indexConfig *interfaces.ResourceIndexConfig) error {
 	if indexConfig == nil {
 		return nil
 	}
 
-	schemaFields := make(map[string]*interfaces.Property, len(schema))
-	for _, prop := range schema {
-		if prop != nil {
-			schemaFields[prop.Name] = prop
+	schemaFields := make(map[string]*interfaces.Property, len(res.SchemaDefinition))
+	var columns map[string]interfaces.TableColumnMeta
+	var columnsLoaded bool
+	for _, property := range res.SchemaDefinition {
+		if property == nil {
+			continue
 		}
+		schemaFields[property.Name] = property
+		if res.Category != interfaces.ResourceCategoryTable || property.Type != interfaces.DataType_Decimal ||
+			(!slices.Contains(indexConfig.PrimaryKeyFields, property.Name) && !slices.Contains(indexConfig.IncrementalFields, property.Name)) {
+			continue
+		}
+		if !columnsLoaded {
+			var err error
+			columns, err = table.ColumnMetadata(res)
+			if err != nil {
+				return unsupportedResourceUpdateError(ctx, err.Error())
+			}
+			columnsLoaded = true
+		}
+		prepared := *property
+		prepared.Attributes = maps.Clone(property.Attributes)
+		if _, err := local_index.DecimalIndexSchema([]*interfaces.Property{&prepared}, columns); err != nil {
+			var decimalErr *interfaces.DecimalIndexError
+			if errors.As(err, &decimalErr) && decimalErr.Reason == "missing_precision_scale" {
+				continue
+			}
+			return unsupportedResourceUpdateError(ctx, err.Error())
+		}
+		schemaFields[property.Name] = &prepared
 	}
+
 	primaryKeys := make(map[string]struct{}, len(indexConfig.PrimaryKeyFields))
 	for _, field := range indexConfig.PrimaryKeyFields {
 		prop, exists := schemaFields[field]
@@ -2172,7 +2199,7 @@ func ValidateIndexConfigKeyFields(ctx context.Context, schema []*interfaces.Prop
 		if _, duplicate := primaryKeys[field]; duplicate {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields contains duplicate field %q", field))
 		}
-		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) {
+		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q has unsupported type %q", field, prop.Type))
 		}
 		primaryKeys[field] = struct{}{}
@@ -2187,12 +2214,21 @@ func ValidateIndexConfigKeyFields(ctx context.Context, schema []*interfaces.Prop
 		if _, duplicate := incrementalKeys[field]; duplicate {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields).WithErrorDetails(fmt.Sprintf("incremental_fields contains duplicate field %q", field))
 		}
-		if !interfaces.IndexConfig_IsIncrementalFieldType(prop.Type) {
+		if !interfaces.IndexConfig_IsIncrementalFieldType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields).WithErrorDetails(fmt.Sprintf("incremental_fields field %q has unsupported type %q", field, prop.Type))
 		}
 		incrementalKeys[field] = struct{}{}
 	}
 	return nil
+}
+
+func isIntegerDecimalKey(category string, property *interfaces.Property) bool {
+	if category != interfaces.ResourceCategoryTable || property.Type != interfaces.DataType_Decimal {
+		return false
+	}
+	precision, hasPrecision := property.Attributes["precision"].(int)
+	scale, hasScale := property.Attributes["scale"].(int)
+	return hasPrecision && precision > 0 && hasScale && scale <= 0
 }
 
 func unsupportedResourceUpdateError(ctx context.Context, details string) error {

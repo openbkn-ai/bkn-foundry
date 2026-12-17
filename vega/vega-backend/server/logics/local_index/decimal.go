@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,50 @@ import (
 )
 
 var decimalTypePattern = regexp.MustCompile(`(?i)^\s*(?:decimal|numeric|number|dec|fixed)\s*\(\s*([0-9]+)\s*,\s*(-?[0-9]+)\s*\)(?:\s+unsigned)?\s*$`)
+
+// NormalizeDecimalBuildKey converts an exact source value to the integer key format.
+func NormalizeDecimalBuildKey(field string, value any) (int64, error) {
+	switch typed := value.(type) {
+	case string:
+		value = json.Number(typed)
+	case []byte:
+		value = json.Number(typed)
+	case float32, float64:
+		return 0, interfaces.NewDecimalIndexError(field, "unsafe_integer_input")
+	}
+	if integer, ok := common.NumberAsInt64(value); ok {
+		return integer, nil
+	}
+	text, ok := value.(json.Number)
+	if !ok {
+		return 0, interfaces.NewDecimalIndexError(field, "invalid_value")
+	}
+	number, err := parseDecimalText(field, text.String())
+	if err != nil {
+		return 0, err
+	}
+	if !number.IsInteger() {
+		return 0, interfaces.NewDecimalIndexError(field, "value_out_of_range")
+	}
+	integer := number.BigInt()
+	if !integer.IsInt64() {
+		return 0, interfaces.NewDecimalIndexError(field, "value_out_of_range")
+	}
+	return integer.Int64(), nil
+}
+
+// NormalizeKeyValue normalizes request and checkpoint values for fields admitted as build keys.
+func NormalizeKeyValue(field, dataType string, value any) (any, error) {
+	if dataType == interfaces.DataType_Decimal {
+		switch value.(type) {
+		case json.Number, int64:
+			return NormalizeDecimalBuildKey(field, value)
+		default:
+			return nil, interfaces.NewDecimalIndexError(field, "invalid_value")
+		}
+	}
+	return interfaces.NormalizeIndexKeyValue(value, dataType)
+}
 
 // DecimalIndexConfig 解析元数据，不缩小源端可查询的 DECIMAL 类型范围。
 // 源列元数据优先，其次是 Dataset 的显式属性及历史资源保存的完整原生类型。
@@ -95,8 +140,9 @@ func ValidateDecimalDocument(resource *interfaces.Resource, document map[string]
 }
 
 // EncodeDecimalDocument 在副本中将整数 Decimal 精确编码为 int64；正 scale 保留原值。
+// 已校验的构建键必须是非空的精确整数来源。
 // 任一字段失败时不返回部分文档，也不修改原始 map 或多值数组。
-func EncodeDecimalDocument(resource *interfaces.Resource, document map[string]any) (map[string]any, error) {
+func EncodeDecimalDocument(resource *interfaces.Resource, document map[string]any, keyFields ...string) (map[string]any, error) {
 	result := make(map[string]any, len(document))
 	for name, value := range document {
 		result[name] = value
@@ -109,8 +155,22 @@ func EncodeDecimalDocument(resource *interfaces.Resource, document map[string]an
 		if property.Type != interfaces.DataType_Decimal {
 			continue
 		}
-		value, exists := document[property.Name]
-		if !exists || value == nil {
+		value := document[property.Name]
+		switch typed := value.(type) {
+		case nil, []any:
+			if slices.Contains(keyFields, property.Name) {
+				return nil, interfaces.NewDecimalIndexError(property.Name, "invalid_value")
+			}
+		case float32, float64:
+			if slices.Contains(keyFields, property.Name) {
+				return nil, interfaces.NewDecimalIndexError(property.Name, "unsafe_integer_input")
+			}
+		case []byte:
+			if slices.Contains(keyFields, property.Name) {
+				value = string(typed)
+			}
+		}
+		if value == nil {
 			continue
 		}
 		config, err := DecimalIndexConfig(property, columns[property.OriginalName])
@@ -171,19 +231,9 @@ func encodeDecimalValue(field string, config *interfaces.DecimalIndexConfig, fac
 	default:
 		return nil, interfaces.NewDecimalIndexError(field, "invalid_value")
 	}
-	// 在解析前限制输入与指数，避免恶意声明引起无界十进制展开。
-	if len(text) == 0 || len(text) > 1024 || strings.TrimSpace(text) != text {
-		return nil, interfaces.NewDecimalIndexError(field, "invalid_value")
-	}
-	if index := strings.IndexAny(text, "eE"); index >= 0 {
-		exponent, err := strconv.ParseInt(text[index+1:], 10, 32)
-		if err != nil || exponent < -1024 || exponent > 1024 {
-			return nil, interfaces.NewDecimalIndexError(field, "invalid_value")
-		}
-	}
-	number, err := decimal.NewFromString(text)
+	number, err := parseDecimalText(field, text)
 	if err != nil {
-		return nil, interfaces.NewDecimalIndexError(field, "invalid_value")
+		return nil, err
 	}
 	if scale < -19 {
 		if !number.IsZero() {
@@ -224,6 +274,24 @@ func encodeDecimalValue(field string, config *interfaces.DecimalIndexConfig, fac
 		return nil, interfaces.NewDecimalIndexError(field, "unsafe_scaled_value")
 	}
 	return value, nil
+}
+
+func parseDecimalText(field, text string) (decimal.Decimal, error) {
+	// Limit text length and exponent before performing any power-of-ten expansion.
+	if len(text) == 0 || len(text) > 1024 || strings.TrimSpace(text) != text {
+		return decimal.Zero, interfaces.NewDecimalIndexError(field, "invalid_value")
+	}
+	if index := strings.IndexAny(text, "eE"); index >= 0 {
+		exponent, err := strconv.ParseInt(text[index+1:], 10, 32)
+		if err != nil || exponent < -1024 || exponent > 1024 {
+			return decimal.Zero, interfaces.NewDecimalIndexError(field, "invalid_value")
+		}
+	}
+	number, err := decimal.NewFromString(text)
+	if err != nil {
+		return decimal.Zero, interfaces.NewDecimalIndexError(field, "invalid_value")
+	}
+	return number, nil
 }
 
 // decimalAggregateConfig 解析需要按输入 scale 归一化的聚合定义；其他聚合返回零值。
