@@ -34,6 +34,14 @@ func (s *localSearchImpl) Search(ctx context.Context, req *interfaces.KnSearchLo
 		mergedConfig.ConceptRetrieval.TopK,
 		boolValue(mergedConfig.ConceptRetrieval.SchemaBrief))
 
+	// A search that recalls instances looks the question's terms up before concept recall, so a
+	// question naming a term by another spelling recalls the object type of its standard name;
+	// instance recall reuses the same lookup. search_schema keeps its recall as asked: it is not
+	// expanded, and its terms pool already tells the caller the other spellings.
+	if !req.OnlySchema {
+		ctx = withSpellingLookup(ctx, s.lookupSpellings(ctx, req, mergedConfig.SemanticInstanceRetrieval))
+	}
+
 	// 2. Concept Recall (Schema Recall)
 	conceptResult, err := s.conceptRetrieval(ctx, req, mergedConfig.ConceptRetrieval)
 	if err != nil {

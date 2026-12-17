@@ -82,14 +82,21 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	objectLimit := config.CoarseObjectLimit
 	relationLimit := config.CoarseRelationLimit
 
-	objectReq := s.buildCoarseRecallQuery(req.KnID, req.Query, objectLimit, config.ConceptGroups)
+	// Recall and ranking read the question with the standard names of the terms it spells
+	// otherwise; the extension pools below still read it as asked.
+	recallQuery := conceptRecallQuery(req.Query, spellingLookupFor(ctx, req))
+	if recallQuery != req.Query {
+		s.logger.WithContext(ctx).Infof("[ConceptRetrieval][Groups] recalling with standard names: %q", recallQuery)
+	}
+
+	objectReq := s.buildCoarseRecallQuery(req.KnID, recallQuery, objectLimit, config.ConceptGroups)
 	objectResp, err := s.bknBackend.SearchObjectTypes(ctx, objectReq)
 	if err != nil {
 		s.logger.WithContext(ctx).Errorf("[ConceptRetrieval][Groups] SearchObjectTypes failed: %v", err)
 		return nil, err
 	}
 
-	relationReq := s.buildCoarseRecallQuery(req.KnID, req.Query, relationLimit, config.ConceptGroups)
+	relationReq := s.buildCoarseRecallQuery(req.KnID, recallQuery, relationLimit, config.ConceptGroups)
 	relationResp, err := s.bknBackend.SearchRelationTypes(ctx, relationReq)
 	if err != nil {
 		s.logger.WithContext(ctx).Errorf("[ConceptRetrieval][Groups] SearchRelationTypes failed: %v", err)
@@ -154,7 +161,7 @@ func (s *localSearchImpl) conceptRetrievalByGroups(
 	// endpoint names (buildRelationDocuments), so it does not need property metadata.
 	// Defer the per-object ontology-query schema lookup until after selection to keep
 	// authorization cost bounded by the response rather than the coarse candidate pool.
-	rankedRelations := s.rankConcepts(ctx, req.Query, objects, relations,
+	rankedRelations := s.rankConcepts(ctx, recallQuery, objects, relations,
 		config.TopK, req.EnableRerank, req.RerankModel, config.ObjectRerankCandidateLimit)
 	// A fallback path answers through its primary relation, so the two are paired here, after the
 	// TopK cut: a recalled fallback brings its primary in, and a recalled primary brings its

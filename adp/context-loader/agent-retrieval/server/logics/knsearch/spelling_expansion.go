@@ -34,6 +34,12 @@ import (
 // spelling queries and the question's own full-text query are fused as one channel, so expanding a
 // question never lets one object type outscore the others by the number of queries it received.
 //
+// Instance recall only searches the object types concept recall chose, and concept recall reads
+// the question's words: a question that says PO, or only PO, chose no purchase order type and the
+// spellings had nowhere to go. So a search that recalls instances looks the terms up first, and
+// concept recall also searches the standard name of each term the question spells otherwise
+// (conceptRecallQuery). The same lookup then plans the spellings; it is made once per search.
+//
 // Without a source, with expansion switched off, with enable_rrf_fusion=false, or when the question
 // mentions no term, nothing here runs and recall sends the queries it always sent.
 //
@@ -101,32 +107,60 @@ func normalizeSpellingOperation(op string) string {
 	}
 }
 
-// planSpellings asks the spelling sources which terms the question mentions and chooses the
-// spellings to search. It returns nil when there is nothing to expand: no source, expansion off,
-// no object type a spelling query could reach, a source that failed, or no term in the question.
-func (s *localSearchImpl) planSpellings(
-	ctx context.Context,
-	req *interfaces.KnSearchLocalRequest,
-	objectTypes []*interfaces.KnSearchObjectType,
-	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
-) *spellingPlan {
+// spellingLookup is what the spelling sources said about one question. A search looks the
+// question up once and uses the answer twice: concept recall searches the standard names of the
+// terms it mentions, and instance recall searches all their spellings.
+type spellingLookup struct {
+	knID   string
+	query  string
+	groups []spellingsource.Group
+	took   time.Duration
+}
+
+type spellingLookupKey struct{}
+
+// withSpellingLookup carries a lookup to the steps of the search that asked for it.
+func withSpellingLookup(ctx context.Context, lk *spellingLookup) context.Context {
+	if lk == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, spellingLookupKey{}, lk)
+}
+
+// spellingLookupFor returns the lookup made for this request, or nil. A lookup made for another
+// question - an outer search sharing the context - is not this request's.
+func spellingLookupFor(ctx context.Context, req *interfaces.KnSearchLocalRequest) *spellingLookup {
+	lk, _ := ctx.Value(spellingLookupKey{}).(*spellingLookup)
+	if lk == nil || req == nil || lk.knID != req.KnID || lk.query != req.Query {
+		return nil
+	}
+	return lk
+}
+
+// spellingExpansionOn reports whether a request may be expanded at all.
+func spellingExpansionOn(req *interfaces.KnSearchLocalRequest, config *interfaces.KnSearchSemanticInstanceRetrievalConfig) bool {
 	if config == nil || !boolValue(config.SpellingExpansion) || !boolValue(config.EnableRRFFusion) {
 		// The single-query escape hatch has no channels to fuse a spelling query with.
-		return nil
+		return false
 	}
-	providers := spellingsource.Active()
-	if len(providers) == 0 || strings.TrimSpace(req.Query) == "" {
-		return nil
-	}
-	if !anyMatchField(objectTypes) {
-		return nil
-	}
+	return len(spellingsource.Active()) > 0 && strings.TrimSpace(req.Query) != ""
+}
 
+// lookupSpellings asks the spelling sources which terms the question mentions. It returns nil
+// when expansion cannot run for the request; a source that fails is left out, not fatal.
+func (s *localSearchImpl) lookupSpellings(
+	ctx context.Context,
+	req *interfaces.KnSearchLocalRequest,
+	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
+) *spellingLookup {
+	if !spellingExpansionOn(req, config) {
+		return nil
+	}
 	started := time.Now()
 	lookupCtx, cancel := context.WithTimeout(ctx, s.spellingLookupTimeout())
 	defer cancel()
 	var groups []spellingsource.Group
-	for _, p := range providers {
+	for _, p := range spellingsource.Active() {
 		found, err := p.Source.Groups(lookupCtx, spellingsource.Request{KnID: req.KnID, Query: req.Query})
 		if err != nil {
 			s.logger.WithContext(ctx).Warnf("[SpellingExpansion] source %s unavailable, not expanding with it: %v", p.Key, err)
@@ -134,7 +168,56 @@ func (s *localSearchImpl) planSpellings(
 		}
 		groups = append(groups, found...)
 	}
-	lookup := time.Since(started)
+	return &spellingLookup{knID: req.KnID, query: req.Query, groups: groups, took: time.Since(started)}
+}
+
+// conceptRecallQuery is the question concept recall searches with. A question that names a term
+// by another spelling (PO for 采购订单) finds the object type only when the type's name or comment
+// happens to use that spelling, so the standard name of each such term is added to the question.
+// A question that already holds every standard name is searched exactly as asked.
+func conceptRecallQuery(query string, lk *spellingLookup) string {
+	if lk == nil {
+		return query
+	}
+	asked := spellingKey(query)
+	seen := map[string]bool{}
+	var standards []string
+	for _, g := range lk.groups {
+		standard := strings.TrimSpace(g.Standard)
+		key := spellingKey(standard)
+		if key == "" || seen[key] || strings.Contains(asked, key) {
+			continue
+		}
+		seen[key] = true
+		standards = append(standards, standard)
+	}
+	if len(standards) == 0 {
+		return query
+	}
+	return query + " " + strings.Join(standards, " ")
+}
+
+// planSpellings chooses the spellings to search, from the lookup the search already made or, for
+// a caller that made none, from its own. It returns nil when there is nothing to expand: no
+// source, expansion off, no object type a spelling query could reach, a source that failed, or no
+// term in the question.
+func (s *localSearchImpl) planSpellings(
+	ctx context.Context,
+	req *interfaces.KnSearchLocalRequest,
+	objectTypes []*interfaces.KnSearchObjectType,
+	config *interfaces.KnSearchSemanticInstanceRetrievalConfig,
+) *spellingPlan {
+	if !spellingExpansionOn(req, config) || !anyMatchField(objectTypes) {
+		return nil
+	}
+	lk := spellingLookupFor(ctx, req)
+	if lk == nil {
+		lk = s.lookupSpellings(ctx, req, config)
+	}
+	if lk == nil {
+		return nil
+	}
+	groups, lookup := lk.groups, lk.took
 
 	perGroup := config.MaxSpellingsPerGroup
 	if perGroup <= 0 {
