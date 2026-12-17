@@ -68,7 +68,7 @@ paths:
           或查询的 `WHERE` 再要求，否则留下来的行会被重新删掉，这类查询一律拒绝而不是照做。
         - **WHERE**：`=` `<>` `<` `>` `<=` `>=`（不等于写 `<>`，`!=` 也接受，按 `<>` 处理），
           两边可以都是属性（`o.shipped < o.ordered`、`a.code = b.code`；模型声明为字符串和数字的属性不能互比），
-          日期写 `date('2026-08-13')` / `datetime(...)`，只能和日期类属性比较；`IN [...]`、`IS NULL` / `IS NOT NULL`，
+          日期写 `date('2026-08-13')` / `datetime(...)`，只能和日期类属性比较；日期运算：`date + duration({days: 30})`、`date - duration({weeks: 1, hours: 12})`（单位 weeks、days、hours、minutes、seconds，数量是整数常量或数值参数）和 `duration.inDays(a, b).days`（整数，b 较晚时为正，不足一天的部分舍去，可用在任何能写数字的地方，包括 avg(...)）；`date()`、`datetime()` 不带参数时取查询开始的时刻，按平台时区；月和年会被拒绝：请换算成天（日期加裸数字要写成 `n.d + duration({days: 30})`，数量不能带小数，写 `{days: 1, hours: 12}`，`duration.inDays` 的两个参数必须是日期，不带 `.days` 的 duration 不能返回）；`IN [...]`、`IS NULL` / `IS NOT NULL`，
           `STARTS WITH` / `ENDS WITH` / `CONTAINS`，用 `AND` / `OR` / `NOT` 组合，可加括号。
           值可写 `$name` 参数；`IN $list` 可把整个列表作为一个参数传入。
           `($x IS NULL OR a.p = $x)` 是可选条件：`$x` 有值时按它过滤，传 null 或不传时条件不生效，
@@ -155,7 +155,7 @@ paths:
         JSON 字段默认如此）：可以返回它，但在 WHERE 或内联属性里按它过滤会在读数据前返回 400 `Unsupported` 并点名该属性。
 
         **不支持**（会被拒绝，报错指名是哪个语法与位置）：
-        变长路径 `[:R*1..3]`、`XOR`、`date()` / `datetime()` / `localdatetime()`、`coalesce()`、上面的标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用、`^` 乘方、写操作（`CREATE` / `MERGE` / `DELETE` /
+        变长路径 `[:R*1..3]`、`XOR`、除 `date()` / `datetime()` / `localdatetime()`、`duration()`（只用于日期运算）、`coalesce()`、上面的标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用、`^` 乘方、写操作（`CREATE` / `MERGE` / `DELETE` /
         `SET` / `REMOVE`）。
 
         **行数**：不写 `LIMIT` 默认返回 1000 行；`LIMIT` 不得超过 10000。

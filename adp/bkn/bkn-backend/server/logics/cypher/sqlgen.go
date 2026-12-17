@@ -272,6 +272,10 @@ func (g *generator) expression(value PlanExpression) string {
 			arguments[i] = g.expression(argument)
 		}
 		return scalarFunctionSQL(node.Name, arguments)
+	case PlanDateShift:
+		return g.dateShiftSQL(node)
+	case PlanDateDiff:
+		return g.dateDiffSQL(node)
 	case PlanNegative:
 		if column, ok := node.Operand.(PlanValueColumn); ok {
 			return "-" + g.column(column.Table, column.Column)

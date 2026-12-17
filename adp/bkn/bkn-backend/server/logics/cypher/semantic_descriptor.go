@@ -168,7 +168,7 @@ func semanticExpressionKind(value PlanExpression) string {
 		return semanticCase
 	case PlanCoalesce:
 		return semanticCoalesce
-	case PlanScalarFunction:
+	case PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		return semanticFunction
 	case PlanCarriedValue:
 		return semanticCarried
@@ -525,7 +525,7 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 			walk(node.Right)
 		case PlanNegative:
 			walk(node.Operand)
-		case PlanCase, PlanCoalesce, PlanScalarFunction:
+		case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 			for _, condition := range caseConditions(value) {
 				walkPredicate(condition)
 			}
@@ -559,7 +559,7 @@ func semanticExpressionValues(value PlanExpression) ([]string, []string) {
 		return append(leftHashes, rightHashes...), append(leftPointers, rightPointers...)
 	case PlanNegative:
 		return semanticExpressionValues(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		// A branch's condition records its values as any condition does;
 		// what the branches give is hashed here.
 		var hashes, pointers []string

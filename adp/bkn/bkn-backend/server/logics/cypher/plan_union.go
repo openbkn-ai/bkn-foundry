@@ -67,7 +67,7 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 		if i > 0 {
 			part = namesForRepeatedColumns(part, node.Parts[0])
 		}
-		sub, err := Compile(part, schema, CompileOptions{Parameters: options.Parameters})
+		sub, err := Compile(part, schema, CompileOptions{Parameters: options.Parameters, Now: options.Now})
 		if err != nil {
 			return nil, err
 		}

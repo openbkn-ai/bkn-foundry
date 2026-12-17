@@ -217,7 +217,7 @@ func (p *planner) planGraphValue(value GraphExpression) (PlanGraph, error) {
 			}
 			return PlanGraphConstant{Value: literal, InputPointer: parameterInputPointer(node.Parameter.Name)}, nil
 		}
-		return PlanGraphConstant{Value: *node.Literal, InputPointer: "$.query"}, nil
+		return PlanGraphConstant{Value: p.currentDate(*node.Literal), InputPointer: "$.query"}, nil
 
 	case GraphMap:
 		planned := PlanGraphMap{Keys: node.Keys}

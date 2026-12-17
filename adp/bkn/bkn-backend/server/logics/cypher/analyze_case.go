@@ -197,6 +197,10 @@ func caseParts(value Expression) ([]Predicate, []Expression, bool) {
 		return nil, node.Arguments, true
 	case ScalarFunction:
 		return nil, node.Arguments, true
+	case DateShift:
+		return nil, []Expression{node.Date}, true
+	case DateDiffDays:
+		return nil, []Expression{node.From, node.To}, true
 	default:
 		return nil, nil, false
 	}

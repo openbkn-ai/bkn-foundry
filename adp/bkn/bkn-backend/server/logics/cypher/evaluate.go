@@ -516,6 +516,10 @@ func evaluateExpression(value PlanExpression, s scope) (any, error) {
 			return nil, err
 		}
 		return computeArithmetic(node.Operator, left, right)
+	case PlanDateShift:
+		return evaluateDateShift(node, s)
+	case PlanDateDiff:
+		return evaluateDateDiff(node, s)
 	case PlanConditionValue:
 		t, err := evaluatePredicate(node.Predicate, s)
 		if err != nil {

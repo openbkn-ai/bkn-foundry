@@ -392,6 +392,9 @@ func (s *cypherQueryService) compile(ctx context.Context, query interfaces.Cyphe
 
 	plan, err := Compile(analyzed, schema, CompileOptions{
 		Parameters: query.Parameters, ObjectProperties: query.ObjectProperties,
+		// One reading of the clock for the whole query, so date() is the same
+		// instant wherever it is written and on whichever path answers.
+		Now: s.clock(),
 	})
 	if err != nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).

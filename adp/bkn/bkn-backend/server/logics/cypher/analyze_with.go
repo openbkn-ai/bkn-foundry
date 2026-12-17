@@ -707,6 +707,9 @@ func (w withScope) expression(ctx parsing.IOC_ExpressionContext) (Expression, er
 // result is how anything after it reads one.
 func (w withScope) term(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext) (Expression, error) {
 	lookups := ctx.AllOC_PropertyLookup()
+	if value, ok, err := analyzeDateAtom(ctx, atom, caseReaders{value: w.expression, condition: w.caseCondition}); ok || err != nil {
+		return value, err
+	}
 	if variable := atom.OC_Variable(); variable != nil {
 		name := identifier(variable.GetText())
 		entry, known := w[name]

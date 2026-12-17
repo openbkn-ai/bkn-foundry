@@ -65,6 +65,26 @@
       "name": "a relationship without a type only counts neighbours",
       "zh": "不写关系类的[^。]{0,40}只能用来数邻居",
       "en": "relationship without a type[^.]{0,60}only to count neighbours"
+    },
+    {
+      "name": "a date moves by a duration, written date + duration({days: 30})",
+      "zh": "\\+ duration\\(\\{days: 30\\}\\)",
+      "en": "\\+ duration\\(\\{days: 30\\}\\)"
+    },
+    {
+      "name": "duration.inDays(a, b).days is whole days, a partial day dropped",
+      "zh": "duration\\.inDays\\(a, b\\)\\.days[^。]{0,100}不足一天",
+      "en": "duration\\.inDays\\(a, b\\)\\.days[^.]{0,200}partial day"
+    },
+    {
+      "name": "date() and datetime() with no argument are the start of the query in the platform time zone",
+      "zh": "date\\(\\)[^。]{0,30}datetime\\(\\)[^。]{0,20}不带参数[^。]{0,60}平台时区",
+      "en": "date\\(\\)`? and `?datetime\\(\\)`? with no argument[^.]{0,120}start of the query[^.]{0,80}platform time zone"
+    },
+    {
+      "name": "months and years are refused in a duration, convert to days",
+      "zh": "月和年[^。]{0,40}换算成天",
+      "en": "months and years[^.]{0,80}convert to days"
     }
   ]
 }
