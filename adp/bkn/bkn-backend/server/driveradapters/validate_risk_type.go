@@ -76,11 +76,11 @@ func ValidateRiskType(ctx context.Context, riskType *interfaces.RiskType) error 
 		return err
 	}
 
-	riskType.RTName = strings.TrimSpace(riskType.RTName)
 	err = validateObjectName(ctx, riskType.RTName, interfaces.MODULE_TYPE_RISK_TYPE)
 	if err != nil {
 		return err
 	}
+	riskType.RTName = strings.TrimSpace(riskType.RTName)
 
 	if err = ValidateTags(ctx, riskType.Tags); err != nil {
 		return err

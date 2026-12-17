@@ -70,10 +70,10 @@ func ValidateValueType(ctx context.Context, vt *interfaces.ValueType) error {
 	if err := validateID(ctx, vt.VTID); err != nil {
 		return err
 	}
-	vt.VTName = strings.TrimSpace(vt.VTName)
 	if err := validateObjectName(ctx, vt.VTName, interfaces.MODULE_TYPE_VALUE_TYPE); err != nil {
 		return err
 	}
+	vt.VTName = strings.TrimSpace(vt.VTName)
 	if err := ValidateTags(ctx, vt.Tags); err != nil {
 		return err
 	}

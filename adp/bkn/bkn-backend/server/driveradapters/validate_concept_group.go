@@ -25,11 +25,11 @@ func ValidateConceptGroup(ctx context.Context, cg *interfaces.ConceptGroup) erro
 
 	// Validate the name.
 	// Trim surrounding whitespace from the name.
-	cg.CGName = strings.TrimSpace(cg.CGName)
 	err = validateObjectName(ctx, cg.CGName, interfaces.MODULE_TYPE_CONCEPT_GROUP)
 	if err != nil {
 		return err
 	}
+	cg.CGName = strings.TrimSpace(cg.CGName)
 
 	// Validate tags when provided.
 	err = ValidateTags(ctx, cg.Tags)

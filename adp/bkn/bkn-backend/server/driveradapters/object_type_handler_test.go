@@ -100,6 +100,7 @@ func Test_ObjectTypeRestHandler_CreateObjectTypes(t *testing.T) {
 			kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
 			ots.EXPECT().CreateObjectTypes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]string{"ot1"}, nil)
 
+			objectType.OTName = "北美工厂 (Line 1)"
 			reqParamByte, _ := jsoncodec.Marshal(requestData)
 			req := httptest.NewRequest(http.MethodPost, url, bytes.NewReader(reqParamByte))
 			req.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)
@@ -107,6 +108,26 @@ func Test_ObjectTypeRestHandler_CreateObjectTypes(t *testing.T) {
 			engine.ServeHTTP(w, req)
 
 			So(w.Result().StatusCode, ShouldEqual, http.StatusCreated)
+		})
+
+		Convey("Rejects names containing line breaks or control characters before creation", func() {
+			for _, name := range []string{"Line1\nLine2", "Line1\r\nLine2", "Line1\rLine2", "Line1\n", "Line1\u2028Line2", "Line1\x00Line2"} {
+				for _, mode := range []string{"true", "false"} {
+					kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return(knID, true, nil)
+					objectType.OTName = name
+					reqParamByte, err := jsoncodec.Marshal(requestData)
+					So(err, ShouldBeNil)
+					req := httptest.NewRequest(http.MethodPost, url+"?strict_mode="+mode, bytes.NewReader(reqParamByte))
+					req.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)
+					req.Header.Set(i18n.AcceptLanguageHeader, "en-US")
+					w := httptest.NewRecorder()
+					engine.ServeHTTP(w, req)
+
+					So(w.Code, ShouldEqual, http.StatusBadRequest)
+					So(w.Body.String(), ShouldContainSubstring, berrors.BknBackend_InvalidParameter_RequestBody)
+					So(w.Body.String(), ShouldContainSubstring, "Resource names cannot contain line breaks or control characters.")
+				}
+			}
 		})
 
 		Convey("Failed CreateObjectTypes ShouldBind Error\n", func() {
