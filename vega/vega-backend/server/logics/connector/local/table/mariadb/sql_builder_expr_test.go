@@ -110,6 +110,26 @@ func TestComparisonToSql(t *testing.T) {
 	assert.Nil(t, args)
 }
 
+func TestTemporalLiteralToSql(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, statement, argument string
+	}{
+		{"date", "2025-01-01", "(`created_at` >= CAST(? AS DATE))", "2025-01-01"},
+		{"timestamp", "2025-01-01T12:34:56.123456", "(`created_at` >= CAST(? AS DATETIME(6)))", "2025-01-01 12:34:56.123456"},
+		{"timestamp beyond native precision", "2025-01-01T12:34:56.123456780", "(`created_at` >= CAST(? AS DATETIME(6)))", "2025-01-01 12:34:56.123456780"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, args, err := render(&sb.GtOrEq{
+				Left:  &sb.Column{Name: "created_at"},
+				Right: &sb.TemporalLiteral{Value: tc.value},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.statement, text)
+			assert.Equal(t, []any{tc.argument}, args)
+		})
+	}
+}
+
 func TestAndToSql(t *testing.T) {
 	text, args, err := render((&sb.And{&sb.Eq{Left: &sb.Column{Name: "a"}, Right: &sb.Param{Value: 1}}, &sb.Or{&sb.Eq{Left: &sb.Column{Name: "b"}, Right: &sb.Param{Value: 2}}, &sb.Eq{Left: &sb.Column{Name: "c"}, Right: &sb.Param{Value: 3}}}}))
 	require.NoError(t, err)

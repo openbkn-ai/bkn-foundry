@@ -22,23 +22,38 @@ var (
 	timePattern          = regexp.MustCompile(`^\d{2}:\d{2}:\d{2}(\.\d{1,9})?$`)
 )
 
-// ValidateTemporalPrecision 限制公开 datetime/time 输入最多 9 位小数秒，不做静默截断。
-// 数字时间戳的整数性由格式解析器检查，time.Time 仅存在于服务内部。
+// ValidateTemporalPrecision 限制公开 datetime、timestamp 和 time 输入最多 9 位小数秒。
+// 旧版 timestamp 的 epoch 毫秒值由连接器处理，time.Time 仅存在于服务内部。
 func ValidateTemporalPrecision(fieldType string, value any) error {
-	if fieldType != interfaces.DataType_Datetime && fieldType != interfaces.DataType_Time {
+	switch fieldType {
+	case interfaces.DataType_Datetime, interfaces.DataType_Timestamp, interfaces.DataType_Time:
+	default:
 		return nil
 	}
 	switch typed := value.(type) {
 	case string:
-		if dot := strings.IndexByte(typed, '.'); dot >= 0 {
-			end := dot + 1
-			for end < len(typed) && typed[end] >= '0' && typed[end] <= '9' {
-				end++
+		if fieldType == interfaces.DataType_Timestamp {
+			// 旧版 TIMESTAMP 的 epoch 毫秒字符串也可能包含小数点。
+			if common.ISODatetimeFractionDigits(typed) > 9 {
+				return interfaces.NewTemporalFormatError(9)
 			}
-			if end-dot-1 > 9 {
-				return interfaces.NewConditionBuildError("invalid %s value %q; supports at most 9 fractional digits", fieldType, typed)
-			}
+			return nil
 		}
+		dot := strings.IndexAny(typed, ".,")
+		if dot < 0 {
+			return nil
+		}
+		end := dot + 1
+		for end < len(typed) && typed[end] >= '0' && typed[end] <= '9' {
+			end++
+		}
+		if end-dot-1 <= 9 {
+			return nil
+		}
+		if fieldType == interfaces.DataType_Time {
+			return interfaces.NewConditionBuildError("invalid %s value %q; supports at most 9 fractional digits", fieldType, typed)
+		}
+		return interfaces.NewTemporalFormatError(9)
 	case []any:
 		for _, item := range typed {
 			if err := ValidateTemporalPrecision(fieldType, item); err != nil {
@@ -84,11 +99,12 @@ func ParseTemporalValue(fieldType string, value any, timeZone string) (any, erro
 				}
 			}
 		}
-		format := "YYYY-MM-DD"
 		if fieldType == interfaces.DataType_Time {
-			format = "HH:mm:ss[.fraction]"
+			return nil, interfaces.NewConditionBuildError("invalid time value %v; supported format: HH:mm:ss[.fraction]", value)
 		}
-		return nil, interfaces.NewConditionBuildError("invalid %s value %v; supported format: %s", fieldType, value, format)
+		return nil, &interfaces.TemporalFormatError{
+			ConditionBuildError: interfaces.NewConditionBuildError("invalid date value %v; supported format: YYYY-MM-DD", value),
+		}
 	default:
 		return nil, fmt.Errorf("unsupported temporal type %q", fieldType)
 	}
@@ -129,14 +145,16 @@ func parseDatetimeValue(value any, timeZone string) (time.Time, error) {
 	} else if millis, ok := common.NumberAsInt64(value); ok {
 		return time.UnixMilli(millis).In(location), nil
 	}
-	return time.Time{}, interfaces.NewConditionBuildError("invalid datetime value %v; supported formats: RFC3339, YYYY-MM-DD[ T]HH:mm:ss[.fraction], or integer epoch milliseconds", value)
+	return time.Time{}, &interfaces.TemporalFormatError{
+		ConditionBuildError: interfaces.NewConditionBuildError("invalid datetime value %v; supported formats: RFC3339, YYYY-MM-DD[ T]HH:mm:ss[.fraction], or integer epoch milliseconds", value),
+	}
 }
 
 // normalizeTemporalCondition 创建运行时副本，原始配置及数组元素保持不变。
 // before/current 使用相对日历参数，字段比较不包含时间字面值。
 func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string]*interfaces.Property) (*interfaces.FilterCondCfg, error) {
 	field := fields[cfg.Field]
-	if field == nil || (field.Type != interfaces.DataType_Date && field.Type != interfaces.DataType_Datetime && field.Type != interfaces.DataType_Time) || cfg.ValueFrom != interfaces.ValueFrom_Const {
+	if field == nil || !interfaces.DataType_IsDate(field.Type) || cfg.ValueFrom != interfaces.ValueFrom_Const {
 		return cfg, nil
 	}
 	switch cfg.Operation {
@@ -144,6 +162,12 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 		OperationGt, OperationGt2, OperationGte, OperationGte2, OperationLt, OperationLt2, OperationLte, OperationLte2,
 		OperationIn, OperationNotIn, OperationRange, OperationOutRange, OperationBetween:
 	default:
+		return cfg, nil
+	}
+	if field.Type == interfaces.DataType_Timestamp {
+		if err := ValidateTemporalPrecision(field.Type, cfg.Value); err != nil {
+			return nil, err
+		}
 		return cfg, nil
 	}
 	copy := *cfg
@@ -181,6 +205,15 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 
 // HavingTemporalField 返回 min/max 保留的时间类型；计数等聚合结果仍为数值。
 func HavingTemporalField(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) *interfaces.Property {
+	field := havingDateField(params, fields)
+	if field != nil && field.Type == interfaces.DataType_Timestamp {
+		// TIMESTAMP 沿用连接器的绑定规则。
+		return nil
+	}
+	return field
+}
+
+func havingDateField(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) *interfaces.Property {
 	if params.Having == nil || params.Aggregation == nil || params.Having.Field == "count(*)" {
 		return nil
 	}
@@ -188,9 +221,7 @@ func HavingTemporalField(params *interfaces.ResourceDataQueryParams, fields map[
 		return nil
 	}
 	field := fields[params.Aggregation.Property]
-	if field == nil || (field.Type != interfaces.DataType_Date &&
-		field.Type != interfaces.DataType_Datetime &&
-		field.Type != interfaces.DataType_Time) {
+	if field == nil || !interfaces.DataType_IsDate(field.Type) {
 		return nil
 	}
 	return field
@@ -198,9 +229,12 @@ func HavingTemporalField(params *interfaces.ResourceDataQueryParams, fields map[
 
 // ValidateHavingTemporalValues 在查询前校验时间聚合条件的完整输入契约，不修改原始参数。
 func ValidateHavingTemporalValues(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) error {
-	field := HavingTemporalField(params, fields)
+	field := havingDateField(params, fields)
 	if field == nil {
 		return nil
+	}
+	if field.Type == interfaces.DataType_Timestamp {
+		return ValidateTemporalPrecision(field.Type, params.Having.Value)
 	}
 	values := []any{params.Having.Value}
 	switch array := params.Having.Value.(type) {

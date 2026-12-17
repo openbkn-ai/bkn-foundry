@@ -777,6 +777,24 @@ func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
 		assert.Equal(t, int64(1), *result.TotalCount)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+	for _, code := range []string{"22007", "22008"} {
+		t.Run(code+" maps date errors from the query", func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			connector := &PostgresqlConnector{db: db, connected: true}
+			cause := &pq.Error{Code: pqerror.Code(code), Message: "private source SQL and values"}
+			const value = "2025-01-01T12:34:56.123456789"
+			mock.ExpectQuery("SELECT CAST($1 AS TIMESTAMP)").WithArgs(value).WillReturnError(cause)
+			result, err := connector.ExecuteSQLBuilder(t.Context(), sb.Select(&sb.TemporalLiteral{Value: value}))
+			assert.Nil(t, result)
+			var failure *interfaces.TemporalFormatError
+			require.ErrorAs(t, err, &failure)
+			assert.ErrorIs(t, err, cause)
+			assert.NotContains(t, failure.Error(), "private")
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 	for _, code := range []string{"42601", "42703", "42803", "42804", "42883", "22P02", "22003", "22021", "08006"} {
 		t.Run(code, func(t *testing.T) {
 			db, mock, err := sqlmock.New()

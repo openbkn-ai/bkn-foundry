@@ -69,6 +69,16 @@ type Literal struct {
 	Value any
 }
 
+// TemporalLiteral 是绑定到日历列的无时区日期值，由目标方言按时间类型生成。
+// Value 使用 YYYY-MM-DD 或带 T 分隔符的本地日期时间，最多保留九位小数秒。
+// SourceType 为来源 schema 中的原生列类型，缺失时为空。
+// Original 保留原始字符串字面量或参数，供方言沿用原生时区转换。
+type TemporalLiteral struct {
+	Value      string
+	SourceType string
+	Original   SqlNode
+}
+
 // Param 是单个绑定值，nil 表示 SQL NULL。Value 不作为 SQL 文本解析，
 // 也不将其中的 SqlNode 当作子表达式展开。数值保留输入精度，不统一转为 float64。
 type Param struct {
@@ -232,6 +242,8 @@ func (*Column) sqlNode() {}
 func (*Param) sqlNode() {}
 
 func (*Literal) sqlNode() {}
+
+func (*TemporalLiteral) sqlNode() {}
 
 func (*Star) sqlNode() {}
 

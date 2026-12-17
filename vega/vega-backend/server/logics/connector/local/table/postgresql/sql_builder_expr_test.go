@@ -17,6 +17,36 @@ import (
 
 // TestToSql 检查 PG 目标生成的标识符、绑定编号、类型、子句及拒绝边界。
 func TestToSql(t *testing.T) {
+	t.Run("temporal predicate values are explicitly typed and bound", func(t *testing.T) {
+		column := &sb.Column{Name: "created_at"}
+		query := sb.Select(column).From(&sb.Table{SourceIdentifier: `"orders"`}).Where(&sb.Between{
+			Expr:  column,
+			Lower: &sb.TemporalLiteral{Value: "2025-01-01"},
+			Upper: &sb.TemporalLiteral{Value: "2025-01-01T12:34:56.123456780", SourceType: "timestamp(3)"},
+		})
+		text, args, err := ToSql(query)
+		require.NoError(t, err)
+		assert.Equal(t, `SELECT "created_at" FROM "orders" WHERE ("created_at" BETWEEN CAST($1 AS DATE) AND CAST($2 AS TIMESTAMP))`, text)
+		assert.Equal(t, []any{"2025-01-01", "2025-01-01T12:34:56.123456780"}, args)
+	})
+	t.Run("zoned source keeps the original operand", func(t *testing.T) {
+		for _, nativeType := range []string{"timestamptz", "TIMESTAMP(6) WITH TIME ZONE"} {
+			t.Run(nativeType, func(t *testing.T) {
+				column := &sb.Column{Name: "created_at"}
+				original := " 2025-01-01 12:34:56.123456780 "
+				query := sb.Select(column).From(&sb.Table{SourceIdentifier: `"orders"`}).Where(&sb.GtOrEq{
+					Left: column,
+					Right: &sb.TemporalLiteral{
+						Value: "2025-01-01T12:34:56.123456780", SourceType: nativeType, Original: &sb.Param{Value: original},
+					},
+				})
+				text, args, err := ToSql(query)
+				require.NoError(t, err)
+				assert.Equal(t, `SELECT "created_at" FROM "orders" WHERE ("created_at" >= $1)`, text)
+				assert.Equal(t, []any{original}, args)
+			})
+		}
+	})
 	t.Run("union relations preserve quantifiers values and whole query paging", func(t *testing.T) {
 		for _, all := range []bool{false, true} {
 			left := sb.Select(&sb.Alias{Expr: &sb.Param{Value: json.Number("12.30")}, Name: "amount"}, &sb.Alias{Expr: &sb.Param{Value: []byte{0, 255}}, Name: "payload"}, &sb.Alias{Expr: &sb.Param{}, Name: "optional"}).From(&sb.Table{SourceIdentifier: `"current"`})

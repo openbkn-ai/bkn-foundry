@@ -4,7 +4,11 @@
 
 package common
 
-import "time"
+import (
+	"regexp"
+	"strings"
+	"time"
+)
 
 const (
 	// RFC3339FixedNanosLayout 固定输出 9 位小数秒，避免日期范围解析补齐缺失精度。
@@ -22,3 +26,13 @@ const (
 	// ISO8601Datetime100nsLayout 表示 T 分隔的无时区日期时间，保留最多 7 位小数秒。
 	ISO8601Datetime100nsLayout = "2006-01-02T15:04:05.9999999"
 )
+
+var isoDatetimeFractionPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}[.,]([0-9]+)`)
+
+// ISODatetimeFractionDigits 统计 ISO 日期时间的小数秒位数，保留尾零的计数。
+func ISODatetimeFractionDigits(value string) int {
+	if match := isoDatetimeFractionPattern.FindStringSubmatch(strings.TrimSpace(value)); match != nil {
+		return len(match[1])
+	}
+	return 0
+}

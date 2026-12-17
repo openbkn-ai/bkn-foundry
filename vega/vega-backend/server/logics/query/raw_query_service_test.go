@@ -2024,6 +2024,78 @@ func mysqlRawCursorRows(t *testing.T, cf *vmock.MockConnectorFactory, statement 
 }
 
 func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
+	t.Run("date predicates keep the same bound values for count and page", func(t *testing.T) {
+		svc, rs, cs, cf := mysqlRawServices(t)
+		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mocks := nativeSQLConnectorMocks(t, cf, "mysql", 2)
+		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST(? AS DATE) AND CAST(? AS DATETIME(6)))"
+		mocks[0].ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM ("+base+") AS `_raw_query_total`").
+			WithArgs("2025-01-01", "2025-12-31 23:59:59.123456789").
+			WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(2)).RowsWillBeClosed()
+		mocks[0].ExpectClose()
+		mocks[1].ExpectQuery(base+" LIMIT 1").WithArgs("2025-01-01", "2025-12-31 23:59:59.123456789").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
+		mocks[1].ExpectClose()
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL,
+			Query:       "SELECT id FROM {{orders}} WHERE created BETWEEN '2025-01-01' AND ' 2025-12-31 23:59:59.123456789 '",
+			NeedTotal:   true,
+			Paging:      interfaces.PagingRequest{Limit: 1},
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, result.TotalCount)
+		assert.EqualValues(t, 2, *result.TotalCount)
+		assert.Equal(t, []map[string]any{{"id": int64(7)}}, result.Entries)
+	})
+	for _, tc := range []struct{ name, operand string }{
+		{"invalid date", "'2025-02-29'"},
+		{"invalid date in an explicit CAST", "CAST('2025-02-30' AS DATE)"},
+		{"more than nine fractional digits", "'2025-01-01T12:34:56.1234567890'"},
+		{"explicit CAST with more than nine fractional digits", "CAST('2025-01-01T12:34:56.1234567890' AS DATETIME)"},
+	} {
+		t.Run(tc.name+" is rejected before connecting to the source", func(t *testing.T) {
+			svc, rs, cs, _ := mysqlRawServices(t)
+			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+
+			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+				QueryFormat: interfaces.QueryFormatSQL,
+				Query:       "SELECT id FROM {{orders}} WHERE created >= " + tc.operand,
+				Paging:      interfaces.PagingRequest{Limit: 1},
+			})
+
+			assert.Nil(t, result)
+			assertHTTPError(t, err, http.StatusBadRequest)
+			var failure *httperrors.HTTPError
+			require.ErrorAs(t, err, &failure)
+			assert.Contains(t, failure.ErrorDetails, "YYYY-MM-DD")
+			assert.Equal(t, map[string]any{"reason": interfaces.TemporalFormatErrorReason}, failure.Metadata)
+		})
+	}
+	t.Run("source timestamp rejection gives a caller-safe 400", func(t *testing.T) {
+		svc, rs, cs, cf := mysqlRawServices(t)
+		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
+		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= CAST(? AS DATETIME(6))) LIMIT 1").
+			WithArgs("2025-01-01 12:34:56.123456789").
+			WillReturnError(&mysqldriver.MySQLError{Number: 1299, Message: "private source detail"})
+		mock.ExpectClose()
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL,
+			Query:       "SELECT id FROM {{orders}} WHERE created >= '2025-01-01T12:34:56.123456789'",
+			Paging:      interfaces.PagingRequest{Limit: 1},
+		})
+
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusBadRequest)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Contains(t, failure.ErrorDetails, "fractional digits")
+		assert.NotContains(t, failure.ErrorDetails, "private source detail")
+		assert.Equal(t, map[string]any{"reason": interfaces.TemporalFormatErrorReason}, failure.Metadata)
+	})
 	t.Run("UNION ALL counts the logical result and pages only the compound root", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		orders, archive := builderTestResource(), builderTestResource()

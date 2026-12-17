@@ -111,7 +111,9 @@ paths:
             BknBackend.Cypher.ReadBudgetExceeded (the evidence a collect(...) query reads
             reaches 10000 rows; add conditions or lower LIMIT).
             error_details carries the compiler's message, with a line and column where the
-            construct appears.
+            construct appears. A date comparison refused by the data source may instead have
+            metadata.reason set to invalid_temporal_format. The details give the expected formats
+            and the global maximum of nine fractional digits.
           content:
             application/json:
               schema:
@@ -193,7 +195,10 @@ components:
             numbers), with no null and at most 500 elements; an empty array matches nothing, as
             IN [] does. A string compared with a date, datetime or timestamp property has to be
             a date, such as 2026-08-13 or 2026-08-13T09:30:00 (an RFC 3339 offset is accepted);
-            any other string is refused with 400 rather than read as some instant. Several long lists in
+            any other string is refused with 400 rather than read as some instant. Dates without
+            a time zone may have 1 to 9 fractional digits after the decimal point. A space may
+            separate the date and time, and surrounding whitespace is allowed. SQL data sources apply
+            their own comparison rules, including any rounding of fractional seconds. Several long lists in
             one query can still be refused with 400 as too large; split them across queries.
           example:
             region: "eu"

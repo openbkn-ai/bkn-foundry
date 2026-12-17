@@ -3745,6 +3745,44 @@ func TestQuerySourcePageTemporalConfigurationErrors(t *testing.T) {
 	}
 }
 
+func TestQuerySourcePageRejectsInvalidTemporalValues(t *testing.T) {
+	const value = "2026-10-19T00:00:00.1234567890Z"
+	for _, tc := range []struct {
+		name, fieldType string
+		params          *interfaces.ResourceDataQueryParams
+	}{
+		{"timestamp filter precision", interfaces.DataType_Timestamp, &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: value}}},
+		{"timestamp HAVING precision", interfaces.DataType_Timestamp, &interfaces.ResourceDataQueryParams{
+			Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "max"},
+			Having:      &interfaces.HavingClause{Field: "__value", Operation: ">=", Value: value},
+		}},
+		{"invalid calendar date", interfaces.DataType_Date, &interfaces.ResourceDataQueryParams{
+			FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "2025-02-29"},
+		}},
+		{"invalid calendar datetime", interfaces.DataType_Datetime, &interfaces.ResourceDataQueryParams{
+			FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "2025-02-29T12:00:00"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalogs := mock_interfaces.NewMockCatalogService(gomock.NewController(t))
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil)
+			svc := &resourceDataService{cs: catalogs}
+			source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+				SchemaDefinition: []*interfaces.Property{{Name: "created", Type: tc.fieldType}}}
+			result, err := svc.QuerySourcePage(t.Context(), source, tc.params)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Nil(t, result)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_Resource_InvalidParameter, httpErr.ErrorCode)
+			assert.Equal(t, interfaces.TemporalFormatErrorReason, httpErr.Metadata["reason"])
+			if tc.fieldType != interfaces.DataType_Timestamp {
+				assert.Contains(t, httpErr.ErrorDetails, "created")
+			}
+		})
+	}
+}
+
 func TestQuerySourcePageHavingTemporalErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, zone string

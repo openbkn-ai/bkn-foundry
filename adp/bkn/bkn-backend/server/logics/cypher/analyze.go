@@ -8,6 +8,7 @@ package cypher
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2467,11 +2468,13 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 		value.parameter.Temporal = name
 		return value, nil
 	case value.literal != nil && value.literal.Kind == LiteralString:
-		if !plainDate(value.literal.String) {
+		normalized, ok := normalizePlainDate(value.literal.String)
+		if !ok {
 			return operand{}, unsupportedf(invocation, "this "+name,
-				"%q is not a date; write it as 2026-08-13 or 2026-08-13T09:30:00, without a time zone",
+				"%q is not a date; use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] without a time zone, with at most 9 fractional digits",
 				value.literal.String)
 		}
+		value.literal.String = normalized
 		value.literal.Temporal = name
 		return value, nil
 	default:
@@ -2480,16 +2483,37 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 	}
 }
 
-// plainDateLayouts are the forms a date constant may take: a wall-clock date
-// or time with no time zone. An offset would be read by the data source and
-// dropped by the executor, so the two would compare different instants.
-var plainDateLayouts = []string{"2006-01-02", "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05.999999999"}
+const plainDateTimeLayout = "2006-01-02T15:04:05.999999999"
 
-func plainDate(text string) bool {
-	for _, layout := range plainDateLayouts {
-		if _, err := time.Parse(layout, strings.TrimSpace(text)); err == nil {
-			return true
-		}
+// Validate the exact shape first because time.Parse can silently truncate
+// fractional seconds beyond nanosecond precision.
+var plainDatePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?)?$`)
+
+// normalizePlainDate formats a wall-clock date or datetime for pushdown.
+func normalizePlainDate(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	if !plainDatePattern.MatchString(text) || strings.HasPrefix(text, "0000-") {
+		return "", false
 	}
-	return false
+	layout := time.DateOnly
+	if len(text) > len(time.DateOnly) {
+		layout = plainDateTimeLayout
+		text = strings.Replace(text, " ", "T", 1)
+	}
+	if _, err := time.Parse(layout, text); err != nil {
+		return "", false
+	}
+	return text, true
+}
+
+// Go accepts more than nine fractional digits in RFC 3339 input, then
+// truncates them. Preserve legacy offsets and decimal separators within the limit.
+var excessiveDateFraction = regexp.MustCompile(`[.,][0-9]{10}`)
+
+func validOffsetDate(text string) bool {
+	if excessiveDateFraction.MatchString(text) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(text))
+	return err == nil
 }

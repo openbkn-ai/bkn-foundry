@@ -27,6 +27,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query/query_error"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -789,6 +790,9 @@ func sqlBuilderExecutionError(ctx context.Context, err error) error {
 	var forbidden *interfaces.SourceReadForbiddenError
 	if errors.As(err, &forbidden) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Resource_SourceReadForbidden)
+	}
+	if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Query_InvalidParameter); httpErr != nil {
+		return httpErr
 	}
 	if detail, ok := interfaces.RequestSideQueryError(err); ok {
 		return sqlBuilderQueryInvalid(ctx, detail)

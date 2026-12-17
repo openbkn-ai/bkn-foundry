@@ -1283,6 +1283,18 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_Unsupported).
 			WithErrorDetails(localizedText)
 	}
+	statementErr := statementRejection(err)
+	var resourceErr *interfaces.VegaResourceQueryParameterError
+	if (statementErr != nil && statementErr.Kind == interfaces.DependencyInvalidTemporalFormat) ||
+		(errors.As(err, &resourceErr) && resourceErr.Kind == interfaces.DependencyInvalidTemporalFormat) {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.InvalidParameter.Detail.InvalidTemporalFormat", nil)
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": string(interfaces.DependencyInvalidTemporalFormat)})
+	}
 	var readRejected *ReadRejectedError
 	if errors.As(err, &readRejected) {
 		// No condition reached the data source, so pointing the caller at
@@ -1322,15 +1334,14 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
 			WithErrorDetails(localizedText)
 	}
-	if statementRejected(err) {
+	if statementErr != nil {
 		// The data source refusing the compiled statement as a bad request is
 		// the statement's to change, not a failure to retry. A column it does not
 		// have says the model and the source no longer agree; anything else is a
 		// value or a form the source will not take, such as a string compared
 		// with a date column, and is not blamed on the mappings (openbkn-ee#1702).
 		key := "BknBackend.Cypher.InvalidParameter.Detail.StatementRejected"
-		var dependencyErr *interfaces.DependencyError
-		if errors.As(err, &dependencyErr) && dependencyErr.Kind == interfaces.DependencyUnknownColumn {
+		if statementErr.Kind == interfaces.DependencyUnknownColumn {
 			key = "BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing"
 		}
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), key, nil)
@@ -1355,14 +1366,17 @@ func conditionRejected(err error) bool {
 		dependencyErr.Operation == "resource_data" && dependencyErr.HTTPStatus == http.StatusBadRequest
 }
 
-// statementRejected reports vega-backend refusing a compiled SQL statement as
+// statementRejection reports vega-backend refusing a compiled SQL statement as
 // a bad request. A statement it cannot run as SQL because of where its
 // resources live is answered elsewhere before a failure is reported.
-func statementRejected(err error) bool {
+func statementRejection(err error) *interfaces.DependencyError {
 	var dependencyErr *interfaces.DependencyError
-	return errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
+	if errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
 		dependencyErr.Operation == "raw_query" && dependencyErr.HTTPStatus == http.StatusBadRequest &&
-		dependencyErr.Kind != interfaces.DependencyUnsupportedSource
+		dependencyErr.Kind != interfaces.DependencyUnsupportedSource {
+		return dependencyErr
+	}
+	return nil
 }
 
 // pageSize is how many rows to ask vega-backend for. The statement's own LIMIT

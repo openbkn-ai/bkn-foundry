@@ -19,6 +19,291 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
 )
 
+func TestBindColumnsRejectsInvalidTemporalValues(t *testing.T) {
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "created_at", OriginalType: "timestamp(6)", Type: interfaces.DataType_Timestamp},
+		},
+	}
+	for _, value := range []string{"2024-02-30", "0000-01-01", "2024-01-01T10:00:00.1234567891", "2024-01-01T10:00:00.1000000000Z", "2024-01-01T10:00:00,123"} {
+		t.Run(value, func(t *testing.T) {
+			query, err := compiler.ParseSQL("SELECT created_at FROM {{a}} WHERE created_at >= '" + value + "'")
+			require.NoError(t, err)
+			err = BindColumns(query, map[string]*interfaces.Resource{"a": resource})
+			var failure *interfaces.ConditionBuildError
+			require.ErrorAs(t, err, &failure)
+			assert.NotContains(t, failure.Error(), value)
+		})
+	}
+}
+
+func TestBindColumnsTemporalCastInput(t *testing.T) {
+	resources := map[string]*interfaces.Resource{"events": {
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "created", Type: interfaces.DataType_Timestamp, OriginalType: "TIMESTAMP"},
+		},
+	}}
+	for _, tc := range []struct {
+		name string
+		kind sb.CastType
+		text string
+		fail bool
+	}{
+		{"date rejects ten digits", sb.CastDate, "2025-01-01T12:00:00.1234567890", true},
+		{"datetime rejects ten digits", sb.CastDateTime, "2025-01-01T12:00:00.1234567891", true},
+		{"timestamp rejects ten digits with offset", sb.CastTimestamp, "2025-01-01T12:00:00.1234567891+08:00", true},
+		{"date rejects an invalid calendar day", sb.CastDate, "2025-02-30", true},
+		{"datetime rejects an invalid calendar day", sb.CastDateTime, "2025-02-29T12:00:00.123456789", true},
+		{"timestamp rejects an invalid clock value", sb.CastTimestamp, "2025-01-01 24:00:00", true},
+		{"date rejects year zero", sb.CastDate, "0000-01-01", true},
+		{"date preserves a valid leap day", sb.CastDate, "2024-02-29", false},
+		{"datetime preserves nine digits", sb.CastDateTime, "2025-01-01T12:00:00.123456789", false},
+		{"preserves a legacy offset", sb.CastTimestamp, "2025-01-01T12:00:00.123456789+08:00", false},
+		{"preserves dialect-specific input", sb.CastDateTime, "01-JAN-2025", false},
+		{"string preserves ten digits", sb.CastString, "2025-01-01T12:00:00.1234567891", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, input := range []sb.SqlNode{&sb.Literal{Value: tc.text}, &sb.Param{Value: tc.text}} {
+				cast := &sb.Cast{Expr: input, Type: tc.kind}
+				comparison := &sb.GtOrEq{Left: &sb.Column{Name: "created"}, Right: cast}
+				query := sb.Select(&sb.Column{Name: "created"}).From(&sb.Table{ResourceID: "events"}).Where(comparison)
+				err := BindColumns(query, resources)
+				if tc.fail {
+					var failure *interfaces.TemporalFormatError
+					require.ErrorAs(t, err, &failure)
+					assert.NotContains(t, failure.Error(), tc.text)
+					continue
+				}
+				require.NoError(t, err)
+				assert.Same(t, cast, comparison.Right)
+				assert.Same(t, input, cast.Expr)
+			}
+		})
+	}
+}
+
+func TestBindColumnsTemporalPredicates(t *testing.T) {
+	resources := map[string]*interfaces.Resource{
+		"events": {
+			Category: interfaces.ResourceCategoryTable,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "created", OriginalName: "CREATED_AT", OriginalType: "TIMESTAMP(6)", Type: interfaces.DataType_Timestamp},
+				{Name: "created_ms", OriginalType: "timestamp(3)", Type: interfaces.DataType_Timestamp},
+				{Name: "physical_date", OriginalType: "DATE", Type: interfaces.DataType_Date},
+				{Name: "typed_date", OriginalType: "unrecognized native type", Type: interfaces.DataType_Datetime},
+				{Name: "plain_text", OriginalType: "DATE", Type: interfaces.DataType_String},
+				{Name: "time_of_day", OriginalType: "TIME", Type: interfaces.DataType_Time},
+				{Name: "zoned", OriginalType: "TIMESTAMP(6) WITH TIME ZONE", Type: interfaces.DataType_Timestamp},
+				{Name: "zoned_ms", OriginalType: "TIMESTAMP(3) WITH TIME ZONE", Type: interfaces.DataType_Timestamp},
+				{Name: "version", OriginalType: "timestamp", Type: interfaces.DataType_Binary},
+			},
+		},
+		"messages": {
+			Category: interfaces.ResourceCategoryTable,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "created", OriginalType: "VARCHAR(32)", Type: interfaces.DataType_String},
+			},
+		},
+	}
+	for _, tt := range []struct {
+		name, sql string
+		values    []sb.TemporalLiteral
+	}{
+		{
+			name:   "reversed and canonicalized",
+			sql:    "SELECT created FROM {{events}} WHERE ' 2024-02-29 01:02:03.120000000 ' <= created",
+			values: []sb.TemporalLiteral{{Value: "2024-02-29T01:02:03.120000000", SourceType: "TIMESTAMP(6)"}},
+		},
+		{
+			name: "IN and BETWEEN",
+			sql:  "SELECT created FROM {{events}} WHERE physical_date IN ('2024-01-01', NULL) AND created BETWEEN '2024-01-01' AND '2024-12-31T23:59:59.123456789'",
+			values: []sb.TemporalLiteral{
+				{Value: "2024-01-01", SourceType: "DATE"},
+				{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"},
+				{Value: "2024-12-31T23:59:59.123456789", SourceType: "TIMESTAMP(6)"},
+			},
+		},
+		{
+			name:   "literal IN date columns and NULL",
+			sql:    "SELECT created FROM {{events}} WHERE ' 2024-01-01 00:00:00.123456789 ' IN (NULL, physical_date, created)",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456789"}},
+		},
+		{
+			name:   "literal NOT IN timestamp columns preserves source type",
+			sql:    "SELECT created FROM {{events}} WHERE '2024-01-01' NOT IN (created, created_ms)",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "timestamp"}},
+		},
+		{
+			name: "literal IN date and text columns leaves comparison to database",
+			sql:  "SELECT created FROM {{events}} WHERE '2024-01-01' IN (created, plain_text)",
+		},
+		{
+			name: "literal IN NULL list leaves comparison to database",
+			sql:  "SELECT created FROM {{events}} WHERE '2024-01-01' IN (NULL)",
+		},
+		{
+			name:   "BETWEEN date bounds with different precision",
+			sql:    "SELECT created FROM {{events}} WHERE '2024-01-01T00:00:00.123456' BETWEEN created_ms AND created",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456", SourceType: "timestamp"}},
+		},
+		{
+			name:   "BETWEEN with DATE and TIMESTAMP bounds",
+			sql:    "SELECT created FROM {{events}} WHERE '2024-01-01T00:00:00.123456789' BETWEEN physical_date AND created",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456789"}},
+		},
+		{
+			name: "BETWEEN with date and literal bounds",
+			sql:  "SELECT created FROM {{events}} WHERE '2024-01-01' BETWEEN created AND '2024-12-31'",
+			values: []sb.TemporalLiteral{
+				{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"},
+				{Value: "2024-12-31", SourceType: "TIMESTAMP(6)"},
+			},
+		},
+		{
+			name: "BETWEEN with text and date bounds",
+			sql:  "SELECT created FROM {{events}} WHERE 'text' BETWEEN plain_text AND created",
+		},
+		{
+			name:   "BETWEEN with zoned and unzoned temporal bounds",
+			sql:    "SELECT created FROM {{events}} WHERE '2024-01-01' BETWEEN created AND zoned",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01"}},
+		},
+		{
+			name:   "join resolves same public name by alias",
+			sql:    "SELECT e.created FROM {{events}} e JOIN {{messages}} m ON e.created >= '2024-01-01' AND m.created = 'text'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"}},
+		},
+		{
+			name:   "aggregate output alias",
+			sql:    "SELECT MIN(created) AS first_seen FROM {{events}} HAVING first_seen > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"}},
+		},
+		{
+			name:   "subquery output alias",
+			sql:    "SELECT first_seen FROM (SELECT created AS first_seen FROM {{events}}) q WHERE first_seen > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"}},
+		},
+		{
+			name:   "CAST DATE marks a comparison operand",
+			sql:    "SELECT created FROM {{events}} WHERE CAST(plain_text AS DATE) >= '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01"}},
+		},
+		{
+			name:   "CAST DATETIME retains the comparison fraction",
+			sql:    "SELECT created FROM {{events}} WHERE CAST(created AS DATETIME) >= '2024-01-01T00:00:00.123456789'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456789"}},
+		},
+		{
+			name:   "CAST TIMESTAMP marks a subquery output",
+			sql:    "SELECT first_seen FROM (SELECT CAST(plain_text AS TIMESTAMP) AS first_seen FROM {{events}}) q WHERE first_seen > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01"}},
+		},
+		{
+			name: "CAST VARCHAR leaves a date-shaped string as text",
+			sql:  "SELECT created FROM {{events}} WHERE CAST(created AS VARCHAR) = '2024-01-01'",
+		},
+		{
+			name:   "union with consistent type",
+			sql:    "SELECT created FROM (SELECT created FROM {{events}} UNION ALL SELECT created FROM {{events}}) q WHERE created > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "TIMESTAMP(6)"}},
+		},
+		{
+			name:   "union with different precision",
+			sql:    "SELECT created FROM (SELECT created_ms AS created FROM {{events}} UNION ALL SELECT created FROM {{events}}) q WHERE created > '2024-01-01T00:00:00.123456'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456", SourceType: "timestamp"}},
+		},
+		{
+			name:   "union preserves native time zone modifier",
+			sql:    "SELECT zoned FROM (SELECT zoned FROM {{events}} UNION ALL SELECT zoned_ms FROM {{events}}) q WHERE zoned > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "timestamp with time zone"}},
+		},
+		{
+			name:   "union with DATE and TIMESTAMP",
+			sql:    "SELECT created FROM (SELECT physical_date AS created FROM {{events}} UNION ALL SELECT created FROM {{events}}) q WHERE created > '2024-01-01T00:00:00.123456789'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01T00:00:00.123456789"}},
+		},
+		{
+			name:   "union with zoned and unzoned temporal types",
+			sql:    "SELECT created FROM (SELECT created FROM {{events}} UNION ALL SELECT zoned FROM {{events}}) q WHERE created > '2024-01-01'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01"}},
+		},
+		{
+			name: "mixed union leaves type resolution to database",
+			sql:  "SELECT created FROM (SELECT created FROM {{events}} UNION ALL SELECT created FROM {{messages}}) q WHERE created > 'text'",
+		},
+		{
+			name:   "zoned source carries native type for the dialect and offset input stays unchanged",
+			sql:    "SELECT created FROM {{events}} WHERE created > '2024-01-01T10:00:00+01:00' AND zoned > '2024-01-01' AND version = 'binary'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "TIMESTAMP(6) WITH TIME ZONE"}},
+		},
+		{
+			name:   "mapped type controls calendar binding",
+			sql:    "SELECT created FROM {{events}} WHERE typed_date = '2024-01-01' AND plain_text = 'text' AND time_of_day = '12:34:56'",
+			values: []sb.TemporalLiteral{{Value: "2024-01-01", SourceType: "unrecognized native type"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			query, err := compiler.ParseSQL(tt.sql)
+			require.NoError(t, err)
+			require.NoError(t, BindColumns(query, resources))
+			var values []sb.TemporalLiteral
+			predicates := append(append([]sb.SqlNode{}, query.WherePart...), query.HavingPart...)
+			for _, join := range query.JoinsPart {
+				predicates = append(predicates, join.On)
+			}
+			for _, predicate := range predicates {
+				require.NoError(t, WalkExpression(predicate, func(node sb.SqlNode) error {
+					if value, ok := node.(*sb.TemporalLiteral); ok {
+						require.IsType(t, &sb.Literal{}, value.Original)
+						values = append(values, sb.TemporalLiteral{Value: value.Value, SourceType: value.SourceType})
+					}
+					return nil
+				}))
+			}
+			assert.Equal(t, tt.values, values)
+		})
+	}
+	t.Run("string parameter", func(t *testing.T) {
+		original := &sb.Param{Value: " 2024-02-29 "}
+		condition := &sb.Gt{
+			Left:  &sb.Column{Name: "created"},
+			Right: original,
+		}
+		query := &sb.SelectBuilder{
+			ColumnsPart: []sb.SqlNode{&sb.Column{Name: "created"}},
+			FromPart:    &sb.Table{ResourceID: "events"},
+			WherePart:   []sb.SqlNode{condition},
+		}
+		require.NoError(t, BindColumns(query, resources))
+		assert.Equal(t, &sb.TemporalLiteral{Value: "2024-02-29", SourceType: "TIMESTAMP(6)", Original: original}, condition.Right)
+	})
+	t.Run("parameter IN date columns", func(t *testing.T) {
+		original := &sb.Param{Value: " 2024-02-29 "}
+		condition := &sb.In{
+			Expr:   original,
+			Values: []sb.SqlNode{&sb.Column{Name: "created"}, &sb.Literal{}},
+		}
+		query := sb.Select(&sb.Column{Name: "created"}).From(&sb.Table{ResourceID: "events"}).Where(condition)
+		require.NoError(t, BindColumns(query, resources))
+		assert.Equal(t, &sb.TemporalLiteral{Value: "2024-02-29", SourceType: "TIMESTAMP(6)", Original: original}, condition.Expr)
+	})
+	t.Run("BETWEEN string parameter with date upper bound", func(t *testing.T) {
+		original := &sb.Param{Value: " 2024-02-29 "}
+		lower := &sb.Literal{Value: "2024-01-01"}
+		condition := &sb.Between{Expr: original, Lower: lower, Upper: &sb.Column{Name: "created"}}
+		query := &sb.SelectBuilder{
+			ColumnsPart: []sb.SqlNode{&sb.Column{Name: "created"}},
+			FromPart:    &sb.Table{ResourceID: "events"},
+			WherePart:   []sb.SqlNode{condition},
+		}
+		require.NoError(t, BindColumns(query, resources))
+		assert.Equal(t, &sb.TemporalLiteral{Value: "2024-02-29", SourceType: "TIMESTAMP(6)", Original: original}, condition.Expr)
+		assert.Equal(t, &sb.TemporalLiteral{Value: "2024-01-01", SourceType: "TIMESTAMP(6)", Original: lower}, condition.Lower)
+	})
+}
+
 func TestBindColumns(t *testing.T) {
 	for _, test := range []struct {
 		name, sql, want string

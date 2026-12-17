@@ -440,6 +440,35 @@ func TestNewFilterCondition(t *testing.T) {
 		}
 	})
 
+	t.Run("timestamp fractional precision", func(t *testing.T) {
+		fields := map[string]*interfaces.Property{"value": {Name: "value", Type: interfaces.DataType_Timestamp}}
+		const valid = "2026-10-19T00:00:00.123456789+08:00"
+		for _, literal := range []string{valid, "1792339200000.0000000000"} {
+			cond, err := NewFilterCondition(t.Context(), constCfg("value", OperationGte, literal), fields)
+			require.NoError(t, err)
+			assert.Equal(t, literal, cond.(*GteCond).Value)
+		}
+
+		const tooLong = "2026-10-19T00:00:00.1234567890Z"
+		for _, tc := range []struct {
+			op    string
+			value any
+		}{
+			{OperationGte, tooLong},
+			{OperationGte, "2026-10-19T00:00:00,1234567891Z"},
+			{OperationGte, "2026-10-19 00:00:00.1234567891"},
+			{OperationIn, []any{valid, tooLong}},
+			{OperationBetween, []any{valid, tooLong}},
+		} {
+			t.Run(tc.op, func(t *testing.T) {
+				cond, err := NewFilterCondition(t.Context(), constCfg("value", tc.op, tc.value), fields)
+				var temporalErr *interfaces.TemporalFormatError
+				require.ErrorAs(t, err, &temporalErr)
+				assert.Nil(t, cond)
+			})
+		}
+	})
+
 	t.Run("temporal input contract", func(t *testing.T) {
 		t.Setenv("TZ", "Asia/Shanghai")
 		for _, literal := range []any{"2026-10-19T00:00:00+08:00", "2026-10-19 00:00:00", json.Number("1792339200000"), "1792339200000"} {

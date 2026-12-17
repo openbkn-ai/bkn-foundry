@@ -753,6 +753,21 @@ func TestMariaDBConvertValue(t *testing.T) {
 
 func TestMariaDBConnectorClassifyQueryError(t *testing.T) {
 	connector := &MariaDBConnector{}
+	t.Run("invalid timestamp", func(t *testing.T) {
+		cause := &mysql.MySQLError{Number: 1299, Message: "private source SQL and values"}
+		err := connector.ClassifyQueryError(fmt.Errorf("query failed: %w", cause))
+		var failure *interfaces.TemporalFormatError
+		require.ErrorAs(t, err, &failure)
+		assert.ErrorIs(t, err, cause)
+		assert.NotContains(t, failure.Error(), "private")
+	})
+	t.Run("generic truncation keeps its original classification", func(t *testing.T) {
+		cause := &mysql.MySQLError{Number: 1292, SQLState: [5]byte{'2', '2', '0', '0', '7'}, Message: "Truncated incorrect DOUBLE value"}
+		err := connector.ClassifyQueryError(cause)
+		var failure *interfaces.TemporalFormatError
+		assert.NotErrorAs(t, err, &failure)
+		assert.ErrorIs(t, err, cause)
+	})
 	for _, code := range []uint16{1052, 1054, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221, 1222, 1241, 1271, 1473, 1582, 1583, 1584, 3028, 3029, 3065} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			cause := &mysql.MySQLError{Number: code, Message: "private source SQL and values"}

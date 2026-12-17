@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
@@ -231,6 +232,16 @@ func (b *pgSQLBuffer) writeNode(node sb.SqlNode) {
 		}
 	case *sb.Literal:
 		b.constant(n.Value)
+	case *sb.TemporalLiteral:
+		if n.Original != nil && isZonedTimeType(n.SourceType) {
+			b.node(n.Original)
+			return
+		}
+		target := sb.CastDateTime
+		if len(n.Value) == len(time.DateOnly) {
+			target = sb.CastDate
+		}
+		b.cast(sb.Cast{Expr: &sb.Param{Value: n.Value}, Type: target})
 	case *sb.Param:
 		b.parameter(n.Value)
 	case *sb.Star:

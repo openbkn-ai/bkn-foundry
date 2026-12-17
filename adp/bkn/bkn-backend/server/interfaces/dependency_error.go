@@ -27,6 +27,8 @@ const (
 	// DependencyUnknownColumn is a raw query the data source refused for
 	// reading a column its table does not have.
 	DependencyUnknownColumn DependencyErrorKind = "unknown_column"
+	// DependencyInvalidTemporalFormat covers the format and precision of a date value.
+	DependencyInvalidTemporalFormat DependencyErrorKind = "invalid_temporal_format"
 )
 
 // DependencyError carries only a safe machine-readable category. Raw response

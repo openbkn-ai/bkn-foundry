@@ -43,6 +43,12 @@ func convertValue(v any, colName string, origTypeMap map[string]string, preserve
 }
 
 func isZonedTimeType(nativeType string) bool {
+	nativeType = strings.ToLower(strings.TrimSpace(nativeType))
+	if base, precision, present := strings.Cut(nativeType, "("); present {
+		if _, suffix, closed := strings.Cut(precision, ")"); closed {
+			nativeType = strings.Join(strings.Fields(base+" "+suffix), " ")
+		}
+	}
 	switch nativeType {
 	case "timestamptz", "timetz", "timestamp with time zone", "time with time zone":
 		return true
@@ -369,8 +375,12 @@ func (*PostgresqlConnector) ClassifyQueryError(err error) error {
 			return interfaces.NewSourceRelationNotFoundError(err)
 		case "42703":
 			return interfaces.NewDriverUnknownColumnError(interfaces.PostgresUnknownColumn(driverErr.Message), err)
+		case "22007", "22008": // invalid_datetime_format, datetime_field_overflow
+			failure := interfaces.NewTemporalFormatError(9)
+			failure.Cause = err
+			return failure
 		case "42601", "42701", "42702", "42803", "42804", "42846", "42883", "42P10", "42P18",
-			"22023", "2201B", "22P02", "22003", "22007", "22008", "22012", "22018", "22021":
+			"22023", "2201B", "22P02", "22003", "22012", "22018", "22021":
 			return interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterInvalidQuery, err)
 		}
 	}
@@ -459,7 +469,11 @@ func (c *PostgresqlConnector) openReadSession(ctx context.Context, query, count 
 func readStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {
 	text, args, err := ToSql(query)
 	if err != nil {
-		failure := interfaces.NewConditionBuildError("SQL expression is not supported by PostgreSQL")
+		var failure *interfaces.ConditionBuildError
+		if errors.As(err, &failure) {
+			return table.SQLStatement{}, err
+		}
+		failure = interfaces.NewConditionBuildError("SQL expression is not supported by PostgreSQL")
 		failure.Cause = err
 		return table.SQLStatement{}, failure
 	}

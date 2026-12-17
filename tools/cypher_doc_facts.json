@@ -85,6 +85,11 @@
       "name": "months and years are refused in a duration, convert to days",
       "zh": "月和年[^。]{0,40}换算成天",
       "en": "months and years[^.]{0,80}convert to days"
+    },
+    {
+      "name": "dates without a time zone allow up to nine fractional digits",
+      "zh": "不带时区的日期值[^。]{0,30}1\\s*至\\s*9\\s*位小数秒",
+      "en": "dates without\\s+a time zone[^.]{0,35}1 to 9 fractional digits"
     }
   ]
 }

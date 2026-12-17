@@ -1018,10 +1018,7 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := p.checkTemporal(table, node.Left.Property, value); err != nil {
-			return nil, err
-		}
-		if err := p.checkDateString(table, node.Left.Property, value, node.Right); err != nil {
+		if err := p.normalizeDateComparison(table, node.Left.Property, &value, node.Right); err != nil {
 			return nil, err
 		}
 		return PlanCondition{
@@ -1070,8 +1067,8 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 			if err != nil {
 				return nil, err
 			}
-			for _, value := range values {
-				if err := p.checkDateString(table, node.Property.Property, value,
+			for i := range values {
+				if err := p.normalizeDateComparison(table, node.Property.Property, &values[i],
 					Operand{Parameter: node.ListParameter}); err != nil {
 					return nil, err
 				}
@@ -1089,10 +1086,7 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := p.checkTemporal(table, node.Property.Property, resolved); err != nil {
-				return nil, err
-			}
-			if err := p.checkDateString(table, node.Property.Property, resolved, value); err != nil {
+			if err := p.normalizeDateComparison(table, node.Property.Property, &resolved, value); err != nil {
 				return nil, err
 			}
 			values = append(values, resolved)
@@ -1172,16 +1166,14 @@ func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredi
 		}
 		return nil, planErrorf(side.expressionPosition(), "comparing a number with a value that is not one")
 	}
-	if err := p.checkAggregateDate(sides, planned); err != nil {
+	if err := p.normalizeAggregateDate(sides, &planned); err != nil {
 		return nil, err
 	}
 	return PlanExpressionComparison{Left: planned[0], Operator: node.Operator, Right: planned[1]}, nil
 }
 
-// checkAggregateDate holds min or max over a property to what a comparison
-// with the property itself is held to: a date constant only against dates, and
-// a string against a date property only when it is a date.
-func (p *planner) checkAggregateDate(sides [2]Expression, planned [2]PlanExpression) error {
+// normalizeAggregateDate applies the property's date comparison rules to MIN and MAX.
+func (p *planner) normalizeAggregateDate(sides [2]Expression, planned *[2]PlanExpression) error {
 	for i := range sides {
 		aggregate, ok := planned[i].(PlanAggregate)
 		if !ok || aggregate.Star || aggregate.Argument != nil || aggregate.Property == "" ||
@@ -1196,12 +1188,10 @@ func (p *planner) checkAggregateDate(sides [2]Expression, planned [2]PlanExpress
 		if parameter, ok := sides[1-i].(ParameterRef); ok {
 			written.Parameter = &parameter
 		}
-		if err := p.checkTemporal(aggregate.Table, aggregate.Property, constant.Value); err != nil {
+		if err := p.normalizeDateComparison(aggregate.Table, aggregate.Property, &constant.Value, written); err != nil {
 			return err
 		}
-		if err := p.checkDateString(aggregate.Table, aggregate.Property, constant.Value, written); err != nil {
-			return err
-		}
+		planned[1-i] = constant
 	}
 	return nil
 }
@@ -1341,28 +1331,16 @@ func (p *planner) resolveValue(value Operand, pos Position) (Literal, error) {
 	}
 	literal.Pos = value.Parameter.Pos
 	if temporal := value.Parameter.Temporal; temporal != "" {
-		if literal.Kind != LiteralString || !plainDate(literal.String) {
+		normalized, ok := normalizePlainDate(literal.String)
+		if literal.Kind != LiteralString || !ok {
 			return Literal{}, planErrorf(value.Parameter.Pos,
-				"parameter %q is used as %s(), which takes a date string such as 2026-08-13 without a time zone; got %s",
+				"parameter %q is used as %s(), which takes a date string without a time zone in YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] format, with at most 9 fractional digits; got %s",
 				name, temporal, literal.describe())
 		}
+		literal.String = normalized
 		literal.Temporal = temporal
 	}
 	return literal, nil
-}
-
-// checkTemporal refuses a date constant against a property that does not
-// hold dates: Cypher never finds a date equal to a string or a number.
-func (p *planner) checkTemporal(table int, property string, value Literal) error {
-	if value.Temporal == "" {
-		return nil
-	}
-	declared, known := p.dataPropertyType(table, property)
-	if known && valueFamily(declared) != "" && valueFamily(declared) != "date" {
-		return planErrorf(value.Pos, "%s() is compared with %q, which holds %s rather than dates",
-			value.Temporal, property, declared)
-	}
-	return nil
 }
 
 // calendarTypes are the property types a string compared with them has to be a
@@ -1374,29 +1352,37 @@ var calendarTypes = map[string]struct{}{
 	dtype.DATATYPE_TIMESTAMP: {},
 }
 
-// checkDateString refuses a string compared with a date property when the
-// string is not a date. The SQL path hands the string to the data source, which
-// reads one it cannot parse as some fixed instant -- MySQL as the earliest --
-// so the comparison would match every row or none instead of failing. The
-// forms accepted are those the executor compares by wall-clock time. A value
-// written as date('...') was checked when it was read.
-func (p *planner) checkDateString(table int, property string, value Literal, written Operand) error {
-	if value.Kind != LiteralString || value.Temporal != "" {
+// normalizeDateComparison keeps SQL and in-memory execution on the same date
+// value. Constructor operands were normalized when read or resolved.
+func (p *planner) normalizeDateComparison(table int, property string, value *Literal, written Operand) error {
+	if value.Kind != LiteralString {
 		return nil
 	}
 	declared, known := p.dataPropertyType(table, property)
+	if value.Temporal != "" {
+		if known && valueFamily(declared) != "" && valueFamily(declared) != "date" {
+			return planErrorf(value.Pos, "%s() is compared with %q, which holds %s rather than dates",
+				value.Temporal, property, declared)
+		}
+		return nil
+	}
 	if !known || !isIn(calendarTypes, strings.ToLower(declared)) {
 		return nil
 	}
-	if _, ok := wallClock(value.String); ok {
+	if normalized, ok := normalizePlainDate(value.String); ok {
+		value.String = normalized
+		return nil
+	}
+	// Preserve the existing SQL value for direct comparisons with a time zone.
+	if validOffsetDate(value.String) {
 		return nil
 	}
 	what := fmt.Sprintf("%q", value.String)
 	if written.Parameter != nil {
 		what = fmt.Sprintf("parameter %q, %q,", written.Parameter.Name, value.String)
 	}
-	return planErrorf(value.Pos, "%s is not a date, and %q holds %s values; write the date as 2026-08-13 "+
-		"or 2026-08-13T09:30:00", what, property, declared)
+	return planErrorf(value.Pos, "%s is not a date, and %q holds %s values; use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] "+
+		"with at most 9 fractional digits", what, property, declared)
 }
 
 func (p *planner) planReturn(projections []Projection) error {

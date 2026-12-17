@@ -189,6 +189,24 @@ func NewConditionBuildError(format string, args ...any) *ConditionBuildError {
 func (e *ConditionBuildError) Error() string { return e.Reason }
 func (e *ConditionBuildError) Unwrap() error { return e.Cause }
 
+const TemporalFormatErrorReason = "invalid_temporal_format"
+
+// TemporalFormatError reports that a date comparison value uses an unsupported format or precision.
+type TemporalFormatError struct {
+	*ConditionBuildError
+}
+
+func NewTemporalFormatError(maxFractionalDigits int) *TemporalFormatError {
+	return &TemporalFormatError{
+		ConditionBuildError: NewConditionBuildError(
+			"SQL date comparison requires YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] with at most %d fractional digits", maxFractionalDigits,
+		),
+	}
+}
+
+func (e *TemporalFormatError) Error() string { return e.ConditionBuildError.Error() }
+func (e *TemporalFormatError) Unwrap() error { return e.ConditionBuildError }
+
 // TemporalRangeError 表示相对时间条件生成了当前索引字段无法表示的边界。
 type TemporalRangeError struct {
 	Field     string

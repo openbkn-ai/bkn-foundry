@@ -261,7 +261,9 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 		if errors.As(err, &zoneErr) {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
 		}
-
+		if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Resource_InvalidParameter); httpErr != nil {
+			return nil, httpErr.WithErrorDetails(err.Error())
+		}
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).WithErrorDetails(err.Error())
 	}
 
@@ -318,6 +320,9 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 				return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails(zoneErr.Error())
 			}
 			otellog.LogError(ctx, "Create filter condition failed", err)
+			if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Resource_InvalidParameter); httpErr != nil {
+				return nil, httpErr.WithErrorDetails(err.Error())
+			}
 			return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).WithErrorDetails(err.Error())
 		}
 	}
@@ -1111,6 +1116,9 @@ func MapQueryError(ctx context.Context, err error, invalidParameterCode string) 
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, code).WithErrorDetails(output.Error())
 	}
 	if httpErr := query_error.KeywordLimitHTTPError(ctx, err); httpErr != nil {
+		return httpErr
+	}
+	if httpErr := query_error.TemporalFormatHTTPError(ctx, err, invalidParameterCode); httpErr != nil {
 		return httpErr
 	}
 	if reason, ok := interfaces.RequestSideQueryError(err); ok {

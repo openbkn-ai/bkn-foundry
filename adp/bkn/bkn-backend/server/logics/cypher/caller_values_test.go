@@ -33,6 +33,9 @@ func TestDateComparedWithAStringThatIsNotADate(t *testing.T) {
 		{"no such day", "MATCH (o:Order) WHERE o.placed_at = $since RETURN o.id", map[string]any{"since": "2024-13-45"}},
 		{"a month", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id", map[string]any{"since": "2024-01"}},
 		{"slashes", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id", map[string]any{"since": "2024/01/01"}},
+		{"too many fractional digits", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id", map[string]any{"since": "2024-01-01T00:00:00.1234567891"}},
+		{"too many fractional digits with an offset", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id", map[string]any{"since": "2024-01-01T00:00:00.1234567890+08:00"}},
+		{"too many fractional digits with a legacy comma", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id", map[string]any{"since": "2024-01-01T00:00:00,1234567890Z"}},
 		{"written in the query", "MATCH (o:Order) WHERE o.placed_at >= 'soon' RETURN o.id", nil},
 		{"value on the left", "MATCH (o:Order) WHERE $since <= o.placed_at RETURN o.id", map[string]any{"since": "soon"}},
 		{"in a list", "MATCH (o:Order) WHERE o.placed_at IN ['2024-01-01', 'soon'] RETURN o.id", nil},
@@ -60,11 +63,23 @@ func TestDateComparedWithADateString(t *testing.T) {
 		{"a time", "MATCH (o:Order) WHERE o.placed_at < $before RETURN o.id",
 			map[string]any{"before": "2024-01-31T12:00:00"}, "WHERE t0.`f_placed` < '2024-01-31T12:00:00'"},
 		{"a time with a space", "MATCH (o:Order) WHERE o.placed_at < $before RETURN o.id",
-			map[string]any{"before": "2024-01-31 12:00:00"}, "WHERE t0.`f_placed` < '2024-01-31 12:00:00'"},
+			map[string]any{"before": " 2024-01-31 12:00:00.123456789 "}, "WHERE t0.`f_placed` < '2024-01-31T12:00:00.123456789'"},
+		{"a constructor with a date literal", "MATCH (o:Order) WHERE o.placed_at >= date(' 2024-01-31 ') RETURN o.id",
+			nil, "WHERE t0.`f_placed` >= '2024-01-31'"},
+		{"a constructor with a datetime parameter", "MATCH (o:Order) WHERE o.placed_at >= datetime($since) RETURN o.id",
+			map[string]any{"since": " 2024-01-31 12:00:00.012300 "}, "WHERE t0.`f_placed` >= '2024-01-31T12:00:00.012300'"},
+		{"dates in a literal list", "MATCH (o:Order) WHERE o.placed_at IN [' 2024-01-31 ', '2024-02-01 12:00:00'] RETURN o.id",
+			nil, "IN ('2024-01-31', '2024-02-01T12:00:00')"},
+		{"dates in a list parameter", "MATCH (o:Order) WHERE o.placed_at IN $dates RETURN o.id",
+			map[string]any{"dates": []any{" 2024-01-31 ", "2024-02-01 12:00:00"}}, "IN ('2024-01-31', '2024-02-01T12:00:00')"},
+		{"a date aggregate", "MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > $since RETURN r",
+			map[string]any{"since": " 2024-01-31 12:00:00 "}, "> '2024-01-31T12:00:00'"},
 		{"with an offset", "MATCH (o:Order) WHERE o.placed_at >= $since RETURN o.id",
-			map[string]any{"since": "2024-01-31T00:00:00+08:00"}, "WHERE t0.`f_placed` >= '2024-01-31T00:00:00+08:00'"},
+			map[string]any{"since": "2024-01-31T00:00:00.123456780+08:00"}, "WHERE t0.`f_placed` >= '2024-01-31T00:00:00.123456780+08:00'"},
 		{"a string property is not a date", "MATCH (o:Order) WHERE o.region = $region RETURN o.id",
 			map[string]any{"region": "not-a-date"}, "WHERE t0.`f_region` = 'not-a-date'"},
+		{"a date-looking string property", "MATCH (o:Order) WHERE o.region = $region RETURN o.id",
+			map[string]any{"region": " 2024-01-31 12:00:00 "}, "WHERE t0.`f_region` = ' 2024-01-31 12:00:00 '"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sql, err := compileComparison(t, tc.query, tc.parameters)
@@ -75,6 +90,14 @@ func TestDateComparedWithADateString(t *testing.T) {
 				t.Fatalf("SQL lacks %q:\n%s", tc.want, sql)
 			}
 		})
+	}
+}
+
+func TestDateComparisonPreservesNanosecondsInMemory(t *testing.T) {
+	rows, _ := mustRunFake(t, "MATCH (o:Order) WHERE o.placed_at >= datetime($since) RETURN o.id ORDER BY o.id",
+		map[string]any{"since": " 2024-01-31 23:59:59.000000001 "})
+	if want := [][]any{{3}}; !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows = %v, want %v", rows, want)
 	}
 }
 

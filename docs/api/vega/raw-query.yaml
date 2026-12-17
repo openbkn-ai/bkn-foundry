@@ -141,6 +141,8 @@ paths:
         `ctid`、`tableoid`、`xmin` 等不在资源 schema 中的 PostgreSQL 系统列不受支持，
         重新探查也不会将这些系统列加入资源 schema。
 
+        SQL 日期谓词最多接受 9 位小数秒。连接器将完整的小数秒传给源库，比较沿用源库的规则，包括舍入。
+
         OpenSearch DSL 搜索要求所有分片成功。分片失败或搜索超时时返回错误。
         OpenSearch DSL 使用 `paging.mode: cursor` 时必须提供非空 `sort`。客户端提交的
         `search_after` 会被服务端忽略；该位置仅由服务端保存在不透明 cursor 中。排序应
@@ -224,7 +226,8 @@ components:
           `query references an unknown column "<SQL 中写的列名>"`（如 `"t0.projectname"`）；
           连接器依据驱动错误码明确识别字段不存在时（资源记录的字段已与源库不一致），驱动报出的物理列名
           能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
-          （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）；其他连接器明确归类的
+          （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）；日期谓词格式错误、超过 9 位小数秒或源库拒绝日期格式或精度时，
+          `metadata.reason` 为 `invalid_temporal_format`，`error_details` 说明可用格式和精度限制；其他连接器明确归类的
           参数错误固定为 `invalid source query parameter`，均不包含数据库驱动原文；
           违反只读策略时固定为 `raw query rejected by read-only policy`
         - `VegaBackend.Query.InvalidParameter.QueryTimeout`：`query_timeout_sec` 超出 [1, 3600]

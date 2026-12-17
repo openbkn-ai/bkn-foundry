@@ -29,8 +29,8 @@ func TestParseTemporalValue(t *testing.T) {
 			prefixes := []string{"14:30:00"}
 			suffixes := []string{""}
 			if kind == interfaces.DataType_Datetime {
-				prefixes = []string{"2026-10-19 14:30:00", "2026-10-19T14:30:00"}
-				suffixes = []string{"", "+08:00"}
+				prefixes = []string{"2026-10-19 14:30:00", "2026-10-19T14:30:00", "2026-10-19T14:30:00", "2026-10-19T14:30:00"}
+				suffixes = []string{"", "+08:00", "Z", ""}
 			}
 			for i, prefix := range prefixes {
 				for _, fraction := range []string{"", ".1", ".12", ".123", ".1234", ".0000", ".12345", ".123456", ".1234567", ".12345678", ".123456789"} {
@@ -47,8 +47,13 @@ func TestParseTemporalValue(t *testing.T) {
 					}
 				}
 				for _, fraction := range []string{".1234567891", ".0000000000"} {
-					_, err := ParseTemporalValue(kind, prefix+fraction+suffixes[i], "Asia/Shanghai")
+					parsed, err := ParseTemporalValue(kind, prefix+fraction+suffixes[i], "Asia/Shanghai")
 					require.ErrorContains(t, err, "9 fractional digits")
+					assert.Nil(t, parsed)
+					if kind == interfaces.DataType_Datetime {
+						var temporalErr *interfaces.TemporalFormatError
+						require.ErrorAs(t, err, &temporalErr)
+					}
 				}
 			}
 		}
@@ -82,7 +87,7 @@ func TestParseTemporalValue(t *testing.T) {
 			assert.Equal(t, tc.want.Nanosecond(), got.(time.Time).Nanosecond())
 		})
 	}
-	for _, value := range []any{"2026-10-19T00:00:00+24:00", "2026-10-19T00:00:00+08:60", "2026-10-19T00:00:00.1234567891Z", json.Number("9007199254740993.0"), "9223372036854775808", "2026-10-19", "2026-02-30 00:00:00", "2026-02-30T00:00:00", "2026-10-19T00:00:00.1234567891", "", nil, true, 1.5, math.Inf(1), math.NaN(), uint64(math.MaxUint64), []any{1}, json.Number("9223372036854775808")} {
+	for _, value := range []any{"2026-10-19T00:00:00+24:00", "2026-10-19T00:00:00+08:60", json.Number("9007199254740993.0"), "9223372036854775808", "2026-10-19", "2026-02-30 00:00:00", "2026-02-30T00:00:00", "", nil, true, 1.5, math.Inf(1), math.NaN(), uint64(math.MaxUint64), []any{1}, json.Number("9223372036854775808")} {
 		got, err := ParseTemporalValue(interfaces.DataType_Datetime, value, "UTC")
 		require.Error(t, err, "value: %v", value)
 		if got != nil {
@@ -98,6 +103,21 @@ func TestParseTemporalValue(t *testing.T) {
 }
 
 func TestValidateHavingTemporalValues(t *testing.T) {
+	t.Run("timestamp input preserves legacy values and checks precision", func(t *testing.T) {
+		fields := map[string]*interfaces.Property{"created": {Name: "created", Type: interfaces.DataType_Timestamp}}
+		params := &interfaces.ResourceDataQueryParams{
+			Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "max"},
+			Having:      &interfaces.HavingClause{Field: "__value", Operation: ">=", Value: "2026-10-19T00:00:00.1234567890Z"},
+		}
+		var temporalErr *interfaces.TemporalFormatError
+		require.ErrorAs(t, ValidateHavingTemporalValues(params, fields), &temporalErr)
+		for _, value := range []string{"2026-10-19T00:00:00.123456789Z", "1792339200000.0000000000"} {
+			params.Having.Value = value
+			require.NoError(t, ValidateHavingTemporalValues(params, fields))
+			assert.Equal(t, value, params.Having.Value)
+		}
+	})
+
 	t.Run("validate formats and timezone", func(t *testing.T) {
 		t.Setenv("TZ", "Asia/Shanghai")
 		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
