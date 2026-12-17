@@ -42,6 +42,7 @@ var objectTypeEnUS = i18n.I18nMessages{
 		"BknBackend.ObjectType.InvalidParameter.Detail.DataSourceTypeNotSupported":             "Object type {{.objectType}} uses unsupported data-source type {{.type}}; only resource is supported.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DataPropertiesExceeded":                 "Object type {{.objectType}} has {{.count}} data properties, exceeding the limit of {{.limit}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyNotFound":                     "Primary key {{.key}} does not exist on object type {{.objectType}}.",
+		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyDuplicated":                   "Primary key {{.key}} is listed more than once on object type {{.objectType}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyTypeInvalid":                  "Primary key {{.key}} on object type {{.objectType}} has unsupported type {{.type}}; only integer, unsigned integer, string, and text are supported.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DisplayKeyNotFound":                     "Display key {{.key}} does not exist on object type {{.objectType}}.",
 		"BknBackend.ObjectType.InvalidParameter.Detail.DisplayKeyTypeInvalid":                  "Display key {{.key}} on object type {{.objectType}} has unsupported type {{.type}}.",

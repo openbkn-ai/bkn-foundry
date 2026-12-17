@@ -35,6 +35,13 @@ func (kns *knowledgeNetworkService) PublishKNMain(ctx context.Context, knID, src
 	if err != nil {
 		return err
 	}
+	if srcBranch == interfaces.DRAFT_BRANCH {
+		for _, objectType := range candidate.ObjectTypes {
+			if err := object_type.ValidatePrimaryKeyUniqueness(ctx, objectType); err != nil {
+				return err
+			}
+		}
+	}
 	rebranch(candidate, interfaces.MAIN_BRANCH)
 
 	if !kns.proxyOrchestrationEnabled(interfaces.MAIN_BRANCH) {
