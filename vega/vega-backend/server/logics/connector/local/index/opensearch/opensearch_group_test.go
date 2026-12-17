@@ -82,6 +82,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 					want = map[string]any{"key": json.Number("2"), "__value": int64(2)}
 				}
 				assert.Equal(t, []map[string]any{want}, result.Entries)
+				assert.True(t, result.IsSorted)
 				assert.True(t, *closed)
 			}
 		}

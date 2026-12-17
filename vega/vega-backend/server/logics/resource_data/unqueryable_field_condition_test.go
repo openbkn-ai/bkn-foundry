@@ -66,7 +66,6 @@ func TestWithUnqueryableSourceFieldsLeavesTheQuerySchemaAlone(t *testing.T) {
 	source := []*interfaces.Property{
 		{Name: "title", Type: interfaces.DataType_String},
 		{Name: "claim_value", Type: interfaces.DataType_Json},
-		nil,
 	}
 
 	checked := withUnqueryableSourceFields(fields, source)

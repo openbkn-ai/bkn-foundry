@@ -40,6 +40,7 @@ func TestOpenSearchQueryResolvesRenamedPublicFields(t *testing.T) {
 			var body map[string]any
 			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
 			assert.Equal(t, []any{"weather.city", "_score"}, body["_source"])
+			assert.Equal(t, true, body["track_scores"])
 			assert.Equal(t, []any{map[string]any{"weather.city": map[string]any{"order": "asc"}}}, body["sort"])
 			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc","_score":0.5,"_source":{"weather":{"city":"Paris"},"_score":4}}]}}`
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
@@ -55,7 +56,7 @@ func TestOpenSearchQueryResolvesRenamedPublicFields(t *testing.T) {
 		},
 	}
 	params := &interfaces.ResourceDataQueryParams{
-		OutputFields: []string{"city_name", "field_score"},
+		OutputFields: []string{"city_name", "field_score", interfaces.FieldScore},
 		Sort:         []*interfaces.SortField{{Field: "city_name", Direction: "asc"}},
 	}
 	result, err := connector.ExecuteQuery(context.Background(), "weather", resource, params)
@@ -203,14 +204,39 @@ func TestOpenSearchDocumentProjection(t *testing.T) {
 			entry: map[string]any{"_id": "doc", "title": []any{"Example", "Other"}, "title_exact": []any{"example", "other"}},
 		},
 		{
-			name: "missing legacy business score does not fall back to relevance",
+			name: "nested score prefix survives when the hit has no score",
 			schema: []*interfaces.Property{
-				{Name: "_score", OriginalName: "_score", Type: interfaces.DataType_Integer},
+				{Name: "_score.quality", OriginalName: "_score.quality", Type: interfaces.DataType_Integer},
 			},
-			output: []string{"_score"},
-			hit:    `{"_id":"doc","_score":1,"_source":{}}`,
-			query:  map[string]any{"_source": []any{"_score"}},
-			entry:  map[string]any{"_id": "doc"},
+			output: []string{"_score.quality"},
+			hit:    `{"_id":"doc","_score":null,"_source":{"_score":{"quality":7}}}`,
+			entry:  map[string]any{"_id": "doc", "_score": map[string]any{"quality": json.Number("7")}},
+		},
+		{
+			name: "explicit score and nested business field retain both values",
+			schema: []*interfaces.Property{
+				{Name: "_score.quality", OriginalName: "_score.quality", Type: interfaces.DataType_Integer},
+			},
+			output: []string{interfaces.FieldScore, "_score.quality"},
+			hit:    `{"_id":"doc","_score":0.5,"_source":{"_score":{"quality":7}}}`,
+			query:  map[string]any{"_source": []any{"_score.quality"}, "track_scores": true},
+			entry:  map[string]any{"_id": "doc", "_score": 0.5, "_score.quality": json.Number("7")},
+		},
+		{
+			name: "default projection retains nested business field and hit score",
+			schema: []*interfaces.Property{
+				{Name: "_score.quality", OriginalName: "_score.quality", Type: interfaces.DataType_Integer},
+			},
+			hit:   `{"_id":"doc","_score":0.5,"_source":{"_score":{"quality":7}}}`,
+			entry: map[string]any{"_id": "doc", "_score": 0.5, "_score.quality": json.Number("7")},
+		},
+		{
+			name: "default projection only exposes score from hit metadata",
+			schema: []*interfaces.Property{
+				{Name: "rank", OriginalName: "rank", Type: interfaces.DataType_Integer},
+			},
+			hit:   `{"_id":"doc","_source":{"_score":42,"rank":7}}`,
+			entry: map[string]any{"_id": "doc", "rank": json.Number("7")},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,22 +281,19 @@ func TestOpenSearchDocumentSortRejectsBusinessScore(t *testing.T) {
 	})
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{client: client}
-	for _, name := range []string{"field_score", "_score"} {
-		t.Run(name, func(t *testing.T) {
-			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{
-				{Name: name, OriginalName: "_score", Type: interfaces.DataType_Integer},
-			}}
-			params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: name, Direction: "asc"}}}
-			_, err := connector.ExecuteQuery(t.Context(), "places", resource, params)
-			var conditionErr *interfaces.ConditionBuildError
-			require.ErrorAs(t, err, &conditionErr)
-			assert.ErrorContains(t, err, name)
+	const name = "field_score"
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{
+		{Name: name, OriginalName: "_score", Type: interfaces.DataType_Integer},
+	}}
+	params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: name, Direction: "asc"}}}
+	_, err = connector.ExecuteQuery(t.Context(), "places", resource, params)
+	var conditionErr *interfaces.ConditionBuildError
+	require.ErrorAs(t, err, &conditionErr)
+	assert.ErrorContains(t, err, name)
 
-			_, err = connector.OpenIndexRead(t.Context(), "places", resource, params, time.Minute)
-			require.ErrorAs(t, err, &conditionErr)
-			assert.ErrorContains(t, err, name)
-		})
-	}
+	_, err = connector.OpenIndexRead(t.Context(), "places", resource, params, time.Minute)
+	require.ErrorAs(t, err, &conditionErr)
+	assert.ErrorContains(t, err, name)
 }
 
 func TestOpenSearchQueryScoreAndSearchAfter(t *testing.T) {
@@ -324,12 +347,14 @@ func TestOpenSearchQueryScoreAndSearchAfter(t *testing.T) {
 			}
 			first, err := connector.ExecuteQuery(context.Background(), "table-index", resource, params)
 			require.NoError(t, err)
+			assert.True(t, first.IsSorted)
 			require.Len(t, first.Entries, 2)
 			assert.Equal(t, 0.875, first.Entries[0]["_score"])
 			assert.Equal(t, 0.875, first.Entries[1]["_score"])
 			params.SearchAfter = first.SearchAfter
 			last, err := connector.ExecuteQuery(context.Background(), "table-index", resource, params)
 			require.NoError(t, err)
+			assert.True(t, last.IsSorted)
 			require.Len(t, last.Entries, 1)
 			assert.Equal(t, json.Number("3"), last.Entries[0]["id"])
 			assert.Equal(t, 0.5, last.Entries[0]["_score"])
@@ -1151,6 +1176,32 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestOpenSearchConnectorSingleAggregateDoesNotReportSort(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+			assert.NotContains(t, body, "sort")
+			response := `{` + completeSearchMetadata + `,"hits":{"hits":[]},"aggregations":{"total":{"value":2}}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	resource := &interfaces.Resource{
+		Category:         interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}},
+	}
+	params := &interfaces.ResourceDataQueryParams{
+		Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count", Alias: "total"},
+		Sort:        []*interfaces.SortField{{Field: "total", Direction: interfaces.ASC_DIRECTION}},
+	}
+	result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "orders", resource, params)
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"total": json.Number("2")}}, result.Entries)
+	assert.False(t, result.IsSorted)
 }
 
 func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {

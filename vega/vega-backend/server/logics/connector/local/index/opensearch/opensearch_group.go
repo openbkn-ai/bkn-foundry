@@ -291,7 +291,12 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 	if err := ctx.Err(); err != nil {
 		return nil, interfaces.NewQueryExecutionBudgetError("group_aggregation_time", err)
 	}
-	return &interfaces.ResourceDataQueryResult{Entries: rows, TotalCount: total, IsApproximate: params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct"}, nil
+	return &interfaces.ResourceDataQueryResult{
+		Entries:       rows,
+		TotalCount:    total,
+		IsApproximate: params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct",
+		IsSorted:      len(params.Sort) > 0,
+	}, nil
 }
 
 func compositeGroupKey(key map[string]any, dimensions int) ([]any, error) {
