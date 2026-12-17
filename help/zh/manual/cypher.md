@@ -141,6 +141,7 @@ ORDER BY goals, team LIMIT 5
 | 组合 | `AND`、`OR`、`NOT`，可以加括号 |
 | 日期 | `o.placed_at >= date('2026-08-13')`（属性为日期或时间类型时） |
 | 算术 | `o.amount * o.rate > $floor` |
+| 日期运算 | `o.delivered_at > o.placed_at + duration({days: 30})` |
 
 说明：
 
@@ -148,7 +149,12 @@ ORDER BY goals, team LIMIT 5
 - **`IN $list`**：整个列表作为一个参数传入，必须是同一类型的标量数组，最多 500 个元素。空数组不匹配任何行，与直接写 `IN []` 相同。
 - **可选条件**：`($team IS NULL OR t.team_name = $team)` 在 `$team` 有值时按它过滤，传 null 或不传时这个条件不生效，适合保存成函数、让调用方决定是否过滤。判空在执行前按传入的值算好，数据源收到的只是 `t.team_name = 'Brazil'`，或者没有这个条件，不会因为 OR 用不上索引。`$x IS NOT NULL AND …` 在 `$x` 为 null 时不匹配任何行。可以写在 MATCH、OPTIONAL MATCH 和 WITH 的 WHERE 里（如 `WITH t, count(*) AS n WHERE ($min IS NULL OR n >= $min)`），多个可选条件用 AND 连接。不传的参数只在判空时算作 null，在别处用到仍然报未提供；不能只写 `WHERE $x IS NULL`，也不能写在 RETURN 或 CASE 里。
 - **字符串匹配**是字面子串匹配，`%` 和 `_` 不是通配符；只能用在字符串属性上；大小写是否敏感取决于数据源的排序规则；属性为 null 时不匹配。`LIKE` 不是 openCypher 语法，会提示改用这三种写法。
-- **日期**：`date(...)`、`datetime(...)`、`localdatetime(...)` 只能用在日期、时间类型的属性上，参数是字符串字面量或参数。属性在模型里声明为字符串时，直接与字符串比较即可，例如 `m.match_date >= '2014-06-12'`。日期、日期时间属性也可以直接和字符串比较，例如 `o.placed_at >= $since` 传 `2026-08-13` 或 `2026-08-13T09:30:00`；不是日期的字符串（如 `2026/08/13`、`下周一`）会被拒绝，不会匹配全部或零行。
+- **日期**：`date(...)`、`datetime(...)`、`localdatetime(...)` 只能用在日期、时间类型的属性上，参数是字符串字面量或参数；`date()`、`datetime()` 也可以不带参数（见下面的日期运算）。属性在模型里声明为字符串时，直接与字符串比较即可，例如 `m.match_date >= '2014-06-12'`。日期、日期时间属性也可以直接和字符串比较，例如 `o.placed_at >= $since` 传 `2026-08-13` 或 `2026-08-13T09:30:00`；不是日期的字符串（如 `2026/08/13`、`下周一`）会被拒绝，不会匹配全部或零行。
+- **日期运算**：`date + duration({days: 30})`、`date - duration({weeks: 1, hours: 12})`（单位 weeks、days、hours、minutes、seconds，数量是整数常量或数值参数）和 `duration.inDays(a, b).days`（整数，b 较晚时为正，不足一天的部分舍去，可用在任何能写数字的地方，包括 avg(...)）；`date()`、`datetime()` 不带参数时取查询开始的时刻，按平台时区；月和年会被拒绝：请换算成天。
+  - 日期指日期、日期时间、时间戳属性，`date('...')` 常量，`date($p)`，`date()` 或另一个移动结果；日期为 null 时结果为 null。移动的结果与日期操作数同类，日期加小时、分钟或秒得到日期时间。运算里的日期常量不能带小数秒。
+  - 可用在 RETURN、ORDER BY 和比较的两侧（`o.delivered_at > o.placed_at + duration({days: 30})`）；`duration.inDays(a, b).days` 还可以放进聚合，如 `avg(duration.inDays(o.placed_at, o.delivered_at).days)`。走内存执行时在读数据之后计算，读取上限不变；超过上限时与以前一样改走 SQL。
+  - `date()`、`datetime()` 不带参数时是平台时区的墙上时间（`TZ` 设置，未设置时为 UTC），一次查询只取一次。`localdatetime()` 不带参数会被拒绝，请写 `datetime()`。
+  - 被拒绝并给出提示的写法：日期加裸数字（写 `o.placed_at + duration({days: 30})`）、`duration({months: 1})` 与年（请换算成天）、带小数的数量（写 `{days: 1, hours: 12}`）、`duration.inDays` 的参数不是日期、不带 `.days` 就返回 `duration(...)` 或 `duration.inDays(...)`（duration 只用于日期运算）。
 - 模型里一个是字符串、一个是数字的两个属性不能互相比较。
 - 不支持 `XOR`。
 
@@ -469,7 +475,7 @@ RETURN sum(i.amount) AS total
 | `GROUP BY` | 不写，按 RETURN 里其余各列自动分组 |
 | 变长路径 `[:R*1..3]`、路径变量 `p = ...` | 按跳数分别写成固定长度的路径 |
 | `UNWIND`、下标 `xs[0]`；列表推导式 `[x IN … WHERE …]` 只能用在比较两个列表的 `size(...)` 里 | 数两个列表的共有元素用 `size([x IN a WHERE x IN b])`；列出共有的值，在一个 MATCH 里共享节点 |
-| 日期函数、`coalesce()`、`round()` 等标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用，如 `sqrt()`、`trim()`、`substring()` | 暂不支持 |
+| 日期函数（含日期运算里的 `duration`）、`coalesce()`、`round()` 等标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用，如 `sqrt()`、`trim()`、`substring()` | 暂不支持 |
 | `XOR`、乘方 `^` | 用 AND / OR / NOT 改写；乘方展开为乘法 |
 | 关系属性 `r.x` | 关系没有自己的属性；读两端节点的属性 |
 | 第二个 WITH 之后再 MATCH | 让两条路径在一个 MATCH 里共享节点 |

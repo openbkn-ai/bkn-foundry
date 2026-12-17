@@ -141,6 +141,7 @@ With several relation types on its relationship (`OPTIONAL MATCH (t)<-[:rel_matc
 | Combining | `AND`, `OR`, `NOT`, with parentheses |
 | Date | `o.placed_at >= date('2026-08-13')` (on a date or time property) |
 | Arithmetic | `o.amount * o.rate > $floor` |
+| Date arithmetic | `o.delivered_at > o.placed_at + duration({days: 30})` |
 
 Notes:
 
@@ -148,7 +149,12 @@ Notes:
 - **`IN $list`** takes the whole list as one parameter: an array of scalars of one kind, at most 500 elements. An empty array matches nothing, as `IN []` does.
 - **Optional conditions**: `($team IS NULL OR t.team_name = $team)` filters by `$team` when it has a value and drops the condition when it is null or left out, so a statement saved as a function lets its caller decide whether to filter. The test is decided from the supplied value before the query runs: the data source receives `t.team_name = 'Brazil'` or no condition at all, never an OR that keeps it from using an index. `$x IS NOT NULL AND …` matches nothing when `$x` is null. It may be written in the WHERE of a MATCH, an OPTIONAL MATCH or a WITH (as in `WITH t, count(*) AS n WHERE ($min IS NULL OR n >= $min)`), and several are joined with AND. A parameter left out counts as null only in the test; used anywhere else it is still reported as not supplied. A WHERE of nothing but `$x IS NULL` is refused, and so is the test in RETURN or CASE.
 - **String matching** is a literal substring match: `%` and `_` are not wildcards. It applies to string properties only, case sensitivity follows the data source's collation, and a null property never matches. `LIKE` is not openCypher; the error suggests these three instead.
-- **Dates**: `date(...)`, `datetime(...)` and `localdatetime(...)` apply to date and time properties, over a string literal or a parameter. A property the model declares as a string is compared with a string, as in `m.match_date >= '2014-06-12'`. A date or datetime property may be compared with a plain string too, as in `o.placed_at >= $since` with `2026-08-13` or `2026-08-13T09:30:00`; a string that is not a date, such as `2026/08/13` or `next Monday`, is refused instead of matching every row or none.
+- **Dates**: `date(...)`, `datetime(...)` and `localdatetime(...)` apply to date and time properties, over a string literal or a parameter; `date()` and `datetime()` take no argument too (see date arithmetic below). A property the model declares as a string is compared with a string, as in `m.match_date >= '2014-06-12'`. A date or datetime property may be compared with a plain string too, as in `o.placed_at >= $since` with `2026-08-13` or `2026-08-13T09:30:00`; a string that is not a date, such as `2026/08/13` or `next Monday`, is refused instead of matching every row or none.
+- **Date arithmetic**: `date + duration({days: 30})`, `date - duration({weeks: 1, hours: 12})` (weeks, days, hours, minutes, seconds; integer constants or numeric parameters) and `duration.inDays(a, b).days` (an integer, positive when b is later, a partial day dropped, usable wherever a number is, including avg(...)); `date()` and `datetime()` with no argument are the start of the query in the platform time zone; months and years are refused: convert to days.
+  - A date is a date, datetime or timestamp property, a `date('...')` constant, `date($p)`, `date()` or another shift; a null date gives null. The result of a shift is a date or a datetime like its date operand; a date plus hours, minutes or seconds is a datetime. A date constant in arithmetic may not carry a fraction of a second.
+  - Accepted in RETURN, ORDER BY and on both sides of a comparison (`o.delivered_at > o.placed_at + duration({days: 30})`); `duration.inDays(a, b).days` is also accepted in aggregates, as in `avg(duration.inDays(o.placed_at, o.delivered_at).days)`. When the query runs in memory (bind-join) it is evaluated after reading, within the existing read limits; an over-limit query falls back to SQL as before.
+  - `date()` and `datetime()` with no argument are wall-clock time in the platform time zone (the `TZ` setting, UTC when unset), read once per query. `localdatetime()` with no argument is refused: write `datetime()`.
+  - Refused with a hint: a date plus a bare number (write `o.placed_at + duration({days: 30})`), `duration({months: 1})` and years (convert to days), a fractional amount (write `{days: 1, hours: 12}`), `duration.inDays` over values that are not dates, and a `duration(...)` or `duration.inDays(...)` returned without `.days` (durations are only for date arithmetic).
 - Two properties the model types as a string and a number cannot be compared.
 - `XOR` is not supported.
 
@@ -469,7 +475,7 @@ RETURN sum(i.amount) AS total
 | `GROUP BY` | Leave it out: aggregation groups by the other returned columns |
 | Variable-length paths `[:R*1..3]`, path variables `p = ...` | Write each length as a fixed path |
 | `UNWIND`, indexing `xs[0]`; list comprehensions `[x IN … WHERE …]` outside the `size(...)` that compares two lists | Count what two lists share with `size([x IN a WHERE x IN b])`; to list the shared values, share a node in one MATCH |
-| Function calls other than the date functions, `coalesce()`, the scalar functions such as `round()`, `size()` (on a list a WITH collected) and the aggregates, such as `sqrt()`, `trim()` or `substring()` | Not supported yet |
+| Function calls other than the date functions (and `duration` in date arithmetic), `coalesce()`, the scalar functions such as `round()`, `size()` (on a list a WITH collected) and the aggregates, such as `sqrt()`, `trim()` or `substring()` | Not supported yet |
 | `XOR`, exponentiation `^` | Rewrite with AND / OR / NOT; multiply out |
 | Relationship properties `r.x` | Relationships have none; read the end nodes' properties |
 | MATCH after a second WITH | Share a node between the paths in one MATCH |

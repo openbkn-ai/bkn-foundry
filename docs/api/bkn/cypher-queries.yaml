@@ -278,8 +278,21 @@ components:
             them. XOR is not supported. Not-equal is written <>; != is read as <> too. A date or
             time property can be compared
             with date('2026-08-13'), datetime(...) or localdatetime(...) over a string literal or
-            parameter; functions other than these, coalesce, the scalar functions below, size
-            (of a list a WITH collected) and the aggregates, and date() with no argument, are
+            parameter, or moved and measured in days with date arithmetic:
+            date + duration({days: 30}) and date - duration({weeks: 1, hours: 12}) (units
+            weeks, days, hours, minutes and seconds; amounts are integer constants or numeric
+            parameters) and duration.inDays(a, b).days (an integer, positive when b is later,
+            a partial day dropped, usable wherever a number is, including avg(...)).
+            date() and datetime() with no argument are the start of the query in the
+            platform time zone; months and years are refused: convert to days.
+            A date is a date, datetime or timestamp property, a date('...') constant, date($p)
+            or date(), and a null date gives null. Date arithmetic is accepted in RETURN, ORDER BY
+            and both sides of a comparison, and the in-days difference also in aggregates. A date
+            plus a bare number (write n.d + duration({days: 30})), a fractional amount (write
+            {days: 1, hours: 12}), duration.inDays over values that are not dates, and a
+            duration or duration.inDays(...) returned without .days (durations are only for date
+            arithmetic) are refused with 400. Functions other than these, duration, coalesce, the
+            scalar functions below, size (of a list a WITH collected) and the aggregates are
             refused.
 
             The scalar functions round(x) and round(x, n) (n an integer literal from 0 to 30,
