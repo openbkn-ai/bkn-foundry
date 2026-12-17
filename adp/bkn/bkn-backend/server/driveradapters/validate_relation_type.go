@@ -75,11 +75,11 @@ func ValidateRelationType(ctx context.Context, relationType *interfaces.Relation
 	}
 
 	// Normalize and validate the name.
-	relationType.RTName = strings.TrimSpace(relationType.RTName)
 	err = validateObjectName(ctx, relationType.RTName, interfaces.MODULE_TYPE_RELATION_TYPE)
 	if err != nil {
 		return err
 	}
+	relationType.RTName = strings.TrimSpace(relationType.RTName)
 
 	// Validate tags when provided.
 	err = ValidateTags(ctx, relationType.Tags)

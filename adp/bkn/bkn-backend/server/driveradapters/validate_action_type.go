@@ -79,11 +79,11 @@ func ValidateActionType(ctx context.Context, actionType *interfaces.ActionType, 
 	}
 
 	// Trim and validate the name.
-	actionType.ATName = strings.TrimSpace(actionType.ATName)
 	err = validateObjectName(ctx, actionType.ATName, interfaces.MODULE_TYPE_ACTION_TYPE)
 	if err != nil {
 		return err
 	}
+	actionType.ATName = strings.TrimSpace(actionType.ATName)
 
 	// Validate tags when provided.
 	err = ValidateTags(ctx, actionType.Tags)

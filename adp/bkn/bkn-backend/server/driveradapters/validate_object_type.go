@@ -117,11 +117,11 @@ func validateObjectTypeBasicInfo(ctx context.Context, objectType *interfaces.Obj
 		return err
 	}
 
-	// Trim and validate the name.
-	objectType.OTName = strings.TrimSpace(objectType.OTName)
+	// Validate the raw name before trimming surrounding whitespace.
 	if err := validateObjectName(ctx, objectType.OTName, interfaces.MODULE_TYPE_OBJECT_TYPE); err != nil {
 		return err
 	}
+	objectType.OTName = strings.TrimSpace(objectType.OTName)
 
 	// Validate tags.
 	if err := ValidateTags(ctx, objectType.Tags); err != nil {

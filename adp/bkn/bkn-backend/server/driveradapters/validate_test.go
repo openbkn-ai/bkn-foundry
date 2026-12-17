@@ -76,6 +76,16 @@ func Test_validateObjectName(t *testing.T) {
 			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_ObjectType_NullParameter_Name)
 		})
 
+		Convey("Rejects line breaks before trimming for every shared resource type", func() {
+			for _, resourceType := range resourceTypes {
+				err := validateObjectName(ctx, "name\n", resourceType)
+				httpErr, ok := err.(*httperrors.HTTPError)
+				So(ok, ShouldBeTrue)
+				So(httpErr.HTTPCode, ShouldEqual, http.StatusBadRequest)
+				So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_InvalidParameter_RequestBody)
+			}
+		})
+
 		Convey("Accepts 128-character resource names for every shared resource type\n", func() {
 			name := strings.Repeat("名", interfaces.RESOURCE_NAME_MAX_LENGTH)
 			for _, resourceType := range resourceTypes {

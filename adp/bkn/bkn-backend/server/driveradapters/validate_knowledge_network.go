@@ -29,11 +29,11 @@ func ValidateKN(ctx context.Context, kn *interfaces.KN) error {
 	}
 
 	// Trim and validate the model name.
-	kn.KNName = strings.TrimSpace(kn.KNName)
 	err = validateObjectName(ctx, kn.KNName, interfaces.MODULE_TYPE_KN)
 	if err != nil {
 		return err
 	}
+	kn.KNName = strings.TrimSpace(kn.KNName)
 
 	// Validate tags when provided.
 	err = ValidateTags(ctx, kn.Tags)

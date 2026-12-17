@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dlclark/regexp2"
@@ -83,6 +84,18 @@ func validateImportMode(ctx context.Context, mode string) *httperrors.HTTPError 
 
 // validateObjectName validates an object name.
 func validateObjectName(ctx context.Context, objectName string, objectType string) error {
+	if strings.ContainsFunc(objectName, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) {
+		detail, err := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Validation.Detail.NameNotSingleLine", nil)
+		if err != nil {
+			logger.Errorf("localized message rendering failed: %v", err)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_InvalidParameter_RequestBody).
+			WithErrorDetails(detail)
+	}
+
+	objectName = strings.TrimSpace(objectName)
 	if objectName == "" {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, objectNameErrorCode[objectType][0])
 	}
