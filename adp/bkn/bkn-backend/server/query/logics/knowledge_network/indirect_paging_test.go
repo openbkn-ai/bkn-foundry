@@ -361,6 +361,52 @@ func TestIndirectRelationFindsExactPairsAtTheBackingPageBoundary(t *testing.T) {
 	}
 }
 
+func TestIndirectTargetPushdownKeepsPathSortAtLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		matches  int
+		pushdown bool
+	}{
+		{name: "at limit", matches: maxPushdownTargets, pushdown: true},
+		{name: "over limit", matches: maxPushdownTargets + 1, pushdown: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newIndirectFixture(campaignCustomerPairs())
+			fixture.edge.Direction = interfaces.DIRECTION_FORWARD
+			target := interfaces.ObjectTypeWithKeyField{
+				OTID: "customer",
+				PageQuery: interfaces.PageQuery{
+					Limit: 2,
+					Sort:  []*interfaces.SortParams{{Field: "customer_id", Direction: interfaces.DESC_DIRECTION}},
+				},
+				ActualCondition: &cond.CondCfg{Operation: cond.OperationOr, SubConds: []*cond.CondCfg{
+					{Name: "customer_id", Operation: "<=", Value: tc.matches - 1},
+					{Name: "customer_id", Operation: "==", Value: 10001},
+				}},
+			}
+			step := &stepTargetFilter{}
+			result, err := fixture.service.getNextObjectsInStep(context.Background(), pathQuery(),
+				campaignObjects(105), fixture.edge, target, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reachedIDs(result["campaign-105"], "customer_id"); len(got) != 1 || got[0] != 10001 {
+				t.Fatalf("reached customers %v, want [10001]", got)
+			}
+			if (step.filter != nil) != tc.pushdown {
+				t.Fatalf("applied target pushdown = %t, want %t", step.filter != nil, tc.pushdown)
+			}
+			prequery := fixture.objects.queries[0]
+			if prequery.Limit != maxPushdownTargets+1 {
+				t.Fatalf("prequery limit = %d, want %d", prequery.Limit, maxPushdownTargets+1)
+			}
+			if len(prequery.Sort) != 1 || *prequery.Sort[0] != *target.Sort[0] {
+				t.Fatalf("prequery sort = %v, want customer_id descending", prequery.Sort)
+			}
+		})
+	}
+}
+
 // Without a pushable target condition the backing rows are paged in a stable
 // order until the matches run out, across the page boundary.
 func TestIndirectRelationPagesBackingRowsWhenTheConditionCannotBePushedDown(t *testing.T) {

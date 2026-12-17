@@ -987,7 +987,7 @@ func (kns *knowledgeNetworkService) pushdownTargetFilter(ctx context.Context,
 		Branch:          query.Branch,
 		ObjectTypeID:    nextObjectTypeID,
 		ActualCondition: objectType.ActualCondition,
-		PageQuery:       interfaces.PageQuery{Limit: maxPushdownTargets + 1},
+		PageQuery:       interfaces.PageQuery{Limit: maxPushdownTargets + 1, Sort: objectType.Sort},
 		CommonQueryParameters: interfaces.CommonQueryParameters{
 			IgnoreLocalIndex: query.IgnoreLocalIndex,
 		},
