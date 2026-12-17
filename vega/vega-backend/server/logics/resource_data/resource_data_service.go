@@ -99,6 +99,9 @@ func (runner *resourceDataPageRunner) executePage(ctx context.Context,
 			return nil, httpErr
 		}
 	}
+	if page != nil && runner.res.Category == interfaces.ResourceCategoryAPI {
+		page.IsSorted = false
+	}
 	return page, err
 }
 
@@ -148,9 +151,14 @@ func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interf
 
 func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, cursor *interfaces.CursorSession) (result *interfaces.ResourceDataQueryResult, err error) {
-	// 保留源端完整聚合形态，分页完成后只裁剪调用方选择的结果列。
 	defer func() {
 		if err == nil && result != nil {
+			category := resourceDataPaginationCategory(res, params)
+			// 索引单次查询已报告实际排序状态，游标及源端读取使用生效后的排序项。
+			if cursor != nil || category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryFileset {
+				result.IsSorted = len(params.Sort) > 0
+			}
+			// 保留源端完整聚合形态，分页完成后只裁剪调用方选择的结果列。
 			result.Entries = projectAggregateOutputFields(result.Entries, params)
 		}
 	}()
@@ -351,6 +359,13 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 
 		// Prepare the sort parameter
 		params = rds.prepareSortParams(res, params)
+		if !isIndexAggregateQuery(params) && slices.Contains(params.OutputFields, interfaces.FieldScore) {
+			sourceParams := *params
+			sourceParams.OutputFields = slices.DeleteFunc(slices.Clone(params.OutputFields), func(name string) bool {
+				return name == interfaces.FieldScore
+			})
+			params = &sourceParams
+		}
 
 		result, err := rds.executeSourceQueryWithCursor(ctx, catalog, res, params, cursor)
 		if err != nil {
@@ -546,7 +561,6 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, res *interf
 
 func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	hasSort := len(params.Sort) > 0
 	result, err := rds.queryWithPaging(ctx, res, params)
 	if err == nil {
 		// 索引和 Dataset 可能返回已解码的字符串，逻辑视图由扩展处理实际查询通道。
@@ -554,12 +568,8 @@ func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, res 
 			res.Category == interfaces.ResourceCategoryTable {
 			NormalizeSQLJSONValues(result)
 		}
-		// 续页由游标执行器根据首请求的排序配置设置。
-		if result != nil && params.Paging.Cursor == "" {
-			result.IsSorted = res.Category != interfaces.ResourceCategoryAPI && hasSort
-			if !params.NeedTotal {
-				result.TotalCount = nil
-			}
+		if result != nil && params.Paging.Cursor == "" && !params.NeedTotal {
+			result.TotalCount = nil
 		}
 		return result, nil
 	}
@@ -916,9 +926,6 @@ func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context
 func withUnqueryableSourceFields(fields map[string]*interfaces.Property, source []*interfaces.Property) map[string]*interfaces.Property {
 	var checked map[string]*interfaces.Property
 	for _, property := range source {
-		if property == nil || property.Name == "" {
-			continue
-		}
 		if _, ok := fields[property.Name]; ok {
 			continue
 		}
@@ -985,19 +992,17 @@ func (rds *resourceDataService) validateOutputFieldsParams(res *interfaces.Resou
 	if res == nil || params == nil || len(params.OutputFields) == 0 {
 		return nil
 	}
-	sourceFields := make(map[string]*interfaces.Property, len(res.SchemaDefinition))
+	sourceFields := make(map[string]bool, len(res.SchemaDefinition))
 	for _, prop := range res.SchemaDefinition {
-		if prop != nil && prop.Name != "" {
-			sourceFields[prop.Name] = prop
-		}
+		sourceFields[prop.Name] = true
 	}
 	aggregate := isIndexAggregateQuery(params)
 	outputFields := sourceFields
 	if aggregate {
-		outputFields = make(map[string]*interfaces.Property, len(params.GroupBy)+1)
+		outputFields = make(map[string]bool, len(params.GroupBy)+1)
 		for _, group := range params.GroupBy {
-			if group != nil && sourceFields[group.Property] != nil {
-				outputFields[group.Property] = sourceFields[group.Property]
+			if group != nil && sourceFields[group.Property] {
+				outputFields[group.Property] = true
 			}
 		}
 		if params.Aggregation != nil {
@@ -1005,20 +1010,24 @@ func (rds *resourceDataService) validateOutputFieldsParams(res *interfaces.Resou
 			if alias == "" {
 				alias = "__value"
 			}
-			outputFields[alias] = &interfaces.Property{Name: alias}
+			outputFields[alias] = true
 		} else if params.Having != nil && params.Having.Field == "count(*)" {
-			outputFields["__value"] = &interfaces.Property{Name: "__value"}
+			outputFields["__value"] = true
 		}
 	}
-	indexChannel := resourceDataPaginationCategory(res, params) == interfaces.ResourceCategoryIndex
+	scoreAllowed := !aggregate && res.Category != interfaces.ResourceCategoryFileset
+	hasOutputField := false
 	for _, name := range params.OutputFields {
-		field := outputFields[name]
-		if field == nil {
-			if name == interfaces.FieldScore && !aggregate && (indexChannel || res.Category == interfaces.ResourceCategoryLogicalView) {
-				continue
-			}
+		if name == interfaces.FieldScore && scoreAllowed {
+			continue
+		}
+		if !outputFields[name] {
 			return interfaces.NewOutputFieldError(interfaces.OutputFieldUnknown, name)
 		}
+		hasOutputField = true
+	}
+	if !hasOutputField {
+		return interfaces.NewOutputFieldError(interfaces.OutputFieldNoneQueryable, "")
 	}
 	return nil
 }

@@ -319,15 +319,15 @@ func rawQueryFieldTypes(res *interfaces.Resource) map[string]string {
 			fieldTypes[name] = interfaces.DataType_Json
 		}
 	}
-	for _, field := range res.SchemaDefinition {
-		if field == nil {
+	for _, prop := range res.SchemaDefinition {
+		if prop == nil {
 			continue
 		}
-		name := field.OriginalName
+		name := prop.OriginalName
 		if name == "" {
-			name = field.Name
+			name = prop.Name
 		}
-		fieldTypes[name] = field.Type
+		fieldTypes[name] = prop.Type
 	}
 	return fieldTypes
 }
@@ -458,8 +458,8 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 				aggAlias = "__value"
 			}
 			fields := make(map[string]*interfaces.Property, len(res.SchemaDefinition))
-			for _, field := range res.SchemaDefinition {
-				fields[field.Name] = field
+			for _, prop := range res.SchemaDefinition {
+				fields[prop.Name] = prop
 			}
 			havingField := filter_condition.HavingTemporalField(params, fields)
 			if agg := params.Aggregation; agg != nil && (agg.Aggr == "sum" || agg.Aggr == "min" || agg.Aggr == "max") {
@@ -661,14 +661,16 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 
 	fieldTypes := make(map[string]string, len(res.SchemaDefinition))
 	for _, property := range res.SchemaDefinition {
-		if property != nil {
-			fieldTypes[property.Name] = property.Type
-		}
+		fieldTypes[property.Name] = property.Type
 	}
 
 	projections := documentPropertyProjections(res.SchemaDefinition, outputFields)
 	retainedPaths := make([]string, 0, len(projections))
+	var scoreChildren []string
 	for _, projection := range projections {
+		if strings.HasPrefix(projection.propertyName, interfaces.FieldScore+".") {
+			scoreChildren = append(scoreChildren, projection.propertyName)
+		}
 		if !projection.mapped && projection.sourceName == projection.propertyName {
 			retainedPaths = append(retainedPaths, projection.sourceName)
 		}
@@ -686,10 +688,12 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		}
 	}
 	sourceExcluded := query["_source"] == false
-	_, declaresBusinessScore := fieldTypes[interfaces.FieldScore]
 	requestedNames := make(map[string]struct{}, len(outputFields))
 	requestedParents := make(map[string]struct{})
 	for _, name := range outputFields {
+		if name == interfaces.FieldScore {
+			continue
+		}
 		requestedNames[name] = struct{}{}
 		for split := strings.LastIndexByte(name, '.'); split > 0; split = strings.LastIndexByte(name[:split], '.') {
 			requestedParents[name[:split]] = struct{}{}
@@ -709,15 +713,13 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		if err != nil {
 			return nil, err
 		}
-		if len(requestedNames) > 0 {
+		if len(outputFields) > 0 {
 			// OpenSearch source filtering treats field names containing wildcards as patterns.
 			projected, _ := selectDocumentOutput(source, "", requestedNames, requestedParents)
 			source = projected.(map[string]any)
 		}
 		businessID, hasBusinessID := source[interfaces.FieldID]
-		if declaresBusinessScore {
-			hit.Score = nil
-		}
+		prepareDocumentScoreProjection(source, scoreChildren, hit.Score != nil)
 		populateHitMetadata(source, hit)
 		if _, declared := fieldTypes[interfaces.FieldID]; declared && hasBusinessID {
 			source[interfaces.FieldID] = businessID
@@ -735,27 +737,51 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 	return &interfaces.ResourceDataQueryResult{
 		Entries:     documents,
 		TotalCount:  total,
+		IsSorted:    query["sort"] != nil,
 		SearchAfter: searchAfter,
 	}, nil
 }
 
+// prepareDocumentScoreProjection 保留已发布的评分同名前缀子字段，系统评分占用父键时使用子字段的完整公开名。
+func prepareDocumentScoreProjection(source map[string]any, scoreChildren []string, hasScore bool) {
+	sourceScore, exists := source[interfaces.FieldScore]
+	if !exists {
+		return
+	}
+	for _, name := range scoreChildren {
+		if _, projected := source[name]; projected {
+			continue
+		}
+		child := strings.TrimPrefix(name, interfaces.FieldScore+".")
+		value, _, found := takeSourceField(sourceScore, child)
+		if !found {
+			continue
+		}
+		if !hasScore {
+			return
+		}
+		source[name] = value
+	}
+	delete(source, interfaces.FieldScore)
+}
+
 // The public field alias helpers are licensed under the OpenBKN License.
 // See LICENSE-OPENBKN.txt in the project root.
-func findPropertyByName(name string, schema []*interfaces.Property) *interfaces.Property {
-	for _, field := range schema {
-		if field != nil && field.Name == name {
-			return field
+func findPropertyByName(name string, schemaDefinition []*interfaces.Property) *interfaces.Property {
+	for _, prop := range schemaDefinition {
+		if prop != nil && prop.Name == name {
+			return prop
 		}
 	}
 	return nil
 }
 
-func (c *OpenSearchConnector) exactMatchPublicName(name string, schema []*interfaces.Property) (string, error) {
-	property := findPropertyByName(name, schema)
-	if property == nil {
+func (c *OpenSearchConnector) exactMatchPublicName(name string, schemaDefinition []*interfaces.Property) (string, error) {
+	prop := findPropertyByName(name, schemaDefinition)
+	if prop == nil {
 		return "", interfaces.NewConditionBuildError("field %q not found in schema", name)
 	}
-	return c.exactMatchName(property.OriginalName, schema)
+	return c.exactMatchName(prop.OriginalName, schemaDefinition)
 }
 
 type documentPropertyProjection struct {
@@ -766,37 +792,37 @@ type documentPropertyProjection struct {
 }
 
 // resolveOpenSearchSourcePropertyName 为原生 alias 选择源文档键或索引 mapping 字段。
-func resolveOpenSearchSourcePropertyName(field *interfaces.Property, sourceNames map[string]bool) (string, bool) {
-	if field.OriginalType != "alias" {
-		return field.OriginalName, false
+func resolveOpenSearchSourcePropertyName(prop *interfaces.Property, sourceNames map[string]bool) (string, bool) {
+	if prop.OriginalType != "alias" {
+		return prop.OriginalName, false
 	}
-	target, _ := field.Attributes["path"].(string)
+	target, _ := prop.Attributes["path"].(string)
 	if sourceNames[target] {
 		return target, false
 	}
-	return field.OriginalName, true
+	return prop.OriginalName, true
 }
 
-func documentPropertyProjections(schema []*interfaces.Property, output []string) []documentPropertyProjection {
-	sourceNames := make(map[string]bool, len(schema))
-	for _, field := range schema {
-		if field != nil && field.OriginalType != "alias" {
-			sourceNames[field.OriginalName] = true
+func documentPropertyProjections(schemaDefinition []*interfaces.Property, output []string) []documentPropertyProjection {
+	sourceNames := make(map[string]bool, len(schemaDefinition))
+	for _, prop := range schemaDefinition {
+		if prop.OriginalType != "alias" {
+			sourceNames[prop.OriginalName] = true
 		}
 	}
-	projections := make([]documentPropertyProjection, 0, len(schema))
-	for _, field := range schema {
-		if field == nil || (len(output) > 0 && !slices.Contains(output, field.Name)) {
+	projections := make([]documentPropertyProjection, 0, len(schemaDefinition))
+	for _, prop := range schemaDefinition {
+		if len(output) > 0 && !slices.Contains(output, prop.Name) {
 			continue
 		}
-		sourceName, mapped := resolveOpenSearchSourcePropertyName(field, sourceNames)
-		projections = append(projections, documentPropertyProjection{propertyName: field.Name, sourceName: sourceName, mapped: mapped})
+		sourceName, mapped := resolveOpenSearchSourcePropertyName(prop, sourceNames)
+		projections = append(projections, documentPropertyProjection{propertyName: prop.Name, sourceName: sourceName, mapped: mapped})
 	}
 	return projections
 }
 
-func addDocumentProjection(query map[string]any, schema []*interfaces.Property, output []string) {
-	projections := documentPropertyProjections(schema, output)
+func addDocumentProjection(query map[string]any, schemaDefinition []*interfaces.Property, output []string) {
+	projections := documentPropertyProjections(schemaDefinition, output)
 	byName := make(map[string]documentPropertyProjection, len(projections))
 	var mappedFields []string
 	for _, projection := range projections {
@@ -1092,8 +1118,8 @@ func (c *OpenSearchConnector) buildHavingBucketSelector(having *interfaces.Havin
 
 // indexHavingValue 保留 Decimal 阈值的十进制文本；日期聚合使用 epoch milliseconds，包括 date_nanos。
 // 保留输入的亚毫秒部分；最终比较精度受 OpenSearch double 聚合值限制。
-func indexHavingValue(field *interfaces.Property, value any) (any, error) {
-	if field != nil && field.Type == interfaces.DataType_Decimal {
+func indexHavingValue(prop *interfaces.Property, value any) (any, error) {
+	if prop != nil && prop.Type == interfaces.DataType_Decimal {
 		text := fmt.Sprint(value)
 		if len(text) > 1024 {
 			return nil, interfaces.NewConditionBuildError("Decimal HAVING value is too large")
@@ -1104,13 +1130,13 @@ func indexHavingValue(field *interfaces.Property, value any) (any, error) {
 		}
 		return number.String(), nil
 	}
-	if field != nil {
-		parsed, err := filter_condition.ParseTemporalValue(field.Type, value, common.ServerTimeZone())
+	if prop != nil {
+		parsed, err := filter_condition.ParseTemporalValue(prop.Type, value, common.ServerTimeZone())
 		if err != nil {
 			return nil, err
 		}
 		var instant time.Time
-		switch field.Type {
+		switch prop.Type {
 		case interfaces.DataType_Datetime:
 			instant = parsed.(time.Time)
 		case interfaces.DataType_Date:

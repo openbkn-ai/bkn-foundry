@@ -176,7 +176,10 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 	if session.ResourceDataParams.NeedTotal {
 		page.TotalCount = session.TotalCount
 	}
-	page.IsSorted = !isAPI && len(session.ResourceDataParams.Sort) > 0
+	// 旧式回调沿用原有约定，页执行器按实际生效的排序项设置 IsSorted。
+	if _, callback := execute.(ResourceDataPageExecutor); callback {
+		page.IsSorted = !isAPI && len(session.ResourceDataParams.Sort) > 0
+	}
 	pageAdvance := len(entries)
 	hasNext := len(entries) > session.PageLimit
 	if session.ReadSession != nil {

@@ -775,6 +775,19 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		outputFields = append(outputFields, k)
 	}
 	if plan.scoreVisible {
+		if len(outputFields) == 0 && aggregate == nil {
+			// Vega requires a data field alongside the score. Use an authorized operation
+			// field without adding it to the object response projection.
+			for _, property := range objectType.DataProperties {
+				if _, authorized := plan.operationFields[property.Name]; authorized && property.MappedField.Name != "" {
+					outputFields = append(outputFields, property.MappedField.Name)
+					break
+				}
+			}
+			if len(outputFields) == 0 {
+				return unavailableOperationPropertyError(ctx)
+			}
+		}
 		outputFields = append(outputFields, interfaces.SORT_FIELD_SCORE)
 	}
 	sort.Strings(outputFields)

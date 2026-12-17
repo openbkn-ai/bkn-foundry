@@ -571,7 +571,9 @@ components:
                         maximum: 3600
         sort:
           description: |
-            排序字段。聚合查询中，`__value` 代表实际聚合结果列，即使 aggregation.alias 使用自定义名称。
+            普通明细查询中，`_score` 是系统评分字段。本地索引或原生 Index 按评分排序，
+            SQL 物理表回源忽略评分排序并保留其他排序，HTTP API 回源忽略排序并返回 warnings。
+            同名源字段通过重扫发布后的业务字段名（如 `field_score`）读取。聚合查询中，`__value` 代表实际聚合结果列，即使 aggregation.alias 使用自定义名称。
             省略 aggregation 且使用 HAVING count(*) 时，隐式计数输出同样为 `__value`，可用于排序。
             索引分组仅支持按 group_by 字段、实际聚合结果别名或其 `__value` 引用排序。
             对 Schema 中存在但不属于这些输出的普通字段排序，返回 HTTP 400 参数错误，
@@ -592,9 +594,13 @@ components:
             字段存在但当前查询通道不支持读取时返回 HTTP 400
             `VegaBackend.Query.UnsupportedOutputField`；默认投影没有可查询字段时返回
             HTTP 400 `VegaBackend.Query.NoQueryableFields`。真实源连接、执行故障不归入这些错误。
+            普通明细查询请求系统 `_score` 时，至少还需指定一个可查询的业务字段。仅指定 `_score`
+            返回 HTTP 400 `VegaBackend.Query.NoQueryableFields`。
+            索引通道返回实际评分。SQL 物理表回源省略该字段，保留其余投影。
             省略或传空列表使用默认投影。本地索引通道对 Binary/Other 字段保留 unavailable
             展示语义，显式请求与默认投影一致；该占位表示索引中无法读取原值。
             OpenSearch 明细查询按显式请求的公开名裁剪文档字段，保留选中嵌套字段的结构与文档元数据。
+            系统评分占用 `_score` 响应键时，发布在该前缀下的业务子字段按完整公开名返回，例如 `_score.quality`。
             聚合查询只能指定分组字段和实际聚合结果别名（未指定 alias 时为 `__value`）；
             其他源字段不能作为聚合输出。显式选择仅裁剪结果列，不改变分组、排序、分页、行数或 total。
           type: array
@@ -744,7 +750,7 @@ components:
           description: 本次实际是否使用近似聚合；false 不代表源库与索引处于同一数据时点。
         is_sorted:
           type: boolean
-          description: 收到非空 sort 时为 true，游标续页沿用首请求；否则为 false。
+          description: 实际执行至少一项请求排序时为 true。被忽略的排序和隐式分页排序不计入，游标续页沿用首屏。
         query_source:
           description: 本次查询实际使用的数据路径。`local_index` 表示 table 的本地索引；`source` 表示未使用该本地索引。
           type: string

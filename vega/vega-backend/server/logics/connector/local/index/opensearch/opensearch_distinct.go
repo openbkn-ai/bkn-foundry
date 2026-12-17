@@ -320,6 +320,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	return &interfaces.ResourceDataQueryResult{
 		Entries:    rows,
 		TotalCount: total,
+		IsSorted:   len(params.Sort) > 0,
 	}, nil
 }
 

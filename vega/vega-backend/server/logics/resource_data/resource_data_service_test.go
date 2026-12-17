@@ -211,7 +211,7 @@ func TestQuerySourcePageVectorConditionErrorProvenance(t *testing.T) {
 func TestResourceDataServiceValidateOutputFieldsParams(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryFileset, interfaces.ResourceCategoryLogicalView} {
 		t.Run(category, func(t *testing.T) {
-			resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{nil, {Name: "id"}}}
+			resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
 			for _, fields := range [][]string{{"missing"}, {"id", "missing"}, {""}} {
 				params := &interfaces.ResourceDataQueryParams{OutputFields: fields}
 				before := append([]string(nil), fields...)
@@ -280,15 +280,25 @@ func TestResourceDataServiceValidateOutputFieldsParams(t *testing.T) {
 		require.Error(t, (&resourceDataService{}).validateOutputFieldsParams(resource, params))
 	})
 
-	t.Run("score belongs to the query channel", func(t *testing.T) {
+	t.Run("score requires another output field", func(t *testing.T) {
 		rds := &resourceDataService{}
-		params := &interfaces.ResourceDataQueryParams{OutputFields: []string{"_score"}}
-		require.NoError(t, rds.validateOutputFieldsParams(&interfaces.Resource{Category: interfaces.ResourceCategoryIndex}, params))
-		require.Error(t, rds.validateOutputFieldsParams(&interfaces.Resource{Category: interfaces.ResourceCategoryTable}, params))
-		require.NoError(t, rds.validateOutputFieldsParams(&interfaces.Resource{Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index"}, params))
-		ignore := true
-		params.IgnoreLocalIndex = &ignore
-		require.Error(t, rds.validateOutputFieldsParams(&interfaces.Resource{Category: interfaces.ResourceCategoryTable, LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable, LocalIndexName: "index"}, params))
+		for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
+			t.Run(category, func(t *testing.T) {
+				resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+				for _, fields := range [][]string{{interfaces.FieldScore}, {interfaces.FieldScore, interfaces.FieldScore}} {
+					params := &interfaces.ResourceDataQueryParams{OutputFields: fields}
+					var projection *interfaces.OutputFieldError
+					require.ErrorAs(t, rds.validateOutputFieldsParams(resource, params), &projection)
+					assert.Equal(t, interfaces.OutputFieldNoneQueryable, projection.Reason)
+				}
+				params := &interfaces.ResourceDataQueryParams{OutputFields: []string{interfaces.FieldScore, "id"}}
+				require.NoError(t, rds.validateOutputFieldsParams(resource, params))
+				params.OutputFields = []string{interfaces.FieldScore, "missing"}
+				var projection *interfaces.OutputFieldError
+				require.ErrorAs(t, rds.validateOutputFieldsParams(resource, params), &projection)
+				assert.Equal(t, interfaces.OutputFieldUnknown, projection.Reason)
+			})
+		}
 	})
 }
 
@@ -1060,14 +1070,99 @@ func TestResourceDataServiceQueryWithPagingRequiresQueryDataPermission(t *testin
 	}
 }
 
+func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sort      []*interfaces.SortField
+		effective []*interfaces.SortField
+	}{
+		{name: "score sort omitted by source", sort: []*interfaces.SortField{{Field: interfaces.FieldScore, Direction: interfaces.DESC_DIRECTION}}},
+		{
+			name: "business sort executes",
+			sort: []*interfaces.SortField{
+				{Field: interfaces.FieldScore, Direction: interfaces.DESC_DIRECTION},
+				{Field: "id", Direction: interfaces.ASC_DIRECTION},
+			},
+			effective: []*interfaces.SortField{{Field: "id", Direction: interfaces.ASC_DIRECTION}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			factory := mock_interfaces.NewMockConnectorFactory(ctrl)
+			source := mock_interfaces.NewMockTableConnector(ctrl)
+			resource := &interfaces.Resource{
+				ID: "orders", Category: interfaces.ResourceCategoryTable, Enabled: true, CatalogID: "catalog",
+				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+			}
+			service := &resourceDataService{cs: catalogs, cf: factory}
+			params := &interfaces.ResourceDataQueryParams{Sort: tc.sort}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}, nil)
+			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(source, nil)
+			source.EXPECT().Connect(gomock.Any()).Return(nil)
+			source.EXPECT().Close(gomock.Any()).Return(nil)
+			source.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ *interfaces.Resource, actual *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+					assert.ElementsMatch(t, tc.effective, actual.Sort)
+					return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}}, nil
+				})
+			result, err := service.QuerySourcePage(t.Context(), resource, params)
+			require.NoError(t, err)
+			assert.Equal(t, len(tc.effective) > 0, result.IsSorted)
+			assert.Equal(t, []map[string]any{{"id": 1}}, result.Entries)
+		})
+	}
+}
+
+func TestResourceDataIndexQueriesPreserveExecutedSort(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryTable} {
+		t.Run(category, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			resource := &interfaces.Resource{
+				ID: "orders", Category: category, Enabled: true, CatalogID: "catalog", SourceIdentifier: "orders",
+				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+			}
+			service := &resourceDataService{rs: newQueryResourceServiceMock(ctrl, resource.ID, 1), cs: catalogs}
+			params := &interfaces.ResourceDataQueryParams{
+				Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count", Alias: "total"},
+				Sort:        []*interfaces.SortField{{Field: "total", Direction: interfaces.ASC_DIRECTION}},
+			}
+			indexed := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"total": int64(2)}}}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, nil)
+			if category == interfaces.ResourceCategoryTable {
+				resource.LocalIndexName = "orders-index"
+				resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
+				manager := newResourceDataLocalIndexManagerMock(ctrl)
+				manager.EXPECT().ListDocuments(gomock.Any(), resource.LocalIndexName, resource, params).Return(indexed, nil)
+				service.lim = manager
+			} else {
+				factory := mock_interfaces.NewMockConnectorFactory(ctrl)
+				connector := mock_interfaces.NewMockIndexConnector(ctrl)
+				factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
+				connector.EXPECT().Connect(gomock.Any()).Return(nil)
+				connector.EXPECT().Close(gomock.Any()).Return(nil)
+				connector.EXPECT().ExecuteQuery(gomock.Any(), resource.SourceIdentifier, resource, params).Return(indexed, nil)
+				service.cf = factory
+			}
+			result, err := service.QueryWithPaging(t.Context(), resource, params)
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{{"total": int64(2)}}, result.Entries)
+			assert.False(t, result.IsSorted)
+		})
+	}
+}
+
 func TestResourceDataServiceQueryWithPagingLogicalViewMetadata(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		sort []*interfaces.SortField
+		name     string
+		executed bool
+		sort     []*interfaces.SortField
 	}{
 		{name: "omitted sort"},
+		{name: "ignored score", sort: []*interfaces.SortField{{Field: "_score", Direction: interfaces.DESC_DIRECTION}}},
 		{name: "empty sort", sort: []*interfaces.SortField{}},
-		{name: "configured sort", sort: []*interfaces.SortField{{Field: "name", Direction: interfaces.ASC_DIRECTION}}},
+		{name: "configured sort", executed: true, sort: []*interfaces.SortField{{Field: "name", Direction: interfaces.ASC_DIRECTION}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
@@ -1080,13 +1175,13 @@ func TestResourceDataServiceQueryWithPagingLogicalViewMetadata(t *testing.T) {
 			params := &interfaces.ResourceDataQueryParams{Sort: tc.sort}
 			rs.EXPECT().CheckResourcePermission(gomock.Any(), view.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
 			lvs.EXPECT().QueryWithPaging(gomock.Any(), view, params).Return(&interfaces.ResourceDataQueryResult{
-				Entries: []map[string]any{{"name": "alice"}}, QuerySource: interfaces.ResourceQuerySourceLocalIndex,
+				Entries: []map[string]any{{"name": "alice"}}, IsSorted: tc.executed, QuerySource: interfaces.ResourceQuerySourceLocalIndex,
 			}, nil)
 
 			result, err := rds.QueryWithPaging(t.Context(), view, params)
 			require.NoError(t, err)
 			assert.Equal(t, interfaces.ResourceQuerySourceLocalIndex, result.QuerySource)
-			assert.Equal(t, len(tc.sort) > 0, result.IsSorted)
+			assert.Equal(t, tc.executed, result.IsSorted)
 		})
 	}
 }
@@ -3688,6 +3783,81 @@ func TestResourceDataServiceExecuteSourceQuery(t *testing.T) {
 				var failure *httperrors.HTTPError
 				require.ErrorAs(t, err, &failure)
 				assert.Equal(t, http.StatusNotImplemented, failure.HTTPCode)
+			}
+		})
+	}
+}
+
+func TestResourceDataScoreRequiresBusinessProjection(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex} {
+		t.Run(category, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			resource := &interfaces.Resource{ID: "orders", Category: category, Enabled: true, CatalogID: "catalog", SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+			service := &resourceDataService{rs: newQueryResourceServiceMock(ctrl, resource.ID, 1), cs: catalogs, cf: mock_interfaces.NewMockConnectorFactory(ctrl)}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true}, nil)
+			params := &interfaces.ResourceDataQueryParams{OutputFields: []string{interfaces.FieldScore}}
+			result, err := service.QueryWithPaging(t.Context(), resource, params)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_Query_NoQueryableFields, httpErr.ErrorCode)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestTableSourceScoreSortAndProjection(t *testing.T) {
+	for _, scenario := range []string{"mixed", "business score", "no sort"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			ctx := resourceDataCursorTestContext(t.Context())
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			factory := mock_interfaces.NewMockConnectorFactory(ctrl)
+			source := mock_interfaces.NewMockTableConnector(ctrl)
+			resource := &interfaces.Resource{ID: "orders", Category: interfaces.ResourceCategoryTable, Enabled: true, CatalogID: "catalog", SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
+			service := &resourceDataService{rs: newQueryResourceServiceMock(ctrl, resource.ID, 2), cs: catalogs, cf: factory}
+			params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{{Field: interfaces.FieldScore, Direction: "desc"}}, OutputFields: []string{interfaces.FieldScore, "id"}, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}
+			var wantSort []*interfaces.SortField
+			wantFields := []string{"id"}
+			wantRow := map[string]any{"id": 12}
+			switch scenario {
+			case "mixed":
+				wantSort = []*interfaces.SortField{{Field: "id", Direction: "asc"}}
+				params.Sort = append(params.Sort, wantSort...)
+			case "business score":
+				resource.SchemaDefinition = append(resource.SchemaDefinition, &interfaces.Property{Name: "field_score", OriginalName: interfaces.FieldScore})
+				wantSort = []*interfaces.SortField{{Field: "field_score", Direction: "asc"}}
+				params.Sort = append(params.Sort, wantSort...)
+				params.OutputFields = []string{interfaces.FieldScore, "field_score"}
+				wantFields = []string{"field_score"}
+				wantRow = map[string]any{"field_score": 0.25}
+			case "no sort":
+				params.Sort = nil
+			}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}, nil).Times(2)
+			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(source, nil).Times(2)
+			source.EXPECT().Connect(gomock.Any()).Return(nil).Times(2)
+			source.EXPECT().Close(gomock.Any()).Return(nil).Times(2)
+			source.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, actual *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				assert.Equal(t, wantFields, actual.OutputFields)
+				assert.ElementsMatch(t, wantSort, actual.Sort)
+				entries := []map[string]any{wantRow}
+				if actual.Paging.Offset == 0 {
+					entries = append(entries, wantRow)
+				}
+				return &interfaces.ResourceDataQueryResult{Entries: entries}, nil
+			}).Times(2)
+			for i := 0; i < 2; i++ {
+				page, err := service.QueryWithPaging(ctx, resource, params)
+				require.NoError(t, err)
+				assert.Equal(t, len(wantSort) > 0, page.IsSorted)
+				assert.Equal(t, []map[string]any{wantRow}, page.Entries)
+				assert.Equal(t, interfaces.ResourceQuerySourceSource, page.QuerySource)
+				if i == 0 {
+					require.NotNil(t, page.Paging.NextCursor)
+					params = &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: *page.Paging.NextCursor}}
+				}
 			}
 		})
 	}

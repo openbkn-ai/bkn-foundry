@@ -115,7 +115,7 @@ type ResourceDataQueryResult struct {
 	Paging        *PagingResponse  `json:"paging,omitempty"`
 	QuerySource   string           `json:"query_source,omitempty"`
 	IsApproximate bool             `json:"is_approximate"`
-	IsSorted      bool             `json:"is_sorted"` // 非 API 资源显式排序时为 true。
+	IsSorted      bool             `json:"is_sorted"` // 实际执行至少一个请求排序项时为 true。
 	Warnings      []string         `json:"warnings,omitempty"`
 
 	SearchAfter []any    `json:"-"` // OpenSearch 下一页的查询位置。

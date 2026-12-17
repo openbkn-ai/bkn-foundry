@@ -7,6 +7,7 @@ package object_type
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -95,6 +96,48 @@ func TestResourceQueryPreservesScoreMetadata(t *testing.T) {
 				t.Fatalf("sort = %#v", vega.lastParams.Sort)
 			}
 		})
+	}
+}
+
+func TestResourceQueryIncludesHiddenSearchFieldForLogicPropertyScore(t *testing.T) {
+	objectType := accessPlanObjectType()
+	objectType.DataSource = &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "resource-1"}
+	objectType.LogicProperties = []*interfaces.LogicProperty{{
+		Name: "label", Type: interfaces.LOGIC_PROPERTY_TYPE_CYPHER,
+		Parameters: []interfaces.Parameter{{Name: "value", ValueFrom: interfaces.LOGIC_PARAMS_VALUE_FROM_CONST, Value: "tag"}},
+	}}
+	query := &interfaces.ObjectQueryBaseOnObjectType{
+		ObjectQueryInfo: &interfaces.ObjectQueryInfo{Properties: []string{"label"}},
+		ActualCondition: &cond.CondCfg{Name: "notes", Operation: cond.OperationMatch, Value: "customer", ValueFrom: "const"},
+		PageQuery:       interfaces.PageQuery{Limit: 10},
+		CommonQueryParameters: interfaces.CommonQueryParameters{
+			ExcludeSystemProperties: []string{interfaces.SYSTEM_PROPERTY_INSTANCE_ID, interfaces.SYSTEM_PROPERTY_INSTANCE_IDENTITY, interfaces.SYSTEM_PROPERTY_DISPLAY},
+		},
+	}
+	resolver := propertyAccessStub{levels: map[string]interfaces.PropertyAccessLevel{
+		"id": interfaces.PropertyAccessSchema, "mobile": interfaces.PropertyAccessSchema,
+		"notes": interfaces.PropertyAccessFull, "secret": interfaces.PropertyAccessNone,
+	}}
+	ctx := t.Context()
+	plan, err := buildPropertyAccessPlan(ctx, resolver, objectType, query, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Sort = logics.BuildViewSort(objectType)
+	vega := &vegaStubForOTQuery{resp: &interfaces.DatasetQueryResponse{
+		Entries: []map[string]any{{interfaces.SORT_FIELD_SCORE: 0.75, "notes": "internal search value"}},
+	}}
+	var result interfaces.Objects
+	err = (&objectTypeService{vba: vega}).getObjectsFromResource(ctx, query, objectType, &result, plan.fieldPropertyMap(), plan, objectReadPage, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{interfaces.SORT_FIELD_SCORE, "notes"}; !slices.Equal(vega.lastParams.OutputFields, want) {
+		t.Fatalf("Vega output_fields = %v, want %v", vega.lastParams.OutputFields, want)
+	}
+	if len(result.Datas) != 1 || len(result.Datas[0]) != 2 ||
+		result.Datas[0][interfaces.SORT_FIELD_SCORE] != 0.75 || result.Datas[0]["label"] == nil {
+		t.Fatalf("result should contain only the score and requested logic property: %#v", result.Datas)
 	}
 }
 

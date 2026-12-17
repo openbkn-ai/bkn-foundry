@@ -263,6 +263,7 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, result.Entries)
 				assert.False(t, result.IsApproximate)
+				assert.Equal(t, len(tc.sort) > 0, result.IsSorted)
 			}
 			assert.Equal(t, 1, closes)
 			assert.Empty(t, aggregationSlots)
