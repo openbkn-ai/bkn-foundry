@@ -879,7 +879,7 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 }
 
 func TestOpenSearchJSONQueryResults(t *testing.T) {
-	for _, mode := range []string{"structured", "raw", "dsl"} {
+	for _, mode := range []string{"structured", "API resource", "raw", "dsl"} {
 		t.Run(mode, func(t *testing.T) {
 			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
@@ -896,13 +896,17 @@ func TestOpenSearchJSONQueryResults(t *testing.T) {
 				{Name: "text", OriginalName: "text", Type: interfaces.DataType_Json}, {Name: "empty", OriginalName: "empty", Type: interfaces.DataType_Json}, {Name: "nothing", OriginalName: "nothing", Type: interfaces.DataType_Json}, {Name: "number", OriginalName: "number", Type: interfaces.DataType_Json}, {Name: "boolean", OriginalName: "boolean", Type: interfaces.DataType_Json}, {Name: "null_text", OriginalName: "null_text", Type: interfaces.DataType_Json},
 				{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}, {Name: "vector", OriginalName: "vector", Type: interfaces.DataType_Vector},
 			}}
-			if mode != "structured" {
+			raw := mode == "raw" || mode == "dsl"
+			if raw {
 				resource.SchemaDefinition[0] = &interfaces.Property{Name: "object.n", OriginalName: "object.n", Type: interfaces.DataType_Integer}
 				resource.SourceMetadata = map[string]any{"object_fields": []any{"disabled", "object", "id"}}
 			}
+			if mode == "API resource" {
+				resource.Category = interfaces.ResourceCategoryAPI
+			}
 			var entries []map[string]any
 			switch mode {
-			case "structured":
+			case "structured", "API resource":
 				got, err := c.ExecuteQuery(context.Background(), "events", resource, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 10}})
 				require.NoError(t, err)
 				entries = got.Entries
@@ -919,16 +923,23 @@ func TestOpenSearchJSONQueryResults(t *testing.T) {
 				entries = got.Entries
 			}
 			require.Len(t, entries, 1)
-			assert.Equal(t, `{"n":9007199254740993}`, entries[0]["object"])
-			if mode != "structured" {
-				assert.Equal(t, `[{"n":1},{"n":2}]`, entries[0]["disabled"])
+			if mode == "API resource" {
+				assert.Equal(t, map[string]any{"n": json.Number("9007199254740993")}, entries[0]["object"])
+				assert.Equal(t, []any{json.Number("1"), true}, entries[0]["array"])
+				assert.Equal(t, json.Number("9007199254740993"), entries[0]["number"])
+				assert.Equal(t, true, entries[0]["boolean"])
+			} else {
+				assert.Equal(t, `{"n":9007199254740993}`, entries[0]["object"])
+				assert.Equal(t, `[1,true]`, entries[0]["array"])
+				assert.Equal(t, "9007199254740993", entries[0]["number"])
+				assert.Equal(t, "true", entries[0]["boolean"])
+				if raw {
+					assert.Equal(t, `[{"n":1},{"n":2}]`, entries[0]["disabled"])
+				}
 			}
-			assert.Equal(t, `[1,true]`, entries[0]["array"])
 			assert.Equal(t, "{incomplete", entries[0]["text"])
 			assert.Equal(t, "", entries[0]["empty"])
 			assert.Nil(t, entries[0]["nothing"])
-			assert.Equal(t, "9007199254740993", entries[0]["number"])
-			assert.Equal(t, "true", entries[0]["boolean"])
 			assert.Equal(t, "null", entries[0]["null_text"])
 			assert.Equal(t, json.Number("42"), entries[0]["id"])
 			assert.Equal(t, []any{json.Number("1"), json.Number("2")}, entries[0]["vector"])

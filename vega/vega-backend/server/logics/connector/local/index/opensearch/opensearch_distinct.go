@@ -495,7 +495,8 @@ func validateExactDistinctQuery(resource *interfaces.Resource, params *interface
 		}
 		var err error
 		switch resource.Category {
-		case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset:
+		case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset,
+			interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView:
 			err = validateManagedExactDistinctField(name, property)
 		case interfaces.ResourceCategoryIndex:
 			// 首项是原值去重字段；分组字段可显式选择日历间隔。

@@ -8,6 +8,7 @@ package local_index
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -234,6 +235,29 @@ func queryFieldMappings(schema []*interfaces.Property) (map[string]any, error) {
 		}
 	}
 	return buildFieldMappings(properties, false)
+}
+
+// CursorPrimaryKeyFields returns the complete primary key if its index mapping preserves sortable values.
+func CursorPrimaryKeyFields(resource *interfaces.Resource) []string {
+	if resource.IndexConfig == nil {
+		return nil
+	}
+	keys := resource.IndexConfig.PrimaryKeyFields
+	for _, key := range keys {
+		i := slices.IndexFunc(resource.SchemaDefinition, func(property *interfaces.Property) bool {
+			return property.Name == key
+		})
+		if i < 0 || !interfaces.IndexConfig_IsPrimaryKeyType(resource.SchemaDefinition[i].Type) {
+			return nil
+		}
+		// Configured keyword features can omit or alter key values in the index.
+		if slices.ContainsFunc(resource.SchemaDefinition[i].Features, func(feature interfaces.PropertyFeature) bool {
+			return feature.FeatureType == interfaces.PropertyFeatureType_Keyword && len(feature.Config) > 0
+		}) {
+			return nil
+		}
+	}
+	return keys
 }
 
 // indexFieldMeta 将最终物理 mapping 转为连接器使用的字段元数据。

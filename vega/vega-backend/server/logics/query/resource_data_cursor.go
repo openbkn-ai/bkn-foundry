@@ -73,6 +73,16 @@ func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, res
 	return result, err
 }
 
+// IsStructuredResourceCursor 只检查注册时已固定的游标类型。视图 SQL 和索引
+// 使用不同的执行器，具体续页仍由对应执行器检查归属、租期和资源版本。
+func IsStructuredResourceCursor(ctx context.Context, resourceID, cursor string) bool {
+	m := rawQueryCursorSessions
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session := m.sessions[cursor]
+	return session != nil && session.Owner == cursorOwner(ctx) && session.ResourceDataParams != nil && session.ResourceDataResourceID == resourceID
+}
+
 func ExecuteResourceDataCursorContinuation(ctx context.Context, resource *interfaces.Resource, cursor string,
 	execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
 	return ExecuteResourceDataCursorContinuationWithRunner(ctx, resource, nil, cursor, execute)

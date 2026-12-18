@@ -724,8 +724,10 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		if _, declared := fieldTypes[interfaces.FieldID]; declared && hasBusinessID {
 			source[interfaces.FieldID] = businessID
 		}
-		if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
-			return nil, err
+		if res.Category != interfaces.ResourceCategoryAPI {
+			if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
+				return nil, err
+			}
 		}
 		documents = append(documents, source)
 	}

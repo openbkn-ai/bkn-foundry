@@ -68,14 +68,15 @@ paths:
         最新响应的 `paging.next_cursor` 续页，末页的 `paging.next_cursor` 为 null。
         续页请求的账号 ID 和类型须与创建游标时记录的账号一致，否则返回 403。
 
-        逻辑视图的数据查询和续页都校验直接来源是否属于视图的 `catalog_id`。自定义 SQL 查询视图
-        和复合视图的每个来源须为可在源库执行 SQL 的物理表（`category=table`）。服务端拒绝查询
-        来源跨目录或类别不受支持的视图。将定义改为本目录内符合要求的来源并保存后可重新查询。
+        衍生视图的查询和续页校验来源与视图属于同一 `catalog_id`，并沿用来源资源的查询规则。
+        自定义 SQL 查询视图和复合视图回源时，查询和续页校验直接来源属于视图的 `catalog_id`，
+        且为可在源库执行 SQL 的物理表（`category=table`）。读取已发布的视图索引时，校验视图的
+        查询权限和索引可用状态。
 
         - 普通资源数据游标在成功取页后换发，重用已消费的游标返回 404。同一游标有请求正在执行时，
           并发续页返回 409 `VegaBackend.Query.CursorInUse`。正在执行的请求成功后，使用其返回的新游标。
           请求失败且原游标仍有效时，可用原游标重试。原游标失效且拿不到成功响应时，从首屏重新查询。
-        - 自定义 SQL 查询视图和复合视图沿用 SQL 读会话的游标。还有下一页时，响应返回同一个游标值。
+        - 自定义 SQL 查询视图和复合视图回源时沿用 SQL 读会话的游标。还有下一页时，响应返回同一个游标值。
           每次成功取页都会推进会话，再次提交同一游标会读取下一页。同一游标有请求正在执行时，
           并发续页返回 409 `VegaBackend.Query.CursorInUse`。
           客户端应顺序续页。如果上次请求的结果丢失且无法确认读取位置，从首屏重新查询。
@@ -572,7 +573,8 @@ components:
         sort:
           description: |
             普通明细查询中，`_score` 是系统评分字段。本地索引或原生 Index 按评分排序，
-            SQL 物理表回源忽略评分排序并保留其他排序，HTTP API 回源忽略排序并返回 warnings。
+            SQL 物理表、自定义 SQL 查询视图和复合视图回源时忽略评分排序，保留其他排序项的顺序及方向。
+            SQL 回源时若只请求按 `_score` 排序，`is_sorted` 为 false。HTTP API 回源忽略排序并返回 warnings。
             同名源字段通过重扫发布后的业务字段名（如 `field_score`）读取。聚合查询中，`__value` 代表实际聚合结果列，即使 aggregation.alias 使用自定义名称。
             省略 aggregation 且使用 HAVING count(*) 时，隐式计数输出同样为 `__value`，可用于排序。
             索引分组仅支持按 group_by 字段、实际聚合结果别名或其 `__value` 引用排序。
@@ -596,7 +598,7 @@ components:
             HTTP 400 `VegaBackend.Query.NoQueryableFields`。真实源连接、执行故障不归入这些错误。
             普通明细查询请求系统 `_score` 时，至少还需指定一个可查询的业务字段。仅指定 `_score`
             返回 HTTP 400 `VegaBackend.Query.NoQueryableFields`。
-            索引通道返回实际评分。SQL 物理表回源省略该字段，保留其余投影。
+            索引通道返回实际评分。SQL 物理表、自定义 SQL 查询视图和复合视图回源时省略系统评分字段，保留其余投影。
             省略或传空列表使用默认投影。本地索引通道对 Binary/Other 字段保留 unavailable
             展示语义，显式请求与默认投影一致；该占位表示索引中无法读取原值。
             OpenSearch 明细查询按显式请求的公开名裁剪文档字段，保留选中嵌套字段的结构与文档元数据。
@@ -616,9 +618,15 @@ components:
           default: metadata
         ignore_local_index:
           description: |
-            是否跳过可用的本地索引并查询表的原始数据源；默认 `false`。仅对 table resource
-            生效。cursor 续页不得重复传递。
-          type: boolean
+            传 true 时跳过本地索引，直接读取源端。省略、null 或 false 时，普通明细查询优先使用
+            Table、API、query 或 composite 自身的可读本地索引，derived 沿用来源的选路。原生 Index 仍直接查询。
+            支持回源的资源在本地索引不可用时查询源端。已选择索引后执行失败直接返回错误。
+            API、自定义 SQL 查询视图和复合视图的 cursor 首请求在省略 sort 或本地索引缺少可完整排序的主键时回源。
+            读取本地索引时，在请求的排序项之后按主键配置顺序追加尚未指定的主键字段，用于稳定续页。
+            自定义 SQL 查询视图和复合视图的聚合与分组查询始终由源库执行。
+            Dataset 始终读取其本地索引作为主存储，忽略此参数。
+            cursor 续页不得重复传递。
+          type: [boolean, "null"]
           default: false
         need_total:
           description: 是否尝试取得并返回 total_count。cursor 沿用首请求的设置，续页携带的值被忽略。
@@ -684,7 +692,7 @@ components:
           description: |
             仅用于 count_distinct。省略或 true 允许近似，也允许精确结果。
             OpenSearch 使用 cardinality，precision_threshold=40000，所有此类结果均标记近似。
-            false 要求精确；支持源库查询的 table 优先走源库，
+            false 要求精确。Table、自定义 SQL 查询视图和复合视图优先走源库，
             即使本地索引可用或 ignore_local_index=false，也执行源库 COUNT(DISTINCT ...)。
             源库失败不自动切回索引；仅有索引查询能力时使用 PIT + composite 完整枚举。
             外部 index 创建 PIT 时，源端返回 400/404 将转换为 HTTP 400 参数错误，
@@ -752,20 +760,20 @@ components:
           type: boolean
           description: 实际执行至少一项请求排序时为 true。被忽略的排序和隐式分页排序不计入，游标续页沿用首屏。
         query_source:
-          description: 本次查询实际使用的数据路径。`local_index` 表示 table 的本地索引；`source` 表示未使用该本地索引。
+          description: 本次查询实际使用的数据路径。`local_index` 表示本资源（含 Dataset）或来源表的本地索引，`source` 表示源表、源端 SQL、HTTP API 或原生 Index。
           type: string
           enum: [local_index, source]
         entries:
           description: |
-            文档条目。table、index 等外部数据源已声明的 `json` 字段以普通字符串返回，
-            包括 table 本地索引查询。字段类型元数据仍为 `json`。
+            文档条目。表、原生 Index 和逻辑视图的 `json` 字段以普通字符串返回，包括本地索引查询。
+            字段类型元数据仍为 `json`。
             表源、自定义 SQL 查询视图和复合视图的 JSON 列在明细、分组和聚合结果中统一将顶层 JSON null
             与 SQL NULL 返回为 null。带引号的 JSON 字符串 "null" 和空字符串保留原有内容。
             分组在源端完成。两个分组键可以在响应中同为 null，各自的行和计数仍保留。
             除上述空值归一化外，源端 JSON 文本不转换为对象、数组或数值。
-            本地索引构建使用结构化 JSON 值；查询时序列化非文本值、保留字符串内容。
+            这些资源的本地索引构建使用结构化 JSON 值，查询时序列化非文本值并保留字符串内容。
             查询不承诺完整还原源端 JSON 类型，源端 IS NULL 筛选仍遵循数据库语义。
-            外部数据源原先返回的 JSON 对象或数组改为字符串，调用方需要结构化值时自行解析。
+            API 资源的 `json` 字段保留原始 JSON 类型。HTTP 回源、本地索引单页查询和游标查询均遵循此约定。
             Dataset 是 Vega 管理的文档资源，其 `json` 字段保留文档原有类型（如对象、数组、数值）；
             列表查询和按文档 ID 获取均遵循此约定，不执行上述字符串转换。
             Binary 或无法提供内容的字段可返回 `ResourceValue`：`unavailable` 表示

@@ -23,7 +23,8 @@ import (
 // ValidateResourceDataRequest validates the query parameters against the loaded resource.
 func ValidateResourceDataRequest(ctx context.Context,
 	params *interfaces.ResourceDataQueryParams, res *interfaces.Resource) error {
-	if err := ValidateResourceDataQueryParams(ctx, params, res.Category); err != nil {
+	category := resourceDataPaginationCategory(res, params)
+	if err := ValidateResourceDataQueryParams(ctx, params, category); err != nil {
 		return err
 	}
 	return validateResourceDataQueryGroupByFields(ctx, params, res.SchemaDefinition)
