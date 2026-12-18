@@ -500,8 +500,6 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 			for _, operand := range node.Operands {
 				walkPredicate(operand)
 			}
-		case dateComparison:
-			walkPredicate(node.PlanPredicate)
 		}
 	}
 	walk = func(value PlanExpression) {

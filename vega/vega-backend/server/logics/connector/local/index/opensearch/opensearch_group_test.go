@@ -16,6 +16,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -265,13 +266,15 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		assert.True(t, *closed)
 	})
 	t.Run("temporal HAVING preserves timestamp input semantics", func(t *testing.T) {
-		t.Setenv("TZ", "Asia/Shanghai")
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		for _, input := range []any{"2026-10-19T00:00:00+08:00", "2026-10-19 00:00:00", json.Number("1792339200000"), "1792339200000"} {
-			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":1,"__vega_metric":{"value":1792339200000}},{"key":{"0":"CN"},"doc_count":1,"__vega_metric":{"value":1792339200001}}]`, `{"0":"CN"}`), groupedPage(`[]`, "")}, nil)
+			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null},"doc_count":1,"__vega_metric":{"value":1792339200000}},{"key":{"0":"CN"},"doc_count":1,"__vega_metric":{"value":1.792339200001123456e12}}]`, `{"0":"CN"}`), groupedPage(`[]`, "")}, nil)
 			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "country"}}, Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min", Alias: "min_created"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: input}}
 			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "country", OriginalName: "country", Type: interfaces.DataType_String}, {Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date"}}}, params)
 			require.NoError(t, err)
-			assert.Equal(t, []map[string]any{{"country": "CN", "min_created": json.Number("1792339200001")}}, result.Entries)
+			assert.Equal(t, []map[string]any{{"country": "CN", "min_created": "2026-10-19T00:00:00.001123456+08:00"}}, result.Entries)
 			assert.Equal(t, input, params.Having.Value)
 		}
 	})

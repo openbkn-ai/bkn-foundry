@@ -23,10 +23,11 @@ const (
 	FieldFeatureType_Vector   = "vector"
 )
 
-// VegaResourceQueryParameterError carries a public Vega validation detail separately
-// from the error string used by existing resource-query callers.
+// VegaResourceQueryParameterError carries a public Vega validation detail and an
+// optional machine-readable kind separately from the error string.
 type VegaResourceQueryParameterError struct {
 	PublicDetails string
+	Kind          DependencyErrorKind
 }
 
 func (*VegaResourceQueryParameterError) Error() string {

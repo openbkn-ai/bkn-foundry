@@ -259,6 +259,10 @@ func (c *MariaDBConnector) connectionString() string {
 	// time_zone 显式为空时不设置会话时区；其余值由数据库验证，loc 保持服务时区。
 	serverZone := common.ServerTimeZone()
 	zone := serverZone
+	if zone == "UTC" {
+		// 固定零偏移可用于没有安装命名时区表的 MySQL 实例。
+		zone = "+00:00"
+	}
 	for k, v := range c.config.Options {
 		if k == "time_zone" {
 			zone = v.(string)

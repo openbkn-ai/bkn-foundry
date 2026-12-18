@@ -118,6 +118,11 @@ func (*MariaDBConnector) DecimalSize(column *sql.ColumnType) (int64, int64, bool
 	return column.DecimalSize()
 }
 
+// IsWallClockType 判断驱动返回的日期时间是否按源库会话的日历读数解码。
+func (c *MariaDBConnector) IsWallClockType(nativeType string) bool {
+	return interfaces.DataType_HasDatePart(c.MapType(nativeType))
+}
+
 // normalizeColumnType trims source type text and lowercases the name before the first parenthesis.
 // Parameters and suffixes remain intact: ENUM('Active') becomes enum('Active').
 func (c *MariaDBConnector) normalizeColumnType(nativeType string) string {

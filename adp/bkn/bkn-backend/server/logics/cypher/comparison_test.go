@@ -98,8 +98,10 @@ func TestComparisonsRefuse(t *testing.T) {
 		{query: "MATCH (o:Order) WHERE o.region = o.amount RETURN o.id", want: "never equal or ordered"},
 		{query: "MATCH (o:Order) WHERE o.region < date('2024-01-01') RETURN o.id", want: "rather than dates"},
 		{query: "MATCH (o:Order) WHERE o.placed_at < date('soon') RETURN o.id", want: "is not a date"},
-		{query: "MATCH (o:Order) WHERE o.placed_at < date(1) RETURN o.id", want: "something other than a string"},
-		{query: "MATCH (o:Order) WHERE o.placed_at < date($d) RETURN o.id", parameters: map[string]any{"d": 5}, want: "takes a date string"},
+		{query: "MATCH (o:Order) WHERE o.placed_at < date('now') RETURN o.id", want: "is not a date"},
+		{query: "MATCH (o:Order) WHERE o.placed_at < datetime($d) RETURN o.id", parameters: map[string]any{"d": "now"}, want: "takes a date string"},
+		{query: "MATCH (o:Order) WHERE o.placed_at < date(1.5) RETURN o.id", want: "something other than a calendar input"},
+		{query: "MATCH (o:Order) WHERE o.placed_at < date($d) RETURN o.id", parameters: map[string]any{"d": 5.5}, want: "takes a date string"},
 		{query: "MATCH (o:Order) WHERE trim(o.region) = 'east' RETURN o.id", want: "the function trim() is not supported"},
 		{query: "MATCH (o:Order) RETURN sqrt(o.amount) AS n", want: "round, abs, toUpper"},
 		{query: "MATCH (o:Order) RETURN sum(o) AS n", want: "sum over a whole node"},
@@ -193,19 +195,19 @@ func TestPropertyComparisonsAndOptionalMatch(t *testing.T) {
 	}
 }
 
-// date() and its kin read a wall-clock date; a time zone offset would be read
-// differently by the data source and the executor, so it is refused.
-func TestTemporalRefusesOffsets(t *testing.T) {
-	for _, query := range []string{
-		"MATCH (o:Order) WHERE o.placed_at >= datetime('2024-01-01T00:00:00+08:00') RETURN o.id",
-		"MATCH (o:Order) WHERE o.placed_at >= datetime('2024-01-01T00:00:00Z') RETURN o.id",
+func TestTemporalConstructorNormalizesOffsets(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	for _, tc := range []struct {
+		operand string
+		params  map[string]any
+	}{
+		{"datetime('2024-01-01T00:00:00.123456780+08:00')", nil},
+		{"datetime($at)", map[string]any{"at": "2024-01-01 00:00:00.123456780+08:00"}},
 	} {
-		if _, err := compileComparison(t, query, nil); err == nil || !strings.Contains(err.Error(), "is not a date") {
-			t.Errorf("%s: err = %v, want the offset refused", query, err)
+		query := "MATCH (o:Order) WHERE o.placed_at >= " + tc.operand + " RETURN o.id"
+		sql, err := compileComparison(t, query, tc.params)
+		if err != nil || !strings.Contains(sql, "'2023-12-31T16:00:00.123456780'") {
+			t.Errorf("%s: SQL %q, err %v, want the UTC calendar value and full fraction", query, sql, err)
 		}
-	}
-	if _, err := compileComparison(t, "MATCH (o:Order) WHERE o.placed_at >= datetime($at) RETURN o.id",
-		map[string]any{"at": "2024-01-01T00:00:00Z"}); err == nil || !strings.Contains(err.Error(), "takes a date string") {
-		t.Errorf("parameter with an offset: err = %v, want it refused", err)
 	}
 }

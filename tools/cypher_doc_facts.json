@@ -85,6 +85,21 @@
       "name": "months and years are refused in a duration, convert to days",
       "zh": "月和年[^。]{0,40}换算成天",
       "en": "months and years[^.]{0,80}convert to days"
+    },
+    {
+      "name": "dates allow up to nine fractional digits",
+      "zh": "日期值[^。]{0,30}1\\s*至\\s*9\\s*位小数秒",
+      "en": "dates may have 1 to 9 fractional digits"
+    },
+    {
+      "name": "date inputs include Unix milliseconds and RFC 3339 offsets",
+      "zh": "整数 Unix 毫秒时间戳[^。]{0,85}RFC 3339 时区偏移",
+      "en": "integer Unix\\s+milliseconds[^.]{0,130}RFC 3339 offsets"
+    },
+    {
+      "name": "date inputs use the service time zone with UTC as the default",
+      "zh": "(?:日期谓词按服务时区的日历时间比较|按服务时区规范化日期输入)（默认 UTC）",
+      "en": "(?:date predicates compare calendar values|normalizes date inputs) in the service time zone\\s*\\(UTC by default\\)"
     }
   ]
 }

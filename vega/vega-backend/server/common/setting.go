@@ -164,9 +164,6 @@ var (
 	settingOnce               sync.Once
 	catalogHealthCheckTimeout atomic.Int64
 
-	// Current system time zone
-	APP_LOCATION *time.Location
-
 	errBknSafeURLRequired = errors.New("BKN_SAFE_URL is required when authentication is enabled")
 	errBknSafeURLInvalid  = errors.New("BKN_SAFE_URL must be an absolute HTTP or HTTPS URL with a host and without credentials, query, or fragment")
 )
@@ -233,14 +230,6 @@ func loadSetting(vp *viper.Viper) {
 		appSetting.CryptoSetting.Enabled = false
 		logger.Info("Encryption for new writes disabled via VEGA_CRYPTO_DISABLED env")
 	}
-
-	// Loading time zone
-	loc, err := time.LoadLocation(os.Getenv("TZ"))
-	if err != nil {
-		loc = time.Local
-		logger.Warnf("WARNING: Failed to load timezone from env, using Local[%v] as default. Error: %v\n", time.Local, err)
-	}
-	APP_LOCATION = loc
 
 	if err := loadCryptoKeys(); err != nil {
 		logger.Fatalf("Failed to load crypto keys: %s\n", err)

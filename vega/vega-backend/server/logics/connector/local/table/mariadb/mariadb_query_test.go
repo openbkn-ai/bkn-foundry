@@ -23,6 +23,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 type unknownNode struct{ *sb.Column }
@@ -447,7 +448,7 @@ func TestMariaDBConnectorExecuteQuery(t *testing.T) {
 func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 	t.Run("invalid temporal value is a request error", func(t *testing.T) {
 		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
-		_, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-10-19"}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
+		_, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-02-30"}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
 		var conditionErr *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conditionErr)
 		_, request := interfaces.RequestSideQueryError(err)
@@ -490,13 +491,16 @@ func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 		require.Error(t, err)
 	}
 	t.Run("date bounds retain date parameter conversion", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		timestamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		field := &interfaces.Property{Type: interfaces.DataType_Datetime}
 		expression, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: "range", Value: []any{timestamp, timestamp}}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
 		require.NoError(t, err)
 		sql, args, err := render(expression)
 		require.NoError(t, err)
-		assert.Equal(t, "((MIN(`created`) >= ?) AND (MIN(`created`) <= ?))", sql)
+		assert.Equal(t, "((MIN(`created`) >= CAST(? AS DATETIME(6))) AND (MIN(`created`) <= CAST(? AS DATETIME(6))))", sql)
 		assert.Equal(t, []any{timestamp, timestamp}, args)
 	})
 
@@ -753,6 +757,21 @@ func TestMariaDBConvertValue(t *testing.T) {
 
 func TestMariaDBConnectorClassifyQueryError(t *testing.T) {
 	connector := &MariaDBConnector{}
+	t.Run("invalid timestamp", func(t *testing.T) {
+		cause := &mysql.MySQLError{Number: 1299, Message: "private source SQL and values"}
+		err := connector.ClassifyQueryError(fmt.Errorf("query failed: %w", cause))
+		var failure *interfaces.TemporalFormatError
+		require.ErrorAs(t, err, &failure)
+		assert.ErrorIs(t, err, cause)
+		assert.NotContains(t, failure.Error(), "private")
+	})
+	t.Run("generic truncation keeps its original classification", func(t *testing.T) {
+		cause := &mysql.MySQLError{Number: 1292, SQLState: [5]byte{'2', '2', '0', '0', '7'}, Message: "Truncated incorrect DOUBLE value"}
+		err := connector.ClassifyQueryError(cause)
+		var failure *interfaces.TemporalFormatError
+		assert.NotErrorAs(t, err, &failure)
+		assert.ErrorIs(t, err, cause)
+	})
 	for _, code := range []uint16{1052, 1054, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221, 1222, 1241, 1271, 1473, 1582, 1583, 1584, 3028, 3029, 3065} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			cause := &mysql.MySQLError{Number: code, Message: "private source SQL and values"}

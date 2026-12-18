@@ -582,6 +582,20 @@ func (mr *MockTableConnectorMockRecorder) IsFilterable(column any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsFilterable", reflect.TypeOf((*MockTableConnector)(nil).IsFilterable), column)
 }
 
+// IsWallClockType mocks base method.
+func (m *MockTableConnector) IsWallClockType(nativeType string) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsWallClockType", nativeType)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// IsWallClockType indicates an expected call of IsWallClockType.
+func (mr *MockTableConnectorMockRecorder) IsWallClockType(nativeType any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsWallClockType", reflect.TypeOf((*MockTableConnector)(nil).IsWallClockType), nativeType)
+}
+
 // ListTables mocks base method.
 func (m *MockTableConnector) ListTables(ctx context.Context) ([]*interfaces.TableMeta, error) {
 	m.ctrl.T.Helper()

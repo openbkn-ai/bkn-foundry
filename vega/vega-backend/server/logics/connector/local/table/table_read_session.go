@@ -22,6 +22,9 @@ type SQLStatement struct {
 	Args []any
 }
 
+// NativeCalendarText 表示由连接器识别且应按原文返回的日历特殊值。
+type NativeCalendarText string
+
 type tableSessionConnector interface {
 	interfaces.TableConnector
 	interfaces.TableReadSessionConnector
@@ -260,9 +263,13 @@ func (s *tableReadSession) scanRow() (map[string]any, error) {
 	if err != nil {
 		return nil, s.connector.ClassifyQueryError(err)
 	}
+	location, err := common.ServerLocation()
+	if err != nil {
+		return nil, interfaces.NewServerTimeZoneError()
+	}
 	for name, value := range row {
 		if timestamp, ok := value.(time.Time); ok && s.localTimeColumns[name] {
-			value = timestamp.Local()
+			value = timestamp.In(location)
 		}
 		if field := s.fields[name]; s.detailQuery && field != nil {
 			value = normalizeTableValue(value, field.Type, s.binaryMode != nil)
@@ -322,6 +329,7 @@ func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]int
 			Name:       column.Name(),
 			Type:       connector.MapType(nativeType),
 			NativeType: nativeType,
+			WallClock:  connector.IsWallClockType(nativeType),
 		}
 		if columns[i].Type == interfaces.DataType_Decimal {
 			precision, scale, ok := connector.DecimalSize(column)
@@ -331,6 +339,34 @@ func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]int
 		}
 	}
 	return columns, nil
+}
+
+// FormatCalendarRows 只转换 SQL 对外结果集已声明的日期时间列。
+func FormatCalendarRows(columns []interfaces.ColumnInfo, entries []map[string]any) error {
+	for _, column := range columns {
+		if column.Type != interfaces.DataType_Datetime && column.Type != interfaces.DataType_Timestamp {
+			continue
+		}
+		for _, entry := range entries {
+			value := entry[column.Name]
+			if value == nil {
+				continue
+			}
+			if native, ok := value.(NativeCalendarText); ok {
+				entry[column.Name] = string(native)
+				continue
+			}
+			text, err := common.FormatCalendarResult(value, column.WallClock)
+			if err != nil {
+				if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
+					return err
+				}
+				return fmt.Errorf("unable to format date-time result column %q", column.Name)
+			}
+			entry[column.Name] = text
+		}
+	}
+	return nil
 }
 
 // StructuredResultFields 返回实际投影中可直接沿用资源定义的字段。

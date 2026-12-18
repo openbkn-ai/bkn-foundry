@@ -207,7 +207,9 @@ paths:
             关系类 / 属性，或带 `collect` 的查询证据达到 10000 行（`BknBackend.Cypher.ReadBudgetExceeded`，
             请加过滤条件或减小 LIMIT），或在数据集、索引上按不能过滤的属性过滤（`BknBackend.Cypher.Unsupported`，
             点名该属性；数据源拒绝了条件但没能提前识别时为 `BknBackend.Cypher.InvalidParameter`）。
-            编译器的拒绝原样透传，`error_details` 里带构造名与位置。
+            编译器的拒绝原样透传，`error_details` 里带构造名与位置。数据源拒绝日期比较时，
+            可返回 `metadata.reason: invalid_temporal_format`。`error_details` 会说明可用格式与全局上限
+            （小数秒最多 9 位）。
           content:
             application/json:
               schema:
@@ -283,9 +285,11 @@ components:
             表名或列名，因此不能用来拼标签、关系类型或属性名。`null` 只能用于
             `$name IS NULL` 判空（可选条件，不传也算 null），用在其他地方会被拒绝。用在 `IN $name` 右侧的参数须为数组，元素为同一类标量
             （整数与小数都算数字），不能含 `null`，最多 500 个，如 `{"keys": [6, 7, 8]}`；
-            空数组不匹配任何行，与直接写 `IN []` 相同。与日期、日期时间属性比较的字符串
-            必须是日期，如 `2026-08-13`、`2026-08-13T09:30:00`（可带 RFC 3339 时区偏移），
-            其他字符串返回 400，不会被当成某个时间。
+            空数组不匹配任何行，与直接写 `IN []` 相同。与日期、日期时间属性比较时可使用
+            `2026-08-13`、`2026-08-13T09:30:00`、整数 Unix 毫秒时间戳及带 RFC 3339 时区偏移的日期时间。
+            日期谓词按服务时区的日历时间比较（默认 UTC）。带偏移时间和毫秒时间戳先换算到该时区，
+            无偏移值直接按该时区解释，仅日期的值取当天零点。日期值可在小数点后写 1 至 9 位小数秒，日期和时间之间可用空格分隔，
+            允许首尾空白。夏令时切换遵循 Go 标准库的解析结果。紧凑日期字符串 `20260813` 会被拒绝。SQL 数据源按自身精度转换。
             一条查询里多个长列表合计过大时会返回 400，需拆成多次查询。
         object_properties:
           type: object
@@ -351,7 +355,9 @@ components:
                 description: 列的数据类型；`object`、`relation`、`list`、`map` 表示图值。
         entries:
           type: array
-          description: 结果行，按列名取值。节点、关系的取值结构见 bkn-backend Cypher API 的 CypherObjectValue / CypherRelationValue。
+          description: |
+            结果行，按列名取值。节点、关系的取值结构见 bkn-backend Cypher API 的 CypherObjectValue / CypherRelationValue。
+            由 Vega 转换的日期时间和时间戳以部署时区的 RFC3339 字符串返回，默认 UTC。
           items:
             type: object
             additionalProperties: true

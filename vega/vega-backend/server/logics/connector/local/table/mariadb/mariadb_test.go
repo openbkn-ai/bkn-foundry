@@ -25,6 +25,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestMariaDBConnectorMetadataAndConfig(t *testing.T) {
@@ -290,17 +291,21 @@ func TestMariaDBConnectorNormalizeOptions(t *testing.T) {
 
 func TestMariaDBConnectorConnectionString(t *testing.T) {
 	t.Run("missing service zone preserves the UTC default", func(t *testing.T) {
-		t.Setenv("TZ", "")
+		if !testutil.RunInTimeZone(t, "") {
+			return
+		}
 		instance, err := NewMySQLConnector().New(validMariaDBConfig(3306))
 		require.NoError(t, err)
 		parsed, err := mysql.ParseDSN(instance.(*MariaDBConnector).connectionString())
 		require.NoError(t, err)
-		assert.Equal(t, "'UTC'", parsed.Params["time_zone"])
+		assert.Equal(t, "'+00:00'", parsed.Params["time_zone"])
 		assert.Equal(t, "UTC", parsed.Loc.String())
 	})
 
 	t.Run("time_zone distinguishes absent empty and user supplied values", func(t *testing.T) {
-		t.Setenv("TZ", "Asia/Shanghai")
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		cases := []struct {
 			name    string
 			options map[string]any
@@ -339,15 +344,19 @@ func TestMariaDBConnectorConnectionString(t *testing.T) {
 			})
 		}
 	})
-	t.Setenv("TZ", "Asia/Shanghai")
-	connector := &MariaDBConnector{config: &mariadbConfig{
-		Host: "2001:db8::1", Port: 3306, Username: "root", Password: "secret",
-	}}
+	t.Run("IPv6 uses service timezone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		connector := &MariaDBConnector{config: &mariadbConfig{
+			Host: "2001:db8::1", Port: 3306, Username: "root", Password: "secret",
+		}}
 
-	connectionString := connector.connectionString()
-	assert.Contains(t, connectionString, "@tcp([2001:db8::1]:3306)/")
-	assert.Contains(t, connectionString, "loc=Asia%2FShanghai")
-	assert.Contains(t, connectionString, "time_zone=%27Asia%2FShanghai%27")
+		connectionString := connector.connectionString()
+		assert.Contains(t, connectionString, "@tcp([2001:db8::1]:3306)/")
+		assert.Contains(t, connectionString, "loc=Asia%2FShanghai")
+		assert.Contains(t, connectionString, "time_zone=%27Asia%2FShanghai%27")
+	})
 }
 
 func TestMariaDBConnectorValidateDatabases(t *testing.T) {

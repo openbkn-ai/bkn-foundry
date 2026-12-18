@@ -29,6 +29,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func newQueryResourceServiceMock(ctrl *gomock.Controller, resourceID string, queries int) *mock_interfaces.MockResourceService {
@@ -825,26 +826,30 @@ func TestResourceDataServiceQueryAPICursor(t *testing.T) {
 	resource := &interfaces.Resource{
 		EntityMetadata: interfaces.EntityMetadata{ID: "api"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryAPI,
 		APIEffectType: interfaces.APIEffectRead, Enabled: true, Status: interfaces.ResourceStatusActive,
-		SchemaDefinition: []*interfaces.Property{{Name: "id"}},
+		SchemaDefinition: []*interfaces.Property{{Name: "id"}, {Name: "created", Type: interfaces.DataType_Datetime}},
 		APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{
 			Mode: "page", DefaultLimit: 2, MaxLimit: 2,
 		}},
 	}
 	ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "caller"})
 	sort := []*interfaces.SortField{{Field: "id", Direction: interfaces.ASC_DIRECTION}}
+	filter := map[string]any{"field": "created", "operation": "<=", "value": "2026-08-13T09:30:00Z"}
 	params := &interfaces.ResourceDataQueryParams{
 		Paging:    interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, KeepAliveSec: 60},
 		NeedTotal: true, OutputFields: []string{"id"}, Sort: sort,
+		FilterCondition: filter,
 	}
 	initial := &interfaces.ResourceDataQueryParams{
 		Paging:    interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 2},
 		NeedTotal: true, OutputFields: []string{"id"}, Sort: sort,
+		FilterCondition: filter,
 	}
 	continuation := &interfaces.ResourceDataQueryParams{
 		Paging:           interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Offset: 2, Limit: 2},
 		IgnoreLocalIndex: new(true),
 		OutputFields:     []string{"id"},
 		Sort:             sort,
+		FilterCondition:  filter,
 	}
 	gomock.InOrder(
 		rs.EXPECT().CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
@@ -861,6 +866,7 @@ func TestResourceDataServiceQueryAPICursor(t *testing.T) {
 	assert.Equal(t, interfaces.ResourceQuerySourceSource, first.QuerySource)
 	assert.Zero(t, params.Paging.Limit)
 	assert.Equal(t, interfaces.PagingModeCursor, params.Paging.Mode)
+	assert.Equal(t, "2026-08-13T09:30:00Z", filter["value"])
 
 	resource.LocalIndexName = "published-between-pages"
 	resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
@@ -1146,6 +1152,9 @@ func TestResourceDataServiceQueryWithPagingRequiresQueryDataPermission(t *testin
 }
 
 func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	for _, tc := range []struct {
 		name      string
 		sort      []*interfaces.SortField
@@ -1168,7 +1177,10 @@ func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
 			source := mock_interfaces.NewMockTableConnector(ctrl)
 			resource := &interfaces.Resource{
 				ID: "orders", Category: interfaces.ResourceCategoryTable, Enabled: true, CatalogID: "catalog",
-				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}},
+				SchemaDefinition: []*interfaces.Property{
+					{Name: "id", Type: interfaces.DataType_Integer},
+					{Name: "created", Type: interfaces.DataType_Timestamp},
+				},
 			}
 			service := &resourceDataService{cs: catalogs, cf: factory}
 			params := &interfaces.ResourceDataQueryParams{Sort: tc.sort}
@@ -1179,12 +1191,15 @@ func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
 			source.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).DoAndReturn(
 				func(_ context.Context, _ *interfaces.Resource, actual *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 					assert.ElementsMatch(t, tc.effective, actual.Sort)
-					return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}}, nil
+					return &interfaces.ResourceDataQueryResult{
+						Columns: []interfaces.ColumnInfo{{Name: "created", Type: interfaces.DataType_Timestamp, WallClock: true}},
+						Entries: []map[string]any{{"id": 1, "created": time.Date(2026, 10, 19, 5, 6, 7, 123456789, time.UTC)}},
+					}, nil
 				})
 			result, err := service.QuerySourcePage(t.Context(), resource, params)
 			require.NoError(t, err)
 			assert.Equal(t, len(tc.effective) > 0, result.IsSorted)
-			assert.Equal(t, []map[string]any{{"id": 1}}, result.Entries)
+			assert.Equal(t, []map[string]any{{"id": 1, "created": "2026-10-19T05:06:07.123456789+08:00"}}, result.Entries)
 		})
 	}
 }
@@ -3716,7 +3731,9 @@ func TestResourceDataServiceQuerySourcePageLegacyVectorDimensions(t *testing.T) 
 }
 
 func TestQuerySourcePageTemporalConfigurationErrors(t *testing.T) {
-	t.Setenv("TZ", "invalid/zone")
+	if !testutil.RunInTimeZone(t, "invalid/zone") {
+		return
+	}
 	for _, stored := range []bool{false, true} {
 		ctrl := gomock.NewController(t)
 		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
@@ -3745,18 +3762,62 @@ func TestQuerySourcePageTemporalConfigurationErrors(t *testing.T) {
 	}
 }
 
+func TestQuerySourcePageRejectsInvalidTemporalValues(t *testing.T) {
+	const value = "2026-10-19T00:00:00.1234567890Z"
+	for _, tc := range []struct {
+		name, fieldType string
+		params          *interfaces.ResourceDataQueryParams
+	}{
+		{"timestamp filter precision", interfaces.DataType_Timestamp, &interfaces.ResourceDataQueryParams{FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: value}}},
+		{"time filter precision", interfaces.DataType_Time, &interfaces.ResourceDataQueryParams{
+			FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "09:30:00.1234567890"},
+		}},
+		{"timestamp HAVING precision", interfaces.DataType_Timestamp, &interfaces.ResourceDataQueryParams{
+			Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "max"},
+			Having:      &interfaces.HavingClause{Field: "__value", Operation: ">=", Value: value},
+		}},
+		{"invalid calendar date", interfaces.DataType_Date, &interfaces.ResourceDataQueryParams{
+			FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "2025-02-29"},
+		}},
+		{"invalid calendar datetime", interfaces.DataType_Datetime, &interfaces.ResourceDataQueryParams{
+			FilterCondCfg: &interfaces.FilterCondCfg{Field: "created", Operation: ">=", Value: "2025-02-29T12:00:00"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalogs := mock_interfaces.NewMockCatalogService(gomock.NewController(t))
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil)
+			svc := &resourceDataService{cs: catalogs}
+			source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
+				SchemaDefinition: []*interfaces.Property{{Name: "created", Type: tc.fieldType}}}
+			result, err := svc.QuerySourcePage(t.Context(), source, tc.params)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Nil(t, result)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_Resource_InvalidParameter, httpErr.ErrorCode)
+			assert.Equal(t, interfaces.TemporalFormatErrorReason, httpErr.Metadata["reason"])
+			assert.NotContains(t, httpErr.ErrorDetails, "or now")
+			if tc.fieldType == interfaces.DataType_Date || tc.fieldType == interfaces.DataType_Datetime {
+				assert.Contains(t, httpErr.ErrorDetails, "created")
+			}
+		})
+	}
+}
+
 func TestQuerySourcePageHavingTemporalErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, zone string
 		value      any
 		status     int
 	}{
-		{"date-only datetime", "UTC", "2026-10-19", http.StatusBadRequest},
+		{"invalid calendar date", "UTC", "2026-02-30", http.StatusBadRequest},
 		{"invalid array element", "UTC", []any{"2026-10-19T00:00:00Z", "bad"}, http.StatusBadRequest},
 		{"server timezone", "invalid/zone", "2026-10-19 00:00:00", http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("TZ", tc.zone)
+			if !testutil.RunInTimeZone(t, tc.zone) {
+				return
+			}
 			ctrl := gomock.NewController(t)
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil)

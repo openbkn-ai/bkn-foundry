@@ -37,5 +37,7 @@ var cypherZhCN = i18n.I18nMessages{
 		"BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing":   "数据源中没有查询读取的某一列，常见原因是属性映射的列在数据源中被改名或删除，而数据资源还没有重新扫描。重试不会成功：请先重新扫描数据资源，再在对象类中重新映射这些属性。",
 		"BknBackend.Cypher.QueryFailed.Detail.ReadRejected":                  "数据源拒绝读取{{if .objectType}}对象类 {{.objectType}} 的数据{{else}}查询涉及的关联数据{{end}}。这次读取没有带过滤条件，问题不在 WHERE 里，常见原因是数据资源不支持 Cypher 的读取方式。请联系管理员检查{{if .objectType}}该对象类绑定的{{else}}对应的{{end}}数据资源。",
 		"BknBackend.Cypher.InvalidQuery.Detail.StaleMapping":                 "以下属性映射的字段已不在其数据资源的字段中，可能是数据源改了列名，或重新扫描后字段名变了（包括大小写）：{{.properties}}。请在对象类中重新映射这些属性。",
+
+		"BknBackend.Cypher.InvalidParameter.Detail.InvalidTemporalFormat": "日期比较值无效。请使用 YYYY-MM-DD 或 YYYY-MM-DDTHH:mm:ss[.fraction]。小数秒最多 9 位。",
 	},
 }

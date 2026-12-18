@@ -379,6 +379,41 @@ func TestQueryResourceDataClassifiesValidationErrors(t *testing.T) {
 	}
 }
 
+func TestQueryResourceDataClassifiesTemporalFailureMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		code     string
+		metadata string
+		temporal bool
+	}{
+		{"resource validation", "VegaBackend.Resource.InvalidParameter", `{"reason":"invalid_temporal_format"}`, true},
+		{"query validation", "VegaBackend.Query.InvalidParameter", `{"reason":"invalid_temporal_format","extra":"ignored"}`, true},
+		{"unrecognized reason", "VegaBackend.Query.InvalidParameter", `{"reason":"other"}`, false},
+		{"output field validation", "VegaBackend.Query.InvalidParameter.OutputField", `{"reason":"invalid_temporal_format"}`, false},
+		{"unrecognized code", "VegaBackend.Query.OtherError", `{"reason":"invalid_temporal_format"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := rmock.NewMockHTTPClient(gomock.NewController(t))
+			client.EXPECT().
+				PostNoUnmarshal(gomock.Any(), "http://vega/resources/resource-1/data", gomock.Any(), gomock.Any()).
+				Return(http.StatusBadRequest, []byte(`{"error_code":"`+tc.code+`","metadata":`+tc.metadata+`,"error_details":"public detail"}`), nil)
+			access := &vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}
+			_, err := access.QueryResourceData(resourceReadTestContext(t), "resource-1", &interfaces.ResourceDataQueryParams{
+				Paging: interfaces.ResourceDataPagingRequest{Mode: "single"},
+			}, false)
+			require.Error(t, err)
+			var failure *interfaces.VegaResourceQueryParameterError
+			if tc.temporal {
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, interfaces.DependencyInvalidTemporalFormat, failure.Kind)
+				assert.Equal(t, "public detail", failure.PublicDetails)
+			} else if errors.As(err, &failure) {
+				assert.Empty(t, failure.Kind)
+			}
+		})
+	}
+}
+
 func TestQueryResourceDataPreservesLargeIntegers(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	mockHTTPClient := rmock.NewMockHTTPClient(mockCtrl)
@@ -926,6 +961,40 @@ func TestRawQueryUnknownColumn(t *testing.T) {
 	require.ErrorAs(t, err, &dependencyErr)
 	assert.Equal(t, interfaces.DependencyUnknownColumn, dependencyErr.Kind)
 	assert.NotContains(t, err.Error(), "F_TOTAL")
+}
+
+func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
+	const invalidCode = "VegaBackend.Query.InvalidParameter"
+	for _, tc := range []struct {
+		name     string
+		code     string
+		status   int
+		metadata string
+		wantKind interfaces.DependencyErrorKind
+	}{
+		{"reason only", invalidCode, 400, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyInvalidTemporalFormat},
+		{"extra metadata", invalidCode, 400, `{"reason":"invalid_temporal_format","private":"source secret"}`, interfaces.DependencyInvalidTemporalFormat},
+		{"missing reason", invalidCode, 400, `{}`, interfaces.DependencyDownstreamError},
+		{"unrecognized reason", invalidCode, 400, `{"reason":"source secret"}`, interfaces.DependencyDownstreamError},
+		{"wrong metadata shape", invalidCode, 400, `["invalid_temporal_format"]`, interfaces.DependencyDownstreamError},
+		{"wrong status", invalidCode, 500, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyDownstreamError},
+		{"wrong code", "VegaBackend.Query.ExecuteFailed", 400, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyDownstreamError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockHTTPClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			mockHTTPClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(tc.status, []byte(`{"error_code":"`+tc.code+`","metadata":`+tc.metadata+
+					`,"error_details":"source secret"}`), nil)
+			access := &vegaBackendAccess{httpClient: mockHTTPClient, baseUrl: "http://vega"}
+			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
+				interfaces.AccountInfo{ID: "user-42", Type: "user"})
+			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{Query: "SELECT 1"}, false)
+			var dependencyErr *interfaces.DependencyError
+			require.ErrorAs(t, err, &dependencyErr)
+			assert.Equal(t, tc.wantKind, dependencyErr.Kind)
+			assert.NotContains(t, err.Error(), "source secret")
+		})
+	}
 }
 
 func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {

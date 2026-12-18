@@ -17,6 +17,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -80,6 +81,7 @@ type earlyCloseConnector struct {
 
 func (*earlyCloseConnector) SupportsReadTransaction() bool      { return false }
 func (*earlyCloseConnector) MapType(string) string              { return interfaces.DataType_Integer }
+func (*earlyCloseConnector) IsWallClockType(string) bool        { return false }
 func (*earlyCloseConnector) ClassifyQueryError(err error) error { return err }
 
 func (c *earlyCloseConnector) QueryContext(ctx context.Context, _ *sql.Tx, query string, args ...any) (*sql.Rows, error) {
@@ -110,6 +112,68 @@ func (*tableSessionConnectorMock) ScanTableReadRow(rows *sql.Rows, columns []int
 	_ map[string]*interfaces.Property, _ *string, binaryContentColumns map[string]bool) (map[string]any, error) {
 
 	return ScanTableReadRow(rows, columns, binaryContentColumns)
+}
+
+func TestFormatCalendarRows(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	native := time.Date(2024, time.February, 1, 9, 30, 0, 123456789, time.FixedZone("", 0))
+	columns := []interfaces.ColumnInfo{
+		{Name: "wall", Type: interfaces.DataType_Datetime, NativeType: "DATETIMEOFFSET", WallClock: true},
+		{Name: "absolute", Type: interfaces.DataType_Timestamp, NativeType: "TIMESTAMP"},
+	}
+	entries := []map[string]any{{"wall": native, "absolute": native}}
+
+	require.NoError(t, FormatCalendarRows(columns, entries))
+	assert.Equal(t, "2024-02-01T09:30:00.123456789+08:00", entries[0]["wall"])
+	assert.Equal(t, "2024-02-01T17:30:00.123456789+08:00", entries[0]["absolute"])
+}
+
+func TestTableReadSessionScanRow(t *testing.T) {
+	for _, tc := range []struct {
+		zone string
+		want string
+	}{
+		{zone: "Asia/Shanghai", want: "2026-09-09T16:00:00+08:00"},
+		{zone: "Invalid/Zone"},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			if !testutil.RunInTimeZone(t, tc.zone) {
+				return
+			}
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			query := "SELECT zoned"
+			value := time.Date(2026, time.September, 9, 8, 0, 0, 0, time.UTC)
+			mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"zoned"}).AddRow(value))
+			rows, err := db.QueryContext(t.Context(), query)
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+
+			session := &tableReadSession{
+				connector:        &earlyCloseConnector{},
+				rows:             rows,
+				structured:       true,
+				scanColumns:      []interfaces.ColumnInfo{{Name: "zoned", Type: interfaces.DataType_Time}},
+				localTimeColumns: map[string]bool{"zoned": true},
+			}
+			row, err := session.scanRow()
+			if tc.want == "" {
+				assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
+				assert.Nil(t, row)
+			} else {
+				require.NoError(t, err)
+				converted, ok := row["zoned"].(time.Time)
+				require.True(t, ok)
+				assert.Equal(t, tc.want, converted.Format(time.RFC3339))
+			}
+			require.NoError(t, rows.Err())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestOpenReadSession(t *testing.T) {
@@ -191,6 +255,7 @@ func TestOpenReadSession(t *testing.T) {
 		gomock.InOrder(
 			sessionConnector.EXPECT().BeginReadTx(ctx).Return(tx, nil),
 			base.EXPECT().MapType("BIGINT").Return(interfaces.DataType_Integer),
+			base.EXPECT().IsWallClockType("BIGINT").Return(false),
 			sessionConnector.EXPECT().ClassifyQueryError(cause).Return(want),
 		)
 		session, err := OpenReadSession(ctx, &tableSessionConnectorMock{base, sessionConnector}, query, nil,
@@ -306,6 +371,7 @@ func testOpenReadSessionRows(t *testing.T, structured bool, first, second any) {
 		readConnector.EXPECT().BeginReadTx(readCtx).
 			DoAndReturn(func(txCtx context.Context) (*sql.Tx, error) { return db.BeginTx(txCtx, nil) }),
 		connector.EXPECT().MapType("TEXT").Return(interfaces.DataType_Text),
+		connector.EXPECT().IsWallClockType("TEXT").Return(false),
 	)
 	var resource *interfaces.Resource
 	var params *interfaces.ResourceDataQueryParams
@@ -365,6 +431,7 @@ func TestDescribeSQLRows(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	connector := vmock.NewMockTableConnector(ctrl)
 	connector.EXPECT().MapType("NUMERIC").Return(interfaces.DataType_Decimal).Times(4)
+	connector.EXPECT().IsWallClockType("NUMERIC").Return(false).Times(4)
 	connector.EXPECT().DecimalSize(gomock.Any()).DoAndReturn((*sql.ColumnType).DecimalSize).Times(4)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

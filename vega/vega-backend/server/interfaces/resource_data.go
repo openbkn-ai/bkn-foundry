@@ -129,10 +129,12 @@ type ColumnInfo struct {
 	// NativeType 是源端报告的结果列类型，供行解码和逻辑视图类型推断使用。
 	NativeType string `json:"-"`
 	// NumPrecision 大于零时，NumScale 表示源端报告的 Decimal 结果列小数位数。
-	NumPrecision int    `json:"-"`
-	NumScale     int    `json:"-"`
-	Name         string `json:"name"`
-	Type         string `json:"type"`
+	NumPrecision int `json:"-"`
+	NumScale     int `json:"-"`
+	// WallClock 由连接器指定，表示驱动的 time.Time 只承载无时区的日历读数。
+	WallClock bool   `json:"-"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
 }
 
 // ResourceValue is the JSON representation of a resource field that needs

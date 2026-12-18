@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -174,6 +175,40 @@ func TestQueryRefusalSaysWhetherAColumnIsMissing(t *testing.T) {
 			details := errorDetailsOf(t, err)
 			if !strings.Contains(details, tc.want) || strings.Contains(details, tc.notWant) {
 				t.Errorf("details = %q, want %q and not %q", details, tc.want, tc.notWant)
+			}
+		})
+	}
+}
+
+func TestQueryReportsTemporalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		language i18n.Language
+		detail   string
+	}{
+		{i18n.SimplifiedChinese, "小数秒最多 9 位。"},
+		{i18n.AmericanEnglish, "Fractional seconds may have up to 9 digits."},
+	} {
+		t.Run(string(tc.language), func(t *testing.T) {
+			vega := &staleVega{
+				recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query", interfaces.DependencyInvalidTemporalFormat, http.StatusBadRequest)},
+				fields:        []string{"f_id", "F_TOTAL"},
+			}
+			ctx := i18n.WithLanguage(callerContext(), tc.language)
+			_, err := staleService(vega).Query(ctx, interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) WHERE o.amount > '2025-01-01' RETURN o.id AS id",
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter {
+				t.Fatalf("err = %v, want a 400 %s", err, berrors.BknBackend_Cypher_InvalidParameter)
+			}
+			if detail := errorDetailsOf(t, err); !strings.Contains(detail, "YYYY-MM-DDTHH:mm:ss[.fraction]") ||
+				!strings.Contains(detail, tc.detail) || strings.Contains(detail, "F_TOTAL") {
+				t.Errorf("details = %q, want the format and %q without a physical column", detail, tc.detail)
+			}
+			wantMetadata := map[string]any{"reason": "invalid_temporal_format"}
+			if !reflect.DeepEqual(httpErr.Metadata, wantMetadata) {
+				t.Errorf("metadata = %#v, want %#v", httpErr.Metadata, wantMetadata)
 			}
 		})
 	}

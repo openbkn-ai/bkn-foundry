@@ -27,6 +27,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query/query_error"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -361,6 +362,10 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 	if err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
+	if err := table.FormatCalendarRows(page.Columns, page.Entries); err != nil {
+		rawQueryCursorSessions.remove(session.ID)
+		return nil, sqlBuilderExecutionError(ctx, err)
+	}
 
 	result := &interfaces.ResourceDataQueryResult{
 		IsSorted: hasExplicitSQLOrder(session.SQLQuery),
@@ -690,6 +695,9 @@ func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *inte
 		}
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
+	if err := table.FormatCalendarRows(result.Columns, result.Entries); err != nil {
+		return nil, sqlBuilderExecutionError(ctx, err)
+	}
 	return result, nil
 }
 
@@ -789,6 +797,9 @@ func sqlBuilderExecutionError(ctx context.Context, err error) error {
 	var forbidden *interfaces.SourceReadForbiddenError
 	if errors.As(err, &forbidden) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Resource_SourceReadForbidden)
+	}
+	if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Query_InvalidParameter); httpErr != nil {
+		return httpErr
 	}
 	if detail, ok := interfaces.RequestSideQueryError(err); ok {
 		return sqlBuilderQueryInvalid(ctx, detail)
