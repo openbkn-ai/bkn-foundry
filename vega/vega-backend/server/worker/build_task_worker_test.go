@@ -16,11 +16,15 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
+	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
@@ -744,7 +748,14 @@ func TestBuildTaskWorkerStart(t *testing.T) {
 }
 
 func TestBuildTaskWorkerRunBatchTask(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
+	sharedLogger := logger.GetLogger()
+	original := *sharedLogger
+	*sharedLogger = *zap.New(core).Sugar()
+	t.Cleanup(func() { *sharedLogger = original })
+
 	t.Run("full build reads the current definition after claiming the task", func(t *testing.T) {
+		defer logs.TakeAll()
 		ctrl := gomock.NewController(t)
 		rs, bts := vmock.NewMockResourceService(ctrl), vmock.NewMockBuildTaskService(ctrl)
 		cs, lim := vmock.NewMockCatalogService(ctrl), vmock.NewMockLocalIndexManager(ctrl)
@@ -768,6 +779,9 @@ func TestBuildTaskWorkerRunBatchTask(t *testing.T) {
 		task.IndexConfig.IncrementalFields = nil
 		catalog := &interfaces.Catalog{Enabled: true}
 		w := &BuildTaskWorker{bts: bts, bbw: &batchBuildWorker{bts: bts, rs: rs, cs: cs, lim: lim, rds: rds}}
+		queryErr := httperrors.NewHTTPError(t.Context(), http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed).
+			WithErrorDetails("private upstream response").
+			WithMetadata(map[string]any{"upstream_status": http.StatusServiceUnavailable, "url": "private URL"})
 		gomock.InOrder(
 			bts.EXPECT().InternalGetByID(gomock.Any(), task.ID).Return(task, nil),
 			rs.EXPECT().InternalGetByID(gomock.Any(), nil, queued.ID).Return(queued, nil),
@@ -780,11 +794,50 @@ func TestBuildTaskWorkerRunBatchTask(t *testing.T) {
 			lim.EXPECT().CreateIndex(gomock.Any(), task.IndexName, gomock.Any(), gomock.Any(), true).Return(nil),
 			bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).Return(true, nil),
 			bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil),
-			rds.EXPECT().QueryWithPaging(gomock.Any(), &current, gomock.Any()).Return(nil, assert.AnError),
+			rds.EXPECT().QueryWithPaging(gomock.Any(), &current, gomock.Any()).Return(nil, queryErr),
 			bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, task.ID, "execute query failed: failed to read full build source",
 				[]string{interfaces.BuildTaskStatusRunning}).Return(true, nil),
 		)
 		require.NoError(t, w.runBatchTask(t.Context(), task.ID))
+		for _, entry := range logs.All() {
+			assert.NotContains(t, entry.Message, "private")
+		}
+		entries := logs.FilterMessageSnippet("Read full build source failed").All()
+		require.Len(t, entries, 1)
+		assert.Contains(t, entries[0].Message, "task_id="+task.ID)
+		assert.Contains(t, entries[0].Message, "error_code="+queryErr.ErrorCode)
+		assert.Contains(t, entries[0].Message, "http_status=502")
+		assert.Contains(t, entries[0].Message, "upstream_status=503")
+	})
+
+	t.Run("full build logs a source validation failure without exposing details", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs := vmock.NewMockResourceService(ctrl)
+		api := vmock.NewMockAPIResourceService(ctrl)
+		previous := resourcelogic.GetAPIResourceService()
+		resourcelogic.SetAPIResourceService(api)
+		t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
+
+		resource := workerTestResource()
+		resource.Category, resource.Enabled = interfaces.ResourceCategoryAPI, true
+		resource.IndexConfig.IncrementalFields = nil
+		task := workerTestFullTask(t, resource)
+		task.IndexConfig.IncrementalFields = nil
+		worker := &BuildTaskWorker{bbw: &batchBuildWorker{rs: rs}}
+		sourceErr := httperrors.NewHTTPError(t.Context(), http.StatusForbidden, httperrors.PublicError_Forbidden).
+			WithErrorDetails("private validation details")
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, task.ResourceID).Return(resource, nil)
+		api.EXPECT().ValidateFullScan(gomock.Any(), resource).Return(sourceErr)
+
+		result, err := worker.loadClaimedFullBuildResource(t.Context(), task)
+		require.EqualError(t, err, "resource is no longer available for a full index build")
+		assert.Nil(t, result)
+		entries := logs.TakeAll()
+		require.Len(t, entries, 1)
+		assert.Contains(t, entries[0].Message, "task_id="+task.ID)
+		assert.Contains(t, entries[0].Message, "error_code="+sourceErr.ErrorCode)
+		assert.Contains(t, entries[0].Message, "http_status=403")
+		assert.NotContains(t, entries[0].Message, "private")
 	})
 
 	t.Run("creator no longer has query permission", func(t *testing.T) {

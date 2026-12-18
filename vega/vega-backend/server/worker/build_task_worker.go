@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -440,10 +441,31 @@ func (btw *BuildTaskWorker) loadClaimedFullBuildResource(ctx context.Context, ta
 	if err := validateBuildTaskResourceFingerprint(resource, task); err != nil {
 		return nil, err
 	}
-	if resourcelogic.ValidateIndexSource(ctx, resource) != nil {
+	if err := resourcelogic.ValidateIndexSource(ctx, resource); err != nil {
+		logFullBuildSourceError("Validate full build source failed", task.ID, err)
 		return nil, errors.New("resource is no longer available for a full index build")
 	}
 	return resource, nil
+}
+
+// 源端错误可能包含请求内容，日志仅记录分类和状态码。
+func logFullBuildSourceError(message, taskID string, err error) {
+	var httpErr *httperrors.HTTPError
+	if errors.As(err, &httpErr) {
+		upstreamStatus, _ := httpErr.Metadata["upstream_status"].(int)
+		logger.Errorf("%s: task_id=%s, error_code=%s, http_status=%d, upstream_status=%d",
+			message, taskID, httpErr.ErrorCode, httpErr.HTTPCode, upstreamStatus)
+		return
+	}
+
+	cause := fmt.Sprintf("%T", err)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		cause = "deadline_exceeded"
+	case errors.Is(err, context.Canceled):
+		cause = "canceled"
+	}
+	logger.Errorf("%s: task_id=%s, cause=%s", message, taskID, cause)
 }
 
 func (btw *BuildTaskWorker) claimIncrementalBatchTask(ctx context.Context, task *interfaces.BuildTask,

@@ -52,6 +52,7 @@ type batchBuildWorker struct {
 
 // resourceBuildScan 使用公开结果游标，全程仅在本次任务执行中保留读取位置和已写入的主键。
 type resourceBuildScan struct {
+	taskID  string
 	cursor  string
 	total   *int64
 	pending []map[string]any
@@ -377,6 +378,7 @@ func (scan *resourceBuildScan) read(ctx context.Context, rds interfaces.Resource
 		}
 		page, err := rds.QueryWithPaging(ctx, resource, params)
 		if err != nil {
+			logFullBuildSourceError("Read full build source failed", scan.taskID, err)
 			return nil, false, errors.New("failed to read full build source")
 		}
 		if page == nil || page.Paging == nil {
@@ -511,7 +513,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	var streamConnector interfaces.TableReadSessionConnector
 	var scan *resourceBuildScan
 	if readResourceData {
-		scan = &resourceBuildScan{seen: make(map[string]struct{})}
+		scan = &resourceBuildScan{taskID: buildTaskInfo.ID, seen: make(map[string]struct{})}
 		defer scan.close(ctx)
 	} else {
 		connector, err := bbw.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
