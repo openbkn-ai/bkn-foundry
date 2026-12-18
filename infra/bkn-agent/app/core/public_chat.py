@@ -6,6 +6,7 @@
 
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -137,7 +138,7 @@ class PublicChat:
         pending = self._flush_reasoning()
         self.sequence += 1
         payload = {**data, "run_id": self.run_id, "sequence": self.sequence}
-        return pending + f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        return pending + f"event: {name}\ndata: {_strict_json(payload)}\n\n"
 
     def reasoning(self, text: str) -> str:
         """Buffer reasoning; return an event once enough text or time has gathered."""
@@ -695,9 +696,8 @@ def _project(value: Any, depth: int = 0) -> Any:
             [{"truncated": True}] if len(value) > 100 else []
         )
     if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except (ValueError, TypeError):
+        parsed = _json_container(value)
+        if parsed is None:
             # Unstructured text can contain credentials; report only bounded
             # content after removing common token forms.
             value = re.sub(
@@ -705,8 +705,47 @@ def _project(value: Any, depth: int = 0) -> Any:
             )
             return value[:8000] + ("…[truncated]" if len(value) > 8000 else "")
         return _project(parsed, depth + 1)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
     return (
         value
         if value is None or isinstance(value, (int, float, bool))
         else str(value)[:1000]
     )
+
+
+def _json_container(value: str) -> dict | list | None:
+    """A JSON object or array sent as text, read back; any other text stays text.
+    Read as JSON, an order number such as 20260707088E286646174833 is a number
+    whose exponent overflows to Infinity."""
+    if not value.lstrip().startswith(("{", "[")):
+        return None
+    try:
+        parsed = json.loads(value, parse_constant=str, parse_float=_finite_or_text)
+    except (ValueError, TypeError):
+        return None
+    return parsed if isinstance(parsed, (dict, list)) else None
+
+
+def _finite_or_text(text: str) -> float | str:
+    number = float(text)
+    return number if math.isfinite(number) else text
+
+
+def _strict_json(value: Any) -> str:
+    """JSON a browser can read: JSON.parse rejects NaN and Infinity, and a client
+    drops the whole frame that holds one."""
+    try:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(value), ensure_ascii=False, allow_nan=False)
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value

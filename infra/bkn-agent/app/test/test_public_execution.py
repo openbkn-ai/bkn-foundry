@@ -1799,6 +1799,48 @@ def test_large_tool_projection_keeps_a_readable_prefix():
     assert project('{"value": 7}') == {"value": 7}
 
 
+def _browser_json(text):
+    """JSON.parse: no NaN or Infinity, which Python's json reads without complaint."""
+
+    def reject(constant):
+        raise ValueError(f"{constant} is not JSON")
+
+    return json.loads(text, parse_constant=reject)
+
+
+def test_tool_events_stay_json_a_browser_reads():
+    # Read as JSON, this order number is 20260707088 × 10^286646174833: it became
+    # Infinity, the browser dropped the whole tool_finished frame and the step
+    # never reached the canvas.
+    order_no = "20260707088E286646174833"
+    public = PublicChat("run", "network-1")
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "run_cypher", "args": {"query": "q"}, "id": "call-1"}],
+        ),
+        ToolMessage(
+            content=json.dumps(
+                {
+                    "table": {"rows": [{"c": 68, "o": order_no, "code": "007", "n": "1e5"}]},
+                    "nested": '{"ratio": NaN, "big": 1e999, "small": 0.5}',
+                }
+            ),
+            tool_call_id="call-1",
+            name="run_cypher",
+        ),
+    ]
+    text = "".join(public.updates({"model": {"messages": messages}}))
+    frames = [block.splitlines()[1][6:] for block in text.strip().split("\n\n")]
+    output = _browser_json(frames[-1])["output"]
+    # Texts stay the tool's texts; only JSON objects and arrays are read back.
+    assert output["table"]["rows"] == [{"c": 68, "o": order_no, "code": "007", "n": "1e5"}]
+    assert output["nested"] == {"ratio": "NaN", "big": "1e999", "small": 0.5}
+    # Whatever a provider's progress holds, the frame still parses.
+    frame = public.event("tool_finished", {"progress": {"share": float("inf"), "n": 2}})
+    assert _browser_json(frame.splitlines()[1][6:])["progress"] == {"share": "inf", "n": 2}
+
+
 def _closing_model(responses):
     from langchain_core.language_models.fake_chat_models import (
         FakeMessagesListChatModel,
