@@ -72,6 +72,8 @@ type TableConnector interface {
 	// DecimalSize returns the declared precision and scale for a SQL result column.
 	// It returns ok=false when the driver cannot report a declared size.
 	DecimalSize(column *sql.ColumnType) (precision, scale int64, ok bool)
+	// IsWallClockType 判断查询结果中的 time.Time 是否应保留驱动返回的日期和时分秒。
+	IsWallClockType(nativeType string) bool
 	// IsFilterable 判断列过滤能力，忽略已有 Filterable，不连接数据源或修改入参。
 	IsFilterable(column *TableColumnMeta) bool
 

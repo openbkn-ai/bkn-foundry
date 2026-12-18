@@ -9,7 +9,6 @@ package postgresql
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -534,17 +533,26 @@ func sqlConditionValue(field *interfaces.Property, value any) (sb.SqlNode, error
 		}
 		return &sb.Param{Value: value}, nil
 	}
-	if field.Type == interfaces.DataType_Date || field.Type == interfaces.DataType_Datetime || field.Type == interfaces.DataType_Time {
-		parsed, err := filter_condition.ParseTemporalValue(field.Type, value, common.ServerTimeZone())
-		if err != nil {
-			return nil, err
+	if interfaces.DataType_HasDatePart(field.Type) {
+		if operand, recognized, err := filter_condition.CalendarSQLValue(value); recognized || err != nil {
+			return operand, err
 		}
-		value = parsed
 	}
-	if err := validateDateValue(field, value); err != nil {
+	parsed, err := filter_condition.ParseTemporalValue(field.Type, value)
+	if err != nil {
 		return nil, err
 	}
-	return dateValueExpr(field, normalizeTimestampValue(value)), nil
+	if field.Type != interfaces.DataType_Timestamp {
+		if datetime, ok := parsed.(time.Time); ok {
+			return &sb.TemporalLiteral{Time: datetime}, nil
+		}
+		return &sb.Param{Value: parsed}, nil
+	}
+	if operand, recognized, err := filter_condition.CalendarSQLValue(parsed); recognized || err != nil {
+		return operand, err
+	}
+	param := &sb.Param{Value: parsed}
+	return &sb.Function{Name: "FROM_UNIXTIME", Args: []sb.SqlNode{&sb.Arithmetic{Left: param, Op: sb.Divide, Right: &sb.Literal{Value: 1000}}}}, nil
 }
 
 func sqlSetCondition(expr sb.SqlNode, field *interfaces.Property, values []any, negated bool) (sb.SqlNode, error) {
@@ -633,82 +641,4 @@ func intervalUnit(unit string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported interval unit for postgresql: %s", unit)
 	}
-}
-
-// normalizeTimestampValue normalizes supported timestamp values for bound SQL parameters.
-func normalizeTimestampValue(value any) any {
-	switch v := value.(type) {
-	case json.Number:
-		if integer, err := v.Int64(); err == nil {
-			return integer
-		}
-		if number, err := v.Float64(); err == nil {
-			return int64(number)
-		}
-		return value
-	case float64:
-		return int64(v)
-	case float32:
-		return int64(v)
-	case int:
-		return int64(v)
-	case int32:
-		return int64(v)
-	case uint:
-		if uint64(v) > math.MaxInt64 {
-			return v
-		}
-		return int64(v)
-	case uint32:
-		return int64(v)
-	case time.Time:
-		return v
-	case string:
-		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v)); err == nil {
-			return parsed
-		}
-		return value
-	default:
-		return value
-	}
-}
-
-// dateValueExpr 保留 DATE/TIME、无时区墙上时间和带时区瞬间的绑定语义。
-func dateValueExpr(field *interfaces.Property, value any) sb.SqlNode {
-	param := &sb.Param{Value: value}
-	if field.Type == interfaces.DataType_Date {
-		return &sb.Cast{Expr: param, Type: sb.CastDate}
-	}
-	if field.Type == interfaces.DataType_Time {
-		return param
-	}
-	original := strings.ToLower(strings.TrimSpace(field.OriginalType))
-	if _, native := value.(time.Time); native {
-		if field.Type == interfaces.DataType_Datetime && original != "timestamptz" && !strings.Contains(original, "with time zone") {
-			return &sb.Cast{Expr: param, Type: sb.CastDateTime}
-		}
-		if original == "timestamp" || original == "timestamp without time zone" || original == "date" {
-			return &sb.Cast{Expr: param, Type: sb.CastDateTime}
-		}
-		return param
-	}
-	switch original {
-	case "time", "timetz", "time without time zone", "time with time zone":
-		return param
-	}
-	instant := &sb.Function{Name: "FROM_UNIXTIME", Args: []sb.SqlNode{&sb.Arithmetic{Left: param, Op: sb.Divide, Right: &sb.Literal{Value: 1000}}}}
-	if original == "timestamp" || original == "timestamp without time zone" {
-		return &sb.Cast{Expr: instant, Type: sb.CastDateTime}
-	}
-	return instant
-}
-
-// validateDateValue checks that a value is compatible with the field's date or time type.
-func validateDateValue(field *interfaces.Property, value any) error {
-	if field.Type == interfaces.DataType_Date || field.Type == interfaces.DataType_Time {
-		_, err := filter_condition.ParseTemporalValue(field.Type, value, common.ServerTimeZone())
-		return err
-	}
-
-	return nil
 }

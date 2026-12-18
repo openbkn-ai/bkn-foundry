@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -316,8 +317,36 @@ func buildBatchCursorFilter(keys []string, keyValues []interfaces.KeyValue) (*in
 	return &interfaces.FilterCondCfg{Operation: "or", SubConds: branches}, nil
 }
 
+// normalizeBatchCursorValues 保留纯日期和无时区源列的日历读数，兼容从旧 checkpoint 恢复的 RFC3339 载体。
+func normalizeBatchCursorValues(values []interfaces.KeyValue, fields map[string]*interfaces.Property,
+	connector interfaces.TableConnector) []interfaces.KeyValue {
+	cursor := slices.Clone(values)
+	for i, key := range cursor {
+		field := fields[key.Key]
+		if field == nil || !interfaces.DataType_HasDatePart(field.Type) {
+			continue
+		}
+		layout := time.DateOnly
+		if field.Type != interfaces.DataType_Date {
+			if field.OriginalType == "" || !connector.IsWallClockType(field.OriginalType) {
+				continue
+			}
+			layout = common.ISO8601DatetimeLayout
+		}
+		switch value := key.Value.(type) {
+		case time.Time:
+			cursor[i].Value = value.Format(layout)
+		case string:
+			if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+				cursor[i].Value = parsed.Format(layout)
+			}
+		}
+	}
+	return cursor
+}
+
 // buildBatchReadParams converts the checkpoint into the filter for a new source query.
-func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
+func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnector, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
 	sortFields []*interfaces.SortField, outputFields, effectiveCursorFields []string,
 	lastBatchKeyValues []interfaces.KeyValue) (*interfaces.ResourceDataQueryParams, error) {
 
@@ -329,7 +358,8 @@ func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.P
 	}
 	// Add filter condition for batch fields if we have last values
 	if len(lastBatchKeyValues) > 0 {
-		filter, err := buildBatchCursorFilter(effectiveCursorFields, lastBatchKeyValues)
+		cursor := normalizeBatchCursorValues(lastBatchKeyValues, fieldMap, connector)
+		filter, err := buildBatchCursorFilter(effectiveCursorFields, cursor)
 		if err != nil {
 			return nil, err
 		}
@@ -606,7 +636,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			if streamConnector != nil {
 				limit = 0 // 会话只执行一次数据查询，批大小由读取循环控制。
 			}
-			params, paramsErr := buildBatchReadParams(ctx, fieldMap, limit, firstQuery,
+			params, paramsErr := buildBatchReadParams(ctx, tableConnector, fieldMap, limit, firstQuery,
 				sortFields, outputFields, effectiveCursorFields, lastBatchKeyValues)
 			if paramsErr != nil {
 				return paramsErr
@@ -1012,11 +1042,23 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 			case interfaces.DataType_Date, interfaces.DataType_Time:
 				document[prop.Name] = normalizeBuildTemporalValue(prop.Type, value, "")
 			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
-				parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value, common.ServerTimeZone())
-				if err != nil {
-					return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
+				millis, isMillis := common.NumberAsInt64(value)
+				if text, ok := value.(string); ok {
+					var err error
+					millis, err = strconv.ParseInt(text, 10, 64)
+					isMillis = err == nil
 				}
-				instant := parsed.(time.Time).UTC()
+				var instant time.Time
+				if isMillis {
+					instant = time.UnixMilli(millis)
+				} else {
+					parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value)
+					if err != nil {
+						return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
+					}
+					instant = parsed.(time.Time)
+				}
+				instant = instant.UTC()
 				if instant.Year() < 0 || instant.Year() > 9999 {
 					// 超出 RFC3339 年份范围的值使用索引同样支持的毫秒时间戳。
 					document[prop.Name] = instant.UnixMilli()

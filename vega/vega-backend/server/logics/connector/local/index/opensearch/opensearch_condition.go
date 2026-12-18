@@ -9,6 +9,7 @@ package opensearch
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -256,22 +257,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.F
 		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 			return nil, err
 		}
-		if cond.Lfield.Type == interfaces.DataType_Time {
-			query, _, err := indexTemporalSetQuery(exactField, cond.Lfield.Type, []any{cond.Value})
-			return query, err
-		}
-		if _, temporal := cond.Value.(time.Time); temporal {
-			query := indexTemporalRangeQuery(exactField, cond.Lfield.Type, map[string]any{
-				"gte": cond.Value,
-				"lte": cond.Value,
-			})
-			return query, nil
-		}
-		return map[string]any{
-			"term": map[string]any{
-				exactField: indexConditionValue(cond.Value),
-			},
-		}, nil
+		return indexEqualityQuery(exactField, cond.Lfield.Type, cond.Value)
 	case interfaces.ValueFrom_Field:
 		rightOriginalName := cond.Rfield.OriginalName
 		rightExactField, err := c.exactMatchName(rightOriginalName, schemaDefinition)
@@ -302,23 +288,9 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interface
 		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
 			return nil, err
 		}
-		var query map[string]any
-		if cond.Lfield.Type == interfaces.DataType_Time {
-			query, _, err = indexTemporalSetQuery(exactField, cond.Lfield.Type, []any{cond.Value})
-			if err != nil {
-				return nil, err
-			}
-		} else if _, temporal := cond.Value.(time.Time); temporal {
-			query = indexTemporalRangeQuery(exactField, cond.Lfield.Type, map[string]any{
-				"gte": cond.Value,
-				"lte": cond.Value,
-			})
-		} else {
-			query = map[string]any{
-				"term": map[string]any{
-					exactField: indexConditionValue(cond.Value),
-				},
-			}
+		query, err := indexEqualityQuery(exactField, cond.Lfield.Type, cond.Value)
+		if err != nil {
+			return nil, err
 		}
 		// 仅比较有精确索引值的记录；NULL、缺失及超过 keyword ignore_above 的值不参与比较。
 		return map[string]any{
@@ -341,6 +313,17 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interface
 	default:
 		return nil, interfaces.NewConditionBuildError("value_from %s is not supported", cond.Cfg.ValueFrom)
 	}
+}
+
+func indexEqualityQuery(field, fieldType string, value any) (map[string]any, error) {
+	if fieldType == interfaces.DataType_Time {
+		query, _, err := indexTemporalSetQuery(field, fieldType, []any{value})
+		return query, err
+	}
+	if _, instant := indexPredicateInstant(fieldType, value); instant {
+		return indexTemporalRangeQuery(field, fieldType, map[string]any{"gte": value, "lte": value}), nil
+	}
+	return map[string]any{"term": map[string]any{field: indexConditionValue(fieldType, value)}}, nil
 }
 
 // ConvertFilterConditionGt converts a GtCond to OpenSearch DSL.
@@ -478,19 +461,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionIn(condition interfaces.Filt
 		return nil, err
 	}
 
-	query, temporal, err := indexTemporalSetQuery(exactField, cond.Lfield.Type, cond.Value)
-	if err != nil {
-		return nil, err
-	}
-	if temporal {
-		return query, nil
-	}
-
-	return map[string]any{
-		"terms": map[string]any{
-			exactField: indexConditionValue(cond.Value),
-		},
-	}, nil
+	return indexSetQuery(exactField, cond.Lfield.Type, cond.Value)
 }
 
 // ConvertFilterConditionNotIn converts a NotInCond to OpenSearch DSL.
@@ -510,16 +481,9 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotIn(condition interfaces.F
 		return nil, err
 	}
 
-	query, temporal, err := indexTemporalSetQuery(exactField, cond.Lfield.Type, cond.Value)
+	query, err := indexSetQuery(exactField, cond.Lfield.Type, cond.Value)
 	if err != nil {
 		return nil, err
-	}
-	if !temporal {
-		query = map[string]any{
-			"terms": map[string]any{
-				exactField: indexConditionValue(cond.Value),
-			},
-		}
 	}
 
 	// 与 != 一致，仅比较有精确索引值的记录，保留相同的 keyword 长度限制。
@@ -533,6 +497,14 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotIn(condition interfaces.F
 			"must_not": query,
 		},
 	}, nil
+}
+
+func indexSetQuery(field, fieldType string, values []any) (map[string]any, error) {
+	query, temporal, err := indexTemporalSetQuery(field, fieldType, values)
+	if err != nil || temporal {
+		return query, err
+	}
+	return map[string]any{"terms": map[string]any{field: indexConditionValue(fieldType, values)}}, nil
 }
 
 // ConvertFilterConditionLike 使用完整 SQL LIKE 模式，不自动补充前后通配符。
@@ -1057,8 +1029,7 @@ func indexBeforeQuery(cond *filter_condition.BeforeCond, now time.Time) (map[str
 	if cond.Lfield.Type != interfaces.DataType_Date && cond.Lfield.Type != interfaces.DataType_Datetime {
 		return nil, interfaces.NewConditionBuildError("index before requires a date or datetime field")
 	}
-	zone := common.ServerTimeZone()
-	location, err := time.LoadLocation(zone)
+	location, err := common.ServerLocation()
 	if err != nil {
 		return nil, interfaces.NewServerTimeZoneError()
 	}
@@ -1140,16 +1111,19 @@ func (c *OpenSearchConnector) ConvertFilterConditionCurrent(condition interfaces
 		return nil, fmt.Errorf("condition is not *filter_condition.CurrentCond")
 	}
 
-	// Get current time
-	now := time.Now()
+	location, err := common.ServerLocation()
+	if err != nil {
+		return nil, interfaces.NewServerTimeZoneError()
+	}
+	now := time.Now().In(location)
 	// Calculate the start and end of the current period
 	var startTime, endTime time.Time
 	switch cond.Value {
 	case filter_condition.CurrentYear:
-		startTime = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, now.Location())
+		startTime = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, location)
 		endTime = startTime.AddDate(1, 0, 0)
 	case filter_condition.CurrentMonth:
-		startTime = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		startTime = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, location)
 		endTime = startTime.AddDate(0, 1, 0)
 	case filter_condition.CurrentWeek:
 		// Get Monday of the current week
@@ -1157,16 +1131,16 @@ func (c *OpenSearchConnector) ConvertFilterConditionCurrent(condition interfaces
 		if weekday == time.Sunday {
 			weekday = 7
 		}
-		startTime = time.Date(now.Year(), now.Month(), now.Day()-int(weekday)+1, 0, 0, 0, 0, now.Location())
+		startTime = time.Date(now.Year(), now.Month(), now.Day()-int(weekday)+1, 0, 0, 0, 0, location)
 		endTime = startTime.AddDate(0, 0, 7)
 	case filter_condition.CurrentDay:
-		startTime = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		startTime = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, location)
 		endTime = startTime.AddDate(0, 0, 1)
 	case filter_condition.CurrentHour:
-		startTime = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
+		startTime = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, location)
 		endTime = startTime.Add(time.Hour)
 	case filter_condition.CurrentMinute:
-		startTime = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), 0, 0, now.Location())
+		startTime = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), 0, 0, location)
 		endTime = startTime.Add(time.Minute)
 	}
 
@@ -1312,14 +1286,21 @@ func positiveInt(value any) (int, bool) {
 
 // indexConditionValue 将公共层的 datetime 时刻编码为明确的 UTC RFC3339 文本，
 // date/time 字符串保持日历语义，集合值逐项处理，不改写条件本身。
-func indexConditionValue(value any) any {
+func indexConditionValue(fieldType string, value any) any {
+	if instant, ok := indexPredicateInstant(fieldType, value); ok {
+		clock := indexTemporalClock(fieldType, instant)
+		text := clock.Format(common.RFC3339FixedNanosLayout)
+		if clock.Year() > 9999 {
+			// OpenSearch 要求五位及以上的正年份带加号，整数毫秒可以超出四位年份。
+			return "+" + text
+		}
+		return text
+	}
 	switch typed := value.(type) {
-	case time.Time:
-		return typed.UTC().Format(common.RFC3339FixedNanosLayout)
 	case []any:
 		values := make([]any, len(typed))
 		for i, item := range typed {
-			values[i] = indexConditionValue(item)
+			values[i] = indexConditionValue(fieldType, item)
 		}
 		return values
 	default:
@@ -1327,10 +1308,43 @@ func indexConditionValue(value any) any {
 	}
 }
 
+// indexPredicateInstant 将公共层为旧 TIMESTAMP 绑定保留的整数毫秒也转换为时刻。
+func indexPredicateInstant(fieldType string, value any) (time.Time, bool) {
+	instant, ok := indexCalendarInstant(value)
+	if ok || fieldType != interfaces.DataType_Timestamp {
+		return instant, ok
+	}
+	if text, ok := value.(string); ok {
+		millis, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		return time.UnixMilli(millis), err == nil
+	}
+	millis, ok := common.NumberAsInt64(value)
+	return time.UnixMilli(millis), ok
+}
+
+func indexCalendarInstant(value any) (time.Time, bool) {
+	switch typed := value.(type) {
+	case time.Time:
+		return typed, true
+	case common.CalendarValue:
+		return typed.Time, true
+	default:
+		return time.Time{}, false
+	}
+}
+
+func indexTemporalClock(fieldType string, value time.Time) time.Time {
+	if fieldType == interfaces.DataType_Date {
+		// 日历日期以 UTC 午夜索引，查询边界沿用相同的日历坐标。
+		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), value.Second(), value.Nanosecond(), time.UTC)
+	}
+	return value.UTC()
+}
+
 func indexTemporalRangeQuery(field, fieldType string, bounds map[string]any) map[string]any {
 	encoded := make(map[string]any, len(bounds)+1)
 	for op, value := range bounds {
-		encoded[op] = indexConditionValue(value)
+		encoded[op] = indexConditionValue(fieldType, value)
 		if fieldType == interfaces.DataType_Time {
 			// 对合法 HH:mm:ss[.fraction]，同一时刻的所有尾零形式位于这两个字典序边界之间。
 			if text, ok := value.(string); ok {
@@ -1343,7 +1357,7 @@ func indexTemporalRangeQuery(field, fieldType string, bounds map[string]any) map
 				}
 			}
 		}
-		if _, temporal := value.(time.Time); temporal {
+		if _, instant := indexPredicateInstant(fieldType, value); instant {
 			encoded["format"] = indexDateQueryFormat
 		}
 	}
@@ -1360,13 +1374,13 @@ func indexTemporalSetQuery(field, fieldType string, values []any) (map[string]an
 	seen := make(map[any]struct{}, len(values))
 	for _, value := range values {
 		if fieldType == interfaces.DataType_Time {
-			parsed, err := filter_condition.ParseTemporalValue(fieldType, value, common.ServerTimeZone())
+			parsed, err := filter_condition.ParseTemporalValue(fieldType, value)
 			if err != nil {
 				return nil, true, err
 			}
 			value = parsed
-		} else if instant, temporal := value.(time.Time); temporal {
-			value = instant.UTC()
+		} else if instant, temporal := indexPredicateInstant(fieldType, value); temporal {
+			value = indexTemporalClock(fieldType, instant)
 		} else {
 			return nil, false, nil
 		}

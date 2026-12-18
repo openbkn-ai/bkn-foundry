@@ -17,6 +17,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
@@ -35,26 +36,53 @@ func convertRawValue(v any, preserveBinary bool) any {
 }
 
 // convertValue converts zoned time values to the server time zone and preserves binary output when requested.
-func convertValue(v any, colName string, origTypeMap map[string]string, preserveBinary bool) any {
+func convertValue(v any, colName string, origTypeMap map[string]string, location *time.Location, preserveBinary bool) any {
 	if t, ok := v.(time.Time); ok && isZonedTimeType(origTypeMap[colName]) {
-		return t.Local()
+		return t.In(location)
 	}
 	return convertRawValue(v, preserveBinary)
 }
 
+// preserveInfiniteTimestamp 保留 lib/pq 以文本返回的无穷时间戳。
+func preserveInfiniteTimestamp(value any, columnType string) any {
+	if columnType == interfaces.DataType_Timestamp || columnType == interfaces.DataType_Datetime {
+		if text, ok := value.(string); ok && (text == "infinity" || text == "-infinity") {
+			return table.NativeCalendarText(text)
+		}
+	}
+	return value
+}
+
+func preserveInfiniteTimestamps(row map[string]any, columns []interfaces.ColumnInfo, fields map[string]*interfaces.Property) {
+	for _, column := range columns {
+		// 直接投影可以按资源定义返回其他类型，不参与时间戳格式化。
+		if field := fields[column.Name]; field != nil && field.Type != "" &&
+			field.Type != interfaces.DataType_Timestamp && field.Type != interfaces.DataType_Datetime {
+			continue
+		}
+		if value, ok := preserveInfiniteTimestamp(row[column.Name], column.Type).(table.NativeCalendarText); ok {
+			row[column.Name] = value
+		}
+	}
+}
+
 func isZonedTimeType(nativeType string) bool {
+	switch normalizedResultTimeType(nativeType) {
+	case "timestamptz", "timetz", "timestamp with time zone", "time with time zone":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizedResultTimeType(nativeType string) string {
 	nativeType = strings.ToLower(strings.TrimSpace(nativeType))
 	if base, precision, present := strings.Cut(nativeType, "("); present {
 		if _, suffix, closed := strings.Cut(precision, ")"); closed {
 			nativeType = strings.Join(strings.Fields(base+" "+suffix), " ")
 		}
 	}
-	switch nativeType {
-	case "timestamptz", "timetz", "timestamp with time zone", "time with time zone":
-		return true
-	default:
-		return false
-	}
+	return nativeType
 }
 
 // ExecuteQuery 为 PostgreSQL 使用公共 Builder，复用既有结果扫描和归一化。
@@ -341,6 +369,17 @@ func queryColumnTypes(resource *interfaces.Resource, params *interfaces.Resource
 // scanQueryRows 复用原始字段类型和聚合别名信息，保留带时区值与二进制内容。
 func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	origTypeMap := queryColumnTypes(resource, params)
+	var location *time.Location
+	for _, column := range columns {
+		if isZonedTimeType(origTypeMap[column.Name]) {
+			var err error
+			location, err = common.ServerLocation()
+			if err != nil {
+				return nil, interfaces.NewServerTimeZoneError()
+			}
+			break
+		}
+	}
 	result := &interfaces.ResourceDataQueryResult{
 		Columns: columns,
 		Entries: make([]map[string]any, 0),
@@ -356,7 +395,8 @@ func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces
 		}
 		entry := make(map[string]any, len(columns))
 		for i, column := range columns {
-			entry[column.Name] = convertValue(values[i], column.Name, origTypeMap, binaryColumns[column.Name])
+			value := convertValue(values[i], column.Name, origTypeMap, location, binaryColumns[column.Name])
+			entry[column.Name] = preserveInfiniteTimestamp(value, column.Type)
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -375,12 +415,12 @@ func (*PostgresqlConnector) ClassifyQueryError(err error) error {
 			return interfaces.NewSourceRelationNotFoundError(err)
 		case "42703":
 			return interfaces.NewDriverUnknownColumnError(interfaces.PostgresUnknownColumn(driverErr.Message), err)
-		case "22007", "22008": // invalid_datetime_format, datetime_field_overflow
+		case "22007": // invalid_datetime_format
 			failure := interfaces.NewTemporalFormatError(9)
 			failure.Cause = err
 			return failure
 		case "42601", "42701", "42702", "42803", "42804", "42846", "42883", "42P10", "42P18",
-			"22023", "2201B", "22P02", "22003", "22012", "22018", "22021":
+			"22023", "2201B", "22P02", "22003", "22008", "22012", "22018", "22021":
 			return interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterInvalidQuery, err)
 		}
 	}
@@ -502,7 +542,8 @@ func (c *PostgresqlConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.S
 		}
 		entry := make(map[string]any, len(columns))
 		for i, column := range columns {
-			entry[column.Name] = convertRawValue(values[i], column.Type == interfaces.DataType_Binary)
+			value := convertRawValue(values[i], column.Type == interfaces.DataType_Binary)
+			entry[column.Name] = preserveInfiniteTimestamp(value, column.Type)
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -516,13 +557,21 @@ func (c *PostgresqlConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.S
 
 // ScanTableReadRow 读取结构化查询的一行，并保留投影指定的二进制列。
 func (*PostgresqlConnector) ScanTableReadRow(rows *sql.Rows, columns []interfaces.ColumnInfo,
-	_ map[string]*interfaces.Property, _ *string, binaryContentColumns map[string]bool) (map[string]any, error) {
-
-	return table.ScanTableReadRow(rows, columns, binaryContentColumns)
+	fields map[string]*interfaces.Property, _ *string, binaryContentColumns map[string]bool) (map[string]any, error) {
+	row, err := table.ScanTableReadRow(rows, columns, binaryContentColumns)
+	if err != nil {
+		return nil, err
+	}
+	preserveInfiniteTimestamps(row, columns, fields)
+	return row, nil
 }
 
 // ScanSQLBuilderRow reads one retained SQL row and classifies source errors.
 func (c *PostgresqlConnector) ScanSQLBuilderRow(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
 	row, err := table.ScanSQLRow(rows, columns)
-	return row, c.ClassifyQueryError(err)
+	if err != nil {
+		return nil, c.ClassifyQueryError(err)
+	}
+	preserveInfiniteTimestamps(row, columns, nil)
+	return row, nil
 }

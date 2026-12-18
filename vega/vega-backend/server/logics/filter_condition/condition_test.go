@@ -17,8 +17,42 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
+
+func TestNewFilterConditionUsesAbsoluteCalendarValues(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	for _, fieldType := range []string{interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
+		t.Run(fieldType, func(t *testing.T) {
+			fields := map[string]*interfaces.Property{"created": {Name: "created", Type: fieldType}}
+			cfg := constCfg("created", OperationBetween, []any{"2026-10-19", "2026-10-19T04:00:00.123456000"})
+			cond, err := NewFilterCondition(t.Context(), cfg, fields)
+			require.NoError(t, err)
+			values := cond.(*BetweenCond).Value
+			require.Len(t, values, 2)
+			operand, recognized, err := CalendarSQLValue(values[1])
+			require.NoError(t, err)
+			require.True(t, recognized)
+			temporal, ok := operand.(*sb.TemporalLiteral)
+			require.True(t, ok)
+			assert.Equal(t, "Asia/Shanghai", temporal.Time.Location().String())
+			assert.Equal(t, "2026-10-19T04:00:00.123456000", temporal.WallClockText())
+			assert.Equal(t, []any{"2026-10-19", "2026-10-19T04:00:00.123456000"}, cfg.Value)
+
+			for _, invalid := range []string{"now", " NOW ", "20240101"} {
+				_, err = NewFilterCondition(t.Context(), constCfg("created", OperationGte, invalid), fields)
+				require.ErrorAs(t, err, new(*interfaces.TemporalFormatError))
+			}
+			_, err = NewFilterCondition(t.Context(), constCfg("created", OperationBetween, []any{"2026-10-19", "now"}), fields)
+			require.ErrorAs(t, err, new(*interfaces.TemporalFormatError))
+		})
+	}
+}
 
 // 测试用字段映射
 func testFieldsMap() map[string]*interfaces.Property {
@@ -432,7 +466,7 @@ func TestNewFilterCondition(t *testing.T) {
 			cond, err := NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"value": field})
 			require.NoError(t, err)
 			if kind == interfaces.DataType_Datetime {
-				assert.Equal(t, 123456789, cond.(*GteCond).Value.(time.Time).Nanosecond())
+				assert.Equal(t, 123456789, cond.(*GteCond).Value.(common.CalendarValue).Time.Nanosecond())
 			} else {
 				assert.Equal(t, literal, cond.(*GteCond).Value)
 			}
@@ -443,11 +477,14 @@ func TestNewFilterCondition(t *testing.T) {
 	t.Run("timestamp fractional precision", func(t *testing.T) {
 		fields := map[string]*interfaces.Property{"value": {Name: "value", Type: interfaces.DataType_Timestamp}}
 		const valid = "2026-10-19T00:00:00.123456789+08:00"
-		for _, literal := range []string{valid, "1792339200000.0000000000"} {
-			cond, err := NewFilterCondition(t.Context(), constCfg("value", OperationGte, literal), fields)
-			require.NoError(t, err)
-			assert.Equal(t, literal, cond.(*GteCond).Value)
-		}
+		normalized, err := NewFilterCondition(t.Context(), constCfg("value", OperationGte, valid), fields)
+		require.NoError(t, err)
+		assert.True(t, normalized.(*GteCond).Value.(common.CalendarValue).Time.Equal(time.Date(2026, 10, 18, 16, 0, 0, 123456789, time.UTC)))
+
+		const integerMillis = "1792339200000"
+		epoch, err := NewFilterCondition(t.Context(), constCfg("value", OperationGte, integerMillis), fields)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1792339200000), epoch.(*GteCond).Value)
 
 		const tooLong = "2026-10-19T00:00:00.1234567890Z"
 		for _, tc := range []struct {
@@ -455,6 +492,9 @@ func TestNewFilterCondition(t *testing.T) {
 			value any
 		}{
 			{OperationGte, tooLong},
+			{OperationGte, "1792339200000.0000000000"},
+			{OperationIn, []any{valid, json.Number("1704067200000.5")}},
+			{OperationGte, "soon"},
 			{OperationGte, "2026-10-19T00:00:00,1234567891Z"},
 			{OperationGte, "2026-10-19 00:00:00.1234567891"},
 			{OperationIn, []any{valid, tooLong}},
@@ -470,7 +510,9 @@ func TestNewFilterCondition(t *testing.T) {
 	})
 
 	t.Run("temporal input contract", func(t *testing.T) {
-		t.Setenv("TZ", "Asia/Shanghai")
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		for _, literal := range []any{"2026-10-19T00:00:00+08:00", "2026-10-19 00:00:00", json.Number("1792339200000"), "1792339200000"} {
 			cfg := constCfg("created_at", OperationGte, literal)
 			cond, err := NewFilterCondition(context.Background(), cfg, testFieldsMap())
@@ -493,23 +535,12 @@ func TestNewFilterCondition(t *testing.T) {
 			assert.Equal(t, 123456789, parsed.Nanosecond())
 			assert.Equal(t, native, cfg.Value)
 		}
-		t.Setenv("TZ", "invalid/zone")
-		cond, err := NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
-		var zoneErr *interfaces.ServerTimeZoneError
-		require.ErrorAs(t, err, &zoneErr)
-		assert.Nil(t, cond)
-		t.Setenv("TZ", "")
-		cond, err = NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
-		require.NoError(t, err)
-		assert.Equal(t, time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), cond.(*GteCond).Value)
-		t.Setenv("TZ", "Asia/Shanghai")
-
 		for _, tc := range []struct {
 			kind    string
 			valid   string
 			invalid []any
 		}{
-			{interfaces.DataType_Date, "2026-10-19", []any{"2026-10-19T00:00:00Z", "1792339200000", json.Number("1792339200000"), "2026-02-30"}},
+			{interfaces.DataType_Date, "2026-10-19", []any{"20261019", "2026-02-30", "2026-10-19T00:00:00.1234567890Z"}},
 			{interfaces.DataType_Time, "14:30:00.123", []any{"14:30", "24:00:00", "14:30:00Z", "1792339200000", json.Number("1792339200000")}},
 		} {
 			fields := map[string]*interfaces.Property{"value": {Name: "value", Type: tc.kind}}
@@ -523,12 +554,29 @@ func TestNewFilterCondition(t *testing.T) {
 			}
 		}
 	})
+	t.Run("invalid deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "invalid/zone") {
+			return
+		}
+		cond, err := NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
+		var zoneErr *interfaces.ServerTimeZoneError
+		require.ErrorAs(t, err, &zoneErr)
+		assert.Nil(t, cond)
+	})
+	t.Run("default deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "") {
+			return
+		}
+		cond, err := NewFilterCondition(context.Background(), constCfg("created_at", OperationGte, "2026-10-19 00:00:00"), testFieldsMap())
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), cond.(*GteCond).Value)
+	})
 	t.Run("datetime literals", func(t *testing.T) {
 		for _, op := range []string{OperationEqual, OperationEqual2, OperationNotEqual, OperationNotEqual2,
 			OperationGt, OperationGt2, OperationGte, OperationGte2, OperationLt, OperationLt2,
 			OperationLte, OperationLte2, OperationIn, OperationNotIn, OperationRange, OperationOutRange, OperationBetween} {
 			t.Run(op, func(t *testing.T) {
-				for _, literal := range []any{"2026-10-19", "bad date", "2026-02-30 00:00:00", true, 1.5} {
+				for _, literal := range []any{"20261019", "bad date", "2026-02-30 00:00:00", true, 1.5} {
 					value := literal
 					if !OperationMap[op].IsSingleValue() {
 						value = []any{"2026-10-19 00:00:00", literal}
@@ -538,7 +586,7 @@ func TestNewFilterCondition(t *testing.T) {
 					assert.Nil(t, cond)
 					assert.Contains(t, err.Error(), "created_at")
 				}
-				for _, literal := range []any{"2026-10-19 00:00:00", "2026-10-19T00:00:00+08:00", json.Number("1792339200000"), "1792339200000"} {
+				for _, literal := range []any{"2026-10-19", "2026-10-19 00:00:00", "2026-10-19T00:00:00+08:00", json.Number("1792339200000"), "1792339200000"} {
 					value := literal
 					if !OperationMap[op].IsSingleValue() {
 						value = []any{literal, literal}
@@ -550,12 +598,6 @@ func TestNewFilterCondition(t *testing.T) {
 					assert.Equal(t, value, cfg.Value)
 				}
 			})
-		}
-		for _, fieldType := range []string{interfaces.DataType_Timestamp} {
-			fields := map[string]*interfaces.Property{"value": {Name: "value", Type: fieldType}}
-			cond, err := NewFilterCondition(context.Background(), constCfg("value", OperationGte, "connector-specific"), fields)
-			require.NoError(t, err)
-			assert.NotNil(t, cond)
 		}
 		cfg := constCfg("created_at", OperationGte, "created_at")
 		cfg.ValueFrom = interfaces.ValueFrom_Field

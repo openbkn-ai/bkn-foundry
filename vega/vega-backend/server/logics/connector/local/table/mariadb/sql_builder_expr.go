@@ -173,6 +173,16 @@ func functionSql(f sb.Function) (string, []any, error) {
 		return "", nil, fmt.Errorf("function name or DISTINCT arguments are empty")
 	}
 	name := strings.ToUpper(f.Name)
+	if name == "DATE" && !f.Distinct && len(f.Args) == 1 {
+		if literal, ok := f.Args[0].(*sb.TemporalLiteral); ok && literal != nil {
+			// 让 DATE 直接读取日历日期，避免先转换为 DATETIME(6) 时舍入到次日。
+			b := sqlBuffer{}
+			b.writeString("DATE(")
+			b.writePart(literal.TextNode())
+			b.writeByte(')')
+			return b.result()
+		}
+	}
 	// 时间精度属于语法参数，MySQL 不接受 NOW(?)；只输出已验证的 0..6 整数。
 	if (name == "NOW" || name == "CURRENT_TIMESTAMP") && len(f.Args) != 0 {
 		if len(f.Args) != 1 || f.Distinct {
@@ -224,6 +234,22 @@ func caseSql(c sb.Case) (string, []any, error) {
 	}
 	b.writeString(" END")
 	return b.result()
+}
+
+func temporalLiteralSQL(literal *sb.TemporalLiteral) (string, []any, error) {
+	switch {
+	case literal.DateOnly:
+		return castSql(sb.Cast{Expr: literal.TextNode(), Type: sb.CastDate})
+	case literal.TimeOnly:
+		return castSql(sb.Cast{Expr: literal.TextNode(), Type: sb.CastTime, Parameters: []uint64{6}})
+	default:
+		var value sb.SqlNode = &sb.Param{Value: literal.Time}
+		if literal.Inline {
+			value = literal.TextNode()
+		}
+		// DATETIME(6) 使用数据库的最大精度，由数据库转换完整的查询值。
+		return castSql(sb.Cast{Expr: value, Type: sb.CastDateTime, Parameters: []uint64{6}})
+	}
 }
 
 func castSql(c sb.Cast) (string, []any, error) {
@@ -293,6 +319,13 @@ func castSql(c sb.Cast) (string, []any, error) {
 	}
 	b := sqlBuffer{}
 	b.writeString("CAST(")
+	if c.UnfoldedExpr != nil {
+		c.Expr = c.UnfoldedExpr
+		if _, bound := c.Expr.(*sb.Param); bound {
+			// 保留参数的字符串类型，让 MySQL 按会话规则将其转换为目标时间类型。
+			c.Expr = &sb.Cast{Type: sb.CastString, Expr: c.Expr}
+		}
+	}
 	b.writePart(c.Expr)
 	b.writeString(" AS " + target + ")")
 	return b.result()

@@ -492,11 +492,7 @@ func render(node sb.SqlNode) (string, []any, error) {
 		}
 	case *sb.TemporalLiteral:
 		if n != nil {
-			if len(n.Value) == len(time.DateOnly) {
-				return "CAST(? AS DATE)", []any{n.Value}, nil
-			}
-			// DATETIME(6) 使用数据库的最大精度，由数据库转换完整的查询值。
-			return "CAST(? AS DATETIME(6))", []any{strings.Replace(n.Value, "T", " ", 1)}, nil
+			return temporalLiteralSQL(n)
 		}
 	case *sb.Param:
 		if n != nil {

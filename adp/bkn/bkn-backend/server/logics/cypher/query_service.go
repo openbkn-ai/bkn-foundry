@@ -397,6 +397,11 @@ func (s *cypherQueryService) compile(ctx context.Context, query interfaces.Cyphe
 		Now: s.clock(),
 	})
 	if err != nil {
+		var temporal *temporalFormatError
+		if errors.As(err, &temporal) {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+				WithErrorDetails(err.Error()).WithMetadata(map[string]any{"reason": string(interfaces.DependencyInvalidTemporalFormat)})
+		}
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
 			WithErrorDetails(err.Error())
 	}

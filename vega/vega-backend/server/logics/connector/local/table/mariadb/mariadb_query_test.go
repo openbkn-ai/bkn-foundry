@@ -23,6 +23,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 type unknownNode struct{ *sb.Column }
@@ -447,7 +448,7 @@ func TestMariaDBConnectorExecuteQuery(t *testing.T) {
 func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 	t.Run("invalid temporal value is a request error", func(t *testing.T) {
 		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
-		_, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-10-19"}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
+		_, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: ">", Value: "2026-02-30"}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
 		var conditionErr *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conditionErr)
 		_, request := interfaces.RequestSideQueryError(err)
@@ -490,13 +491,16 @@ func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 		require.Error(t, err)
 	}
 	t.Run("date bounds retain date parameter conversion", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		timestamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		field := &interfaces.Property{Type: interfaces.DataType_Datetime}
 		expression, err := sqlHavingCondition(&interfaces.HavingClause{Field: "__value", Operation: "range", Value: []any{timestamp, timestamp}}, &sb.Function{Name: "MIN", Args: []sb.SqlNode{&sb.Column{Name: "created"}}}, field)
 		require.NoError(t, err)
 		sql, args, err := render(expression)
 		require.NoError(t, err)
-		assert.Equal(t, "((MIN(`created`) >= ?) AND (MIN(`created`) <= ?))", sql)
+		assert.Equal(t, "((MIN(`created`) >= CAST(? AS DATETIME(6))) AND (MIN(`created`) <= CAST(? AS DATETIME(6))))", sql)
 		assert.Equal(t, []any{timestamp, timestamp}, args)
 	})
 

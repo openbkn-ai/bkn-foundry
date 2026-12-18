@@ -7,7 +7,6 @@ package cypher
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -129,6 +128,13 @@ const (
 	dateKindDate     = "date"
 	dateKindDatetime = "datetime"
 )
+
+func arithmeticCalendarKind(kind string) calendarKind {
+	if kind == dateKindDate {
+		return calendarDate
+	}
+	return calendarDateTime
+}
 
 // durationAtom reports which date function an atom is: "duration" for
 // duration({...}), "indays" for duration.inDays(a, b), and "" for anything
@@ -310,11 +316,7 @@ func refuseBareDuration(value Expression) error {
 // other date the platform computes, and UTC when it is not set or is not a
 // zone the process knows.
 func platformLocation() *time.Location {
-	name := strings.TrimSpace(os.Getenv("TZ"))
-	if name == "" {
-		return time.UTC
-	}
-	location, err := time.LoadLocation(name)
+	location, err := queryLocation()
 	if err != nil {
 		return time.UTC
 	}
@@ -388,7 +390,11 @@ func (p *planner) planDateOperand(value Expression, prefix string) (PlanExpressi
 		if node.Temporal == "" {
 			return nil, "", planErrorf(node.Pos, "%s%s is not a date; write it as date('2026-08-13')", prefix, node.describe())
 		}
-		return p.planDateConstant(node, "$.query", prefix)
+		literal, err := p.resolveTemporalLiteral(node)
+		if err != nil {
+			return nil, "", err
+		}
+		return p.planDateConstant(literal, "$.query", prefix)
 	case ParameterRef:
 		if node.Temporal == "" {
 			return nil, "", planErrorf(node.Pos, "%sparameter %q is not marked as a date; write date($%s)", prefix, node.Name, node.Name)
@@ -410,8 +416,7 @@ func (p *planner) planDateOperand(value Expression, prefix string) (PlanExpressi
 // with a fraction of a second is refused: SQL rounds it where the executor
 // would keep it.
 func (p *planner) planDateConstant(literal Literal, pointer, prefix string) (PlanExpression, string, error) {
-	literal = p.currentDate(literal)
-	parsed, ok := wallClock(literal.String)
+	parsed, ok := comparisonTime(literal.String, notCalendar, time.UTC)
 	if !ok {
 		return nil, "", planErrorf(literal.Pos, "%s%q is not a date; write it as 2026-08-13 or 2026-08-13T09:30:00", prefix, literal.String)
 	}
@@ -524,9 +529,8 @@ func isDateArithmetic(value Expression) bool {
 	return ok
 }
 
-// dateShiftSQL writes a date arithmetic in MySQL, as vega-backend translates it for
-// the data source. A date constant is cast, so that the database reads it as a
-// date or a datetime whatever it does with a string.
+// dateShiftSQL writes date arithmetic in the MySQL dialect for Vega to translate.
+// A constant is cast so that MySQL date arithmetic receives a temporal value.
 func (g *generator) dateShiftSQL(node PlanDateShift) string {
 	if g.dialect != DialectMySQL {
 		g.fail(fmt.Errorf("date arithmetic is only generated in the MySQL dialect"))
@@ -557,15 +561,15 @@ func (g *generator) dateOperandSQL(value PlanExpression, kind string) string {
 	if !ok {
 		return g.expression(value)
 	}
-	parsed, ok := wallClock(constant.Value.String)
+	parsed, ok := comparisonTime(constant.Value.String, notCalendar, time.UTC)
 	if !ok {
 		g.fail(fmt.Errorf("cannot generate %q as a date", constant.Value.String))
 		return ""
 	}
 	if kind == dateKindDate {
-		return "CAST('" + parsed.Format("2006-01-02") + "' AS DATE)"
+		return "CAST('" + parsed.Format(time.DateOnly) + "' AS DATE)"
 	}
-	return "CAST('" + parsed.Format("2006-01-02 15:04:05") + "' AS DATETIME)"
+	return "CAST('" + parsed.Format(time.DateTime) + "' AS DATETIME)"
 }
 
 // formatDate writes a date the way the executor returns one: a date as
@@ -613,7 +617,11 @@ func evaluateDateShift(node PlanDateShift, s scope) (any, error) {
 	if err != nil || value == nil {
 		return nil, err
 	}
-	t, ok := wallClock(value)
+	location, err := s.dates.serverLocation()
+	if err != nil {
+		return nil, err
+	}
+	t, ok := comparisonTime(value, arithmeticCalendarKind(node.Operand), location)
 	if !ok {
 		return nil, nil
 	}
@@ -630,13 +638,18 @@ func evaluateDateShift(node PlanDateShift, s scope) (any, error) {
 
 // evaluateDateDiff computes a PlanDateDiff over a row.
 func evaluateDateDiff(node PlanDateDiff, s scope) (any, error) {
+	location, err := s.dates.serverLocation()
+	if err != nil {
+		return nil, err
+	}
+	kinds := [2]calendarKind{arithmeticCalendarKind(node.FromKind), arithmeticCalendarKind(node.ToKind)}
 	var times [2]time.Time
 	for i, argument := range node.Arguments {
 		value, err := evaluateExpression(argument, s)
 		if err != nil || value == nil {
 			return nil, err
 		}
-		t, ok := wallClock(value)
+		t, ok := comparisonTime(value, kinds[i], location)
 		if !ok {
 			return nil, nil
 		}

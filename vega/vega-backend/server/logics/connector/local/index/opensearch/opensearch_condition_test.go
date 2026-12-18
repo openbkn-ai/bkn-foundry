@@ -20,7 +20,33 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
+
+func TestOpenSearchConnectorConvertFilterConditionCurrent(t *testing.T) {
+	connector := &OpenSearchConnector{}
+	condition := &filter_condition.CurrentCond{
+		Lfield: &interfaces.Property{OriginalName: "created", Type: interfaces.DataType_Datetime},
+		Value:  filter_condition.CurrentDay,
+	}
+	t.Run("uses service timezone for day bounds", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		query, err := connector.ConvertFilterConditionCurrent(condition)
+		require.NoError(t, err)
+		bounds := query["range"].(map[string]any)["created"].(map[string]any)
+		assert.Contains(t, bounds["gte"], "T00:00:00+08:00")
+		assert.Contains(t, bounds["lt"], "T00:00:00+08:00")
+	})
+	t.Run("invalid timezone returns configuration error", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		_, err := connector.ConvertFilterConditionCurrent(condition)
+		require.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
+	})
+}
 
 func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 	for _, matchType := range []string{"", "best_fields", "most_fields", "cross_fields", "phrase", "phrase_prefix", "bool_prefix"} {
@@ -75,6 +101,42 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 }
 
 func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
+	t.Run("fixed date bounds and sets preserve precision", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		instantText := "2026-10-18T20:00:00.123456789Z"
+		date := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
+		datetime := &interfaces.Property{Name: "event", OriginalName: "event", Type: interfaces.DataType_Datetime}
+		text := &interfaces.Property{Name: "name", OriginalName: "name", Type: interfaces.DataType_String}
+		vector := &interfaces.Property{Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector}
+		cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationAnd, SubConds: []*interfaces.FilterCondCfg{
+			{Field: "day", Operation: filter_condition.OperationEqual, Value: instantText},
+			{Field: "event", Operation: filter_condition.OperationRange, Value: []any{instantText, instantText}},
+			{Field: "event", Operation: filter_condition.OperationNotIn, Value: []any{instantText, instantText}},
+			{Field: "name", Operation: filter_condition.OperationEqual, Value: "now"},
+			{
+				Field: vector.Name, Operation: filter_condition.OperationKnnVector, Value: []float32{0.1, 0.2},
+				SubConds: []*interfaces.FilterCondCfg{{Field: "event", Operation: filter_condition.OperationGt, Value: instantText}},
+			},
+		}}
+		fields := map[string]*interfaces.Property{"day": date, "event": datetime, "name": text, vector.Name: vector}
+		filter, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+		require.NoError(t, err)
+		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(filter, []*interfaces.Property{date, datetime, text, vector})
+		require.NoError(t, err)
+		dateText := "2026-10-19T04:00:00.123456789Z"
+		must := query["bool"].(map[string]any)["must"].([]map[string]any)
+		assert.Equal(t, map[string]any{"day": map[string]any{"gte": dateText, "lte": dateText, "format": indexDateQueryFormat}}, must[0]["range"])
+		assert.Equal(t, map[string]any{"event": map[string]any{"gte": instantText, "lte": instantText, "format": indexDateQueryFormat}}, must[1]["range"])
+		excluded := must[2]["bool"].(map[string]any)["must_not"].(map[string]any)["bool"].(map[string]any)["should"]
+		assert.Equal(t, []map[string]any{must[1]}, excluded)
+		assert.Equal(t, map[string]any{"name": "now"}, must[3]["term"])
+		knn := must[4]["knn"].(map[string]any)[vector.OriginalName].(map[string]any)
+		filtered := knn["filter"].(map[string]any)["bool"].(map[string]any)["must"].([]map[string]any)
+		assert.Equal(t, []map[string]any{{"range": map[string]any{"event": map[string]any{"gt": instantText, "format": indexDateQueryFormat}}}}, filtered)
+	})
+
 	t.Run("SQL LIKE 与 NOT LIKE 的完整模式及空值边界", func(t *testing.T) {
 		for _, kind := range []string{interfaces.DataType_String, interfaces.DataType_Text} {
 			for _, operation := range []string{filter_condition.OperationLike, filter_condition.OperationNotLike} {
@@ -141,7 +203,9 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 	})
 
 	t.Run("relative boundaries are checked throughout the tree", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		now := time.Date(2024, 3, 31, 0, 0, 0, 0, time.UTC)
 		clock := gomonkey.ApplyFunc(time.Now, func() time.Time { return now })
 		t.Cleanup(clock.Reset)
@@ -347,6 +411,58 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		}
 	})
 
+	t.Run("timestamp predicates use the same format for epoch and ISO inputs", func(t *testing.T) {
+		field := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Timestamp}
+		fields := map[string]*interfaces.Property{"created": field}
+		epoch := json.Number("1704067200123")
+		const (
+			epochText = "1704067200123"
+			first     = "2024-01-01T00:00:00.123000000Z"
+			second    = "2024-01-01T00:00:00.123000001Z"
+			secondISO = "2024-01-01T08:00:00.123000001+08:00"
+		)
+		ranges := func(bounds map[string]any) map[string]any {
+			bounds["format"] = "strict_date_optional_time_nanos"
+			return map[string]any{"range": map[string]any{"created": bounds}}
+		}
+		anyOf := func(queries ...map[string]any) map[string]any {
+			return map[string]any{"bool": map[string]any{"should": queries, "minimum_should_match": 1}}
+		}
+		firstMatch := ranges(map[string]any{"gte": first, "lte": first})
+		secondMatch := ranges(map[string]any{"gte": second, "lte": second})
+		mixed := []any{epoch, secondISO}
+		set := []any{epoch, epochText, secondISO}
+		for _, tc := range []struct {
+			op    string
+			value any
+			want  map[string]any
+		}{
+			{"==", epochText, firstMatch},
+			{">", epoch, ranges(map[string]any{"gt": first})},
+			{">=", json.Number("-1"), ranges(map[string]any{"gte": "1969-12-31T23:59:59.999000000Z"})},
+			{"<=", json.Number("9223372036854775807"), ranges(map[string]any{"lte": "+292278994-08-17T07:12:55.807000000Z"})},
+			{"<=", "9223372036854775807", ranges(map[string]any{"lte": "+292278994-08-17T07:12:55.807000000Z"})},
+			{"range", mixed, ranges(map[string]any{"gte": first, "lte": second})},
+			{"between", []any{secondISO, epochText}, ranges(map[string]any{"gte": second, "lte": first})},
+			{"out_range", mixed, anyOf(ranges(map[string]any{"lt": first}), ranges(map[string]any{"gt": second}))},
+			{"in", set, anyOf(firstMatch, secondMatch)},
+			{"not_in", set, map[string]any{"bool": map[string]any{
+				"filter":   map[string]any{"exists": map[string]any{"field": "created"}},
+				"must_not": anyOf(firstMatch, secondMatch),
+			}}},
+		} {
+			t.Run(tc.op, func(t *testing.T) {
+				cfg := osConstCfg("created", tc.op, tc.value)
+				cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+				require.NoError(t, err)
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, query)
+				assert.Equal(t, tc.value, cfg.Value)
+			})
+		}
+	})
+
 	t.Run("datetime equality and sets retain boolean semantics", func(t *testing.T) {
 		field := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "epoch_millis"}}
 		first, second := "2026-10-19T00:00:00.123456789Z", "2026-10-20T00:00:00.123456789Z"
@@ -411,7 +527,9 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		assert.Equal(t, map[string]any{"range": map[string]any{"created": map[string]any{"gt": "2026-10-19T00:00:00.123456789Z", "format": "strict_date_optional_time_nanos"}}}, dsl)
 	})
 	t.Run("temporal input contract", func(t *testing.T) {
-		t.Setenv("TZ", "Asia/Shanghai")
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		for _, kind := range []string{interfaces.DataType_Datetime, interfaces.DataType_Date, interfaces.DataType_Time} {
 			field := &interfaces.Property{Name: "value", OriginalName: "value", Type: kind}
 			literals := []any{"2026-10-19T00:00:00+08:00", "2026-10-19 00:00:00", json.Number("1792339200000"), "1792339200000"}
@@ -1010,7 +1128,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].FeatureName = ""
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.keyword": "hello"}}, got)
@@ -1026,7 +1144,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 			IsNative:    true,
 		}
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.raw": "hello"}}, got)
@@ -1038,7 +1156,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].FeatureName = "body"
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.body": "hello"}}, got)
@@ -1048,7 +1166,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		conn := &OpenSearchConnector{}
 
 		cond := mustOSCondition(t, osConstCfg("body", filter_condition.OperationEqual, "hello"))
-		got, err := conn.ConvertFilterConditionEqual(cond, []*interfaces.Property{
+		got, err := conn.ConvertFilterCondition(cond, []*interfaces.Property{
 			{
 				Name:         "body",
 				OriginalName: "body",
@@ -1068,7 +1186,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].Config = map[string]any{"ignore_above": 256}
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1091,7 +1209,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 			Config:      map[string]any{"ignore_above": 5},
 		})
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1108,7 +1226,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema[1].OriginalName = "physical.body"
 		schema[1].Features[0].Config = map[string]any{"ignore_above": 256}
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1127,7 +1245,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].Config = map[string]any{"ignore_above": int32(1)}
 
-		got, err := conn.ConvertFilterConditionEqual(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1425,7 +1543,9 @@ func TestOpenSearchConnectorConvertFilterConditionTemporalFieldComparison(t *tes
 func TestIndexBeforeQuery(t *testing.T) {
 	now := time.Date(2024, 3, 31, 0, 30, 0, 123456789, time.UTC)
 	t.Run("range errors use normalized units", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		for _, tc := range []struct {
 			originalType, unit string
 			inputs             []string
@@ -1450,7 +1570,9 @@ func TestIndexBeforeQuery(t *testing.T) {
 		}
 	})
 	t.Run("date nanos interval must produce a supported boundary", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		for _, unit := range []string{"year", "month", "week", "day", "hour", "minute", "second"} {
 			for _, originalType := range []string{"date", "date_nanos"} {
 				t.Run(originalType+"/"+unit, func(t *testing.T) {
@@ -1481,36 +1603,42 @@ func TestIndexBeforeQuery(t *testing.T) {
 		"second": "2024-03-31T00:29:57.123456789Z",
 	}
 	for _, zone := range []string{"UTC", "Asia/Shanghai", "America/New_York"} {
-		for _, typ := range []string{interfaces.DataType_Date, interfaces.DataType_Datetime} {
-			for _, unit := range []string{"year", "month", "week", "day", "hour", "minute", "second"} {
-				t.Run(zone+"/"+typ+"/"+unit, func(t *testing.T) {
-					t.Setenv("TZ", zone)
-					cfg := &interfaces.FilterCondCfg{Field: "at", Operation: "before", ValueFrom: interfaces.ValueFrom_Const, Value: []any{json.Number("3"), unit}}
-					condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{"at": {Name: "at", OriginalName: "physical.at", Type: typ}})
-					require.NoError(t, err)
-					got, err := indexBeforeQuery(condition.(*filter_condition.BeforeCond), now)
-					require.NoError(t, err)
-					want, err := time.Parse(time.RFC3339Nano, cutoffs[unit])
-					require.NoError(t, err)
-					if typ == interfaces.DataType_Date {
-						switch zone {
-						case "Asia/Shanghai":
-							want = want.Add(8 * time.Hour)
-						case "America/New_York":
-							want = want.Add(-4 * time.Hour)
-						}
-					} else if zone == "America/New_York" && (unit == "month" || unit == "week") {
-						want = want.Add(time.Hour)
-					}
-					assert.Equal(t, map[string]any{"range": map[string]any{"physical.at": map[string]any{
-						"lt": want.Format(common.RFC3339FixedNanosLayout), "format": "strict_date_optional_time_nanos",
-					}}}, got)
-				})
+		t.Run(zone, func(t *testing.T) {
+			if !testutil.RunInTimeZone(t, zone) {
+				return
 			}
-		}
+			for _, typ := range []string{interfaces.DataType_Date, interfaces.DataType_Datetime} {
+				for _, unit := range []string{"year", "month", "week", "day", "hour", "minute", "second"} {
+					t.Run(typ+"/"+unit, func(t *testing.T) {
+						cfg := &interfaces.FilterCondCfg{Field: "at", Operation: "before", ValueFrom: interfaces.ValueFrom_Const, Value: []any{json.Number("3"), unit}}
+						condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{"at": {Name: "at", OriginalName: "physical.at", Type: typ}})
+						require.NoError(t, err)
+						got, err := indexBeforeQuery(condition.(*filter_condition.BeforeCond), now)
+						require.NoError(t, err)
+						want, err := time.Parse(time.RFC3339Nano, cutoffs[unit])
+						require.NoError(t, err)
+						if typ == interfaces.DataType_Date {
+							switch zone {
+							case "Asia/Shanghai":
+								want = want.Add(8 * time.Hour)
+							case "America/New_York":
+								want = want.Add(-4 * time.Hour)
+							}
+						} else if zone == "America/New_York" && (unit == "month" || unit == "week") {
+							want = want.Add(time.Hour)
+						}
+						assert.Equal(t, map[string]any{"range": map[string]any{"physical.at": map[string]any{
+							"lt": want.Format(common.RFC3339FixedNanosLayout), "format": "strict_date_optional_time_nanos",
+						}}}, got)
+					})
+				}
+			}
+		})
 	}
 	t.Run("emitted boundary follows standard library calendar arithmetic", func(t *testing.T) {
-		t.Setenv("TZ", "America/New_York")
+		if !testutil.RunInTimeZone(t, "America/New_York") {
+			return
+		}
 		location, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
 		for _, value := range []string{"2024-03-11T06:30:00.123456789Z", "2024-11-04T06:30:00.123456789Z"} {
@@ -1538,7 +1666,9 @@ func TestIndexBeforeQuery(t *testing.T) {
 		}
 	})
 	t.Run("invalid zone retains server configuration classification", func(t *testing.T) {
-		t.Setenv("TZ", "Invalid/Zone")
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
 		_, err := indexBeforeQuery(&filter_condition.BeforeCond{Lfield: &interfaces.Property{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime}, Value: []any{float64(3), "day"}}, now)
 		var zoneErr *interfaces.ServerTimeZoneError
 		require.ErrorAs(t, err, &zoneErr)

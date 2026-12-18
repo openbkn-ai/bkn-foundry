@@ -17,7 +17,7 @@ import (
 type publicColumn struct {
 	name     string
 	physical string
-	temporal temporalType
+	temporal calendarInfo
 }
 
 type relationColumns struct {
@@ -29,13 +29,13 @@ type relationColumns struct {
 type columnOrigin struct {
 	qualifier string
 	table     *sb.Table
-	temporal  temporalType
+	temporal  calendarInfo
 }
 
 type outputColumn struct {
 	name     string
 	expr     sb.SqlNode
-	temporal temporalType
+	temporal calendarInfo
 }
 
 type columnScope struct {
@@ -94,8 +94,12 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 				physical = field.OriginalName
 			}
 			column := publicColumn{name: field.Name, physical: physical}
-			if interfaces.DataType_HasDatePart(field.Type) {
-				column.temporal = temporalType{known: true, native: field.OriginalType}
+			if interfaces.DataType_IsDate(field.Type) {
+				kind := calendarTime
+				if interfaces.DataType_HasDatePart(field.Type) {
+					kind = calendarDate
+				}
+				column.temporal = calendarInfo{kind: kind, nativeType: field.OriginalType}
 			}
 			columns = append(columns, column)
 		}
@@ -115,8 +119,15 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 		if len(left) != len(right) {
 			return nil, interfaces.NewConditionBuildError("UNION branches must have the same number of columns")
 		}
+		// 输出列名取首分支。只有非 NULL 分支都属于同一时间类别时才保留时间提示。
 		for i := range left {
-			left[i].temporal = mergeTemporalTypes(left[i].temporal, right[i].temporal)
+			leftKind, rightKind := left[i].temporal.kind, right[i].temporal.kind
+			switch {
+			case leftKind == calendarNull:
+				left[i].temporal = right[i].temporal
+			case rightKind != calendarNull && leftKind != rightKind:
+				left[i].temporal = calendarInfo{}
+			}
 		}
 		return []relationColumns{outputRelation(source.Alias, left)}, nil
 	case *sb.JoinedTable:
@@ -321,7 +332,7 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 		outputs = append(outputs, outputColumn{
 			name:     name,
 			expr:     expression,
-			temporal: scope.binder.temporalType(expression),
+			temporal: scope.binder.calendarOf(expression),
 		})
 	}
 	if len(columns) == 0 {
@@ -534,7 +545,7 @@ func bindExpressions(nodes []sb.SqlNode, scope columnScope) error {
 	return nil
 }
 
-// bindExpression 先绑定字段作用域，再使用已确定的日历列类型绑定比较值。
+// bindExpression 先绑定字段作用域，再按表达式类型绑定日期或时间常量。
 func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 	if column, ok := node.(*sb.Column); ok {
 		return scope.column(column)
@@ -555,7 +566,7 @@ func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 		}
 		*field = bound
 	}
-	if err := scope.binder.bindTemporalExpression(node); err != nil {
+	if err := scope.binder.bindTemporalOperands(&node); err != nil {
 		return nil, err
 	}
 	return node, nil

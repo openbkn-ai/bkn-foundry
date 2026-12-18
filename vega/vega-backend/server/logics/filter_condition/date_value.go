@@ -5,7 +5,6 @@
 package filter_condition
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -14,19 +13,41 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
-var (
-	localDatetimePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,9})?$`)
-	rfc3339Pattern       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
-	timePattern          = regexp.MustCompile(`^\d{2}:\d{2}:\d{2}(\.\d{1,9})?$`)
-)
+var timePattern = regexp.MustCompile(`^\d{2}:\d{2}:\d{2}(\.\d{1,9})?$`)
 
-// ValidateTemporalPrecision 限制公开 datetime、timestamp 和 time 输入最多 9 位小数秒。
+// CalendarSQLValue 将已识别的日期操作数转成部署时区的日历读数。
+// 调用方可继续用既有规则处理 NULL 和非标准格式。
+func CalendarSQLValue(value any) (sb.SqlNode, bool, error) {
+	if value == nil {
+		return nil, false, nil
+	}
+	parsed, ok := value.(common.CalendarValue)
+	if !ok {
+		var recognized bool
+		var err error
+		parsed, recognized, err = common.ParseCalendarValue(value)
+		if !recognized {
+			return nil, false, err
+		}
+		if err != nil {
+			return nil, true, interfaces.NewTemporalFormatError(9)
+		}
+	}
+	return &sb.TemporalLiteral{
+		Time:           parsed.Time,
+		DateOnly:       parsed.DateOnly,
+		FractionDigits: parsed.FractionDigits(),
+	}, true, nil
+}
+
+// ValidateTemporalPrecision 限制公开时间输入最多 9 位小数秒。
 // 旧版 timestamp 的 epoch 毫秒值由连接器处理，time.Time 仅存在于服务内部。
 func ValidateTemporalPrecision(fieldType string, value any) error {
 	switch fieldType {
-	case interfaces.DataType_Datetime, interfaces.DataType_Timestamp, interfaces.DataType_Time:
+	case interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp, interfaces.DataType_Time:
 	default:
 		return nil
 	}
@@ -50,9 +71,6 @@ func ValidateTemporalPrecision(fieldType string, value any) error {
 		if end-dot-1 <= 9 {
 			return nil
 		}
-		if fieldType == interfaces.DataType_Time {
-			return interfaces.NewConditionBuildError("invalid %s value %q; supports at most 9 fractional digits", fieldType, typed)
-		}
 		return interfaces.NewTemporalFormatError(9)
 	case []any:
 		for _, item := range typed {
@@ -71,83 +89,104 @@ func ValidateTemporalPrecision(fieldType string, value any) error {
 }
 
 // ParseTemporalValue 统一解析时间字面值与内部运行时值，保留最多 9 位小数秒。
-// datetime 返回绝对时刻，使用服务时区表示供无时区数据库列绑定；date/time 保留日历字符串。
+// 日期和日内时间保留字符串，完整日期时间返回服务时区的 time.Time。
 // time.Time 用于服务内部的源端值，HTTP JSON 输入不能表达此类型。
-func ParseTemporalValue(fieldType string, value any, timeZone string) (any, error) {
+func ParseTemporalValue(fieldType string, value any) (any, error) {
+	return parseTemporalValue(fieldType, value, false)
+}
+
+func parseTemporalValue(fieldType string, value any, keepFraction bool) (any, error) {
 	if err := ValidateTemporalPrecision(fieldType, value); err != nil {
 		return nil, err
 	}
 	switch fieldType {
-	case interfaces.DataType_Datetime:
-		return parseDatetimeValue(value, timeZone)
-	case interfaces.DataType_Date, interfaces.DataType_Time:
-		layout := time.DateOnly
-		if fieldType == interfaces.DataType_Time {
-			layout = common.TimeLayout
-		}
+	case interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+		return parseCalendarOperand(fieldType, value, keepFraction)
+	case interfaces.DataType_Time:
 		if native, ok := value.(time.Time); ok {
-			return native.Format(layout), nil
+			return native.Format(common.TimeLayout), nil
 		}
-		if text, ok := value.(string); ok {
-			validShape := len(text) == 10
-			if fieldType == interfaces.DataType_Time {
-				validShape = timePattern.MatchString(text)
-			}
-			if validShape {
-				if parsed, err := time.Parse(layout, text); err == nil {
-					return parsed.Format(layout), nil
-				}
+		if text, ok := value.(string); ok && timePattern.MatchString(text) {
+			if parsed, err := time.Parse(common.TimeLayout, text); err == nil {
+				return parsed.Format(common.TimeLayout), nil
 			}
 		}
-		if fieldType == interfaces.DataType_Time {
-			return nil, interfaces.NewConditionBuildError("invalid time value %v; supported format: HH:mm:ss[.fraction]", value)
-		}
-		return nil, &interfaces.TemporalFormatError{
-			ConditionBuildError: interfaces.NewConditionBuildError("invalid date value %v; supported format: YYYY-MM-DD", value),
-		}
+		return nil, interfaces.NewConditionBuildError("invalid time value %v; supported format: HH:mm:ss[.fraction]", value)
 	default:
 		return nil, fmt.Errorf("unsupported temporal type %q", fieldType)
 	}
 }
 
-func parseDatetimeValue(value any, timeZone string) (time.Time, error) {
-	location, err := time.LoadLocation(timeZone)
-	if err != nil {
-		return time.Time{}, interfaces.NewServerTimeZoneError()
+func parseCalendarOperand(fieldType string, value any, keepFraction bool) (any, error) {
+	if parsed, ok := value.(common.CalendarValue); ok {
+		if keepFraction {
+			return parsed, nil
+		}
+		return parsed.Time, nil
 	}
-	if timestamp, ok := value.(time.Time); ok {
-		return timestamp.In(location), nil
+	text, isText := value.(string)
+	// TIMESTAMP 的整数毫秒由连接器按各自的值域处理。
+	if fieldType == interfaces.DataType_Timestamp && !isText {
+		switch value.(type) {
+		case nil, time.Time:
+			return value, nil
+		default:
+			if _, ok := common.NumberAsInt64(value); ok {
+				return value, nil
+			}
+			return nil, interfaces.NewTemporalFormatError(9)
+		}
 	}
-	if text, ok := value.(string); ok {
-		if rfc3339Pattern.MatchString(text) {
-			if timestamp, err := time.Parse(time.RFC3339Nano, text); err == nil {
-				return timestamp.In(location), nil
+	parsed, recognized, err := common.ParseCalendarValue(value)
+	if !recognized && err == nil {
+		switch fieldType {
+		case interfaces.DataType_Timestamp:
+			// 数值字符串使用与 JSON 整数相同的毫秒绑定。
+			trimmed := strings.TrimSpace(text)
+			if millis, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return millis, nil
+			}
+			if strings.Contains(trimmed, ",") {
+				if _, parseErr := time.Parse(time.RFC3339Nano, trimmed); parseErr == nil {
+					parsed, recognized, err = common.ParseCalendarValue(strings.Replace(trimmed, ",", ".", 1))
+				}
+			}
+		case interfaces.DataType_Datetime:
+			if isText {
+				if millis, parseErr := strconv.ParseInt(text, 10, 64); parseErr == nil {
+					parsed, recognized, err = common.ParseCalendarValue(millis)
+				}
 			}
 		}
-		if localDatetimePattern.MatchString(text) {
-			layout := common.DatetimeLayout
-			if text[10] == 'T' {
-				layout = common.ISO8601DatetimeLayout
-			}
-			if timestamp, err := time.ParseInLocation(layout, text, location); err == nil && timestamp.Format(layout)[:19] == text[:19] {
-				return timestamp, nil
-			}
-		}
-		if millis, err := strconv.ParseInt(text, 10, 64); err == nil {
-			return time.UnixMilli(millis).In(location), nil
+	}
+	if !recognized && err != nil {
+		return nil, err
+	}
+	if err != nil || !recognized {
+		return nil, &interfaces.TemporalFormatError{
+			ConditionBuildError: interfaces.NewConditionBuildError("invalid %s value %v; supported formats: YYYY-MM-DD, RFC3339, YYYY-MM-DD[ T]HH:mm:ss[.fraction], or integer epoch milliseconds", fieldType, value),
 		}
 	}
-	// 精确解码的 JSON 数字必须直接解析为 int64，不能经过 float64 舍入。
-	if number, ok := value.(json.Number); ok {
-		if millis, err := number.Int64(); err == nil {
-			return time.UnixMilli(millis).In(location), nil
+	if parsed.DateOnly {
+		if fieldType == interfaces.DataType_Date {
+			return parsed.WallClockText(), nil
 		}
-	} else if millis, ok := common.NumberAsInt64(value); ok {
-		return time.UnixMilli(millis).In(location), nil
+		location, err := common.ServerLocation()
+		if err != nil {
+			return nil, interfaces.NewServerTimeZoneError()
+		}
+		year, month, day := parsed.Time.Date()
+		return time.Date(year, month, day, 0, 0, 0, 0, location), nil
 	}
-	return time.Time{}, &interfaces.TemporalFormatError{
-		ConditionBuildError: interfaces.NewConditionBuildError("invalid datetime value %v; supported formats: RFC3339, YYYY-MM-DD[ T]HH:mm:ss[.fraction], or integer epoch milliseconds", value),
+	if keepFraction && common.ISODatetimeFractionDigits(text) > 0 {
+		return parsed, nil
 	}
+	return parsed.Time, nil
+}
+
+func normalizeTemporalQueryValue(fieldType string, value any) (any, error) {
+	// SQL 绑定使用原始小数秒位数，索引查询仍使用解析后的时刻。
+	return parseTemporalValue(fieldType, value, true)
 }
 
 // normalizeTemporalCondition 创建运行时副本，原始配置及数组元素保持不变。
@@ -164,17 +203,16 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 	default:
 		return cfg, nil
 	}
-	if field.Type == interfaces.DataType_Timestamp {
-		if err := ValidateTemporalPrecision(field.Type, cfg.Value); err != nil {
-			return nil, err
-		}
-		return cfg, nil
-	}
 	copy := *cfg
 	values := []any{cfg.Value}
 	array, isArray := cfg.Value.([]any)
 	if isArray {
 		values = array
+	}
+
+	location, err := common.ServerLocation()
+	if err != nil {
+		return nil, interfaces.NewServerTimeZoneError()
 	}
 	normalized := make([]any, len(values))
 	for i, value := range values {
@@ -182,14 +220,10 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 			nativeType := strings.ToLower(field.OriginalType)
 			if nativeType != "" && nativeType != "timestamptz" && !strings.Contains(nativeType, "with time zone") && !strings.Contains(nativeType, "with local time zone") && !strings.Contains(nativeType, "datetimeoffset") {
 				// 无时区源列的原生游标承载墙上时间，不把驱动附带的 UTC 载体误认成绝对时刻。
-				location, err := time.LoadLocation(common.ServerTimeZone())
-				if err != nil {
-					return nil, interfaces.NewServerTimeZoneError()
-				}
 				value = time.Date(native.Year(), native.Month(), native.Day(), native.Hour(), native.Minute(), native.Second(), native.Nanosecond(), location)
 			}
 		}
-		parsed, err := ParseTemporalValue(field.Type, value, common.ServerTimeZone())
+		parsed, err := normalizeTemporalQueryValue(field.Type, value)
 		if err != nil {
 			return nil, fmt.Errorf("condition [%s] field %q: %w", cfg.Operation, cfg.Field, err)
 		}
@@ -205,15 +239,6 @@ func normalizeTemporalCondition(cfg *interfaces.FilterCondCfg, fields map[string
 
 // HavingTemporalField 返回 min/max 保留的时间类型；计数等聚合结果仍为数值。
 func HavingTemporalField(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) *interfaces.Property {
-	field := havingDateField(params, fields)
-	if field != nil && field.Type == interfaces.DataType_Timestamp {
-		// TIMESTAMP 沿用连接器的绑定规则。
-		return nil
-	}
-	return field
-}
-
-func havingDateField(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) *interfaces.Property {
 	if params.Having == nil || params.Aggregation == nil || params.Having.Field == "count(*)" {
 		return nil
 	}
@@ -229,27 +254,43 @@ func havingDateField(params *interfaces.ResourceDataQueryParams, fields map[stri
 
 // ValidateHavingTemporalValues 在查询前校验时间聚合条件的完整输入契约，不修改原始参数。
 func ValidateHavingTemporalValues(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) error {
-	field := havingDateField(params, fields)
+	_, err := NormalizeHavingTemporalValues(params, fields)
+	return err
+}
+
+// NormalizeHavingTemporalValues 校验日期聚合条件，并返回供连接器执行的副本。
+func NormalizeHavingTemporalValues(params *interfaces.ResourceDataQueryParams, fields map[string]*interfaces.Property) (*interfaces.ResourceDataQueryParams, error) {
+	field := HavingTemporalField(params, fields)
 	if field == nil {
-		return nil
-	}
-	if field.Type == interfaces.DataType_Timestamp {
-		return ValidateTemporalPrecision(field.Type, params.Having.Value)
+		return params, nil
 	}
 	values := []any{params.Having.Value}
+	var isArray bool
 	switch array := params.Having.Value.(type) {
 	case []any:
-		values = array
+		values, isArray = array, true
 	case []string:
+		isArray = true
 		values = make([]any, len(array))
 		for i, value := range array {
 			values[i] = value
 		}
 	}
-	for _, value := range values {
-		if _, err := ParseTemporalValue(field.Type, value, common.ServerTimeZone()); err != nil {
-			return fmt.Errorf("HAVING field %q: %w", field.Name, err)
+	normalized := make([]any, len(values))
+	for i, value := range values {
+		parsed, err := normalizeTemporalQueryValue(field.Type, value)
+		if err != nil {
+			return nil, fmt.Errorf("HAVING field %q: %w", field.Name, err)
 		}
+		normalized[i] = parsed
 	}
-	return nil
+	result := *params
+	having := *params.Having
+	if isArray {
+		having.Value = normalized
+	} else {
+		having.Value = normalized[0]
+	}
+	result.Having = &having
+	return &result, nil
 }

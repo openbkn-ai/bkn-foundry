@@ -34,6 +34,7 @@
 - 资源级字段过滤能力由工厂按连接器类别委托，基础 Connector 不要求实现 ValidateFilterability。工厂完成显式开启检查和可用性检查后，Table 先由 table.ColumnMetadata(resource) 还原源列，再调用公共 table.ValidateFilterability(resource, connector, columns)。公共校验只消费已解析列并调用 TableConnector.IsFilterable，不做 JSON 往返或解析 Property.Attributes；进入能力校验的字段必须存在于真实源列中，缺失时返回包含公开字段名的参数错误，不能用 OriginalType 或 Attributes 构造默认列；各数据库不添加资源级转发方法。IndexConnector、FilesetConnector 声明并实现各自 ValidateFilterability，OpenSearch 负责原生 mapping、子字段寻址与 alias 目标解析，Fileset 由所属连接器处理，未提供能力的连接器拒绝显式开启过滤。
 - 元数据还原使用所属类别的单一包级函数：table.ColumnMetadata、fileset.ColumnMetadata、index.FieldMetadata，统一返回 (元数据, error)。Resource 不承载类别解析方法，不保留吞错包装；所有调用方显式处理错误。解析层允许缺失元数据；过滤能力校验不得从 Schema 补造不存在的源列或字段，Index alias 的目标也必须来自真实 mapping。已类型化数据直接使用，通用数据只解码一次；Index 解析返回独立字段 map，保留 Attributes／SubFields，alias 与子字段寻址仍属于具体连接器，不在通用解析函数中展开或修改原对象。
 - 类型映射文件及测试只维护类型与单字段能力规则；连接器资源级校验及相关 helper 放在既有连接器主文件，测试随实现归属。Table 公共校验保留在 table_connector.go，各数据库调用公共校验的集成测试放在各自主测试文件，不新增 filterability 文件。
+- `table_connector.go` 只放跨连接器通用逻辑。连接器各自在自己的目录维护驱动参数、结果解码和探查值转换。
 - 派生视图按实际查询通道校验：`category=index` 始终走 Connector；其他资源的可用本地索引走 LocalIndexManager，由 Manager 完成查询 schema 投影。不得直接调用 OpenSearch 包装函数或因原生 Index 携带本地索引元数据而改变通道。
 
 - 时间戳单位与时间字符串精度须分别约定；不得从毫秒时间戳推导出字符串仅支持三位小数，也不得为未经论证的限制增加内部绕过标记。

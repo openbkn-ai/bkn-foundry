@@ -8,12 +8,29 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
+
+// mustCalendarTime builds the expected time in the configured service timezone.
+func mustCalendarTime(t *testing.T, text string) time.Time {
+	t.Helper()
+	location, err := common.ServerLocation()
+	require.NoError(t, err)
+	layout := time.DateOnly
+	if len(text) > len(time.DateOnly) {
+		layout = time.DateTime
+		text = strings.Replace(text, "T", " ", 1)
+	}
+	value, err := time.ParseInLocation(layout, text, location)
+	require.NoError(t, err)
+	return value
+}
 
 func TestColumnToSql(t *testing.T) {
 	for _, tc := range []struct {
@@ -112,20 +129,29 @@ func TestComparisonToSql(t *testing.T) {
 
 func TestTemporalLiteralToSql(t *testing.T) {
 	for _, tc := range []struct {
-		name, value, statement, argument string
+		name, value, statement string
 	}{
-		{"date", "2025-01-01", "(`created_at` >= CAST(? AS DATE))", "2025-01-01"},
-		{"timestamp", "2025-01-01T12:34:56.123456", "(`created_at` >= CAST(? AS DATETIME(6)))", "2025-01-01 12:34:56.123456"},
-		{"timestamp beyond native precision", "2025-01-01T12:34:56.123456780", "(`created_at` >= CAST(? AS DATETIME(6)))", "2025-01-01 12:34:56.123456780"},
+		{"date", "2025-01-01", "(`created_at` >= CAST(? AS DATE))"},
+		{"timestamp", "2025-01-01T12:34:56.123456", "(`created_at` >= CAST(? AS DATETIME(6)))"},
+		{"timestamp beyond native precision", "2025-01-01T12:34:56.123456780", "(`created_at` >= CAST(? AS DATETIME(6)))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			value := mustCalendarTime(t, tc.value)
+			dateOnly := len(tc.value) == len(time.DateOnly)
 			text, args, err := render(&sb.GtOrEq{
-				Left:  &sb.Column{Name: "created_at"},
-				Right: &sb.TemporalLiteral{Value: tc.value},
+				Left: &sb.Column{Name: "created_at"},
+				Right: &sb.TemporalLiteral{
+					Time: value, DateOnly: dateOnly,
+					FractionDigits: common.ISODatetimeFractionDigits(tc.value),
+				},
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tc.statement, text)
-			assert.Equal(t, []any{tc.argument}, args)
+			var argument any = value
+			if dateOnly {
+				argument = tc.value
+			}
+			assert.Equal(t, []any{argument}, args)
 		})
 	}
 }

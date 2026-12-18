@@ -8,11 +8,9 @@ package cypher
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -2434,8 +2432,7 @@ func codePoint(value uint64, digits string) (rune, error) {
 }
 
 // temporalFunctions are the date constructors a comparison may use, as in
-// f.due <= date('2026-08-13'). Each takes one string, written in the query or
-// passed as a parameter.
+// f.due <= date('2026-08-13'). Each takes one calendar input.
 var temporalFunctions = map[string]bool{"date": true, "datetime": true, "localdatetime": true}
 
 // analyzeTemporal reads date('...') and its kin as a date constant. Every
@@ -2456,7 +2453,7 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 		return operand{literal: &Literal{Kind: LiteralString, Temporal: name, Now: true, Pos: positionOf(invocation)}}, nil
 	}
 	if len(arguments) != 1 || invocation.DISTINCT() != nil {
-		return operand{}, unsupportedf(invocation, name+"() without one string",
+		return operand{}, unsupportedf(invocation, name+"() without one string or integer timestamp",
 			"write the date itself, as in %s('2026-08-13')", name)
 	}
 	value, err := analyzeOperand(arguments[0])
@@ -2467,53 +2464,11 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 	case value.parameter != nil:
 		value.parameter.Temporal = name
 		return value, nil
-	case value.literal != nil && value.literal.Kind == LiteralString:
-		normalized, ok := normalizePlainDate(value.literal.String)
-		if !ok {
-			return operand{}, unsupportedf(invocation, "this "+name,
-				"%q is not a date; use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] without a time zone, with at most 9 fractional digits",
-				value.literal.String)
-		}
-		value.literal.String = normalized
+	case value.literal != nil && (value.literal.Kind == LiteralString || value.literal.Kind == LiteralInteger):
 		value.literal.Temporal = name
 		return value, nil
 	default:
-		return operand{}, unsupportedf(invocation, name+"() over something other than a string",
-			"write the date as a string, as in %s('2026-08-13')", name)
+		return operand{}, unsupportedf(invocation, name+"() over something other than a calendar input",
+			"use a date string or integer Unix milliseconds")
 	}
-}
-
-const plainDateTimeLayout = "2006-01-02T15:04:05.999999999"
-
-// Validate the exact shape first because time.Parse can silently truncate
-// fractional seconds beyond nanosecond precision.
-var plainDatePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?)?$`)
-
-// normalizePlainDate formats a wall-clock date or datetime for pushdown.
-func normalizePlainDate(text string) (string, bool) {
-	text = strings.TrimSpace(text)
-	if !plainDatePattern.MatchString(text) || strings.HasPrefix(text, "0000-") {
-		return "", false
-	}
-	layout := time.DateOnly
-	if len(text) > len(time.DateOnly) {
-		layout = plainDateTimeLayout
-		text = strings.Replace(text, " ", "T", 1)
-	}
-	if _, err := time.Parse(layout, text); err != nil {
-		return "", false
-	}
-	return text, true
-}
-
-// Go accepts more than nine fractional digits in RFC 3339 input, then
-// truncates them. Preserve legacy offsets and decimal separators within the limit.
-var excessiveDateFraction = regexp.MustCompile(`[.,][0-9]{10}`)
-
-func validOffsetDate(text string) bool {
-	if excessiveDateFraction.MatchString(text) {
-		return false
-	}
-	_, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(text))
-	return err == nil
 }

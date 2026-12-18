@@ -29,6 +29,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 const completeSearchMetadata = `"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0}`
@@ -112,12 +113,56 @@ func TestOpenSearchQueryRejectsUnpublishedOriginalName(t *testing.T) {
 func TestOpenSearchDocumentProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		zone   string
 		schema []*interfaces.Property
+		fields map[string]interfaces.IndexFieldMeta
 		output []string
 		hit    string
 		query  map[string]any
 		entry  map[string]any
 	}{
+		{
+			name: "dates use the resource schema before public name projection",
+			zone: "Asia/Shanghai",
+			schema: []*interfaces.Property{
+				{Name: "created", OriginalName: "created_at", Type: interfaces.DataType_Datetime},
+				{Name: "seen", OriginalName: "seen_alias", OriginalType: "alias", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"path": "unpublished"}},
+			},
+			fields: map[string]interfaces.IndexFieldMeta{"unpublished": {Type: "date"}},
+			output: []string{"created", "seen"},
+			hit:    `{"_id":"doc","_source":{"created_at":"2026-08-13T09:30"},"fields":{"seen_alias":["2026-08-13T10:30:00Z"]}}`,
+			query: map[string]any{
+				"_source": []any{"created_at"},
+				"fields":  []any{"seen_alias"},
+			},
+			entry: map[string]any{"_id": "doc", "created": "2026-08-13T17:30:00+08:00", "seen": "2026-08-13T18:30:00+08:00"},
+		},
+		{
+			name: "date alias uses its multi-field format",
+			zone: "Asia/Shanghai",
+			schema: []*interfaces.Property{
+				{Name: "text_value", OriginalName: "text_value", OriginalType: "keyword", Type: interfaces.DataType_String},
+				{Name: "seen", OriginalName: "seen_alias", OriginalType: "alias", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"path": "text_value.as_date"}},
+			},
+			fields: map[string]interfaces.IndexFieldMeta{
+				"text_value": {Type: "keyword", SubFields: []interfaces.IndexSubFieldMeta{{Name: "as_date", Type: "date", Attributes: map[string]any{"format": "yyyyMMdd"}}}},
+			},
+			output: []string{"seen"},
+			hit:    `{"_id":"doc","fields":{"seen_alias":["20260813"]}}`,
+			query:  map[string]any{"_source": false, "fields": []any{"seen_alias"}},
+			entry:  map[string]any{"_id": "doc", "seen": "2026-08-13T08:00:00+08:00"},
+		},
+		{
+			name: "date alias without target metadata keeps its value",
+			zone: "Asia/Shanghai",
+			schema: []*interfaces.Property{
+				{Name: "seen", OriginalName: "seen_alias", OriginalType: "alias", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"path": "text_value.as_date"}},
+			},
+			output: []string{"seen"},
+			hit:    `{"_id":"doc","fields":{"seen_alias":["20260813"]}}`,
+			query:  map[string]any{"_source": false, "fields": []any{"seen_alias"}},
+			entry:  map[string]any{"_id": "doc", "seen": "20260813"},
+		},
 		{
 			name: "two public names read the same source key",
 			schema: []*interfaces.Property{
@@ -240,6 +285,9 @@ func TestOpenSearchDocumentProjection(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.zone != "" && !testutil.RunInTimeZone(t, tc.zone) {
+				return
+			}
 			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
@@ -255,6 +303,9 @@ func TestOpenSearchDocumentProjection(t *testing.T) {
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
 			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: tc.schema}
+			if tc.fields != nil {
+				resource.SourceMetadata = map[string]any{"mapping": tc.fields}
+			}
 			result, err := connector.ExecuteQuery(t.Context(), "places", resource, &interfaces.ResourceDataQueryParams{OutputFields: tc.output})
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 1)
@@ -695,13 +746,22 @@ func TestExecuteRawQueryFlattensAggregationsIntoEntries(t *testing.T) {
 }
 
 func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/events/_search" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"identifier":110101199001152345},"sort":[110101199001152345]}]}}`
+		var query map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&query))
+		assert.Equal(t, []any{
+			"identifier",
+			map[string]any{"field": "custom", "format": "epoch_second"},
+		}, query["fields"])
+		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"identifier":110101199001152345,"created":"2024-02-01T05:00:00.123456789","batch":[{"at":1706749200000}],"day":"2024-02-01","custom":1706749200,"label":"2024-02-01T05:00:00Z"},"fields":{"custom":["1706749200"]},"sort":[110101199001152345]}]}}`
 		_, err := io.WriteString(w, response)
 		require.NoError(t, err)
 	}))
@@ -715,52 +775,158 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{Config: &opensearchConfig{Host: host, Port: port}}
 
-	result, err := connector.ExecuteRawQuery(context.Background(), &interfaces.Resource{SourceIdentifier: "events"}, map[string]any{"query": map[string]any{"match_all": map[string]any{}}})
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "events", SourceMetadata: map[string]any{
+		"mapping": map[string]interfaces.IndexFieldMeta{
+			"custom": {Type: "date", Attributes: map[string]any{"format": "epoch_second"}},
+		},
+	}, SchemaDefinition: []*interfaces.Property{
+		{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime},
+		{Name: "batch.at", OriginalName: "batch.at", Type: interfaces.DataType_Timestamp},
+		{Name: "day", OriginalName: "day", Type: interfaces.DataType_Datetime, OriginalType: "date"},
+		{Name: "custom", OriginalName: "custom", Type: interfaces.DataType_Datetime},
+		{Name: "custom_alias", OriginalName: "custom_alias", Type: interfaces.DataType_Datetime, OriginalType: "alias", Attributes: map[string]any{"path": "custom"}},
+		{Name: "label", OriginalName: "label", Type: interfaces.DataType_String},
+	}}
+	fields := []any{"identifier", map[string]any{"field": "custom", "format": "epoch_second"}}
+	query := map[string]any{"query": map[string]any{"match_all": map[string]any{}}, "fields": fields}
+	result, err := connector.ExecuteRawQuery(context.Background(), resource, query)
 	require.NoError(t, err)
+	assert.Equal(t, fields, query["fields"])
 	require.Len(t, result.Entries, 1)
 	assert.Equal(t, json.Number("110101199001152345"), result.Entries[0]["identifier"])
+	assert.Equal(t, "2024-02-01T13:00:00.123456789+08:00", result.Entries[0]["created"])
+	assert.Equal(t, []any{map[string]any{"at": json.Number("1706749200000")}}, result.Entries[0]["batch"])
+	assert.Equal(t, "2024-02-01T08:00:00+08:00", result.Entries[0]["day"])
+	assert.Equal(t, "2024-02-01T09:00:00+08:00", result.Entries[0]["custom"])
+	assert.Equal(t, "2024-02-01T05:00:00Z", result.Entries[0]["label"])
 	assert.Equal(t, []any{json.Number("110101199001152345")}, result.SearchAfter)
 	assert.Equal(t, int64(1), *result.TotalCount)
 }
 
+func TestFormatIndexCalendarSource(t *testing.T) {
+	t.Run("only mapped source scalars are formatted", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		row := map[string]any{
+			"created":     "2026-08-13T09:30:00.123456789Z",
+			"nested":      map[string]any{"created": "2019"},
+			"batch":       []any{map[string]any{"created": "2019"}},
+			"dates":       []any{"2019"},
+			"empty":       nil,
+			"compact":     "20260813",
+			"custom":      "2026/08/13 09:30:00",
+			"unknown":     "13082026",
+			"fractional":  json.Number("1704067200000.5"),
+			"too_precise": "2026-08-13T09:30:00.1234567890Z",
+			"other":       "2026-08-13T09:30",
+		}
+		formats := map[string]string{
+			"created": "", "nested.created": "", "batch.created": "", "dates": "", "empty": "", "missing": "",
+			"compact": "yyyyMMdd||epoch_millis", "custom": "yyyy/MM/dd HH:mm:ss", "unknown": "ddMMyyyy||epoch_millis",
+			"fractional": "", "too_precise": "",
+		}
+		require.NoError(t, formatIndexCalendarSource(row, formats))
+		assert.Equal(t, "2026-08-13T17:30:00.123456789+08:00", row["created"])
+		assert.Equal(t, map[string]any{"created": "2019-01-01T08:00:00+08:00"}, row["nested"])
+		assert.Equal(t, []any{map[string]any{"created": "2019"}}, row["batch"])
+		assert.Equal(t, []any{"2019"}, row["dates"])
+		assert.Nil(t, row["empty"])
+		assert.NotContains(t, row, "missing")
+		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["compact"])
+		assert.Equal(t, "2026-08-13T17:30:00+08:00", row["custom"])
+		assert.Equal(t, "13082026", row["unknown"])
+		assert.Equal(t, json.Number("1704067200000.5"), row["fractional"])
+		assert.Equal(t, "2026-08-13T09:30:00.1234567890Z", row["too_precise"])
+		assert.Equal(t, "2026-08-13T09:30", row["other"])
+	})
+
+	t.Run("invalid deployment time zone retains its error type", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		row := map[string]any{"created": "2026-08-13T09:30"}
+		require.ErrorAs(t, formatIndexCalendarSource(row, map[string]string{"created": ""}), new(*interfaces.ServerTimeZoneError))
+	})
+
+	t.Run("equivalent zero offsets in mapped formats", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		row := map[string]any{
+			"named":         "2026-08-13T00:00:00.123+00:00",
+			"negative_zero": "2026-08-13T00:00:00-00:00",
+			"custom":        "2026-08-13T00:00:00+0000",
+			"wrong_digits":  "2026-08-13T00:00:00.1234+00:00",
+		}
+		formats := map[string]string{
+			"named": "strict_date_time", "negative_zero": "strict_date_time_no_millis",
+			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "wrong_digits": "strict_date_time",
+		}
+		require.NoError(t, formatIndexCalendarSource(row, formats))
+		assert.Equal(t, "2026-08-13T08:00:00.123+08:00", row["named"])
+		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["negative_zero"])
+		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["custom"])
+		assert.Equal(t, "2026-08-13T00:00:00.1234+00:00", row["wrong_digits"])
+	})
+}
+
 func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
-	t.Setenv("TZ", "Asia/Shanghai")
+	t.Run("date thresholds reject relative literals", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		for _, fieldType := range []string{interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
+			t.Run(fieldType, func(t *testing.T) {
+				field := &interfaces.Property{Name: "created", Type: fieldType}
+				having := &interfaces.HavingClause{Field: "created_min", Operation: "range", Value: []any{"2026-10-19", "now"}}
+				_, err := (&OpenSearchConnector{}).buildHavingBucketSelector(having, "created_min", field)
+				require.ErrorAs(t, err, new(*interfaces.TemporalFormatError))
+			})
+		}
+	})
+
 	connector := &OpenSearchConnector{}
 	field := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date_nanos"}
-	for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range"} {
-		t.Run(operation+" equivalent datetime inputs", func(t *testing.T) {
-			var expected map[string]any
-			for _, input := range []any{"2026-10-19T00:00:00.123+08:00", "2026-10-19 00:00:00.123", json.Number("1792339200123"), "1792339200123"} {
-				value := input
-				switch operation {
-				case "in", "not_in", "range", "out_range":
-					value = []any{input, input}
+	t.Run("equivalent datetime inputs", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range"} {
+			t.Run(operation, func(t *testing.T) {
+				var expected map[string]any
+				for _, input := range []any{"2026-10-19T00:00:00.123+08:00", "2026-10-19 00:00:00.123", json.Number("1792339200123"), "1792339200123"} {
+					value := input
+					switch operation {
+					case "in", "not_in", "range", "out_range":
+						value = []any{input, input}
+					}
+					having := &interfaces.HavingClause{Field: "__value", Operation: operation, Value: value}
+					got, err := connector.buildHavingBucketSelector(having, "created_min", field)
+					require.NoError(t, err)
+					if expected == nil {
+						expected = got
+					} else {
+						assert.Equal(t, expected, got)
+					}
+					selector := got["bucket_selector"].(map[string]any)
+					assert.Equal(t, map[string]any{"metric": "created_min"}, selector["buckets_path"])
+					script := selector["script"].(map[string]any)
+					assert.NotContains(t, script["source"], "2026-10-19")
+					parameters := script["params"].(map[string]any)
+					switch operation {
+					case "in", "not_in":
+						assert.Equal(t, []any{float64(1792339200123), float64(1792339200123)}, parameters["values"])
+					case "range", "out_range":
+						assert.Equal(t, map[string]any{"lower": float64(1792339200123), "upper": float64(1792339200123)}, parameters)
+					default:
+						assert.Equal(t, float64(1792339200123), parameters["value"])
+					}
+					assert.Equal(t, value, having.Value)
 				}
-				having := &interfaces.HavingClause{Field: "__value", Operation: operation, Value: value}
-				got, err := connector.buildHavingBucketSelector(having, "created_min", field)
-				require.NoError(t, err)
-				if expected == nil {
-					expected = got
-				} else {
-					assert.Equal(t, expected, got)
-				}
-				selector := got["bucket_selector"].(map[string]any)
-				assert.Equal(t, map[string]any{"metric": "created_min"}, selector["buckets_path"])
-				script := selector["script"].(map[string]any)
-				assert.NotContains(t, script["source"], "2026-10-19")
-				parameters := script["params"].(map[string]any)
-				switch operation {
-				case "in", "not_in":
-					assert.Equal(t, []any{float64(1792339200123), float64(1792339200123)}, parameters["values"])
-				case "range", "out_range":
-					assert.Equal(t, map[string]any{"lower": float64(1792339200123), "upper": float64(1792339200123)}, parameters)
-				default:
-					assert.Equal(t, float64(1792339200123), parameters["value"])
-				}
-				assert.Equal(t, value, having.Value)
-			}
-		})
-	}
+			})
+		}
+	})
 	t.Run("numeric scripts use fixed expressions", func(t *testing.T) {
 		cases := []struct {
 			operation, source string
@@ -846,6 +1012,9 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		assert.Equal(t, map[string]any{"value": float64(2)}, selector["script"].(map[string]any)["params"])
 	})
 	t.Run("fractional milliseconds and calendar dates", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-10-19T00:00:00.1235+08:00"}, "min_date", field)
 		require.NoError(t, err)
 		script := got["bucket_selector"].(map[string]any)["script"].(map[string]any)
@@ -855,6 +1024,11 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		require.NoError(t, err)
 		script = got["bucket_selector"].(map[string]any)["script"].(map[string]any)
 		assert.Equal(t, map[string]any{"value": float64(86400000)}, script["params"])
+
+		got, err = connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "1970-01-02T03:00:00.1235+08:00"}, "min_date", dateField)
+		require.NoError(t, err)
+		script = got["bucket_selector"].(map[string]any)["script"].(map[string]any)
+		assert.Equal(t, map[string]any{"value": 97200123.5}, script["params"])
 	})
 	for _, having := range []*interfaces.HavingClause{
 		{Operation: "like", Value: 1}, {Operation: "range", Value: []any{1}},
@@ -865,13 +1039,20 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		require.ErrorAs(t, err, &conditionErr)
 		assert.Nil(t, got)
 	}
-	t.Run("invalid temporal input and server timezone retain error types", func(t *testing.T) {
-		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-10-19"}, "total", field)
+	t.Run("invalid temporal input retains condition error type", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-02-30"}, "total", field)
 		var conditionErr *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conditionErr)
 		assert.Nil(t, got)
-		t.Setenv("TZ", "invalid/zone")
-		got, err = connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-10-19 00:00:00"}, "total", field)
+	})
+	t.Run("invalid server timezone retains configuration error type", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "invalid/zone") {
+			return
+		}
+		got, err := connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "2026-10-19 00:00:00"}, "total", field)
 		var zoneErr *interfaces.ServerTimeZoneError
 		require.ErrorAs(t, err, &zoneErr)
 		assert.Nil(t, got)
@@ -1092,6 +1273,54 @@ func TestOpenSearchSearchEntryPointsRejectPartialShards(t *testing.T) {
 	}
 }
 
+func TestOpenSearchRawQueryPreservesCallerOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  map[string]any
+		status int
+	}{
+		{name: "without fields", query: map[string]any{"sort": []string{"at"}, "search_after": []any{1704067200000}}, status: http.StatusOK},
+		{name: "disabled stored fields", query: map[string]any{"stored_fields": "_none_"}, status: http.StatusOK},
+		{name: "caller fields and wildcard", query: map[string]any{
+			"fields":          []any{"title*", map[string]any{"field": "at", "format": "epoch_millis"}},
+			"docvalue_fields": []string{"display*"},
+		}, status: http.StatusOK},
+		{name: "backend error", query: map[string]any{"query": map[string]any{"example": true}}, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{
+				{Name: "at", OriginalName: "at", Type: interfaces.DataType_Datetime, OriginalType: "date"},
+			}}
+			original, err := json.Marshal(tc.query)
+			require.NoError(t, err)
+			requests := 0
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+					requests++
+					body, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, string(original), string(body))
+					response := `{` + completeSearchMetadata + `,"hits":{"hits":[{"_id":"doc"}]}}`
+					if tc.status == http.StatusBadRequest {
+						response = `{"status":400,"error":{"type":"illegal_argument_exception","reason":"original query failed"}}`
+					}
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(response))}, nil
+				}),
+			})
+			require.NoError(t, err)
+			result, err := (&OpenSearchConnector{client: client, enabled: true}).ExecuteRawQuery(t.Context(), resource, tc.query)
+			assert.Equal(t, 1, requests)
+			if tc.status == http.StatusBadRequest {
+				require.ErrorContains(t, err, "original query failed")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, result.Entries, 1)
+		})
+	}
+}
+
 func TestOpenSearchConnectorExecuteQueryPreservesBackendErrors(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -1216,6 +1445,9 @@ func TestOpenSearchConnectorSingleAggregateDoesNotReportSort(t *testing.T) {
 }
 
 func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("decimal aggregation selects scaled HAVING without changing count or AVG", func(t *testing.T) {
 		for _, operation := range []string{"sum", "min", "max", "avg", "count", "count_distinct"} {
 			for _, countOnly := range []bool{false, true} {
@@ -1293,7 +1525,7 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 				if countOnly {
 					assert.Equal(t, json.Number("3"), result.Entries[0]["__value"])
 				} else {
-					assert.Equal(t, json.Number("1792339200000"), result.Entries[0]["min_created"])
+					assert.Equal(t, "2026-10-18T16:00:00Z", result.Entries[0]["min_created"])
 				}
 			} else {
 				assert.Empty(t, result.Entries)

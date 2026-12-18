@@ -4,7 +4,10 @@
 
 package sqlbuilder
 
-import "bytes"
+import (
+	"bytes"
+	"time"
+)
 
 const (
 	Add      ArithmeticOperator = "+"
@@ -69,14 +72,43 @@ type Literal struct {
 	Value any
 }
 
-// TemporalLiteral 是绑定到日历列的无时区日期值，由目标方言按时间类型生成。
-// Value 使用 YYYY-MM-DD 或带 T 分隔符的本地日期时间，最多保留九位小数秒。
-// SourceType 为来源 schema 中的原生列类型，缺失时为空。
-// Original 保留原始字符串字面量或参数，供方言沿用原生时区转换。
+// TemporalLiteral 保留部署时区的日历值、原始小数秒位数和常量或参数的来源。
 type TemporalLiteral struct {
-	Value      string
-	SourceType string
-	Original   SqlNode
+	Time           time.Time
+	DateOnly       bool
+	TimeOnly       bool
+	FractionDigits int
+	// Inline 表示此值来自 SQL 字面量，生成源端 SQL 时保留为常量。
+	Inline bool
+	// TargetNativeType 来自已绑定的条件字段，由目标方言解释。
+	TargetNativeType string
+	// TargetNativeTypes 保留混合日期表达式提供的原生类型，由目标方言解释。
+	TargetNativeTypes []string
+}
+
+// WallClockText 为需要文本绑定的方言返回无偏移日期时间，保留输入的小数秒位数。
+func (t *TemporalLiteral) WallClockText() string {
+	if t.DateOnly {
+		return t.Time.Format(time.DateOnly)
+	}
+	layout := "2006-01-02T15:04:05"
+	if t.TimeOnly {
+		layout = time.TimeOnly
+	}
+	text := t.Time.Format(layout)
+	if digits := min(t.FractionDigits, 9); digits > 0 {
+		text += t.Time.Format(".000000000")[:digits+1]
+	}
+	return text
+}
+
+// TextNode 以日历文本构造 SQL 值，保留原来的常量或参数形式。
+func (t *TemporalLiteral) TextNode() SqlNode {
+	text := t.WallClockText()
+	if t.Inline {
+		return &Literal{Value: text}
+	}
+	return &Param{Value: text}
 }
 
 // Param 是单个绑定值，nil 表示 SQL NULL。Value 不作为 SQL 文本解析，
@@ -235,6 +267,8 @@ type Cast struct {
 	Expr       SqlNode
 	Type       CastType
 	Parameters []uint64
+	// UnfoldedExpr 保留时间常量转换前的输入，仅用于支持原生 MySQL 转换的生成器。
+	UnfoldedExpr SqlNode
 }
 
 func (*Column) sqlNode() {}

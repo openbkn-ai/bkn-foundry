@@ -15,7 +15,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/shopspring/decimal"
 )
 
@@ -74,12 +73,7 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		}
 	}
 	var havingParams map[string]any
-	metricField := filter_condition.HavingTemporalField(params, fields)
-	if agg := params.Aggregation; agg != nil && (agg.Aggr == "sum" || agg.Aggr == "min" || agg.Aggr == "max") {
-		if field := fields[agg.Property]; field != nil && field.Type == interfaces.DataType_Decimal {
-			metricField = field
-		}
-	}
+	metricField := indexHavingField(params, fields)
 	decimalMetric := metricField != nil && metricField.Type == interfaces.DataType_Decimal
 	var decimalScale int32
 	if decimalMetric {

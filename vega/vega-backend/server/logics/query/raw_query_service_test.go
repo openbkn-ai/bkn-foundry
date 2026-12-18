@@ -38,6 +38,7 @@ import (
 	mysql "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 type builderConnector struct {
@@ -1852,6 +1853,8 @@ func (c *sqlCursorConnector) QueryRowContext(ctx context.Context, _ *sql.Tx, sta
 
 func (c *sqlCursorConnector) MapType(_ string) string { return interfaces.DataType_Integer }
 
+func (c *sqlCursorConnector) IsWallClockType(string) bool { return false }
+
 func (c *sqlCursorConnector) ClassifyQueryError(err error) error { return err }
 
 func compileTestContext() context.Context {
@@ -2024,22 +2027,61 @@ func mysqlRawCursorRows(t *testing.T, cf *vmock.MockConnectorFactory, statement 
 }
 
 func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
-	t.Run("date predicates keep the same bound values for count and page", func(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
+	t.Run("date comparison strings remain SQL constants", func(t *testing.T) {
+		svc, rs, cs, cf := mysqlRawServices(t)
+		mysqlRawMetadata(rs, cs, builderTestResource(), true)
+		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
+		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST('2025-01-02T12:30:00.123456' AS DATETIME(6))) LIMIT 1").
+			WithoutArgs().
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
+		mock.ExpectClose()
+
+		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+			QueryFormat: interfaces.QueryFormatSQL,
+			Query:       "SELECT id FROM {{orders}} WHERE created BETWEEN '2025-01-01' AND '2025-01-02 12:30:00.123456'",
+			Paging:      interfaces.PagingRequest{Limit: 1},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"id": int64(7)}}, result.Entries)
+	})
+	for _, operand := range []string{
+		"'2025-02-29'",
+		"CAST('2025-02-30' AS DATE)",
+		"'2025-01-01T12:34:56.1234567890'",
+		"CAST('2025-01-01T12:34:56.1234567890' AS DATETIME)",
+	} {
+		t.Run("invalid calendar string "+operand, func(t *testing.T) {
+			svc, rs, cs, _ := mysqlRawServices(t)
+			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			_, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+				QueryFormat: interfaces.QueryFormatSQL,
+				Query:       "SELECT id FROM {{orders}} WHERE created >= " + operand,
+			})
+			assertHTTPError(t, err, http.StatusBadRequest)
+			var failure *httperrors.HTTPError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, map[string]any{"reason": interfaces.TemporalFormatErrorReason}, failure.Metadata)
+		})
+	}
+	t.Run("date predicates use the same values for count and page", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		mysqlRawMetadata(rs, cs, builderTestResource(), true)
 		mocks := nativeSQLConnectorMocks(t, cf, "mysql", 2)
-		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST(? AS DATE) AND CAST(? AS DATETIME(6)))"
-		mocks[0].ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM ("+base+") AS `_raw_query_total`").
-			WithArgs("2025-01-01", "2025-12-31 23:59:59.123456789").
+		base := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` BETWEEN CAST('2025-01-01' AS DATE) AND CAST('2026-01-01T07:59:59.123456789' AS DATETIME(6)))"
+		mocks[0].ExpectQuery("SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + base + ") AS `_raw_query_total`").
+			WithoutArgs().
 			WillReturnRows(sqlmock.NewRows([]string{rawQueryTotalCountColumn}).AddRow(2)).RowsWillBeClosed()
 		mocks[0].ExpectClose()
-		mocks[1].ExpectQuery(base+" LIMIT 1").WithArgs("2025-01-01", "2025-12-31 23:59:59.123456789").
+		mocks[1].ExpectQuery(base + " LIMIT 1").WithoutArgs().
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
 		mocks[1].ExpectClose()
 
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 			QueryFormat: interfaces.QueryFormatSQL,
-			Query:       "SELECT id FROM {{orders}} WHERE created BETWEEN '2025-01-01' AND ' 2025-12-31 23:59:59.123456789 '",
+			Query:       "SELECT id FROM {{orders}} WHERE created BETWEEN '2025-01-01' AND ' 2026-01-01T07:59:59.123456789+08:00 '",
 			NeedTotal:   true,
 			Paging:      interfaces.PagingRequest{Limit: 1},
 		})
@@ -2050,14 +2092,16 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		assert.Equal(t, []map[string]any{{"id": int64(7)}}, result.Entries)
 	})
 	for _, tc := range []struct{ name, operand string }{
-		{"invalid date", "'2025-02-29'"},
-		{"invalid date in an explicit CAST", "CAST('2025-02-30' AS DATE)"},
-		{"more than nine fractional digits", "'2025-01-01T12:34:56.1234567890'"},
-		{"explicit CAST with more than nine fractional digits", "CAST('2025-01-01T12:34:56.1234567890' AS DATETIME)"},
+		{"compact date", "'20240101'"},
+		{"compact date in an explicit CAST", "CAST('20240101' AS DATE)"},
 	} {
-		t.Run(tc.name+" is rejected before connecting to the source", func(t *testing.T) {
-			svc, rs, cs, _ := mysqlRawServices(t)
+		t.Run(tc.name+" is sent to the source", func(t *testing.T) {
+			svc, rs, cs, cf := mysqlRawServices(t)
 			mysqlRawMetadata(rs, cs, builderTestResource(), true)
+			mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
+			mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= " + tc.operand + ") LIMIT 1").
+				WithoutArgs().WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7)).RowsWillBeClosed()
+			mock.ExpectClose()
 
 			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
 				QueryFormat: interfaces.QueryFormatSQL,
@@ -2065,20 +2109,16 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 				Paging:      interfaces.PagingRequest{Limit: 1},
 			})
 
-			assert.Nil(t, result)
-			assertHTTPError(t, err, http.StatusBadRequest)
-			var failure *httperrors.HTTPError
-			require.ErrorAs(t, err, &failure)
-			assert.Contains(t, failure.ErrorDetails, "YYYY-MM-DD")
-			assert.Equal(t, map[string]any{"reason": interfaces.TemporalFormatErrorReason}, failure.Metadata)
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{{"id": int64(7)}}, result.Entries)
 		})
 	}
 	t.Run("source timestamp rejection gives a caller-safe 400", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		mysqlRawMetadata(rs, cs, builderTestResource(), true)
 		mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
-		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= CAST(? AS DATETIME(6))) LIMIT 1").
-			WithArgs("2025-01-01 12:34:56.123456789").
+		mock.ExpectQuery("SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` >= CAST('2025-01-01T12:34:56.123456789' AS DATETIME(6))) LIMIT 1").
+			WithoutArgs().
 			WillReturnError(&mysqldriver.MySQLError{Number: 1299, Message: "private source detail"})
 		mock.ExpectClose()
 
@@ -2271,16 +2311,16 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		assert.Nil(t, result.TotalCount)
 		assert.Equal(t, []string{"orders"}, result.ResourceIDs)
 	})
-	t.Run("cursor retains one Rows and counts once with bounded lookahead", func(t *testing.T) {
+	t.Run("cursor with a source-time predicate retains one Rows and counts once", func(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		resource := builderTestResource()
 		mysqlRawMetadata(rs, cs, resource, true)
-		statement := "SELECT `id` FROM `sales.eu`.`order.items` ORDER BY `id` ASC LIMIT 5"
+		statement := "SELECT `id` FROM `sales.eu`.`order.items` WHERE (`created` <= NOW(6)) ORDER BY `id` ASC LIMIT 5"
 		count := &sqlCursorCount{"SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + statement + ") AS `_raw_query_total`", 5}
 		openedContexts := mysqlRawCursorRows(t, cf, statement, sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3).AddRow(4).AddRow(5), nil, count)
 		firstCtx, cancelFirst := context.WithCancel(compileTestContext())
 		defer cancelFirst()
-		result, err := svc.Execute(firstCtx, &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}} ORDER BY id LIMIT 5", NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
+		result, err := svc.Execute(firstCtx, &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT id FROM {{orders}} WHERE created <= NOW(6) ORDER BY id LIMIT 5", NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 2}})
 		require.NoError(t, err)
 		require.NotNil(t, result.Paging.NextCursor)
 		token := *result.Paging.NextCursor
@@ -2954,6 +2994,54 @@ func TestRawQueryServiceMariaDBSQLBuilder(t *testing.T) {
 
 // TestRawQueryServicePostgreSQLSQLBuilder 覆盖生产 parser、PG 连接器、COUNT 及保留 Rows 的服务闭环。
 func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
+	t.Run("datetime output uses the deployment zone for both SQL paging modes", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		for _, mode := range []interfaces.PagingMode{interfaces.PagingModeSingle, interfaces.PagingModeCursor} {
+			t.Run(string(mode), func(t *testing.T) {
+				svc, rs, cs, cf := mysqlRawServices(t)
+				resource := builderTestResource()
+				resource.SourceIdentifier = `"public"."orders"`
+				mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+				at := time.Date(2024, 2, 1, 5, 0, 0, 123456789, time.UTC)
+				rows := sqlmock.NewRowsWithColumnDefinition(
+					sqlmock.NewColumn("wall").OfType("TIMESTAMP", time.Time{}),
+					sqlmock.NewColumn("instant").OfType("TIMESTAMPTZ", time.Time{}),
+				).AddRow(at, at)
+				paging := interfaces.PagingRequest{Limit: 1, Mode: mode}
+				mock := nativeSQLConnectorMocks(t, cf, "postgresql", 1)[0]
+				statement := `SELECT "created" AS "wall", "created" AS "instant" FROM "public"."orders"`
+				if mode == interfaces.PagingModeCursor {
+					mock.ExpectBegin()
+					rows.AddRow(at.Add(time.Hour), at.Add(time.Hour))
+				} else {
+					statement += " LIMIT 1"
+				}
+				mock.ExpectQuery(statement).WithoutArgs().WillReturnRows(rows).RowsWillBeClosed()
+				if mode == interfaces.PagingModeCursor {
+					mock.ExpectRollback()
+				}
+				mock.ExpectClose()
+				result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+					QueryFormat: interfaces.QueryFormatSQL,
+					Query:       "SELECT created AS wall, created AS instant FROM {{orders}}",
+					Paging:      paging,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, []map[string]any{{"wall": "2024-02-01T05:00:00.123456789+08:00", "instant": "2024-02-01T13:00:00.123456789+08:00"}}, result.Entries)
+				if mode == interfaces.PagingModeCursor {
+					require.NotNil(t, result.Paging.NextCursor)
+					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
+					next, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+						Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor},
+					})
+					require.NoError(t, err)
+					assert.Equal(t, []map[string]any{{"wall": "2024-02-01T06:00:00.123456789+08:00", "instant": "2024-02-01T14:00:00.123456789+08:00"}}, next.Entries)
+				}
+			})
+		}
+	})
 	for _, test := range []struct {
 		name, input, expression, nativeType string
 		value                               any

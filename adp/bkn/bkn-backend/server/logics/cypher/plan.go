@@ -1156,6 +1156,14 @@ func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredi
 		}
 		planned[i], kinds[i] = value, kind
 	}
+	if err := p.normalizeComparedDate(sides, &planned); err != nil {
+		return nil, err
+	}
+	for i := range sides {
+		if value, ok := planned[i].(PlanValueLiteral); ok {
+			kinds[i] = literalKind(value.Value)
+		}
+	}
 	for i, side := range sides {
 		other := kinds[1-i]
 		if kinds[i] != kindNotNumber || (other != kindInteger && other != kindFloat) {
@@ -1166,29 +1174,35 @@ func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredi
 		}
 		return nil, planErrorf(side.expressionPosition(), "comparing a number with a value that is not one")
 	}
-	if err := p.normalizeAggregateDate(sides, &planned); err != nil {
-		return nil, err
-	}
 	return PlanExpressionComparison{Left: planned[0], Operator: node.Operator, Right: planned[1]}, nil
 }
 
-// normalizeAggregateDate applies the property's date comparison rules to MIN and MAX.
-func (p *planner) normalizeAggregateDate(sides [2]Expression, planned *[2]PlanExpression) error {
+// normalizeComparedDate applies the property's date comparison rules to
+// parenthesized columns and to MIN and MAX over a property.
+func (p *planner) normalizeComparedDate(sides [2]Expression, planned *[2]PlanExpression) error {
 	for i := range sides {
-		aggregate, ok := planned[i].(PlanAggregate)
-		if !ok || aggregate.Star || aggregate.Argument != nil || aggregate.Property == "" ||
-			(aggregate.Function != "MIN" && aggregate.Function != "MAX") {
-			continue
-		}
 		constant, ok := planned[1-i].(PlanValueLiteral)
 		if !ok {
+			continue
+		}
+		var table int
+		var property string
+		switch source := planned[i].(type) {
+		case PlanValueColumn:
+			table, property = source.Table, source.Property
+		case PlanAggregate:
+			if source.Star || source.Argument != nil || source.Property == "" || (source.Function != "MIN" && source.Function != "MAX") {
+				continue
+			}
+			table, property = source.Table, source.Property
+		default:
 			continue
 		}
 		var written Operand
 		if parameter, ok := sides[1-i].(ParameterRef); ok {
 			written.Parameter = &parameter
 		}
-		if err := p.normalizeDateComparison(aggregate.Table, aggregate.Property, &constant.Value, written); err != nil {
+		if err := p.normalizeDateComparison(table, property, &constant.Value, written); err != nil {
 			return err
 		}
 		planned[1-i] = constant
@@ -1202,11 +1216,14 @@ func (p *planner) normalizeAggregateDate(sides [2]Expression, planned *[2]PlanEx
 func (p *planner) planComparedValue(side Expression) (PlanExpression, numberKind, error) {
 	switch node := side.(type) {
 	case Literal:
-		node = p.currentDate(node)
-		if node.Kind == LiteralBoolean {
+		literal, err := p.resolveTemporalLiteral(node)
+		if err != nil {
+			return nil, kindUnknown, err
+		}
+		if literal.Kind == LiteralBoolean {
 			return nil, kindUnknown, planErrorf(node.Pos, "comparing a computed value with %s", node.describe())
 		}
-		return PlanValueLiteral{Value: node, InputPointer: "$.query"}, literalKind(node), nil
+		return PlanValueLiteral{Value: literal, InputPointer: "$.query"}, literalKind(literal), nil
 	case ParameterRef:
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)
 		if err != nil {
@@ -1314,7 +1331,7 @@ func (p *planner) resolveListParameter(parameter ParameterRef) ([]Literal, error
 // literals and the escaping rules apply to both the same way.
 func (p *planner) resolveValue(value Operand, pos Position) (Literal, error) {
 	if value.Literal != nil {
-		return p.currentDate(*value.Literal), nil
+		return p.resolveTemporalLiteral(*value.Literal)
 	}
 	if value.Parameter == nil {
 		return Literal{}, planErrorf(pos, "a comparison with no value")
@@ -1330,17 +1347,25 @@ func (p *planner) resolveValue(value Operand, pos Position) (Literal, error) {
 		return Literal{}, planErrorf(value.Parameter.Pos, "parameter %q %v", name, err)
 	}
 	literal.Pos = value.Parameter.Pos
-	if temporal := value.Parameter.Temporal; temporal != "" {
-		normalized, ok := normalizePlainDate(literal.String)
-		if literal.Kind != LiteralString || !ok {
-			return Literal{}, planErrorf(value.Parameter.Pos,
-				"parameter %q is used as %s(), which takes a date string without a time zone in YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] format, with at most 9 fractional digits; got %s",
-				name, temporal, literal.describe())
-		}
-		literal.String = normalized
-		literal.Temporal = temporal
+	literal.Temporal = value.Parameter.Temporal
+	if resolved, err := p.resolveTemporalLiteral(literal); err == nil {
+		return resolved, nil
 	}
-	return literal, nil
+	return Literal{}, dateFormatErrorf(literal.Pos, "parameter %q is used as %s(), which takes a date string or integer Unix milliseconds; got %s. Use %s",
+		name, literal.Temporal, literal.describe(), queryDateFormats)
+}
+
+func (p *planner) resolveTemporalLiteral(value Literal) (Literal, error) {
+	if value.Temporal == "" {
+		return value, nil
+	}
+	value = p.currentDate(value)
+	text, ok := normalizeQueryDate(value)
+	if !ok {
+		return Literal{}, dateFormatErrorf(value.Pos, "%s is not a date; use %s", value.describe(), queryDateFormats)
+	}
+	value.Kind, value.String = LiteralString, text
+	return value, nil
 }
 
 // calendarTypes are the property types a string compared with them has to be a
@@ -1353,11 +1378,8 @@ var calendarTypes = map[string]struct{}{
 }
 
 // normalizeDateComparison keeps SQL and in-memory execution on the same date
-// value. Constructor operands were normalized when read or resolved.
+// value. Explicit constructors were normalized when resolved.
 func (p *planner) normalizeDateComparison(table int, property string, value *Literal, written Operand) error {
-	if value.Kind != LiteralString {
-		return nil
-	}
 	declared, known := p.dataPropertyType(table, property)
 	if value.Temporal != "" {
 		if known && valueFamily(declared) != "" && valueFamily(declared) != "date" {
@@ -1366,23 +1388,21 @@ func (p *planner) normalizeDateComparison(table int, property string, value *Lit
 		}
 		return nil
 	}
-	if !known || !isIn(calendarTypes, strings.ToLower(declared)) {
+	if !known || !isIn(calendarTypes, strings.ToLower(declared)) || value.Kind == LiteralNull {
 		return nil
 	}
-	if normalized, ok := normalizePlainDate(value.String); ok {
-		value.String = normalized
+	if normalized, ok := normalizeQueryDate(*value); ok {
+		value.Kind, value.String = LiteralString, normalized
 		return nil
 	}
-	// Preserve the existing SQL value for direct comparisons with a time zone.
-	if validOffsetDate(value.String) {
-		return nil
+	what := value.describe()
+	if value.Kind == LiteralString {
+		what = fmt.Sprintf("%q", value.String)
 	}
-	what := fmt.Sprintf("%q", value.String)
 	if written.Parameter != nil {
-		what = fmt.Sprintf("parameter %q, %q,", written.Parameter.Name, value.String)
+		what = fmt.Sprintf("parameter %q, %s,", written.Parameter.Name, what)
 	}
-	return planErrorf(value.Pos, "%s is not a date, and %q holds %s values; use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] "+
-		"with at most 9 fractional digits", what, property, declared)
+	return dateFormatErrorf(value.Pos, "%s is not a date, and %q holds %s values; use %s", what, property, declared, queryDateFormats)
 }
 
 func (p *planner) planReturn(projections []Projection) error {
@@ -1668,7 +1688,11 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 		return PlanValueColumn{Table: table, Column: column, Property: node.Property}, kind, nil
 
 	case Literal:
-		return PlanValueLiteral{Value: p.currentDate(node), InputPointer: "$.query"}, literalKind(node), nil
+		literal, err := p.resolveTemporalLiteral(node)
+		if err != nil {
+			return nil, kindUnknown, err
+		}
+		return PlanValueLiteral{Value: literal, InputPointer: "$.query"}, literalKind(literal), nil
 
 	case ParameterRef:
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)

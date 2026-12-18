@@ -191,7 +191,7 @@ func (e *ConditionBuildError) Unwrap() error { return e.Cause }
 
 const TemporalFormatErrorReason = "invalid_temporal_format"
 
-// TemporalFormatError reports that a date comparison value uses an unsupported format or precision.
+// TemporalFormatError reports an unsupported date or time format or precision.
 type TemporalFormatError struct {
 	*ConditionBuildError
 }
@@ -199,7 +199,7 @@ type TemporalFormatError struct {
 func NewTemporalFormatError(maxFractionalDigits int) *TemporalFormatError {
 	return &TemporalFormatError{
 		ConditionBuildError: NewConditionBuildError(
-			"SQL date comparison requires YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss[.fraction] with at most %d fractional digits", maxFractionalDigits,
+			"date and time comparisons accept YYYY-MM-DD, YYYY-MM-DDTHH:mm:ss[.fraction][offset], or HH:mm:ss[.fraction] according to the comparison type, with at most %d fractional digits. Structured date filters also accept integer Unix epoch milliseconds", maxFractionalDigits,
 		),
 	}
 }

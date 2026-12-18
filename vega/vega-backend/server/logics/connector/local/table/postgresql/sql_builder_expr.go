@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
@@ -233,15 +233,23 @@ func (b *pgSQLBuffer) writeNode(node sb.SqlNode) {
 	case *sb.Literal:
 		b.constant(n.Value)
 	case *sb.TemporalLiteral:
-		if n.Original != nil && isZonedTimeType(n.SourceType) {
-			b.node(n.Original)
+		if err := common.ValidateTemporalLiteralYear(n); err != nil {
+			b.err = err
 			return
 		}
-		target := sb.CastDateTime
-		if len(n.Value) == len(time.DateOnly) {
-			target = sb.CastDate
+		cast := sb.Cast{Type: sb.CastDateTime}
+		switch {
+		case n.DateOnly:
+			cast.Type = sb.CastDate
+		case n.TimeOnly:
+			cast.Type = sb.CastTime
 		}
-		b.cast(sb.Cast{Expr: &sb.Param{Value: n.Value}, Type: target})
+		if n.Inline || cast.Type != sb.CastDateTime {
+			cast.Expr = n.TextNode()
+		} else {
+			cast.Expr = &sb.Param{Value: n.Time}
+		}
+		b.cast(cast)
 	case *sb.Param:
 		b.parameter(n.Value)
 	case *sb.Star:
@@ -718,6 +726,14 @@ func (b *pgSQLBuffer) cast(c sb.Cast) {
 		target = "BOOLEAN"
 	case sb.CastDate:
 		target = "DATE"
+		if literal, ok := c.Expr.(*sb.TemporalLiteral); ok {
+			if err := common.ValidateTemporalLiteralYear(literal); err != nil {
+				b.err = err
+				return
+			}
+			// 直接使用日历文本，避免 TIMESTAMP 舍入把午夜前的值推到次日。
+			c.Expr = literal.TextNode()
+		}
 	case sb.CastDateTime, sb.CastTimestamp:
 		target = "TIMESTAMP"
 		maxParameters = 1

@@ -67,6 +67,8 @@ paths:
         **`Override: GET` 响应**：200 + `{ entries, total_count, paging }`。cursor 模式通过
         最新响应的 `paging.next_cursor` 续页，末页的 `paging.next_cursor` 为 null。
         续页请求的账号 ID 和类型须与创建游标时记录的账号一致，否则返回 403。
+        HTTP API 的 `date` 过滤值须为 `YYYY-MM-DD`。`serialize=sql` 保留合法日期文本的原始格式。
+        `datetime` 和 `timestamp` 的整数毫秒时间戳及其数字字符串形式统一序列化为部署时区的日历时间。
 
         衍生视图的查询和续页校验来源与视图属于同一 `catalog_id`，并沿用来源资源的查询规则。
         自定义 SQL 查询视图和复合视图回源时，查询和续页校验直接来源属于视图的 `catalog_id`，
@@ -351,6 +353,7 @@ components:
         - `VegaBackend.InvalidParameter.OverrideMethod`：POST 缺/错 Override 头
         - `VegaBackend.InvalidParameter.RequestBody`：body schema / 必填字段不合法
         - `VegaBackend.InvalidParameter.FilterCondition`：filter_condition 解析失败
+        - `VegaBackend.Query.InvalidParameter`：HTTP API 查询的日期格式或精度非法时，`metadata.reason` 为 `invalid_temporal_format`
         - `VegaBackend.LogicalView.DefinitionInvalid`：已保存的视图定义失效，来源跨目录时 `error_details.reason` 为 `source_catalog_mismatch`
         - `VegaBackend.Resource.QueryValueExceedsKeywordLimit`：精确查询值超过索引长度上限，metadata 包含 field 和 limit
         - `VegaBackend.Resource.QueryTimeOutOfRange`：相对时间边界超出当前索引字段支持范围，metadata 包含 field、field_type、interval 和 unit；固定条件与追加条件均返回 400
@@ -509,7 +512,9 @@ components:
 
             时间常量：date 为 YYYY-MM-DD；time 为 HH:mm:ss[.fraction]；
             datetime 支持 RFC3339、空格或 T 分隔的 YYYY-MM-DD[ T]HH:mm:ss[.fraction] 或 int64 整数毫秒时间戳
-            （JSON 整数或数字字符串）。小数秒支持 1–9 位；无时区 datetime 按服务器 TZ 解释，默认 UTC。
+            （JSON 整数或数字字符串）。小数秒支持 1–9 位。date/datetime/timestamp 谓词按服务器 TZ 的日历时间比较，
+            默认 UTC。带偏移时间和毫秒时间戳先换算到该时区，无偏移值按该时区解析，夏令时切换遵循 Go 标准库的解析结果。
+            SQL 物理表的 date/datetime/timestamp 过滤和 min/max 的时间阈值保留输入的小数秒精度，由源库按自身精度比较。
             date/datetime 的 before 使用 `[正整数间隔, 单位]`，单位为
             year/quarter/month/week/day/hour/minute/second/microsecond 中实际连接器支持的子集，
             PostgreSQL 还接受其已有的复数单位别名。间隔必须是 int64 范围内的正整数，
@@ -767,6 +772,13 @@ components:
           description: |
             文档条目。表、原生 Index 和逻辑视图的 `json` 字段以普通字符串返回，包括本地索引查询。
             字段类型元数据仍为 `json`。
+            外部数据源类型已知的 `datetime` 和 `timestamp` 字段按部署时区 `TZ` 输出 RFC3339 字符串，默认 UTC。
+            无时区日期时间按部署时区解释，带偏移的值和整数毫秒先按绝对时刻换算。
+            对于驱动原样返回的日历读数，无法附加部署时区偏移时保留无偏移的 ISO 8601 日期时间。
+            PostgreSQL 的无限时间戳保留为字符串 `infinity` 或 `-infinity`。
+            HTTP API Resource 上游的日期时间可为数字或文本，查询结果中的这两种字段均为字符串。
+            Vega 根据 Resource 已保存的字段类型和日期格式转换 OpenSearch 源值。索引日期没有偏移时按 UTC 解释。
+            无法明确识别或解析的日期值沿用源端表示。Dataset 文档字段保持原有表示。
             表源、自定义 SQL 查询视图和复合视图的 JSON 列在明细、分组和聚合结果中统一将顶层 JSON null
             与 SQL NULL 返回为 null。带引号的 JSON 字符串 "null" 和空字符串保留原有内容。
             分组在源端完成。两个分组键可以在响应中同为 null，各自的行和计数仍保留。

@@ -6,6 +6,7 @@ package binding
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,59 +15,141 @@ import (
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
-var (
-	localTemporalPattern       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}:\d{2}(\.\d{1,9})?)?$`)
-	nativeTypePrecisionPattern = regexp.MustCompile(`^([a-z][a-z0-9_ ]*)(\([0-9]+\))?( [a-z][a-z0-9_ ]*)?$`)
+type calendarKind uint8
+
+const (
+	calendarDate calendarKind = iota + 1
+	calendarTime
+	calendarNull
 )
 
-type temporalType struct {
-	known  bool
-	native string
+const mysqlTemporalFractionDigits = 6
+
+var (
+	calendarTypePrecision = regexp.MustCompile(`\s*\(\s*[0-9]+\s*\)`)
+	calendarTextPrefix    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:$|[ Tt])`)
+	clockTextPattern      = regexp.MustCompile(`^([+-]?(?:\d+ )?\d{1,3}):\d{2}:\d{2}(?:\.(\d+))?$`)
+)
+
+type calendarInfo struct {
+	kind        calendarKind
+	nativeType  string
+	nativeTypes []string
 }
 
-func mergeTemporalTypes(left, right temporalType) temporalType {
-	if !left.known || !right.known {
-		return temporalType{}
-	}
-	if left.native == right.native {
-		return left
-	}
-	leftFamily := nativeTypeWithoutPrecision(left.native)
-	if leftFamily != "" && leftFamily == nativeTypeWithoutPrecision(right.native) {
-		return temporalType{known: true, native: leftFamily}
-	}
-	// 两侧都是日期类型时仍绑定日期字面量，具体的类型转换由连接器和数据库决定。
-	return temporalType{known: true}
+func (info calendarInfo) temporal() bool {
+	return info.kind == calendarDate || info.kind == calendarTime
 }
 
-func nativeTypeWithoutPrecision(native string) string {
-	native = strings.Join(strings.Fields(strings.ToLower(native)), " ")
-	if match := nativeTypePrecisionPattern.FindStringSubmatch(native); match != nil {
-		// 保留类型修饰词，由连接器解释时区等原生语义。
-		return strings.TrimSpace(match[1]) + match[3]
-	}
-	return ""
+func calendarBaseType(nativeType string) string {
+	return strings.ToLower(calendarTypePrecision.ReplaceAllString(nativeType, ""))
 }
 
-func (binder *columnBinder) temporalType(node sb.SqlNode) temporalType {
+// nativeTypeKey 比较日期类型提示时忽略精度和候选类型的顺序。
+func (info calendarInfo) nativeTypeKey() string {
+	if len(info.nativeTypes) == 0 {
+		return calendarBaseType(info.nativeType)
+	}
+	types := make([]string, len(info.nativeTypes))
+	for i, nativeType := range info.nativeTypes {
+		types[i] = calendarBaseType(nativeType)
+	}
+	slices.Sort(types)
+	return strings.Join(slices.Compact(types), "\x00")
+}
+
+func (binder *columnBinder) calendarOf(node sb.SqlNode) calendarInfo {
 	switch value := node.(type) {
 	case *sb.Column:
 		return binder.origins[value].temporal
+	case *sb.TemporalLiteral:
+		if value.TimeOnly {
+			return calendarInfo{kind: calendarTime}
+		}
+		return calendarInfo{kind: calendarDate}
 	case *sb.Cast:
 		switch value.Type {
 		case sb.CastDate, sb.CastDateTime, sb.CastTimestamp:
-			return temporalType{known: true}
+			return calendarInfo{kind: calendarDate}
+		case sb.CastTime:
+			return calendarInfo{kind: calendarTime}
 		}
 	case *sb.Function:
-		if (value.Name == "MIN" || value.Name == "MAX") && len(value.Args) == 1 {
-			return binder.temporalType(value.Args[0])
+		switch value.Name {
+		case "MIN", "MAX":
+			if len(value.Args) == 1 {
+				return binder.calendarOf(value.Args[0])
+			}
+		case "DATE_ADD", "DATE_SUB":
+			if len(value.Args) == 2 && binder.calendarOf(value.Args[0]).kind == calendarDate {
+				return calendarInfo{kind: calendarDate}
+			}
+		case "DATE":
+			if len(value.Args) == 1 && !value.Distinct {
+				return calendarInfo{kind: calendarDate}
+			}
+		case "NOW", "CURRENT_TIMESTAMP":
+			if len(value.Args) <= 1 && !value.Distinct {
+				return calendarInfo{kind: calendarDate}
+			}
+		case "CURDATE":
+			if len(value.Args) == 0 && !value.Distinct {
+				return calendarInfo{kind: calendarDate}
+			}
+		case "COALESCE":
+			return binder.coalesceCalendar(value.Args)
+		case "IFNULL":
+			if len(value.Args) == 2 && !value.Distinct {
+				return binder.coalesceCalendar(value.Args)
+			}
+		}
+	default:
+		if value, scalar := sb.ScalarValue(node); scalar && value == nil {
+			return calendarInfo{kind: calendarNull}
 		}
 	}
-	return temporalType{}
+	return calendarInfo{}
 }
 
-func (binder *columnBinder) bindTemporalExpression(node sb.SqlNode) error {
-	switch comparison := node.(type) {
+func (binder *columnBinder) coalesceCalendar(args []sb.SqlNode) calendarInfo {
+	var result calendarInfo
+	for _, arg := range args {
+		value := binder.calendarOf(arg)
+		switch value.kind {
+		case calendarDate, calendarTime:
+			if result.kind == 0 {
+				result.kind = value.kind
+				result.nativeType = value.nativeType
+			} else if result.kind != value.kind {
+				return calendarInfo{}
+			} else if calendarBaseType(result.nativeType) != calendarBaseType(value.nativeType) {
+				// 仅忽略精度参数，类型和时区限定词仍须一致。
+				result.nativeType = ""
+			}
+			types := value.nativeTypes
+			if value.nativeType != "" {
+				types = []string{value.nativeType}
+			}
+			for _, nativeType := range types {
+				if !slices.Contains(result.nativeTypes, nativeType) {
+					result.nativeTypes = append(result.nativeTypes, nativeType)
+				}
+			}
+		case calendarNull:
+			continue
+		default:
+			return calendarInfo{}
+		}
+	}
+	if result.nativeType != "" {
+		result.nativeTypes = nil
+	}
+	return result
+}
+
+// bindTemporalOperands 只在已确定时间语义的表达式中转换 SQL 字符串。
+func (binder *columnBinder) bindTemporalOperands(node *sb.SqlNode) error {
+	switch comparison := (*node).(type) {
 	case *sb.Eq:
 		return binder.bindTemporalComparison(&comparison.Left, &comparison.Right)
 	case *sb.NotEq:
@@ -84,144 +167,431 @@ func (binder *columnBinder) bindTemporalExpression(node sb.SqlNode) error {
 	case *sb.Between:
 		return binder.bindTemporalBetween(comparison)
 	case *sb.Cast:
-		if binder.temporalType(comparison).known {
-			return validateTemporalCastInput(comparison.Expr)
+		if target := binder.calendarOf(comparison); target.temporal() {
+			return bindTemporalCastInput(comparison, target)
+		}
+	case *sb.Function:
+		if comparison.Name == "DATE" && len(comparison.Args) == 1 && !comparison.Distinct {
+			cast := &sb.Cast{Expr: comparison.Args[0], Type: sb.CastDate}
+			if err := bindTemporalCastInput(cast, calendarInfo{kind: calendarDate}); err != nil {
+				return err
+			}
+			if cast.UnfoldedExpr != nil {
+				*node = cast
+			}
 		}
 	}
 	return nil
 }
 
-func validateTemporalCastInput(node sb.SqlNode) error {
-	value, _ := sb.ScalarValue(node)
-	text, ok := value.(string)
-	if !ok {
+func bindTemporalCastInput(cast *sb.Cast, target calendarInfo) error {
+	var literal sb.TemporalLiteral
+	var recognized bool
+	if text, ok := temporalStringLiteral(cast.Expr); ok {
+		var err error
+		literal, recognized, err = parseTemporalString(text, target, true)
+		if err != nil {
+			return err
+		}
+	} else if target.kind == calendarDate {
+		literal, recognized = calendarCastValue(cast.Expr)
+		if !recognized {
+			parsed, found, err := parseCalendarParameter(cast.Expr)
+			if err != nil {
+				return err
+			}
+			literal, recognized = newTemporalLiteral(parsed, target), found
+		}
+	} else if param, ok := cast.Expr.(*sb.Param); ok {
+		_, _, err := parseTemporalComparisonValue(param, target)
+		return err
+	}
+	if !recognized {
 		return nil
 	}
-	text = strings.TrimSpace(text)
-	if common.ISODatetimeFractionDigits(text) > 9 {
-		return interfaces.NewTemporalFormatError(9)
+	if _, nested := cast.Expr.(*sb.Cast); nested {
+		cast.UnfoldedExpr = cast.Expr
+	} else {
+		cast.UnfoldedExpr = literal.TextNode()
 	}
-	// 校验标准格式的日历值，其余方言格式沿用源库转换。
-	if layout := localTemporalLayout(text); layout != "" {
-		if parsed, err := time.Parse(layout, text); err != nil || parsed.Year() == 0 {
-			return interfaces.NewTemporalFormatError(9)
+	switch cast.Type {
+	case sb.CastDate:
+		roundTemporalValue(&literal, mysqlTemporalFractionDigits)
+		literal.DateOnly = true
+		literal.FractionDigits = 0
+	case sb.CastDateTime, sb.CastTimestamp:
+		if literal.DateOnly {
+			location, err := common.ServerLocation()
+			if err != nil {
+				return interfaces.NewServerTimeZoneError()
+			}
+			year, month, day := literal.Time.Date()
+			literal.Time = time.Date(year, month, day, 0, 0, 0, 0, location)
+			literal.DateOnly = false
+		}
+		roundTemporalCast(&literal, cast.Parameters)
+	case sb.CastTime:
+		roundTemporalCast(&literal, cast.Parameters)
+		if len(cast.Parameters) == 0 {
+			cast.Parameters = []uint64{0}
 		}
 	}
+	cast.Expr = &literal
 	return nil
 }
 
-func localTemporalLayout(text string) string {
-	if !localTemporalPattern.MatchString(text) {
-		return ""
+// calendarCastValue 提取已计算的日历值，让外层 CAST 接着转换这个值。
+// 保留未折算的表达式和不在 MySQL 日期转换范围内的类型参数，由方言校验。
+func calendarCastValue(node sb.SqlNode) (sb.TemporalLiteral, bool) {
+	cast, ok := node.(*sb.Cast)
+	if !ok {
+		return sb.TemporalLiteral{}, false
 	}
-	if len(text) == len(time.DateOnly) {
-		return time.DateOnly
+	switch cast.Type {
+	case sb.CastDate:
+		if len(cast.Parameters) != 0 {
+			return sb.TemporalLiteral{}, false
+		}
+	case sb.CastDateTime:
+		if len(cast.Parameters) > 1 || len(cast.Parameters) == 1 && cast.Parameters[0] > mysqlTemporalFractionDigits {
+			return sb.TemporalLiteral{}, false
+		}
+	default:
+		return sb.TemporalLiteral{}, false
 	}
-	if text[len(time.DateOnly)] == ' ' {
-		return common.DatetimeLayout
+	literal, ok := cast.Expr.(*sb.TemporalLiteral)
+	if !ok || literal == nil {
+		return sb.TemporalLiteral{}, false
 	}
-	return common.ISO8601DatetimeLayout
+	return *literal, true
+}
+
+// roundTemporalCast 按 MySQL 规则先将字符串转换到微秒，再舍入到目标精度。
+func roundTemporalCast(literal *sb.TemporalLiteral, parameters []uint64) {
+	precision := uint64(0)
+	if len(parameters) == 1 {
+		precision = parameters[0]
+	}
+	if len(parameters) > 1 || precision > 9 {
+		return
+	}
+	if precision < mysqlTemporalFractionDigits {
+		roundTemporalValue(literal, mysqlTemporalFractionDigits)
+	}
+	roundTemporalValue(literal, int(precision))
+}
+
+func roundTemporalValue(literal *sb.TemporalLiteral, precision int) {
+	if literal.FractionDigits <= precision {
+		return
+	}
+	unit := time.Second
+	for range precision {
+		unit /= 10
+	}
+	rounded := literal.Time.Round(unit)
+	if literal.TimeOnly && rounded.Day() != literal.Time.Day() {
+		// 交给目标 CAST 处理进位到 24:00:00，避免按日内时钟回绕。
+		return
+	}
+	literal.Time = rounded
+	literal.FractionDigits = precision
 }
 
 func (binder *columnBinder) bindTemporalComparison(left, right *sb.SqlNode) error {
-	if err := bindTemporalOperand(right, binder.temporalType(*left)); err != nil {
+	if err := binder.bindTemporalLiteralGroup(nil, left, right); err != nil {
 		return err
 	}
-	return bindTemporalOperand(left, binder.temporalType(*right))
+	if err := bindTemporalOperand(right, binder.calendarOf(*left)); err != nil {
+		return err
+	}
+	return bindTemporalOperand(left, binder.calendarOf(*right))
 }
 
 func (binder *columnBinder) bindTemporalIn(comparison *sb.In) error {
-	kind := binder.temporalType(comparison.Expr)
-	if kind.known {
+	operands := make([]*sb.SqlNode, 0, 1+len(comparison.Values))
+	operands = append(operands, &comparison.Expr)
+	for i := range comparison.Values {
+		operands = append(operands, &comparison.Values[i])
+	}
+	if err := binder.bindTemporalLiteralGroup(comparison.Expr, operands...); err != nil {
+		return err
+	}
+	if target := binder.calendarOf(comparison.Expr); target.temporal() {
 		for i := range comparison.Values {
-			if err := bindTemporalOperand(&comparison.Values[i], kind); err != nil {
+			if err := bindTemporalOperand(&comparison.Values[i], target); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-
-	value, _ := sb.ScalarValue(comparison.Expr)
-	if _, text := value.(string); !text {
+	switch comparison.Expr.(type) {
+	case *sb.Param, *sb.TemporalLiteral:
+	default:
 		return nil
 	}
-	// 只有列表的非空项都是已知日期时，才把左侧的字符串绑定为日期。
+
+	var target calendarInfo
 	for _, item := range comparison.Values {
-		if value, scalar := sb.ScalarValue(item); scalar && value == nil {
+		info := binder.calendarOf(item)
+		if info.kind == calendarNull {
 			continue
 		}
-		itemType := binder.temporalType(item)
-		if !itemType.known {
+		if !info.temporal() || target.temporal() && (target.kind != info.kind || target.nativeTypeKey() != info.nativeTypeKey()) {
 			return nil
 		}
-		if !kind.known {
-			kind = itemType
-		} else {
-			kind = mergeTemporalTypes(kind, itemType)
+		if !target.temporal() {
+			target = info
 		}
 	}
-	return bindTemporalOperand(&comparison.Expr, kind)
+	return bindTemporalOperand(&comparison.Expr, target)
 }
 
 func (binder *columnBinder) bindTemporalBetween(comparison *sb.Between) error {
-	kind := binder.temporalType(comparison.Expr)
-	if !kind.known {
-		value, _ := sb.ScalarValue(comparison.Expr)
-		if _, ok := value.(string); !ok {
+	if err := binder.bindTemporalLiteralGroup(comparison.Expr, &comparison.Expr, &comparison.Lower, &comparison.Upper); err != nil {
+		return err
+	}
+	target := binder.calendarOf(comparison.Expr)
+	if !target.temporal() {
+		switch comparison.Expr.(type) {
+		case *sb.Param, *sb.TemporalLiteral:
+		default:
 			return nil
 		}
-		lower := binder.temporalType(comparison.Lower)
-		upper := binder.temporalType(comparison.Upper)
+		lower := binder.calendarOf(comparison.Lower)
+		upper := binder.calendarOf(comparison.Upper)
+		_, lowerScalar := sb.ScalarValue(comparison.Lower)
+		_, upperScalar := sb.ScalarValue(comparison.Upper)
 		switch {
-		case lower.known && upper.known:
-			kind = mergeTemporalTypes(lower, upper)
-		case lower.known && isTemporalScalarBound(comparison.Upper):
-			kind = lower
-		case upper.known && isTemporalScalarBound(comparison.Lower):
-			kind = upper
+		case lower.temporal() && lower.kind == upper.kind && lower.nativeTypeKey() == upper.nativeTypeKey():
+			target = lower
+		case lower.temporal() && upperScalar:
+			target = lower
+		case upper.temporal() && lowerScalar:
+			target = upper
 		}
-		if err := bindTemporalOperand(&comparison.Expr, kind); err != nil {
+		if err := bindTemporalOperand(&comparison.Expr, target); err != nil {
 			return err
 		}
 	}
-	if err := bindTemporalOperand(&comparison.Lower, kind); err != nil {
+	if err := bindTemporalOperand(&comparison.Lower, target); err != nil {
 		return err
 	}
-	return bindTemporalOperand(&comparison.Upper, kind)
+	return bindTemporalOperand(&comparison.Upper, target)
 }
 
-func isTemporalScalarBound(node sb.SqlNode) bool {
-	value, scalar := sb.ScalarValue(node)
-	_, text := value.(string)
-	return scalar && (text || value == nil)
-}
-
-func bindTemporalOperand(node *sb.SqlNode, kind temporalType) error {
-	if !kind.known {
-		return nil
-	}
-	scalar, _ := sb.ScalarValue(*node)
-	value, ok := scalar.(string)
-	if !ok {
-		return nil
-	}
-	text := strings.TrimSpace(value)
-	if _, err := time.Parse(time.RFC3339Nano, text); err == nil {
-		if common.ISODatetimeFractionDigits(text) > 9 {
-			return interfaces.NewTemporalFormatError(9)
+// bindTemporalLiteralGroup 在时间比较中解析可识别的字符串和参数，并保留它们各自的来源。
+func (binder *columnBinder) bindTemporalLiteralGroup(preferred sb.SqlNode, operands ...*sb.SqlNode) error {
+	target := binder.calendarOf(preferred)
+	hasPreferred := target.temporal()
+	hasStringLiteral := false
+	canBind := true
+	var valuesToBind []*sb.SqlNode
+	for _, operand := range operands {
+		if _, ok := temporalStringLiteral(*operand); ok {
+			hasStringLiteral = true
+			valuesToBind = append(valuesToBind, operand)
+			continue
 		}
-		// 保留已有的带时区值及其方言处理，避免把它解释为无时区日期。
+		if param, ok := (*operand).(*sb.Param); ok && param != nil && param.Value != nil {
+			valuesToBind = append(valuesToBind, operand)
+			continue
+		}
+		info := binder.calendarOf(*operand)
+		if info.kind == calendarNull {
+			continue
+		}
+		if !info.temporal() {
+			canBind = false
+			continue
+		}
+		if !target.temporal() {
+			target = info
+			continue
+		}
+		if target.kind != info.kind || !hasPreferred && target.nativeTypeKey() != info.nativeTypeKey() {
+			canBind = false
+		}
+	}
+	if !target.temporal() || !hasStringLiteral || !hasPreferred && !canBind {
 		return nil
 	}
-	if layout := localTemporalLayout(text); layout != "" {
-		if parsed, err := time.Parse(layout, text); err == nil && parsed.Year() > 0 {
-			*node = &sb.TemporalLiteral{
-				Value:      strings.Replace(text, " ", "T", 1),
-				SourceType: kind.native,
-				Original:   *node,
-			}
+	bound := make([]sb.TemporalLiteral, len(valuesToBind))
+	// 已确认时间类型时，即使整组按源库语义执行，也要验证每个可识别的值。
+	for i, operand := range valuesToBind {
+		literal, recognized, err := parseTemporalComparisonValue(*operand, target)
+		if err != nil {
+			return err
+		}
+		canBind = canBind && recognized
+		bound[i] = literal
+	}
+	if !canBind {
+		return nil
+	}
+	for i, operand := range valuesToBind {
+		*operand = &bound[i]
+	}
+	return nil
+}
+
+func parseTemporalComparisonValue(node sb.SqlNode, target calendarInfo) (sb.TemporalLiteral, bool, error) {
+	if text, ok := temporalStringLiteral(node); ok {
+		return parseTemporalString(text, target, false)
+	}
+	if target.kind == calendarDate {
+		value, recognized, err := parseCalendarParameter(node)
+		return newTemporalLiteral(value, target), recognized, err
+	}
+	value, _ := sb.ScalarValue(node)
+	var text string
+	switch value := value.(type) {
+	case string:
+		text = value
+	case time.Time:
+		text = value.Format(common.TimeLayout)
+	default:
+		return sb.TemporalLiteral{}, false, nil
+	}
+	literal, recognized, err := parseTemporalString(text, target, false)
+	literal.Inline = false
+	return literal, recognized, err
+}
+
+func temporalStringLiteral(node sb.SqlNode) (string, bool) {
+	literal, ok := node.(*sb.Literal)
+	if !ok || literal == nil {
+		return "", false
+	}
+	text, ok := literal.Value.(string)
+	return text, ok
+}
+
+func parseTemporalString(text string, target calendarInfo, explicitCast bool) (sb.TemporalLiteral, bool, error) {
+	text = strings.TrimSpace(text)
+	if target.kind == calendarTime {
+		parts := clockTextPattern.FindStringSubmatch(text)
+		if parts == nil {
+			return sb.TemporalLiteral{}, false, nil
+		}
+		fraction := len(parts[2])
+		if fraction > 9 {
+			return sb.TemporalLiteral{}, true, interfaces.NewTemporalFormatError(9)
+		}
+		// 非标准日内读数保留原值，由源库解释。
+		hourPart := parts[1]
+		if len(hourPart) != 2 || hourPart < "00" || hourPart >= "24" {
+			return sb.TemporalLiteral{}, false, nil
+		}
+		clock, err := time.Parse(time.TimeOnly, text)
+		if err != nil {
+			return sb.TemporalLiteral{}, true, interfaces.NewTemporalFormatError(9)
+		}
+		return sb.TemporalLiteral{
+			Time:           clock,
+			TimeOnly:       true,
+			FractionDigits: fraction,
+			Inline:         true,
+		}, true, nil
+	}
+	if !calendarTextPrefix.MatchString(text) {
+		return sb.TemporalLiteral{}, false, nil
+	}
+	value, recognized, err := common.ParseCalendarValue(text)
+	if err != nil {
+		if recognized {
+			return sb.TemporalLiteral{}, true, interfaces.NewTemporalFormatError(9)
+		}
+		return sb.TemporalLiteral{}, false, err
+	}
+	if !recognized {
+		return sb.TemporalLiteral{}, false, nil
+	}
+	if value.Absolute && !explicitCast {
+		// MySQL 的隐式日期比较保留字符串中的日历读数。
+		zoneStart := strings.IndexAny(text[len(time.DateTime):], "+-Z")
+		value, recognized, err = common.ParseCalendarValue(text[:len(time.DateTime)+zoneStart])
+		if err != nil {
+			return sb.TemporalLiteral{}, recognized, err
+		}
+	}
+	literal := newTemporalLiteral(value, target)
+	literal.Inline = true
+	return literal, recognized, nil
+}
+
+func parseCalendarParameter(node sb.SqlNode) (common.CalendarValue, bool, error) {
+	param, ok := node.(*sb.Param)
+	if !ok || param == nil || param.Value == nil {
+		return common.CalendarValue{}, false, nil
+	}
+	parsed, recognized, err := common.ParseCalendarValue(param.Value)
+	if err != nil && recognized {
+		return common.CalendarValue{}, true, interfaces.NewTemporalFormatError(9)
+	}
+	return parsed, recognized, err
+}
+
+func bindTemporalOperand(node *sb.SqlNode, target calendarInfo) error {
+	if target.kind == calendarTime {
+		param, ok := (*node).(*sb.Param)
+		if !ok || param == nil {
 			return nil
 		}
+		literal, recognized, err := parseTemporalComparisonValue(param, target)
+		if err != nil || !recognized {
+			return err
+		}
+		if _, clock := param.Value.(time.Time); clock {
+			*node = &literal
+		}
+		return nil
 	}
-	return interfaces.NewTemporalFormatError(9)
+	if target.kind != calendarDate {
+		return nil
+	}
+	switch operand := (*node).(type) {
+	case *sb.TemporalLiteral:
+		*node = temporalLiteralForTarget(operand, target)
+		return nil
+	case *sb.Cast:
+		switch operand.Type {
+		case sb.CastDate, sb.CastDateTime, sb.CastTimestamp:
+			if literal, ok := operand.Expr.(*sb.TemporalLiteral); ok {
+				if bound := temporalLiteralForTarget(literal, target); bound != literal {
+					cast := *operand
+					cast.Expr = bound
+					*node = &cast
+				}
+			}
+		}
+		return nil
+	}
+	parsed, recognized, err := parseCalendarParameter(*node)
+	if err != nil || !recognized {
+		return err
+	}
+	literal := newTemporalLiteral(parsed, target)
+	*node = &literal
+	return nil
+}
+
+func temporalLiteralForTarget(literal *sb.TemporalLiteral, target calendarInfo) *sb.TemporalLiteral {
+	if literal == nil || target.nativeType == "" && len(target.nativeTypes) == 0 {
+		return literal
+	}
+	bound := *literal
+	bound.TargetNativeType = target.nativeType
+	bound.TargetNativeTypes = slices.Clone(target.nativeTypes)
+	return &bound
+}
+
+func newTemporalLiteral(parsed common.CalendarValue, target calendarInfo) sb.TemporalLiteral {
+	return sb.TemporalLiteral{
+		Time:              parsed.Time,
+		DateOnly:          parsed.DateOnly,
+		FractionDigits:    parsed.FractionDigits(),
+		TargetNativeType:  target.nativeType,
+		TargetNativeTypes: slices.Clone(target.nativeTypes),
+	}
 }

@@ -21,11 +21,13 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestOpenSearchIndexReadSession(t *testing.T) {
 	for _, phase := range []string{
-		"pages", "mapped alias pages", "literal source name pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
+		"pages", "fixed date pages", "mapped alias pages", "literal source name pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
 		"missing total", "inexact raw total", "missing source", "invalid source", "missing final sort",
 		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total",
 	} {
@@ -59,6 +61,11 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 					}
 					assert.Equal(t, map[string]any{"id": "snapshot", "keep_alive": "60000ms"}, body["pit"])
 					assert.Equal(t, []any{map[string]any{"id": map[string]any{"order": "asc"}}}, body["sort"])
+					if phase == "fixed date pages" {
+						date := body["query"].(map[string]any)["range"].(map[string]any)["created"].(map[string]any)
+						assert.Equal(t, "2026-10-18T20:00:00.123456789Z", date["gte"])
+						assert.Equal(t, "2026-10-18T20:00:00.123456789Z", date["lte"])
+					}
 					if countFirst {
 						assert.Equal(t, filter, body["query"])
 						if searchNumber == 1 {
@@ -171,6 +178,13 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 					Paging: interfaces.PagingRequest{Offset: 4},
 				}
 				switch phase {
+				case "fixed date pages":
+					created := &interfaces.Property{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime}
+					resource.SchemaDefinition = append(resource.SchemaDefinition, created)
+					cfg := &interfaces.FilterCondCfg{Field: "created", Operation: filter_condition.OperationRange, Value: []any{"2026-10-18T20:00:00.123456789Z", "2026-10-18T20:00:00.123456789Z"}}
+					actual, condErr := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{"created": created})
+					require.NoError(t, condErr)
+					params.ActualFilterCond = actual
 				case "mapped alias pages":
 					resource.Category = interfaces.ResourceCategoryIndex
 					resource.SchemaDefinition = append(resource.SchemaDefinition,
@@ -240,7 +254,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				require.NotNil(t, first.TotalCount)
 				assert.EqualValues(t, 6, *first.TotalCount)
 				switch phase {
-				case "pages":
+				case "pages", "fixed date pages":
 					assert.Equal(t, []map[string]any{{"_id": "5"}}, first.Entries)
 				case "mapped alias pages":
 					assert.Equal(t, []map[string]any{{"_id": "5", "title_exact": "first"}}, first.Entries)
@@ -273,6 +287,9 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 }
 
 func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	var searches atomic.Int32
 	var closed atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,10 +298,13 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/events-alias/_search/point_in_time":
 			_, _ = io.WriteString(w, `{"pit_id":"snapshot","_shards":{"failed":0}}`)
 		case r.URL.Path == "/_search":
+			var query map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&query))
+			assert.NotContains(t, query, "fields")
 			if searches.Add(1) == 1 {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100}},"sort":[1]}]}}`)
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30"},"sort":[1]}]}}`)
 			} else {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200}},"sort":[2]}]}}`)
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00"},"sort":[2]}]}}`)
 			}
 		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
 			closed.Store(true)
@@ -299,9 +319,10 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{client: client}
 	property := &interfaces.Property{Name: "public_payload", OriginalName: "payload", Type: interfaces.DataType_Json}
+	created := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_optional_time"}}
 	resource := &interfaces.Resource{
 		SourceIdentifier: "events-alias",
-		SchemaDefinition: []*interfaces.Property{property},
+		SchemaDefinition: []*interfaces.Property{property, created},
 		SourceMetadata:   map[string]any{"object_fields": []any{"archived"}},
 	}
 	session, err := connector.OpenRawIndexRead(t.Context(), resource,
@@ -309,6 +330,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	require.NoError(t, err)
 	// 每页都使用打开会话时得到的类型。
 	property.Type = interfaces.DataType_String
+	created.Type = interfaces.DataType_String
 	delete(resource.SourceMetadata, "object_fields")
 	first, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
@@ -317,14 +339,17 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		{Name: "payload", Type: interfaces.DataType_Json},
 		{Name: "archived", Type: interfaces.DataType_Json},
 		{Name: "public_payload", Type: interfaces.DataType_String},
+		{Name: "created", Type: interfaces.DataType_Datetime},
 	}, first.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":1}`, "archived": `{"n":10}`, "public_payload": map[string]any{"n": json.Number("100")}}}, first.Entries)
+	assert.Equal(t, []map[string]any{{"payload": `{"n":1}`, "archived": `{"n":10}`, "public_payload": map[string]any{"n": json.Number("100")},
+		"created": "2026-08-13T17:30:00+08:00"}}, first.Entries)
 
 	second, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
 	assert.False(t, second.HasMore)
 	assert.ElementsMatch(t, first.Columns, second.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":2}`, "archived": `{"n":20}`, "public_payload": map[string]any{"n": json.Number("200")}}}, second.Entries)
+	assert.Equal(t, []map[string]any{{"payload": `{"n":2}`, "archived": `{"n":20}`, "public_payload": map[string]any{"n": json.Number("200")},
+		"created": "2026-08-13T17:31:00+08:00"}}, second.Entries)
 	require.NoError(t, session.Close())
 	assert.True(t, closed.Load())
 }
