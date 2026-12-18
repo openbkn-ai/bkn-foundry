@@ -281,6 +281,7 @@ async def stream_chat(
                                 # back in summarization's update; not this run's.
                                 public.remember(history)
                                 turn_messages = public.interrupted_messages(history) + turn_messages
+                                public.record([*history, *turn_messages])
                             out_of_steps = False
                             # The public surface keeps part of the time budget to
                             # close the turn with an answer; legacy callers never
@@ -294,6 +295,12 @@ async def stream_chat(
                                         {"messages": turn_messages},
                                         cfg,
                                         stream_mode=["messages", "updates"] if public else "messages",
+                                        # The thread is one blob of every message; saving it at
+                                        # each step wrote it again per model and tool call. Saved
+                                        # once on the way out, also when the deadline, the step
+                                        # limit or an error stops the loop; a process that dies
+                                        # mid-turn loses that turn.
+                                        durability="exit",
                                     ):
                                         if public:
                                             mode, payload = item
@@ -373,7 +380,11 @@ async def stream_chat(
                             if req.response_format:
                                 # Extract the structure separately after the tool loop (native first,
                                 # then the prompt fallback), under the same timeout.
-                                state = await graph.aget_state(cfg)
+                                messages = (
+                                    await public.thread_messages(graph, cfg)
+                                    if public
+                                    else (await graph.aget_state(cfg)).values["messages"]
+                                )
                                 struct_model = build_chat_model(
                                     agent.model,
                                     streaming=False,
@@ -384,7 +395,7 @@ async def stream_chat(
                                     validation_path,
                                 ) = await structured_extract_with_path(
                                     struct_model,
-                                    state.values["messages"],
+                                    messages,
                                     req.response_format,
                                     system_prompt,
                                 )

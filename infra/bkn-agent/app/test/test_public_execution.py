@@ -2011,6 +2011,217 @@ def test_empty_final_message_gets_a_closing_answer(monkeypatch):
     assert result["content"]["answer"] == "Recovered answer"
 
 
+def test_turn_whose_thread_stops_reading_back_still_answers_then_says_why(monkeypatch):
+    # On MariaDB a question's raw tool results outgrew the read that joins a
+    # thread's saved rows: the closing call's read came back cut, and a turn of
+    # 51 tool calls ended as BknAgent.Chat.Failed with nothing to show.
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.core import graph
+    from app.core.checkpoint import ThreadUnreadable
+
+    class Saver(MemorySaver):
+        """Reads back like a thread whose tool results outgrew the read."""
+
+        async def aget_tuple(self, config):
+            saved = await super().aget_tuple(config)
+            messages = saved.checkpoint["channel_values"].get("messages", []) if saved else []
+            if any(isinstance(m, ToolMessage) for m in messages):
+                raise ThreadUnreadable(config["configurable"]["thread_id"])
+            return saved
+
+    base = type(_closing_model([]))
+    seen = []
+
+    class Model(base):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super()._generate(messages, *args, **kwargs)
+
+    def call(call_id):
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": call_id}],
+        )
+
+    model = Model(responses=[call("a"), call("b"), AIMessage(content="Closing answer")])
+    saver = Saver()
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, factory, _):
+            async with factory() as session:
+                agent = await session.get(AgentRow, "studio_smart_qa")
+                agent.f_limits = {"max_turns": 1}
+                await session.commit()
+
+            async def query(kn_id: str) -> str:
+                """Read the selected network."""
+                return "42 rows"
+
+            tool = StructuredTool.from_function(
+                coroutine=query,
+                name="query",
+                metadata={"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN},
+            )
+
+            async def tools(*args, **kwargs):
+                return [tool]
+
+            @asynccontextmanager
+            async def checkpoint():
+                yield saver
+
+            monkeypatch.setattr(graph, "load_tools", tools)
+            monkeypatch.setattr(graph, "build_chat_model", lambda *args, **kwargs: model)
+            monkeypatch.setattr(graph, "open_checkpointer", checkpoint)
+            first = parse_sse((await client.post(URL, json=BODY, headers=AUTH)).text)
+            thread_id = first[0][1]["thread_id"]
+            follow_up = {**BODY, "client_request_id": "request-2", "thread_id": thread_id}
+            second = parse_sse((await client.post(URL, json=follow_up, headers=AUTH)).text)
+            return first, second, saver.get_tuple({"configurable": {"thread_id": thread_id}})
+
+    first, second, saved = asyncio.run(run())
+
+    # The closing call words the answer from the run's own copy of the thread.
+    assert first[-1][1]["status"] == "succeeded", first
+    result = next(data for event, data in first if event == "result")
+    assert result["content"]["answer"] == "Closing answer"
+    closing = "\n".join(str(m.content) for m in seen[-1])
+    assert "Question" in closing
+    assert '[Result of the tool call query {"kn_id": "network-1"}]\n42 rows' in closing
+    # Saving reads the thread first, so the answer is not saved to it.
+    saved_messages = saved.checkpoint["channel_values"]["messages"]
+    assert not any(m.content == "Closing answer" for m in saved_messages)
+    # The next turn cannot read the thread either, and says so.
+    assert second[-1][1]["status"] == "failed", second
+    error = second[-1][1]["error"]
+    assert error["code"] == "BknAgent.Thread.Unreadable"
+    assert "Start a new conversation" in error["detail"]
+
+
+def test_turn_saves_its_thread_once_not_at_every_step(monkeypatch):
+    # The thread is one blob of every message. Saved at each step, a turn of
+    # 51 tool calls wrote it about a hundred times over.
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.core import graph
+
+    def call(call_id):
+        return AIMessage(
+            content="",
+            tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": call_id}],
+        )
+
+    model = type(_closing_model([]))(responses=[call("a"), call("b"), AIMessage(content="Answer")])
+    saver = MemorySaver()
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, _, _):
+
+            async def query(kn_id: str) -> str:
+                """Read the selected network."""
+                return "42 rows"
+
+            tool = StructuredTool.from_function(
+                coroutine=query,
+                name="query",
+                metadata={"bkn_context_loader_trust_token": _MCP_RECEIPT_TRUST_TOKEN},
+            )
+
+            async def tools(*args, **kwargs):
+                return [tool]
+
+            @asynccontextmanager
+            async def checkpoint():
+                yield saver
+
+            monkeypatch.setattr(graph, "load_tools", tools)
+            monkeypatch.setattr(graph, "build_chat_model", lambda *args, **kwargs: model)
+            monkeypatch.setattr(graph, "open_checkpointer", checkpoint)
+            return parse_sse((await client.post(URL, json=BODY, headers=AUTH)).text)
+
+    events = asyncio.run(run())
+
+    assert events[-1][1]["status"] == "succeeded", events
+    thread_id = events[0][1]["thread_id"]
+    saved = saver.get_tuple({"configurable": {"thread_id": thread_id}})
+    assert [type(m).__name__ for m in saved.checkpoint["channel_values"]["messages"]] == [
+        "HumanMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+    ]
+    # One checkpoint and one copy of the message list for the whole turn.
+    assert len(list(saver.list({"configurable": {"thread_id": thread_id}}))) == 1
+    assert len([key for key in saver.blobs if key[0] == thread_id and key[2] == "messages"]) == 1
+
+
+def test_run_copy_of_the_thread_follows_summarization():
+    from langchain_core.messages import HumanMessage, RemoveMessage
+    from langgraph.graph.message import REMOVE_ALL_MESSAGES
+
+    public = PublicChat("run-1", "network-1")
+    earlier = [
+        HumanMessage(content="Earlier", id="h1"),
+        AIMessage(content="Earlier answer", id="a1"),
+    ]
+    public.remember(earlier)
+    public.record([*earlier, ("user", "Question")])
+    question = public.thread[-1]
+    updates = [
+        {
+            "TurnSummarization.before_model": {
+                "messages": [
+                    RemoveMessage(id=REMOVE_ALL_MESSAGES),
+                    HumanMessage(content="Summary of earlier", id="s1"),
+                    question,
+                ]
+            }
+        },
+        {
+            "model": {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "query", "args": {}, "id": "c1"}],
+                        id="a2",
+                    )
+                ]
+            }
+        },
+        {"tools": {"messages": [ToolMessage(content="rows", tool_call_id="c1", name="query", id="t1")]}},
+    ]
+    for update in updates:
+        list(public.updates(update))
+
+    assert [m.content for m in public.thread] == ["Summary of earlier", "Question", "", "rows"]
+
+
+def test_thread_messages_fall_back_to_the_run_copy_only_when_the_thread_is_unreadable():
+    from app.core.checkpoint import ThreadUnreadable
+
+    class Graph:
+        def __init__(self, failure=None):
+            self.failure = failure
+
+        async def aget_state(self, cfg):
+            if self.failure:
+                raise self.failure
+            return type("State", (), {"values": {"messages": ["saved"]}})()
+
+    public = PublicChat("run-1", "network-1")
+    public.record([("user", "Question")])
+
+    assert asyncio.run(public.thread_messages(Graph(), {})) == ["saved"]
+    copy = asyncio.run(public.thread_messages(Graph(ThreadUnreadable("t")), {}))
+    assert [m.content for m in copy] == ["Question"]
+    # Any other failure is not a cut read and still fails the turn.
+    with pytest.raises(RuntimeError):
+        asyncio.run(public.thread_messages(Graph(RuntimeError("down")), {}))
+
+
 def test_answer_excludes_narration_spoken_before_tool_calls(monkeypatch):
     model = _closing_model(
         [
@@ -2812,7 +3023,8 @@ def test_summarized_thread_reports_only_the_current_questions_calls(monkeypatch)
             started, finished, failed, result = report(
                 await client.post(URL, json=BODY, headers=AUTH)
             )
-            assert (started, finished, failed) == (["good", "bad"], ["good", "bad"], 1)
+            # The two calls run side by side; either can finish first.
+            assert (started, sorted(finished), failed) == (["good", "bad"], ["bad", "good"], 1)
             assert result["usage"]["total_tokens"] == 110
             assert not summary_calls
 

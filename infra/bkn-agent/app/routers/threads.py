@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import dao
 from app.auth import Account, get_account
+from app.core.checkpoint import ThreadUnreadable
 from app.core.graph import (
     claim_thread,
     delete_thread_checkpoints,
@@ -31,12 +32,16 @@ async def get_thread(
     session: AsyncSession = Depends(get_session),
 ):
     row = await _owned_row(session, thread_id, account)
+    try:
+        messages = await read_thread_messages(thread_id)
+    except ThreadUnreadable:
+        raise err(500, "BknAgent.Thread.Unreadable") from None
     return ThreadOut(
         thread_id=row.f_thread_id,
         agent_id=row.f_agent_id,
         create_time=row.f_create_time,
         update_time=row.f_update_time,
-        messages=await read_thread_messages(thread_id),
+        messages=messages,
     )
 
 
