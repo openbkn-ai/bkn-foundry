@@ -298,8 +298,10 @@ async def stream_chat(
                                         # The thread is one blob of every message; saving it at
                                         # each step wrote it again per model and tool call. Saved
                                         # once on the way out, also when the deadline, the step
-                                        # limit or an error stops the loop; a process that dies
-                                        # mid-turn loses that turn.
+                                        # limit, an error or the cancel endpoint stops the loop.
+                                        # A client disconnect cancels again while that save runs,
+                                        # and a process that dies mid-turn never reaches it: such
+                                        # a turn is not saved.
                                         durability="exit",
                                     ):
                                         if public:

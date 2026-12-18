@@ -284,6 +284,9 @@ class PublicChat:
         self.final = reply.text or None
         saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
         if saved:
+            # A structured run extracts from the thread next; when it cannot be
+            # read, from this copy, which needs the fills and the answer too.
+            self.record(saved)
             try:
                 await graph.aupdate_state(cfg, {"messages": saved})
             except ThreadUnreadable:

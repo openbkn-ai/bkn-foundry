@@ -2222,6 +2222,57 @@ def test_thread_messages_fall_back_to_the_run_copy_only_when_the_thread_is_unrea
         asyncio.run(public.thread_messages(Graph(RuntimeError("down")), {}))
 
 
+def test_closing_answer_joins_the_run_copy_when_the_thread_is_unreadable():
+    # A structured run extracts from the thread after the closing call. With the
+    # thread unreadable it reads the run's copy, which must hold the closing
+    # call's results for interrupted calls and its answer, or the extraction
+    # sends a tool call with no result and the model rejects it.
+    from types import SimpleNamespace
+
+    from app.core.agent_settings import shared_limits
+    from app.core.checkpoint import ThreadUnreadable
+
+    class Graph:
+        async def aget_state(self, cfg):
+            raise ThreadUnreadable("thread-1")
+
+        async def aupdate_state(self, cfg, values):
+            raise ThreadUnreadable("thread-1")
+
+    public = PublicChat("run-1", "network-1")
+    public.record(
+        [
+            ("user", "Question"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "query", "args": {"kn_id": "network-1"}, "id": "cut"}],
+            ),
+        ]
+    )
+
+    async def run():
+        async for _ in public.finalize(
+            Graph(),
+            {},
+            _closing_model([AIMessage(content="Closing answer")]),
+            "System",
+            shared_limits(SimpleNamespace(limits=None)),
+        ):
+            pass
+        return await public.thread_messages(Graph(), {})
+
+    copy = asyncio.run(run())
+
+    assert [type(m).__name__ for m in copy] == [
+        "HumanMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+    ]
+    assert copy[2].tool_call_id == "cut"
+    assert copy[-1].content == "Closing answer"
+
+
 def test_answer_excludes_narration_spoken_before_tool_calls(monkeypatch):
     model = _closing_model(
         [
