@@ -85,6 +85,51 @@ func TestOpenResourceTableCursor(t *testing.T) {
 	})
 }
 
+func TestIsStructuredResourceCursor(t *testing.T) {
+	previousManager := rawQueryCursorSessions
+	manager := newCursorSessionManager(10, 9)
+	rawQueryCursorSessions = manager
+	t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+
+	ctx := cursorTestContext(t.Context(), "account-1")
+	view := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "view-1"},
+		Category:       interfaces.ResourceCategoryLogicalView,
+		CatalogID:      "catalog-1",
+	}
+	owner := cursorTestAccount("account-1")
+	structured, err := manager.createResourceData(owner, view,
+		&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
+	require.NoError(t, err)
+	sql, err := manager.create(owner, view.CatalogID, []string{view.ID}, 1, 0, 60)
+	require.NoError(t, err)
+	sql.Lock()
+	sql.ResourceDataResourceID = view.ID
+	sql.Unlock()
+
+	otherAccount := cursorTestContext(t.Context(), "account-2")
+	otherAccountType := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY,
+		interfaces.AccountInfo{ID: owner.ID, Type: "app"})
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		resourceID string
+		token      string
+		want       bool
+	}{
+		{name: "matching structured cursor", ctx: ctx, resourceID: view.ID, token: structured.ID, want: true},
+		{name: "SQL session for the same view", ctx: ctx, resourceID: view.ID, token: sql.ID},
+		{name: "different account", ctx: otherAccount, resourceID: view.ID, token: structured.ID},
+		{name: "same account ID and different type", ctx: otherAccountType, resourceID: view.ID, token: structured.ID},
+		{name: "different resource", ctx: ctx, resourceID: "view-2", token: structured.ID},
+		{name: "unknown cursor", ctx: ctx, resourceID: view.ID, token: "missing-cursor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, IsStructuredResourceCursor(tc.ctx, tc.resourceID, tc.token))
+		})
+	}
+}
+
 func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 	t.Run("busy cursor can be retried after a failure before source consumption", func(t *testing.T) {
 		previousManager := rawQueryCursorSessions
