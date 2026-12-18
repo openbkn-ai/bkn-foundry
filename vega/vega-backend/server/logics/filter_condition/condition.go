@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
@@ -272,7 +273,7 @@ func OptimizeSingleValueIn(operation, valueFrom string, value any) (string, any)
 		return operation, value
 	}
 	switch values[0].(type) {
-	case bool, string, json.Number, time.Time,
+	case bool, string, json.Number, time.Time, common.CalendarValue,
 		int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return OperationEqual, values[0]
 	default:

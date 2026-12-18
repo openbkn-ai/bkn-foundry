@@ -325,8 +325,11 @@ paths:
             usage, result, terminal. reasoning carries the model''s streamed thinking
             when it provides any; it is never part of the answer. Each event carries
             run_id and sequence. result.content.answer is the last assistant message;
-            text streamed before tool calls is progress, not the answer. result.content.interaction_id
-            is present only when Context Loader opened a lifecycle-issued Interaction;
+            text streamed before tool calls is progress, not the answer. A built-in
+            provider may check that message against what the run found; when a figure
+            disagrees it is rewritten once without tools, and the rewrite, which is
+            not streamed as tokens, is the answer. result.content.interaction_id is
+            present only when Context Loader opened a lifecycle-issued Interaction;
             GET and replay retain the same reference. result.content.citations lists
             the source-text blocks (instances of an object type tagged bkn_source_text)
             that this run''s search_instance or query_object_instance returned and

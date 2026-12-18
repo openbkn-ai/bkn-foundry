@@ -111,7 +111,9 @@ paths:
             BknBackend.Cypher.ReadBudgetExceeded (the evidence a collect(...) query reads
             reaches 10000 rows; add conditions or lower LIMIT).
             error_details carries the compiler's message, with a line and column where the
-            construct appears.
+            construct appears. A date comparison refused by the data source may instead have
+            metadata.reason set to invalid_temporal_format. The details give the expected formats
+            and the global maximum of nine fractional digits.
           content:
             application/json:
               schema:
@@ -191,9 +193,15 @@ components:
             comparison against null never matches. A parameter used as
             IN $name takes an array of scalars of one kind (integers and floats both count as
             numbers), with no null and at most 500 elements; an empty array matches nothing, as
-            IN [] does. A string compared with a date, datetime or timestamp property has to be
-            a date, such as 2026-08-13 or 2026-08-13T09:30:00 (an RFC 3339 offset is accepted);
-            any other string is refused with 400 rather than read as some instant. Several long lists in
+            IN [] does. Date inputs accept YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss, integer Unix
+            milliseconds, and timestamps with RFC 3339 offsets.
+            The Cypher planner normalizes date inputs in the service time zone (UTC by default).
+            It converts offset times and Unix timestamps to that zone,
+            interprets values without an offset there, and treats a date alone as midnight.
+            Local date-times during daylight saving transitions use the Go standard library's interpretation.
+            Dates may have 1 to 9 fractional digits.
+            A space may separate the date and time, and surrounding whitespace is allowed. Compact date
+            strings such as 20260813 are refused. SQL data sources apply their own comparison and precision rules. Several long lists in
             one query can still be refused with 400 as too large; split them across queries.
           example:
             region: "eu"
@@ -455,7 +463,10 @@ components:
             $ref: "#/components/schemas/CypherQueryColumn"
         entries:
           type: array
-          description: "Result rows, keyed by column name. A node is a CypherObjectValue, a relationship a CypherRelationValue, collect(...) a list and {k: x} an object."
+          description: |
+            Result rows, keyed by column name. A node is a CypherObjectValue, a relationship a CypherRelationValue,
+            collect(...) a list and {k: x} an object. Date-time and timestamp values formatted by Vega are RFC 3339
+            strings in the deployment time zone (UTC by default).
           items:
             type: object
             additionalProperties: true

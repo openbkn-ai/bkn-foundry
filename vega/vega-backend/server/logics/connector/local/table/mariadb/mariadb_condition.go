@@ -7,10 +7,7 @@
 package mariadb
 
 import (
-	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -511,21 +508,25 @@ func sqlConditionValue(field *interfaces.Property, value any) (sb.SqlNode, error
 	if field == nil || !interfaces.DataType_IsDate(field.Type) {
 		return &sb.Param{Value: value}, nil
 	}
+	if interfaces.DataType_HasDatePart(field.Type) {
+		if operand, recognized, err := filter_condition.CalendarSQLValue(value); recognized || err != nil {
+			return operand, err
+		}
+	}
+	parsed, err := filter_condition.ParseTemporalValue(field.Type, value)
+	if err != nil {
+		return nil, err
+	}
 	if field.Type != interfaces.DataType_Timestamp {
-		parsed, err := filter_condition.ParseTemporalValue(field.Type, value, common.ServerTimeZone())
-		if err != nil {
-			return nil, err
+		if datetime, ok := parsed.(time.Time); ok {
+			return &sb.TemporalLiteral{Time: datetime}, nil
 		}
 		return &sb.Param{Value: parsed}, nil
 	}
-	if err := validateDateValue(field, value); err != nil {
-		return nil, err
+	if operand, recognized, err := filter_condition.CalendarSQLValue(parsed); recognized || err != nil {
+		return operand, err
 	}
-	normalized := normalizeTimestampValue(value)
-	if _, native := normalized.(time.Time); native {
-		return &sb.Param{Value: normalized}, nil
-	}
-	return &sb.Function{Name: "FROM_UNIXTIME", Args: []sb.SqlNode{&sb.Arithmetic{Left: &sb.Param{Value: normalized}, Op: sb.Divide, Right: &sb.Literal{Value: 1000}}}}, nil
+	return &sb.Function{Name: "FROM_UNIXTIME", Args: []sb.SqlNode{&sb.Arithmetic{Left: &sb.Param{Value: parsed}, Op: sb.Divide, Right: &sb.Literal{Value: 1000}}}}, nil
 }
 
 func sqlSetCondition(expr sb.SqlNode, field *interfaces.Property, values []any, negated bool) (sb.SqlNode, error) {
@@ -608,83 +609,6 @@ func sqlDateFormat(expr sb.SqlNode, format string) sb.SqlNode {
 // isNumericBoolean recognizes integer-mapped TINYINT(1) fields for Boolean predicates.
 func isNumericBoolean(field *interfaces.Property) bool {
 	return field.Type == interfaces.DataType_Integer && strings.EqualFold(strings.TrimSpace(field.OriginalType), "tinyint(1)")
-}
-
-// normalizeTimestampValue converts numeric epoch milliseconds and RFC3339 text for SQL binding.
-// time.Time values and other representations are preserved.
-func normalizeTimestampValue(value any) any {
-	switch v := value.(type) {
-	case json.Number:
-		if integer, err := v.Int64(); err == nil {
-			return integer
-		}
-		if number, err := v.Float64(); err == nil {
-			return int64(number)
-		}
-		return value
-	case float64:
-		return int64(v)
-	case float32:
-		return int64(v)
-	case int:
-		return int64(v)
-	case int32:
-		return int64(v)
-	case uint:
-		if uint64(v) > math.MaxInt64 {
-			return v
-		}
-		return int64(v)
-	case uint32:
-		return int64(v)
-	case time.Time:
-		return v
-	case string:
-		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v)); err == nil {
-			return parsed
-		}
-		return value
-	default:
-		return value
-	}
-}
-
-// validateDateValue checks supported date and time value representations.
-// TIME requires a string; other date types accept epoch milliseconds, RFC3339 text, or time.Time.
-func validateDateValue(field *interfaces.Property, value any) error {
-	if field.Type == interfaces.DataType_Date || field.Type == interfaces.DataType_Time {
-		_, err := filter_condition.ParseTemporalValue(field.Type, value, common.ServerTimeZone())
-		return err
-	}
-
-	if value == nil {
-		return nil
-	}
-
-	switch value := value.(type) {
-	case json.Number:
-		if _, err := value.Float64(); err != nil {
-			return fmt.Errorf("MariaDB date field %q requires epoch milliseconds, got %q", field.Name, value)
-		}
-		return nil
-	case string:
-		trimmed := strings.TrimSpace(value)
-		if _, err := strconv.ParseFloat(trimmed, 64); err == nil {
-			return nil
-		}
-		if _, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-			return nil
-		}
-		return fmt.Errorf("MariaDB date field %q requires epoch milliseconds, got %q", field.Name, value)
-	case time.Time:
-		return nil
-	case float32, float64,
-		int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64:
-		return nil
-	default:
-		return fmt.Errorf("MariaDB date field %q requires epoch milliseconds, got %T", field.Name, value)
-	}
 }
 
 // calendarUnit allows MariaDB base interval units to enter SQL syntax.

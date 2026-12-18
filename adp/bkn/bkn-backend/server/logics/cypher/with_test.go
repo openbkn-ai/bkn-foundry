@@ -301,11 +301,11 @@ func TestWithRefuses(t *testing.T) {
 		want  string
 	}{
 		{"MATCH (o:Order) WITH DISTINCT o.region AS r RETURN r", "WITH DISTINCT"},
-		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > 5 RETURN r",
-			"comparing a number with a value that is not one"},
+		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > 5.5 RETURN r",
+			"is not a date"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > 'soon' RETURN r", "\"soon\" is not a date"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.amount) AS top WHERE top > date('2024-01-01') RETURN r",
-			"comparing a computed number"},
+			"holds integer rather than dates"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.rush) AS any WHERE any > 0 RETURN r", "which is boolean"},
 		{"MATCH (o:Order) WITH o.region AS r, sum(o.placed_at) AS s WHERE s > '2024-01-01' RETURN r", "arithmetic takes numbers"},
 

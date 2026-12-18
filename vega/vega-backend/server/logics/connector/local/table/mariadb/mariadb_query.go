@@ -84,6 +84,10 @@ func (*MariaDBConnector) ClassifyQueryError(err error) error {
 			return interfaces.NewSourceRelationNotFoundError(err)
 		case 1054: // ER_BAD_FIELD_ERROR
 			return interfaces.NewDriverUnknownColumnError(interfaces.MySQLUnknownColumn(driverErr.Message), err)
+		case 1299: // ER_WARN_INVALID_TIMESTAMP
+			failure := interfaces.NewTemporalFormatError(9)
+			failure.Cause = err
+			return failure
 		case 1052, 1055, 1056, 1060, 1064, 1111, 1140, 1210, 1221,
 			1222, 1241, 1271, 1473, 1582, 1583, 1584, 3028, 3029, 3065:
 			// 歧义/重复列、语法、分组、集合列数/嵌套/字符排序规则、函数参数和排序错误；不将连接或资源失效归为输入错误。
@@ -432,7 +436,11 @@ func (c *MariaDBConnector) openReadSession(ctx context.Context, query, count *sb
 func readStatement(query *sb.SelectBuilder) (table.SQLStatement, error) {
 	text, args, err := ToSql(query)
 	if err != nil {
-		failure := interfaces.NewConditionBuildError("SQL expression is not supported by MySQL")
+		var failure *interfaces.ConditionBuildError
+		if errors.As(err, &failure) {
+			return table.SQLStatement{}, err
+		}
+		failure = interfaces.NewConditionBuildError("SQL expression is not supported by MySQL")
 		failure.Cause = err
 		return table.SQLStatement{}, failure
 	}
@@ -481,6 +489,10 @@ func render(node sb.SqlNode) (string, []any, error) {
 	case *sb.Literal:
 		if n != nil {
 			return literalSQL(n.Value)
+		}
+	case *sb.TemporalLiteral:
+		if n != nil {
+			return temporalLiteralSQL(n)
 		}
 	case *sb.Param:
 		if n != nil {

@@ -240,12 +240,7 @@ func (c *OpenSearchConnector) ValidateFilterability(resource *interfaces.Resourc
 	if err != nil {
 		return err
 	}
-	// 仅展开真实 mapping 中的 multi-field，不从 Schema 构造缺失字段或 alias 目标。
-	for name, field := range fields {
-		for _, sub := range field.SubFields {
-			fields[name+"."+sub.Name] = interfaces.IndexFieldMeta{Name: name + "." + sub.Name, Type: sub.Type, Attributes: sub.Attributes}
-		}
-	}
+	addIndexSubFields(fields)
 	for _, property := range resource.SchemaDefinition {
 		if property.Filterable == nil || !*property.Filterable {
 			continue
@@ -271,6 +266,20 @@ func (c *OpenSearchConnector) ValidateFilterability(resource *interfaces.Resourc
 		}
 	}
 	return nil
+}
+
+// addIndexSubFields 展开已加载 mapping 中的子字段，供别名等路径直接查找。
+func addIndexSubFields(fields map[string]interfaces.IndexFieldMeta) {
+	for name, field := range fields {
+		for _, sub := range field.SubFields {
+			path := name + "." + sub.Name
+			fields[path] = interfaces.IndexFieldMeta{
+				Name:       path,
+				Type:       sub.Type,
+				Attributes: sub.Attributes,
+			}
+		}
+	}
 }
 
 func stringValue(value *string) string {

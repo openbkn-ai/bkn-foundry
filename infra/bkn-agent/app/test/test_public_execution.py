@@ -1833,6 +1833,8 @@ async def _run_closing_turn(
     tool_name="query",
     runs=None,
     build=None,
+    agent_tools=None,
+    saver=None,
 ):
     from langgraph.checkpoint.memory import MemorySaver
 
@@ -1842,6 +1844,8 @@ async def _run_closing_turn(
         async with factory() as session:
             agent = await session.get(AgentRow, "studio_smart_qa")
             agent.f_limits = limits
+            if agent_tools is not None:
+                agent.f_tools = agent_tools
             await session.commit()
 
         async def query(kn_id: str) -> str:
@@ -1860,7 +1864,7 @@ async def _run_closing_turn(
         async def tools(*args, **kwargs):
             return [tool]
 
-        saver = MemorySaver()
+        saver = saver or MemorySaver()
 
         @asynccontextmanager
         async def checkpoint():
@@ -2271,6 +2275,197 @@ def test_closing_answer_joins_the_run_copy_when_the_thread_is_unreadable():
     ]
     assert copy[2].tool_call_id == "cut"
     assert copy[-1].content == "Closing answer"
+
+
+@pytest.fixture
+def reviewing_provider():
+    """A built-in provider whose check calls any answer saying 8 cases wrong:
+    the run found 10. It records every answer it checks."""
+    from pydantic import BaseModel
+
+    from app.core import builtin_tools
+
+    class Context(BaseModel):
+        pass
+
+    def review(run, question, answer):
+        run.state.setdefault("checked", []).append(answer)
+        if "unreadable" in answer:
+            raise RuntimeError("check failed")
+        return "The answer says 8 cases; the canvas shows 10 cases." if "8 cases" in answer else None
+
+    provider = builtin_tools.Provider(
+        name="test_review",
+        tool_names=frozenset(),
+        context_key="canvas",
+        context_model=Context,
+        factory=lambda run: [],
+        result_key="canvas_result",
+        result=lambda run: {"checked": run.state.get("checked", [])},
+        review=review,
+    )
+    builtin_tools.register(provider)
+    try:
+        yield provider
+    finally:
+        builtin_tools.unregister(provider.name)
+        builtin_tools.set_current(None)
+
+
+_REVIEWED = [{"type": "builtin", "provider": "test_review"}]
+
+
+def _review_turn(monkeypatch, answer, rewrite, **kwargs):
+    """One turn answered by the loop model, any rewrite by the tool-free model."""
+    base = type(_closing_model([]))
+    rewrites = []
+
+    class Rewriter(base):
+        def _generate(self, messages, *args, **kwargs):
+            rewrites.append(messages)
+            return super()._generate(messages, *args, **kwargs)
+
+    loop = _closing_model([AIMessage(content=answer)])
+    closing = Rewriter(responses=[AIMessage(content=rewrite)])
+
+    def build(*args, **kwargs):
+        return closing if kwargs.get("thinking") == "disabled" else loop
+
+    events, messages = asyncio.run(
+        _run_closing_turn(monkeypatch, loop, None, build=build, agent_tools=_REVIEWED, **kwargs)
+    )
+    return events, messages, rewrites
+
+
+def test_a_figure_the_check_disputes_is_rewritten_once(monkeypatch, reviewing_provider):
+    events, messages, rewrites = _review_turn(
+        monkeypatch, "There are 8 cases.", "There are 10 cases."
+    )
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "There are 10 cases."
+    # The rewrite is checked too, and the provider's result sees that last check.
+    assert result["canvas_result"] == {"checked": ["There are 8 cases.", "There are 10 cases."]}
+    # One tool-free call, told what disagrees, rewrites the answer it sees.
+    assert len(rewrites) == 1
+    assert "the canvas shows 10 cases" in rewrites[0][-1].content
+    assert any(m.content == "There are 8 cases." for m in rewrites[0] if isinstance(m, AIMessage))
+    # The rewrite is not streamed: tokens carried the answer as it was written.
+    tokens = "".join(data["content"] for event, data in events if event == "token")
+    assert tokens == "There are 8 cases."
+    # The thread keeps the rewrite in the answer's place for the next turn.
+    answers = [m.content for m in messages if isinstance(m, AIMessage)]
+    assert answers == ["There are 10 cases."]
+
+
+def test_a_disputed_answer_is_rewritten_when_the_thread_is_unreadable(
+    monkeypatch, reviewing_provider
+):
+    # The rewrite reads the answer from the run's copy when the saved thread no
+    # longer reads back; the rewrite stands, though it cannot be saved.
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.core.checkpoint import ThreadUnreadable
+
+    class Saver(MemorySaver):
+        async def aget_tuple(self, config):
+            saved = await super().aget_tuple(config)
+            messages = saved.checkpoint["channel_values"].get("messages", []) if saved else []
+            if any(isinstance(m, AIMessage) for m in messages):
+                raise ThreadUnreadable(config["configurable"]["thread_id"])
+            return saved
+
+    events, messages, rewrites = _review_turn(
+        monkeypatch, "There are 8 cases.", "There are 10 cases.", saver=Saver()
+    )
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "There are 10 cases."
+    assert len(rewrites) == 1
+    assert any(m.content == "There are 8 cases." for m in rewrites[0] if isinstance(m, AIMessage))
+    # Not saved: the thread still holds the answer as first written.
+    assert [m.content for m in messages if isinstance(m, AIMessage)] == ["There are 8 cases."]
+
+
+def test_a_rewrite_that_still_disagrees_is_not_rewritten_again(monkeypatch, reviewing_provider):
+    events, _, rewrites = _review_turn(
+        monkeypatch, "There are 8 cases.", "Still 8 cases."
+    )
+
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "Still 8 cases."
+    assert len(rewrites) == 1
+    assert result["canvas_result"]["checked"] == ["There are 8 cases.", "Still 8 cases."]
+
+
+@pytest.mark.parametrize("rewrite", ["", "<\uff5c\uff5cDSML\uff5ctool_calls>"])
+def test_a_rewrite_without_words_keeps_the_answer(monkeypatch, reviewing_provider, rewrite):
+    events, messages, rewrites = _review_turn(monkeypatch, "There are 8 cases.", rewrite)
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert len(rewrites) == 1
+    assert result["answer"] == "There are 8 cases."
+    # The last check saw the answer the run returns.
+    assert result["canvas_result"]["checked"] == ["There are 8 cases."]
+    assert [m.content for m in messages if isinstance(m, AIMessage)] == ["There are 8 cases."]
+
+
+def test_an_answer_the_check_accepts_is_returned_as_written(monkeypatch, reviewing_provider):
+    events, _, rewrites = _review_turn(monkeypatch, "There are 10 cases.", "unused")
+
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "There are 10 cases."
+    assert result["canvas_result"]["checked"] == ["There are 10 cases."]
+    assert rewrites == []
+
+
+def test_no_rewrite_without_time_left_for_it(monkeypatch, reviewing_provider):
+    from app.core import graph
+
+    # More time to keep for after the rewrite than the run has.
+    monkeypatch.setattr(graph, "_AFTER_REVIEW_S", 10_000.0)
+    events, _, rewrites = _review_turn(monkeypatch, "There are 8 cases.", "There are 10 cases.")
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "There are 8 cases."
+    assert rewrites == []
+
+
+def test_a_rewrite_out_of_time_keeps_the_answer(monkeypatch, reviewing_provider):
+    from app.core import public_chat
+
+    started = []
+
+    async def slow(*args, **kwargs):
+        started.append(1)
+        await asyncio.sleep(60)
+
+    # The run's own timeout is far off; only the rewrite's share runs out.
+    monkeypatch.setattr(public_chat.PublicChat, "revise", slow)
+    monkeypatch.setattr(public_chat, "_REVIEW_MIN_S", 0.0)
+    from app.core import graph
+
+    monkeypatch.setattr(graph, "_AFTER_REVIEW_S", graph.config.DEFAULT_TIMEOUT_S - 1.0)
+    events, _, _ = _review_turn(monkeypatch, "There are 8 cases.", "unused")
+
+    assert started == [1]
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == "There are 8 cases."
+
+
+def test_a_check_that_fails_leaves_the_answer(monkeypatch, reviewing_provider):
+    answer = "There are 8 cases, in an unreadable table."
+    events, _, rewrites = _review_turn(monkeypatch, answer, "There are 10 cases.")
+
+    assert events[-1][1]["status"] == "succeeded", events
+    result = next(data for event, data in events if event == "result")["content"]
+    assert result["answer"] == answer
+    assert rewrites == []
 
 
 def test_answer_excludes_narration_spoken_before_tool_calls(monkeypatch):

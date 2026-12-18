@@ -39,6 +39,10 @@ logger = logging.getLogger("bkn-agent.chat")
 
 _busy_threads: set[str] = set()
 
+# Kept from an answer's rewrite for the evidence and Context Loader calls that
+# run before done, inside the same overall timeout.
+_AFTER_REVIEW_S = 10.0
+
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -272,7 +276,7 @@ async def stream_chat(
                         "recursion_limit": max_turns * 3 + 2 if public else max_turns * 2 + 1,
                     }
                     try:
-                        async with asyncio.timeout(timeout_s):
+                        async with asyncio.timeout(timeout_s) as run_deadline:
                             turn_messages = [("user", req.message)]
                             if public:
                                 state = await graph.aget_state(cfg)
@@ -375,6 +379,24 @@ async def stream_chat(
                                 # A structured run reads its result from the history.
                                 if not public.final and not req.response_format:
                                     raise NoAnswer()
+                            if public and not req.response_format:
+                                # A built-in provider may check the answer against
+                                # what the run found; a figure that disagrees has it
+                                # rewritten once, in the time left after what still
+                                # has to run before done.
+                                await public.review(
+                                    graph,
+                                    cfg,
+                                    lambda: build_chat_model(
+                                        agent.model, max_output_tokens=max_out, thinking="disabled"
+                                    ),
+                                    system_prompt,
+                                    shared_limits(agent),
+                                    req.message,
+                                    run_deadline.when()
+                                    - asyncio.get_running_loop().time()
+                                    - _AFTER_REVIEW_S,
+                                )
                             if public:
                                 # Evidence and the lifecycle receipt record the
                                 # answer, not the narration streamed before tools.

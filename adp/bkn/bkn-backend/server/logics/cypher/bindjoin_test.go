@@ -288,9 +288,9 @@ func bindJoinSchema(t *testing.T) *Schema {
 func bindJoinData() map[string][]map[string]any {
 	return map[string][]map[string]any{
 		"res_order": {
-			{"f_id": 1, "f_prev": nil, "f_cust": "c1", "f_region": "east", "f_amount": 50, "f_placed": "2024-01-01T00:00:00Z"},
-			{"f_id": 2, "f_prev": 1, "f_cust": "c1", "f_region": "west", "f_amount": 70, "f_placed": "2024-01-31T23:59:59Z"},
-			{"f_id": 3, "f_prev": 2, "f_cust": "c2", "f_region": "east", "f_amount": 20, "f_placed": "2024-02-01T00:00:00Z"},
+			{"f_id": 1, "f_prev": nil, "f_cust": "c1", "f_region": "east", "f_amount": 50, "f_placed": "2024-01-01T00:00:00"},
+			{"f_id": 2, "f_prev": 1, "f_cust": "c1", "f_region": "west", "f_amount": 70, "f_placed": "2024-01-31T23:59:59"},
+			{"f_id": 3, "f_prev": 2, "f_cust": "c2", "f_region": "east", "f_amount": 20, "f_placed": "2024-02-01T00:00:00"},
 			{"f_id": 4, "f_prev": nil, "f_cust": "c2", "f_region": nil, "f_amount": nil, "f_placed": nil},
 		},
 		"res_customer": {
@@ -591,7 +591,7 @@ func TestPushFilter(t *testing.T) {
 		{name: "never under not is always", predicate: PlanNegation{Operand: PlanNever{}}, constant: &alwaysTrue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pushed, ok := pushFilter(tc.predicate)
+			pushed, ok := pushFilter(tc.predicate, nil)
 			if tc.refused {
 				if ok {
 					t.Fatalf("pushed %v, want it left to the executor", pushed)
@@ -940,7 +940,7 @@ func TestBindJoinContainsMatchesLiterally(t *testing.T) {
 			t.Fatalf("%s: rows = %v, want %v", query, rows, want)
 		}
 	}
-	pushed, _ := pushFilter(PlanStringMatch{Column: "f", Operator: Contains, Value: `50%\x`})
+	pushed, _ := pushFilter(PlanStringMatch{Column: "f", Operator: Contains, Value: `50%\x`}, nil)
 	if got := pushed.condition["value"]; got != `%50\%\\x%` {
 		t.Fatalf("like value = %q", got)
 	}
@@ -967,7 +967,7 @@ func TestLikePushdownKeepsCypherTextSeparateFromStoredPatterns(t *testing.T) {
 		{"negated stored pattern", PlanNegation{Operand: PlanStringMatch{Column: "name", Operator: LikePattern, Value: "苹果"}}, "not_like", "苹果"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pushed, ok := pushFilter(tc.predicate)
+			pushed, ok := pushFilter(tc.predicate, nil)
 			if !ok || pushed.condition["operation"] != tc.operation || pushed.condition["value"] != tc.value {
 				t.Fatalf("pushFilter = %+v, %v; want %s %q", pushed, ok, tc.operation, tc.value)
 			}
@@ -980,7 +980,7 @@ func TestLikePushdownKeepsCypherTextSeparateFromStoredPatterns(t *testing.T) {
 				if negated {
 					predicate = PlanNegation{Operand: predicate}
 				}
-				pushed, ok := pushFilter(predicate)
+				pushed, ok := pushFilter(predicate, nil)
 				if ok != (operator != EndsWith) {
 					t.Fatalf("%s changed its existing pushdown capability", operator)
 				}
@@ -1033,7 +1033,7 @@ func TestPushFilterNestsLargeJunctions(t *testing.T) {
 	for i := range operands {
 		operands[i] = PlanCondition{Column: "f", Operator: "=", Value: Literal{Kind: LiteralInteger, Integer: int64(i)}}
 	}
-	pushed, ok := pushFilter(PlanLogical{Operator: "OR", Operands: operands})
+	pushed, ok := pushFilter(PlanLogical{Operator: "OR", Operands: operands}, nil)
 	if !ok {
 		t.Fatal("not pushed")
 	}
@@ -1058,9 +1058,8 @@ func TestPushFilterNestsLargeJunctions(t *testing.T) {
 	}
 }
 
-// #2203 review: a date property is compared by wall-clock time in the
-// executor, never pushed, since vega-backend only takes epoch milliseconds or
-// RFC 3339 for one and converts them in its session's zone.
+// Ordinary date filters remain in memory so bind join compares calendar values
+// at their full precision regardless of the resource's selected read path.
 func TestBindJoinComparesDatesByWallClock(t *testing.T) {
 	rows, api := mustRunFake(t, "MATCH (o:Order) WHERE o.placed_at >= '2024-01-01' AND o.placed_at < '2024-02-01' "+
 		"AND o.region IN ['east', 'west'] RETURN o.id ORDER BY o.id", nil)

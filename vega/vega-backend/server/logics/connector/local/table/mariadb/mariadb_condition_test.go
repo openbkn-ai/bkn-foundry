@@ -18,9 +18,13 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestMariaDBConnectorConvertFilterConditionEqual(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("decimal key predicates bind exact signed integer arguments", func(t *testing.T) {
 		const key int64 = 9007199254740993
 		field := &interfaces.Property{Name: "id", Type: interfaces.DataType_Decimal, OriginalType: "decimal(18,0)"}
@@ -49,10 +53,10 @@ func TestMariaDBConnectorConvertFilterConditionEqual(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "==", float64(1785295334428))
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` = ?)" {
+		if sql != "(`created_at` = CAST(? AS DATETIME(6)))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 1 || args[0] != time.UnixMilli(1785295334428).UTC() {
+		if len(args) != 1 || args[0] != mustCalendarTime(t, "2026-07-29 03:22:14.428") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
@@ -60,18 +64,17 @@ func TestMariaDBConnectorConvertFilterConditionEqual(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "==", "1785295334428")
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` = ?)" {
+		if sql != "(`created_at` = CAST(? AS DATETIME(6)))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 1 || args[0] != time.UnixMilli(1785295334428).UTC() {
+		if len(args) != 1 || args[0] != mustCalendarTime(t, "2026-07-29 03:22:14.428") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
 	t.Run("accept complete datetime without numeric coercion", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
 		sql, args := toSQL(t, &MariaDBConnector{}, mustNewCond(t, "created_at", "==", "2026-01-01 00:00:00"))
-		assert.Equal(t, "(`created_at` = ?)", sql)
-		assert.Equal(t, []any{time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, args)
+		assert.Equal(t, "(`created_at` = CAST(? AS DATETIME(6)))", sql)
+		assert.Equal(t, []any{mustCalendarTime(t, "2026-01-01 00:00:00")}, args)
 	})
 	t.Run("convert equal field to field", func(t *testing.T) {
 		c := &MariaDBConnector{}
@@ -110,6 +113,9 @@ func TestMariaDBConnectorConvertFilterConditionEqual(t *testing.T) {
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionNotEqual(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert not equal", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "name", "!=", "bob")
@@ -125,10 +131,10 @@ func TestMariaDBConnectorConvertFilterConditionNotEqual(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "!=", float64(1785295334428))
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` <> ?)" {
+		if sql != "(`created_at` <> CAST(? AS DATETIME(6)))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 1 || args[0] != time.UnixMilli(1785295334428).UTC() {
+		if len(args) != 1 || args[0] != mustCalendarTime(t, "2026-07-29 03:22:14.428") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
@@ -147,6 +153,9 @@ func TestMariaDBConnectorConvertFilterConditionGt(t *testing.T) {
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionGte(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert gte", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "age", ">=", 18)
@@ -159,10 +168,10 @@ func TestMariaDBConnectorConvertFilterConditionGte(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", ">=", json.Number("1710000000000"))
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` >= ?)" {
+		if sql != "(`created_at` >= CAST(? AS DATETIME(6)))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 1 || args[0] != time.UnixMilli(1710000000000).UTC() {
+		if len(args) != 1 || args[0] != mustCalendarTime(t, "2024-03-09 16:00:00") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
@@ -188,6 +197,9 @@ func TestMariaDBConnectorConvertFilterConditionLte(t *testing.T) {
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionIn(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("singleton uses equality with the original integer", func(t *testing.T) {
 		value := json.Number("9007199254740993")
 		condition := mustNewCond(t, "age", "in", []any{value})
@@ -211,15 +223,18 @@ func TestMariaDBConnectorConvertFilterConditionIn(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "in", []any{1785295334428, 1785381734428})
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` IN (?, ?))" {
+		if sql != "(`created_at` IN (CAST(? AS DATETIME(6)), CAST(? AS DATETIME(6))))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 2 || args[0] != time.UnixMilli(1785295334428).UTC() || args[1] != time.UnixMilli(1785381734428).UTC() {
+		if len(args) != 2 || args[0] != mustCalendarTime(t, "2026-07-29 03:22:14.428") || args[1] != mustCalendarTime(t, "2026-07-30 03:22:14.428") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionNotIn(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert not in", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "name", "not_in", []any{"alice"})
@@ -232,13 +247,36 @@ func TestMariaDBConnectorConvertFilterConditionNotIn(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "not_in", []any{1785295334428, 1785381734428})
 		sql, args := toSQL(t, c, cond)
-		if sql != "(`created_at` NOT IN (?, ?))" {
+		if sql != "(`created_at` NOT IN (CAST(? AS DATETIME(6)), CAST(? AS DATETIME(6))))" {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 2 || args[0] != time.UnixMilli(1785295334428).UTC() || args[1] != time.UnixMilli(1785381734428).UTC() {
+		if len(args) != 2 || args[0] != mustCalendarTime(t, "2026-07-29 03:22:14.428") || args[1] != mustCalendarTime(t, "2026-07-30 03:22:14.428") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
+}
+
+func TestMariaDBDateComparisonRejectsRelativeLiteral(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone, native, logical string
+	}{
+		{"UTC datetime", "UTC", "datetime(3)", interfaces.DataType_Datetime},
+		{"local date", "Asia/Shanghai", "date", interfaces.DataType_Date},
+		{"native timestamp", "Asia/Shanghai", "timestamp(3)", interfaces.DataType_Timestamp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !testutil.RunInTimeZone(t, tc.zone) {
+				return
+			}
+			fields := testFieldsMap()
+			fields["created_at"].Type = tc.logical
+			fields["created_at"].OriginalType = tc.native
+			_, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+				Field: "created_at", Operation: "<=", Value: " Now ",
+			}, fields)
+			require.ErrorAs(t, err, new(*interfaces.TemporalFormatError))
+		})
+	}
 }
 
 func TestMariaDBDateExpressionsKeepTimeValuesRaw(t *testing.T) {
@@ -263,7 +301,10 @@ func TestMariaDBDateExpressionsKeepTimeValuesRaw(t *testing.T) {
 	})
 }
 
-func TestMariaDBDateExpressionsKeepCursorTimestampsNative(t *testing.T) {
+func TestMariaDBDateExpressionsBindCursorCalendarValues(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	c := &MariaDBConnector{}
 	wantMillis := int64(1785295334428)
 	wantTime := time.UnixMilli(wantMillis).UTC()
@@ -275,10 +316,10 @@ func TestMariaDBDateExpressionsKeepCursorTimestampsNative(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cond := mustNewCond(t, "created_at", ">", value)
 			sql, args := toSQL(t, c, cond)
-			if sql != "(`created_at` > ?)" {
+			if sql != "(`created_at` > CAST(? AS DATETIME(6)))" {
 				t.Errorf("unexpected SQL: %s", sql)
 			}
-			if len(args) != 1 || !args[0].(time.Time).Equal(wantTime) {
+			if len(args) != 1 || args[0] != mustCalendarTime(t, "2026-07-29 11:22:14.428") {
 				t.Errorf("unexpected args: %v", args)
 			}
 		})
@@ -344,6 +385,9 @@ func TestMariaDBConnectorConvertFilterConditionEmpty(t *testing.T) {
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionRange(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert range", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "age", "range", []any{18, 65})
@@ -359,39 +403,45 @@ func TestMariaDBConnectorConvertFilterConditionRange(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "range", []any{1710000000000, 1710003600000})
 		sql, args := toSQL(t, c, cond)
-		if !strings.Contains(sql, "(`created_at` >= ?)") ||
-			!strings.Contains(sql, "(`created_at` <= ?)") {
+		if !strings.Contains(sql, "(`created_at` >= CAST(? AS DATETIME(6)))") ||
+			!strings.Contains(sql, "(`created_at` <= CAST(? AS DATETIME(6)))") {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 2 || args[0] != time.UnixMilli(1710000000000).UTC() || args[1] != time.UnixMilli(1710003600000).UTC() {
+		if len(args) != 2 || args[0] != mustCalendarTime(t, "2024-03-09 16:00:00") || args[1] != mustCalendarTime(t, "2024-03-09 17:00:00") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionOutRange(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert date out range binds normalized datetime", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "out_range", []any{1710000000000, 1710003600000})
 		sql, args := toSQL(t, c, cond)
-		if !strings.Contains(sql, "(`created_at` < ?)") ||
-			!strings.Contains(sql, "(`created_at` > ?)") {
+		if !strings.Contains(sql, "(`created_at` < CAST(? AS DATETIME(6)))") ||
+			!strings.Contains(sql, "(`created_at` > CAST(? AS DATETIME(6)))") {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 2 || args[0] != time.UnixMilli(1710000000000).UTC() || args[1] != time.UnixMilli(1710003600000).UTC() {
+		if len(args) != 2 || args[0] != mustCalendarTime(t, "2024-03-09 16:00:00") || args[1] != mustCalendarTime(t, "2024-03-09 17:00:00") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
 }
 func TestMariaDBConnectorConvertFilterConditionBetween(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	t.Run("convert date between binds normalized datetime", func(t *testing.T) {
 		c := &MariaDBConnector{}
 		cond := mustNewCond(t, "created_at", "between", []any{1710000000000, 1710003600000})
 		sql, args := toSQL(t, c, cond)
-		if !strings.Contains(sql, "(`created_at` >= ?)") ||
-			!strings.Contains(sql, "(`created_at` <= ?)") {
+		if !strings.Contains(sql, "(`created_at` >= CAST(? AS DATETIME(6)))") ||
+			!strings.Contains(sql, "(`created_at` <= CAST(? AS DATETIME(6)))") {
 			t.Errorf("unexpected SQL: %s", sql)
 		}
-		if len(args) != 2 || args[0] != time.UnixMilli(1710000000000).UTC() || args[1] != time.UnixMilli(1710003600000).UTC() {
+		if len(args) != 2 || args[0] != mustCalendarTime(t, "2024-03-09 16:00:00") || args[1] != mustCalendarTime(t, "2024-03-09 17:00:00") {
 			t.Errorf("unexpected args: %v", args)
 		}
 	})
@@ -675,7 +725,56 @@ func TestMariaDBConnectorConvertFilterConditionBefore(t *testing.T) {
 }
 
 func TestMariaDBConnectorTemporalInputContract(t *testing.T) {
-	t.Setenv("TZ", "Asia/Shanghai")
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	t.Run("rejects malformed timestamp before binding", func(t *testing.T) {
+		field := &interfaces.Property{Name: "value", Type: interfaces.DataType_Timestamp}
+		_, err := sqlConditionValue(field, "soon")
+		var format *interfaces.TemporalFormatError
+		require.ErrorAs(t, err, &format)
+	})
+	t.Run("binds native time with full nanosecond value", func(t *testing.T) {
+		field := &interfaces.Property{Name: "value", Type: interfaces.DataType_Datetime}
+		cfg := &interfaces.FilterCondCfg{Field: "value", Operation: "==", Value: "2026-08-13T03:00:00.123456000Z"}
+		cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{"value": field})
+		require.NoError(t, err)
+		_, args := toSQL(t, &MariaDBConnector{}, cond)
+		assert.Equal(t, []any{mustCalendarTime(t, "2026-08-13 11:00:00.123456000")}, args)
+	})
+	t.Run("legacy comma fraction binds a calendar value", func(t *testing.T) {
+		field := &interfaces.Property{Name: "value", Type: interfaces.DataType_Timestamp, OriginalType: "timestamp"}
+		cfg := &interfaces.FilterCondCfg{Field: "value", Operation: "==", Value: "2026-08-13T03:00:00,123Z"}
+		cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{"value": field})
+		require.NoError(t, err)
+		sql, args := toSQL(t, &MariaDBConnector{}, cond)
+		assert.Equal(t, "(`value` = CAST(? AS DATETIME(6)))", sql)
+		assert.Equal(t, []any{mustCalendarTime(t, "2026-08-13 11:00:00.123")}, args)
+	})
+	t.Run("timestamp epoch text binds like a JSON integer", func(t *testing.T) {
+		field := &interfaces.Property{Name: "value", Type: interfaces.DataType_Timestamp, OriginalType: "timestamp"}
+		fields := map[string]*interfaces.Property{"value": field}
+		for _, value := range []any{json.Number("-1"), "-1"} {
+			cfg := &interfaces.FilterCondCfg{Field: "value", Operation: ">=", Value: value}
+			cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+			require.NoError(t, err)
+			sql, args := toSQL(t, &MariaDBConnector{}, cond)
+			assert.Equal(t, "(`value` >= CAST(? AS DATETIME(6)))", sql)
+			assert.Equal(t, []any{mustCalendarTime(t, "1970-01-01 07:59:59.999")}, args)
+		}
+		operand, err := sqlConditionValue(field, "-1")
+		require.NoError(t, err)
+		literal, ok := operand.(*sb.TemporalLiteral)
+		require.True(t, ok)
+		assert.Equal(t, "1970-01-01T07:59:59.999", literal.WallClockText())
+		for _, value := range []any{json.Number("9223372036854775807"), "9223372036854775807"} {
+			cfg := &interfaces.FilterCondCfg{Field: "value", Operation: ">=", Value: value}
+			cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+			require.NoError(t, err)
+			_, err = (&MariaDBConnector{}).ConvertFilterCondition(cond, nil, nil)
+			require.ErrorAs(t, err, new(*interfaces.TemporalFormatError))
+		}
+	})
 	for _, kind := range []string{interfaces.DataType_Datetime, interfaces.DataType_Date, interfaces.DataType_Time} {
 		t.Run(kind, func(t *testing.T) {
 			field := &interfaces.Property{Name: "value", OriginalName: "value", Type: kind, OriginalType: "datetime"}
@@ -707,15 +806,11 @@ func TestMariaDBConnectorTemporalInputContract(t *testing.T) {
 						require.Len(t, args, count)
 						for _, bound := range args {
 							if kind == interfaces.DataType_Datetime {
-								timestamp, ok := bound.(time.Time)
-								require.True(t, ok, "bound: %T", bound)
-								assert.Equal(t, "2026-10-19 00:00:00", timestamp.Format(time.DateTime))
-								wantNanos := 0
+								want := "2026-10-19 00:00:00"
 								if literal == "2026-10-19 00:00:00.000000789" || literal == "2026-10-19T00:00:00.000000789+08:00" {
-									wantNanos = 789
+									want += ".000000789"
 								}
-								assert.Equal(t, wantNanos, timestamp.Nanosecond())
-								assert.Equal(t, int64(1792339200000), timestamp.UnixMilli())
+								assert.Equal(t, mustCalendarTime(t, want), bound)
 							} else {
 								assert.Equal(t, literal, bound)
 							}
@@ -848,7 +943,9 @@ func TestMariaDBConnectorConvertFilterCondition(t *testing.T) {
 		assert.Equal(t, []any{`O'Reilly\%_!`}, args)
 	})
 	t.Run("temporal parsing preserves the server timezone and precision", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
 		condition, err := filter_condition.NewFilterCondition(context.Background(), &interfaces.FilterCondCfg{Field: "created", Operation: filter_condition.OperationEqual, Value: "2026-10-27T12:30:00.123456Z"}, map[string]*interfaces.Property{"created": field})
 		require.NoError(t, err)
@@ -856,11 +953,8 @@ func TestMariaDBConnectorConvertFilterCondition(t *testing.T) {
 		require.NoError(t, err)
 		sql, args, err := render(node)
 		require.NoError(t, err)
-		assert.Equal(t, "(`created` = ?)", sql)
-		require.Len(t, args, 1)
-		value, ok := args[0].(time.Time)
-		require.True(t, ok)
-		assert.True(t, value.Equal(time.Date(2026, 10, 27, 12, 30, 0, 123456000, time.UTC)))
+		assert.Equal(t, "(`created` = CAST(? AS DATETIME(6)))", sql)
+		assert.Equal(t, []any{mustCalendarTime(t, "2026-10-27 12:30:00.123456")}, args)
 	})
 	t.Run("unsupported fulltext and interval syntax are rejected", func(t *testing.T) {
 		for _, condition := range []interfaces.FilterCondition{&filter_condition.MatchCond{}, &filter_condition.BeforeCond{Lfield: field, Value: []any{int64(1), "day); DROP TABLE t"}}} {

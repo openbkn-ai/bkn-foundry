@@ -17,6 +17,7 @@ import (
 type publicColumn struct {
 	name     string
 	physical string
+	temporal calendarInfo
 }
 
 type relationColumns struct {
@@ -28,11 +29,13 @@ type relationColumns struct {
 type columnOrigin struct {
 	qualifier string
 	table     *sb.Table
+	temporal  calendarInfo
 }
 
 type outputColumn struct {
-	name string
-	expr sb.SqlNode
+	name     string
+	expr     sb.SqlNode
+	temporal calendarInfo
 }
 
 type columnScope struct {
@@ -90,7 +93,15 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 			if resource.Category == interfaces.ResourceCategoryTable && field.OriginalName != "" {
 				physical = field.OriginalName
 			}
-			columns = append(columns, publicColumn{name: field.Name, physical: physical})
+			column := publicColumn{name: field.Name, physical: physical}
+			if interfaces.DataType_IsDate(field.Type) {
+				kind := calendarTime
+				if interfaces.DataType_HasDatePart(field.Type) {
+					kind = calendarDate
+				}
+				column.temporal = calendarInfo{kind: kind, nativeType: field.OriginalType}
+			}
+			columns = append(columns, column)
 		}
 		return []relationColumns{{qualifier: alias, columns: columns, table: source}}, nil
 	case *sb.Subquery:
@@ -107,6 +118,16 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 		}
 		if len(left) != len(right) {
 			return nil, interfaces.NewConditionBuildError("UNION branches must have the same number of columns")
+		}
+		// 输出列名取首分支。只有非 NULL 分支都属于同一时间类别时才保留时间提示。
+		for i := range left {
+			leftKind, rightKind := left[i].temporal.kind, right[i].temporal.kind
+			switch {
+			case leftKind == calendarNull:
+				left[i].temporal = right[i].temporal
+			case rightKind != calendarNull && leftKind != rightKind:
+				left[i].temporal = calendarInfo{}
+			}
 		}
 		return []relationColumns{outputRelation(source.Alias, left)}, nil
 	case *sb.JoinedTable:
@@ -125,7 +146,11 @@ func (binder *columnBinder) relation(node sb.SqlNode) ([]relationColumns, error)
 func outputRelation(qualifier string, outputs []outputColumn) relationColumns {
 	relation := relationColumns{qualifier: qualifier, columns: make([]publicColumn, 0, len(outputs))}
 	for _, output := range outputs {
-		relation.columns = append(relation.columns, publicColumn{name: output.name, physical: output.name})
+		relation.columns = append(relation.columns, publicColumn{
+			name:     output.name,
+			physical: output.name,
+			temporal: output.temporal,
+		})
 	}
 	return relation
 }
@@ -254,7 +279,11 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 				}
 				matched = true
 				for _, field := range relation.columns {
-					origin := columnOrigin{qualifier: relation.qualifier, table: relation.table}
+					origin := columnOrigin{
+						qualifier: relation.qualifier,
+						table:     relation.table,
+						temporal:  field.temporal,
+					}
 					qualifier := relation.qualifier
 					if len(scope.sources) > 1 && qualifier == "" {
 						qualifier = scope.binder.originQualifier(origin)
@@ -262,7 +291,11 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 					column := &sb.Column{Qualifier: qualifier, Name: field.physical}
 					scope.binder.origins[column] = origin
 					var expression sb.SqlNode = column
-					outputs = append(outputs, outputColumn{name: field.name, expr: expression})
+					outputs = append(outputs, outputColumn{
+						name:     field.name,
+						expr:     expression,
+						temporal: field.temporal,
+					})
 					if field.name != field.physical {
 						expression = &sb.Alias{Expr: expression, Name: field.name}
 					}
@@ -296,7 +329,11 @@ func bindProjection(projection []sb.SqlNode, scope columnScope) ([]sb.SqlNode, [
 			bound = &sb.Alias{Expr: column, Name: name}
 		}
 		columns = append(columns, bound)
-		outputs = append(outputs, outputColumn{name: name, expr: expression})
+		outputs = append(outputs, outputColumn{
+			name:     name,
+			expr:     expression,
+			temporal: scope.binder.calendarOf(expression),
+		})
 	}
 	if len(columns) == 0 {
 		return nil, nil, interfaces.NewConditionBuildError("query has no public output columns")
@@ -348,7 +385,11 @@ func (scope columnScope) column(column *sb.Column) (sb.SqlNode, error) {
 				return nil, interfaces.NewConditionBuildError("query references an ambiguous column")
 			}
 			matched = field
-			origin = columnOrigin{qualifier: relation.qualifier, table: relation.table}
+			origin = columnOrigin{
+				qualifier: relation.qualifier,
+				table:     relation.table,
+				temporal:  field.temporal,
+			}
 			if qualifier == "" && len(scope.sources) > 1 {
 				qualifier = relation.qualifier
 			}
@@ -504,7 +545,7 @@ func bindExpressions(nodes []sb.SqlNode, scope columnScope) error {
 	return nil
 }
 
-// bindExpression 仅处理字段作用域；类型、函数和聚合是否合法继续由既有编译器与源数据库检查。
+// bindExpression 先绑定字段作用域，再按表达式类型绑定日期或时间常量。
 func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 	if column, ok := node.(*sb.Column); ok {
 		return scope.column(column)
@@ -524,6 +565,9 @@ func bindExpression(node sb.SqlNode, scope columnScope) (sb.SqlNode, error) {
 			return nil, err
 		}
 		*field = bound
+	}
+	if err := scope.binder.bindTemporalOperands(&node); err != nil {
+		return nil, err
 	}
 	return node, nil
 }
@@ -565,7 +609,7 @@ func WalkExpression(node sb.SqlNode, visit func(sb.SqlNode) error) error {
 func expressionFields(node sb.SqlNode) ([]*sb.SqlNode, error) {
 	var fields []*sb.SqlNode
 	switch expression := node.(type) {
-	case nil, *sb.Literal, *sb.Param, *sb.Column:
+	case nil, *sb.Literal, *sb.TemporalLiteral, *sb.Param, *sb.Column:
 		return nil, nil
 	case *sb.Alias:
 		fields = []*sb.SqlNode{&expression.Expr}

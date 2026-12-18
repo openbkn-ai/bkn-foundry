@@ -314,6 +314,34 @@ func TestQueryOutsideSQLReportsARejectedConditionAsAParameterError(t *testing.T)
 	}
 }
 
+func TestQueryOutsideSQLReportsTemporalFailure(t *testing.T) {
+	for _, tc := range []struct{ name, where string }{
+		{"read with a condition", " WHERE o.amount = 5"},
+		{"read without a condition", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{
+				PublicDetails: "source detail",
+				Kind:          interfaces.DependencyInvalidTemporalFormat,
+			}}
+			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order)" + tc.where + " RETURN o.id AS id",
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != "BknBackend.Cypher.InvalidParameter" || httpErr.Metadata["reason"] != "invalid_temporal_format" {
+				t.Fatalf("err = %v, want a 400 invalid_temporal_format error", err)
+			}
+			if detail := errorDetailsOf(t, err); !strings.Contains(detail, "YYYY-MM-DDTHH:mm:ss[.fraction]") || strings.Contains(detail, "source detail") {
+				t.Errorf("details = %q, want the date format without upstream details", detail)
+			}
+		})
+	}
+}
+
 // strictVega refuses, as vega-backend does, a read whose condition names a
 // field the resource's data API cannot filter on.
 type strictVega struct {

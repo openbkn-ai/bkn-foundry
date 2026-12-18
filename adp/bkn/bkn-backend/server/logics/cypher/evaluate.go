@@ -267,6 +267,7 @@ func literalValue(literal Literal) any {
 type scope struct {
 	row   binding
 	group []binding
+	dates *dateEvaluation
 }
 
 func (s scope) column(table int, column string) any {
@@ -280,13 +281,23 @@ func (s scope) column(table int, column string) any {
 func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 	switch node := predicate.(type) {
 	case PlanCondition:
-		return compareTruth(s.column(node.Table, node.Column), node.Operator, literalValue(node.Value))
+		kind := s.dates.column(node.Table, node.Column)
+		compare, err := s.dates.comparator(kind, notCalendar)
+		if err != nil {
+			return truthUnknown, err
+		}
+		return compareTruth(s.column(node.Table, node.Column), node.Operator, literalValue(node.Value), compare)
 
 	case PlanNullCheck:
 		isNull := s.column(node.Table, node.Column) == nil
 		return truthOf(isNull != node.Negated), nil
 
 	case PlanMembership:
+		kind := s.dates.column(node.Table, node.Column)
+		compare, err := s.dates.comparator(kind, notCalendar)
+		if err != nil {
+			return truthUnknown, err
+		}
 		if len(node.Values) == 0 {
 			return truthOf(node.Negated), nil
 		}
@@ -296,7 +307,7 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 		}
 		result := truthFalse
 		for _, literal := range node.Values {
-			if order, ok := compareValues(value, literalValue(literal)); ok && order == 0 {
+			if order, ok := compare(value, literalValue(literal)); ok && order == 0 {
 				result = truthTrue
 				break
 			}
@@ -329,10 +340,21 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 		}
 
 	case PlanColumnComparison:
+		leftKind := s.dates.column(node.LeftTable, node.LeftColumn)
+		rightKind := s.dates.column(node.RightTable, node.RightColumn)
+		compare, err := s.dates.comparator(leftKind, rightKind)
+		if err != nil {
+			return truthUnknown, err
+		}
 		return compareTruth(s.column(node.LeftTable, node.LeftColumn), node.Operator,
-			s.column(node.RightTable, node.RightColumn))
+			s.column(node.RightTable, node.RightColumn), compare)
 
 	case PlanExpressionComparison:
+		leftKind, rightKind := s.dates.expressionKind(node.Left), s.dates.expressionKind(node.Right)
+		compare, err := s.dates.comparator(leftKind, rightKind)
+		if err != nil {
+			return truthUnknown, err
+		}
 		left, err := evaluateExpression(node.Left, s)
 		if err != nil {
 			return truthUnknown, err
@@ -341,7 +363,7 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 		if err != nil {
 			return truthUnknown, err
 		}
-		return compareTruth(left, node.Operator, right)
+		return compareTruth(left, node.Operator, right, compare)
 
 	case PlanNever:
 		return truthFalse, nil
@@ -351,9 +373,6 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 		// semi-join before it reads anything; meeting one here means it did
 		// not.
 		return truthUnknown, fmt.Errorf("a semi-join was not resolved before evaluation")
-
-	case dateComparison:
-		return evaluateDateComparison(node.PlanPredicate, s)
 
 	case PlanNegation:
 		operand, err := evaluatePredicate(node.Operand, s)
@@ -448,8 +467,8 @@ func evaluateLogical(node PlanLogical, s scope) (truth, error) {
 	}
 }
 
-func compareTruth(left any, operator string, right any) (truth, error) {
-	order, ok := compareValues(left, right)
+func compareTruth(left any, operator string, right any, compare func(any, any) (int, bool)) (truth, error) {
+	order, ok := compare(left, right)
 	if !ok {
 		return truthUnknown, nil
 	}
@@ -489,7 +508,7 @@ func evaluateExpression(value PlanExpression, s scope) (any, error) {
 	case PlanValueLiteral:
 		return literalValue(node.Value), nil
 	case PlanAggregate:
-		return evaluateAggregate(node, s.group)
+		return evaluateAggregate(node, s)
 	case PlanNegative:
 		operand, err := evaluateExpression(node.Operand, s)
 		if err != nil || operand == nil {
@@ -633,16 +652,16 @@ func absInt64(v int64) uint64 {
 
 // evaluateAggregate folds an aggregate over a group the way SQL does: NULL
 // arguments are skipped, and SUM, AVG, MIN and MAX of nothing are NULL.
-func evaluateAggregate(aggregate PlanAggregate, group []binding) (any, error) {
+func evaluateAggregate(aggregate PlanAggregate, s scope) (any, error) {
 	if aggregate.Star {
-		return number{integer: true, i: int64(len(group))}.value(), nil
+		return number{integer: true, i: int64(len(s.group))}.value(), nil
 	}
-	values := make([]any, 0, len(group))
+	values := make([]any, 0, len(s.group))
 	seen := map[string]bool{}
-	for _, row := range group {
+	for _, row := range s.group {
 		var value any
 		if aggregate.Argument != nil {
-			computed, err := evaluateExpression(aggregate.Argument, scope{row: row})
+			computed, err := evaluateExpression(aggregate.Argument, scope{row: row, dates: s.dates})
 			if err != nil {
 				return nil, err
 			}
@@ -712,9 +731,14 @@ func evaluateAggregate(aggregate PlanAggregate, group []binding) (any, error) {
 		if len(values) == 0 {
 			return nil, nil
 		}
+		kind := s.dates.expressionKind(aggregate)
+		compare, err := s.dates.comparator(kind, kind)
+		if err != nil {
+			return nil, err
+		}
 		best := values[0]
 		for _, value := range values[1:] {
-			order, ok := compareValues(value, best)
+			order, ok := compare(value, best)
 			if !ok {
 				continue
 			}
@@ -736,7 +760,7 @@ func columnValue(column PlanColumn, s scope) (any, error) {
 	case column.Expression != nil:
 		return evaluateExpression(column.Expression, s)
 	case column.Aggregate != nil:
-		return evaluateAggregate(*column.Aggregate, s.group)
+		return evaluateAggregate(*column.Aggregate, s)
 	default:
 		return s.column(column.Table, column.Column), nil
 	}
@@ -754,8 +778,8 @@ type outputRow struct {
 // wrote no LIMIT, as it does to the generated statement. presorted rows came
 // back from the data source in the query's order, which is kept. limited
 // reports that LIMIT left result rows out.
-func finishRows(plan *Plan, rows []binding, defaultLimit int64, presorted bool) (entries []map[string]any, limited bool, err error) {
-	outputs, err := projectRows(plan, rows)
+func finishRows(plan *Plan, rows []binding, defaultLimit int64, presorted bool, dates *dateEvaluation) (entries []map[string]any, limited bool, err error) {
+	outputs, err := projectRows(plan, rows, dates)
 	if err != nil {
 		return nil, false, err
 	}
@@ -795,7 +819,7 @@ func finishRows(plan *Plan, rows []binding, defaultLimit int64, presorted bool) 
 	return entries, end < int64(len(outputs)), nil
 }
 
-func projectRows(plan *Plan, rows []binding) ([]outputRow, error) {
+func projectRows(plan *Plan, rows []binding, dates *dateEvaluation) ([]outputRow, error) {
 	aggregating := plan.Grouped
 	for _, column := range plan.Select {
 		if column.aggregates() {
@@ -806,7 +830,7 @@ func projectRows(plan *Plan, rows []binding) ([]outputRow, error) {
 	if !aggregating {
 		outputs := make([]outputRow, 0, len(rows))
 		for _, row := range rows {
-			output, err := projectScope(plan, scope{row: row, group: []binding{row}})
+			output, err := projectScope(plan, scope{row: row, group: []binding{row}, dates: dates})
 			if err != nil {
 				return nil, err
 			}
@@ -825,7 +849,7 @@ func projectRows(plan *Plan, rows []binding) ([]outputRow, error) {
 		for _, row := range rows {
 			keys := make([]any, 0, len(plan.GroupBy))
 			for _, column := range plan.GroupBy {
-				value, err := columnValue(column, scope{row: row, group: []binding{row}})
+				value, err := columnValue(column, scope{row: row, group: []binding{row}, dates: dates})
 				if err != nil {
 					return nil, err
 				}
@@ -848,8 +872,9 @@ func projectRows(plan *Plan, rows []binding) ([]outputRow, error) {
 		if len(group) > 0 {
 			first = group[0]
 		}
+		s := scope{row: first, group: group, dates: dates}
 		if plan.Having != nil {
-			holds, err := evaluatePredicate(plan.Having, scope{row: first, group: group})
+			holds, err := evaluatePredicate(plan.Having, s)
 			if err != nil {
 				return nil, err
 			}
@@ -857,7 +882,7 @@ func projectRows(plan *Plan, rows []binding) ([]outputRow, error) {
 				continue
 			}
 		}
-		output, err := projectScope(plan, scope{row: first, group: group})
+		output, err := projectScope(plan, s)
 		if err != nil {
 			return nil, err
 		}
@@ -893,13 +918,20 @@ func distinctRows(outputs []outputRow) []outputRow {
 }
 
 func sortRows(plan *Plan, outputs []outputRow) error {
+	comparators := make([]func(any, any) (int, bool), len(plan.OrderBy))
 	keys := make([][]any, len(outputs))
 	for i, output := range outputs {
 		row := make([]any, len(plan.OrderBy))
 		for j, order := range plan.OrderBy {
-			value, err := orderValue(plan, order, output)
+			value, kind, err := orderValue(plan, order, output)
 			if err != nil {
 				return err
+			}
+			if i == 0 {
+				comparators[j], err = output.scope.dates.comparator(kind, kind)
+				if err != nil {
+					return err
+				}
 			}
 			row[j] = value
 		}
@@ -912,7 +944,10 @@ func sortRows(plan *Plan, outputs []outputRow) error {
 	sort.SliceStable(positions, func(x, y int) bool {
 		a, b := keys[positions[x]], keys[positions[y]]
 		for j, order := range plan.OrderBy {
-			c := sortCompare(a[j], b[j])
+			c, ok := comparators[j](a[j], b[j])
+			if !ok {
+				c = sortCompare(a[j], b[j])
+			}
 			if c == 0 {
 				continue
 			}
@@ -931,21 +966,31 @@ func sortRows(plan *Plan, outputs []outputRow) error {
 	return nil
 }
 
-func orderValue(plan *Plan, order PlanOrder, output outputRow) (any, error) {
+func orderValue(plan *Plan, order PlanOrder, output outputRow) (any, calendarKind, error) {
+	s := output.scope
 	switch {
 	case order.Alias != "":
 		for i, column := range plan.Select {
 			if column.Alias == order.Alias {
-				return output.values[i], nil
+				expression := column.Expression
+				if column.Aggregate != nil {
+					expression = *column.Aggregate
+				}
+				if expression == nil {
+					return output.values[i], s.dates.column(column.Table, column.Column), nil
+				}
+				return output.values[i], s.dates.expressionKind(expression), nil
 			}
 		}
-		return nil, fmt.Errorf("sort key %q is not a returned column", order.Alias)
+		return nil, notCalendar, fmt.Errorf("sort key %q is not a returned column", order.Alias)
 	case order.Expression != nil:
-		return evaluateExpression(order.Expression, output.scope)
+		value, err := evaluateExpression(order.Expression, s)
+		return value, s.dates.expressionKind(order.Expression), err
 	case order.Aggregate != nil:
-		return evaluateAggregate(*order.Aggregate, output.scope.group)
+		value, err := evaluateAggregate(*order.Aggregate, s)
+		return value, s.dates.expressionKind(*order.Aggregate), err
 	default:
-		return output.scope.column(order.Table, order.Column), nil
+		return s.column(order.Table, order.Column), s.dates.column(order.Table, order.Column), nil
 	}
 }
 
@@ -969,96 +1014,65 @@ func sortCompare(a, b any) int {
 	return strings.Compare(canonicalKey(a), canonicalKey(b))
 }
 
-// evaluateDateComparison decides a comparison or IN over a date or time column
-// by wall-clock time, the way the database reads a literal against such a
-// column. A value that is not a recognisable date falls back to comparing as
-// written.
-func evaluateDateComparison(predicate PlanPredicate, s scope) (truth, error) {
-	switch node := predicate.(type) {
-	case PlanCondition:
-		order, ok := compareDates(s.column(node.Table, node.Column), literalValue(node.Value))
-		if !ok {
-			return truthUnknown, nil
-		}
-		return orderTruth(order, node.Operator)
-	case PlanMembership:
-		if len(node.Values) == 0 {
-			return truthOf(node.Negated), nil
-		}
-		value := s.column(node.Table, node.Column)
-		if value == nil {
-			return truthUnknown, nil
-		}
-		result := truthFalse
-		for _, literal := range node.Values {
-			if order, ok := compareDates(value, literalValue(literal)); ok && order == 0 {
-				result = truthTrue
-				break
+// dateEvaluation shares date column types and the deployment time zone across row and group comparisons.
+type dateEvaluation struct {
+	columnKind func(table int, column string) calendarKind
+	location   func() (*time.Location, error)
+}
+
+func (dates *dateEvaluation) column(table int, name string) calendarKind {
+	if dates == nil {
+		return notCalendar
+	}
+	return dates.columnKind(table, name)
+}
+
+func (dates *dateEvaluation) serverLocation() (*time.Location, error) {
+	if dates == nil {
+		return queryLocation()
+	}
+	return dates.location()
+}
+
+// expressionKind identifies date columns, date arithmetic and date aggregates.
+func (dates *dateEvaluation) expressionKind(value PlanExpression) calendarKind {
+	switch node := value.(type) {
+	case PlanValueColumn:
+		return dates.column(node.Table, node.Column)
+	case PlanDateShift:
+		return arithmeticCalendarKind(node.Result)
+	case PlanAggregate:
+		if (node.Function == "MIN" || node.Function == "MAX") && !node.Star {
+			if node.Argument != nil {
+				return dates.expressionKind(node.Argument)
 			}
+			return dates.column(node.Table, node.Column)
 		}
-		if node.Negated {
-			return result.not(), nil
-		}
-		return result, nil
-	case PlanColumnComparison:
-		order, ok := compareDates(s.column(node.LeftTable, node.LeftColumn), s.column(node.RightTable, node.RightColumn))
-		if !ok {
-			return truthUnknown, nil
-		}
-		return orderTruth(order, node.Operator)
-	case PlanExpressionComparison:
-		left, err := evaluateExpression(node.Left, s)
+	}
+	return notCalendar
+}
+
+func (dates *dateEvaluation) comparator(left, right calendarKind) (func(any, any) (int, bool), error) {
+	if left == notCalendar && right == notCalendar {
+		return compareValues, nil
+	}
+	location := time.UTC
+	if left.hasDate() || right.hasDate() {
+		var err error
+		location, err = dates.serverLocation()
 		if err != nil {
-			return truthUnknown, err
-		}
-		right, err := evaluateExpression(node.Right, s)
-		if err != nil {
-			return truthUnknown, err
-		}
-		order, ok := compareDates(left, right)
-		if !ok {
-			return truthUnknown, nil
-		}
-		return orderTruth(order, node.Operator)
-	default:
-		return evaluatePredicate(predicate, s)
-	}
-}
-
-// wallClockLayouts are the forms a date reaches the executor in: RFC 3339 as
-// vega-backend writes a column value, and the forms a query writes a literal in.
-var wallClockLayouts = []string{
-	time.RFC3339Nano,
-	"2006-01-02T15:04:05.999999999",
-	"2006-01-02 15:04:05.999999999",
-	"2006-01-02",
-}
-
-// wallClock reads a date as its wall-clock reading, dropping any offset: a
-// DATETIME column has none, and the driver reports it in its own zone.
-func wallClock(value any) (time.Time, bool) {
-	text, ok := value.(string)
-	if !ok {
-		return time.Time{}, false
-	}
-	text = strings.TrimSpace(text)
-	for _, layout := range wallClockLayouts {
-		if parsed, err := time.Parse(layout, text); err == nil {
-			return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(),
-				parsed.Second(), parsed.Nanosecond(), time.UTC), true
+			return nil, err
 		}
 	}
-	return time.Time{}, false
+	return func(a, b any) (int, bool) { return compareDates(a, b, left, right, location) }, nil
 }
 
-// compareDates orders two date values by wall-clock time, or compares them as
-// written when either is not a date. ok is false when either is NULL.
-func compareDates(a, b any) (int, bool) {
+func compareDates(a, b any, left, right calendarKind, location *time.Location) (int, bool) {
 	if a == nil || b == nil {
 		return 0, false
 	}
-	at, aOK := wallClock(a)
-	bt, bOK := wallClock(b)
+	at, aOK := comparisonTime(a, left, location)
+	bt, bOK := comparisonTime(b, right, location)
 	if !aOK || !bOK {
 		return compareValues(a, b)
 	}

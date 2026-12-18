@@ -104,12 +104,15 @@ func (p *planner) planResult(value Expression) (PlanExpression, numberKind, erro
 		}
 		return PlanValueColumn{Table: table, Column: column, Property: node.Property}, kind, nil
 	case Literal:
-		node = p.currentDate(node)
-		kind := literalKind(node)
-		if node.Kind == LiteralNull {
+		literal, err := p.resolveTemporalLiteral(node)
+		if err != nil {
+			return nil, kindUnknown, err
+		}
+		kind := literalKind(literal)
+		if literal.Kind == LiteralNull {
 			kind = kindNull
 		}
-		return PlanValueLiteral{Value: node, InputPointer: "$.query"}, kind, nil
+		return PlanValueLiteral{Value: literal, InputPointer: "$.query"}, kind, nil
 	case ParameterRef:
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)
 		if err != nil {

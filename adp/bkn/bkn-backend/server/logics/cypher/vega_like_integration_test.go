@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	vega "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
@@ -18,6 +19,9 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	fc "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	vegabinding "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/binding"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 // TestBKNVegaLikeContract feeds BKN's outgoing condition to SQL and index connectors.
@@ -43,7 +47,7 @@ func TestBKNVegaLikeContract(t *testing.T) {
 		{"stored negation", PlanNegation{Operand: PlanStringMatch{Column: "name", Operator: LikePattern, Value: "%苹果%"}}, "not_like", "%苹果%", "*苹果*"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pushed, ok := pushFilter(tc.predicate)
+			pushed, ok := pushFilter(tc.predicate, nil)
 			if !ok {
 				t.Fatal("BKN refused a supported LIKE predicate")
 			}
@@ -96,5 +100,44 @@ func TestBKNVegaLikeContract(t *testing.T) {
 				t.Fatalf("Vega index query = %#v, want %#v", index, want)
 			}
 		})
+	}
+}
+
+func TestBKNVegaTemporalPredicateContract(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	const query = "MATCH (o:Order) WHERE o.placed_at IN ['2024-01-31'] " +
+		"RETURN CASE o.placed_at WHEN datetime($at) THEN 'match' ELSE 'miss' END AS hit"
+	statement, err := compileComparison(t, query, map[string]any{"at": "2024-01-31T01:30:00.1234560Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statement, "IN ('2024-01-31')") ||
+		!strings.Contains(statement, "= '2024-01-31T09:30:00.1234560'") {
+		t.Fatalf("BKN did not send ordinary string predicates: %s", statement)
+	}
+	parsed, err := compiler.ParseSQL(statement)
+	if err != nil {
+		t.Fatalf("Vega could not parse %q: %v", statement, err)
+	}
+	resources := map[string]*vega.Resource{"res_order": {
+		Category: vega.ResourceCategoryTable,
+		SchemaDefinition: []*vega.Property{
+			{Name: "f_placed", Type: vega.DataType_Datetime, OriginalType: "datetimeoffset(7)"},
+		},
+	}}
+	if err := vegabinding.BindColumns(parsed, resources); err != nil {
+		t.Fatal(err)
+	}
+	date, ok := parsed.WherePart[0].(*sb.In).Values[0].(*sb.TemporalLiteral)
+	if !ok || !date.DateOnly || date.WallClockText() != "2024-01-31" {
+		t.Fatalf("date predicate = %#v", parsed.WherePart[0])
+	}
+	searched := parsed.ColumnsPart[0].(*sb.Alias).Expr.(*sb.Case)
+	timestamp, ok := searched.WhenParts[0].Condition.(*sb.Eq).Right.(*sb.TemporalLiteral)
+	if !ok || timestamp.DateOnly || timestamp.WallClockText() != "2024-01-31T09:30:00.1234560" ||
+		timestamp.TargetNativeType != "datetimeoffset(7)" {
+		t.Fatalf("datetime predicate = %#v", searched.WhenParts[0].Condition)
 	}
 }

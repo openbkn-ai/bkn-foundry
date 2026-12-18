@@ -8,15 +8,52 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// mustCalendarTime builds the expected time in the configured service timezone.
+func mustCalendarTime(t *testing.T, text string) time.Time {
+	t.Helper()
+	location, err := common.ServerLocation()
+	require.NoError(t, err)
+	layout := time.DateOnly
+	if len(text) > len(time.DateOnly) {
+		layout = time.DateTime
+		text = strings.Replace(text, "T", " ", 1)
+	}
+	value, err := time.ParseInLocation(layout, text, location)
+	require.NoError(t, err)
+	return value
+}
+
 // TestToSql 检查 PG 目标生成的标识符、绑定编号、类型、子句及拒绝边界。
 func TestToSql(t *testing.T) {
+	t.Run("temporal predicate values are explicitly typed and bound", func(t *testing.T) {
+		column := &sb.Column{Name: "created_at"}
+		query := sb.Select(column).From(&sb.Table{SourceIdentifier: `"orders"`}).Where(&sb.Between{
+			Expr:  column,
+			Lower: &sb.TemporalLiteral{Time: mustCalendarTime(t, "2025-01-01"), DateOnly: true},
+			Upper: &sb.TemporalLiteral{Time: mustCalendarTime(t, "2025-01-01T12:34:56.123456780"), FractionDigits: 9},
+		})
+		text, args, err := ToSql(query)
+		require.NoError(t, err)
+		assert.Equal(t, `SELECT "created_at" FROM "orders" WHERE ("created_at" BETWEEN CAST($1 AS DATE) AND CAST($2 AS TIMESTAMP))`, text)
+		assert.Equal(t, []any{"2025-01-01", mustCalendarTime(t, "2025-01-01T12:34:56.123456780")}, args)
+	})
+	t.Run("DATE binds a calendar literal without rounding through TIMESTAMP", func(t *testing.T) {
+		const input = "2026-08-13T23:59:59.999999999"
+		query := sb.Select(&sb.Function{Name: "DATE", Args: []sb.SqlNode{&sb.TemporalLiteral{Time: mustCalendarTime(t, input), FractionDigits: 9}}})
+		statement, args, err := ToSql(query)
+		require.NoError(t, err)
+		assert.Equal(t, "SELECT CAST($1 AS DATE)", statement)
+		assert.Equal(t, []any{input}, args)
+	})
 	t.Run("union relations preserve quantifiers values and whole query paging", func(t *testing.T) {
 		for _, all := range []bool{false, true} {
 			left := sb.Select(&sb.Alias{Expr: &sb.Param{Value: json.Number("12.30")}, Name: "amount"}, &sb.Alias{Expr: &sb.Param{Value: []byte{0, 255}}, Name: "payload"}, &sb.Alias{Expr: &sb.Param{}, Name: "optional"}).From(&sb.Table{SourceIdentifier: `"current"`})

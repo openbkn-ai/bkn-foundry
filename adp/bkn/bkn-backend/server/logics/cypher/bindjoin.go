@@ -48,13 +48,6 @@ type bindJoinLimits struct {
 
 var defaultBindJoinLimits = bindJoinLimits{batchSize: 500, pageSize: 5000, maxRows: 100000, workers: 4}
 
-// dateTypes are the property types whose comparisons stay in the executor; see
-// dateComparison.
-var dateTypes = map[string]bool{
-	dtype.DATATYPE_DATE: true, dtype.DATATYPE_DATETIME: true,
-	dtype.DATATYPE_TIMESTAMP: true, dtype.DATATYPE_TIME: true,
-}
-
 // cursorKeepAliveSec is the shortest cursor lifetime vega-backend accepts. A
 // read follows its cursor straight through, so it never needs more.
 const cursorKeepAliveSec = 60
@@ -115,6 +108,7 @@ type bindJoinExecutor struct {
 	schema *Schema
 	read   dataReader
 	limits bindJoinLimits
+	dates  *dateEvaluation
 
 	// fields lists, per table, the columns read from it.
 	fields [][]string
@@ -143,6 +137,7 @@ func newBindJoinExecutor(plan *Plan, schema *Schema, read dataReader, limits bin
 		schema:        schema,
 		read:          read,
 		limits:        limits,
+		dates:         newDateEvaluation(plan, schema),
 		fields:        make([][]string, len(plan.Tables)),
 		primaryKeys:   make([][]string, len(plan.Tables)),
 		filters:       make([][]pushedFilter, len(plan.Tables)),
@@ -187,8 +182,7 @@ func (e *bindJoinExecutor) prepare() error {
 		}
 	}
 
-	isDate := dateColumnCheck(e.plan, e.schema)
-	terms := conjuncts(markDateComparisons(e.plan.Where, isDate))
+	terms := conjuncts(e.plan.Where)
 	for _, join := range e.plan.Joins {
 		for _, reading := range join.Readings {
 			for _, key := range reading {
@@ -200,7 +194,7 @@ func (e *bindJoinExecutor) prepare() error {
 			// On an inner join a condition in ON and one in WHERE keep the same
 			// rows, so they are handled together.
 			for _, condition := range join.Conditions {
-				terms = append(terms, conjuncts(markDateComparisons(condition, isDate))...)
+				terms = append(terms, conjuncts(condition)...)
 			}
 		}
 	}
@@ -209,7 +203,7 @@ func (e *bindJoinExecutor) prepare() error {
 		tables := predicateTables(term)
 		walkPredicateColumns(term, need)
 		if len(tables) == 1 && !e.plan.Tables[tables[0]].Optional {
-			if pushed, ok := pushFilter(term); ok {
+			if pushed, ok := pushFilter(term, e.dates); ok {
 				if err := e.checkFilterable(tables[0], term); err != nil {
 					return err
 				}
@@ -218,7 +212,7 @@ func (e *bindJoinExecutor) prepare() error {
 			}
 		}
 		if len(tables) == 0 {
-			if pushed, ok := pushFilter(term); ok && pushed.constant != nil {
+			if pushed, ok := pushFilter(term, e.dates); ok && pushed.constant != nil {
 				if !*pushed.constant {
 					e.nothing = true
 				}
@@ -233,13 +227,13 @@ func (e *bindJoinExecutor) prepare() error {
 			continue
 		}
 		for _, condition := range join.Conditions {
-			for _, term := range conjuncts(markDateComparisons(condition, isDate)) {
+			for _, term := range conjuncts(condition) {
 				tables := predicateTables(term)
 				walkPredicateColumns(term, need)
 				// A condition on the attached table alone narrows the rows it
 				// can attach, which is exactly what reading it filtered does.
 				if len(tables) == 1 && tables[0] == join.OptionalTable {
-					if pushed, ok := pushFilter(term); ok {
+					if pushed, ok := pushFilter(term, e.dates); ok {
 						if err := e.checkFilterable(join.OptionalTable, term); err != nil {
 							return err
 						}
@@ -668,7 +662,7 @@ func (e *bindJoinExecutor) hop(ctx context.Context, bindings []binding, index, n
 			for _, r := range matchingRows(b[boundTable], sides, indexes) {
 				candidate := extend(b, next, rows[r])
 				if len(conditions) > 0 {
-					keep, err := allHold(conditions, candidate)
+					keep, err := e.allHold(conditions, candidate)
 					if err != nil {
 						return nil, err
 					}
@@ -883,7 +877,7 @@ func (e *bindJoinExecutor) applyResiduals(bindings []binding, bound []bool) ([]b
 	}
 	kept := bindings[:0]
 	for _, b := range bindings {
-		keep, err := allHold(ready, b)
+		keep, err := e.allHold(ready, b)
 		if err != nil {
 			return nil, err
 		}
@@ -896,9 +890,9 @@ func (e *bindJoinExecutor) applyResiduals(bindings []binding, bound []bool) ([]b
 
 // allHold reports whether every condition is true for a binding; unknown, as in
 // WHERE, does not keep it.
-func allHold(conditions []PlanPredicate, b binding) (bool, error) {
+func (e *bindJoinExecutor) allHold(conditions []PlanPredicate, b binding) (bool, error) {
 	for _, condition := range conditions {
-		value, err := evaluatePredicate(condition, scope{row: b})
+		value, err := evaluatePredicate(condition, scope{row: b, dates: e.dates})
 		if err != nil {
 			return false, err
 		}
@@ -967,8 +961,8 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		if err != nil {
 			return nil, nil, err
 		}
-		plan = markConditionValueDates(plan, dateColumnCheck(plan, schema))
-		entries, _, err := finishRows(plan, rows, defaultLimit, false)
+		dates := newDateEvaluation(plan, schema)
+		entries, _, err := finishRows(plan, rows, defaultLimit, false, dates)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -979,7 +973,6 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 	if err != nil {
 		return nil, nil, err
 	}
-	plan = markConditionValueDates(plan, dateColumnCheck(plan, schema))
 	executor, err := newBindJoinExecutor(plan, schema, read, limits)
 	if err != nil {
 		return nil, nil, err
@@ -989,7 +982,7 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, _, err := finishRows(plan, rows, defaultLimit, executor.window != nil)
+	entries, _, err := finishRows(plan, rows, defaultLimit, executor.window != nil, executor.dates)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1009,7 +1002,6 @@ func runBranches(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		if err != nil {
 			return nil, err
 		}
-		matched = markConditionValueDates(matched, dateColumnCheck(matched, schema))
 		executor, err := newBindJoinExecutor(matched, schema, read, limits)
 		if err != nil {
 			return nil, err
@@ -1293,64 +1285,43 @@ func expressionType(plan *Plan, schema *Schema, value PlanExpression) string {
 	}
 }
 
-// dateColumnCheck reports which columns of the plan's tables hold dates or
-// times, which the executor compares as wall-clock values.
-func dateColumnCheck(plan *Plan, schema *Schema) func(table int, column string) bool {
-	dateColumns := make([]map[string]bool, len(plan.Tables))
+func newDateEvaluation(plan *Plan, schema *Schema) *dateEvaluation {
+	return &dateEvaluation{
+		columnKind: dateColumnCheck(plan, schema),
+		location:   sync.OnceValues(queryLocation),
+	}
+}
+
+// dateColumnCheck uses model property types to compare mapped columns.
+func dateColumnCheck(plan *Plan, schema *Schema) func(table int, column string) calendarKind {
+	dateColumns := make([]map[string]calendarKind, len(plan.Tables))
 	for i, table := range plan.Tables {
-		dateColumns[i] = map[string]bool{}
+		dateColumns[i] = map[string]calendarKind{}
 		objectType := schema.objectTypesByID[table.ObjectTypeID]
 		if objectType == nil {
 			continue
 		}
-		for _, dp := range objectType.DataProperties {
-			if dp != nil && dp.MappedField != nil && dateTypes[strings.ToLower(dp.Type)] {
-				dateColumns[i][dp.MappedField.Name] = true
-			}
-		}
-	}
-	return func(table int, column string) bool {
-		return table >= 0 && table < len(dateColumns) && dateColumns[table][column]
-	}
-}
-
-// markConditionValueDates marks the date comparisons inside returned
-// conditions the way prepare marks the ones in WHERE, so a condition reads a
-// date the same wherever it is written. The plan is copied rather than
-// changed, since the caller still holds it.
-func markConditionValueDates(plan *Plan, isDate func(table int, column string) bool) *Plan {
-	mark := func(columns []PlanColumn) ([]PlanColumn, bool) {
-		var marked []PlanColumn
-		for i, column := range columns {
-			condition, ok := column.Expression.(PlanConditionValue)
-			if !ok {
+		for _, property := range objectType.DataProperties {
+			if property == nil || property.MappedField == nil {
 				continue
 			}
-			if marked == nil {
-				marked = append([]PlanColumn(nil), columns...)
+			column := property.MappedField.Name
+			switch strings.ToLower(property.Type) {
+			case dtype.DATATYPE_DATE:
+				dateColumns[i][column] = calendarDate
+			case dtype.DATATYPE_DATETIME, dtype.DATATYPE_TIMESTAMP:
+				dateColumns[i][column] = calendarDateTime
+			case dtype.DATATYPE_TIME:
+				dateColumns[i][column] = timeOfDay
 			}
-			marked[i].Expression = PlanConditionValue{Predicate: markDateComparisons(condition.Predicate, isDate)}
 		}
-		return marked, marked != nil
 	}
-	selected, selectChanged := mark(plan.Select)
-	grouped, groupChanged := mark(plan.GroupBy)
-	having := plan.Having
-	if having != nil {
-		having = markDateComparisons(having, isDate)
+	return func(table int, column string) calendarKind {
+		if table < 0 || table >= len(dateColumns) {
+			return notCalendar
+		}
+		return dateColumns[table][column]
 	}
-	if !selectChanged && !groupChanged && plan.Having == nil {
-		return plan
-	}
-	copied := *plan
-	if selectChanged {
-		copied.Select = selected
-	}
-	if groupChanged {
-		copied.GroupBy = grouped
-	}
-	copied.Having = having
-	return &copied
 }
 
 // maxSemiJoinValues bounds the values one membership filter sends to the

@@ -48,7 +48,12 @@ info:
     PostgreSQL 将 IFNULL、LENGTH、日期取值和格式等映射为 PG 表达式；
     DATE_FORMAT/STR_TO_DATE 的格式使用字面量，支持 %Y/%y/%m/%d/%H/%h/%i/%s/%S/%f/%p/%x/%v/%%。
     PostgreSQL 的 SECOND 返回去除小数部分的整数秒。
-    字段类型、隐式类型转换和分组合法性由目标数据库检查。
+    字段类型和分组合法性由目标数据库检查。
+    当比较、IN 或 BETWEEN 的操作数确定按日期或时间比较时，Vega 将其中的
+    `'2026-08-13'`、`'2026-08-13 09:30:00.123456'` 或 `'09:30:00'` 转为对应类型的常量，
+    由目标连接器生成类型化 SQL 常量。显式转换为 DATE、DATETIME 或 TIME 的标准字符串同样会解析。
+    这些转换保留原表达式的绑定参数数量。
+    小数秒最多 9 位。文本比较，以及含有非时间表达式、无法确认比较类型的谓词，保留原字符串。
 
     语法、函数调用或参数校验失败返回 HTTP 400 `VegaBackend.Query.InvalidParameter`。
     通过 `error_details` 返回公共 Parser 的解析错误或目标连接器的能力错误。
@@ -141,6 +146,9 @@ paths:
         `ctid`、`tableoid`、`xmin` 等不在资源 schema 中的 PostgreSQL 系统列不受支持，
         重新探查也不会将这些系统列加入资源 schema。
 
+        SQL 中的日期字面量、显式类型转换和混合类型比较遵循目标源库的规则。
+        日期格式、时区解释和小数秒舍入由源库决定。
+
         OpenSearch DSL 搜索要求所有分片成功。分片失败或搜索超时时返回错误。
         OpenSearch DSL 使用 `paging.mode: cursor` 时必须提供非空 `sort`。客户端提交的
         `search_after` 会被服务端忽略；该位置仅由服务端保存在不透明 cursor 中。排序应
@@ -224,8 +232,10 @@ components:
           `query references an unknown column "<SQL 中写的列名>"`（如 `"t0.projectname"`）；
           连接器依据驱动错误码明确识别字段不存在时（资源记录的字段已与源库不一致），驱动报出的物理列名
           能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
-          （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）；其他连接器明确归类的
-          参数错误固定为 `invalid source query parameter`，均不包含数据库驱动原文；
+          （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）。
+          连接器明确识别到源库拒绝日期格式或精度时，`metadata.reason` 为 `invalid_temporal_format`。
+          其他连接器明确归类的参数错误固定为 `invalid source query parameter`。
+          这些错误均不包含数据库驱动原文。
           违反只读策略时固定为 `raw query rejected by read-only policy`
         - `VegaBackend.Query.InvalidParameter.QueryTimeout`：`query_timeout_sec` 超出 [1, 3600]
       content:
@@ -419,9 +429,15 @@ components:
         entries:
           description: |
             查询结果（每条为一行/一个文档；支持的 OpenSearch 聚合也展开为逐行结果）。
+            类型已知的 `datetime` 和 `timestamp` 字段按部署时区 `TZ` 输出 RFC3339 字符串，默认 UTC。
+            无时区日期时间按部署时区解释，带偏移的值和整数毫秒先按绝对时刻换算。
+            对于驱动原样返回的日历读数，无法附加部署时区偏移时保留无偏移的 ISO 8601 日期时间。
+            PostgreSQL 的无限时间戳保留为字符串 `infinity` 或 `-infinity`。
             所有数据源的 json 字段以普通字符串返回，内容不作 JSON 解析或校验；
             类型元数据仍为 json，SQL NULL 返回 null。原先消费对象或数组的调用方需自行解析字符串。
             OpenSearch 按 Resource 的 schema 确定字段类型，schema 中未声明的字段保留源端返回值。
+            Vega 根据 Resource 已保存的字段类型和日期格式转换 OpenSearch 源值。索引日期没有偏移时按 UTC 解释。
+            无法明确识别或解析的日期值和缺少列类型信息的任意 DSL 聚合值沿用源端表示。
           type: array
           items:
             type: object

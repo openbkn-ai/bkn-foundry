@@ -106,6 +106,16 @@ func (*PostgresqlConnector) DecimalSize(column *sql.ColumnType) (int64, int64, b
 	return precision, scale, ok
 }
 
+// IsWallClockType 判断驱动返回的日期时间是否保留原始日历读数。
+func (c *PostgresqlConnector) IsWallClockType(nativeType string) bool {
+	switch normalizedResultTimeType(nativeType) {
+	case "date", "timestamp", "timestamp without time zone", "smalldatetime":
+		return true
+	default:
+		return false
+	}
+}
+
 // normalizeColumnType normalizes source type syntax before storing column metadata.
 func (c *PostgresqlConnector) normalizeColumnType(nativeType string) string {
 	return strings.ToLower(strings.TrimSpace(nativeType))

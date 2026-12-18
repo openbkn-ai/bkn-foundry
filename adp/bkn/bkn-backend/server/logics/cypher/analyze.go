@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -2433,8 +2432,7 @@ func codePoint(value uint64, digits string) (rune, error) {
 }
 
 // temporalFunctions are the date constructors a comparison may use, as in
-// f.due <= date('2026-08-13'). Each takes one string, written in the query or
-// passed as a parameter.
+// f.due <= date('2026-08-13'). Each takes one calendar input.
 var temporalFunctions = map[string]bool{"date": true, "datetime": true, "localdatetime": true}
 
 // analyzeTemporal reads date('...') and its kin as a date constant. Every
@@ -2455,7 +2453,7 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 		return operand{literal: &Literal{Kind: LiteralString, Temporal: name, Now: true, Pos: positionOf(invocation)}}, nil
 	}
 	if len(arguments) != 1 || invocation.DISTINCT() != nil {
-		return operand{}, unsupportedf(invocation, name+"() without one string",
+		return operand{}, unsupportedf(invocation, name+"() without one string or integer timestamp",
 			"write the date itself, as in %s('2026-08-13')", name)
 	}
 	value, err := analyzeOperand(arguments[0])
@@ -2466,30 +2464,11 @@ func analyzeTemporal(invocation parsing.IOC_FunctionInvocationContext) (operand,
 	case value.parameter != nil:
 		value.parameter.Temporal = name
 		return value, nil
-	case value.literal != nil && value.literal.Kind == LiteralString:
-		if !plainDate(value.literal.String) {
-			return operand{}, unsupportedf(invocation, "this "+name,
-				"%q is not a date; write it as 2026-08-13 or 2026-08-13T09:30:00, without a time zone",
-				value.literal.String)
-		}
+	case value.literal != nil && (value.literal.Kind == LiteralString || value.literal.Kind == LiteralInteger):
 		value.literal.Temporal = name
 		return value, nil
 	default:
-		return operand{}, unsupportedf(invocation, name+"() over something other than a string",
-			"write the date as a string, as in %s('2026-08-13')", name)
+		return operand{}, unsupportedf(invocation, name+"() over something other than a calendar input",
+			"use a date string or integer Unix milliseconds")
 	}
-}
-
-// plainDateLayouts are the forms a date constant may take: a wall-clock date
-// or time with no time zone. An offset would be read by the data source and
-// dropped by the executor, so the two would compare different instants.
-var plainDateLayouts = []string{"2006-01-02", "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05.999999999"}
-
-func plainDate(text string) bool {
-	for _, layout := range plainDateLayouts {
-		if _, err := time.Parse(layout, strings.TrimSpace(text)); err == nil {
-			return true
-		}
-	}
-	return false
 }
