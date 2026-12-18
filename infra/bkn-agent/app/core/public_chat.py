@@ -4,6 +4,7 @@
 
 """Public protocol projection and network guard around the existing chat loop."""
 
+import asyncio
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ from langchain_core.tools import StructuredTool, ToolException
 from app.commons.i18n import build_error_content
 from app.core.citations import CitationCollector
 from app.core.context_budget import budget_messages
-from app.core.unfinished_answer import StreamedText
+from app.core.unfinished_answer import StreamedText, unfinished
 from app.models import AgentLimits
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,17 @@ _FINALIZE_INSTRUCTION = (
 _ANSWER_IN_WORDS = (
     "Answer the user now in words. No tool can be called at this point, so do not write "
     "a tool call in any form. Use the information above and state plainly what remains unknown."
+)
+
+
+# Sent with a built-in provider's note when its check of the answer found
+# figures that disagree with what the run retrieved.
+_REVIEW_INSTRUCTION = (
+    "A check of your answer against the data this run retrieved found figures that "
+    "disagree with it:\n{note}\n\nWrite your whole answer again, in the same language "
+    "and form, taking every figure from the data above. Where a figure counts only part "
+    "of what was retrieved, say which part. Keep everything else as it was, do not call "
+    "tools, and do not mention this check."
 )
 
 
@@ -67,6 +79,9 @@ def _declared_types(prop: Any) -> set[str]:
             types |= _declared_types(branch)
     return types - {"null"}
 
+
+# A rewrite with less time than this left is not started.
+_REVIEW_MIN_S = 5.0
 
 REASONING_FLUSH_CHARS = 200
 REASONING_FLUSH_S = 0.3
@@ -280,6 +295,92 @@ class PublicChat:
         saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
         if saved:
             await graph.aupdate_state(cfg, {"messages": saved})
+
+    def review_note(self, question: str) -> str | None:
+        """What the run's built-in provider finds disagreeing in the answer, or None."""
+        run = self.builtin_run
+        review = run.provider.review if run else None
+        if not review or not self.final:
+            return None
+        try:
+            return review(run, question, self.final) or None
+        except Exception:
+            # A check is an extra; one that breaks leaves the answer as it is.
+            logger.exception("public execution %s could not check its answer", self.run_id)
+            return None
+
+    async def revise(
+        self, graph, cfg: dict, model, system_prompt: str, limits: AgentLimits, note: str
+    ) -> bool:
+        """Rewrite the answer once with one tool-free call, given the note on what
+        disagrees; whether the answer was replaced.
+
+        The rewrite is not streamed: result.content.answer is the answer. It takes
+        the answer's place in the thread, so the next turn sees only the rewrite.
+        A rewrite that is empty, cut off or written as a tool call is dropped.
+        """
+        state = await graph.aget_state(cfg)
+        messages = state.values.get("messages", [])
+        request = [
+            SystemMessage(content=system_prompt),
+            *self.written_out(
+                budget_messages(
+                    messages,
+                    limits.data_result_chars,
+                    limits.schema_result_chars,
+                    limits.keep_tool_results,
+                )
+            ),
+            HumanMessage(content=_REVIEW_INSTRUCTION.format(note=note)),
+        ]
+        reply = None
+        async for chunk in model.astream(request):
+            reply = chunk if reply is None else reply + chunk
+        if reply is None:
+            return False
+        self.count_usage(reply)
+        text = self.text(reply.content).strip()
+        if not text or unfinished(reply):
+            logger.warning(
+                "public execution %s kept its answer: the rewrite was %s",
+                self.run_id,
+                unfinished(reply) or "empty",
+            )
+            return False
+        last = messages[-1] if messages else None
+        # Saved under the answer's id, the rewrite replaces it.
+        keep_id = isinstance(last, AIMessage) and not last.tool_calls and last.id
+        await graph.aupdate_state(
+            cfg, {"messages": [AIMessage(content=text, **({"id": last.id} if keep_id else {}))]}
+        )
+        self.final = text
+        return True
+
+    async def review(
+        self, graph, cfg: dict, build_model, system_prompt: str, limits: AgentLimits,
+        question: str, seconds: float,
+    ) -> None:
+        """Check the answer with the run's built-in provider and, if a figure
+        disagrees, have it rewritten once within the seconds given. A rewrite
+        that fails or runs out of time leaves the answer as it was."""
+        note = self.review_note(question)
+        if not note:
+            return
+        if seconds < _REVIEW_MIN_S:
+            logger.warning("public execution %s has no time left to rewrite its answer", self.run_id)
+            return
+        try:
+            async with asyncio.timeout(seconds):
+                revised = await self.revise(graph, cfg, build_model(), system_prompt, limits, note)
+        except TimeoutError:
+            logger.warning("public execution %s ran out of time rewriting its answer", self.run_id)
+            return
+        except Exception:
+            logger.exception("public execution %s could not rewrite its answer", self.run_id)
+            return
+        # The provider sees the answer the run returns; there is no second rewrite.
+        if revised and self.review_note(question):
+            logger.warning("public execution %s still disagrees after its rewrite", self.run_id)
 
     def remember(self, messages: list) -> None:
         """Mark the thread's messages from before this run as reported."""
