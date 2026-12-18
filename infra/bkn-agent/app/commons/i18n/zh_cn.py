@@ -378,6 +378,12 @@ error_messages = {
         "detail": "对话失败",
         "solution": "",
     },
+    "BknAgent.Thread.Unreadable": {
+        "code": "BknAgent.Thread.Unreadable",
+        "description": "对话历史无法读取",
+        "detail": "这个对话的历史记录过大，已无法读取。请新建对话后再提问。",
+        "solution": "新建对话后重新提问；把问题拆小可以减少一轮查询的数据量。",
+    },
 }
 
 # Resource labels used by the shared not_found() envelope.

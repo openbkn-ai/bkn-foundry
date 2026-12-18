@@ -15,8 +15,10 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
+from langgraph.graph.message import add_messages
 
 from app.commons.i18n import build_error_content
+from app.core.checkpoint import ThreadUnreadable
 from app.core.citations import CitationCollector
 from app.core.context_budget import budget_messages
 from app.core.unfinished_answer import StreamedText, unfinished
@@ -133,6 +135,10 @@ class PublicChat:
     sources: CitationCollector = field(default_factory=CitationCollector)
     # This run's tool call arguments by call id, until the result arrives.
     call_args: dict[str, dict] = field(default_factory=dict)
+    # The thread as this run has seen it: the history it read, what it sent in
+    # and every update it streamed, combined as the graph combines them. Read
+    # when the saved thread no longer reads back (ThreadUnreadable).
+    thread: list = field(default_factory=list)
 
     def shown(self, message_id: str | None, text: str) -> str:
         """What to stream of a reply's next text: a tool call written as text is left out."""
@@ -247,8 +253,7 @@ class PublicChat:
         holds every raw result of the question, so the call gets the same
         budgeted copy the tool loop's model calls get.
         """
-        state = await graph.aget_state(cfg)
-        messages = state.values.get("messages", [])
+        messages = await self.thread_messages(graph, cfg)
         # A step limit can stop right after the model asked for tools.
         fills = self.interrupted_messages(messages)
         # Only real results count against the budget; the fills for interrupted
@@ -295,7 +300,36 @@ class PublicChat:
         self.final = reply.text or None
         saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
         if saved:
-            await graph.aupdate_state(cfg, {"messages": saved})
+            # A structured run extracts from the thread next; when it cannot be
+            # read, from this copy, which needs the fills and the answer too.
+            self.record(saved)
+            try:
+                await graph.aupdate_state(cfg, {"messages": saved})
+            except ThreadUnreadable:
+                # Saving reads the thread first. The answer still stands; the
+                # next turn on this thread fails with BknAgent.Thread.Unreadable.
+                logger.warning(
+                    "public execution %s answered but could not save the answer to its thread",
+                    self.run_id,
+                )
+
+    async def thread_messages(self, graph, cfg: dict) -> list:
+        """The saved thread's messages, or the run's own copy when the saved
+        thread no longer reads back, so a turn whose results outgrew the read
+        still closes with an answer."""
+        try:
+            state = await graph.aget_state(cfg)
+        except ThreadUnreadable:
+            logger.warning(
+                "public execution %s could not read its thread back; using the run's own copy",
+                self.run_id,
+            )
+            return list(self.thread)
+        return state.values.get("messages", [])
+
+    def record(self, messages: list) -> None:
+        """Add messages to the run's copy of the thread as the graph adds them."""
+        self.thread = add_messages(self.thread, messages)
 
     def review_note(self, question: str) -> str | None:
         """What the run's built-in provider finds disagreeing in the answer, or None."""
@@ -320,8 +354,7 @@ class PublicChat:
         the answer's place in the thread, so the next turn sees only the rewrite.
         A rewrite that is empty, cut off or written as a tool call is dropped.
         """
-        state = await graph.aget_state(cfg)
-        messages = state.values.get("messages", [])
+        messages = await self.thread_messages(graph, cfg)
         request = [
             SystemMessage(content=system_prompt),
             *self.written_out(
@@ -351,9 +384,16 @@ class PublicChat:
         last = messages[-1] if messages else None
         # Saved under the answer's id, the rewrite replaces it.
         keep_id = isinstance(last, AIMessage) and not last.tool_calls and last.id
-        await graph.aupdate_state(
-            cfg, {"messages": [AIMessage(content=text, **({"id": last.id} if keep_id else {}))]}
-        )
+        rewrite = AIMessage(content=text, **({"id": last.id} if keep_id else {}))
+        self.record([rewrite])
+        try:
+            await graph.aupdate_state(cfg, {"messages": [rewrite]})
+        except ThreadUnreadable:
+            # As with the closing answer: the rewrite stands, unsaved.
+            logger.warning(
+                "public execution %s rewrote its answer but could not save it to its thread",
+                self.run_id,
+            )
         self.final = text
         return True
 
@@ -431,6 +471,8 @@ class PublicChat:
         for state in update.values():
             if not isinstance(state, dict):
                 continue
+            if state.get("messages"):
+                self.record(state["messages"])
             for message in state.get("messages", []):
                 if isinstance(message, AIMessage):
                     if message.id in self.seen_messages:
@@ -681,6 +723,8 @@ def classify_failure(exc: BaseException) -> tuple[str, dict | None]:
 
     if isinstance(exc, NoAnswer):
         return "BknAgent.Model.NoAnswer", None
+    if isinstance(exc, ThreadUnreadable):
+        return "BknAgent.Thread.Unreadable", None
     if isinstance(exc, openai.APIConnectionError):
         return "BknAgent.Model.Unavailable", None
     if isinstance(exc, openai.APIStatusError):

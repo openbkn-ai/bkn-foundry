@@ -370,6 +370,12 @@ error_messages = {
         "detail": "The conversation failed.",
         "solution": "",
     },
+    "BknAgent.Thread.Unreadable": {
+        "code": "BknAgent.Thread.Unreadable",
+        "description": "The conversation history cannot be read.",
+        "detail": "This conversation's history has grown too large to read. Start a new conversation and ask again.",
+        "solution": "Start a new conversation and ask again; splitting a question reduces how much one turn reads.",
+    },
 }
 
 # Resource labels used by the shared not_found() envelope.
