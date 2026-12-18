@@ -230,6 +230,18 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 }
 
 func nextAPIResourceCursorPage(ctx context.Context, session *interfaces.CursorSession, rows int) (int, bool, error) {
+	advance := rows
+	if session.ResourceDataAPIPageMode {
+		advance = session.PageLimit
+	}
+	if session.ResourceDataParams.FullIndexBuild {
+		// 短页也可能有后续数据。构建以源端返回的成功空页为读取终点。
+		if rows > 0 && session.PageOffset > math.MaxInt-advance {
+			return 0, false, httperrors.NewHTTPError(ctx, http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed).
+				WithErrorDetails("API full build next offset exceeds its supported range")
+		}
+		return advance, rows > 0, nil
+	}
 	if int64(rows) > math.MaxInt64-session.ResourceDataAPIRowsRead {
 		return 0, false, httperrors.NewHTTPError(ctx, http.StatusBadGateway, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("API cursor row count exceeds its supported range")
@@ -248,10 +260,6 @@ func nextAPIResourceCursorPage(ctx context.Context, session *interfaces.CursorSe
 			// 前置页可能是短页，起始 offset 只是已跳过行数的上限。
 			hasNext = session.ResourceDataAPIRowsRead < total
 		}
-	}
-	advance := rows
-	if session.ResourceDataAPIPageMode {
-		advance = session.PageLimit
 	}
 	if hasNext && session.PageOffset > math.MaxInt-advance {
 		if session.TotalCount != nil {

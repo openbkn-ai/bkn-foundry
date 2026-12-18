@@ -379,6 +379,22 @@ func (mr *MockTableConnectorMockRecorder) CountRows(ctx, sourceIdentifier any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountRows", reflect.TypeOf((*MockTableConnector)(nil).CountRows), ctx, sourceIdentifier)
 }
 
+// DecimalSize mocks base method.
+func (m *MockTableConnector) DecimalSize(column *sql.ColumnType) (int64, int64, bool) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DecimalSize", column)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(int64)
+	ret2, _ := ret[2].(bool)
+	return ret0, ret1, ret2
+}
+
+// DecimalSize indicates an expected call of DecimalSize.
+func (mr *MockTableConnectorMockRecorder) DecimalSize(column any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DecimalSize", reflect.TypeOf((*MockTableConnector)(nil).DecimalSize), column)
+}
+
 // DecodeTableMeta mocks base method.
 func (m *MockTableConnector) DecodeTableMeta(metadata map[string]any) (*interfaces.TableMeta, error) {
 	m.ctrl.T.Helper()
@@ -2860,4 +2876,18 @@ func (m *MockAPIConnector) ValidateDefinition(ctx context.Context, definition *i
 func (mr *MockAPIConnectorMockRecorder) ValidateDefinition(ctx, definition, schemaDefinition any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateDefinition", reflect.TypeOf((*MockAPIConnector)(nil).ValidateDefinition), ctx, definition, schemaDefinition)
+}
+
+// ValidateFullScan mocks base method.
+func (m *MockAPIConnector) ValidateFullScan(ctx context.Context, res *interfaces.Resource) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateFullScan", ctx, res)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateFullScan indicates an expected call of ValidateFullScan.
+func (mr *MockAPIConnectorMockRecorder) ValidateFullScan(ctx, res any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFullScan", reflect.TypeOf((*MockAPIConnector)(nil).ValidateFullScan), ctx, res)
 }

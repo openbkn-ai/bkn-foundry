@@ -100,6 +100,8 @@ type ResourceDataQueryParams struct {
 	// CursorEncoded keyset cursor values are injected by the query session; When not empty, use WHERE (sort_cols) > cursor instead of OFFSET
 	CursorEncoded string `json:"-"`
 
+	FullIndexBuild bool `json:"-"` // Uses the source read rules for an internal full index build.
+
 	// Aggregate query related fields
 	Aggregation *Aggregation   `json:"aggregation,omitempty"` // Aggregation metric
 	GroupBy     []*GroupByItem `json:"group_by,omitempty"`    // Grouping dimension
@@ -126,8 +128,11 @@ type ResourceDataQueryResult struct {
 type ColumnInfo struct {
 	// NativeType 是源端报告的结果列类型，供行解码和逻辑视图类型推断使用。
 	NativeType string `json:"-"`
-	Name       string `json:"name"`
-	Type       string `json:"type"`
+	// NumPrecision 大于零时，NumScale 表示源端报告的 Decimal 结果列小数位数。
+	NumPrecision int    `json:"-"`
+	NumScale     int    `json:"-"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
 }
 
 // ResourceValue is the JSON representation of a resource field that needs

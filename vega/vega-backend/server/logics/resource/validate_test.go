@@ -220,6 +220,16 @@ func TestResourceServiceUpdateSchemaValidation(t *testing.T) {
 	})
 }
 
+func TestValidateIndexSource(t *testing.T) {
+	api, view := GetAPIResourceService(), GetLogicalViewService()
+	SetAPIResourceService(nil)
+	SetLogicalViewService(nil)
+	t.Cleanup(func() { SetAPIResourceService(api); SetLogicalViewService(view) })
+	for _, r := range []*interfaces.Resource{{Category: interfaces.ResourceCategoryAPI}, {Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query"}} {
+		require.Error(t, ValidateIndexSource(t.Context(), r))
+	}
+}
+
 func TestValidateDatasetPropertyNames(t *testing.T) {
 	for _, tc := range []struct {
 		label     string

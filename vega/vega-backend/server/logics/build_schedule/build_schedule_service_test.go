@@ -78,6 +78,16 @@ func TestBuildScheduleServiceInternalGetByIDs(t *testing.T) {
 }
 
 func TestBuildScheduleServiceCreate(t *testing.T) {
+	t.Run("missing target returns not found before checking catalog permission", func(t *testing.T) {
+		f := newServiceFixture(t)
+		req := validRequest()
+		f.rs.EXPECT().GetByID(f.ctx, req.ResourceID).Return(nil, nil)
+		id, err := f.s.Create(f.ctx, req)
+		assert.Empty(t, id)
+		var httpErr *httperrors.HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		assert.Equal(t, verrors.VegaBackend_Resource_NotFound, httpErr.ErrorCode)
+	})
 	t.Run("allows incremental schedule before baseline and defaults disabled", func(t *testing.T) {
 		f := newServiceFixture(t)
 		f.rs.EXPECT().GetByID(f.ctx, "resource").Return(&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable}, nil)
@@ -261,6 +271,7 @@ func TestBuildScheduleServiceUpdate(t *testing.T) {
 			req.Enabled = true
 			req.ExpectedUpdateTime = version
 			f.cs.EXPECT().CheckCatalogPermission(f.ctx, "catalog", gomock.Any(), true).Return(true, &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}}, nil)
+			f.rs.EXPECT().GetByID(f.ctx, "resource").Return(&interfaces.Resource{Category: interfaces.ResourceCategoryTable}, nil)
 			f.sa.EXPECT().Update(f.ctx, gomock.Any(), version).DoAndReturn(func(_ context.Context, updated *interfaces.BuildSchedule, expected int64) (int64, error) {
 				assert.Equal(t, version, expected)
 				assert.Equal(t, version+1, updated.UpdateTime)
@@ -338,4 +349,43 @@ func TestBuildScheduleServiceDelete(t *testing.T) {
 	f.sa.EXPECT().Delete(f.ctx, "schedule").Return(nil)
 	// 只删除计划；BuildTaskService 没有任何调用。
 	require.NoError(t, f.s.Delete(f.ctx, current))
+}
+
+func TestBuildScheduleServiceFullOnlyTargets(t *testing.T) {
+	for _, kind := range []string{"api", "query", "composite", "derived"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newServiceFixture(t)
+			r := &interfaces.Resource{ID: "resource", CatalogID: "catalog", Category: interfaces.ResourceCategoryLogicalView, LogicalType: kind}
+			if kind == "api" {
+				r.Category = interfaces.ResourceCategoryAPI
+			}
+			assertInvalidExecuteType := func(err error) {
+				t.Helper()
+				var httpErr *httperrors.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, verrors.VegaBackend_BuildSchedule_InvalidExecuteType, httpErr.ErrorCode)
+			}
+			req := validRequest()
+			req.ExecuteType = interfaces.BuildTaskExecuteTypeFull
+			f.rs.EXPECT().GetByID(f.ctx, r.ID).Return(r, nil)
+			if kind == "derived" {
+				_, err := f.s.Create(f.ctx, req)
+				assertInvalidExecuteType(err)
+				return
+			}
+			f.cs.EXPECT().CheckCatalogPermission(f.ctx, r.CatalogID, gomock.Any(), true).Return(true, &interfaces.Catalog{ID: r.CatalogID}, nil)
+			f.sa.EXPECT().Create(f.ctx, gomock.Any()).Return(nil)
+			id, err := f.s.Create(f.ctx, req)
+			require.NoError(t, err)
+			require.NotEmpty(t, id)
+			f.rs.EXPECT().GetByID(f.ctx, r.ID).Return(r, nil).Times(2)
+			f.cs.EXPECT().CheckCatalogPermission(f.ctx, r.CatalogID, gomock.Any(), true).Return(true, &interfaces.Catalog{ID: r.CatalogID}, nil)
+			req.ExecuteType = interfaces.BuildTaskExecuteTypeIncremental
+			_, err = f.s.Create(f.ctx, req)
+			assertInvalidExecuteType(err)
+			req.ExpectedUpdateTime = 1
+			err = f.s.Update(f.ctx, &interfaces.BuildSchedule{ID: id, ResourceID: r.ID, CatalogID: r.CatalogID, ExecuteType: interfaces.BuildTaskExecuteTypeFull}, req)
+			assertInvalidExecuteType(err)
+		})
+	}
 }

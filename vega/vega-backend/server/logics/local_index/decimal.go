@@ -22,6 +22,14 @@ import (
 
 var decimalTypePattern = regexp.MustCompile(`(?i)^\s*(?:decimal|numeric|number|dec|fixed)\s*\(\s*([0-9]+)\s*,\s*(-?[0-9]+)\s*\)(?:\s+unsigned)?\s*$`)
 
+// TableColumnMetadata 只对物理列使用表元数据。API 和视图以公开字段的精度为准。
+func TableColumnMetadata(resource *interfaces.Resource) (map[string]interfaces.TableColumnMeta, error) {
+	if resource != nil && (resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView) {
+		return nil, nil //nolint:nilnil // 没有物理表列。
+	}
+	return table.ColumnMetadata(resource)
+}
+
 // NormalizeDecimalBuildKey converts an exact source value to the integer key format.
 func NormalizeDecimalBuildKey(field string, value any) (int64, error) {
 	switch typed := value.(type) {
@@ -66,10 +74,10 @@ func NormalizeKeyValue(field, dataType string, value any) (any, error) {
 	return interfaces.NormalizeIndexKeyValue(value, dataType)
 }
 
-// DecimalIndexConfig 解析元数据，不缩小源端可查询的 DECIMAL 类型范围。
+// ResolveDecimalIndexConfig 解析元数据，不缩小源端可查询的 DECIMAL 类型范围。
 // 源列元数据优先，其次是 Dataset 的显式属性及历史资源保存的完整原生类型。
 // 未知精度返回 precision=0，只有实际创建/使用托管索引时才拒绝。
-func DecimalIndexConfig(property *interfaces.Property, column interfaces.TableColumnMeta) (*interfaces.DecimalIndexConfig, error) {
+func ResolveDecimalIndexConfig(property *interfaces.Property, column interfaces.TableColumnMeta) (*interfaces.DecimalIndexConfig, error) {
 	config := &interfaces.DecimalIndexConfig{}
 	precision, hasPrecision := property.Attributes["precision"]
 	scale, hasScale := property.Attributes["scale"]
@@ -117,7 +125,7 @@ func DecimalIndexSchema(schema []*interfaces.Property, columns map[string]interf
 		if property.Type != interfaces.DataType_Decimal {
 			continue
 		}
-		config, err := DecimalIndexConfig(property, columns[property.OriginalName])
+		config, err := ResolveDecimalIndexConfig(property, columns[property.OriginalName])
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +155,7 @@ func EncodeDecimalDocument(resource *interfaces.Resource, document map[string]an
 	for name, value := range document {
 		result[name] = value
 	}
-	columns, err := table.ColumnMetadata(resource)
+	columns, err := TableColumnMetadata(resource)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +181,7 @@ func EncodeDecimalDocument(resource *interfaces.Resource, document map[string]an
 		if value == nil {
 			continue
 		}
-		config, err := DecimalIndexConfig(property, columns[property.OriginalName])
+		config, err := ResolveDecimalIndexConfig(property, columns[property.OriginalName])
 		if err != nil {
 			return nil, err
 		}
@@ -307,11 +315,11 @@ func decimalAggregateConfig(resource *interfaces.Resource, params *interfaces.Re
 		if property.Name != aggregation.Property || property.Type != interfaces.DataType_Decimal {
 			continue
 		}
-		columns, err := table.ColumnMetadata(resource)
+		columns, err := TableColumnMetadata(resource)
 		if err != nil {
 			return interfaces.DecimalIndexConfig{}, err
 		}
-		config, err := DecimalIndexConfig(property, columns[property.OriginalName])
+		config, err := ResolveDecimalIndexConfig(property, columns[property.OriginalName])
 		if err != nil {
 			return interfaces.DecimalIndexConfig{}, err
 		}

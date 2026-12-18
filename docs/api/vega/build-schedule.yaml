@@ -7,7 +7,7 @@ openapi: 3.1.1
 info:
   title: VEGA 引擎 · 构建调度 API
   version: 0.2.2
-  description: 'BuildSchedule 为一个 table Resource 定期创建新的 batch BuildTask。每个 Resource 可有多个计划。
+  description: 'BuildSchedule 为一个 Resource 定期创建新的 batch BuildTask。每个 Resource 可有多个计划。
 
     计划与执行历史分离；full/incremental 显式选择，每次触发使用计划创建者身份重新检查权限及资源可用性，复用当前 Resource 配置快照和构建校验。
     触发增量构建时需存在可写的已发布索引和有效基线。空基线视为触发失败，提示先按当前配置进行全量。
@@ -30,7 +30,7 @@ paths:
     post:
       operationId: createBuildSchedule
       summary: 创建构建调度
-      description: 需要 Resource 所属 Catalog 的 task_manage 权限。Resource 必须为 table；创建计划不要求增量基线已存在，执行时再次校验。enabled
+      description: 需要 Resource 所属 Catalog 的 task_manage 权限。Table 支持 full 和 incremental。API、query 和 composite 只支持 full。derived 复用来源索引，不单独创建计划。创建计划不要求增量基线已存在，触发时校验主键及数据源读取能力。enabled
         默认 false。
       requestBody:
         required: true
@@ -290,7 +290,7 @@ components:
 
         - VegaBackend.BuildSchedule.InvalidCronExpr
 
-        - VegaBackend.BuildSchedule.InvalidExecuteType
+        - VegaBackend.BuildSchedule.InvalidExecuteType（执行类型非法，或目标资源不支持该执行类型）
 
         - VegaBackend.BuildSchedule.InvalidTimeRange
 

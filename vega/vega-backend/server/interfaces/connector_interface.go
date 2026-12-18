@@ -69,6 +69,9 @@ type TableConnector interface {
 
 	// MapType maps a native source type to a VEGA unified type.
 	MapType(nativeType string) string
+	// DecimalSize returns the declared precision and scale for a SQL result column.
+	// It returns ok=false when the driver cannot report a declared size.
+	DecimalSize(column *sql.ColumnType) (precision, scale int64, ok bool)
 	// IsFilterable 判断列过滤能力，忽略已有 Filterable，不连接数据源或修改入参。
 	IsFilterable(column *TableColumnMeta) bool
 
@@ -249,6 +252,8 @@ type APIConnector interface {
 	Preview(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourcePreview, error)
 	// ValidateDefinition 仅在持久化前校验 API 操作和输出字段映射，不访问上游。
 	ValidateDefinition(ctx context.Context, definition *APIDefinition, schemaDefinition []*Property) error
+	// ValidateFullScan 校验已配置的 API 能否用于全量扫描，不访问上游。
+	ValidateFullScan(ctx context.Context, res *Resource) error
 	// ExecuteQuery 使用已校验的 Resource 定义执行一次查询，负责在访问上游前建立连接。
 	ExecuteQuery(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 	// ExecuteQueryVerifyingOriginalNames 执行保存前查询，并验证指定的原始属性名出现在上游响应中。

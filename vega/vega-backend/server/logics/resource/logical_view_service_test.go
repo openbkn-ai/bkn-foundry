@@ -74,6 +74,10 @@ func (viewService *prepareViewService) LogicalViewChangedForBuild(*interfaces.Re
 	return viewService.buildChanged
 }
 
+func (*prepareViewService) ValidateIndexSource(context.Context, *interfaces.Resource) error {
+	return errors.New("index source validation is not expected")
+}
+
 func decodeViewDefinitionFixture(raw any) (map[string]any, error) {
 	data, err := json.Marshal(raw)
 	if err != nil {
@@ -163,7 +167,7 @@ func TestResourceServiceCreateLogicalViewSourceMetadata(t *testing.T) {
 	assert.Nil(t, viewService.metadataAtPrepare)
 }
 
-func TestResourceServiceCreateCompositeViewIgnoresIndexConfig(t *testing.T) {
+func TestResourceServiceCreateCompositeViewStoresIndexConfig(t *testing.T) {
 	ctx := t.Context()
 	views := vmock.NewMockLogicalViewService(gomock.NewController(t))
 	previous := GetLogicalViewService()
@@ -177,22 +181,22 @@ func TestResourceServiceCreateCompositeViewIgnoresIndexConfig(t *testing.T) {
 		EntityMetadata: interfaces.EntityMetadata{Name: "view"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "composite",
 		LogicalViewDefinition: definition,
 		SchemaDefinition:      schema,
-		IndexConfig:           &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"nonexistent"}},
+		IndexConfig:           &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
 	}
 	views.EXPECT().Prepare(gomock.Any(), gomock.Any()).Return(&interfaces.PreparedLogicalView{
 		LogicalType: "composite", Definition: definition, SchemaDefinition: schema,
 	}, nil)
 	views.EXPECT().DescribeLogicalView(gomock.Any()).Return(interfaces.LogicalViewDetail{Definition: definition})
 	ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource) error {
-		assert.Nil(t, got.IndexConfig)
+		assert.Equal(t, req.IndexConfig, got.IndexConfig)
 		assert.Equal(t, "composite", got.LogicType)
 		return nil
 	})
 
 	got, err := rs.Create(ctx, req)
 	require.NoError(t, err)
-	assert.Nil(t, got.IndexConfig)
-	assert.Equal(t, []string{"nonexistent"}, req.IndexConfig.PrimaryKeyFields)
+	assert.Equal(t, req.IndexConfig, got.IndexConfig)
+	assert.Equal(t, []string{"id"}, req.IndexConfig.PrimaryKeyFields)
 }
 
 func TestResourceServiceCreateLogicalViewRejectsMissingPreparedDefinition(t *testing.T) {
@@ -462,7 +466,7 @@ func TestResourceServiceUpdateStoresPreparedQueryDefinition(t *testing.T) {
 		EntityMetadata:        interfaces.EntityMetadata{ID: "view"},
 		LogicalViewDefinition: rawDefinition,
 		SchemaDefinition:      []*interfaces.Property{confirmedField}, ExpectedUpdateTime: 41,
-		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"new_missing_key"}},
+		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
 	}
 	draft := &interfaces.CreateResourceRequest{
 		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query",
@@ -479,7 +483,7 @@ func TestResourceServiceUpdateStoresPreparedQueryDefinition(t *testing.T) {
 	ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), request.ExpectedUpdateTime).
 		DoAndReturn(func(_ context.Context, _ *sql.Tx, stored *interfaces.Resource, _ int64) (int64, error) {
 			assert.JSONEq(t, `{"query_format":"sql","query":"SELECT id FROM {{replacement}}","source_resource_ids":["replacement"]}`, stored.LogicDefinitionStr)
-			assert.Equal(t, legacyIndexConfig, stored.IndexConfig)
+			assert.Equal(t, request.IndexConfig, stored.IndexConfig)
 			require.Len(t, stored.SchemaDefinition, 1)
 			field := stored.SchemaDefinition[0]
 			assert.Equal(t, "Order ID", field.DisplayName)
@@ -500,8 +504,10 @@ func TestResourceServiceUpdateQueryViewFieldMetadata(t *testing.T) {
 		name         string
 		outputType   string
 		wantRowReset bool
+		changeKey    bool
 	}{
 		{name: "metadata update preserves row count", outputType: interfaces.DataType_Integer},
+		{name: "new primary key invalidates index but preserves row count", outputType: interfaces.DataType_Integer, changeKey: true},
 		{name: "output type change clears row count", outputType: interfaces.DataType_String, wantRowReset: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -536,9 +542,17 @@ func TestResourceServiceUpdateQueryViewFieldMetadata(t *testing.T) {
 				LogicalViewDefinition: map[string]any{"query_format": "sql", "query": query},
 				SchemaDefinition:      []*interfaces.Property{field},
 			}
+			if tc.changeKey {
+				resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
+				resource.LocalIndexName = "view-index"
+				req.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}}
+				builds.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+				ra.EXPECT().UpdateLocalIndexState(gomock.Any(), gomock.Not(nil), resource.ID,
+					interfaces.ResourceLocalIndexStatusStale, resource.LocalIndexName, "", gomock.Any(), gomock.Any()).Return(true, nil)
+			}
 			draft := &interfaces.CreateResourceRequest{
 				EntityMetadata: interfaces.EntityMetadata{ID: "view"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query",
-				LogicalViewDefinition: req.LogicalViewDefinition, SchemaDefinition: req.SchemaDefinition,
+				LogicalViewDefinition: req.LogicalViewDefinition, SchemaDefinition: req.SchemaDefinition, IndexConfig: req.IndexConfig,
 			}
 			views.EXPECT().ValidateRequest(gomock.Any(), draft).Return(nil)
 			views.EXPECT().Prepare(gomock.Any(), draft).Return(&interfaces.PreparedLogicalView{

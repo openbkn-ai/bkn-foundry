@@ -136,7 +136,13 @@ func TestBuildTaskWorkerLimitsStreamingConcurrency(t *testing.T) {
 	expectIdleBuildPoll(taskService, dispatchSignal)
 	taskService.EXPECT().RequestDispatch().Times(3).Do(func() { completed <- struct{}{} })
 
-	assertWorkerPoolLimit(t, func() int { return len(queue) }, worker.streamingWorkerCount, func(stopCh chan struct{}) { worker.stopCh = stopCh; worker.Start() }, entered, release, completed)
+	assertWorkerPoolLimit(t, func() int { return len(queue) }, worker.streamingWorkerCount, func(stopCh chan struct{}) {
+		// Start 暂停了流式构建，单独验证保留的流式执行器并发上限。
+		worker.stopCh = stopCh
+		for range worker.streamingWorkerCount {
+			go worker.runStreamingTasks(t.Context())
+		}
+	}, entered, release, completed)
 }
 
 func workerPoolTestChannels() (chan string, chan struct{}, chan struct{}) {

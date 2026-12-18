@@ -15,7 +15,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 )
 
-func TestDecimalIndexConfig(t *testing.T) {
+func TestResolveDecimalIndexConfig(t *testing.T) {
 	property := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
 	for _, tc := range []struct {
 		name       string
@@ -38,7 +38,7 @@ func TestDecimalIndexConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := *property
 			copy.Attributes = tc.attributes
-			config, err := DecimalIndexConfig(&copy, tc.column)
+			config, err := ResolveDecimalIndexConfig(&copy, tc.column)
 			if tc.failure {
 				require.Error(t, err)
 				assert.Nil(t, config)
@@ -341,6 +341,25 @@ func TestEncodeDecimalDocument(t *testing.T) {
 				assert.Equal(t, "unchanged", encoded["label"])
 			}
 			assert.Equal(t, tc.value, document["amount"])
+		})
+	}
+}
+
+func TestTableColumnMetadata(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView, interfaces.ResourceCategoryTable} {
+		t.Run(category, func(t *testing.T) {
+			r := &interfaces.Resource{Category: category, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{
+				{Name: "amount", NumPrecision: 19, NumScale: 0},
+			}}, SchemaDefinition: []*interfaces.Property{{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 10, "scale": 2}}}}
+			columns, err := TableColumnMetadata(r)
+			require.NoError(t, err)
+			schema, err := DecimalIndexSchema(r.SchemaDefinition, columns)
+			require.NoError(t, err)
+			if category == interfaces.ResourceCategoryTable {
+				assert.Equal(t, 0, schema[0].Attributes["scale"])
+			} else {
+				assert.Equal(t, 2, schema[0].Attributes["scale"])
+			}
 		})
 	}
 }

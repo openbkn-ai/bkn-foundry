@@ -80,6 +80,48 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 		assert.Equal(t, []string{source.ID}, result.ResourceIDs)
 	})
 
+	t.Run("checks the build definition when the view revision has advanced", func(t *testing.T) {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("definition changed %t", changed), func(t *testing.T) {
+				svc, rs, cs, _ := mysqlRawServices(t)
+				view, source := sqlExtensionTestResources()
+				expectRawQueryResources(rs, []string{view.ID}, view)
+				if !changed {
+					catalog := &interfaces.Catalog{
+						EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql",
+					}
+					cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+				}
+				validationCalls := 0
+				validator := &sqlTestCursorValidator{validate: func(ctx context.Context, resources []*interfaces.Resource) error {
+					validationCalls++
+					assert.Equal(t, []*interfaces.Resource{view}, resources)
+					if changed {
+						return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
+					}
+					return nil
+				}}
+				prepared, err := svc.prepareSQLExecution(compileTestContext(), &interfaces.SQLExecutionRequest{
+					Query:                  sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: source.ID}),
+					Sources:                []*interfaces.Resource{source},
+					Paging:                 interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
+					ResourceDataResourceID: view.ID,
+					ResourceDataUpdateTime: view.UpdateTime - 1,
+					FullIndexBuild:         true,
+					CursorValidator:        validator,
+				})
+				assert.Equal(t, 1, validationCalls)
+				if changed {
+					assert.Nil(t, prepared)
+					assertHTTPError(t, err, http.StatusConflict)
+				} else {
+					require.NoError(t, err)
+					assert.Same(t, validator, prepared.sourceValidator)
+				}
+			})
+		}
+	})
+
 	t.Run("executes two physical sources in the same catalog", func(t *testing.T) {
 		svc, _, cs, cf := mysqlRawServices(t)
 		first, second := builderTestResource(), builderTestResource()

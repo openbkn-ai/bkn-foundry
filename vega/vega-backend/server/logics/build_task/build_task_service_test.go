@@ -568,7 +568,7 @@ func TestBuildTaskServiceGetByID(t *testing.T) {
 }
 
 func TestBuildTaskServiceCreate(t *testing.T) {
-	t.Run("API resources cannot create batch or streaming build tasks", func(t *testing.T) {
+	t.Run("API resources require keys and reject streaming tasks", func(t *testing.T) {
 		for _, mode := range []string{interfaces.BuildTaskModeBatch, interfaces.BuildTaskModeStreaming} {
 			t.Run(mode, func(t *testing.T) {
 				ctrl := gomock.NewController(t)
@@ -581,7 +581,11 @@ func TestBuildTaskServiceCreate(t *testing.T) {
 				access.EXPECT().Create(gomock.Any(), gomock.Any()).Times(0)
 				id, err := service.Create(t.Context(), &interfaces.CreateBuildTaskRequest{ResourceID: "api-resource", Mode: mode})
 				assert.Empty(t, id)
-				failure := requireHTTPError(t, err, verrors.VegaBackend_Resource_InternalError_InvalidCategory)
+				code := verrors.VegaBackend_BuildTask_InvalidParameter_PrimaryKeyFields
+				if mode == interfaces.BuildTaskModeStreaming {
+					code = verrors.VegaBackend_BuildTask_StreamingUnsupported
+				}
+				failure := requireHTTPError(t, err, code)
 				assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 			})
 		}
@@ -2005,6 +2009,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 		resource := buildTaskTestResource()
 		task := &interfaces.BuildTask{
 			ID: "task-1", ResourceID: "resource-1", CatalogID: "catalog-1",
+			ExecuteType: interfaces.BuildTaskExecuteTypeFull,
 			Status:      interfaces.BuildTaskStatusStopped,
 			IndexName:   "vega-build-test-index",
 			IndexConfig: mustBuildTaskIndexConfig(t, resource),
@@ -2120,6 +2125,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 			CatalogID:      "catalog-1",
 			IndexConfig:    &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"updated_at", "id"}},
+			Category:       interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_Integer},
 				{Name: "updated_at", Type: interfaces.DataType_Timestamp},
@@ -2130,6 +2136,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			ID:          "task-1",
 			ResourceID:  "resource-1",
 			CatalogID:   "catalog-1",
+			ExecuteType: interfaces.BuildTaskExecuteTypeFull,
 			Status:      interfaces.BuildTaskStatusStopped,
 			IndexName:   "vega-build-test-index",
 			IndexConfig: mustBuildTaskIndexConfig(t, originalResource),
@@ -2154,6 +2161,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			ID:          "task-1",
 			ResourceID:  "resource-1",
 			CatalogID:   "catalog-1",
+			ExecuteType: interfaces.BuildTaskExecuteTypeFull,
 			Status:      interfaces.BuildTaskStatusStopped,
 			CreateTime:  100,
 			IndexName:   "vega-build-test-index",
@@ -2181,6 +2189,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			ID:          "task-1",
 			ResourceID:  "resource-1",
 			CatalogID:   "catalog-1",
+			ExecuteType: interfaces.BuildTaskExecuteTypeFull,
 			Status:      interfaces.BuildTaskStatusStopped,
 			IndexName:   "vega-build-test-index",
 			IndexConfig: mustBuildTaskIndexConfig(t, resource),
@@ -2213,6 +2222,7 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"},
 			CatalogID:      "catalog-1",
 			IndexConfig:    &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"}},
+			Category:       interfaces.ResourceCategoryTable,
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "id", Type: interfaces.DataType_Integer},
 				{
@@ -2225,11 +2235,12 @@ func TestBuildTaskServiceStart(t *testing.T) {
 			},
 		}
 		task := &interfaces.BuildTask{
-			ID:         "task-1",
-			ResourceID: "resource-1",
-			CatalogID:  "catalog-1",
-			Status:     interfaces.BuildTaskStatusStopped,
-			IndexName:  "vega-build-test-index",
+			ID:          "task-1",
+			ResourceID:  "resource-1",
+			CatalogID:   "catalog-1",
+			ExecuteType: interfaces.BuildTaskExecuteTypeFull,
+			Status:      interfaces.BuildTaskStatusStopped,
+			IndexName:   "vega-build-test-index",
 			IndexConfig: func() *interfaces.BuildTaskIndexConfig {
 				config := mustBuildTaskIndexConfig(t, resource)
 				config.Features = map[string]interfaces.BuildTaskFieldIndexFeature{
@@ -2616,6 +2627,117 @@ func TestBuildTaskServiceValidateConnectorBuildSchema(t *testing.T) {
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
 			assert.Equal(t, tc.status, httpErr.HTTPCode)
+		})
+	}
+}
+
+type fullBuildExtension struct {
+	interfaces.APIResourceService
+	interfaces.LogicalViewService
+}
+
+func (*fullBuildExtension) ValidateFullScan(_ context.Context, r *interfaces.Resource) error {
+	if r.APIDefinition == nil {
+		return errors.New("missing protected API definition")
+	}
+	return nil
+}
+
+func (*fullBuildExtension) ValidateIndexSource(_ context.Context, r *interfaces.Resource) error {
+	if r.LogicalViewDefinition == nil {
+		return errors.New("missing protected view definition")
+	}
+	return nil
+}
+
+func TestBuildTaskServiceFullOnlyResources(t *testing.T) {
+	previousAPI, previousView := resourcelogic.GetAPIResourceService(), resourcelogic.GetLogicalViewService()
+	t.Cleanup(func() {
+		resourcelogic.SetAPIResourceService(previousAPI)
+		resourcelogic.SetLogicalViewService(previousView)
+	})
+	extension := &fullBuildExtension{}
+	resourcelogic.SetAPIResourceService(extension)
+	resourcelogic.SetLogicalViewService(extension)
+	for _, kind := range []string{"api", "query", "composite", "derived"} {
+		t.Run(kind, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			rs, cs := vmock.NewMockResourceService(ctrl), vmock.NewMockCatalogService(ctrl)
+			bta := vmock.NewMockBuildTaskAccess(ctrl)
+			s := &buildTaskService{cf: buildTaskTestConnectorFactory(t), rs: rs, cs: cs, bta: bta}
+			ctx := t.Context()
+			r := buildTaskTestResource()
+			r.Enabled = true
+			r.IndexConfig.IncrementalFields = nil
+			r.Category, r.LogicalType = interfaces.ResourceCategoryLogicalView, kind
+			r.LogicalViewDefinition = map[string]any{"query": "private-definition"}
+			if kind == "api" {
+				r.Category, r.LogicalType, r.LogicalViewDefinition = interfaces.ResourceCategoryAPI, "", nil
+				r.APIDefinition = &interfaces.APIDefinition{Variables: map[string]interfaces.CatalogVariable{"secret": {Value: "private-definition", Sensitive: true}}}
+			}
+			visible := *r
+			visible.APIDefinition, visible.LogicalViewDefinition = nil, nil
+			allowManage := func() {
+				rs.EXPECT().GetByID(gomock.Any(), r.ID).Return(&visible, nil)
+				cs.EXPECT().CheckCatalogPermission(gomock.Any(), r.CatalogID, []string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true).
+					Return(true, &interfaces.Catalog{ID: r.CatalogID, Enabled: true}, nil)
+			}
+			req := &interfaces.CreateBuildTaskRequest{ResourceID: r.ID, Mode: interfaces.BuildTaskModeBatch}
+			if kind == "derived" {
+				allowManage()
+				_, err := s.Create(ctx, req)
+				assert.Equal(t, http.StatusBadRequest, requireHTTPError(t, err, verrors.VegaBackend_Resource_InternalError_InvalidCategory).HTTPCode)
+				return
+			}
+			for _, executeType := range []string{interfaces.BuildTaskExecuteTypeIncremental, interfaces.BuildTaskExecuteTypeKeys} {
+				req.ExecuteType = executeType
+				allowManage()
+				_, err := s.Create(ctx, req)
+				assert.Equal(t, http.StatusBadRequest, requireHTTPError(t, err, verrors.VegaBackend_BuildTask_InvalidExecuteType).HTTPCode)
+			}
+			req.ExecuteType = interfaces.BuildTaskExecuteTypeFull
+			allowManage()
+			denied := httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
+			rs.EXPECT().CheckResourcePermission(gomock.Any(), r.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(denied)
+			_, err := s.Create(ctx, req)
+			require.ErrorIs(t, err, denied)
+
+			allowRead := func() {
+				allowManage()
+				rs.EXPECT().CheckResourcePermission(gomock.Any(), r.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
+				rs.EXPECT().InternalGetByID(gomock.Any(), nil, r.ID).Return(r, nil)
+				bta.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+			}
+			allowRead()
+			cs.EXPECT().GetByID(gomock.Any(), r.CatalogID, false).Return(&interfaces.Catalog{ID: r.CatalogID, Enabled: true}, nil)
+			var task *interfaces.BuildTask
+			bta.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, created *interfaces.BuildTask) error {
+				task = created
+				return nil
+			})
+			id, err := s.Create(ctx, req)
+			require.NoError(t, err)
+			require.NotEmpty(t, id)
+			data, err := json.Marshal(task.IndexConfig)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "private-definition")
+			assert.NotContains(t, string(data), "definition_hash")
+			task.Status = interfaces.BuildTaskStatusFailed
+			// The next run reads the current source definition from the beginning.
+			if r.APIDefinition != nil {
+				r.APIDefinition.PagingRule = &interfaces.APIPagingRule{Mode: "offset", DefaultLimit: 10, MaxLimit: 100}
+			} else {
+				r.LogicalViewDefinition = map[string]any{"query": "changed"}
+			}
+			allowRead()
+			bta.EXPECT().GetByID(gomock.Any(), id).Return(task, nil)
+			bta.EXPECT().MarkPending(gomock.Any(), nil, id, false).Return(true, nil)
+			require.NoError(t, s.Start(ctx, id, false))
+
+			r.SchemaDefinition[0].OriginalType = "changed"
+			allowRead()
+			bta.EXPECT().GetByID(gomock.Any(), id).Return(task, nil)
+			assert.Equal(t, http.StatusConflict, requireHTTPError(t, s.Start(ctx, id, false), verrors.VegaBackend_BuildTask_IndexConfigChanged).HTTPCode)
 		})
 	}
 }

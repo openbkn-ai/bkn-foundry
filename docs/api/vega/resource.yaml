@@ -1193,9 +1193,11 @@ components:
       description: |
         创建资源的请求体。服务端检查已声明字段的类型并忽略未声明字段，包括 `status` 和 `expected_update_time`。
         只有逻辑视图读取 `logical_type` 和 `logical_view_definition`，只有 API 资源读取
-        `api_effect_type`、`api_definition` 和 `api_validation`。
-        API 资源由服务端管理 `schema`、`source_metadata` 和 `source_identifier`，请求中的这些字段和 `index_config` 均被忽略。
-        逻辑视图也会忽略请求中的 `index_config`。
+        `api_effect_type`、`api_definition` 和 `api_validation`。其他类别不使用这些字段。
+        API 资源由服务端管理 `schema`、`source_metadata` 和 `source_identifier`，请求中的这三个字段被忽略。
+        API、query 和 composite 支持 `index_config` 及字段 `features`，不支持配置增量字段。
+        保存时主键可选，全量构建时必填。定义或影响索引的配置变更后，旧索引标为 `stale`。
+        derived 忽略 `index_config` 并使用来源资源的索引。
       type: object
       allOf:
         - if:
@@ -1477,7 +1479,9 @@ components:
               sensitive: {type: boolean}
         paging_rule:
           type: [object, "null"]
-          description: default_limit 须为正整数且不超过 max_limit。
+          description: |
+            default_limit 须为正整数且不超过 max_limit。
+            全量构建按此配置逐页读取，直到上游成功返回空数组。省略或传 null 时，将一次请求返回的完整数组用作构建数据。
           properties:
             mode: {type: string, description: 上游使用 offset 或 page。}
             default_limit: {type: integer, format: int64}
@@ -1664,14 +1668,14 @@ components:
           default: 256
         primary_key_fields:
           description: |
-            Required for full and incremental builds. The fields must identify a unique source row. Fields absent from incremental_fields are appended to the internal batch cursor.
+            Required for full and incremental builds. The fields must identify a unique source row. For tables, fields absent from incremental_fields are appended to the internal batch cursor.
             Decimal table fields with a positive precision and a nonpositive scale are eligible. Their key values use the signed 64-bit integer representation.
           type: array
           items:
             type: string
         incremental_fields:
           description: |
-            Ordered cursor fields. Required for incremental builds. A full build with these fields establishes an incremental baseline when it publishes the index, including when the source is empty.
+            Table-only ordered cursor fields. Required for incremental builds. A full build with these fields establishes an incremental baseline when it publishes the index, including when the source is empty.
             A full build without them clears any existing incremental baseline when it publishes the index and uses the primary key for its task checkpoints. A missing incremental baseline requires a new full build after configuring incremental fields.
             Decimal fields follow the same precision, scale, and value constraints as primary_key_fields.
           type: array
@@ -1759,7 +1763,7 @@ components:
             其他资源使用既有源端标识。
           type: string
         local_status:
-          description: 本地索引状态，`available` 可查询及增量构建，`readonly` 可查询但需全量重建后才能增量，`stale` 和 `unavailable` 不用于本地查询
+          description: 本地索引状态，`available` 可查询，Table 可按配置增量构建，`readonly` 可查询但需全量重建后才能增量，`stale` 和 `unavailable` 不用于本地查询
           type: string
           enum: [unavailable, available, readonly, stale]
         index_name:

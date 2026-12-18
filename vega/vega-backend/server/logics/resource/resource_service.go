@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"maps"
@@ -208,7 +209,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		res.SourceIdentifier = req.SourceIdentifier
 		res.SourceMetadata = req.SourceMetadata
 	}
-	if acceptsResourceIndexConfig(res.Category) {
+	if res.Category != interfaces.ResourceCategoryLogicalView && res.Category != interfaces.ResourceCategoryAPI {
 		res.IndexConfig = req.IndexConfig
 	}
 	switch res.Category {
@@ -267,7 +268,12 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		res.SourceMetadata = prepared.SourceMetadata
 		res.Schema = ""
 		res.SourceIdentifier = res.ID
-		if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
+	}
+	if res.Category == interfaces.ResourceCategoryAPI || res.Category == interfaces.ResourceCategoryLogicalView {
+		if UsesResourceDataForIndexBuild(res) {
+			res.IndexConfig = req.IndexConfig
+		}
+		if err := rs.prepareResourceIndex(ctx, res); err != nil {
 			return nil, err
 		}
 	}
@@ -928,12 +934,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		span.SetStatus(codes.Error, "Invalid resource update scope")
 		return err
 	}
-	validationIndexConfig := res.IndexConfig
-	if acceptsResourceIndexConfig(res.Category) && req.IndexConfig != nil {
-		validationIndexConfig = req.IndexConfig
-	}
 	var preparedAPI *interfaces.Resource
-	apiPublicFieldsChanged := false
 	if res.Category == interfaces.ResourceCategoryAPI {
 		sourceIdentifier := res.SourceIdentifier
 		preparedAPI, err = PrepareAPIResourceUpdate(ctx, res, req)
@@ -941,8 +942,6 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 			return err
 		}
 		preparedAPI.SourceIdentifier = sourceIdentifier
-		validationIndexConfig = preparedAPI.IndexConfig
-		apiPublicFieldsChanged = HasAvailableLocalIndex(res) && propertyBindingsChanged(res.SchemaDefinition, preparedAPI.SchemaDefinition)
 	}
 	if req.SchemaDefinition != nil && res.Category != interfaces.ResourceCategoryLogicalView && res.Category != interfaces.ResourceCategoryAPI {
 		filterabilityEnabled := false
@@ -986,7 +985,8 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 	// could diverge even though this is not a user-requested schema change.
 	legacyDatasetVectorDimensions := res.Category == interfaces.ResourceCategoryDataset &&
 		hasMissingVectorFeatureDimensions(res.SchemaDefinition)
-	if buildRelevantChanged || apiPublicFieldsChanged {
+	readResourceData := UsesResourceDataForIndexBuild(res)
+	if buildRelevantChanged && !readResourceData {
 		if err := rs.rejectResourceOperationWhenActiveBuildTask(ctx, res.ID, true); err != nil {
 			span.SetStatus(codes.Error, "Resource has active build task")
 			return err
@@ -1008,9 +1008,10 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 				WithErrorDetails("dataset index structure cannot be changed while it contains documents; rebuild the dataset instead")
 		}
 	}
+	previousResource := *res
 	previousFingerprint := ""
 	var primaryKeysChanged, incrementalKeysChanged bool
-	updateIndexConfig := acceptsResourceIndexConfig(res.Category) && req.IndexConfig != nil
+	updateIndexConfig := req.IndexConfig != nil && (readResourceData || res.Category != interfaces.ResourceCategoryLogicalView)
 	if updateIndexConfig {
 		var previousConfig interfaces.ResourceIndexConfig
 		if res.IndexConfig != nil {
@@ -1019,7 +1020,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		primaryKeysChanged = !slices.Equal(previousConfig.PrimaryKeyFields, req.IndexConfig.PrimaryKeyFields)
 		incrementalKeysChanged = !slices.Equal(previousConfig.IncrementalFields, req.IndexConfig.IncrementalFields)
 	}
-	if buildRelevantChanged {
+	if buildRelevantChanged || readResourceData {
 		previousFingerprint, err = resourceLocalIndexMappingFingerprint(res)
 		if err != nil {
 			span.SetStatus(codes.Error, "Fingerprint current resource index config failed")
@@ -1043,47 +1044,43 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		res.IndexConfig = req.IndexConfig
 	}
 
-	if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
+	// Table 或原生 Index 重扫后可能有待修复的索引键，可先保存 Schema 和资源元数据。
+	// API 和 SQL 视图的键由 prepareResourceIndex 按扩展准备后的公开字段校验。
+	physicalSchema := res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryIndex
+	if !readResourceData && res.Category != interfaces.ResourceCategoryLogicalView && (!physicalSchema || updateIndexConfig) {
+		if err := ValidateIndexConfigKeyFields(ctx, res, res.IndexConfig); err != nil {
+			return err
+		}
+	}
+	if err := rs.prepareResourceIndex(ctx, res); err != nil {
 		return err
 	}
-	if res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryDataset {
-		if err := validateKeywordConfig(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
-			return err
-		}
-	}
-	if res.Category == interfaces.ResourceCategoryTable {
-		if err := validateLocalIndexVectorOutputs(ctx, res.SchemaDefinition); err != nil {
-			return err
-		}
-	}
-	if res.Category == interfaces.ResourceCategoryDataset {
-		if err := validateDatasetVectorOutputs(ctx, res.SchemaDefinition); err != nil {
-			return err
-		}
-	}
-	// 逻辑视图的准备流程已检查源字段特性，视图本身无需校验本地索引配置。
-	if res.Category != interfaces.ResourceCategoryLogicalView {
-		// Table 或原生 Index 重扫后可能有待修复的索引键，可先保存 Schema 和资源元数据。
-		physicalSchema := res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryIndex
-		if !physicalSchema || updateIndexConfig {
-			if err := ValidateIndexConfigKeyFields(ctx, res, validationIndexConfig); err != nil {
-				return err
-			}
-		}
-		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, validationIndexConfig, res.Category); err != nil {
-			return err
-		}
-		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
-			return err
-		}
-	}
 	currentFingerprint := ""
-	if buildRelevantChanged {
+	if buildRelevantChanged || readResourceData {
 		currentFingerprint, err = resourceLocalIndexMappingFingerprint(res)
 		if err != nil {
 			span.SetStatus(codes.Error, "Fingerprint updated resource index config failed")
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 				WithErrorDetails(fmt.Sprintf("invalid updated resource index configuration: %v", err))
+		}
+	}
+
+	// Index-only edits (for example a new primary key) do not change a
+	// view's row count. Check them after the extension prepares the definition.
+	indexConfigChanged := previousFingerprint != currentFingerprint
+	indexChanged := indexConfigChanged
+	if readResourceData {
+		definitionChanged, err := IndexSourceDefinitionChanged(&previousResource, res)
+		if err != nil {
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+				WithErrorDetails("invalid resource definition")
+		}
+		indexChanged = indexChanged || definitionChanged
+		if buildRelevantChanged || indexChanged {
+			// 排队任务只固定索引配置，领取后才读取本次执行使用的源定义。
+			if err := rs.rejectResourceOperationWhenActiveBuildTask(ctx, res.ID, indexConfigChanged); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1163,7 +1160,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 	nextIndexStatus := res.LocalIndexStatus
 	if HasAvailableLocalIndex(res) {
 		switch {
-		case apiPublicFieldsChanged || buildRelevantChanged && previousFingerprint != currentFingerprint:
+		case indexChanged:
 			nextIndexStatus = interfaces.ResourceLocalIndexStatusStale
 		case res.Category == interfaces.ResourceCategoryTable && primaryKeysChanged:
 			nextIndexStatus = interfaces.ResourceLocalIndexStatusReadOnly
@@ -1225,11 +1222,10 @@ func hasMissingVectorFeatureDimensions(schema []*interfaces.Property) bool {
 	return false
 }
 
-func acceptsResourceIndexConfig(category string) bool {
-	return category != interfaces.ResourceCategoryAPI && category != interfaces.ResourceCategoryLogicalView
-}
-
 func resourceLocalIndexMappingFingerprint(res *interfaces.Resource) (string, error) {
+	if UsesResourceDataForIndexBuild(res) {
+		return ResourceIndexConfigFingerprint(res)
+	}
 	resourceCopy := *res
 	if res.IndexConfig != nil {
 		indexConfigCopy := *res.IndexConfig
@@ -1948,19 +1944,10 @@ func (rs *resourceService) rejectResourceOperationWhenActiveDiscoverTask(ctx con
 // See LICENSE-OPENBKN.txt in the project root.
 
 func propertyBindingsChanged(currentSch, preparedSch []*interfaces.Property) bool {
-	if len(currentSch) != len(preparedSch) {
-		return true
-	}
-	names := make(map[string]string, len(currentSch))
-	for _, currentProp := range currentSch {
-		names[currentProp.Name] = currentProp.OriginalName
-	}
-	for _, preparedProp := range preparedSch {
-		if names[preparedProp.Name] != preparedProp.OriginalName {
-			return true
-		}
-	}
-	return false
+	// API 数组行按公开字段顺序读取。
+	return !slices.EqualFunc(currentSch, preparedSch, func(current, prepared *interfaces.Property) bool {
+		return current.Name == prepared.Name && current.OriginalName == prepared.OriginalName
+	})
 }
 
 func (rs *resourceService) validateResourceUpdateScope(ctx context.Context, res *interfaces.Resource,
@@ -2150,6 +2137,86 @@ func fulltextAnalyzerConfigValue(config map[string]any) string {
 	}
 	value, _ := config["analyzer"].(string)
 	return value
+}
+
+func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interfaces.Resource) error {
+	readResourceData := UsesResourceDataForIndexBuild(res)
+	if readResourceData {
+		if err := validateFullOnlyConfig(ctx, res.IndexConfig); err != nil {
+			return err
+		}
+		if err := ValidateIndexConfigKeyFields(ctx, res, res.IndexConfig); err != nil {
+			return err
+		}
+		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
+	}
+	if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
+		return err
+	}
+	if readResourceData || res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryDataset {
+		if err := validateKeywordConfig(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+			return err
+		}
+	}
+	if readResourceData || res.Category == interfaces.ResourceCategoryTable {
+		if err := validateLocalIndexVectorOutputs(ctx, res.SchemaDefinition); err != nil {
+			return err
+		}
+	}
+	if res.Category == interfaces.ResourceCategoryDataset {
+		if err := validateDatasetVectorOutputs(ctx, res.SchemaDefinition); err != nil {
+			return err
+		}
+	}
+	// Derived views inherit features from the source schema.
+	if readResourceData || res.Category != interfaces.ResourceCategoryLogicalView {
+		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
+			return err
+		}
+		if readResourceData && res.Category == interfaces.ResourceCategoryLogicalView {
+			if err := ValidateVectorFeatureReferences(res.SchemaDefinition); err != nil {
+				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+					WithErrorDetails(err.Error())
+			}
+		}
+		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// IndexSourceDefinitionChanged compares the definitions used to fetch rows.
+// The encoded definitions are used only for comparison and never persisted on a task.
+func IndexSourceDefinitionChanged(before, after *interfaces.Resource) (bool, error) {
+	if before.Category == interfaces.ResourceCategoryAPI && propertyBindingsChanged(before.SchemaDefinition, after.SchemaDefinition) {
+		return true, nil
+	}
+	previous, err := indexSourceDefinition(before)
+	if err != nil {
+		return false, err
+	}
+	current, err := indexSourceDefinition(after)
+	if err != nil {
+		return false, err
+	}
+	return !bytes.Equal(previous, current), nil
+}
+
+func indexSourceDefinition(res *interfaces.Resource) (jsontext.Value, error) {
+	definition := res.LogicalViewDefinition
+	var bindings any
+	if res.Category == interfaces.ResourceCategoryAPI {
+		definition = res.APIDefinition
+	} else {
+		bindings = res.SourceMetadata["sql_inputs"]
+	}
+	encoded, err := json.Marshal([]any{definition, bindings})
+	raw := jsontext.Value(encoded)
+	if err != nil || raw.Format(jsontext.ReorderRawObjects(true)) != nil {
+		return nil, errors.New("invalid resource definition")
+	}
+	return raw, nil
 }
 
 // ValidateIndexConfigKeyFields 校验资源配置中的主键和增量字段是否仍与当前 schema 一致。

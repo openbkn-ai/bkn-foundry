@@ -32,7 +32,7 @@ func buildFieldMappings(schemaDefinition []*interfaces.Property, requireComplete
 		fieldProps := map[string]any{"type": fieldType}
 		var decimalConfig *interfaces.DecimalIndexConfig
 		if prop.Type == interfaces.DataType_Decimal {
-			config, err := DecimalIndexConfig(prop, interfaces.TableColumnMeta{})
+			config, err := ResolveDecimalIndexConfig(prop, interfaces.TableColumnMeta{})
 			if err != nil {
 				return nil, err
 			}

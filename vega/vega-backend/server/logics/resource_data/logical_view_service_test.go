@@ -52,6 +52,10 @@ func (*queryViewService) LogicalViewChangedForBuild(*interfaces.Resource, *inter
 	return false
 }
 
+func (*queryViewService) ValidateIndexSource(context.Context, *interfaces.Resource) error {
+	return errors.New("index source validation is not expected")
+}
+
 func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.QueryFormat, _ any, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented)
 }

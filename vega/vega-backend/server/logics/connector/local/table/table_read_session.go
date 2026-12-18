@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -321,6 +322,12 @@ func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]int
 			Name:       column.Name(),
 			Type:       connector.MapType(nativeType),
 			NativeType: nativeType,
+		}
+		if columns[i].Type == interfaces.DataType_Decimal {
+			precision, scale, ok := connector.DecimalSize(column)
+			if ok && precision > 0 && precision <= math.MaxInt && scale >= math.MinInt && scale <= math.MaxInt {
+				columns[i].NumPrecision, columns[i].NumScale = int(precision), int(scale)
+			}
 		}
 	}
 	return columns, nil

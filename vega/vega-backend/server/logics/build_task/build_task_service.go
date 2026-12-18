@@ -127,11 +127,7 @@ func (bts *buildTaskService) Create(ctx context.Context, req *interfaces.CreateB
 		return "", httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
 	}
 
-	// Creating a task is a write on the table it builds, so it needs task_manage —
-	// GetByID above only proves the caller may see the table (#472). The verb lives
-	// on the catalog, and the resource we just read carries its id, so ask there
-	// directly rather than through the table: fewer reads, and the code says which
-	// object decides.
+	// Resource visibility does not imply catalog task management permission.
 	allowed, _, err := bts.cs.CheckCatalogPermission(ctx, resource.CatalogID,
 		[]string{interfaces.OPERATION_TYPE_TASK_MANAGE}, true)
 	if err != nil {
@@ -143,11 +139,6 @@ func (bts *buildTaskService) Create(ctx context.Context, req *interfaces.CreateB
 		return "", httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
 	}
 
-	if resource.Category != interfaces.ResourceCategoryTable {
-		span.SetStatus(codes.Error, "Resource category is not table")
-		return "", httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
-			WithErrorDetails("Resource category must be table")
-	}
 	if req.Mode == interfaces.BuildTaskModeStreaming {
 		return "", httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildTask_StreamingUnsupported).
 			WithErrorDetails("streaming build tasks are temporarily unsupported")
@@ -157,7 +148,16 @@ func (bts *buildTaskService) Create(ctx context.Context, req *interfaces.CreateB
 		span.SetStatus(codes.Error, "Invalid execute type")
 		return "", err
 	}
-	if err := validateBuildTaskKeyRequirements(ctx, resource, executeType); err != nil {
+	if err := validateBuildTaskTarget(ctx, resource, executeType); err != nil {
+		span.SetStatus(codes.Error, "Unsupported build target")
+		return "", err
+	}
+	if resourcelogic.UsesResourceDataForIndexBuild(resource) {
+		resource, err = bts.fullBuildSource(ctx, resource)
+		if err != nil {
+			return "", err
+		}
+	} else if err := validateBuildTaskKeyRequirements(ctx, resource, executeType); err != nil {
 		span.SetStatus(codes.Error, "Build key requirements not met")
 		return "", err
 	}
@@ -268,6 +268,40 @@ func validateBuildTaskAnalyzers(ctx context.Context, indexManager interfaces.Loc
 		}
 	}
 	return nil
+}
+
+func validateBuildTaskTarget(ctx context.Context, resource *interfaces.Resource, executeType string) error {
+	if resourcelogic.SupportsIndexBuild(resource, executeType) {
+		return nil
+	}
+	if !resourcelogic.SupportsIndexBuild(resource, interfaces.BuildTaskExecuteTypeFull) {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
+			WithErrorDetails("only tables, APIs, query views and composite views support build tasks")
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildTask_InvalidExecuteType).
+		WithErrorDetails(fmt.Sprintf("resource does not support %q index builds", executeType))
+}
+
+// fullBuildSource loads the protected definition only after checking access.
+// The public resource can contain redacted API variables or SQL dependencies.
+func (bts *buildTaskService) fullBuildSource(ctx context.Context, visible *interfaces.Resource) (*interfaces.Resource, error) {
+	if err := validateBuildTaskKeyRequirements(ctx, visible, interfaces.BuildTaskExecuteTypeFull); err != nil {
+		return nil, err
+	}
+	if err := bts.rs.CheckResourcePermission(ctx, visible.ID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
+		return nil, err
+	}
+	current, err := bts.rs.InternalGetByID(ctx, nil, visible.ID)
+	if err != nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError_GetFailed)
+	}
+	if current == nil || current.CatalogID != visible.CatalogID || current.Category != visible.Category {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+	}
+	if err := resourcelogic.ValidateIndexSource(ctx, current); err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 func validateBuildTaskKeyRequirements(ctx context.Context, resource *interfaces.Resource, executeType string) error {
@@ -479,7 +513,7 @@ func (bts *buildTaskService) newBuildTaskFromCreateRequest(ctx context.Context, 
 }
 
 func (bts *buildTaskService) fillBuildTaskIndexSnapshot(ctx context.Context, resource *interfaces.Resource, buildTask *interfaces.BuildTask) error {
-	fields, err := resourcelogic.SnapshotBuildTaskIndexConfigFields(resource)
+	contract, err := resourcelogic.SnapshotBuildTaskIndexConfig(resource)
 	if err != nil {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 			WithErrorDetails(fmt.Sprintf("invalid resource index configuration: %v", err))
@@ -487,11 +521,10 @@ func (bts *buildTaskService) fillBuildTaskIndexSnapshot(ctx context.Context, res
 	defaultEmbeddingModel := ""
 	defaultFulltextAnalyzer := ""
 	buildTask.IndexConfig = &interfaces.BuildTaskIndexConfig{
-		Features: map[string]interfaces.BuildTaskFieldIndexFeature{},
+		IndexConfigContract: contract,
+		Features:            map[string]interfaces.BuildTaskFieldIndexFeature{},
 	}
 	if resource.IndexConfig != nil {
-		buildTask.IndexConfig.PrimaryKeyFields = resource.IndexConfig.PrimaryKeyFields
-		buildTask.IndexConfig.IncrementalFields = resource.IndexConfig.IncrementalFields
 		defaultEmbeddingModel = resource.IndexConfig.DefaultEmbeddingModel
 		defaultFulltextAnalyzer = resource.IndexConfig.DefaultFulltextAnalyzer
 	}
@@ -557,7 +590,6 @@ func (bts *buildTaskService) fillBuildTaskIndexSnapshot(ctx context.Context, res
 		}
 	}
 
-	buildTask.IndexConfig.Fields = fields
 	return nil
 }
 
@@ -1039,6 +1071,15 @@ func (bts *buildTaskService) validateStartBuildTaskStillCurrent(ctx context.Cont
 	}
 	if resource == nil {
 		return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+	}
+	if err := validateBuildTaskTarget(ctx, resource, buildTask.ExecuteType); err != nil {
+		return err
+	}
+	if resourcelogic.UsesResourceDataForIndexBuild(resource) {
+		resource, err = bts.fullBuildSource(ctx, resource)
+		if err != nil {
+			return err
+		}
 	}
 	if buildTask.ExecuteType == interfaces.BuildTaskExecuteTypeKeys && !resourcelogic.HasWritableLocalIndex(resource) {
 		return keysIndexUnavailable(ctx)

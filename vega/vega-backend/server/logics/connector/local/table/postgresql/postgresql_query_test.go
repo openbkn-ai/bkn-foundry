@@ -700,6 +700,27 @@ func TestPostgresqlConnectorConnectionString(t *testing.T) {
 
 // TestPostgresqlConnectorExecuteSQLBuilder 验证真正执行 $n 参数、二进制内容及源错误分类。
 func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
+	t.Run("decodes lib/pq decimal result metadata", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		connector := &PostgresqlConnector{db: db, connected: true}
+		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("whole").OfType("NUMERIC", "").WithPrecisionAndScale(12, 0),
+			sqlmock.NewColumn("rounded").OfType("NUMERIC", "").WithPrecisionAndScale(10, 2046),
+			sqlmock.NewColumn("unbounded").OfType("NUMERIC", "").WithPrecisionAndScale(65535, 65531),
+		)).RowsWillBeClosed()
+
+		result, err := connector.ExecuteSQLBuilder(t.Context(), sb.Select(&sb.Star{}))
+		require.NoError(t, err)
+		assert.Equal(t, []interfaces.ColumnInfo{
+			{Name: "whole", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC", NumPrecision: 12, NumScale: 0},
+			{Name: "rounded", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC", NumPrecision: 10, NumScale: -2},
+			{Name: "unbounded", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC"},
+		}, result.Columns)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("computed timestamps retain their native types", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)

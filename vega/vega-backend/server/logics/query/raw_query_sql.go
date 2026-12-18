@@ -151,12 +151,18 @@ func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, req *interf
 		if err != nil {
 			return nil, withRawQueryErrorResources(err, ids)
 		}
-		if direct[0].ID != req.ResourceDataResourceID || direct[0].UpdateTime != req.ResourceDataUpdateTime {
+		revisionChanged := direct[0].UpdateTime != req.ResourceDataUpdateTime
+		if direct[0].ID != req.ResourceDataResourceID || revisionChanged && !req.FullIndexBuild {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
 				WithErrorDetails("resource changed before query execution")
 		}
 		if direct[0].Builtin && !interfaces.IsBuiltinAdmin(ctx) {
 			return nil, sqlBuilderQueryForbidden(ctx)
+		}
+		if revisionChanged {
+			if err := req.CursorValidator.ValidateSQLCursor(ctx, direct); err != nil {
+				return nil, sqlSourceReadError(ctx, err)
+			}
 		}
 		warnings = directWarnings
 	}
@@ -248,7 +254,7 @@ func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *i
 
 func (rqs *rawQueryService) continueResourceSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
 	if req.ResourceDataResourceID == "" || req.Paging != (interfaces.PagingRequest{Cursor: req.Paging.Cursor}) ||
-		req.Query != nil || len(req.Sources) != 0 || req.QueryTimeoutSec != 0 || req.NeedTotal ||
+		req.Query != nil || len(req.Sources) != 0 || req.QueryTimeoutSec != 0 || req.NeedTotal || req.FullIndexBuild ||
 		req.CursorValidator != nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL continuation requires only the resource binding and cursor")
 	}

@@ -4145,3 +4145,73 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIIndexBuildReadsSource(t *testing.T) {
+	for _, scenario := range []struct {
+		name, mode string
+		offsets    []int
+		totals     []*int64
+	}{
+		{name: "single", offsets: []int{0}, totals: []*int64{new(int64(8))}},
+		{name: "offset", mode: "offset", offsets: []int{0, 1, 2}, totals: []*int64{new(int64(0)), new(int64(9)), nil}},
+		{name: "page", mode: "page", offsets: []int{0, 2, 4}, totals: []*int64{nil, new(int64(1)), new(int64(5))}},
+		{name: "ordinary query", mode: "offset", offsets: []int{0, 1}, totals: []*int64{new(int64(2)), new(int64(3))}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			api := mock_interfaces.NewMockAPIResourceService(ctrl)
+			previous := resourcelogic.GetAPIResourceService()
+			resourcelogic.SetAPIResourceService(api)
+			t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
+			res := &interfaces.Resource{
+				ID: "api", Category: interfaces.ResourceCategoryAPI, Enabled: true,
+				LocalIndexName: "published", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
+				SchemaDefinition: []*interfaces.Property{{Name: "id"}}, APIDefinition: &interfaces.APIDefinition{},
+			}
+			fullBuild := scenario.name != "ordinary query"
+			params := &interfaces.ResourceDataQueryParams{
+				FullIndexBuild: fullBuild, IgnoreLocalIndex: new(true), NeedTotal: true, OutputFields: []string{"id"},
+				Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle},
+			}
+			if scenario.mode != "" {
+				res.APIDefinition.PagingRule = &interfaces.APIPagingRule{Mode: scenario.mode, DefaultLimit: 2, MaxLimit: 2}
+				if scenario.mode == "page" {
+					res.APIDefinition.PagingRule.PageBase = new(1)
+				}
+				params.Paging.Mode = interfaces.PagingModeCursor
+			}
+			service := &resourceDataService{rs: newQueryResourceServiceMock(ctrl, res.ID, len(scenario.offsets))}
+			ctx := resourceDataCursorTestContext(t.Context())
+			for i, offset := range scenario.offsets {
+				entries := []map[string]any{{"id": i + 1}}
+				if scenario.mode == "" {
+					entries = append(entries, map[string]any{"id": 2})
+				}
+				if fullBuild && scenario.mode != "" && i == len(scenario.offsets)-1 {
+					entries = nil
+				}
+				api.EXPECT().Query(gomock.Any(), res, gomock.Any()).DoAndReturn(func(_ context.Context, _ *interfaces.Resource, actual *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+					assert.Equal(t, new(true), actual.IgnoreLocalIndex)
+					assert.Equal(t, fullBuild, actual.FullIndexBuild)
+					assert.Equal(t, interfaces.PagingModeSingle, actual.Paging.Mode)
+					assert.Equal(t, []string{"id"}, actual.OutputFields)
+					assert.Equal(t, offset, actual.Paging.Offset)
+					return &interfaces.ResourceDataQueryResult{TotalCount: scenario.totals[i], Entries: entries}, nil
+				})
+				page, err := service.QueryWithPaging(ctx, res, params)
+				require.NoError(t, err)
+				assert.Equal(t, interfaces.ResourceQuerySourceSource, page.QuerySource)
+				assert.Equal(t, entries, page.Entries)
+				if !fullBuild {
+					assert.Equal(t, scenario.totals[0], page.TotalCount)
+				}
+				if i == len(scenario.offsets)-1 {
+					assert.Nil(t, page.Paging.NextCursor)
+				} else {
+					require.NotNil(t, page.Paging.NextCursor)
+					params = &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: *page.Paging.NextCursor}}
+				}
+			}
+		})
+	}
+}

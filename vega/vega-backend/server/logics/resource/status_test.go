@@ -55,6 +55,33 @@ func TestHasWritableLocalIndex(t *testing.T) {
 	assert.False(t, HasWritableLocalIndex(resource))
 }
 
+func TestSupportsIndexBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		resource         *interfaces.Resource
+		full             bool
+		incremental      bool
+		keys             bool
+		readResourceData bool
+	}{
+		{name: "table", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryTable}, full: true, incremental: true, keys: true},
+		{name: "api", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryAPI}, full: true, readResourceData: true},
+		{name: "query", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query"}, full: true, readResourceData: true},
+		{name: "composite", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView, LogicType: "composite"}, full: true, readResourceData: true},
+		{name: "derived", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView, LogicalType: "derived"}},
+		{name: "index", resource: &interfaces.Resource{Category: interfaces.ResourceCategoryIndex}},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.full, SupportsIndexBuild(tc.resource, interfaces.BuildTaskExecuteTypeFull))
+			assert.Equal(t, tc.incremental, SupportsIndexBuild(tc.resource, interfaces.BuildTaskExecuteTypeIncremental))
+			assert.Equal(t, tc.keys, SupportsIndexBuild(tc.resource, interfaces.BuildTaskExecuteTypeKeys))
+			assert.False(t, SupportsIndexBuild(tc.resource, "unknown"))
+			assert.Equal(t, tc.readResourceData, UsesResourceDataForIndexBuild(tc.resource))
+		})
+	}
+}
+
 func TestShouldIgnoreLocalIndex(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

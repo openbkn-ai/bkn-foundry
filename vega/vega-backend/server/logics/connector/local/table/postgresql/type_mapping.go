@@ -7,6 +7,8 @@
 package postgresql
 
 import (
+	"database/sql"
+	"math"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
@@ -88,6 +90,20 @@ func (c *PostgresqlConnector) MapType(dataType string) string {
 		return vegaType
 	}
 	return interfaces.DataType_Other
+}
+
+func (*PostgresqlConnector) DecimalSize(column *sql.ColumnType) (int64, int64, bool) {
+	precision, scale, ok := column.DecimalSize()
+	const scaleSign = 1 << 10
+	switch {
+	case precision == math.MaxUint16 && scale == math.MaxUint16-4:
+		// lib/pq 将无 typmod 的 NUMERIC 解码为这组值，源端未声明精度。
+		return 0, 0, false
+	case scale >= scaleSign && scale < 2*scaleSign:
+		// lib/pq 返回的 11 位 scale 尚未做符号扩展。
+		scale -= 2 * scaleSign
+	}
+	return precision, scale, ok
 }
 
 // normalizeColumnType normalizes source type syntax before storing column metadata.

@@ -39,6 +39,9 @@ type LogicalViewService interface {
 	// LogicalViewChangedForBuild reports whether the prepared view changes the materialized output.
 	LogicalViewChangedForBuild(current *Resource, prepared *PreparedLogicalView) bool
 
+	// ValidateIndexSource 校验已保存视图的定义和来源是否可用于索引构建，不执行视图查询。
+	ValidateIndexSource(ctx context.Context, view *Resource) error
+
 	// QueryWithPaging queries logic-view data and returns cursor paging state when supported.
 	// For SQL results, the implementation must normalize top-level JSON null literals
 	// in JSON columns to nil on every page, including cursor continuations. Other JSON
