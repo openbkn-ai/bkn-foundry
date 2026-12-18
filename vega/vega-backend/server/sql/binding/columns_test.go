@@ -474,6 +474,38 @@ func TestBindCalendarParameters(t *testing.T) {
 	})
 }
 
+func TestBindColumnsPostgresqlOffsetLiterals(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
+	resources := map[string]*interfaces.Resource{"events": {
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "zoned", Type: interfaces.DataType_Timestamp, OriginalType: "timestamptz"},
+			{Name: "precise", Type: interfaces.DataType_Timestamp, OriginalType: "timestamp(6) with time zone"},
+			{Name: "plain", Type: interfaces.DataType_Datetime, OriginalType: "timestamp without time zone"},
+		},
+	}}
+	for _, tc := range []struct{ name, predicate, wantSQL string }{
+		{"comparison", "zoned >= '2024-01-01T00:00:00+08:00'", `"zoned" >= CAST('2024-01-01T00:00:00+08:00' AS TIMESTAMPTZ)`},
+		{"membership", "precise IN ('2024-01-01T00:00:00.123456789Z')", `"precise" IN (CAST('2024-01-01T00:00:00.123456789Z' AS TIMESTAMPTZ))`},
+		{"range", "zoned BETWEEN '2024-01-01 00:00:00+08:00' AND '2024-01-01T00:00:00Z'", `"zoned" BETWEEN CAST('2024-01-01 00:00:00+08:00' AS TIMESTAMPTZ) AND CAST('2024-01-01T00:00:00Z' AS TIMESTAMPTZ)`},
+		{"mixed native types", "COALESCE(plain, zoned) >= '2024-01-01T00:00:00+08:00'", `COALESCE("plain", "zoned") >= CAST('2024-01-01T00:00:00+08:00' AS TIMESTAMPTZ)`},
+		{"literal without offset", "zoned >= '2024-01-01T00:00:00'", `"zoned" >= CAST('2024-01-01T00:00:00' AS TIMESTAMP)`},
+		{"column without time zone", "plain >= '2024-01-01T00:00:00+08:00'", `"plain" >= CAST('2024-01-01T00:00:00' AS TIMESTAMP)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := mustParse(t, "SELECT zoned FROM {{events}} WHERE "+tc.predicate)
+			require.NoError(t, BindColumns(query, resources))
+			query.FromPart.(*sb.Table).SourceIdentifier = `"events"`
+			text, args, err := postgresql.ToSql(query)
+			require.NoError(t, err)
+			assert.Contains(t, text, tc.wantSQL)
+			assert.Empty(t, args)
+		})
+	}
+}
+
 func TestBindColumnsPostgresqlUnionTemporalPredicates(t *testing.T) {
 	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return

@@ -507,7 +507,9 @@ func parseTemporalString(text string, target calendarInfo, explicitCast bool) (s
 	if !recognized {
 		return sb.TemporalLiteral{}, false, nil
 	}
+	var offsetText string
 	if value.Absolute && !explicitCast {
+		offsetText = text
 		// MySQL 的隐式日期比较保留字符串中的日历读数。
 		zoneStart := strings.IndexAny(text[len(time.DateTime):], "+-Z")
 		value, recognized, err = common.ParseCalendarValue(text[:len(time.DateTime)+zoneStart])
@@ -517,6 +519,7 @@ func parseTemporalString(text string, target calendarInfo, explicitCast bool) (s
 	}
 	literal := newTemporalLiteral(value, target)
 	literal.Inline = true
+	literal.OffsetText = offsetText
 	return literal, recognized, nil
 }
 

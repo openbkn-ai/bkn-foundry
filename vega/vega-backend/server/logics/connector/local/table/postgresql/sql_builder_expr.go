@@ -7,6 +7,7 @@ package postgresql
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -235,6 +236,12 @@ func (b *pgSQLBuffer) writeNode(node sb.SqlNode) {
 	case *sb.TemporalLiteral:
 		if err := common.ValidateTemporalLiteralYear(n); err != nil {
 			b.err = err
+			return
+		}
+		if n.OffsetText != "" && (isZonedTimeType(n.TargetNativeType) || slices.ContainsFunc(n.TargetNativeTypes, isZonedTimeType)) {
+			b.write("CAST(")
+			b.constant(n.OffsetText)
+			b.write(" AS TIMESTAMPTZ)")
 			return
 		}
 		cast := sb.Cast{Type: sb.CastDateTime}

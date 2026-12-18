@@ -80,6 +80,8 @@ type TemporalLiteral struct {
 	FractionDigits int
 	// Inline 表示此值来自 SQL 字面量，生成源端 SQL 时保留为常量。
 	Inline bool
+	// OffsetText 保留比较字面量的带偏移文本，供支持带时区类型的方言使用。
+	OffsetText string
 	// TargetNativeType 来自已绑定的条件字段，由目标方言解释。
 	TargetNativeType string
 	// TargetNativeTypes 保留混合日期表达式提供的原生类型，由目标方言解释。
