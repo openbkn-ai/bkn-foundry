@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -314,7 +315,18 @@ func (lim *localIndexManager) OpenDocumentRead(ctx context.Context, indexName st
 	if !ok {
 		return nil, fmt.Errorf("local index connector does not support snapshot pagination")
 	}
-	session, err := reader.OpenIndexRead(ctx, indexName, queryResource, params, keepAlive)
+	request := params
+	if resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView {
+		copy := *params
+		copy.Sort = slices.Clone(params.Sort)
+		for _, field := range CursorPrimaryKeyFields(resource) {
+			if !slices.ContainsFunc(params.Sort, func(sort *interfaces.SortField) bool { return sort.Field == field }) {
+				copy.Sort = append(copy.Sort, &interfaces.SortField{Field: field, Direction: interfaces.ASC_DIRECTION})
+			}
+		}
+		request = &copy
+	}
+	session, err := reader.OpenIndexRead(ctx, indexName, queryResource, request, keepAlive)
 	if err != nil {
 		return nil, err
 	}
@@ -437,9 +449,9 @@ func (lim *localIndexManager) resourceForQuery(resource *interfaces.Resource) (*
 	return &cloned, nil
 }
 
-// normalizeQueryJSONValues 保持外部数据源的 JSON 文本输出合同；Dataset 和聚合结果保持原值。
+// normalizeQueryJSONValues 保持 JSON 文本输出契约。API、Dataset 和聚合结果保持原值。
 func normalizeQueryJSONValues(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams, result *interfaces.ResourceDataQueryResult) error {
-	if resource == nil || resource.Category == interfaces.ResourceCategoryDataset {
+	if resource == nil || resource.Category == interfaces.ResourceCategoryDataset || resource.Category == interfaces.ResourceCategoryAPI {
 		return nil
 	}
 	if params != nil && (params.Aggregation != nil || len(params.GroupBy) > 0 || params.Having != nil) {

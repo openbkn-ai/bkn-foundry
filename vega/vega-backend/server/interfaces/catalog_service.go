@@ -56,8 +56,9 @@ type CatalogService interface {
 	// getCatalog is true, it also returns the existing, non-sensitive catalog.
 	CheckCatalogPermission(ctx context.Context, catalogID string, ops []string, getCatalog bool) (bool, *Catalog, error)
 
-	// InternalGetByID retrieves a Catalog by ID for internal workers.
-	InternalGetByID(ctx context.Context, id string, withSensitiveFields bool) (*Catalog, error)
+	// InternalGetByID retrieves a catalog for internal use. Connector settings are
+	// returned as stored when decryptSensitiveFields is false.
+	InternalGetByID(ctx context.Context, id string, decryptSensitiveFields bool) (*Catalog, error)
 	// InternalGetByIDs retrieves Catalogs keyed by ID for internal callers without permission filtering.
 	InternalGetByIDs(ctx context.Context, ids []string) (map[string]*Catalog, error)
 	// InternalTestConnection tests catalog connection without user permission checks.

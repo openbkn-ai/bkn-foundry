@@ -15,6 +15,7 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 )
 
 // HasAvailableLocalIndex reports whether a resource may use its managed local index for queries.
@@ -36,7 +37,19 @@ func HasWritableLocalIndex(res *interfaces.Resource) bool {
 		res.LocalIndexName != ""
 }
 
-// ShouldIgnoreLocalIndex 统一物理查询和逻辑视图的选路；表资源的精确去重优先使用源库。
+// IsSQLView reports whether the resource is a Query View or Composite View.
+func IsSQLView(res *interfaces.Resource) bool {
+	if res == nil || res.Category != interfaces.ResourceCategoryLogicalView {
+		return false
+	}
+	kind := res.LogicalType
+	if kind == "" {
+		kind = res.LogicType
+	}
+	return kind == "query" || kind == "composite"
+}
+
+// ShouldIgnoreLocalIndex applies source routing rules for Resource Data queries.
 func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) bool {
 	if params == nil {
 		return false
@@ -44,7 +57,19 @@ func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.Resourc
 	if params.IgnoreLocalIndex != nil && *params.IgnoreLocalIndex {
 		return true
 	}
-	return res != nil && res.Category == interfaces.ResourceCategoryTable &&
+	if res == nil {
+		return false
+	}
+	sqlView := IsSQLView(res)
+	if sqlView && (params.Aggregation != nil || len(params.GroupBy) > 0 || params.Having != nil) {
+		return true
+	}
+	if (res.Category == interfaces.ResourceCategoryAPI || sqlView) &&
+		params.Paging.Mode == interfaces.PagingModeCursor && params.Paging.Cursor == "" &&
+		(len(params.Sort) == 0 || len(local_index.CursorPrimaryKeyFields(res)) == 0) {
+		return true
+	}
+	return res.Category == interfaces.ResourceCategoryTable &&
 		params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct" &&
 		params.Aggregation.AllowApproximate != nil && !*params.Aggregation.AllowApproximate
 }

@@ -3749,7 +3749,10 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 					if malformed {
 						metadataErr = errors.New("invalid protection metadata")
 					}
-					cf.EXPECT().GetSensitiveFields("custom", cfg).Return([]string{"token", "fixture_option"}, metadataErr)
+					needsSensitiveFields := !internal || protected
+					if needsSensitiveFields {
+						cf.EXPECT().GetSensitiveFields("custom", cfg).Return([]string{"token", "fixture_option"}, metadataErr)
+					}
 					if !internal {
 						ps.EXPECT().FilterVisibleResourcesWithOperations(gomock.Any(), gomock.Any(), []string{"one"}, gomock.Any(), interfaces.VISIBILITY_MATCH_ALL).Return(map[string]interfaces.PermissionResourceOps{"one": {}}, nil)
 						ums.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(nil)
@@ -3761,7 +3764,7 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 					} else {
 						got, err = cs.GetByID(context.Background(), "one", protected)
 					}
-					if malformed {
+					if malformed && needsSensitiveFields {
 						require.Error(t, err)
 						assert.Nil(t, got)
 						return
@@ -3772,12 +3775,15 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 					if protected {
 						assert.Equal(t, "plain_nested", variables["fixture_option"])
 						assert.Equal(t, "plain_fixed", got.ConnectorCfg["token"])
+					} else if internal {
+						assert.Equal(t, "ENC:nested", variables["fixture_option"])
+						assert.Equal(t, "ENC:fixed", got.ConnectorCfg["token"])
 					} else {
 						assert.NotContains(t, variables, "fixture_option")
 						assert.NotContains(t, got.ConnectorCfg, "token")
 					}
 					assert.Equal(t, false, variables["flag"])
-					assert.Equal(t, []any{"fixture_option"}, got.ConnectorCfg["sensitive_variables"])
+					assert.Equal(t, cfg["sensitive_variables"], got.ConnectorCfg["sensitive_variables"])
 					assert.Equal(t, "ENC:nested", cfg["variables"].(map[string]any)["fixture_option"])
 					assert.Equal(t, "ENC:fixed", cfg["token"])
 				})
@@ -3790,9 +3796,16 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			ca, cf := vmock.NewMockCatalogAccess(ctrl), vmock.NewMockConnectorFactory(ctrl)
 			ca.EXPECT().GetByID(gomock.Any(), "api-1").Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, ConnectorType: "http", ConnectorCfg: interfaces.ConnectorConfig{"token": "fixture"}}, nil)
-			cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return(nil, factory.ErrConnectorUnavailable)
 			cs := &catalogService{ca: ca, cf: cf}
+			if sensitive {
+				cf.EXPECT().GetSensitiveFields("http", gomock.Any()).Return(nil, factory.ErrConnectorUnavailable)
+			}
 			got, err := cs.InternalGetByID(context.Background(), "api-1", sensitive)
+			if !sensitive {
+				require.NoError(t, err)
+				assert.Equal(t, "fixture", got.ConnectorCfg["token"])
+				return
+			}
 			var httpErr *httperrors.HTTPError
 			require.ErrorAs(t, err, &httpErr)
 			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
@@ -3808,4 +3821,25 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "logical", got.ID)
 	})
+}
+
+func TestCatalogServiceCheckCatalogPermissionRedactsCatalog(t *testing.T) {
+	cs, ca, ps, _ := newCatalogPermissionTestService(t)
+	cf := vmock.NewMockConnectorFactory(gomock.NewController(t))
+	cs.cf = cf
+	ops := []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}
+	ps.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
+		Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: "catalog",
+	}, ops).Return(nil)
+	config := interfaces.ConnectorConfig{"token": "fixture", "concurrent": 3}
+	ca.EXPECT().GetByID(gomock.Any(), "catalog").Return(&interfaces.Catalog{
+		EntityMetadata: interfaces.EntityMetadata{ID: "catalog"}, ConnectorType: "http", ConnectorCfg: config,
+	}, nil)
+	cf.EXPECT().GetSensitiveFields("http", config).Return([]string{"token"}, nil)
+
+	allowed, catalog, err := cs.CheckCatalogPermission(t.Context(), "catalog", ops, true)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	assert.Equal(t, interfaces.ConnectorConfig{"concurrent": 3}, catalog.ConnectorCfg)
+	assert.Equal(t, "fixture", config["token"])
 }

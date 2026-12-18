@@ -395,6 +395,40 @@ func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	require.NoError(t, CloseCursorSession(originalCtx, *second.Paging.NextCursor))
 }
 
+func TestSQLResourceDataCursorRejectsPublishedIndexRevision(t *testing.T) {
+	svc, _, _, _ := mysqlRawServices(t)
+	view, _ := sqlExtensionTestResources()
+	ctx := cursorTestContext(t.Context(), "owner")
+	session, err := rawQueryCursorSessions.create(cursorOwner(ctx), view.CatalogID, []string{view.ID}, 1, 0, 60)
+	require.NoError(t, err)
+	t.Cleanup(func() { rawQueryCursorSessions.remove(session.ID) })
+	reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
+	session.Lock()
+	session.ResourceDataResourceID = view.ID
+	session.ResourceDataUpdateTime = view.UpdateTime
+	session.ReadSession = reader
+	session.Unlock()
+
+	published := *view
+	published.LocalIndexName = "published"
+	published.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
+	published.UpdateTime++
+	request := &interfaces.SQLExecutionRequest{
+		ResourceDataResourceID: published.ID, ResourceDataUpdateTime: published.UpdateTime,
+		Paging: interfaces.PagingRequest{Cursor: session.ID},
+	}
+	reader.EXPECT().Close().Return(nil)
+	result, err := svc.InternalExecuteSQL(ctx, request)
+	assert.Nil(t, result)
+	var failure *httperrors.HTTPError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, http.StatusConflict, failure.HTTPCode)
+	assert.Equal(t, verrors.VegaBackend_Query_CursorResourceChanged, failure.ErrorCode)
+
+	_, err = svc.InternalExecuteSQL(ctx, request)
+	assertHTTPError(t, err, http.StatusNotFound)
+}
+
 func TestResourceDataCursorAfterViewModeSwitch(t *testing.T) {
 	for _, wasSQL := range []bool{true, false} {
 		t.Run(fmt.Sprintf("opened in SQL mode: %t", wasSQL), func(t *testing.T) {

@@ -384,6 +384,21 @@ func TestLocalIndexManagerListDocuments(t *testing.T) {
 		assert.Equal(t, []any{"next"}, gotResult2.SearchAfter)
 		assert.Empty(t, params.SearchAfter)
 	})
+	t.Run("API JSON values retain their native types", func(t *testing.T) {
+		connector := newLocalIndexTestConnector(gomock.NewController(t))
+		manager := &localIndexManager{lic: connector}
+		resource := &interfaces.Resource{
+			Category:         interfaces.ResourceCategoryAPI,
+			SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}},
+		}
+		payload := map[string]any{"items": []any{json.Number("9007199254740993"), true, nil}}
+		connector.EXPECT().ExecuteQuery(gomock.Any(), "api-index", gomock.Any(), gomock.Any()).
+			Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"payload": payload}}}, nil)
+
+		result, err := manager.ListDocuments(t.Context(), "api-index", resource, &interfaces.ResourceDataQueryParams{})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"payload": payload}}, result.Entries)
+	})
 	t.Run("aggregate alias matching a JSON field stays numeric", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		connector := newLocalIndexTestConnector(ctrl)
@@ -431,6 +446,76 @@ func TestLocalIndexManagerListDocuments(t *testing.T) {
 	assert.Equal(t, []any{0.875, 2}, entriesResult.SearchAfter)
 	assert.Equal(t, []any{0.875, 1}, params.SearchAfter)
 	assert.Equal(t, "SOURCE_ID", resource.SchemaDefinition[0].OriginalName)
+}
+
+func TestLocalIndexManagerOpenDocumentRead(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
+		t.Run(category, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			connector := struct {
+				*vmock.MockIndexConnector
+				*vmock.MockIndexReadSessionConnector
+			}{newLocalIndexTestConnector(ctrl), vmock.NewMockIndexReadSessionConnector(ctrl)}
+			manager := &localIndexManager{lic: connector}
+			resource := &interfaces.Resource{
+				Category:    category,
+				IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"tenant", "id"}},
+				SchemaDefinition: []*interfaces.Property{
+					{Name: "tenant", Type: interfaces.DataType_String},
+					{Name: "id", Type: interfaces.DataType_UnsignedInteger},
+				},
+			}
+			params := &interfaces.ResourceDataQueryParams{
+				Sort: []*interfaces.SortField{
+					{Field: interfaces.FieldScore, Direction: interfaces.DESC_DIRECTION},
+					{Field: "tenant", Direction: interfaces.DESC_DIRECTION},
+				},
+			}
+			expected := []*interfaces.SortField{
+				{Field: interfaces.FieldScore, Direction: interfaces.DESC_DIRECTION},
+				{Field: "tenant", Direction: interfaces.DESC_DIRECTION},
+				{Field: "id", Direction: interfaces.ASC_DIRECTION},
+			}
+			reader := vmock.NewMockQueryPageSession(ctrl)
+			connector.MockIndexReadSessionConnector.EXPECT().OpenIndexRead(t.Context(), "published", gomock.Any(), gomock.Cond(func(request *interfaces.ResourceDataQueryParams) bool {
+				return assert.ObjectsAreEqual(expected, request.Sort)
+			}), time.Minute).Return(reader, nil)
+
+			session, err := manager.OpenDocumentRead(t.Context(), "published", resource, params, time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, session)
+			require.Len(t, params.Sort, 2)
+		})
+	}
+}
+
+func TestLocalIndexReadSessionReadPage(t *testing.T) {
+	reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
+	resource := &interfaces.Resource{
+		Category:         interfaces.ResourceCategoryAPI,
+		SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json}},
+	}
+	session := &localIndexReadSession{QueryPageSession: reader, resource: resource}
+	first := map[string]any{"n": json.Number("9007199254740993")}
+	second := []any{true, nil}
+	gomock.InOrder(
+		reader.EXPECT().ReadPage(t.Context(), 1).Return(&interfaces.QueryPage{
+			Entries: []map[string]any{{"payload": first}},
+			HasMore: true,
+		}, nil),
+		reader.EXPECT().ReadPage(t.Context(), 1).Return(&interfaces.QueryPage{
+			Entries: []map[string]any{{"payload": second}},
+		}, nil),
+	)
+
+	page, err := session.ReadPage(t.Context(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"payload": first}}, page.Entries)
+	assert.True(t, page.HasMore)
+	page, err = session.ReadPage(t.Context(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"payload": second}}, page.Entries)
+	assert.False(t, page.HasMore)
 }
 
 func TestLocalIndexManagerDelegatesToIndexConnector(t *testing.T) {

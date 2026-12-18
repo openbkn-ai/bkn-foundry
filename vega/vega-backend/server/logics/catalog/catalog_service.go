@@ -412,23 +412,27 @@ func (cs *catalogService) CheckCatalogPermission(ctx context.Context, catalogID 
 		Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG,
 		ID:   catalogID,
 	}, ops)
-	if err == nil {
-		if !getCatalog {
-			return true, nil, nil
+	if err != nil {
+		if interfaces.IsPermissionRefusal(err) {
+			return false, nil, nil
 		}
-		catalog, catalogErr := cs.InternalGetByID(ctx, catalogID, false)
-		if catalogErr != nil {
-			return false, nil, catalogErr
-		}
-		if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-			return false, nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).WithErrorDetails("built-in catalogs are restricted to the built-in administrator")
-		}
-		return true, catalog, nil
+		return false, nil, err
 	}
-	if interfaces.IsPermissionRefusal(err) {
-		return false, nil, nil
+
+	if !getCatalog {
+		return true, nil, nil
 	}
-	return false, nil, err
+	catalog, catalogErr := cs.InternalGetByID(ctx, catalogID, false)
+	if catalogErr != nil {
+		return false, nil, catalogErr
+	}
+	if err := cs.removeSensitiveFields(catalog); err != nil {
+		return false, nil, connectorInitializationError(ctx, err)
+	}
+	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
+		return false, nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).WithErrorDetails("built-in catalogs are restricted to the built-in administrator")
+	}
+	return true, catalog, nil
 }
 
 func (cs *catalogService) GetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
@@ -497,7 +501,7 @@ func (cs *catalogService) GetByID(ctx context.Context, id string, withSensitiveF
 	return catalog, nil
 }
 
-func (cs *catalogService) InternalGetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
+func (cs *catalogService) InternalGetByID(ctx context.Context, id string, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "CatalogService.InternalGetByID")
 	defer span.End()
 
@@ -512,10 +516,7 @@ func (cs *catalogService) InternalGetByID(ctx context.Context, id string, withSe
 		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Catalog_NotFound)
 	}
 
-	if !withSensitiveFields || catalog.ConnectorType == "" {
-		if err := cs.removeSensitiveFields(catalog); err != nil {
-			return nil, connectorInitializationError(ctx, err)
-		}
+	if !decryptSensitiveFields || catalog.ConnectorType == "" {
 		span.SetStatus(codes.Ok, "")
 		return catalog, nil
 	}

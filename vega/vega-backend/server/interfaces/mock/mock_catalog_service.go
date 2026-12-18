@@ -147,18 +147,18 @@ func (mr *MockCatalogServiceMockRecorder) GetDeletionImpact(ctx, id any) *gomock
 }
 
 // InternalGetByID mocks base method.
-func (m *MockCatalogService) InternalGetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
+func (m *MockCatalogService) InternalGetByID(ctx context.Context, id string, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalGetByID", ctx, id, withSensitiveFields)
+	ret := m.ctrl.Call(m, "InternalGetByID", ctx, id, decryptSensitiveFields)
 	ret0, _ := ret[0].(*interfaces.Catalog)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // InternalGetByID indicates an expected call of InternalGetByID.
-func (mr *MockCatalogServiceMockRecorder) InternalGetByID(ctx, id, withSensitiveFields any) *gomock.Call {
+func (mr *MockCatalogServiceMockRecorder) InternalGetByID(ctx, id, decryptSensitiveFields any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalGetByID", reflect.TypeOf((*MockCatalogService)(nil).InternalGetByID), ctx, id, withSensitiveFields)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalGetByID", reflect.TypeOf((*MockCatalogService)(nil).InternalGetByID), ctx, id, decryptSensitiveFields)
 }
 
 // InternalGetByIDs mocks base method.

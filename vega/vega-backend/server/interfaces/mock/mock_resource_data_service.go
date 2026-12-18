@@ -57,6 +57,21 @@ func (mr *MockResourceDataServiceMockRecorder) QueryByID(ctx, resourceID, params
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryByID", reflect.TypeOf((*MockResourceDataService)(nil).QueryByID), ctx, resourceID, params)
 }
 
+// QueryLocalIndexWithPaging mocks base method.
+func (m *MockResourceDataService) QueryLocalIndexWithPaging(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "QueryLocalIndexWithPaging", ctx, resource, params)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// QueryLocalIndexWithPaging indicates an expected call of QueryLocalIndexWithPaging.
+func (mr *MockResourceDataServiceMockRecorder) QueryLocalIndexWithPaging(ctx, resource, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryLocalIndexWithPaging", reflect.TypeOf((*MockResourceDataService)(nil).QueryLocalIndexWithPaging), ctx, resource, params)
+}
+
 // QuerySourcePage mocks base method.
 func (m *MockResourceDataService) QuerySourcePage(ctx context.Context, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()

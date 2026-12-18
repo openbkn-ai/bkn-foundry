@@ -55,10 +55,7 @@ func (rds *resourceDataService) resolveVectorConditions(ctx context.Context,
 		return err
 	}
 	var vectorProperty *interfaces.Property
-	usesLocalIndex := resourcelogic.HasAvailableLocalIndex(res) &&
-		(res.Category == interfaces.ResourceCategoryDataset ||
-			res.Category == interfaces.ResourceCategoryTable && !ignoreLocalIndex)
-	if usesLocalIndex {
+	if usesManagedIndex(res, ignoreLocalIndex) {
 		generatedFields, err := rds.lim.GeneratedFields(res.SchemaDefinition)
 		if err != nil {
 			return fmt.Errorf("prepare local index generated fields: %w", err)

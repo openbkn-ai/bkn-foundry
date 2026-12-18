@@ -34,7 +34,6 @@ func TestQueryRefusesAConditionOnAFieldTheLocalIndexLeavesOut(t *testing.T) {
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			resources := mock_interfaces.NewMockResourceService(ctrl)
 			// 不设 ListDocuments 期望：读取不能到达索引。
-			datasets := mock_interfaces.NewMockDatasetService(ctrl)
 			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, CatalogID: "catalog", Category: interfaces.ResourceCategoryDataset,
 				Enabled: true, Status: interfaces.ResourceStatusActive, LocalIndexName: "dataset-index",
 				LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
@@ -43,10 +42,10 @@ func TestQueryRefusesAConditionOnAFieldTheLocalIndexLeavesOut(t *testing.T) {
 					{Name: "claim_value", Type: interfaces.DataType_Json, Filterable: new(false)},
 				}}
 			resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true}, nil)
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(&interfaces.Catalog{Enabled: true}, nil)
 			params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
 
-			result, err := (&resourceDataService{rs: resources, cs: catalogs, ds: datasets,
+			result, err := (&resourceDataService{rs: resources, cs: catalogs,
 				lim: newResourceDataLocalIndexManagerMock(ctrl)}).QueryWithPaging(t.Context(), resource, params)
 
 			var httpErr *httperrors.HTTPError

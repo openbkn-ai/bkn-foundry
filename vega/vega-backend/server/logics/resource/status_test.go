@@ -57,20 +57,81 @@ func TestHasWritableLocalIndex(t *testing.T) {
 
 func TestShouldIgnoreLocalIndex(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		category string
-		params   *interfaces.ResourceDataQueryParams
-		want     bool
+		name        string
+		category    string
+		logicalType string
+		params      *interfaces.ResourceDataQueryParams
+		want        bool
 	}{
 		{name: "no query", category: interfaces.ResourceCategoryTable},
 		{name: "ordinary table query", category: interfaces.ResourceCategoryTable, params: &interfaces.ResourceDataQueryParams{}},
 		{name: "explicit bypass", category: interfaces.ResourceCategoryTable, params: &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: new(true)}, want: true},
 		{name: "exact table", category: interfaces.ResourceCategoryTable, params: &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Aggr: "count_distinct", AllowApproximate: new(false)}}, want: true},
+		{name: "exact query view", category: interfaces.ResourceCategoryLogicalView, logicalType: "query", params: &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Aggr: "count_distinct", AllowApproximate: new(false)}}, want: true},
+		{
+			name: "query view count star", category: interfaces.ResourceCategoryLogicalView, logicalType: "query", want: true,
+			params: &interfaces.ResourceDataQueryParams{
+				Aggregation: &interfaces.Aggregation{Property: "*", Aggr: "count"},
+			},
+		},
+		{
+			name: "sorted composite aggregation cursor", category: interfaces.ResourceCategoryLogicalView, logicalType: "composite", want: true,
+			params: &interfaces.ResourceDataQueryParams{
+				Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"},
+				GroupBy:     []*interfaces.GroupByItem{{Property: "region"}},
+				Sort:        []*interfaces.SortField{{Field: "total", Direction: "DESC"}},
+				Paging:      interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
+			},
+		},
+		{
+			name: "query view grouping without a metric", category: interfaces.ResourceCategoryLogicalView, logicalType: "query", want: true,
+			params: &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "region"}}},
+		},
+		{name: "api exact also supports the index", category: interfaces.ResourceCategoryAPI, params: &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Aggr: "count_distinct", AllowApproximate: new(false)}}},
+		{name: "unsorted API cursor", category: interfaces.ResourceCategoryAPI, params: &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor}}, want: true},
+		{name: "unsorted composite cursor", category: interfaces.ResourceCategoryLogicalView, logicalType: "composite", params: &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor}}, want: true},
+		{name: "unsorted API single page", category: interfaces.ResourceCategoryAPI, params: &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle}}},
 		{name: "index has no separate source", category: interfaces.ResourceCategoryIndex, params: &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Aggr: "count_distinct", AllowApproximate: new(false)}}},
 		{name: "dataset has no separate source", category: interfaces.ResourceCategoryDataset, params: &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Aggr: "count_distinct", AllowApproximate: new(false)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, ShouldIgnoreLocalIndex(&interfaces.Resource{Category: tc.category}, tc.params))
+			assert.Equal(t, tc.want, ShouldIgnoreLocalIndex(&interfaces.Resource{Category: tc.category, LogicalType: tc.logicalType}, tc.params))
+		})
+	}
+}
+
+func TestShouldIgnoreLocalIndexForCursorWithoutSortablePrimaryKey(t *testing.T) {
+	params := &interfaces.ResourceDataQueryParams{
+		Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor},
+		Sort:   []*interfaces.SortField{{Field: interfaces.FieldScore, Direction: interfaces.DESC_DIRECTION}},
+	}
+	for _, tc := range []struct {
+		name     string
+		property *interfaces.Property
+		want     bool
+	}{
+		{name: "no configured primary key", want: true},
+		{name: "numeric primary key", property: &interfaces.Property{Name: "id", Type: interfaces.DataType_Integer}},
+		{name: "string primary key", property: &interfaces.Property{Name: "id", Type: interfaces.DataType_String}},
+		{
+			name: "string key with ignore_above", want: true,
+			property: &interfaces.Property{
+				Name: "id", Type: interfaces.DataType_String,
+				Features: []interfaces.PropertyFeature{{
+					FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 5},
+				}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
+				res := &interfaces.Resource{Category: category, LogicalType: "query"}
+				if tc.property != nil {
+					res.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}}
+					res.SchemaDefinition = []*interfaces.Property{tc.property}
+				}
+				assert.Equal(t, tc.want, ShouldIgnoreLocalIndex(res, params), category)
+			}
 		})
 	}
 }
