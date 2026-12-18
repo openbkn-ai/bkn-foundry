@@ -25,6 +25,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
+	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
 var serviceOnce sync.Once
@@ -95,22 +96,29 @@ func (s *buildScheduleService) requireTaskManage(ctx context.Context, id string)
 	return cat, nil
 }
 
+func validateScheduleTarget(ctx context.Context, res *interfaces.Resource, executeType string) error {
+	if res == nil {
+		return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
+	}
+	if resourcelogic.SupportsIndexBuild(res, executeType) {
+		return nil
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildSchedule_InvalidExecuteType)
+}
+
 func (s *buildScheduleService) Create(ctx context.Context, req *interfaces.BuildScheduleRequest) (string, error) {
 	if err := validateRequest(ctx, req); err != nil {
 		return "", err
 	}
-	resource, err := s.rs.GetByID(ctx, req.ResourceID)
+	res, err := s.rs.GetByID(ctx, req.ResourceID)
 	if err != nil {
 		return "", err
 	}
-	if resource == nil {
-		return "", httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound)
-	}
-	if _, err = s.requireTaskManage(ctx, resource.CatalogID); err != nil {
+	if err := validateScheduleTarget(ctx, res, req.ExecuteType); err != nil {
 		return "", err
 	}
-	if resource.Category != interfaces.ResourceCategoryTable {
-		return "", httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildSchedule_InvalidParameter)
+	if _, err = s.requireTaskManage(ctx, res.CatalogID); err != nil {
+		return "", err
 	}
 	creator, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
 	if creator.ID == "" || creator.Type == "" {
@@ -124,8 +132,8 @@ func (s *buildScheduleService) Create(ctx context.Context, req *interfaces.Build
 	schedule := &interfaces.BuildSchedule{
 		ID:          uuid.NewV7().String(),
 		Name:        req.Name,
-		ResourceID:  resource.ID,
-		CatalogID:   resource.CatalogID,
+		ResourceID:  res.ID,
+		CatalogID:   res.CatalogID,
 		CronExpr:    req.CronExpr,
 		ExecuteType: req.ExecuteType,
 		StartTime:   req.StartTime,
@@ -267,6 +275,15 @@ func (s *buildScheduleService) Update(ctx context.Context, current *interfaces.B
 	if req.Enabled != current.Enabled {
 		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_BuildSchedule_EnabledFieldNotAllowed)
 	}
+	if req.ExecuteType != current.ExecuteType {
+		res, err := s.rs.GetByID(ctx, current.ResourceID)
+		if err != nil {
+			return err
+		}
+		if err := validateScheduleTarget(ctx, res, req.ExecuteType); err != nil {
+			return err
+		}
+	}
 	now := time.Now()
 	next, err := nextRun(ctx, req.CronExpr, now, req.StartTime)
 	if err != nil {
@@ -355,18 +372,18 @@ func (s *buildScheduleService) ExecuteSchedule(ctx context.Context, schedule *in
 	if err != nil {
 		return failedBuildResult(ctx, err), err
 	}
-	resource, err := s.rs.InternalGetByID(ctx, nil, schedule.ResourceID)
+	res, err := s.rs.InternalGetByID(ctx, nil, schedule.ResourceID)
 	if err != nil {
 		return failedBuildResult(ctx, err), err
 	}
-	if resource == nil || resource.CatalogID != schedule.CatalogID {
+	if res == nil || res.CatalogID != schedule.CatalogID {
 		message, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "VegaBackend.Schedule.Result.BuildResourceMissing", nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
 		return interfaces.ScheduleRunResult{Status: interfaces.ScheduleStatusSkipped, Message: message}, nil
 	}
-	if !cat.Enabled || !resource.Enabled {
+	if !cat.Enabled || !res.Enabled {
 		message, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "VegaBackend.Schedule.Result.BuildTargetDisabled", nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)

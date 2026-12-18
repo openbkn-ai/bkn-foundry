@@ -100,3 +100,17 @@ func (mr *MockAPIResourceServiceMockRecorder) Query(ctx, res, params any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Query", reflect.TypeOf((*MockAPIResourceService)(nil).Query), ctx, res, params)
 }
+
+// ValidateFullScan mocks base method.
+func (m *MockAPIResourceService) ValidateFullScan(ctx context.Context, res *interfaces.Resource) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateFullScan", ctx, res)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateFullScan indicates an expected call of ValidateFullScan.
+func (mr *MockAPIResourceServiceMockRecorder) ValidateFullScan(ctx, res any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateFullScan", reflect.TypeOf((*MockAPIResourceService)(nil).ValidateFullScan), ctx, res)
+}

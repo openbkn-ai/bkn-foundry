@@ -49,6 +49,26 @@ func IsSQLView(res *interfaces.Resource) bool {
 	return kind == "query" || kind == "composite"
 }
 
+// SupportsIndexBuild reports whether the resource type permits the requested build execution type.
+func SupportsIndexBuild(res *interfaces.Resource, executeType string) bool {
+	if res == nil {
+		return false
+	}
+	switch executeType {
+	case interfaces.BuildTaskExecuteTypeFull:
+		return res.Category == interfaces.ResourceCategoryTable || UsesResourceDataForIndexBuild(res)
+	case interfaces.BuildTaskExecuteTypeIncremental, interfaces.BuildTaskExecuteTypeKeys:
+		return res.Category == interfaces.ResourceCategoryTable
+	default:
+		return false
+	}
+}
+
+// UsesResourceDataForIndexBuild identifies API and SQL views that use Resource Data to scan their source.
+func UsesResourceDataForIndexBuild(res *interfaces.Resource) bool {
+	return res != nil && (res.Category == interfaces.ResourceCategoryAPI || IsSQLView(res))
+}
+
 // ShouldIgnoreLocalIndex applies source routing rules for Resource Data queries.
 func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) bool {
 	if params == nil {

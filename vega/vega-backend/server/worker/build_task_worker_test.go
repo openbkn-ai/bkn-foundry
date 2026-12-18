@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -23,6 +24,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
+	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
 func TestBuildTaskWorkerFillBatchQueueRefillsEmptyQueue(t *testing.T) {
@@ -128,7 +130,8 @@ func TestBuildTaskWorkerRecoversInterruptedTasks(t *testing.T) {
 	}
 	firstList := bts.EXPECT().InternalList(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, params interfaces.BuildTasksQueryParams) ([]*interfaces.BuildTaskSummary, error) {
-			assert.Equal(t, 4, params.Limit)
+			assert.Equal(t, 2, params.Limit)
+			assert.Equal(t, interfaces.BuildTaskModeBatch, params.Mode)
 			assert.Equal(t, []string{interfaces.BuildTaskStatusRunning, interfaces.BuildTaskStatusStopping}, params.Statuses)
 			return []*interfaces.BuildTaskSummary{
 				{ID: "running-task", Status: interfaces.BuildTaskStatusRunning},
@@ -718,4 +721,110 @@ func TestBuildTaskWorkerValidatesCatalogBeforeClaim(t *testing.T) {
 
 		require.EqualError(t, err, "catalog is disabled")
 	})
+}
+
+func TestBuildTaskWorkerStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bts := vmock.NewMockBuildTaskService(gomock.NewController(t))
+		signal := make(chan struct{}, 1)
+		bts.EXPECT().DispatchSignal().Return((<-chan struct{})(signal)).AnyTimes()
+		bts.EXPECT().InternalList(gomock.Any(), gomock.Cond(func(q interfaces.BuildTasksQueryParams) bool { return q.Mode == interfaces.BuildTaskModeBatch })).Return(nil, nil).Times(2)
+		w := &BuildTaskWorker{
+			bts: bts, batchWorkerCount: 1, batchQueue: make(chan string, 1),
+			streamingWorkerCount: 1, streamingQueue: make(chan string, 1), stopCh: make(chan struct{}),
+		}
+		w.Start()
+		defer w.Stop()
+		synctest.Wait()
+		w.streamingQueue <- "historical-streaming-task"
+		signal <- struct{}{}
+		synctest.Wait()
+		assert.Len(t, w.streamingQueue, 1)
+	})
+}
+
+func TestBuildTaskWorkerRunBatchTask(t *testing.T) {
+	t.Run("full build reads the current definition after claiming the task", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs, bts := vmock.NewMockResourceService(ctrl), vmock.NewMockBuildTaskService(ctrl)
+		cs, lim := vmock.NewMockCatalogService(ctrl), vmock.NewMockLocalIndexManager(ctrl)
+		rds := vmock.NewMockResourceDataService(ctrl)
+		api := vmock.NewMockAPIResourceService(ctrl)
+		previous := resourcelogic.GetAPIResourceService()
+		resourcelogic.SetAPIResourceService(api)
+		t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
+
+		queued := workerTestResource()
+		queued.Category, queued.CatalogID, queued.Enabled = interfaces.ResourceCategoryAPI, "catalog-1", true
+		queued.IndexConfig.IncrementalFields = nil
+		queued.APIDefinition = &interfaces.APIDefinition{}
+		queued.APIDefinition.Request = &interfaces.HTTPRequestDefinition{Path: "old"}
+		current := *queued
+		current.APIDefinition = &interfaces.APIDefinition{}
+		current.APIDefinition.Request = &interfaces.HTTPRequestDefinition{Path: "current"}
+
+		task := workerTestFullTask(t, queued)
+		task.Status = interfaces.BuildTaskStatusPending
+		task.IndexConfig.IncrementalFields = nil
+		catalog := &interfaces.Catalog{Enabled: true}
+		w := &BuildTaskWorker{bts: bts, bbw: &batchBuildWorker{bts: bts, rs: rs, cs: cs, lim: lim, rds: rds}}
+		gomock.InOrder(
+			bts.EXPECT().InternalGetByID(gomock.Any(), task.ID).Return(task, nil),
+			rs.EXPECT().InternalGetByID(gomock.Any(), nil, queued.ID).Return(queued, nil),
+			rs.EXPECT().CheckResourcePermission(gomock.Any(), queued.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
+			cs.EXPECT().InternalGetByID(gomock.Any(), queued.CatalogID, true).Return(catalog, nil),
+			bts.EXPECT().InternalMarkRunning(gomock.Any(), nil, task.ID, nil).Return(true, nil),
+			rs.EXPECT().InternalGetByID(gomock.Any(), nil, queued.ID).Return(&current, nil),
+			api.EXPECT().ValidateFullScan(gomock.Any(), &current).Return(nil),
+			lim.EXPECT().CheckIndexExist(gomock.Any(), task.IndexName).Return(false, nil),
+			lim.EXPECT().CreateIndex(gomock.Any(), task.IndexName, gomock.Any(), gomock.Any(), true).Return(nil),
+			bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).Return(true, nil),
+			bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).Return(interfaces.BuildTaskStatusRunning, nil),
+			rds.EXPECT().QueryWithPaging(gomock.Any(), &current, gomock.Any()).Return(nil, assert.AnError),
+			bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, task.ID, "execute query failed: failed to read full build source",
+				[]string{interfaces.BuildTaskStatusRunning}).Return(true, nil),
+		)
+		require.NoError(t, w.runBatchTask(t.Context(), task.ID))
+	})
+
+	t.Run("creator no longer has query permission", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs, bts := vmock.NewMockResourceService(ctrl), vmock.NewMockBuildTaskService(ctrl)
+		resource := workerTestResource()
+		resource.Category = interfaces.ResourceCategoryAPI
+		task := workerTestFullTask(t, resource)
+		task.Status = interfaces.BuildTaskStatusPending
+		task.Creator = interfaces.AccountInfo{ID: "creator", Type: "user"}
+		w := &BuildTaskWorker{bts: bts, bbw: &batchBuildWorker{rs: rs}}
+		bts.EXPECT().InternalGetByID(gomock.Any(), task.ID).Return(task, nil)
+		rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
+		creator := gomock.Cond(func(ctx context.Context) bool { return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == task.Creator })
+		rs.EXPECT().CheckResourcePermission(creator, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(errors.New("authorization backend error"))
+		bts.EXPECT().InternalMarkFailed(creator, nil, task.ID, "cannot verify query permission for index build", nil).Return(true, nil)
+		require.EqualError(t, w.runBatchTask(t.Context(), task.ID), "cannot verify query permission for index build")
+	})
+	for _, tc := range []struct{ category, kind, executeType string }{
+		{interfaces.ResourceCategoryAPI, "", interfaces.BuildTaskExecuteTypeKeys},
+		{interfaces.ResourceCategoryLogicalView, "query", interfaces.BuildTaskExecuteTypeIncremental},
+		{interfaces.ResourceCategoryLogicalView, "composite", interfaces.BuildTaskExecuteTypeKeys},
+		{interfaces.ResourceCategoryLogicalView, "derived", interfaces.BuildTaskExecuteTypeFull},
+		{interfaces.ResourceCategoryDataset, "", interfaces.BuildTaskExecuteTypeFull},
+		{interfaces.ResourceCategoryTable, "", "unknown"},
+	} {
+		t.Run(tc.category+tc.kind+"/"+tc.executeType, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			rs, bts := vmock.NewMockResourceService(ctrl), vmock.NewMockBuildTaskService(ctrl)
+			resource := workerTestResource()
+			resource.Category, resource.LogicalType = tc.category, tc.kind
+			resource.IndexConfig.IncrementalFields = nil
+			task := workerTestFullTask(t, resource)
+			task.Status, task.ExecuteType = interfaces.BuildTaskStatusPending, tc.executeType
+			task.IndexConfig.IncrementalFields = nil
+			w := &BuildTaskWorker{bts: bts, bbw: &batchBuildWorker{rs: rs}}
+			bts.EXPECT().InternalGetByID(gomock.Any(), task.ID).Return(task, nil)
+			rs.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
+			bts.EXPECT().InternalMarkFailed(gomock.Any(), nil, task.ID, gomock.Any(), nil).Return(true, nil)
+			require.ErrorContains(t, w.runBatchTask(t.Context(), task.ID), "does not support")
+		})
+	}
 }

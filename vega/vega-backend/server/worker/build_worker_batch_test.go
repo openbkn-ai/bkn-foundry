@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	querylogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query"
+	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
 )
 
@@ -281,6 +284,7 @@ type streamTableConnector struct {
 }
 
 func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
+	t.Run("public resource full builds", testFullResourceBuild)
 	for _, test := range []struct {
 		connector string
 		offset    int64
@@ -1785,4 +1789,308 @@ func TestBuildLocalIndexSchemaNormalizesLegacySelfReference(t *testing.T) {
 			assert.Equal(t, tt.props[0].Name, res.SchemaDefinition[0].Features[0].RefProperty)
 		})
 	}
+}
+
+func testFullResourceBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, wantErr string
+		publish             bool
+	}{
+		{"API short page", "api", "", true},
+		{"unpaged API", "single", "", true},
+		{"query view", "query", "", true},
+		{"composite view", "composite", "", true},
+		{"empty view", "empty", "", true},
+		{"duplicate across pages", "api", "duplicate primary key", false},
+		{"decimal notation for integer key", "api", "is not a valid integer", false},
+		{"exponent notation for unsigned integer key", "api", "is not a valid unsigned integer", false},
+		{"unsigned integer key at max value", "single", "", true},
+		{"null component", "query", "is null", false},
+		{"empty component", "composite", "is empty", false},
+		{"missing key", "api", "is missing", false},
+		{"unpaged API with inaccurate total", "single", "", true},
+		{"paging without total", "api", "", true},
+		{"paging without empty last page", "api", "without an empty API page", false},
+		{"API later page failed", "api", "read", false},
+		{"source failed", "query", "read", false},
+		{"cancel", "api", "", false},
+		{"definition changed", "query", "definition has changed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			lim, bts := vmock.NewMockLocalIndexManager(ctrl), vmock.NewMockBuildTaskService(ctrl)
+			rs, rds := vmock.NewMockResourceService(ctrl), vmock.NewMockResourceDataService(ctrl)
+			w := &batchBuildWorker{lim: lim, bts: bts, rs: rs, rds: rds}
+			ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "builder", Type: "user"})
+			r := workerTestResource()
+			r.Enabled = true
+			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "line"}}
+			r.SchemaDefinition = append(r.SchemaDefinition, &interfaces.Property{Name: "line", Type: interfaces.DataType_String})
+			if tc.name == "exponent notation for unsigned integer key" || tc.name == "unsigned integer key at max value" {
+				r.SchemaDefinition[0].Type = interfaces.DataType_UnsignedInteger
+			}
+			r.LocalIndexName, r.LocalIndexStatus = "previous", interfaces.ResourceLocalIndexStatusAvailable
+			if tc.kind == "api" || tc.kind == "single" {
+				r.Category = interfaces.ResourceCategoryAPI
+				r.APIDefinition = &interfaces.APIDefinition{}
+				if tc.kind == "api" {
+					r.APIDefinition.PagingRule = &interfaces.APIPagingRule{Mode: "offset", DefaultLimit: 3, MaxLimit: 3}
+				}
+			} else {
+				r.Category = interfaces.ResourceCategoryLogicalView
+				r.LogicalType = tc.kind
+				if tc.kind == "empty" {
+					r.LogicalType = "query"
+				}
+				r.LogicalViewDefinition = map[string]any{"sql": "select id,line from orders"}
+			}
+			task := workerTestFullTask(t, r)
+			contract, err := resourcelogic.SnapshotBuildTaskIndexConfig(r)
+			require.NoError(t, err)
+			task.IndexConfig.IndexConfigContract = contract
+			task.SyncedCount, task.SyncedMark = 12, "obsolete checkpoint"
+			gomock.InOrder(
+				lim.EXPECT().CheckIndexExist(gomock.Any(), task.IndexName).Return(true, nil),
+				lim.EXPECT().DeleteIndex(gomock.Any(), task.IndexName),
+				lim.EXPECT().CreateIndex(gomock.Any(), task.IndexName, gomock.Len(2), gomock.Any(), true),
+			)
+			var counts []int64
+			var total int64
+			bts.EXPECT().InternalSetProgress(gomock.Any(), nil, task.ID, gomock.Any(), runningOrStoppingStatuses).DoAndReturn(func(_ context.Context, _ *sql.Tx, _ string, p interfaces.BuildTaskProgress, _ []string) (bool, error) {
+				if p.SyncedMark != nil {
+					assert.Empty(t, *p.SyncedMark)
+				}
+				if p.SyncedCount != nil {
+					counts = append(counts, *p.SyncedCount)
+				}
+				if p.TotalCount != nil {
+					total = *p.TotalCount
+				}
+				return true, nil
+			}).MinTimes(1)
+			cancelled := false
+			bts.EXPECT().InternalGetStatusByID(gomock.Any(), task.ID).DoAndReturn(func(context.Context, string) (string, error) {
+				if cancelled {
+					return interfaces.BuildTaskStatusCancelled, nil
+				}
+				return interfaces.BuildTaskStatusRunning, nil
+			}).MinTimes(1)
+			first, second := map[string]any{"id": int64(1), "line": "a"}, map[string]any{"id": int64(1), "line": "b"}
+			page := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{first}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}, TotalCount: new(int64(2))}
+			last := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{second}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}}
+			var readErr error
+			switch tc.name {
+			case "duplicate across pages":
+				first["id"], second["id"] = json.Number("9007199254740993"), int64(9007199254740993)
+				second["line"] = "a"
+			case "decimal notation for integer key":
+				first["id"], second["id"] = json.Number("9007199254740993"), json.Number("9007199254740993.0")
+				second["line"] = "a"
+			case "exponent notation for unsigned integer key":
+				first["id"], second["id"] = json.Number("18446744073709551615"), json.Number("184467440737095516150e-1")
+				second["line"] = "a"
+			case "unsigned integer key at max value":
+				first["id"], second["id"] = json.Number("18446744073709551615"), json.Number("18446744073709551615")
+				page.Entries = append(page.Entries, second)
+			case "null component":
+				second["line"] = nil
+			case "empty component":
+				second["line"] = ""
+			case "missing key":
+				delete(second, "line")
+			case "source failed", "API later page failed":
+				readErr = errors.New("private upstream error")
+			case "paging without total":
+				page.TotalCount = nil
+			case "unpaged API":
+				page.TotalCount = nil
+				page.Entries = append(page.Entries, second)
+			case "unpaged API with inaccurate total":
+				page.TotalCount = new(int64(9))
+				page.Entries = append(page.Entries, second)
+			case "API short page":
+				page.TotalCount = new(int64(1))
+				last.TotalCount = new(int64(9))
+			case "empty view":
+				page.TotalCount = new(int64(0))
+				page.Entries = nil
+			}
+			var cursor string
+			if tc.kind != "single" && tc.kind != "empty" {
+				cursor = "next"
+				page.Paging.NextCursor = &cursor
+			}
+			rds.EXPECT().QueryWithPaging(gomock.Any(), r, gomock.Any()).DoAndReturn(func(ctx context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				assert.Equal(t, []int64{0}, counts)
+				assert.Equal(t, new(true), params.IgnoreLocalIndex)
+				assert.True(t, params.FullIndexBuild)
+				assert.True(t, params.NeedTotal)
+				assert.Equal(t, []string{"id", "line"}, params.OutputFields)
+				assert.Empty(t, params.Paging.Cursor)
+				if tc.kind != "single" {
+					assert.Equal(t, interfaces.PagingModeCursor, params.Paging.Mode)
+				}
+				if r.Category == interfaces.ResourceCategoryLogicalView {
+					assert.Equal(t, []*interfaces.SortField{
+						{Field: "id", Direction: interfaces.ASC_DIRECTION},
+						{Field: "line", Direction: interfaces.ASC_DIRECTION},
+					}, params.Sort)
+					assert.Equal(t, 1000, params.Paging.Limit)
+				} else {
+					assert.Empty(t, params.Sort)
+					assert.Zero(t, params.Paging.Limit)
+				}
+				if tc.name == "cancel" {
+					params.Paging.Limit = 3
+					realPage, err := querylogic.ExecuteInitialResourceDataCursor(ctx, r, params, func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+						return page, nil
+					})
+					require.NoError(t, err)
+					cursor = *realPage.Paging.NextCursor
+					return realPage, nil
+				}
+				return page, nil
+			})
+			if tc.kind == "api" && tc.name != "paging without empty last page" {
+				last.Paging.NextCursor = new("last")
+			}
+			if tc.kind == "api" && tc.publish {
+				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: "last"}}).
+					Return(&interfaces.ResourceDataQueryResult{
+						Paging: &interfaces.PagingResponse{}, QuerySource: interfaces.ResourceQuerySourceSource,
+					}, nil)
+			}
+			if cursor != "" && tc.name != "cancel" {
+				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: cursor}}).Return(last, readErr)
+			}
+			var indexed []string
+			if tc.kind != "empty" {
+				lim.EXPECT().IndexDocuments(gomock.Any(), task.IndexName, gomock.Any()).DoAndReturn(func(ctx context.Context, name string, docs []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
+					for _, doc := range docs {
+						indexed = append(indexed, doc.Document["line"].(string))
+						if tc.name == "unsigned integer key at max value" {
+							assert.Equal(t, uint64(math.MaxUint64), doc.Document["id"])
+						}
+					}
+					cancelled = tc.name == "cancel"
+					return successfulIndexDocuments(ctx, name, docs)
+				}).MinTimes(1)
+			}
+			if tc.publish || tc.name == "definition changed" {
+				db, mockDB, err := sqlmock.New()
+				require.NoError(t, err)
+				old := logics.DB
+				logics.DB = db
+				t.Cleanup(func() { logics.DB = old; assert.NoError(t, mockDB.ExpectationsWereMet()); _ = db.Close() })
+				mockDB.ExpectBegin()
+				mockDB.ExpectCommit()
+				current := *r
+				tx := gomock.AssignableToTypeOf(&sql.Tx{})
+				if tc.publish {
+					rs.EXPECT().InternalPublishLocalIndex(gomock.Any(), tx, r.ID, task.IndexName, "", r.UpdateTime).Return(true, nil)
+					bts.EXPECT().InternalMarkCompleted(gomock.Any(), tx, task.ID).Return(true, nil)
+				} else {
+					current.LogicalViewDefinition = map[string]any{"sql": "select id,line from customers"}
+					bts.EXPECT().InternalMarkFailed(gomock.Any(), tx, task.ID, gomock.Any(), []string{interfaces.BuildTaskStatusRunning}).Return(true, nil)
+				}
+				rs.EXPECT().InternalGetByID(gomock.Any(), tx, r.ID).Return(&current, nil)
+				bts.EXPECT().InternalNotifyFinished(gomock.Any(), task.ID)
+			}
+			err = w.executeBuild(ctx, nil, r, task)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.NotContains(t, err.Error(), "private upstream error")
+			}
+			if tc.publish {
+				assert.Equal(t, task.IndexName, r.LocalIndexName)
+				assert.Empty(t, r.SyncMark)
+				if tc.kind != "empty" {
+					assert.ElementsMatch(t, []string{"a", "b"}, indexed)
+				}
+				assert.EqualValues(t, len(indexed), total)
+				assert.Equal(t, total, counts[len(counts)-1])
+			} else {
+				assert.Equal(t, "previous", r.LocalIndexName)
+				assert.Equal(t, interfaces.ResourceLocalIndexStatusAvailable, r.LocalIndexStatus)
+				if tc.name == "cancel" {
+					assert.Equal(t, []string{"a"}, indexed)
+					require.Error(t, querylogic.CloseCursorSession(ctx, cursor))
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeBatchBuildDocument(t *testing.T) {
+	schema := []*interfaces.Property{{Name: "json", Type: interfaces.DataType_Json}, {Name: "day", Type: interfaces.DataType_Date}}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: schema}
+	doc := map[string]any{"json": "null", "day": "2026-01-01T02:00:00Z"}
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+	assert.Equal(t, "null", doc["json"])
+	assert.Equal(t, "2026-01-01", doc["day"])
+	resource.Category = interfaces.ResourceCategoryLogicalView
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+	assert.Nil(t, doc["json"])
+
+	t.Run("API datetime values use the source instant for the index", func(t *testing.T) {
+		t.Setenv("TZ", "Asia/Shanghai")
+		resource := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryAPI,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "created_at", Type: interfaces.DataType_Datetime},
+				{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+				{Name: "epoch_text", Type: interfaces.DataType_Datetime},
+				{Name: "epoch_max", Type: interfaces.DataType_Timestamp},
+			},
+		}
+		doc := map[string]any{
+			"created_at": "2026-11-04 13:14:15.123456789",
+			"updated_at": "2026-11-04T13:14:15-04:00",
+			"epoch_text": "2026",
+			"epoch_max":  json.Number("9223372036854775807"),
+		}
+		require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+		assert.Equal(t, "2026-11-04T05:14:15.123456789Z", doc["created_at"])
+		assert.Equal(t, "2026-11-04T17:14:15Z", doc["updated_at"])
+		assert.Equal(t, "1970-01-01T00:00:02.026Z", doc["epoch_text"])
+		assert.Equal(t, int64(math.MaxInt64), doc["epoch_max"])
+	})
+}
+
+func TestResourceBuildScanRead(t *testing.T) {
+	t.Run("split a complete unpaged response without reissuing the request", func(t *testing.T) {
+		rds := vmock.NewMockResourceDataService(gomock.NewController(t))
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, APIDefinition: &interfaces.APIDefinition{}}
+		fields := []string{"id"}
+		entries := []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}}
+		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, &interfaces.ResourceDataQueryParams{
+			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle}, IgnoreLocalIndex: new(true), OutputFields: fields, NeedTotal: true, FullIndexBuild: true,
+		}).Return(&interfaces.ResourceDataQueryResult{
+			Entries: entries, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{},
+		}, nil)
+		scan := &resourceBuildScan{}
+		first, more, err := scan.read(t.Context(), rds, resource, fields, nil, 2)
+		require.NoError(t, err)
+		assert.True(t, more)
+		assert.Equal(t, entries[:2], first.Entries)
+		assert.Equal(t, new(int64(3)), first.TotalCount)
+		last, more, err := scan.read(t.Context(), rds, resource, fields, nil, 2)
+		require.NoError(t, err)
+		assert.False(t, more)
+		assert.Equal(t, entries[2:], last.Entries)
+	})
+	t.Run("reject a continuation that reads the local index", func(t *testing.T) {
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query"}
+		rds := vmock.NewMockResourceDataService(gomock.NewController(t))
+		scan := &resourceBuildScan{cursor: "next"}
+		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
+			QuerySource: interfaces.ResourceQuerySourceLocalIndex, Paging: &interfaces.PagingResponse{},
+		}, nil)
+		page, more, err := scan.read(t.Context(), rds, resource, []string{"id"}, nil, 2)
+		require.ErrorContains(t, err, "source data")
+		assert.Nil(t, page)
+		assert.False(t, more)
+	})
 }

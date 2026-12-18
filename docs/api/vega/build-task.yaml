@@ -155,8 +155,12 @@ paths:
         keys 任务可在资源忙碌时排队，轮到执行时解析当前发布索引。
 
         - 当前版本暂不支持 `streaming` 模式。
+        - API、query 和 composite 仅支持 `batch` 全量构建，要求对资源有查询权限，并配置唯一标识公开结果行的单字段或联合主键。
+          API 使用已保存的参数读取数据。无分页配置时读取一次，有分页配置时逐页读取至上游成功返回空数组。上游总数仅用于估算构建进度。
+          derived 使用来源索引，不单独构建。
+          空主键、重复主键、读取不完整或发布前定义发生变化时均不发布，重建失败保留旧索引。
         - `batch` 模式要求 `primary_key_fields` 非空。`incremental` 还要求 `incremental_fields` 非空。
-          `full` 可省略 `incremental_fields`。未配置时，任务依旧记录主键游标供断点续跑，
+          Table 的 `full` 可省略 `incremental_fields`。未配置时，任务依旧记录主键游标供断点续跑，
           构建期间的源端变更可能遗漏，可通过再次全量刷新补齐。
         - `incremental` 要求 `local_status=available` 的已发布本地索引。`readonly` 的旧索引仍可查询，须全量重建后才能继续增量。
           缺少可写索引、基线为空或基线无效时返回 409 `VegaBackend.BuildTask.IncrementalBaselineUnavailable`，
@@ -288,8 +292,10 @@ paths:
       description: |
         合法状态转移：`status ∈ {stopped, failed}` → `pending` → `running`。
         `failed` 允许重试；`pending` 已在队列中、`completed` 已结束，二者均不允许 start。
-        batch 任务默认按 `synced_mark` 续跑；incremental 任务不支持 `reset=true`，传入时返回
-        409 `VegaBackend.BuildTask.IncrementalResetUnsupported`。full 任务仅在 `reset=true` 时清除进度并从头重建，
+        API、query 和 composite 全量任务每次执行时按当前保存的定义从头读取并重建。
+        任务沿用原索引配置，发布前复核本次执行使用的定义。
+        Table 的 batch 任务默认按 `synced_mark` 续跑；incremental 任务不支持 `reset=true`，传入时返回
+        409 `VegaBackend.BuildTask.IncrementalResetUnsupported`。Table 的 full 任务仅在 `reset=true` 时清除进度并从头重建，
         不修改原始 `execute_type`；
         worker 实际开始执行时会清空 `error_msg`。
 
@@ -570,12 +576,12 @@ components:
       type: object
       properties:
         primary_key_fields:
-          description: Source row identity fields; absent fields are appended to the internal batch cursor.
+          description: 唯一标识结果行的主键字段。Table 将增量字段以外的主键追加到内部游标。
           type: array
           items:
             type: string
         incremental_fields:
-          description: Ordered incremental cursor fields. Required for incremental builds. A full build without them uses the primary key for task checkpoints.
+          description: Ordered incremental cursor fields. Required for incremental builds. A full table build without them uses the primary key for task checkpoints.
           type: array
           items:
             type: string
@@ -689,7 +695,7 @@ components:
       type: object
       properties:
         reset:
-          description: 仅对原始 `execute_type=full` 的任务有效；为 true 时清空进度并从头执行。incremental 或 keys 任务传 true 返回 409 冲突
+          description: Table 全量任务传 true 时清空进度并从头执行。API、query 和 composite 全量任务无论取值均从头执行。incremental 或 keys 任务传 true 返回 409 冲突
           type: boolean
           default: false
     ListBuildTasks:

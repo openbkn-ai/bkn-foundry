@@ -81,6 +81,48 @@ func validateResourceSchema(ctx context.Context, category string, props []*inter
 	}
 }
 
+func validateFullOnlyConfig(ctx context.Context, config *interfaces.ResourceIndexConfig) error {
+	if config != nil && len(config.IncrementalFields) > 0 {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields).
+			WithErrorDetails("API, query and composite resources only support full builds")
+	}
+	return nil
+}
+
+// ValidateIndexSource checks the stored resource before a full scan, including retries.
+func ValidateIndexSource(ctx context.Context, res *interfaces.Resource) error {
+	if !UsesResourceDataForIndexBuild(res) {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory)
+	}
+	var validateSource func(context.Context, *interfaces.Resource) error
+	if res.Category == interfaces.ResourceCategoryAPI {
+		service := GetAPIResourceService()
+		if service == nil {
+			return apiResourceServiceUnavailable(ctx)
+		}
+		validateSource = service.ValidateFullScan
+	} else {
+		service := GetLogicalViewService()
+		if service == nil {
+			return logicalViewServiceUnavailable(ctx)
+		}
+		validateSource = service.ValidateIndexSource
+	}
+	if _, err := EnsureResourceQueryable(ctx, res); err != nil {
+		return err
+	}
+	if err := validateFullOnlyConfig(ctx, res.IndexConfig); err != nil {
+		return err
+	}
+	if res.IndexConfig == nil || len(res.IndexConfig.PrimaryKeyFields) == 0 {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_BuildTask_InvalidParameter_PrimaryKeyFields)
+	}
+	if err := ValidateIndexConfigKeyFields(ctx, res, res.IndexConfig); err != nil {
+		return err
+	}
+	return validateSource(ctx, res)
+}
+
 func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Property) error {
 	for _, prop := range props {
 		if prop.Type == interfaces.DataType_Binary || prop.Type == interfaces.DataType_Other || prop.Type == interfaces.DataType_LargeInteger {

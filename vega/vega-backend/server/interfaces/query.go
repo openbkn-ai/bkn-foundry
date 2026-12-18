@@ -66,6 +66,7 @@ type SQLExecutionRequest struct {
 	NeedTotal              bool
 	ResourceDataResourceID string
 	ResourceDataUpdateTime int64
+	FullIndexBuild         bool // The initial build request can use CursorValidator to compare revisions.
 	CursorValidator        SQLQueryCursorValidator
 }
 

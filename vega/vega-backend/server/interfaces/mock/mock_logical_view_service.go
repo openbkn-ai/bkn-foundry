@@ -167,6 +167,20 @@ func (mr *MockLogicalViewServiceMockRecorder) QueryWithPaging(ctx, resource, par
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryWithPaging", reflect.TypeOf((*MockLogicalViewService)(nil).QueryWithPaging), ctx, resource, params)
 }
 
+// ValidateIndexSource mocks base method.
+func (m *MockLogicalViewService) ValidateIndexSource(ctx context.Context, view *interfaces.Resource) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateIndexSource", ctx, view)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateIndexSource indicates an expected call of ValidateIndexSource.
+func (mr *MockLogicalViewServiceMockRecorder) ValidateIndexSource(ctx, view any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateIndexSource", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateIndexSource), ctx, view)
+}
+
 // ValidateRequest mocks base method.
 func (m *MockLogicalViewService) ValidateRequest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	m.ctrl.T.Helper()

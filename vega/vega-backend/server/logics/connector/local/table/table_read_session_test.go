@@ -361,6 +361,35 @@ func testOpenReadSessionRows(t *testing.T, structured bool, first, second any) {
 	require.NoError(t, driver.ExpectationsWereMet())
 }
 
+func TestDescribeSQLRows(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	connector := vmock.NewMockTableConnector(ctrl)
+	connector.EXPECT().MapType("NUMERIC").Return(interfaces.DataType_Decimal).Times(4)
+	connector.EXPECT().DecimalSize(gomock.Any()).DoAndReturn((*sql.ColumnType).DecimalSize).Times(4)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+		sqlmock.NewColumn("amount").OfType("NUMERIC", "").WithPrecisionAndScale(12, 2),
+		sqlmock.NewColumn("whole").OfType("NUMERIC", "").WithPrecisionAndScale(12, 0),
+		sqlmock.NewColumn("rounded").OfType("NUMERIC", "").WithPrecisionAndScale(10, -2),
+		sqlmock.NewColumn("unbounded").OfType("NUMERIC", ""),
+	))
+	rows, err := db.QueryContext(t.Context(), "SELECT amount, whole, rounded, unbounded FROM orders")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rows.Close() })
+
+	columns, err := DescribeSQLRows(rows, connector)
+	require.NoError(t, err)
+	assert.Equal(t, []interfaces.ColumnInfo{
+		{Name: "amount", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC", NumPrecision: 12, NumScale: 2},
+		{Name: "whole", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC", NumPrecision: 12, NumScale: 0},
+		{Name: "rounded", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC", NumPrecision: 10, NumScale: -2},
+		{Name: "unbounded", Type: interfaces.DataType_Decimal, NativeType: "NUMERIC"},
+	}, columns)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestStructuredResultFields(t *testing.T) {
 	schema := []*interfaces.Property{
 		{Name: "category", Type: interfaces.DataType_String},

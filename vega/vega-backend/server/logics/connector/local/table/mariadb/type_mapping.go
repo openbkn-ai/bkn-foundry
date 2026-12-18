@@ -7,6 +7,7 @@
 package mariadb
 
 import (
+	"database/sql"
 	"regexp"
 	"strings"
 
@@ -111,6 +112,10 @@ func (c *MariaDBConnector) MapType(nativeType string) string {
 		return vegaType
 	}
 	return interfaces.DataType_Other
+}
+
+func (*MariaDBConnector) DecimalSize(column *sql.ColumnType) (int64, int64, bool) {
+	return column.DecimalSize()
 }
 
 // normalizeColumnType trims source type text and lowercases the name before the first parenthesis.

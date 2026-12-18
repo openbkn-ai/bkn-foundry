@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
@@ -24,12 +25,13 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/build_task"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
+	querylogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
 )
 
@@ -44,7 +46,16 @@ type batchBuildWorker struct {
 	lim        interfaces.LocalIndexManager
 	mfs        interfaces.ModelFactoryService
 	rs         interfaces.ResourceService
+	rds        interfaces.ResourceDataService
 	stopped    *atomic.Bool
+}
+
+// resourceBuildScan 使用公开结果游标，全程仅在本次任务执行中保留读取位置和已写入的主键。
+type resourceBuildScan struct {
+	cursor  string
+	total   *int64
+	pending []map[string]any
+	seen    map[string]struct{}
 }
 
 // NewBatchBuildWorker creates a new build worker.
@@ -56,6 +67,7 @@ func NewBatchBuildWorker(appSetting *common.AppSetting) *batchBuildWorker {
 		bts:        build_task.NewBuildTaskService(appSetting, rs),
 		cf:         factory.NewConnectorFactory(appSetting),
 		rs:         rs,
+		rds:        resource_data.NewResourceDataService(appSetting),
 		cs:         catalog.NewCatalogService(appSetting),
 		lim:        lim,
 		mfs:        model_factory.NewModelFactoryService(appSetting),
@@ -139,8 +151,16 @@ func (bbw *batchBuildWorker) completeFullBuildTask(ctx context.Context, resource
 	if current == nil {
 		return errors.New("resource was deleted before publishing index")
 	}
-	if err := validateBuildTaskResourceFingerprint(current, buildTask); err != nil {
-		detail := fmt.Sprintf("cannot publish full build result: %v", err)
+	validationErr := validateBuildTaskResourceFingerprint(current, buildTask)
+	if validationErr == nil && resourcelogic.UsesResourceDataForIndexBuild(resource) {
+		changed, err := resourcelogic.IndexSourceDefinitionChanged(resource, current)
+		validationErr = err
+		if changed {
+			validationErr = errors.New("resource definition has changed during the build")
+		}
+	}
+	if validationErr != nil {
+		detail := fmt.Sprintf("cannot publish full build result: %v", validationErr)
 		failed, updateErr := bbw.bts.InternalMarkFailed(ctx, tx, buildTask.ID, detail, []string{interfaces.BuildTaskStatusRunning})
 		if updateErr != nil {
 			return fmt.Errorf("mark build task failed after config change: %w", updateErr)
@@ -324,6 +344,72 @@ func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.P
 	return params, nil
 }
 
+func (scan *resourceBuildScan) close(ctx context.Context) {
+	if scan.cursor != "" {
+		// 最后一页已由查询服务关闭，提前退出时主动释放尚未消费的会话。
+		if err := querylogic.CloseCursorSession(context.WithoutCancel(ctx), scan.cursor); err != nil {
+			logger.Warnf("Failed to close resource build cursor")
+		}
+	}
+}
+
+func (scan *resourceBuildScan) read(ctx context.Context, rds interfaces.ResourceDataService, resource *interfaces.Resource,
+	outputFields []string, sortFields []*interfaces.SortField, batchSize int) (*interfaces.ResourceDataQueryResult, bool, error) {
+	if len(scan.pending) == 0 {
+		params := &interfaces.ResourceDataQueryParams{}
+		isAPI := resource.Category == interfaces.ResourceCategoryAPI
+		single := isAPI && resource.APIDefinition != nil && resource.APIDefinition.PagingRule == nil
+		if scan.cursor == "" {
+			params.IgnoreLocalIndex = new(true)
+			params.FullIndexBuild = true
+			params.OutputFields = outputFields
+			params.NeedTotal = true
+			params.Paging.Mode = interfaces.PagingModeCursor
+			// API 的页大小由已保存的分页规则决定，不能用索引写入批大小覆盖。
+			if single {
+				params.Paging.Mode = interfaces.PagingModeSingle
+			} else if resource.Category == interfaces.ResourceCategoryLogicalView {
+				params.Paging.Limit = batchSize
+				params.Sort = sortFields
+			}
+		} else {
+			params.Paging.Cursor = scan.cursor
+		}
+		page, err := rds.QueryWithPaging(ctx, resource, params)
+		if err != nil {
+			return nil, false, errors.New("failed to read full build source")
+		}
+		if page == nil || page.Paging == nil {
+			return nil, false, errors.New("full build source returned no paging state")
+		}
+		if page.Paging.NextCursor == nil {
+			scan.cursor = ""
+		} else {
+			scan.cursor = *page.Paging.NextCursor
+			if single || scan.cursor == "" || len(page.Entries) == 0 {
+				return nil, false, errors.New("full build source returned an invalid continuation")
+			}
+		}
+		if page.QuerySource != interfaces.ResourceQuerySourceSource {
+			return nil, false, errors.New("full build requires source data")
+		}
+		if isAPI && !single && len(page.Entries) > 0 && scan.cursor == "" {
+			return nil, false, errors.New("full build source ended without an empty API page")
+		}
+		if single {
+			scan.total = new(int64(len(page.Entries)))
+		} else if scan.total == nil {
+			scan.total = page.TotalCount
+		}
+		scan.pending = page.Entries
+	}
+	// 单次全集或大页也按固定批量执行向量化和写入，并在两批间检查任务状态。
+	n := min(batchSize, len(scan.pending))
+	result := &interfaces.ResourceDataQueryResult{Entries: scan.pending[:n], TotalCount: scan.total}
+	scan.pending = scan.pending[n:]
+	return result, len(scan.pending) > 0 || scan.cursor != "", nil
+}
+
 // buildKeyFilterSchema lets internal key predicates use configured keys regardless of public filterability.
 func buildKeyFilterSchema(schema []*interfaces.Property, keyFields []string) map[string]*interfaces.Property {
 	fields := make(map[string]*interfaces.Property, len(schema))
@@ -352,8 +438,12 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	if isIncremental && indexName != resource.LocalIndexName {
 		return errors.New("resource local index changed before incremental build")
 	}
+	readResourceData := resourcelogic.UsesResourceDataForIndexBuild(resource)
+	if readResourceData && indexName == resource.LocalIndexName {
+		return errors.New("full build requires a separate target index")
+	}
 	restartFromBeginning := buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull &&
-		buildTaskInfo.SyncedMark == ""
+		(readResourceData || buildTaskInfo.SyncedMark == "")
 	var decimalSchema []*interfaces.Property
 	switch {
 	case restartFromBeginning:
@@ -363,7 +453,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		}
 		decimalSchema = schema
 	case buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull || isIncremental:
-		columns, err := table.ColumnMetadata(resource)
+		columns, err := local_index.TableColumnMetadata(resource)
 		if err != nil {
 			return err
 		}
@@ -391,6 +481,9 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			SyncedCount: &zero,
 			SyncedMark:  &emptyMark,
 		}
+		if readResourceData {
+			progress.TotalCount = &zero
+		}
 		if _, err := bbw.bts.InternalSetProgress(ctx, nil, buildTaskInfo.ID, progress, runningOrStoppingStatuses); err != nil {
 			return fmt.Errorf("update build task status failed: %w", err)
 		}
@@ -412,32 +505,37 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		lastBatchKeyValues = checkpoint.Cursor
 	}
 
-	// Batch read data from MySQL and write to dataset
-	batchSize := 1000
+	const batchSize = 1000
 	firstQuery := true
-
-	// get total rows from MySQL
-	connector, err := bbw.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
-	if err != nil {
-		return fmt.Errorf("create connector instance failed: %w", err)
-	}
-	defer func() { _ = connector.Close(ctx) }()
-
-	if err := connector.Connect(ctx); err != nil {
-		return fmt.Errorf("connect failed: %w", err)
-	}
-
-	tableConnector, ok := connector.(interfaces.TableConnector)
-	if !ok {
-		return fmt.Errorf("connector is not a table connector")
-	}
-
+	var tableConnector interfaces.TableConnector
 	var streamConnector interfaces.TableReadSessionConnector
-	if !isIncremental {
-		streamConnector, _ = tableConnector.(interfaces.TableReadSessionConnector)
-		if streamConnector == nil {
-			logger.Warnf("Full build source does not support snapshot reads: task_id=%s, connector_type=%s",
-				buildTaskInfo.ID, catalog.ConnectorType)
+	var scan *resourceBuildScan
+	if readResourceData {
+		scan = &resourceBuildScan{seen: make(map[string]struct{})}
+		defer scan.close(ctx)
+	} else {
+		connector, err := bbw.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
+		if err != nil {
+			return fmt.Errorf("create connector instance failed: %w", err)
+		}
+		defer func() { _ = connector.Close(ctx) }()
+
+		if err := connector.Connect(ctx); err != nil {
+			return fmt.Errorf("connect failed: %w", err)
+		}
+
+		var ok bool
+		tableConnector, ok = connector.(interfaces.TableConnector)
+		if !ok {
+			return fmt.Errorf("connector is not a table connector")
+		}
+
+		if !isIncremental {
+			streamConnector, _ = tableConnector.(interfaces.TableReadSessionConnector)
+			if streamConnector == nil {
+				logger.Warnf("Full build source does not support snapshot reads: task_id=%s, connector_type=%s",
+					buildTaskInfo.ID, catalog.ConnectorType)
+			}
 		}
 	}
 	var stream interfaces.QueryPageSession
@@ -451,8 +549,9 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	// Build sort fields
 	sortFields := make([]*interfaces.SortField, len(effectiveCursorFields))
 	for i, field := range effectiveCursorFields {
-		sortFields[i] = &interfaces.SortField{
-			Field: field,
+		sortFields[i] = &interfaces.SortField{Field: field}
+		if readResourceData {
+			sortFields[i].Direction = interfaces.ASC_DIRECTION
 		}
 	}
 
@@ -498,7 +597,9 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		var result *interfaces.ResourceDataQueryResult
 		var sourceTotal *int64
 		hasMore := true
-		if stream == nil {
+		if scan != nil {
+			result, hasMore, err = scan.read(ctx, bbw.rds, resource, outputFields, sortFields, batchSize)
+		} else if stream == nil {
 			limit := batchSize
 			if streamConnector != nil {
 				limit = 0 // 会话只执行一次数据查询，批大小由读取循环控制。
@@ -544,7 +645,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		readRows := len(result.Entries)
 		if firstQuery {
 			firstQuery = false
-			if result.TotalCount != nil && (*result.TotalCount > 0 || readRows > 0) {
+			if result.TotalCount != nil && (readResourceData || *result.TotalCount > 0 || readRows > 0) {
 				totalCount := *result.TotalCount
 				// 从已提交 checkpoint 恢复时，连接器返回的只有剩余范围；
 				// SyncedCount 则在同一任务生命周期内持续累计。全量任务未 reset
@@ -566,7 +667,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 				if err != nil {
 					return fmt.Errorf("encode build row %d: %w", i+1, err)
 				}
-				if i == readRows-1 {
+				if !readResourceData && i == readRows-1 {
 					lastBatchKeyValues, err = extractKeyValues(effectiveCursorFields, doc)
 					if err != nil {
 						return fmt.Errorf("extract cursor key values: %w", err)
@@ -576,14 +677,24 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 				if err != nil {
 					return err
 				}
+				if resource.Category == interfaces.ResourceCategoryAPI {
+					if err := normalizeAPIPrimaryKeys(keyValues, doc, fieldMap); err != nil {
+						return err
+					}
+				}
 				docID, err := generateDocumentID(keyValues)
 				if err != nil {
 					return err
 				}
-				if _, exists := indexDocuments[docID]; exists {
+				if scan != nil {
+					if _, exists := scan.seen[docID]; exists {
+						return fmt.Errorf("build document ID: duplicate primary key values %q", docID)
+					}
+					scan.seen[docID] = struct{}{}
+				} else if _, exists := indexDocuments[docID]; exists {
 					return fmt.Errorf("build document ID: duplicate primary key values %q", docID)
 				}
-				if err := normalizeBuildDocumentFields(doc, resource.SchemaDefinition, nil); err != nil {
+				if err := normalizeBatchBuildDocument(doc, resource); err != nil {
 					return fmt.Errorf("build document %q: %w", docID, err)
 				}
 				indexDocuments[docID] = doc
@@ -603,11 +714,14 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 
 			syncedCount += int64(readRows)
 			progress := interfaces.BuildTaskProgress{SyncedCount: &syncedCount}
-			syncedMarkStr, err := sync_checkpoint.EncodeBatch(lastBatchKeyValues)
-			if err != nil {
-				return fmt.Errorf("encode synced mark: %w", err)
+			var syncedMarkStr string
+			if !readResourceData {
+				syncedMarkStr, err = sync_checkpoint.EncodeBatch(lastBatchKeyValues)
+				if err != nil {
+					return fmt.Errorf("encode synced mark: %w", err)
+				}
+				progress.SyncedMark = &syncedMarkStr
 			}
-			progress.SyncedMark = &syncedMarkStr
 			if isIncremental {
 				if err := bbw.commitIncrementalProgress(ctx, resource, buildTaskInfo,
 					indexName, lastSyncedMark, syncedMarkStr, progress); err != nil {
@@ -621,7 +735,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			lastSyncedMark = syncedMarkStr
 		}
 
-		if !hasMore || (stream == nil && readRows < batchSize) {
+		if !hasMore || (scan == nil && stream == nil && readRows < batchSize) {
 			break
 		}
 	}
@@ -634,7 +748,14 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		}
 	}
 
-	if !isIncremental && lastSyncedMark == "" {
+	if readResourceData {
+		// 读取结束后用实际写入行数替换进度估计。
+		if _, err := bbw.bts.InternalSetProgress(ctx, nil, buildTaskInfo.ID,
+			interfaces.BuildTaskProgress{TotalCount: &syncedCount}, runningOrStoppingStatuses); err != nil {
+			return fmt.Errorf("set completed build row count: %w", err)
+		}
+	} else if !isIncremental && lastSyncedMark == "" {
+		var err error
 		lastSyncedMark, err = sync_checkpoint.EncodeBatch(nil)
 		if err != nil {
 			return fmt.Errorf("encode empty synced mark: %w", err)
@@ -817,7 +938,7 @@ func combineKeyConditions(operation string, conditions []*interfaces.FilterCondC
 
 func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any) (
 	map[string]map[string]any, []string, error) {
-	columns, err := table.ColumnMetadata(resource)
+	columns, err := local_index.TableColumnMetadata(resource)
 	if err != nil {
 		return nil, nil, errors.New("could not read source column metadata")
 	}
@@ -863,6 +984,48 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 	}
 	slices.Sort(missing)
 	return documents, missing, nil
+}
+
+func normalizeAPIPrimaryKeys(keys []interfaces.KeyValue, document map[string]any, fields map[string]*interfaces.Property) error {
+	for i, key := range keys {
+		value, err := interfaces.NormalizeIndexKeyValue(key.Value, fields[key.Key].Type)
+		if err != nil {
+			return fmt.Errorf("normalize build key field %q: %w", key.Key, err)
+		}
+		keys[i].Value = value
+		document[key.Key] = value
+	}
+	return nil
+}
+
+func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.Resource) error {
+	if resource.Category == interfaces.ResourceCategoryAPI {
+		// HTTP 已解码 JSON 标量，不能将业务字符串当作 SQL 返回的原始 JSON 文本二次解析。
+		for _, prop := range resource.SchemaDefinition {
+			value := document[prop.Name]
+			if value == nil {
+				continue
+			}
+			switch prop.Type {
+			case interfaces.DataType_Date, interfaces.DataType_Time:
+				document[prop.Name] = normalizeBuildTemporalValue(prop.Type, value, "")
+			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+				parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value, common.ServerTimeZone())
+				if err != nil {
+					return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
+				}
+				instant := parsed.(time.Time).UTC()
+				if instant.Year() < 0 || instant.Year() > 9999 {
+					// 超出 RFC3339 年份范围的值使用索引同样支持的毫秒时间戳。
+					document[prop.Name] = instant.UnixMilli()
+				} else {
+					document[prop.Name] = instant.Format(time.RFC3339Nano)
+				}
+			}
+		}
+		return nil
+	}
+	return normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil)
 }
 
 func formatEmbeddingFields(config map[string]*interfaces.SmallModel) string {

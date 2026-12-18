@@ -54,25 +54,26 @@ type BuildTaskWorker struct {
 }
 
 func NewBuildTaskWorker(appSetting *common.AppSetting, bts interfaces.BuildTaskService) *BuildTaskWorker {
-	batchWorkerCount, streamingWorkerCount := calculateTaskWorkerCounts(appSetting)
+	batchWorkerCount, _ := calculateTaskWorkerCounts(appSetting)
 
 	bbw := NewBatchBuildWorker(appSetting)
-	sbw := NewStreamingBuildWorker(appSetting)
+	// 暂停流式构建，保留实现及配置；批量构建的源端读取会话仍启用。
+	// sbw := NewStreamingBuildWorker(appSetting)
 	worker := &BuildTaskWorker{
 		bts: bts,
 		bbw: bbw,
-		sbw: sbw,
+		// sbw: sbw,
 
-		batchWorkerCount:     batchWorkerCount,
-		streamingWorkerCount: streamingWorkerCount,
-		batchQueue:           make(chan string, batchWorkerCount*taskQueueSizeMultiplier),
-		streamingQueue:       make(chan string, streamingWorkerCount*taskQueueSizeMultiplier),
-		inFlight:             make(map[string]struct{}),
-		stopCh:               make(chan struct{}),
+		batchWorkerCount: batchWorkerCount,
+		// streamingWorkerCount: streamingWorkerCount,
+		batchQueue: make(chan string, batchWorkerCount*taskQueueSizeMultiplier),
+		// streamingQueue:       make(chan string, streamingWorkerCount*taskQueueSizeMultiplier),
+		inFlight: make(map[string]struct{}),
+		stopCh:   make(chan struct{}),
 	}
 	worker.stopped.Store(false)
 	bbw.stopped = &worker.stopped
-	sbw.stopped = &worker.stopped
+	// sbw.stopped = &worker.stopped
 	return worker
 }
 
@@ -92,19 +93,21 @@ func calculateTaskWorkerCounts(appSetting *common.AppSetting) (int, int) {
 
 // Start starts the local worker pools and database producer after startup recovery succeeds.
 func (btw *BuildTaskWorker) Start() {
-	btw.wg.Add(btw.batchWorkerCount + btw.streamingWorkerCount + 1)
+	btw.wg.Add(btw.batchWorkerCount + 1)
 	for i := 0; i < btw.batchWorkerCount; i++ {
 		go func() {
 			defer btw.wg.Done()
 			btw.runBatchTasks(context.Background())
 		}()
 	}
-	for i := 0; i < btw.streamingWorkerCount; i++ {
-		go func() {
-			defer btw.wg.Done()
-			btw.runStreamingTasks(context.Background())
-		}()
-	}
+	// btw.wg.Add(btw.streamingWorkerCount)
+	// for i := 0; i < btw.streamingWorkerCount; i++ {
+	//     go func() {
+	//         defer btw.wg.Done()
+	//         btw.runStreamingTasks(context.Background())
+	//     }()
+	// }
+
 	go func() {
 		defer btw.wg.Done()
 		btw.pollTasks(context.Background())
@@ -118,7 +121,7 @@ func (btw *BuildTaskWorker) Stop() {
 }
 
 func (btw *BuildTaskWorker) recoverInterruptedTasks(ctx context.Context) error {
-	pageSize := cap(btw.batchQueue) + cap(btw.streamingQueue)
+	pageSize := cap(btw.batchQueue)
 	for {
 		tasks, err := btw.bts.InternalList(ctx, interfaces.BuildTasksQueryParams{
 			PaginationQueryParams: interfaces.PaginationQueryParams{
@@ -126,6 +129,7 @@ func (btw *BuildTaskWorker) recoverInterruptedTasks(ctx context.Context) error {
 				Sort:      interfaces.BuildTaskSortCreateTime,
 				Direction: interfaces.ASC_DIRECTION,
 			},
+			Mode: interfaces.BuildTaskModeBatch,
 			Statuses: []string{
 				interfaces.BuildTaskStatusRunning,
 				interfaces.BuildTaskStatusStopping,
@@ -160,7 +164,7 @@ func (btw *BuildTaskWorker) recoverInterruptedTasks(ctx context.Context) error {
 
 func (btw *BuildTaskWorker) pollTasks(ctx context.Context) {
 	btw.fillBatchQueue(ctx)
-	btw.fillStreamingQueue(ctx)
+	// btw.fillStreamingQueue(ctx)
 	ticker := time.NewTicker(buildTaskPollInterval)
 	defer ticker.Stop()
 	for {
@@ -171,7 +175,7 @@ func (btw *BuildTaskWorker) pollTasks(ctx context.Context) {
 		case <-btw.bts.DispatchSignal():
 		}
 		btw.fillBatchQueue(ctx)
-		btw.fillStreamingQueue(ctx)
+		// btw.fillStreamingQueue(ctx)
 	}
 }
 
@@ -330,6 +334,17 @@ func (btw *BuildTaskWorker) runBatchTask(ctx context.Context, taskID string) (er
 		}
 		return nil
 	}
+	if !resourcelogic.SupportsIndexBuild(resource, task.ExecuteType) {
+		err = fmt.Errorf("resource does not support %q index builds", task.ExecuteType)
+		btw.failTask(taskCtx, taskID, err.Error())
+		return err
+	}
+	readResourceData := resourcelogic.UsesResourceDataForIndexBuild(resource)
+	if readResourceData && btw.bbw.rs.CheckResourcePermission(taskCtx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA) != nil {
+		err = errors.New("cannot verify query permission for index build")
+		btw.failTask(taskCtx, taskID, err.Error())
+		return err
+	}
 	if resource.IndexConfig == nil || len(resource.IndexConfig.PrimaryKeyFields) == 0 {
 		err = errors.New("batch build resource requires primary_key_fields")
 		btw.failTask(taskCtx, taskID, err.Error())
@@ -401,13 +416,34 @@ func (btw *BuildTaskWorker) runBatchTask(ctx context.Context, taskID string) (er
 		task.IndexName = *indexName
 	}
 
-	if err := btw.bbw.Run(taskCtx, task, resource, catalog); err != nil {
+	if readResourceData {
+		resource, err = btw.loadClaimedFullBuildResource(taskCtx, task)
+	}
+	if err == nil {
+		err = btw.bbw.Run(taskCtx, task, resource, catalog)
+	}
+	if err != nil {
 		if _, statusErr := markBatchBuildFailed(taskCtx, btw.bts, taskID, err.Error()); statusErr != nil {
 			logger.Errorf("Retry batch build task status update failed: id=%s, error=%v", taskID, statusErr)
 		}
 		return err
 	}
 	return nil
+}
+
+func (btw *BuildTaskWorker) loadClaimedFullBuildResource(ctx context.Context, task *interfaces.BuildTask) (*interfaces.Resource, error) {
+	// 源定义可以在任务排队期间更新，领取后读取本次执行使用的版本。
+	resource, err := btw.bbw.rs.InternalGetByID(ctx, nil, task.ResourceID)
+	if err != nil || resource == nil {
+		return nil, errors.New("cannot reload resource for full index build")
+	}
+	if err := validateBuildTaskResourceFingerprint(resource, task); err != nil {
+		return nil, err
+	}
+	if resourcelogic.ValidateIndexSource(ctx, resource) != nil {
+		return nil, errors.New("resource is no longer available for a full index build")
+	}
+	return resource, nil
 }
 
 func (btw *BuildTaskWorker) claimIncrementalBatchTask(ctx context.Context, task *interfaces.BuildTask,

@@ -48,6 +48,10 @@ func (*validatingViewService) LogicalViewChangedForBuild(*interfaces.Resource, *
 	return false
 }
 
+func (*validatingViewService) ValidateIndexSource(context.Context, *interfaces.Resource) error {
+	return errors.New("index source validation is not expected")
+}
+
 func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return nil, errors.New("SQL preparation is not expected")
 }

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,6 +367,74 @@ func TestResourceServiceInternalMetadataUpdateConflict(t *testing.T) {
 		err := rs.InternalUpdateDiscoveryMetadata(context.Background(), tx, resource, expectedUpdateTime)
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_UpdateConflict)
 		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
+	})
+}
+
+func TestResourceServicePrepareResourceIndex(t *testing.T) {
+	rs := &resourceService{}
+	for _, kind := range []string{"api", "query", "composite"} {
+		t.Run(kind, func(t *testing.T) {
+			r := &interfaces.Resource{Category: interfaces.ResourceCategoryLogicalView, LogicalType: kind,
+				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "line", Type: interfaces.DataType_String}},
+			}
+			if kind == "api" {
+				r.Category = interfaces.ResourceCategoryAPI
+			}
+			require.NoError(t, rs.prepareResourceIndex(t.Context(), r))
+			require.Empty(t, FieldsWithoutRequiredDefaultFeatures(r.SchemaDefinition))
+			assert.Nil(t, r.IndexConfig)
+			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "line"}}
+			require.NoError(t, rs.prepareResourceIndex(t.Context(), r))
+			r.IndexConfig.IncrementalFields = []string{"id"}
+			err := rs.prepareResourceIndex(t.Context(), r)
+			assert.NotNil(t, requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields))
+			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"private"}}
+			err = rs.prepareResourceIndex(t.Context(), r)
+			assert.NotNil(t, requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields))
+		})
+	}
+}
+
+func TestIndexSourceDefinitionChanged(t *testing.T) {
+	type sqlView struct {
+		QueryFormat string `json:"query_format"`
+		Query       string `json:"query"`
+	}
+	r := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryLogicalView, LogicalType: "query",
+		LogicalViewDefinition: sqlView{QueryFormat: "sql", Query: "SELECT id FROM {{orders}}"},
+		SourceMetadata:        map[string]any{"sql_inputs": map[string]any{"orders": "input-v1"}},
+	}
+	original := *r
+	r.LogicalViewDefinition = json.RawMessage(`{"query":"SELECT id FROM {{orders}}","query_format":"sql"}`)
+	r.Name = "renamed"
+	changed, err := IndexSourceDefinitionChanged(&original, r)
+	require.NoError(t, err)
+	assert.False(t, changed, "storage and prepared definition must agree")
+	r.SourceMetadata = map[string]any{"sql_inputs": map[string]any{"orders": "input-v2"}}
+	changed, err = IndexSourceDefinitionChanged(&original, r)
+	require.NoError(t, err)
+	assert.True(t, changed, "new source bindings change the definition")
+
+	t.Run("API column positions are source bindings", func(t *testing.T) {
+		first := &interfaces.Property{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}
+		second := &interfaces.Property{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}
+		before := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryAPI, APIDefinition: &interfaces.APIDefinition{},
+			IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}},
+			SchemaDefinition: []*interfaces.Property{first, second},
+		}
+		after := *before
+		after.SchemaDefinition = []*interfaces.Property{second, first}
+		beforeConfig, err := ResourceIndexConfigFingerprint(before)
+		require.NoError(t, err)
+		afterConfig, err := ResourceIndexConfigFingerprint(&after)
+		require.NoError(t, err)
+		require.Equal(t, beforeConfig, afterConfig)
+
+		changed, err := IndexSourceDefinitionChanged(before, &after)
+		require.NoError(t, err)
+		assert.True(t, changed)
 	})
 }
 
@@ -1706,7 +1775,7 @@ func TestResourceServiceCreate(t *testing.T) {
 				}
 				req.Schema = "client-schema"
 				req.SourceMetadata = map[string]any{"client": true}
-				req.IndexConfig = &interfaces.ResourceIndexConfig{}
+				req.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}}
 				req.LogicalType = "foreign-type"
 				req.LogicalViewDefinition = map[string]any{"foreign": true}
 				req.APIDefinition.Variables = map[string]interfaces.CatalogVariable{"credential": {Value: "fixture-private-value", Sensitive: true}}
@@ -1750,7 +1819,7 @@ func TestResourceServiceCreate(t *testing.T) {
 					ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, stored *interfaces.Resource) error {
 						assert.Same(t, prepared, stored)
 						assert.Equal(t, stored.ID, stored.SourceIdentifier)
-						assert.Nil(t, stored.IndexConfig)
+						assert.Equal(t, req.IndexConfig, stored.IndexConfig)
 						assert.Equal(t, interfaces.APIEffectRead, stored.LogicType)
 						assert.Contains(t, stored.LogicDefinitionStr, "ENC:fixture-protected")
 						assert.NotContains(t, stored.LogicDefinitionStr, "fixture-private-value")
@@ -3049,12 +3118,20 @@ func TestResourceServiceUpdate(t *testing.T) {
 				if outcome == "metadata" {
 					raw.SourceIdentifier = "legacy-source"
 					raw.IndexConfig.PrimaryKeyFields = []string{"legacy_missing_key"}
+					bta.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
 					raw.Schema = "stored-schema"
 					raw.SourceMetadata = map[string]any{"stored": true}
 					req.IndexConfig = &interfaces.ResourceIndexConfig{}
 					req.LogicalViewDefinition = map[string]any{"foreign": true}
 				}
 				if outcome == "prepared definition" {
+					raw.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
+					raw.LocalIndexName = "old-index"
+					bta.EXPECT().InternalList(gomock.Any(), gomock.Cond(func(params interfaces.BuildTasksQueryParams) bool {
+						return slices.Equal(params.Statuses, []string{interfaces.BuildTaskStatusRunning, interfaces.BuildTaskStatusStopping})
+					})).Return(nil, nil)
+					ra.EXPECT().UpdateLocalIndexState(gomock.Any(), gomock.Not(nil), req.ID, interfaces.ResourceLocalIndexStatusStale,
+						"old-index", "", gomock.Any(), gomock.Any()).Return(true, nil)
 					req.APIDefinition = apiResourceLifecycleRequest().APIDefinition
 					req.APIDefinition.Request.Path = "prepared"
 				}
@@ -3117,7 +3194,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 					expectResourceServiceTransaction(t, rs, outcome != "optimistic conflict")
 					cs.EXPECT().CheckExistByID(gomock.Any(), raw.CatalogID).Return(true, nil)
 					ra.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(42)).DoAndReturn(func(_ context.Context, _ *sql.Tx, prepared *interfaces.Resource, _ int64) (int64, error) {
-						assert.Nil(t, prepared.IndexConfig)
+						assert.Equal(t, req.IndexConfig, prepared.IndexConfig)
 						assert.Equal(t, raw.SourceIdentifier, prepared.SourceIdentifier)
 						assert.Equal(t, raw.Schema, prepared.Schema)
 						assert.Equal(t, raw.SourceMetadata, prepared.SourceMetadata)

@@ -21,7 +21,6 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 )
 
@@ -48,7 +47,7 @@ func BuildIndexConfigContract(res *interfaces.Resource) (interfaces.IndexConfigC
 		defaultFulltextAnalyzer = strings.TrimSpace(res.IndexConfig.DefaultFulltextAnalyzer)
 	}
 
-	columns, err := table.ColumnMetadata(res)
+	columns, err := local_index.TableColumnMetadata(res)
 	if err != nil {
 		return interfaces.IndexConfigContract{}, err
 	}
@@ -71,7 +70,7 @@ func BuildIndexConfigContract(res *interfaces.Resource) (interfaces.IndexConfigC
 		}
 		if property.Type == interfaces.DataType_Decimal {
 			var err error
-			field.Decimal, err = local_index.DecimalIndexConfig(property, columns[property.OriginalName])
+			field.Decimal, err = local_index.ResolveDecimalIndexConfig(property, columns[property.OriginalName])
 			if err != nil {
 				return interfaces.IndexConfigContract{}, err
 			}
@@ -203,19 +202,25 @@ func effectiveBuildTaskFeatureConfig(feature interfaces.IndexConfigFeatureContra
 // SnapshotBuildTaskIndexConfigFields copies normalized index configuration
 // contract fields into the build task configuration snapshot.
 func SnapshotBuildTaskIndexConfigFields(res *interfaces.Resource) ([]interfaces.IndexConfigFieldContract, error) {
+	contract, err := SnapshotBuildTaskIndexConfig(res)
+	return contract.Fields, err
+}
+
+// SnapshotBuildTaskIndexConfig validates the mapping before a task is created.
+func SnapshotBuildTaskIndexConfig(res *interfaces.Resource) (interfaces.IndexConfigContract, error) {
 	contract, err := BuildIndexConfigContract(res)
 	if err != nil {
-		return nil, err
+		return interfaces.IndexConfigContract{}, err
 	}
 	for _, field := range contract.Fields {
 		if field.Decimal != nil {
 			if err := local_index.ValidateDecimalIndexConfig(field.Name, field.Decimal); err != nil {
-				return nil, err
+				return interfaces.IndexConfigContract{}, err
 			}
 		}
 	}
 
-	return cloneIndexConfigContract(contract).Fields, nil
+	return contract, nil
 }
 
 func cloneIndexConfigContract(contract interfaces.IndexConfigContract) interfaces.IndexConfigContract {
