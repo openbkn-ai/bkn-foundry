@@ -70,6 +70,11 @@ class Provider:
     # provider's tool results so the page can show it before the run ends.
     # None when nothing new was planned.
     progress: Optional[Callable[[Run], Any]] = None
+    # Checks the answer against what the run found, given the question and the
+    # answer: a note on what disagrees, or None. A note asks the model for one
+    # tool-free rewrite, which is checked again; the last call sees the answer
+    # the run returns, so result() can report what still disagrees.
+    review: Callable[[Run, str, str], str | None] | None = None
 
 
 _providers: dict[str, Provider] = {}
