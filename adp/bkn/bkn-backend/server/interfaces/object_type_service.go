@@ -54,6 +54,12 @@ type ObjectTypeService interface {
 	CheckOverwriteDeclarations(ctx context.Context, knID string, branch string, objectTypes []*ObjectType, mode string) error
 }
 
+// DataPermissionModelEnricher hydrates resource field types for objects loaded
+// through the internal model reads, without requesting row counts.
+type DataPermissionModelEnricher interface {
+	EnrichDataPermissionModels(ctx context.Context, objects []*ObjectType) error
+}
+
 // PropertySearchQuery asks which data properties of some object types a query is about.
 type PropertySearchQuery struct {
 	KNID   string `json:"-"`

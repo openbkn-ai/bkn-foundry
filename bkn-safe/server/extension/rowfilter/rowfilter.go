@@ -246,6 +246,14 @@ func Fallback(request Request) (Response, error) {
 	return responseFor(request, Resolution{Decisions: decisions})
 }
 
+// ValidateResolution converts a complete resolver answer into canonical decisions.
+func ValidateResolution(request Request, resolution Resolution) (Response, error) {
+	if err := validateRequest(request); err != nil {
+		return Response{}, err
+	}
+	return responseFor(request, resolution)
+}
+
 func responseFor(request Request, resolution Resolution) (Response, error) {
 	byObjectTypeRef := make(map[string]Plan, len(resolution.Decisions))
 	for _, decision := range resolution.Decisions {

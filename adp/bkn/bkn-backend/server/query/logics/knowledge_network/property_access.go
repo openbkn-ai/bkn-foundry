@@ -20,7 +20,7 @@ import (
 type relationPropertyRequirements map[string]map[string]struct{}
 
 func (kns *knowledgeNetworkService) requireFullPathInputs(ctx context.Context, knID, branch string,
-	paths []interfaces.RelationTypePath) error {
+	paths []interfaces.RelationTypePath) (*interfaces.DataPermissionSnapshot, error) {
 	objectTypes := map[string]*interfaces.ObjectType{}
 	pathObjectTypes := map[string]interfaces.ObjectTypeWithKeyField{}
 	requirements := relationPropertyRequirements{}
@@ -35,8 +35,32 @@ func (kns *knowledgeNetworkService) requireFullPathInputs(ctx context.Context, k
 			pathObjectTypes[pathObjectType.OTID] = pathObjectType
 		}
 	}
+	_, combined := kns.propertyAccess.(interfaces.DataPermissionsService)
+	resolvedModels := map[string]bool{}
 	resolve := func(objectTypeID string) error {
 		objectType := objectTypes[objectTypeID]
+		if combined {
+			if resolvedModels[objectTypeID] {
+				return nil
+			}
+			if snapshot := interfaces.DataPermissionSnapshotFromContext(ctx); snapshot != nil {
+				if model, found := snapshot.Models[knID+"/"+objectTypeID]; found {
+					objectTypes[objectTypeID] = &model
+					resolvedModels[objectTypeID] = true
+					return nil
+				}
+			}
+			model, found, err := kns.resolvePathObjectType(ctx, knID, branch, interfaces.ObjectTypeWithKeyField{OTID: objectTypeID})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return httperrors.NewHTTPError(ctx, http.StatusNotFound, oerrors.OntologyQuery_ObjectType_ObjectTypeNotFound)
+			}
+			objectTypes[objectTypeID] = &model
+			resolvedModels[objectTypeID] = true
+			return nil
+		}
 		if objectType != nil && len(objectType.DataProperties) > 0 {
 			return nil
 		}
@@ -64,9 +88,9 @@ func (kns *knowledgeNetworkService) requireFullPathInputs(ctx context.Context, k
 					break
 				}
 			}
-			if needsSchema {
+			if needsSchema || combined {
 				if err := resolve(pathObjectType.OTID); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			objectType := objectTypes[pathObjectType.OTID]
@@ -82,10 +106,10 @@ func (kns *knowledgeNetworkService) requireFullPathInputs(ctx context.Context, k
 		for _, edge := range path.TypeEdges {
 			if _, ok := edge.RelationType.MappingRules.(*interfaces.FilteredCrossJoinMapping); ok {
 				if err := resolve(edge.RelationType.SourceObjectTypeID); err != nil {
-					return err
+					return nil, err
 				}
 				if err := resolve(edge.RelationType.TargetObjectTypeID); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			addRelationMappingRequirements(requirements, edge.RelationType, objectTypes)
@@ -93,7 +117,14 @@ func (kns *knowledgeNetworkService) requireFullPathInputs(ctx context.Context, k
 	}
 	for objectTypeID := range requirements {
 		if err := resolve(objectTypeID); err != nil {
-			return err
+			return nil, err
+		}
+	}
+	if combined {
+		for id := range objectTypes {
+			if err := resolve(id); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return kns.requireFullRelationProperties(ctx, knID, objectTypes, requirements)
@@ -128,7 +159,7 @@ func (kns *knowledgeNetworkService) resolvePathObjectType(ctx context.Context, k
 }
 
 func (kns *knowledgeNetworkService) requireFullRelationInputs(ctx context.Context, knID string,
-	objectTypes map[string]*interfaces.ObjectType, relationTypes map[string]interfaces.RelationType) error {
+	objectTypes map[string]*interfaces.ObjectType, relationTypes map[string]interfaces.RelationType) (*interfaces.DataPermissionSnapshot, error) {
 	requirements := relationPropertyRequirements{}
 	for _, relationType := range relationTypes {
 		addRelationMappingRequirements(requirements, relationType, objectTypes)
@@ -137,9 +168,11 @@ func (kns *knowledgeNetworkService) requireFullRelationInputs(ctx context.Contex
 }
 
 func (kns *knowledgeNetworkService) requireFullRelationProperties(ctx context.Context, knID string,
-	objectTypes map[string]*interfaces.ObjectType, requirements relationPropertyRequirements) error {
+	objectTypes map[string]*interfaces.ObjectType, requirements relationPropertyRequirements) (*interfaces.DataPermissionSnapshot, error) {
 	if len(requirements) == 0 {
-		return nil
+		if _, combined := kns.propertyAccess.(interfaces.DataPermissionsService); !combined {
+			return nil, nil
+		}
 	}
 	objects := make([]interfaces.ObjectType, 0, len(objectTypes))
 	for _, objectType := range objectTypes {
@@ -152,7 +185,7 @@ func (kns *knowledgeNetworkService) requireFullRelationProperties(ctx context.Co
 	}
 	plan, err := propertyaccess.Build(ctx, kns.propertyAccess, objects)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for objectTypeID, fields := range requirements {
 		names := make([]string, 0, len(fields))
@@ -160,12 +193,12 @@ func (kns *knowledgeNetworkService) requireFullRelationProperties(ctx context.Co
 			names = append(names, name)
 		}
 		if !plan.AllFull(propertyaccess.ObjectTypeRef(knID, objectTypeID), names) {
-			return httperrors.NewHTTPError(ctx, http.StatusBadRequest,
+			return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest,
 				oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter).
 				WithErrorDetails("the relation depends on a property unavailable for this operation")
 		}
 	}
-	return nil
+	return plan.Snapshot, nil
 }
 
 func addRelationMappingRequirements(requirements relationPropertyRequirements, relationType interfaces.RelationType,

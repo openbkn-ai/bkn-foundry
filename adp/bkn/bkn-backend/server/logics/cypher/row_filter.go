@@ -65,9 +65,21 @@ func (s *cypherQueryService) applyRowFilters(ctx context.Context, knID string,
 		seen[ref] = struct{}{}
 		refs = append(refs, ref)
 	}
-	entries, err := s.ps.ResolveRowFilters(ctx, refs)
-	if err != nil {
-		return nil, err
+	var entries []interfaces.RowFilterDecisionEntry
+	if schema.rowDecisions != nil {
+		for _, ref := range refs {
+			entry, found := schema.rowDecisions[ref]
+			if !found {
+				return nil, fmt.Errorf("object type missing from combined data permission snapshot")
+			}
+			entries = append(entries, entry)
+		}
+	} else {
+		var err error
+		entries, err = s.ps.ResolveRowFilters(ctx, refs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	byRef := make(map[string]interfaces.RowFilterPredicate, len(entries))
 	for _, entry := range entries {

@@ -79,32 +79,9 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 		return interfaces.ObjectMetricAuthorizationFingerprint{},
 			queryPermissionDenied(ctx, "object metric row-filter caller is unavailable")
 	}
-	objectTypeIDs := make(map[string]struct{})
-	relationIDs := make(map[string]struct{})
-	propertyRequirements := make(map[string][]string)
-	for _, input := range inputs {
-		if input.definition == nil {
-			return interfaces.ObjectMetricAuthorizationFingerprint{}, invalidQuery(ctx, "object metric definition is required")
-		}
-		definition := input.definition
-		objectTypeIDs[definition.OwnerObjectTypeID] = struct{}{}
-		if qualifiers := definition.Specification.BusinessQualifiers; qualifiers != nil && qualifiers.RelationPath != nil {
-			for _, step := range qualifiers.RelationPath.Steps {
-				objectTypeIDs[step.TargetObjectTypeID] = struct{}{}
-				relationIDs[step.RelationTypeID] = struct{}{}
-			}
-		}
-		if alignment := definition.Specification.Alignment; alignment != nil && alignment.ResultOwnerObjectTypeID != "" {
-			objectTypeIDs[alignment.ResultOwnerObjectTypeID] = struct{}{}
-		}
-		requirements, err := objectMetricPropertyRequirements(definition, input.query)
-		if err != nil {
-			return interfaces.ObjectMetricAuthorizationFingerprint{}, invalidQuery(ctx, err.Error())
-		}
-		for objectTypeID, properties := range requirements {
-			objectTypeIDs[objectTypeID] = struct{}{}
-			propertyRequirements[objectTypeID] = append(propertyRequirements[objectTypeID], properties...)
-		}
+	objectTypeIDs, relationIDs, propertyRequirements, err := collectMetricPermissionInputs(ctx, inputs)
+	if err != nil {
+		return interfaces.ObjectMetricAuthorizationFingerprint{}, err
 	}
 	orderedIDs := make([]string, 0, len(objectTypeIDs))
 	for objectTypeID := range objectTypeIDs {
@@ -207,17 +184,30 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 	if err := s.snapshotProxies.AuthorizeMetricSnapshotProxies(ctx, proxies); err != nil {
 		return interfaces.ObjectMetricAuthorizationFingerprint{}, err
 	}
-	if s == nil || s.rowFilters == nil {
-		return interfaces.ObjectMetricAuthorizationFingerprint{},
-			dependencyResolutionFailed(ctx, fmt.Errorf("row-filter service is not configured"))
-	}
 	decisions := make([]interfaces.RowFilterDecisionEntry, 0, len(refs))
-	for start := 0; start < len(refs); start += 100 {
-		batch, err := s.rowFilters.ResolveRowFilters(ctx, refs[start:min(start+100, len(refs))])
-		if err != nil {
-			return interfaces.ObjectMetricAuthorizationFingerprint{}, err
+	if plan.Snapshot != nil {
+		for _, model := range models {
+			entry, err := plan.Snapshot.ObjectDecision(ctx, model)
+			if err != nil {
+				return interfaces.ObjectMetricAuthorizationFingerprint{}, dependencyResolutionFailed(ctx, err)
+			}
+			decision := entry.RowFilterDecisionEntry
+			if entry.Control != nil {
+				decision.EffectiveRowFilterDigest = plan.Snapshot.Response.DecisionDigest
+			}
+			decisions = append(decisions, decision)
 		}
-		decisions = append(decisions, batch...)
+	} else {
+		if s == nil || s.rowFilters == nil {
+			return interfaces.ObjectMetricAuthorizationFingerprint{}, dependencyResolutionFailed(ctx, fmt.Errorf("row-filter service is not configured"))
+		}
+		for start := 0; start < len(refs); start += 100 {
+			batch, err := s.rowFilters.ResolveRowFilters(ctx, refs[start:min(start+100, len(refs))])
+			if err != nil {
+				return interfaces.ObjectMetricAuthorizationFingerprint{}, err
+			}
+			decisions = append(decisions, batch...)
+		}
 	}
 	if len(decisions) != len(refs) {
 		return interfaces.ObjectMetricAuthorizationFingerprint{},
@@ -259,5 +249,89 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 			dependencyResolutionFailed(ctx, fmt.Errorf("encode object metric authorization fingerprint: %w", err))
 	}
 	digest := sha256.Sum256(data)
-	return interfaces.ObjectMetricAuthorizationFingerprint{Digest: hex.EncodeToString(digest[:])}, nil
+	return interfaces.ObjectMetricAuthorizationFingerprint{Digest: hex.EncodeToString(digest[:]), Snapshot: plan.Snapshot}, nil
+}
+
+func collectMetricPermissionInputs(ctx context.Context, inputs []objectMetricAuthorizationInput) (map[string]struct{}, map[string]struct{}, map[string][]string, error) {
+	objectTypeIDs := make(map[string]struct{})
+	relationIDs := make(map[string]struct{})
+	propertyRequirements := make(map[string][]string)
+	for _, input := range inputs {
+		if input.definition == nil {
+			return nil, nil, nil, invalidQuery(ctx, "object metric definition is required")
+		}
+		definition := input.definition
+		objectTypeIDs[definition.OwnerObjectTypeID] = struct{}{}
+		if qualifiers := definition.Specification.BusinessQualifiers; qualifiers != nil && qualifiers.RelationPath != nil {
+			for _, step := range qualifiers.RelationPath.Steps {
+				objectTypeIDs[step.TargetObjectTypeID] = struct{}{}
+				relationIDs[step.RelationTypeID] = struct{}{}
+			}
+		}
+		if alignment := definition.Specification.Alignment; alignment != nil && alignment.ResultOwnerObjectTypeID != "" {
+			objectTypeIDs[alignment.ResultOwnerObjectTypeID] = struct{}{}
+		}
+		requirements, err := objectMetricPropertyRequirements(definition, input.query)
+		if err != nil {
+			return nil, nil, nil, invalidQuery(ctx, err.Error())
+		}
+		for objectTypeID, properties := range requirements {
+			objectTypeIDs[objectTypeID] = struct{}{}
+			propertyRequirements[objectTypeID] = append(propertyRequirements[objectTypeID], properties...)
+		}
+	}
+	return objectTypeIDs, relationIDs, propertyRequirements, nil
+}
+
+func (s *queryAuthorizationService) PrepareObjectMetricDataPermissions(ctx context.Context, knID string, root *interfaces.ObjectMetricDefinitionV1, dependencies []*interfaces.ObjectMetricDefinitionV1, query *interfaces.ObjectMetricQueryRequestV1) (*interfaces.DataPermissionSnapshot, error) {
+	resolver, ok := s.properties.(interfaces.DataPermissionsService)
+	if !ok {
+		return nil, nil
+	}
+	inputs := []objectMetricAuthorizationInput{{definition: root, query: query}}
+	for _, dependency := range dependencies {
+		inputs = append(inputs, objectMetricAuthorizationInput{definition: dependency})
+	}
+	ids, _, requirements, err := collectMetricPermissionInputs(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	models := make([]interfaces.ObjectType, 0, len(ids))
+	for id := range ids {
+		model, err := s.loadObjectType(ctx, knID, id)
+		if err != nil {
+			return nil, err
+		}
+		models = append(models, model)
+	}
+	snapshot, err := interfaces.ResolveDataPermissionSnapshot(ctx, resolver, models)
+	if err != nil {
+		return nil, dependencyResolutionFailed(ctx, err)
+	}
+	if snapshot == nil {
+		// An oversized decision must still pass the legacy controlled-object guard.
+		if s.rowFilters == nil {
+			return nil, dependencyResolutionFailed(ctx, fmt.Errorf("row-filter service unavailable"))
+		}
+		refs := make([]string, 0, len(models))
+		for _, model := range models {
+			refs = append(refs, knID+"/"+model.OTID)
+		}
+		for start := 0; start < len(refs); start += 100 {
+			if _, err := s.rowFilters.ResolveRowFilters(ctx, refs[start:min(start+100, len(refs))]); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}
+	plan, err := propertyaccess.Build(interfaces.WithDataPermissionSnapshot(ctx, snapshot), s.properties, models)
+	if err != nil {
+		return nil, err
+	}
+	for id, fields := range requirements {
+		if !plan.AllFull(knID+"/"+id, fields) {
+			return nil, queryPermissionDenied(ctx, "query_data with full property access was not granted for every object metric input")
+		}
+	}
+	return snapshot, nil
 }
