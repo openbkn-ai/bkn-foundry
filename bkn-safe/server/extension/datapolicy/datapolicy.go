@@ -37,6 +37,8 @@ type Request struct {
 	Edition       licverify.Edition
 	Properties    permdata.Request
 	ModelVersions map[string]string
+	RelationPaths RelationPathResolver
+	PathActor     string
 }
 
 type Resolution struct {

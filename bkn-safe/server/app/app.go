@@ -179,7 +179,7 @@ func Boot(opts Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("permission request resource resolver: %w", err)
 	}
-	rowFilterPublishedObjectTypes, err := httpapi.NewRowFilterPublishedObjectTypeResolver(cfg.Upstreams.OntologyQuery)
+	rowFilterPublishedObjectTypes, err := httpapi.NewRowFilterPublishedObjectTypeResolver(cfg.Upstreams.OntologyQuery, cfg.Upstreams.BKNBackend)
 	if err != nil {
 		return nil, fmt.Errorf("row-filter published object type resolver: %w", err)
 	}

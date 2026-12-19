@@ -270,7 +270,9 @@ func isAuditedManagementOperation(method, fullPath string) bool {
 	case "/api/safe/v1/authz/explain",
 		"/api/safe/v1/admin/permission-projection",
 		"/api/safe/v1/admin/object-grants/preview",
-		"/api/safe/v1/admin/row-filter-policies/explain":
+		"/api/safe/v1/admin/row-filter-policies/explain",
+		"/api/safe/v1/admin/data-permission/preview",
+		"/api/safe/v1/admin/data-permission/relation-model":
 		return false
 	default:
 		return true

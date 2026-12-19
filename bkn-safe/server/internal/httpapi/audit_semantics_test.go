@@ -282,6 +282,8 @@ func TestAuditedManagementOperationExcludesPostQueries(t *testing.T) {
 		"/api/safe/v1/admin/permission-projection",
 		"/api/safe/v1/admin/object-grants/preview",
 		"/api/safe/v1/admin/row-filter-policies/explain",
+		"/api/safe/v1/admin/data-permission/preview",
+		"/api/safe/v1/admin/data-permission/relation-model",
 	} {
 		if isAuditedManagementOperation(http.MethodPost, path) {
 			t.Fatalf("POST query classified as management mutation: %s", path)
