@@ -8,6 +8,7 @@ package cypher
 
 import (
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"strconv"
 	"strings"
 	"time"
@@ -116,6 +117,8 @@ type PlanTable struct {
 	// to find no relationship of any type. It is not part of the query as
 	// written.
 	BranchOnly bool
+	// PermissionFilter restricts this table before it participates in any join.
+	PermissionFilter PlanPredicate
 }
 
 // PlanJoin joins two tables on the key pairs of a relation type.
@@ -359,6 +362,15 @@ type PlanMembership struct {
 }
 
 func (PlanMembership) planPredicate() {}
+
+// PlanRelationMembership carries a trusted, source-local relationship constraint.
+type PlanRelationMembership struct {
+	Table  int
+	Column string
+	Scope  relationfilter.Filter
+}
+
+func (*PlanRelationMembership) planPredicate() {}
 
 // LikePattern marks a stored filter condition whose value is already a complete
 // SQL LIKE pattern. It is not a Cypher operator and is never parsed from text.

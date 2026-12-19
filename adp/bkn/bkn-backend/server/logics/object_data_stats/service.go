@@ -24,9 +24,12 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/data_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/cypher"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/knowledge_network"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 )
 
 type objectDataStatsService struct {
@@ -34,6 +37,7 @@ type objectDataStatsService struct {
 	ps         interfaces.PermissionService
 	ots        interfaces.ObjectTypeService
 	vba        interfaces.VegaBackendAccess
+	proxies    interfaces.KNProxyBindingResolver
 }
 
 var (
@@ -44,11 +48,13 @@ var (
 // NewObjectDataStatsService creates the object data statistics service.
 func NewObjectDataStatsService(appSetting *common.AppSetting) interfaces.ObjectDataStatsService {
 	serviceOnce.Do(func() {
+		proxies, _ := knowledge_network.NewKNService(appSetting).(interfaces.KNProxyBindingResolver)
 		serviceInst = &objectDataStatsService{
 			appSetting: appSetting,
 			ps:         permission.NewPermissionService(appSetting),
 			ots:        object_type.NewObjectTypeService(appSetting),
 			vba:        logics.VBA,
+			proxies:    proxies,
 		}
 	})
 	return serviceInst
@@ -180,26 +186,57 @@ func (s *objectDataStatsService) countSide(ctx context.Context, ref interfaces.O
 		}
 		stats.PrimaryKeys = objectType.PrimaryKeys
 	}
-	var where string
+	var predicate interfaces.RowFilterPredicate
 	if decision == nil {
-		where, err = s.statsRowFilter(ctx, ref.KNID, objectType)
+		predicate, err = s.statsRowFilter(ctx, ref.KNID, objectType)
 	} else {
 		raw, encodeErr := json.Marshal(decision.Predicate)
 		if encodeErr != nil {
 			return nil, encodeErr
 		}
-		var predicate interfaces.RowFilterPredicate
-		if err := json.Unmarshal(raw, &predicate); err != nil {
+		err = json.Unmarshal(raw, &predicate)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var statement string
+	useProxy := false
+	if statsHasRelation(predicate) {
+		source, bindings, err := cypher.BuildRelationFilteredTable(objectType, predicate)
+		if err != nil || s.proxies == nil {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, berrors.BknBackend_KNDiff_DataStatsQueryFailed)
+		}
+		proxy, resolved, err := s.proxies.ResolveKNProxyBindings(ctx, ref.KNID, bindings)
+		if err != nil || proxy == nil || len(resolved) != len(bindings) {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, berrors.BknBackend_KNDiff_DataStatsQueryFailed)
+		}
+		for _, binding := range bindings {
+			found := false
+			for _, actual := range resolved {
+				if actual == binding {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, berrors.BknBackend_KNDiff_DataStatsQueryFailed)
+			}
+		}
+		ctx = interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{ID: proxy.ProxyAccountID, Type: proxy.ProxyAccountType})
+		useProxy = true
+		statement, err = buildStatsSQLFrom(ctx, source, keyColumns, "")
+		if err != nil {
 			return nil, err
 		}
-		where, err = compileStatsRowFilter(ctx, predicate, objectType)
-	}
-	if err != nil {
-		return nil, err
-	}
-	statement, err := buildStatsSQLWithWhere(ctx, objectType.DataSource.ID, keyColumns, where)
-	if err != nil {
-		return nil, err
+	} else {
+		where, err := compileStatsRowFilter(ctx, predicate, objectType)
+		if err != nil {
+			return nil, err
+		}
+		statement, err = buildStatsSQLWithWhere(ctx, objectType.DataSource.ID, keyColumns, where)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	req := &interfaces.RawQueryRequest{
@@ -211,7 +248,7 @@ func (s *objectDataStatsService) countSide(ctx context.Context, ref interfaces.O
 		},
 		QueryTimeoutSec: interfaces.OBJECT_DATA_STATS_TIMEOUT_SEC,
 	}
-	response, err := s.vba.RawQuery(ctx, req, false)
+	response, err := s.vba.RawQuery(ctx, req, useProxy)
 	if err != nil {
 		// The statement names physical tables and columns and the dependency's message may quote
 		// it, so only the code travels back.
@@ -296,7 +333,10 @@ func buildStatsSQL(ctx context.Context, resourceID string, keyColumns []string) 
 // The policy expression is compiler-produced from bkn-safe's restricted
 // predicate grammar; it is never copied from a client request.
 func buildStatsSQLWithWhere(ctx context.Context, resourceID string, keyColumns []string, where string) (string, error) {
-	table := "{{" + resourceID + "}}"
+	return buildStatsSQLFrom(ctx, "{{"+resourceID+"}}", keyColumns, where)
+}
+
+func buildStatsSQLFrom(ctx context.Context, table string, keyColumns []string, where string) (string, error) {
 	from := "FROM " + table
 	if where != "" {
 		from += " WHERE " + where
@@ -334,23 +374,30 @@ func buildStatsSQLWithWhere(ctx context.Context, resourceID string, keyColumns [
 // Data-statistics returns counts, so leaving it unfiltered would still expose
 // rows which ordinary object reads hide.
 func (s *objectDataStatsService) statsRowFilter(ctx context.Context, knID string,
-	objectType *interfaces.ObjectType) (string, error) {
+	objectType *interfaces.ObjectType) (interfaces.RowFilterPredicate, error) {
 	ref := interfaces.KNChildResourceID(knID, objectType.OTID)
 	entries, err := s.ps.ResolveRowFilters(ctx, []string{ref})
 	if err != nil {
-		return "", err
+		return interfaces.RowFilterPredicate{}, err
 	}
 	if len(entries) != 1 || entries[0].ObjectTypeRef != ref ||
 		strings.TrimSpace(entries[0].EffectiveRowFilterDigest) == "" {
-		return "", httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+		return interfaces.RowFilterPredicate{}, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
 			berrors.BknBackend_KNDiff_DataStatsQueryFailed).WithErrorDetails("invalid row-filter decision")
 	}
-	where, err := compileStatsRowFilter(ctx, entries[0].Predicate, objectType)
-	if err != nil {
-		return "", httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			berrors.BknBackend_KNDiff_DataStatsQueryFailed).WithErrorDetails("invalid row-filter predicate")
+	return entries[0].Predicate, nil
+}
+
+func statsHasRelation(predicate interfaces.RowFilterPredicate) bool {
+	if predicate.Kind == relationfilter.Operation {
+		return true
 	}
-	return where, nil
+	for _, child := range predicate.Predicates {
+		if statsHasRelation(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func compileStatsRowFilter(ctx context.Context, predicate interfaces.RowFilterPredicate,

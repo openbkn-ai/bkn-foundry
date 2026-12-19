@@ -149,8 +149,9 @@ type generator struct {
 	deferred []PlanJoin
 	// semiJoins are the conditions on an earlier stage's values, written as
 	// joins to that stage; where is the rest of the plan's condition.
-	semiJoins []PlanSemiJoin
-	where     PlanPredicate
+	semiJoins         []PlanSemiJoin
+	permissionAliases map[*PlanRelationMembership]string
+	where             PlanPredicate
 	// conclusions is joined after the semi-joins, when set.
 	conclusions *conclusionJoin
 	// branches, when set, is the derived table a branched plan's rows are
@@ -825,6 +826,14 @@ func (g *generator) writePredicate(predicate PlanPredicate, nested bool) error {
 		g.out.WriteString("1 = 0")
 		return nil
 
+	case *PlanRelationMembership:
+		alias, ok := g.permissionAliases[node]
+		if !ok {
+			return fmt.Errorf("relation membership must be applied before joining the table")
+		}
+		g.out.WriteString(alias + "." + g.identifier("permission_key") + " IS NOT NULL")
+		return nil
+
 	case PlanSemiJoin:
 		// writeSemiJoins writes every semi-join the analyzer allows; one
 		// left in a condition sits under OR or NOT, which a join cannot say.
@@ -1019,7 +1028,69 @@ func (g *generator) writeLimit(defaultLimit int64) {
 // wrote or carry anything the author controls.
 func (g *generator) table(index int) string {
 	t := g.plan.Tables[index]
-	return "{{" + t.ResourceID + "}} " + t.Alias
+	base := "{{" + t.ResourceID + "}} " + t.Alias
+	if t.PermissionFilter == nil {
+		return base
+	}
+	// A derived table is filtered before any optional or ordinary pattern
+	// join. Each distinct permission key is joined at most once, so duplicate
+	// path rows cannot multiply target instances or aggregate counts.
+	filter := &generator{dialect: g.dialect, plan: g.plan, permissionAliases: map[*PlanRelationMembership]string{}}
+	filter.out.WriteString("SELECT " + t.Alias + ".* FROM " + base)
+	for i, membership := range relationMemberships(t.PermissionFilter) {
+		alias := fmt.Sprintf("permission_set_%d", i)
+		filter.permissionAliases[membership] = alias
+		filter.out.WriteString(" LEFT JOIN (" + filter.relationKeyQuery(membership) + ") " + alias + " ON ")
+		filter.out.WriteString(filter.column(index, membership.Column) + " = " + alias + "." + filter.identifier("permission_key"))
+	}
+	filter.out.WriteString(" WHERE ")
+	if err := filter.writePredicate(t.PermissionFilter, false); err != nil {
+		g.fail(err)
+	}
+	if filter.err != nil {
+		g.fail(filter.err)
+	}
+	return "(" + filter.out.String() + ") " + t.Alias
+}
+
+func (g *generator) relationKeyQuery(membership *PlanRelationMembership) string {
+	stages := membership.Scope.Stages
+	last := "permission_stage_" + strconv.Itoa(len(stages)-1)
+	var sql strings.Builder
+	sql.WriteString("SELECT DISTINCT " + last + "." + g.identifier(stages[len(stages)-1].OutputField) + " AS " + g.identifier("permission_key"))
+	for i, stage := range stages {
+		alias := "permission_stage_" + strconv.Itoa(i)
+		if i == 0 {
+			sql.WriteString(" FROM {{" + stage.ResourceID + "}} " + alias)
+			continue
+		}
+		previous := "permission_stage_" + strconv.Itoa(i-1)
+		sql.WriteString(" JOIN {{" + stage.ResourceID + "}} " + alias + " ON " +
+			previous + "." + g.identifier(stages[i-1].OutputField) + " = " + alias + "." + g.identifier(stage.FilterField))
+	}
+	sql.WriteString(" WHERE permission_stage_0." + g.identifier(stages[0].FilterField) + " IN (")
+	for i, raw := range membership.Scope.Values {
+		if i > 0 {
+			sql.WriteString(", ")
+		}
+		value := Literal{Kind: LiteralString, String: raw}
+		if membership.Scope.InputType == "integer" {
+			number, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				g.fail(err)
+				return ""
+			}
+			value = Literal{Kind: LiteralInteger, Integer: number}
+		}
+		literal, err := g.literal(value)
+		if err != nil {
+			g.fail(err)
+			return ""
+		}
+		sql.WriteString(literal)
+	}
+	sql.WriteString(")")
+	return sql.String()
 }
 
 func (g *generator) column(table int, column string) string {

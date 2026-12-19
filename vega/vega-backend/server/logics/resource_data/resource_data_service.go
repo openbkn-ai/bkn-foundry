@@ -237,6 +237,10 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 		defer release()
 	}
 
+	ctx, err = rds.authorizeRelationFilters(ctx, res, catalog, params)
+	if err != nil {
+		return nil, err
+	}
 	querySchema := res.SchemaDefinition
 	if cursor != nil && cursor.ReadSession != nil {
 		var indexName string
@@ -556,6 +560,9 @@ func (rds *resourceDataService) QueryByID(ctx context.Context, resourceID string
 	if warning != "" {
 		otellog.LogWarn(ctx, "Query hit deprecated resource: "+warning)
 	}
+	if err := configureRelationQuery(ctx, res, params); err != nil {
+		return nil, category, err
+	}
 	if err := ValidateResourceDataRequest(ctx, params, res); err != nil {
 		return nil, category, err
 	}
@@ -577,6 +584,9 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, res *interf
 
 func (rds *resourceDataService) executeQueryWithPaging(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	if err := configureRelationQuery(ctx, res, params); err != nil {
+		return nil, err
+	}
 	result, err := rds.queryWithPaging(ctx, res, params)
 	if err == nil {
 		// 索引和 Dataset 可能返回已解码的字符串，逻辑视图由扩展处理实际查询通道。

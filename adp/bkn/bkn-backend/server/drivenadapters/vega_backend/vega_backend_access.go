@@ -132,15 +132,27 @@ func (vba *vegaBackendAccess) GetCatalogByID(ctx context.Context, id string) (*i
 		return nil, err
 	}
 
-	var catalog interfaces.Catalog
-	if err := json.Unmarshal([]byte(respData), &catalog); err != nil {
+	var payload struct {
+		interfaces.Catalog
+		Entries []*interfaces.Catalog `json:"entries"`
+	}
+	if err := jsoncodec.Unmarshal(respData, &payload); err != nil {
 		common.LogSafeError(ctx, "Failed to unmarshal GetCatalogByID response", err)
 		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal GetCatalogByID response failed")
-		return nil, fmt.Errorf("failed to unmarshal GetCatalogByID response: %v", err)
+		return nil, fmt.Errorf("failed to unmarshal GetCatalogByID response: %w", err)
 	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return &catalog, nil
+	for _, catalog := range payload.Entries {
+		if catalog != nil && catalog.ID == id {
+			oteltrace.AddHttpAttrs4Ok(span, respCode)
+			return catalog, nil
+		}
+	}
+	// Older internal implementations returned the single catalog directly.
+	if payload.ID == id {
+		oteltrace.AddHttpAttrs4Ok(span, respCode)
+		return &payload.Catalog, nil
+	}
+	return nil, nil
 }
 
 func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {
@@ -704,6 +716,23 @@ func (vba *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID 
 	}
 	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &response, nil
+}
+
+// CloseResourceDataCursor releases a bounded authorization scan before its lease expires.
+func (vba *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string) error {
+	headers, err := vba.buildHeaders(ctx, false)
+	if err != nil {
+		return err
+	}
+	httpURL := fmt.Sprintf("%s/resources/cursors/%s", vba.baseUrl, url.PathEscape(cursor))
+	status, _, err := vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent && status != http.StatusNotFound {
+		return fmt.Errorf("close Vega resource cursor returned HTTP %d", status)
+	}
+	return nil
 }
 
 func resourceDataQueryRequest(params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryParams, error) {

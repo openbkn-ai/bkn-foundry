@@ -16,6 +16,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/config"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	rowfiltersocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 )
 
 const (
@@ -123,6 +124,16 @@ func (resolver *rowFilterPublishedObjectTypeResolver) ResolveRelationPath(ctx co
 	}
 	if result.Version == "" || (!body.ValidateOnly && result.Version != body.Path.Version) || len(result.Values) > 1000 {
 		return datapolicy.RelationPathResponse{}, fmt.Errorf("invalid relation permission result")
+	}
+	if result.Relation != nil {
+		if body.ValidateOnly || len(result.Values) != 0 {
+			return datapolicy.RelationPathResponse{}, fmt.Errorf("unexpected relation membership result")
+		}
+		scope, err := relationfilter.Normalize(*result.Relation)
+		if err != nil {
+			return datapolicy.RelationPathResponse{}, err
+		}
+		result.Relation = &scope
 	}
 	return result, nil
 }
