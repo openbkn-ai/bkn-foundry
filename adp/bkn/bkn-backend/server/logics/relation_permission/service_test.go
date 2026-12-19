@@ -51,6 +51,7 @@ type data struct {
 	interfaces.VegaBackendAccess
 	reads      int
 	overBudget bool
+	page       bool
 }
 
 func (d *data) QueryResourceData(ctx context.Context, id string, params *interfaces.ResourceDataQueryParams, proxy bool) (*interfaces.DatasetQueryResponse, error) {
@@ -60,6 +61,23 @@ func (d *data) QueryResourceData(ctx context.Context, id string, params *interfa
 	}
 	if _, ok := interfaces.ProxyAccountFromContext(ctx); !ok {
 		return nil, errors.New("missing proxy context")
+	}
+	if params.Paging.Cursor == "" && len(params.Sort) == 0 {
+		return nil, errors.New("cursor query requires deterministic sorting")
+	}
+	if d.page {
+		count := int64(3)
+		cursor := "second-page"
+		if params.Paging.Cursor == "" {
+			return &interfaces.DatasetQueryResponse{
+				Entries:    []map[string]any{{"result": "a"}, {"result": "a"}},
+				TotalCount: &count, Paging: &interfaces.ResourceDataPagingResult{NextCursor: &cursor},
+			}, nil
+		}
+		if params.Paging.Cursor != cursor || params.FilterCondition != nil || len(params.Sort) != 0 {
+			return nil, errors.New("invalid continuation")
+		}
+		return &interfaces.DatasetQueryResponse{Entries: []map[string]any{{"result": "b"}}}, nil
 	}
 	if d.overBudget {
 		count := int64(100001)
@@ -109,5 +127,21 @@ func TestBoundedPathUsesCompleteKeysAndFinalSemijoin(t *testing.T) {
 	req.Path.Version = model.Version
 	d.overBudget = true
 	_, err = s.Resolve(ctx, req)
+	require.ErrorIs(t, err, ErrBudget)
+}
+
+func TestReadKeysCompletesCursorBeforeReturningDistinctSet(t *testing.T) {
+	d := &data{page: true}
+	s := Service{Vega: d}
+	ctx := interfaces.WithProxyAccount(t.Context(), interfaces.AccountInfo{ID: "proxy", Type: "app"})
+	step := stage{object: object("department", "dept", "result"), filter: field{"dept", "string"}, output: field{"result", "string"}}
+	budget := 3
+	values, err := s.readKeys(ctx, step, []string{"d"}, &budget)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a", "b"}, values)
+	require.Zero(t, budget)
+	require.Equal(t, 2, d.reads)
+	budget = 2
+	_, err = s.readKeys(ctx, step, []string{"d"}, &budget)
 	require.ErrorIs(t, err, ErrBudget)
 }
