@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	rowfilter "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/row_filter"
 	"sort"
 	"strings"
 
@@ -214,11 +215,13 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 			dependencyResolutionFailed(ctx, fmt.Errorf("row-filter decision count mismatch"))
 	}
 	rowBindings := make([]objectMetricAuthorizationRowBinding, 0, len(decisions))
+	liveRelation := false
 	for index, decision := range decisions {
 		if decision.ObjectTypeRef != refs[index] || strings.TrimSpace(decision.EffectiveRowFilterDigest) == "" {
 			return interfaces.ObjectMetricAuthorizationFingerprint{},
 				dependencyResolutionFailed(ctx, fmt.Errorf("row-filter decision does not match the metric input"))
 		}
+		liveRelation = liveRelation || rowfilter.HasRelation(decision.Predicate)
 		rowBindings = append(rowBindings, objectMetricAuthorizationRowBinding{
 			ObjectTypeRef: decision.ObjectTypeRef,
 			Digest:        decision.EffectiveRowFilterDigest,
@@ -249,7 +252,7 @@ func (s *queryAuthorizationService) objectMetricAuthorizationFingerprint(ctx con
 			dependencyResolutionFailed(ctx, fmt.Errorf("encode object metric authorization fingerprint: %w", err))
 	}
 	digest := sha256.Sum256(data)
-	return interfaces.ObjectMetricAuthorizationFingerprint{Digest: hex.EncodeToString(digest[:]), Snapshot: plan.Snapshot}, nil
+	return interfaces.ObjectMetricAuthorizationFingerprint{Digest: hex.EncodeToString(digest[:]), LiveRelation: liveRelation, Snapshot: plan.Snapshot}, nil
 }
 
 func collectMetricPermissionInputs(ctx context.Context, inputs []objectMetricAuthorizationInput) (map[string]struct{}, map[string]struct{}, map[string][]string, error) {

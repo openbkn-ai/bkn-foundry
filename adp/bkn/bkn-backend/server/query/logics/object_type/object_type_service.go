@@ -546,6 +546,10 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 		strings.TrimSpace(decisions[0].EffectiveRowFilterDigest) == "" {
 		return resps, propertyDecisionUnavailable(ctx, fmt.Errorf("row-filter decision response mismatch"))
 	}
+	if hasRelationFilter(decisions[0].Predicate) && mode == objectReadPage &&
+		(query.Cursor != "" || query.PagingMode != nil && *query.PagingMode == interfaces.ResourceDataPagingModeCursor) {
+		return resps, invalidQueryCursorError(ctx)
+	}
 	rowCondition, rowFields, noResults, err := compileRowFilter(decisions[0].Predicate, objectType)
 	if err != nil {
 		return resps, propertyDecisionUnavailable(ctx, err)

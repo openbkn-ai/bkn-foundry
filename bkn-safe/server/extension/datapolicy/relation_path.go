@@ -4,7 +4,10 @@
 
 package datapolicy
 
-import "context"
+import (
+	"context"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
+)
 
 // RelationPath identifies a published, directed path inside the target knowledge
 // network. The last edge must reach the object being authorized. Version binds
@@ -14,6 +17,7 @@ type RelationPath struct {
 	StartProperty     string         `json:"start_property"`
 	StartType         string         `json:"start_type"`
 	Edges             []RelationEdge `json:"edges"`
+	Strategy          string         `json:"strategy,omitempty"`
 	Version           string         `json:"version,omitempty"`
 }
 
@@ -33,9 +37,10 @@ type RelationPathRequest struct {
 }
 
 type RelationPathResponse struct {
-	Version  string   `json:"version"`
-	RowsRead int      `json:"rows_read,omitempty"`
-	Values   []string `json:"values,omitempty"`
+	Relation *relationfilter.Filter `json:"relation,omitempty"`
+	Version  string                 `json:"version"`
+	RowsRead int                    `json:"rows_read,omitempty"`
+	Values   []string               `json:"values,omitempty"`
 }
 
 // RelationPathResolver runs only on the trusted BKN service-to-service route.

@@ -182,6 +182,19 @@ func (e *bindJoinExecutor) prepare() error {
 		}
 	}
 
+	for table, source := range e.plan.Tables {
+		if source.PermissionFilter == nil {
+			continue
+		}
+		pushed, ok := pushFilter(source.PermissionFilter, e.dates)
+		if !ok {
+			return fmt.Errorf("relation membership cannot be pushed to the resource query")
+		}
+		if err := e.checkFilterable(table, source.PermissionFilter); err != nil {
+			return err
+		}
+		e.filters[table] = append(e.filters[table], pushed)
+	}
 	terms := conjuncts(e.plan.Where)
 	for _, join := range e.plan.Joins {
 		for _, reading := range join.Readings {

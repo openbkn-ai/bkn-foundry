@@ -896,6 +896,7 @@ components:
       oneOf:
         - $ref: '#/components/schemas/RowFilterConstantPredicate'
         - $ref: '#/components/schemas/RowFilterSetPredicate'
+        - $ref: '#/components/schemas/RowFilterRelationPredicate'
         - $ref: '#/components/schemas/RowFilterComparisonPredicate'
         - $ref: '#/components/schemas/RowFilterBetweenPredicate'
         - $ref: '#/components/schemas/RowFilterGroupPredicate'
@@ -907,6 +908,19 @@ components:
         kind:
           type: string
           enum: ['true', 'false']
+    RowFilterRelationPredicate:
+      type: object
+      additionalProperties: false
+      required: [kind, property, relation]
+      description: Live same-catalog relationship membership. Its digest binds the rule and identities; it does not version the underlying relationship rows. Cross-request authorization cursors must be rejected.
+      properties:
+        kind:
+          type: string
+          const: relation_in
+        property:
+          $ref: '#/components/schemas/RowFilterPropertyName'
+        relation:
+          $ref: '../vega/resource-data.yaml#/components/schemas/RelationMembershipFilter'
     RowFilterSetPredicate:
       type: object
       additionalProperties: false

@@ -24,6 +24,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permobject"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 )
 
 // Capability deliberately reuses the existing Enterprise authorization
@@ -100,17 +101,18 @@ type Value struct {
 type PredicateKind string
 
 const (
-	PredicateTrue    PredicateKind = "true"
-	PredicateFalse   PredicateKind = "false"
-	PredicateIn      PredicateKind = "in"
-	PredicateNotIn   PredicateKind = "not_in"
-	PredicateGT      PredicateKind = "gt"
-	PredicateGTE     PredicateKind = "gte"
-	PredicateLT      PredicateKind = "lt"
-	PredicateLTE     PredicateKind = "lte"
-	PredicateBetween PredicateKind = "between"
-	PredicateAnd     PredicateKind = "and"
-	PredicateOr      PredicateKind = "or"
+	PredicateTrue       PredicateKind = "true"
+	PredicateFalse      PredicateKind = "false"
+	PredicateIn         PredicateKind = "in"
+	PredicateRelationIn PredicateKind = relationfilter.Operation
+	PredicateNotIn      PredicateKind = "not_in"
+	PredicateGT         PredicateKind = "gt"
+	PredicateGTE        PredicateKind = "gte"
+	PredicateLT         PredicateKind = "lt"
+	PredicateLTE        PredicateKind = "lte"
+	PredicateBetween    PredicateKind = "between"
+	PredicateAnd        PredicateKind = "and"
+	PredicateOr         PredicateKind = "or"
 )
 
 // Predicate is an abstract, backend-neutral effective row filter. Property is
@@ -122,6 +124,7 @@ type Predicate struct {
 	Property   string
 	Values     []Value
 	Predicates []Predicate
+	Relation   *relationfilter.Filter `json:"Relation,omitempty"`
 }
 
 // Plan is the normalized effective filter used by every object read path.
@@ -308,12 +311,24 @@ func Normalize(plan Plan) (Plan, error) {
 }
 
 func normalizePredicate(predicate Predicate) (Predicate, error) {
+	if predicate.Relation != nil && predicate.Kind != PredicateRelationIn {
+		return Predicate{}, invalid("unexpected relation membership on %s", predicate.Kind)
+	}
 	switch predicate.Kind {
 	case PredicateTrue, PredicateFalse:
 		if predicate.Property != "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
 			return Predicate{}, invalid("%s predicate carries fields", predicate.Kind)
 		}
 		return Predicate{Kind: predicate.Kind}, nil
+	case PredicateRelationIn:
+		if predicate.Relation == nil || !ValidPropertyName(predicate.Property) || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
+			return Predicate{}, invalid("invalid relation membership predicate")
+		}
+		scope, err := relationfilter.Normalize(*predicate.Relation)
+		if err != nil {
+			return Predicate{}, err
+		}
+		return Predicate{Kind: PredicateRelationIn, Property: predicate.Property, Relation: &scope}, nil
 	case PredicateIn, PredicateNotIn:
 		if !ValidPropertyName(predicate.Property) || len(predicate.Predicates) != 0 {
 			return Predicate{}, invalid("%s predicate must have one property and no child predicates", predicate.Kind)

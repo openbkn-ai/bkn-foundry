@@ -81,6 +81,12 @@ func (c *MariaDBConnector) ConvertFilterConditionWithOpr(condition interfaces.Fi
 		return c.ConvertFilterConditionLt(condition)
 	case filter_condition.OperationLte, filter_condition.OperationLte2:
 		return c.ConvertFilterConditionLte(condition)
+	case filter_condition.OperationRelationIn:
+		relation, ok := condition.(*filter_condition.RelationInCond)
+		if !ok {
+			return nil, fmt.Errorf("invalid relation membership condition")
+		}
+		return relation.SQL()
 	case filter_condition.OperationIn:
 		return c.ConvertFilterConditionIn(condition)
 	case filter_condition.OperationNotIn:
