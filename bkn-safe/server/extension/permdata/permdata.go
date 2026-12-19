@@ -177,6 +177,14 @@ func Fallback(request Request) (Response, error) {
 	return response, nil
 }
 
+// ValidateResolution validates the full answer and clamps it to core resource permissions.
+func ValidateResolution(request Request, resolution Resolution) (Response, error) {
+	if err := validateRequest(request); err != nil {
+		return Response{}, err
+	}
+	return apply(request, resolution)
+}
+
 func apply(request Request, resolution Resolution) (Response, error) {
 	if len(resolution.Entries) != len(request.Items) {
 		return Response{}, invalid("entry count %d, want %d", len(resolution.Entries), len(request.Items))

@@ -25,10 +25,12 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/casbin/casbin/v3"
 	"github.com/casbin/casbin/v3/model"
 	gormadapter "github.com/casbin/gorm-adapter/v3"
+	"github.com/openbkn-ai/licverify"
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/authzresource"
@@ -114,7 +116,10 @@ type Enforcer struct {
 	// of a reload. It is a channel rather than a mutex so a caller whose context
 	// ends while queued leaves without doing any work (#1511).
 	writeSlot chan struct{}
-	registry  *Registry
+	// decisionRevision is odd during policy writes, and even otherwise.
+	decisionRevision atomic.Uint64
+	snapshotEdition  licverify.Edition
+	registry         *Registry
 }
 
 // casbinRule keeps the adapter projection aligned with the domain limits.
@@ -1005,6 +1010,9 @@ func (en *Enforcer) RemoveResourcePolicies(ctx context.Context, resourceType, re
 			return ErrManagedProxyPolicies
 		}
 		if _, err := tx.enforcer.removePolicyGrants(PolicyFilter{Object: obj(resourceType, resourceID)}); err != nil {
+			return err
+		}
+		if err := invalidateControlledObjects(tx.db, resourceType, resourceID); err != nil {
 			return err
 		}
 		return tx.db.Where("resource_type_id = ? AND resource_id = ?", resourceType, resourceID).

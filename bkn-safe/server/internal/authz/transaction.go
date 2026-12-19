@@ -209,7 +209,11 @@ func (en *Enforcer) acquireWrite(ctx context.Context) (func(), error) {
 		<-en.writeSlot
 		return nil, err
 	}
-	return func() { <-en.writeSlot }, nil
+	en.decisionRevision.Add(1)
+	return func() {
+		en.decisionRevision.Add(1)
+		<-en.writeSlot
+	}, nil
 }
 
 // Transaction runs fn against a transactional copy of the live policy model,

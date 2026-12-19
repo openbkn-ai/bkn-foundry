@@ -31,6 +31,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/object_type"
 	permissionlogic "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/permission"
+	propertyaccess "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/property_access"
 )
 
 var (
@@ -97,8 +98,15 @@ func (kns *knowledgeNetworkService) SearchSubgraph(ctx context.Context,
 				oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed).WithErrorDetails(err.Error())
 		}
 	}
-	if err := kns.requireFullPathInputs(ctx, query.KNID, query.Branch, typePaths); err != nil {
+	permissionSnapshot, err := kns.requireFullPathInputs(ctx, query.KNID, query.Branch, typePaths)
+	if err != nil {
 		return resps, err
+	}
+	ctx = interfaces.WithDataPermissionSnapshot(ctx, permissionSnapshot)
+	if permissionSnapshot == nil && len(typePaths) > 0 {
+		if _, combined := kns.propertyAccess.(interfaces.DataPermissionsService); combined {
+			ctx = interfaces.WithLegacyDataPermissions(ctx)
+		}
 	}
 
 	// 2. Retrieve source object type instances.
@@ -167,6 +175,37 @@ func (kns *knowledgeNetworkService) SearchSubgraphByTypePath(ctx context.Context
 			WithErrorDetails("only the published main branch can be queried")
 	}
 
+	// All paths of a single request must share the caller's complete decision
+	// before any path runs concurrently.
+	if _, combined := kns.propertyAccess.(interfaces.DataPermissionsService); combined {
+		var models []interfaces.ObjectType
+		seen := map[string]bool{}
+		for _, path := range query.Paths.TypePaths {
+			for _, object := range path.ObjectTypes {
+				if seen[object.OTID] {
+					continue
+				}
+				seen[object.OTID] = true
+				model, found, err := kns.resolvePathObjectType(ctx, query.KNID, query.Branch, interfaces.ObjectTypeWithKeyField{OTID: object.OTID})
+				if err != nil {
+					return interfaces.PathsEntries{}, err
+				}
+				if !found {
+					return interfaces.PathsEntries{}, httperrors.NewHTTPError(ctx, http.StatusNotFound, oerrors.OntologyQuery_ObjectType_ObjectTypeNotFound)
+				}
+				models = append(models, model)
+			}
+		}
+		plan, err := propertyaccess.Build(ctx, kns.propertyAccess, models)
+		if err != nil {
+			return interfaces.PathsEntries{}, err
+		}
+		if plan.Snapshot != nil {
+			ctx = interfaces.WithDataPermissionSnapshot(ctx, plan.Snapshot)
+		} else if len(models) > 0 {
+			ctx = interfaces.WithLegacyDataPermissions(ctx)
+		}
+	}
 	// Query multiple paths concurrently; each path runs independently with its own filters.
 	errCh := make(chan error, len(query.Paths.TypePaths))
 
@@ -245,10 +284,12 @@ func (kns *knowledgeNetworkService) buildObjectSubgraphByTypePaths(
 		path.Edges[j].Direction = direction
 	}
 	typePath.TypeEdges = path.Edges
-	if err := kns.requireFullPathInputs(ctx, query.KNID, query.Branch, []interfaces.RelationTypePath{typePath}); err != nil {
+	permissionSnapshot, err := kns.requireFullPathInputs(ctx, query.KNID, query.Branch, []interfaces.RelationTypePath{typePath})
+	if err != nil {
 		typePathsObjectCtx.errCh <- err
 		return
 	}
+	ctx = interfaces.WithDataPermissionSnapshot(ctx, permissionSnapshot)
 
 	// 2. Retrieve source object type instances.
 	startObjectQuery := &interfaces.ObjectQueryBaseOnObjectType{
@@ -1670,8 +1711,15 @@ func (kns *knowledgeNetworkService) SearchSubgraphByObjects(ctx context.Context,
 	if err != nil {
 		return result, err
 	}
-	if err := kns.requireFullRelationInputs(ctx, query.KNID, objectTypeMap, allRelationTypes); err != nil {
+	permissionSnapshot, err := kns.requireFullRelationInputs(ctx, query.KNID, objectTypeMap, allRelationTypes)
+	if err != nil {
 		return result, err
+	}
+	ctx = interfaces.WithDataPermissionSnapshot(ctx, permissionSnapshot)
+	if permissionSnapshot == nil && len(objectTypeMap) > 0 {
+		if _, combined := kns.propertyAccess.(interfaces.DataPermissionsService); combined {
+			ctx = interfaces.WithLegacyDataPermissions(ctx)
+		}
 	}
 
 	// 3. Match relations.

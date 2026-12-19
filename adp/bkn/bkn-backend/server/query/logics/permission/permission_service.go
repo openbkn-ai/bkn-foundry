@@ -20,7 +20,8 @@ import (
 )
 
 type permissionService struct {
-	access interfaces.PermissionAccess
+	access          interfaces.PermissionAccess
+	dataPermissions interfaces.DataPermissionsService
 }
 
 const (
@@ -34,7 +35,14 @@ func NewPermissionService(appSetting *common.AppSetting) interfaces.PermissionSe
 }
 
 func NewPropertyAccessService(appSetting *common.AppSetting) interfaces.PropertyAccessService {
-	return &permissionService{access: permissionaccess.NewPermissionAccess(appSetting)}
+	return &permissionService{access: permissionaccess.NewPermissionAccess(appSetting), dataPermissions: NewDataPermissionsService(appSetting)}
+}
+
+func (ps *permissionService) ResolveDataPermissions(ctx context.Context, items []interfaces.DataPermissionsRequestItem, expected string) (interfaces.DataPermissionsResponse, error) {
+	if ps.dataPermissions == nil {
+		return interfaces.DataPermissionsResponse{}, permissionUnavailable(ctx, fmt.Errorf("combined authorization unavailable"))
+	}
+	return ps.dataPermissions.ResolveDataPermissions(ctx, items, expected)
 }
 
 func NewRowFilterService(appSetting *common.AppSetting) interfaces.RowFilterService {

@@ -7,6 +7,7 @@ package httpapi
 import (
 	"errors"
 	"github.com/gin-gonic/gin"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permdata"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/model"
@@ -24,6 +25,15 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		network, object, ok := strings.Cut(ref, "/")
 		if id == "" || (kind != "user" && kind != "role") || !ok || network == "" || object == "" || !isConcreteResourceID(ref) {
 			replyPublicError(c, http.StatusBadRequest)
+			return
+		}
+		controls, err := datapolicy.LoadControls(c.Request.Context(), db, []string{ref})
+		if err != nil {
+			unavailableError(c, err)
+			return
+		}
+		if kind == "role" && len(controls) > 0 {
+			unavailableError(c, datapolicy.ErrCombinedDecisionRequired)
 			return
 		}
 		if kind == "user" {
@@ -64,6 +74,12 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		for name := range schema.Properties {
 			names = append(names, name)
 		}
+		if len(controls) > 0 {
+			names = names[:0]
+			for name := range schema.AllProperties {
+				names = append(names, name)
+			}
+		}
 		sort.Strings(names)
 		base, err := e.FilterResourceOpsScoped(c.Request.Context(), id, []authz.ResourceRef{{Type: "object_type", ID: ref}}, nil, []string{"view_detail", "query_data"}, authz.VisibilityMatchAll, authz.ScopeEffective)
 		if err != nil {
@@ -76,7 +92,9 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		}
 		request := permdata.Request{AccessorID: id, Items: []permdata.RequestItem{{ObjectTypeRef: ref, Properties: names, BaseLevel: basePropertyLevel(operations)}}}
 		var response permdata.Response
-		if kind == "role" {
+		if len(controls) > 0 {
+			response, err = effectiveCombinedProperties(c.Request.Context(), e, id, ref, schema.ModelVersion, names)
+		} else if kind == "role" {
 			response, err = permdata.ResolveRole(c.Request.Context(), request)
 		} else {
 			response, err = permdata.Resolve(c.Request.Context(), request)
@@ -87,7 +105,11 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		}
 		decisions := make([]gin.H, 0, len(names))
 		for _, field := range response.Entries[0].Properties {
-			decisions = append(decisions, gin.H{"name": field.Name, "display_name": schema.Properties[field.Name].DisplayName, "level": field.Level, "source": field.Source})
+			displayName := schema.Properties[field.Name].DisplayName
+			if property, found := schema.AllProperties[field.Name]; found {
+				displayName = property.DisplayName
+			}
+			decisions = append(decisions, gin.H{"name": field.Name, "display_name": displayName, "level": field.Level, "source": field.Source})
 		}
 		c.JSON(http.StatusOK, gin.H{"accessor": gin.H{"id": id, "type": kind}, "object_type_ref": ref, "decisions": decisions, "entries": []any{}})
 	})

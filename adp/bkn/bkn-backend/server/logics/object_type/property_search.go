@@ -21,6 +21,7 @@ import (
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
+	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
 // propertySearchConcurrency bounds the object types searched at once.
@@ -181,7 +182,19 @@ func (ots *objectTypeService) searchPropertiesOf(ctx context.Context, query *int
 			}
 		}
 	}
-	visible, err := ots.ps.FilterVisiblePropertyAccess(ctx, interfaces.KNChildResourceID(query.KNID, otID), names)
+	var visible []string
+	if _, combined := ots.ps.(queryinterfaces.DataPermissionsService); combined {
+		object, loadErr := ots.GetObjectTypeByID(ctx, nil, query.KNID, query.Branch, otID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if object == nil {
+			return found, nil
+		}
+		visible, err = ots.visiblePropertiesForModel(ctx, query.KNID, object, names)
+	} else {
+		visible, err = ots.ps.FilterVisiblePropertyAccess(ctx, interfaces.KNChildResourceID(query.KNID, otID), names)
+	}
 	if err != nil {
 		return nil, err
 	}

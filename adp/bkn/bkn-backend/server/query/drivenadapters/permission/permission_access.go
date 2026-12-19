@@ -182,3 +182,39 @@ func (pa *permissionAccess) endpoint(path string) (string, error) {
 	}
 	return pa.baseURL + path, nil
 }
+
+// NewDataPermissionsAccess shares the Safe HTTP configuration with the existing
+// permission adapters while keeping their public contracts compatible.
+func NewDataPermissionsAccess(appSetting *common.AppSetting) interfaces.DataPermissionsAccess {
+	return newPermissionAccess(appSetting)
+}
+
+func (pa *permissionAccess) ResolveDataPermissions(ctx context.Context, request interfaces.DataPermissionsRequest) (interfaces.DataPermissionsResponse, error) {
+	var response interfaces.DataPermissionsResponse
+	endpoint, err := pa.endpoint("/api/safe/v1/authz/data-permissions")
+	if err != nil {
+		return response, err
+	}
+	status, body, err := pa.httpClient.PostNoUnmarshal(ctx, endpoint, map[string]string{
+		interfaces.CONTENT_TYPE_NAME: interfaces.CONTENT_TYPE_JSON,
+	}, request)
+	if err != nil {
+		return response, fmt.Errorf("call bkn-safe data-permissions: %w", err)
+	}
+	if status == http.StatusConflict {
+		return response, &DataPermissionConflictError{}
+	}
+	if status != http.StatusOK {
+		return response, fmt.Errorf("bkn-safe data-permissions returned status %d", status)
+	}
+	if err := jsoncodec.Unmarshal(body, &response); err != nil {
+		return response, fmt.Errorf("decode data permission decision: %w", err)
+	}
+	return response, nil
+}
+
+type DataPermissionConflictError struct{}
+
+func (*DataPermissionConflictError) Error() string {
+	return "data permission decision or model version changed"
+}

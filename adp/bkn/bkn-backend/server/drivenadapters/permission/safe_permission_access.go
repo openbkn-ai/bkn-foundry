@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
 // safeClient talks to bkn-safe's clean authz API (/api/safe/v1/authz/*).
@@ -417,4 +418,10 @@ func (s *safePermissionAccess) UpsertResourceParents(ctx context.Context, resour
 
 func (s *safePermissionAccess) DeleteResourceParents(ctx context.Context, resourceType string, resourceIDs []string) error {
 	return s.safe.deleteResourceParents(ctx, resourceType, resourceIDs)
+}
+
+func (s *safePermissionAccess) ResolveDataPermissions(ctx context.Context, request queryinterfaces.DataPermissionsRequest) (queryinterfaces.DataPermissionsResponse, error) {
+	var response queryinterfaces.DataPermissionsResponse
+	err := s.safe.do(ctx, http.MethodPost, "/api/safe/v1/authz/data-permissions", request, &response)
+	return response, err
 }
