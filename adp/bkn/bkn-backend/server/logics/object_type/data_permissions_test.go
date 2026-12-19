@@ -6,11 +6,14 @@ package object_type
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	bmock "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/mock"
 	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
@@ -54,4 +57,34 @@ func TestControlledObjectMetadataUsesCombinedDecision(t *testing.T) {
 	require.Equal(t, "visible", filtered[0].DataProperties[0].Name)
 	require.Equal(t, "masked", filtered[0].DataProperties[1].Name)
 	require.Empty(t, filtered[0].PrimaryKeys)
+}
+
+func TestDataPermissionModelEnrichmentMatchesQueryFingerprint(t *testing.T) {
+	ctx := context.Background()
+	vbs := bmock.NewMockVegaBackendService(gomock.NewController(t))
+	service := &objectTypeService{vbs: vbs}
+	resource := vegaResource("r1")
+	vbs.EXPECT().GetResourcesByIDs(gomock.Any(), []string{"r1"}, false).
+		Return([]*interfaces.VegaResource{resource}, nil).Times(1)
+	internal := boundObjectType("orders", "r1", interfaces.MAIN_BRANCH)
+	queryModel := boundObjectType("orders", "r1", interfaces.MAIN_BRANCH)
+	require.Empty(t, internal.DataProperties[0].MappedField.Type)
+
+	fingerprint := func(object *interfaces.ObjectType) string {
+		data, err := json.Marshal(object)
+		require.NoError(t, err)
+		var queryObject queryinterfaces.ObjectType
+		require.NoError(t, json.Unmarshal(data, &queryObject))
+		version, err := queryinterfaces.DataPolicyModelVersionForToken("", queryObject)
+		require.NoError(t, err)
+		return version
+	}
+	before := fingerprint(internal)
+	require.NoError(t, service.processObjectTypeDetails(ctx, queryModel, map[string]vegaResourceLookup{
+		"r1": {resource: resource},
+	}))
+	require.NoError(t, service.EnrichDataPermissionModels(ctx, []*interfaces.ObjectType{internal, queryModel}))
+	require.Equal(t, "string", internal.DataProperties[0].MappedField.Type)
+	require.Equal(t, fingerprint(queryModel), fingerprint(internal))
+	require.NotEqual(t, before, fingerprint(internal))
 }

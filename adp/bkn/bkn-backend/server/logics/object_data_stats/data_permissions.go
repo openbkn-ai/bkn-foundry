@@ -47,6 +47,11 @@ func (s *objectDataStatsService) combinedStats(ctx context.Context, req interfac
 		}
 		version := ""
 		if branch == running.Branch {
+			if enricher, ok := s.ots.(interfaces.DataPermissionModelEnricher); ok {
+				if err := enricher.EnrichDataPermissionModels(ctx, []*interfaces.ObjectType{object}); err != nil {
+					return nil, nil, err
+				}
+			}
 			raw, err := json.Marshal(object)
 			if err != nil {
 				return nil, nil, err

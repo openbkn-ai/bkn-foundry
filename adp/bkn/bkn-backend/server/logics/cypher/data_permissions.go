@@ -44,6 +44,16 @@ func (s *cypherQueryService) loadCombinedPermissions(ctx context.Context, reques
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	if enricher, ok := s.schema.(interfaces.DataPermissionModelEnricher); ok &&
+		(request.Branch == interfaces.MAIN_BRANCH || request.RunningVersion) {
+		models := make([]*interfaces.ObjectType, 0, len(ids))
+		for _, id := range ids {
+			models = append(models, objects[id])
+		}
+		if err := enricher.EnrichDataPermissionModels(ctx, models); err != nil {
+			return err
+		}
+	}
 	items := make([]queryinterfaces.DataPermissionsRequestItem, 0, len(ids))
 	total := 0
 	for _, id := range ids {

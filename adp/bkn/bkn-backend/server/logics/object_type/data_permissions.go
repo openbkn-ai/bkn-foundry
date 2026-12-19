@@ -19,6 +19,26 @@ import (
 	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
+// EnrichDataPermissionModels uses the same resource metadata as object queries
+// and the published mapping endpoint. Raw persisted mappings may omit field
+// types. IndexStatus is only populated by response-time enrichment.
+func (ots *objectTypeService) EnrichDataPermissionModels(ctx context.Context, objects []*interfaces.ObjectType) error {
+	pending := make([]*interfaces.ObjectType, 0, len(objects))
+	for _, object := range objects {
+		if object != nil && object.IndexStatus == nil && object.DataSource != nil &&
+			object.DataSource.Type == interfaces.DATA_SOURCE_TYPE_RESOURCE && object.DataSource.ID != "" {
+			pending = append(pending, object)
+		}
+	}
+	resources := ots.fetchObjectTypeResources(ctx, pending)
+	for _, object := range pending {
+		if err := ots.processObjectTypeDetails(ctx, object, resources); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // visiblePropertiesForModel applies the same combined decision to public
 // metadata. Controlled objects must not go through the split property endpoint.
 func (ots *objectTypeService) visiblePropertiesForModel(ctx context.Context, knID string, object *interfaces.ObjectType, names []string) ([]string, error) {
@@ -37,6 +57,9 @@ func (ots *objectTypeService) visiblePropertiesForModel(ctx context.Context, knI
 	}
 	version := ""
 	if branch == running.Branch {
+		if err := ots.EnrichDataPermissionModels(ctx, []*interfaces.ObjectType{object}); err != nil {
+			return nil, metadataDecisionError(ctx, err)
+		}
 		raw, err := json.Marshal(object)
 		if err != nil {
 			return nil, metadataDecisionError(ctx, err)
