@@ -93,6 +93,7 @@ func registerDataPermissionManagement(group *gin.RouterGroup, e *authz.Enforcer,
 	group.GET("/data-permission/draft", view, serve)
 	group.GET("/data-permission/published", view, serve)
 	group.GET("/data-permission/model", view, serve)
+	group.POST("/data-permission/relation-model", grant, revoke, serve)
 	group.PUT("/data-permission/draft", grant, revoke, serve)
 	group.POST("/data-permission/publish", grant, revoke, serve)
 	group.POST("/data-permission/preview", view, RequirePermission(e, "admin-user", "view"), serve)
