@@ -113,7 +113,7 @@ func (resolver *rowFilterPublishedObjectTypeResolver) ResolveRelationPath(ctx co
 	if err != nil {
 		return datapolicy.RelationPathResponse{}, fmt.Errorf("relation permission resolution: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return datapolicy.RelationPathResponse{}, fmt.Errorf("relation permission upstream returned status %d", response.StatusCode)
 	}
