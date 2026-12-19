@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
 	"github.com/openbkn-ai/licverify"
@@ -21,6 +22,22 @@ var ErrDecisionChanged = errors.New("authorization changed during decision")
 // stable. A policy writer may commit concurrently, but such a decision is
 // discarded. Readers do not contend for the policy write slot.
 func (en *Enforcer) ReadDecisionSnapshot(ctx context.Context, fn func(*Enforcer, *gorm.DB) error) error {
+	// A short, bounded retry absorbs ordinary policy-write races without ever
+	// returning a decision computed across two revisions.
+	for attempt := 0; ; attempt++ {
+		err := en.readDecisionSnapshot(ctx, fn)
+		if !errors.Is(err, ErrDecisionChanged) || attempt == 2 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 10 * time.Millisecond):
+		}
+	}
+}
+
+func (en *Enforcer) readDecisionSnapshot(ctx context.Context, fn func(*Enforcer, *gorm.DB) error) error {
 	revision := en.decisionRevision.Load()
 	edition := entitlement.Current()
 	if revision%2 != 0 {
