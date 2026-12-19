@@ -38,8 +38,7 @@ func configureRelationQuery(ctx context.Context, resource *interfaces.Resource, 
 	cfg := params.FilterCondCfg
 	if cfg == nil && params.FilterCondition != nil {
 		if err := mapstructure.Decode(params.FilterCondition, &cfg); err != nil {
-			// Existing validation reports invalid ordinary conditions.
-			return nil
+			return relationQueryError(ctx, "invalid resource filter condition")
 		}
 	}
 	var nodes []*interfaces.FilterCondCfg
