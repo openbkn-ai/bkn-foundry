@@ -8,6 +8,11 @@ from app.utils.param_verify_utils import *
 from app.utils.reshape_utils import *
 from app.utils import log_redact, openai_error
 from sse_starlette import EventSourceResponse
+from app.controller.model_audit_controller import (
+    MODEL_REQUEST_HEADER,
+    begin_model_metering_request,
+    model_metering_request,
+)
 import json
 import time
 
@@ -47,6 +52,39 @@ def _parse_cached_quota(value):
 
 
 async def used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
+    # Only trusted internal model calls opt into task-level metering correlation.
+    correlation = begin_model_metering_request(trace_headers) if private else None
+    if correlation is None:
+        return await _used_model_openai(request, user_id, language, func_module, trace_headers, role, private)
+    StandLogger.info_log(json.dumps({
+        "event": "model_request_started",
+        "request_id": correlation.request_id,
+        "client_request_id": correlation.client_request_id,
+        "agent_task_id": correlation.agent_task_id,
+    }))
+    token = model_metering_request.set(correlation)
+    try:
+        response = await _used_model_openai(request, user_id, language, func_module, trace_headers, role, private)
+    finally:
+        model_metering_request.reset(token)
+    response.headers[MODEL_REQUEST_HEADER] = correlation.request_id
+    if isinstance(response, EventSourceResponse):
+        # The async iterator can start after this handler returns.
+        original = response.body_iterator
+
+        async def correlated_stream():
+            stream_token = model_metering_request.set(correlation)
+            try:
+                async for chunk in original:
+                    yield chunk
+            finally:
+                model_metering_request.reset(stream_token)
+
+        response.body_iterator = correlated_stream()
+    return response
+
+
+async def _used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
     # The caller's own choice for this call, on either face: whether the model thinks it through.
     thinking_mode = ""
     if trace_headers:

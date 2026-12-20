@@ -268,6 +268,9 @@ async def execute_task(task_id: str, agent: AgentOut, req_input: dict, account_i
     /invoke waits for it synchronously."""
     execution = dict(req_input.get("execution") or {})
     execution["model"] = agent.model or config.DEFAULT_MODEL
+    if execution.get("track_model_requests"):
+        execution["model_requests"] = []
+        execution["metering_task_id"] = task_id
     token = llm.set_task_usage(execution)
     try:
         async with SessionLocal() as session:
