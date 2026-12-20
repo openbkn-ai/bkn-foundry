@@ -206,11 +206,11 @@ func (e *bindJoinExecutor) prepare() error {
 	for _, term := range terms {
 		tables := predicateTables(term)
 		walkPredicateColumns(term, need)
+		if err := e.checkFilterable(tables, term); err != nil {
+			return err
+		}
 		if len(tables) == 1 && !e.plan.Tables[tables[0]].Optional {
 			if pushed, ok := pushFilter(term, e.dates); ok {
-				if err := e.checkFilterable(tables[0], term); err != nil {
-					return err
-				}
 				e.filters[tables[0]] = append(e.filters[tables[0]], pushed)
 				continue
 			}
@@ -234,13 +234,13 @@ func (e *bindJoinExecutor) prepare() error {
 			for _, term := range conjuncts(condition) {
 				tables := predicateTables(term)
 				walkPredicateColumns(term, need)
+				if err := e.checkFilterable(tables, term); err != nil {
+					return err
+				}
 				// A condition on the attached table alone narrows the rows it
 				// can attach, which is exactly what reading it filtered does.
 				if len(tables) == 1 && tables[0] == join.OptionalTable {
 					if pushed, ok := pushFilter(term, e.dates); ok {
-						if err := e.checkFilterable(join.OptionalTable, term); err != nil {
-							return err
-						}
 						e.filters[join.OptionalTable] = append(e.filters[join.OptionalTable], pushed)
 						continue
 					}

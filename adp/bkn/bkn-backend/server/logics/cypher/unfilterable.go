@@ -111,9 +111,20 @@ func (e *bindJoinExecutor) keyUnfilterable(next int, sides []joinSide) bool {
 	return false
 }
 
-// checkFilterable refuses a condition the executor would push to a table whose
-// resource cannot filter on one of the columns it names.
-func (e *bindJoinExecutor) checkFilterable(table int, predicate PlanPredicate) error {
+// checkFilterable refuses a condition that reads one table alone, whose resource
+// cannot filter on a column it names. It does so whether or not the condition
+// could be handed to the data source: a suffix, a date, a sum or two columns of
+// the same row are evaluated here, but only after the table is read whole,
+// which is what the refusal spares, and one rule for every operator is one the
+// caller can follow. A condition that reads more than one table is evaluated
+// here after they are all read, whatever their resources filter on, so it is
+// not refused; among them is the one a pattern adds so that two hops are not
+// the same relationship.
+func (e *bindJoinExecutor) checkFilterable(tables []int, predicate PlanPredicate) error {
+	if len(tables) != 1 {
+		return nil
+	}
+	table := tables[0]
 	if e.schema == nil || len(e.schema.unfilterable) == 0 || table < 0 || table >= len(e.plan.Tables) {
 		return nil
 	}
