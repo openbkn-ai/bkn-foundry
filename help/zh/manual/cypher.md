@@ -486,9 +486,10 @@ RETURN sum(i.amount) AS total
 ## 🔐 权限
 
 - 每个被查询的对象类和关系类都需要 `query_data` 权限；知识网络级别的授权可以覆盖。
-- 查询中写到的每个属性（RETURN、WHERE、ORDER BY、聚合、内联属性）都要求调用者对它有 `full` 级别的访问权限：
+- 查询中写到的每个属性（RETURN、WHERE、ORDER BY、聚合、内联属性）都要求调用者对它有 `full` 级别的访问权限，只有下面一个例外：
   - 级别为 `none` 的属性对调用者来说不存在，写了会报「未知属性」，和写错属性名一样；
-  - 级别为 `masked`（列脱敏）或 `schema`（仅结构）的属性会返回 403 `PropertyForbidden`，并指出是哪个属性。
+  - 级别为 `schema`（仅结构）的属性会返回 403 `PropertyForbidden`，并指出是哪个属性；
+  - 级别为 `masked`（列脱敏）的属性可以在 RETURN 中直接返回（可以起别名），返回的值按该属性的脱敏规则脱敏，和对象查询一致；规则处理不了的值会从该行省略。用于过滤、排序（包括按别名排序）、聚合、分组、去重（DISTINCT）、表达式或函数、WITH、UNION、半连接，或者属性没有可用的脱敏规则时，同样返回 403 `PropertyForbidden`。
 - 行级过滤规则会编译进 SQL，WITH 的第一段（半连接）同样受约束。
 - 调用者没有权限的对象类不会出现在编译所用的模型里，写了会报「未知标签」。因此不能用这个接口探测模型里有什么。
 - 生成的 SQL 不会返回给调用者，因为它包含物理表名和列名。
@@ -505,7 +506,7 @@ RETURN sum(i.amount) AS total
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` 超过 10000 |
 | 400 | `BknBackend.Cypher.InvalidParameter` | 查询为空或过长、参数不合法；或数据集、索引、API 等资源的数据源拒绝了查询里的条件或 ORDER BY 排序，`error_details` 会指出该检查 WHERE 还是 ORDER BY；或数据源拒绝了编译出的语句 |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | `collect` 读取的证据达到 10000 行；或数据集、索引上的查询要读的数据超过上限或超时 |
-| 403 | `BknBackend.Cypher.PropertyForbidden` | 写到了脱敏或仅结构的属性 |
+| 403 | `BknBackend.Cypher.PropertyForbidden` | 写到了仅结构的属性，或把脱敏属性用在了直接返回以外的地方 |
 | 403 | `BknBackend.Cypher.Forbidden` | 数据源拒绝了查询读取的资源，知识网络的代理账号也不可用 |
 | 500 | `BknBackend.Cypher.QueryFailed` | 编译出的语句执行失败；或数据集、索引、API 等资源的数据源拒绝了一次既没带条件、也没按 ORDER BY 排序的读取，这时问题不在查询，`error_details` 会写出被拒绝的对象类，需要管理员检查它绑定的数据资源 |
 

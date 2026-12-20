@@ -621,10 +621,11 @@ var queriesNamingAmount = []struct {
 		"MATCH (c:Customer) WHERE c.code = a RETURN c.name"},
 }
 
-// #1545: a compiled statement reads the column as it is, and nothing masks
-// it. A property the caller may know exists but not read in full -- masked or
-// schema -- is refused wherever the query names it, by its logical name, and
-// nothing reaches vega-backend.
+// #1545: a compiled statement reads the column as it is. A property the caller
+// may know exists but not read in full -- schema, or masked with no mask rule
+// to apply, as amount is here -- is refused wherever the query names it, by its
+// logical name, and nothing reaches vega-backend. A masked property with a
+// rule that is only returned is masked instead; see masked_projection_test.go.
 func TestQueryRefusesPropertyWithoutFullAccess(t *testing.T) {
 	for _, level := range []string{interfaces.PROPERTY_ACCESS_MASKED, interfaces.PROPERTY_ACCESS_SCHEMA} {
 		for _, tc := range queriesNamingAmount {
