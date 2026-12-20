@@ -361,3 +361,36 @@ func TestMaskableReturnsRefusesRowsShapedByRawValues(t *testing.T) {
 		})
 	}
 }
+
+// Masking finds a column by its alias. A data source that hands a column back
+// under another name -- PostgreSQL truncates an identifier past 63 bytes --
+// would leave it unmasked, so such a result is refused instead.
+func TestQueryRefusesAMaskedResultWithAColumnItDidNotName(t *testing.T) {
+	alias := strings.Repeat("phone_", 12)
+	for name, response := range map[string]*interfaces.RawQueryResponse{
+		"in a row": {Entries: []map[string]any{{alias[:63]: rawPhone}}},
+		"in the column list": {
+			Columns: []interfaces.RawQueryColumn{{Name: alias[:63], Type: "string"}},
+			Entries: []map[string]any{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vega := &recordingVega{response: response}
+			_, err := maskedPhoneService(vega, phoneRule()).Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (c:Customer) RETURN c.phone AS " + alias,
+			})
+			if err == nil {
+				t.Fatal("Query succeeded, want it refused")
+			}
+			if got := statusOf(t, err); got != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500 (%v)", got, err)
+			}
+			if got := errorCodeOf(t, err); got != berrors.BknBackend_Cypher_InternalError {
+				t.Fatalf("code = %s, want %s", got, berrors.BknBackend_Cypher_InternalError)
+			}
+			if strings.Contains(err.Error(), rawPhone) {
+				t.Fatalf("error carries the raw value: %v", err)
+			}
+		})
+	}
+}

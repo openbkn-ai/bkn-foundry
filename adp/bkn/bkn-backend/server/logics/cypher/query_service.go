@@ -193,7 +193,9 @@ func (s *cypherQueryService) Query(ctx context.Context, query interfaces.CypherQ
 	if err := decimalColumnsAsNumbers(result.Columns, result.Entries); err != nil {
 		return nil, executionError(ctx, err)
 	}
-	maskEntries(query.KNID, compiled.masked, result.Entries)
+	if err := maskResult(ctx, query.KNID, compiled, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

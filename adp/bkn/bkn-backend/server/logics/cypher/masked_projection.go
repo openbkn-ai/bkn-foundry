@@ -5,9 +5,14 @@
 package cypher
 
 import (
+	"context"
+	"net/http"
+
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	modelmaskrule "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/maskrule"
+	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 )
@@ -135,6 +140,48 @@ func resultMaskRule(rule *modelmaskrule.Rule) *maskrule.Rule {
 	}
 	converted := maskrule.Rule(*rule)
 	return &converted
+}
+
+// maskResult masks the columns of a result that return a property the caller
+// may see only masked. Masking finds such a column by the alias the query gave
+// it, so before anything is masked every column of the result must be one the
+// query returns, under that alias: a column the data source returned under
+// another name -- a connector that truncates or rewrites a long identifier,
+// say -- would otherwise pass through as it is. Such a result is refused, never
+// returned. A query with nothing to mask is left as it was.
+func maskResult(ctx context.Context, knID string, compiled *compiledQuery, result *interfaces.CypherQueryResult) error {
+	if len(compiled.masked) == 0 {
+		return nil
+	}
+	if name, found := unexpectedColumn(compiled.plan, result.Columns, result.Entries); found {
+		logger.Errorf("Cypher query on knowledge network %s returns a masked property, and its result holds the "+
+			"column [%s] the query did not name, so it is refused rather than returned unmasked", knID, name)
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_InternalError)
+	}
+	maskEntries(knID, compiled.masked, result.Entries)
+	return nil
+}
+
+// unexpectedColumn returns the name of a column of the result, in its column
+// list or in any row, that is not one of the aliases the query returns.
+func unexpectedColumn(plan *Plan, columns []interfaces.RawQueryColumn, entries []map[string]any) (string, bool) {
+	expected := make(map[string]bool, len(plan.Select))
+	for _, column := range plan.Select {
+		expected[column.Alias] = true
+	}
+	for _, column := range columns {
+		if !expected[column.Name] {
+			return column.Name, true
+		}
+	}
+	for _, entry := range entries {
+		for name := range entry {
+			if !expected[name] {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // maskEntries replaces, in every row, the value of each masked column by its
