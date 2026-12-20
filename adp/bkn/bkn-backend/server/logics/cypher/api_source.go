@@ -7,6 +7,7 @@ package cypher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 
@@ -176,10 +177,23 @@ func (e *bindJoinExecutor) logPagingRejected(table int, paging interfaces.Resour
 	if readingAgain {
 		outcome = "reading it again with the page size left to its paging rule"
 	}
-	logger.Warnf("Cypher: resource %s of object type %q refused a %s page of %d rows (%s: %s); "+
+	logger.Warnf("Cypher: resource %s of object type %q refused %s (%s: %s); "+
 		"the paging maximum Cypher knew of is %s; %s",
-		e.plan.Tables[table].ResourceID, e.objectTypeName(table), paging.Mode, paging.Limit,
+		e.plan.Tables[table].ResourceID, e.objectTypeName(table), describePage(paging),
 		code, parameterErr.PublicDetails, maximum, outcome)
+}
+
+// describePage says which page a refused read asked for. A read made again asks
+// for no page size, which is not a request for no rows.
+func describePage(paging interfaces.ResourceDataPagingRequest) string {
+	switch {
+	case paging.Cursor != "":
+		return "a continuation page"
+	case paging.Limit <= 0:
+		return fmt.Sprintf("a %s page with no page size, left to its own paging rule", paging.Mode)
+	default:
+		return fmt.Sprintf("a %s page of %d rows", paging.Mode, paging.Limit)
+	}
 }
 
 // objectTypeName is the name of the object type table reads, or empty for the

@@ -174,3 +174,18 @@ func TestQueryOutsideSQLKeepsOtherRefusalsTheCallersToChange(t *testing.T) {
 		}
 	}
 }
+
+// The log of a refusal names the page asked for; a read made again asks for no
+// page size, which is not a request for no rows.
+func TestDescribePageNamesThePageAskedFor(t *testing.T) {
+	for want, paging := range map[string]interfaces.ResourceDataPagingRequest{
+		"a single page of 50 rows":                                     {Mode: interfaces.VEGA_PAGING_MODE_SINGLE, Limit: 50},
+		"a cursor page of 5000 rows":                                   {Mode: "cursor", Limit: 5000},
+		"a cursor page with no page size, left to its own paging rule": {Mode: "cursor"},
+		"a continuation page":                                          {Cursor: "c-1"},
+	} {
+		if got := describePage(paging); got != want {
+			t.Errorf("describePage(%+v) = %q, want %q", paging, got, want)
+		}
+	}
+}
