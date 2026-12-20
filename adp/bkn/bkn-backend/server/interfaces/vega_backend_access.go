@@ -74,6 +74,10 @@ type VegaBackendAccess interface {
 	// QueryResourceData reads Vega resource data using the caller and optional proxy from ctx.
 	QueryResourceData(ctx context.Context, resourceID string, params *ResourceDataQueryParams, isProxyReq bool) (*DatasetQueryResponse, error)
 
+	// CloseResourceDataCursor releases a cursor of QueryResourceData before its last page,
+	// under the same identity that opened it. A cursor already gone is not an error.
+	CloseResourceDataCursor(ctx context.Context, cursor string, isProxyReq bool) error
+
 	// RawQuery runs a read-only statement using the caller and optional managed proxy from ctx.
 	RawQuery(ctx context.Context, req *RawQueryRequest, isProxyReq bool) (*RawQueryResponse, error)
 

@@ -348,7 +348,8 @@ components:
             LIMIT on WITH, IN / string predicates in its WHERE, and aggregating in a WITH after
             the first.
 
-            Object types bound to a resource outside a SQL data source (a dataset or an index),
+            Object types bound to a resource outside a SQL data source (a dataset, an index or
+            an HTTP API resource),
             or read from more than one data source, are read through the resource data API and
             joined instead of as one SQL statement. There only the basic forms run: CASE,
             coalesce, the scalar functions, totals over groups, comparing two lists, passing nodes on and collect are
@@ -362,7 +363,10 @@ components:
             WHERE or inline condition on it is refused with 400 naming the property, before
             any data is read. A relation whose key fields cannot be filtered on, as on most
             API resources, is not refused: the other end is read whole under its own
-            conditions and matched on the key after the read.
+            conditions and matched on the key after the read. An HTTP API resource is read in
+            the pages its paging rule allows, or all at once without one; as an API does not
+            sort on request, ORDER BY reads every matching row and sorts them after the read,
+            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in.
 
             In the semi-join form each row of the second stage is kept once if its value is
             among the first stage's, however often the first stage produced it; v may also be

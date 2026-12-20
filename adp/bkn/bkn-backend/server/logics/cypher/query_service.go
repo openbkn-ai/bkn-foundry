@@ -781,7 +781,9 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 
 // runBindJoin executes under the caller and, after a refusal the proxy can
 // answer, again under the proxy. The whole execution shares one timeout; see
-// bindJoinTimeoutFor.
+// bindJoinTimeoutFor. Each run first reads the resources' definitions as the
+// identity it reads them as, so that a condition on a field they cannot filter
+// on is refused by name and an HTTP API resource is read as it pages.
 func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.CypherQuery,
 	compiled *compiledQuery, plan *Plan, fallsBack bool) ([]interfaces.RawQueryColumn, []map[string]any, error) {
 	span := trace.SpanFromContext(ctx)
@@ -808,7 +810,8 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 			return s.vba.QueryResourceData(ctx, resourceID, params, isProxyReq)
 		}
 	}
-	columns, entries, err := runBindJoin(ctx, plan, compiled.schema, read(false),
+	schema := compiled.schema.withSources(s.sourceFacts(ctx, plan, false))
+	columns, entries, err := runBindJoin(ctx, plan, schema, read(false), s.cursorReleaser(false),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
@@ -830,7 +833,8 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 		query.KNID, caller.ID, proxy.account.ID, strings.Join(proxy.resourceIDs, ","))
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
 
-	columns, entries, err = runBindJoin(proxyCtx, plan, compiled.schema, read(true),
+	schema = compiled.schema.withSources(s.sourceFacts(proxyCtx, plan, true))
+	columns, entries, err = runBindJoin(proxyCtx, plan, schema, read(true), s.cursorReleaser(true),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	return columns, entries, timedOut(err)
 }
@@ -1228,11 +1232,7 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		// them, so the executor runs nothing it does not already run.
 		plan = compiled.graph.flat
 	}
-	// Every condition the executor pushes is checked against the resources' own
-	// schemas first, so one on a field they cannot filter on is refused by name.
-	checked := *compiled
-	checked.schema = compiled.schema.withUnfilterable(s.unfilterableColumns(ctx, plan))
-	columns, entries, err := s.runBindJoin(ctx, query, &checked, plan, false)
+	columns, entries, err := s.runBindJoin(ctx, query, compiled, plan, false)
 	if errors.Is(err, errQueryOutOfTime) {
 		return nil, queryTimeoutError(ctx)
 	}

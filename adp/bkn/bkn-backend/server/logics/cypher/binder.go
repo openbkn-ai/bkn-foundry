@@ -45,8 +45,11 @@ type Schema struct {
 
 	// unfilterable lists, per resource, the columns the resource data API
 	// cannot filter on (unfilterable.go). It is set only on the copy of the
-	// schema a query read through that API runs with.
+	// schema a query read through that API runs with, as is apiSources.
 	unfilterable map[string]map[string]bool
+	// apiSources lists the resources read through an HTTP API, with how they
+	// page (api_source.go).
+	apiSources map[string]apiSource
 }
 
 // Visibility answers which of a knowledge network's object types and relation

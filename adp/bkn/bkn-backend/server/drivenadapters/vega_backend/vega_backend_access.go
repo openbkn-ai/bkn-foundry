@@ -717,6 +717,35 @@ func resourceDataQueryRequest(params *interfaces.ResourceDataQueryParams) (*inte
 	return &request, nil
 }
 
+// CloseResourceDataCursor releases a cursor through the route that opened it. A
+// cursor that has already expired or ended answers 404, which leaves nothing to release.
+func (vba *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string, isProxyReq bool) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Close resource data cursor")
+	defer span.End()
+
+	headers, err := vba.buildHeaders(ctx, isProxyReq)
+	if err != nil {
+		return err
+	}
+	httpUrl := fmt.Sprintf("%s/cursors/%s", vba.resourceBaseURL(isProxyReq), url.PathEscape(cursor))
+	// The cursor is a bearer handle for the rows behind it; the span names the route only.
+	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
+		HttpUrl:    vba.resourceBaseURL(isProxyReq) + "/cursors",
+		HttpMethod: http.MethodDelete,
+	})
+	respCode, _, err := vba.httpClient.DeleteNoUnmarshal(ctx, httpUrl, headers)
+	if err != nil {
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http close resource data cursor failed")
+		return interfaces.NewDependencyError("vega", "resource_cursor", interfaces.DependencyTransportKind(err), respCode)
+	}
+	if respCode != http.StatusNoContent && respCode != http.StatusOK && respCode != http.StatusNotFound {
+		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http unexpected response status")
+		return interfaces.NewDependencyError("vega", "resource_cursor", dependencyKindForStatus(respCode), respCode)
+	}
+	oteltrace.AddHttpAttrs4Ok(span, respCode)
+	return nil
+}
+
 func (vba *vegaBackendAccess) WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any, isProxyReq bool) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Write dataset document")
 	defer span.End()

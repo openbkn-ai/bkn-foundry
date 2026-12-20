@@ -9,6 +9,8 @@ package interfaces
 const (
 	// ResourceCategoryDataset is a resource whose data lives in its managed local index.
 	ResourceCategoryDataset = "dataset"
+	// ResourceCategoryAPI is a resource read through an HTTP API, paged by its paging rule.
+	ResourceCategoryAPI = "api"
 
 	ResourceLocalIndexStatusAvailable = "available"
 	// ResourceLocalIndexStatusReadOnly means the published index can serve queries while a full rebuild is pending.
@@ -103,6 +105,22 @@ type VegaResource struct {
 	// A missing timestamp must not be treated as a fresh measurement.
 	RowCount     *int64 `json:"row_count,omitempty"`
 	RowCountTime *int64 `json:"row_count_time,omitempty"`
+	// APIDefinition is how an API resource is called; only its paging rule is read here.
+	APIDefinition *VegaAPIDefinition `json:"api_definition,omitempty"`
+}
+
+// VegaAPIDefinition is the part of an API resource's definition a reader needs.
+type VegaAPIDefinition struct {
+	// PagingRule is nil for an API that takes no page size and answers everything at once.
+	PagingRule *VegaAPIPagingRule `json:"paging_rule,omitempty"`
+}
+
+// VegaAPIPagingRule is how an API resource pages: vega-backend refuses a page larger
+// than MaxLimit, and a cursor read with no limit pages by DefaultLimit.
+type VegaAPIPagingRule struct {
+	Mode         string `json:"mode"`
+	DefaultLimit int64  `json:"default_limit"`
+	MaxLimit     int64  `json:"max_limit"`
 }
 
 // VegaResourceIndexConfig mirrors vega-backend's resource-level index configuration.

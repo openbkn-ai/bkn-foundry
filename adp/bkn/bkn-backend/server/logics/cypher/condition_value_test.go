@@ -81,7 +81,7 @@ func TestConditionValuesEvaluate(t *testing.T) {
 func TestConditionValueColumns(t *testing.T) {
 	query := "MATCH (o:Order) RETURN o.region = 'east', count(*) AS n"
 	plan, schema := compileBindJoin(t, query, nil)
-	columns, _, err := runBindJoin(context.Background(), plan, schema, newFakeDataAPI(bindJoinData()).read,
+	columns, _, err := runBindJoin(context.Background(), plan, schema, newFakeDataAPI(bindJoinData()).read, nil,
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		t.Fatal(err)

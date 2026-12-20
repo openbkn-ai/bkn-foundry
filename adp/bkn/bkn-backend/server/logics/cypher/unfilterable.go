@@ -11,6 +11,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
@@ -37,46 +38,59 @@ func (e *UnfilterableConditionError) Error() string {
 	return fmt.Sprintf("property %q of object type %q cannot be filtered on by its data source", e.Property, e.ObjectType)
 }
 
-// unfilterableColumns reads the resources a plan reads and lists, per resource, the
-// columns their data API refuses a condition on. A lookup that fails leaves the check
-// out: the data source still refuses the condition, as a parameter error.
-func (s *cypherQueryService) unfilterableColumns(ctx context.Context, plan *Plan) map[string]map[string]bool {
+// sourceFacts is what the resources a plan reads say about reading them through
+// the resource data API: the columns they cannot filter on, and which of them are
+// HTTP API resources and how those page.
+type sourceFacts struct {
+	unfilterable map[string]map[string]bool
+	api          map[string]apiSource
+}
+
+// sourceFacts looks up the resources a plan reads, as the identity that will read
+// them. A lookup that fails leaves the facts out: the data source still refuses a
+// condition it cannot filter on, as a parameter error, and an API resource's
+// cursor still pages within its paging rule.
+func (s *cypherQueryService) sourceFacts(ctx context.Context, plan *Plan, isProxyReq bool) sourceFacts {
 	ids := planResourceIDs(plan)
 	if len(ids) == 0 {
-		return nil
+		return sourceFacts{}
 	}
-	resources, err := s.vba.GetResourcesByIDs(ctx, ids, false)
+	resources, err := s.vba.GetResourcesByIDs(ctx, ids, isProxyReq)
 	if err != nil {
-		logger.Infof("Cypher could not read the schemas of %d resources to check its conditions: %s",
+		logger.Infof("Cypher could not read the definitions of %d resources it reads: %s",
 			len(ids), common.SafeErrorSummary(err))
-		return nil
+		return sourceFacts{}
 	}
-	unfilterable := map[string]map[string]bool{}
+	facts := sourceFacts{unfilterable: map[string]map[string]bool{}, api: map[string]apiSource{}}
 	for _, resource := range resources {
 		if resource == nil {
 			continue
+		}
+		if resource.Category == interfaces.ResourceCategoryAPI {
+			facts.api[resource.ID] = apiSourceOf(resource)
 		}
 		for _, property := range resource.SchemaDefinition {
 			if !logics.VegaPropertyRefusesConditions(resource, property) {
 				continue
 			}
-			if unfilterable[resource.ID] == nil {
-				unfilterable[resource.ID] = map[string]bool{}
+			if facts.unfilterable[resource.ID] == nil {
+				facts.unfilterable[resource.ID] = map[string]bool{}
 			}
-			unfilterable[resource.ID][property.Name] = true
+			facts.unfilterable[resource.ID][property.Name] = true
 		}
 	}
-	return unfilterable
+	return facts
 }
 
-// withUnfilterable is the schema a query read through the resource data API runs
+// withSources is the schema a query read through the resource data API runs
 // with. It is a copy: the compiled query's schema is not changed.
-func (s *Schema) withUnfilterable(unfilterable map[string]map[string]bool) *Schema {
-	if s == nil || len(unfilterable) == 0 {
+func (s *Schema) withSources(facts sourceFacts) *Schema {
+	if s == nil || (len(facts.unfilterable) == 0 && len(facts.api) == 0) {
 		return s
 	}
 	copied := *s
-	copied.unfilterable = unfilterable
+	copied.unfilterable = facts.unfilterable
+	copied.apiSources = facts.api
 	return &copied
 }
 

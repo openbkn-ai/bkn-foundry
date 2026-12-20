@@ -104,11 +104,12 @@ type residual struct {
 }
 
 type bindJoinExecutor struct {
-	plan   *Plan
-	schema *Schema
-	read   dataReader
-	limits bindJoinLimits
-	dates  *dateEvaluation
+	plan        *Plan
+	schema      *Schema
+	read        dataReader
+	closeCursor cursorCloser
+	limits      bindJoinLimits
+	dates       *dateEvaluation
 
 	// fields lists, per table, the columns read from it.
 	fields [][]string
@@ -125,17 +126,20 @@ type bindJoinExecutor struct {
 	nothing bool
 	// window, when set, reads the single table of the plan as one sorted,
 	// limited page: the data source applies ORDER BY, SKIP and LIMIT, as the
-	// SQL path's statement does, so nothing past the page is read.
+	// SQL path's statement does, so nothing past the page is read. Over an
+	// HTTP API it may follow its cursor instead; see apiWindow.
 	window *readWindow
 
 	rowsRead atomic.Int64
 }
 
-func newBindJoinExecutor(plan *Plan, schema *Schema, read dataReader, limits bindJoinLimits) (*bindJoinExecutor, error) {
+func newBindJoinExecutor(plan *Plan, schema *Schema, read dataReader, closeCursor cursorCloser,
+	limits bindJoinLimits) (*bindJoinExecutor, error) {
 	e := &bindJoinExecutor{
 		plan:          plan,
 		schema:        schema,
 		read:          read,
+		closeCursor:   closeCursor,
 		limits:        limits,
 		dates:         newDateEvaluation(plan, schema),
 		fields:        make([][]string, len(plan.Tables)),
@@ -476,19 +480,23 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 
 	// vega-backend pages a table by re-running it with an offset, so the sort
 	// has to be total or a page boundary can repeat or skip rows. A primary key
-	// is; without one, every column read is the closest there is.
-	sortFields := e.primaryKeys[table]
-	if len(sortFields) == 0 {
-		sortFields = e.fields[table]
-	}
-	sortParams := make([]*interfaces.SortParams, 0, len(sortFields))
-	for _, field := range sortFields {
-		sortParams = append(sortParams, &interfaces.SortParams{Field: field, Direction: "asc"})
+	// is; without one, every column read is the closest there is. An HTTP API
+	// pages in its own order and ignores a sort, so it is sent none.
+	var sortParams []*interfaces.SortParams
+	if _, isAPI := e.apiSource(table); !isAPI {
+		sortFields := e.primaryKeys[table]
+		if len(sortFields) == 0 {
+			sortFields = e.fields[table]
+		}
+		sortParams = make([]*interfaces.SortParams, 0, len(sortFields))
+		for _, field := range sortFields {
+			sortParams = append(sortParams, &interfaces.SortParams{Field: field, Direction: "asc"})
+		}
 	}
 	paging := interfaces.ResourceDataPagingRequest{
-		Mode: "cursor", Limit: e.limits.pageSize, KeepAliveSec: cursorKeepAliveSec,
+		Mode: "cursor", Limit: e.pageLimit(table), KeepAliveSec: cursorKeepAliveSec,
 	}
-	if e.window != nil {
+	if e.window != nil && !e.window.follow {
 		sortParams = e.window.sort
 		paging = interfaces.ResourceDataPagingRequest{Mode: interfaces.VEGA_PAGING_MODE_SINGLE, Limit: e.window.limit}
 	}
@@ -532,14 +540,19 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 			return nil, &ReadBudgetError{Limit: e.limits.maxRows}
 		}
 		rows = append(rows, response.Entries...)
-		if e.window != nil || len(response.Entries) == 0 || response.Paging == nil ||
+		if (e.window != nil && !e.window.follow) || len(response.Entries) == 0 || response.Paging == nil ||
 			response.Paging.NextCursor == nil || *response.Paging.NextCursor == "" {
+			return rows, nil
+		}
+		next := *response.Paging.NextCursor
+		if e.window != nil && len(rows) >= e.window.limit {
+			e.releaseCursor(ctx, next)
 			return rows, nil
 		}
 		// A continuation carries the cursor alone; vega-backend refuses
 		// anything else beside it.
 		params = &interfaces.ResourceDataQueryParams{
-			Paging: interfaces.ResourceDataPagingRequest{Cursor: *response.Paging.NextCursor},
+			Paging: interfaces.ResourceDataPagingRequest{Cursor: next},
 		}
 	}
 }
@@ -949,15 +962,23 @@ func tupleKeyAs(row map[string]any, columns []string, numeric []bool) (string, b
 
 // runBindJoin executes a compiled plan through the bind-join executor and
 // returns the result in the shape the raw query route gives.
-func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReader, limits bindJoinLimits,
-	defaultLimit int64) ([]interfaces.RawQueryColumn, []map[string]any, error) {
+func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReader, closeCursor cursorCloser,
+	limits bindJoinLimits, defaultLimit int64) ([]interfaces.RawQueryColumn, []map[string]any, error) {
 	if plan.SQLOnly {
 		// The service sends these to SQL; answering one here would give a
 		// wrong result, such as the groups rather than their totals.
 		return nil, nil, fmt.Errorf("the bind-join executor does not run this query; the SQL path does")
 	}
+	if plan.Limit != nil && *plan.Limit == 0 {
+		// LIMIT 0 keeps no row, whatever the rows are, so none is read.
+		entries, _, err := finishRows(plan, nil, defaultLimit, false, newDateEvaluation(plan, schema))
+		if err != nil {
+			return nil, nil, err
+		}
+		return bindJoinColumns(plan, schema, entries), entries, nil
+	}
 	if len(plan.Branches) > 0 {
-		rows, err := runBranches(ctx, plan, schema, read, limits)
+		rows, err := runBranches(ctx, plan, schema, read, closeCursor, limits)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -969,11 +990,11 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		return bindJoinColumns(plan, schema, entries), entries, nil
 	}
 	plan = throughBackings(plan)
-	plan, err := resolveSemiJoins(ctx, plan, schema, read, limits)
+	plan, err := resolveSemiJoins(ctx, plan, schema, read, closeCursor, limits)
 	if err != nil {
 		return nil, nil, err
 	}
-	executor, err := newBindJoinExecutor(plan, schema, read, limits)
+	executor, err := newBindJoinExecutor(plan, schema, read, closeCursor, limits)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -992,17 +1013,17 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 // runBranches matches the pattern of a branched plan: each branch as a query
 // of its own, sharing one read budget, its rows read as rows of the plan's
 // tables with the branch's number on the first.
-func runBranches(ctx context.Context, plan *Plan, schema *Schema, read dataReader,
+func runBranches(ctx context.Context, plan *Plan, schema *Schema, read dataReader, closeCursor cursorCloser,
 	limits bindJoinLimits) ([]binding, error) {
 	var rows []binding
 	var spent int64
 	for index, branch := range plan.Branches {
 		matched := throughBackings(branch.Plan)
-		matched, err := resolveSemiJoins(ctx, matched, schema, read, limits)
+		matched, err := resolveSemiJoins(ctx, matched, schema, read, closeCursor, limits)
 		if err != nil {
 			return nil, err
 		}
-		executor, err := newBindJoinExecutor(matched, schema, read, limits)
+		executor, err := newBindJoinExecutor(matched, schema, read, closeCursor, limits)
 		if err != nil {
 			return nil, err
 		}
@@ -1066,6 +1087,9 @@ func throughBackings(plan *Plan) *Plan {
 type readWindow struct {
 	sort  []*interfaces.SortParams
 	limit int
+	// follow reads the cursor's pages until there are limit rows, rather than
+	// one page of them, for an HTTP API that serves fewer at once.
+	follow bool
 }
 
 // readWindowFor decides whether the data source can apply ORDER BY, SKIP and
@@ -1097,6 +1121,9 @@ func (e *bindJoinExecutor) readWindowFor(defaultLimit int64) *readWindow {
 	}
 	if limit <= 0 || limit > interfaces.CYPHER_MAX_LIMIT {
 		return nil
+	}
+	if _, isAPI := e.apiSource(0); isAPI {
+		return e.apiWindow(int(limit))
 	}
 
 	var sortParams []*interfaces.SortParams
@@ -1332,7 +1359,7 @@ const maxSemiJoinValues = 10000
 // values in place of it, as an IN the data source can filter by. No values
 // means no row can be kept, and more than one read takes falls back to SQL.
 // The plan is copied, not changed.
-func resolveSemiJoins(ctx context.Context, plan *Plan, schema *Schema, read dataReader,
+func resolveSemiJoins(ctx context.Context, plan *Plan, schema *Schema, read dataReader, closeCursor cursorCloser,
 	limits bindJoinLimits) (*Plan, error) {
 	if len(plan.subPlans()) == 0 {
 		return plan, nil
@@ -1341,7 +1368,7 @@ func resolveSemiJoins(ctx context.Context, plan *Plan, schema *Schema, read data
 	resolve = func(predicate PlanPredicate) (PlanPredicate, error) {
 		switch node := predicate.(type) {
 		case PlanSemiJoin:
-			_, entries, err := runBindJoin(ctx, node.Sub, schema, read, limits, -1)
+			_, entries, err := runBindJoin(ctx, node.Sub, schema, read, closeCursor, limits, -1)
 			if err != nil {
 				return nil, err
 			}

@@ -34,6 +34,30 @@ type fakeDataAPI struct {
 	reads   []fakeRead
 	refuse  map[string]bool
 	cursors int
+	// apis makes resources behave as HTTP API resources do; see fakeAPI.
+	apis map[string]fakeAPI
+	// pageLimits is the page size an API resource's cursor keeps.
+	pageLimits map[string]int
+	// closed lists the cursors released before their end.
+	closed []string
+}
+
+// fakeAPI is an HTTP API resource behind vega-backend: it returns rows in its
+// own order whatever sort is asked for, and it refuses a page larger than its
+// paging rule allows. With no paging rule (pageLimit 0) it takes no page size
+// at all and returns every row at once.
+type fakeAPI struct {
+	pageLimit int
+}
+
+func (a fakeAPI) checkLimit(limit int) error {
+	switch {
+	case a.pageLimit == 0 && limit != 0:
+		return &interfaces.VegaResourceQueryParameterError{PublicDetails: "this API Resource does not support paging"}
+	case a.pageLimit > 0 && limit > a.pageLimit:
+		return &interfaces.VegaResourceQueryParameterError{PublicDetails: "API paging limit exceeds the Resource maximum"}
+	}
+	return nil
 }
 
 type fakeRead struct {
@@ -42,7 +66,16 @@ type fakeRead struct {
 }
 
 func newFakeDataAPI(tables map[string][]map[string]any) *fakeDataAPI {
-	return &fakeDataAPI{tables: tables, pending: map[string][]map[string]any{}, refuse: map[string]bool{}}
+	return &fakeDataAPI{tables: tables, pending: map[string][]map[string]any{}, refuse: map[string]bool{},
+		pageLimits: map[string]int{}}
+}
+
+// close releases a cursor, as DELETE /resources/cursors/{cursor} does.
+func (f *fakeDataAPI) close(_ context.Context, cursor string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = append(f.closed, cursor)
+	delete(f.pending, cursor)
 }
 
 func (f *fakeDataAPI) read(_ context.Context, resourceID string,
@@ -58,10 +91,26 @@ func (f *fakeDataAPI) read(_ context.Context, resourceID string,
 		if params.FilterCondition != nil || params.OutputFields != nil || params.Sort != nil {
 			return nil, fmt.Errorf("cursor continuation must contain only paging.cursor")
 		}
-		return f.page(f.pending[cursor], 0), nil
+		rows, open := f.pending[cursor]
+		if !open {
+			return nil, fmt.Errorf("cursor %s is not open", cursor)
+		}
+		delete(f.pending, cursor)
+		limit := f.pageLimits[cursor]
+		response := f.page(rows, limit)
+		if response.Paging.NextCursor != nil && limit > 0 {
+			f.pageLimits[*response.Paging.NextCursor] = limit
+		}
+		return response, nil
 	}
 	if params.IgnoreLocalIndex == nil || !*params.IgnoreLocalIndex {
 		return nil, fmt.Errorf("the executor must read the data source, not a local index")
+	}
+	api, isAPI := f.apis[resourceID]
+	if isAPI {
+		if err := api.checkLimit(params.Paging.Limit); err != nil {
+			return nil, err
+		}
 	}
 	var matched []map[string]any
 	for _, row := range f.tables[resourceID] {
@@ -76,6 +125,25 @@ func (f *fakeDataAPI) read(_ context.Context, resourceID string,
 			}
 			matched = append(matched, projected)
 		}
+	}
+	if isAPI {
+		if api.pageLimit == 0 {
+			return &interfaces.DatasetQueryResponse{Entries: matched, Paging: &interfaces.ResourceDataPagingResult{}}, nil
+		}
+		limit := params.Paging.Limit
+		if limit == 0 {
+			limit = api.pageLimit
+		}
+		if params.Paging.Mode == interfaces.VEGA_PAGING_MODE_SINGLE {
+			// One page, and no cursor to the rest.
+			return &interfaces.DatasetQueryResponse{Entries: matched[:min(limit, len(matched))],
+				Paging: &interfaces.ResourceDataPagingResult{}}, nil
+		}
+		response := f.page(matched, limit)
+		if response.Paging.NextCursor != nil {
+			f.pageLimits[*response.Paging.NextCursor] = limit
+		}
+		return response, nil
 	}
 	sort.SliceStable(matched, func(i, j int) bool {
 		for _, s := range params.Sort {
@@ -332,7 +400,7 @@ func runFake(t *testing.T, api *fakeDataAPI, limits bindJoinLimits, query string
 	parameters map[string]any) ([][]any, error) {
 	t.Helper()
 	plan, schema := compileBindJoin(t, query, parameters)
-	_, entries, err := runBindJoin(context.Background(), plan, schema, api.read, limits, interfaces.CYPHER_DEFAULT_LIMIT)
+	_, entries, err := runBindJoin(context.Background(), plan, schema, api.read, api.close, limits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		return nil, err
 	}
@@ -876,7 +944,7 @@ func TestBindJoinComputesWithNumericStringsLikeMySQL(t *testing.T) {
 	api := newFakeDataAPI(data)
 
 	plan, schema := compileBindJoin(t, "MATCH (o:Order) RETURN sum(o.amount) AS s, max(o.amount) AS hi", nil)
-	columns, entries, err := runBindJoin(context.Background(), plan, schema, api.read, defaultBindJoinLimits, 1000)
+	columns, entries, err := runBindJoin(context.Background(), plan, schema, api.read, nil, defaultBindJoinLimits, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1123,7 +1191,7 @@ func TestBindJoinSortsKeylessTablesByEveryColumn(t *testing.T) {
 	plan, schema := compileBindJoin(t, "MATCH (c:Customer) RETURN DISTINCT c.name", nil)
 	schema.objectTypesByID["ot_customer"].PrimaryKeys = nil
 	api := newFakeDataAPI(bindJoinData())
-	if _, _, err := runBindJoin(context.Background(), plan, schema, api.read, defaultBindJoinLimits, 1000); err != nil {
+	if _, _, err := runBindJoin(context.Background(), plan, schema, api.read, nil, defaultBindJoinLimits, 1000); err != nil {
 		t.Fatal(err)
 	}
 	var sorted []string
