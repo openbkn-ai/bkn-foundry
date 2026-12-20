@@ -297,6 +297,94 @@ def test_task_usage_adds_tokens_of_every_call(monkeypatch):
     asyncio.run(run())
 
 
+def test_tracked_model_requests_keep_gateway_ids_and_failures(monkeypatch):
+    requests = []
+
+    async def generate(self, *args, **kwargs):
+        requests.append(kwargs["extra_headers"]["x-bkn-model-client-request-id"])
+        if len(requests) == 2:
+            raise RuntimeError("network unavailable")
+        return ChatResult(
+            generations=[ChatGeneration(
+                message=AIMessage(content="ok", usage_metadata={
+                    "input_tokens": 12, "output_tokens": 3, "total_tokens": 15}),
+                generation_info={"headers": {"X-BKN-Model-Request-ID": "gateway-a"}},
+            )],
+            llm_output={"model_name": "provider-model"},
+        )
+
+    async def stream(self, *args, **kwargs):
+        requests.append(kwargs["extra_headers"]["x-bkn-model-client-request-id"])
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(content="x", usage_metadata={
+                "input_tokens": 5, "output_tokens": 2, "total_tokens": 7}),
+            generation_info={"headers": {"x-bkn-model-request-id": "gateway-b"}},
+        )
+
+    monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
+    monkeypatch.setattr(ChatOpenAI, "_astream", stream)
+    monkeypatch.setattr(llm.evidence, "new_operation", lambda: (None, None))
+
+    async def run():
+        usage = {"model": "m", "track_model_requests": True}
+        token = llm.set_task_usage(usage)
+        try:
+            model = llm.build_chat_model("m", streaming=False)
+            assert model.max_retries == 0
+            await model._agenerate([])
+            with pytest.raises(RuntimeError):
+                await model._agenerate([])
+            async for _ in llm.build_chat_model("m")._astream([]):
+                pass
+        finally:
+            llm.reset_task_usage(token)
+        assert len(set(requests)) == 3
+        first, failed, last = usage["model_requests"]
+        assert first["gateway_request_id"] == "gateway-a"
+        assert first["model_id"] == "provider-model"
+        assert first["input_tokens"] == 12
+        assert failed["status"] == "failed"
+        assert "gateway_request_id" not in failed and "input_tokens" not in failed
+        assert last["gateway_request_id"] == "gateway-b"
+        assert last["output_tokens"] == 2
+        assert (usage["input_tokens"], usage["output_tokens"], usage["model_calls"], usage["unmetered_calls"]) == (17, 5, 2, 1)
+    asyncio.run(run())
+
+
+def test_failed_structured_response_preserves_reported_usage(monkeypatch):
+    from openai import LengthFinishReasonError
+    from openai.types.chat import ChatCompletion
+    import httpx
+
+    completion = ChatCompletion.model_validate({
+        "id": "c", "created": 1, "model": "provider-model", "object": "chat.completion",
+        "choices": [{"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": "partial"}}],
+        "usage": {"prompt_tokens": 23, "completion_tokens": 48, "total_tokens": 71}
+    })
+
+    async def generate(self, *args, **kwargs):
+        error = LengthFinishReasonError(completion=completion)
+        error.response = httpx.Response(200, headers={"x-bkn-model-request-id": "gateway-failed"})
+        raise error
+
+    monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
+    monkeypatch.setattr(llm.evidence, "new_operation", lambda: (None, None))
+    async def run():
+        usage = {"model": "m", "track_model_requests": True}
+        token = llm.set_task_usage(usage)
+        try:
+            with pytest.raises(LengthFinishReasonError):
+                await llm.build_chat_model("m", streaming=False)._agenerate([])
+        finally:
+            llm.reset_task_usage(token)
+        receipt = usage["model_requests"][0]
+        assert receipt["status"] == "failed" and receipt["gateway_request_id"] == "gateway-failed"
+        assert (receipt["input_tokens"], receipt["output_tokens"]) == (23, 48)
+        assert (usage["input_tokens"], usage["output_tokens"], usage["model_calls"]) == (23, 48, 1)
+        assert "unmetered_calls" not in usage
+    asyncio.run(run())
+
+
 def test_stream_usage_repeated_as_running_totals_counts_once(monkeypatch):
     # Upstreams that send usage on every chunk send running totals, some with
     # zeros first: the gateway meters the last, and so does the task.

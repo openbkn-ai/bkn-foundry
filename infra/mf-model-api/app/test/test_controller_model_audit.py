@@ -26,6 +26,26 @@ class TestModelAuditController:
         return request
 
     @pytest.mark.asyncio
+    async def test_request_correlation_uses_actual_metering_identifier(self, mock_audit_request):
+        from app.controller import model_audit_controller as audit
+        from uuid import uuid4
+
+        client_id = str(uuid4())
+        request = audit.begin_model_metering_request({audit.MODEL_CLIENT_REQUEST_HEADER: client_id})
+        assert request.client_request_id == client_id
+        token = audit.model_metering_request.set(request)
+        try:
+            with patch(PRODUCE_PATH, new_callable=AsyncMock, return_value=True) as producer:
+                await add_llm_model_call_log(mock_audit_request)
+                await add_llm_model_call_log(mock_audit_request)
+            records = [json.loads(call.kwargs["value"]) for call in producer.call_args_list]
+            assert records[0]["conf_id"] == request.request_id
+            assert records[1]["conf_id"] != request.request_id
+        finally:
+            audit.model_metering_request.reset(token)
+        assert audit.model_metering_request.get() is None
+
+    @pytest.mark.asyncio
     async def test_add_llm_model_call_log_success(self, mock_audit_request):
         """Test test add llm model call log success."""
         with patch(PRODUCE_PATH, new_callable=AsyncMock) as mock_produce:

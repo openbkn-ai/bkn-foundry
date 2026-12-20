@@ -28,10 +28,10 @@ def test_lookup_cache_ttl_and_hit_behavior(identity, cached):
                      NotPermissionError={}, envelope_error_response=lambda body, code: JSONResponse(body, code))
     source = Path(__file__).parents[1] / "controller/llm_controller.py"
     nodes = [node for node in ast.parse(source.read_text()).body
-             if isinstance(node, ast.AsyncFunctionDef) and node.name == "used_model_openai"]
+             if isinstance(node, ast.AsyncFunctionDef) and node.name == "_used_model_openai"]
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
     request = dict(model="A" if identity == "name" else "", model_id="id-A" if identity == "id" else "")
-    response = asyncio.run(namespace["used_model_openai"](request, "user", "en-US", "test", private=False))
+    response = asyncio.run(namespace["_used_model_openai"](request, "user", "en-US", "test", private=False))
     assert response.status_code == 403  # Stop before provider execution.
     key = "dip:model-api:llm:" + {"default": "default_model_3ed523", "name": "A", "id": "id-A"}[identity] + ":list"
     cache.get_str.assert_awaited_once_with(key)

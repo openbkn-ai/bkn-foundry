@@ -475,6 +475,7 @@ def _task_out(row: TaskRow) -> TaskOut:
         output_tokens=execution.get("output_tokens"),
         model_calls=execution.get("model_calls"),
         unmetered_calls=execution.get("unmetered_calls"),
+        model_requests=execution.get("model_requests"),
         status=row.f_status,
         input=row.f_input,
         output=row.f_output,
