@@ -80,6 +80,22 @@ func (e *ReadRejectedError) Error() string {
 
 func (e *ReadRejectedError) Unwrap() error { return e.err }
 
+// PagingRejectedError is an HTTP API resource refusing the page size it was
+// read with: a page larger than its paging rule allows, or any page size when
+// it has none. The executor chose that size, not the statement, so neither its
+// conditions nor its sort are at fault, even when the page carried them; the
+// resource's paging settings, or the executor's knowledge of them, are.
+type PagingRejectedError struct {
+	ObjectType string
+	err        error
+}
+
+func (e *PagingRejectedError) Error() string {
+	return fmt.Sprintf("the data source rejected the page size a read of object type %q asked for: %v", e.ObjectType, e.err)
+}
+
+func (e *PagingRejectedError) Unwrap() error { return e.err }
+
 // SortedReadRejectedError is the data source refusing, as a bad request, the
 // one page of a single-table window, which carries the query's ORDER BY as its
 // sort. The sort, or the condition that went with it, is the statement's to
@@ -515,6 +531,10 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 	// of a window's one page; a refused read that carries neither is the
 	// read's own, not the statement's.
 	statementSorted := e.window != nil && len(e.plan.OrderBy) > 0
+	// follow reads the cursor's pages, all of them or a window's worth; a
+	// window read as one page stops after it.
+	follow := e.window == nil || e.window.follow
+	first := true
 
 	var rows []map[string]any
 	resourceID := e.plan.Tables[table].ResourceID
@@ -523,16 +543,23 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 			return nil, err
 		}
 		response, err := e.read(ctx, resourceID, params)
+		if err != nil && first && pagingRejected(err) && e.mayReadAgain(params) {
+			e.logPagingRejected(table, params.Paging, err, true)
+			params = pageSizeLeftToTheSource(params)
+			follow = true
+			response, err = e.read(ctx, resourceID, params)
+		}
+		first = false
 		if err != nil {
+			if pagingRejected(err) {
+				e.logPagingRejected(table, params.Paging, err, false)
+				return nil, &PagingRejectedError{ObjectType: e.objectTypeName(table), err: err}
+			}
 			if statementSorted && conditionRejected(err) {
 				return nil, &SortedReadRejectedError{Conditioned: params.FilterCondition != nil, err: err}
 			}
 			if params.FilterCondition == nil && conditionRejected(err) {
-				objectType := ""
-				if ot := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; ot != nil {
-					objectType = ot.OTName
-				}
-				return nil, &ReadRejectedError{ObjectType: objectType, err: err}
+				return nil, &ReadRejectedError{ObjectType: e.objectTypeName(table), err: err}
 			}
 			return nil, err
 		}
@@ -540,7 +567,7 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 			return nil, &ReadBudgetError{Limit: e.limits.maxRows}
 		}
 		rows = append(rows, response.Entries...)
-		if (e.window != nil && !e.window.follow) || len(response.Entries) == 0 || response.Paging == nil ||
+		if !follow || len(response.Entries) == 0 || response.Paging == nil ||
 			response.Paging.NextCursor == nil || *response.Paging.NextCursor == "" {
 			return rows, nil
 		}

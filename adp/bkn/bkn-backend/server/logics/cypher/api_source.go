@@ -6,7 +6,9 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"math"
+	"strconv"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
@@ -103,4 +105,91 @@ func (s *cypherQueryService) cursorReleaser(isProxyReq bool) cursorCloser {
 				common.SafeErrorSummary(err))
 		}
 	}
+}
+
+// Vega's refusals of a page size, as an HTTP API resource's paging rule makes
+// them. Vega gives them no code of their own, so they are told by their text,
+// as the object read path tells them (isAPISamplePagingRejection).
+const (
+	pagingLimitExceeded = "API paging limit exceeds the Resource maximum"
+	pagingUnsupported   = "this API Resource does not support paging"
+)
+
+// pagingRejected reports vega-backend refusing a read for the page size it
+// asked for, not for anything the statement wrote (openbkn-ee#1840).
+func pagingRejected(err error) bool {
+	var parameterErr *interfaces.VegaResourceQueryParameterError
+	if !errors.As(err, &parameterErr) {
+		return false
+	}
+	return parameterErr.PublicDetails == pagingLimitExceeded || parameterErr.PublicDetails == pagingUnsupported
+}
+
+// mayReadAgain reports whether a read refused for its page size can be read
+// again with the page size left to the resource's own paging rule. Only a
+// first page asks for a size. A read that follows its cursor gets the same
+// rows in other pages; so does a window without ORDER BY, which takes any
+// rows. A window that carried ORDER BY would come back in the API's own order
+// instead, so it is not read again: an API ignores the sort it is asked for.
+// The executor sends such a size only when it does not know the resource is
+// an API, or its paging rule has changed since it read it.
+func (e *bindJoinExecutor) mayReadAgain(params *interfaces.ResourceDataQueryParams) bool {
+	if params.Paging.Cursor != "" || params.Paging.Limit <= 0 {
+		return false
+	}
+	return params.Paging.Mode != interfaces.VEGA_PAGING_MODE_SINGLE || len(e.plan.OrderBy) == 0
+}
+
+// pageSizeLeftToTheSource is a first page that follows a cursor with no page
+// size, so vega-backend reads the API by its paging rule's default, or whole
+// when it has none. Only an API refuses a page size this way, and an API
+// ignores a sort, so it is sent none, as when its paging rule is known.
+func pageSizeLeftToTheSource(params *interfaces.ResourceDataQueryParams) *interfaces.ResourceDataQueryParams {
+	again := *params
+	again.Sort = nil
+	again.Paging = interfaces.ResourceDataPagingRequest{
+		Mode: "cursor", KeepAliveSec: cursorKeepAliveSec,
+	}
+	return &again
+}
+
+// logPagingRejected records what a refused page size needs to be traced: the
+// resource, the page asked for, the maximum the executor knew of, and Vega's
+// code and reason, which are fixed texts. Neither the condition nor any row is
+// logged.
+func (e *bindJoinExecutor) logPagingRejected(table int, paging interfaces.ResourceDataPagingRequest,
+	err error, readingAgain bool) {
+	maximum := "unknown, its definition was not read"
+	if source, ok := e.apiSource(table); ok {
+		maximum = "none"
+		if source.pageLimit > 0 {
+			maximum = strconv.Itoa(source.pageLimit)
+		}
+	}
+	var parameterErr *interfaces.VegaResourceQueryParameterError
+	_ = errors.As(err, &parameterErr)
+	code := parameterErr.ErrorCode
+	if code == "" {
+		code = "unknown"
+	}
+	outcome := "the query fails"
+	if readingAgain {
+		outcome = "reading it again with the page size left to its paging rule"
+	}
+	logger.Warnf("Cypher: resource %s of object type %q refused a %s page of %d rows (%s: %s); "+
+		"the paging maximum Cypher knew of is %s; %s",
+		e.plan.Tables[table].ResourceID, e.objectTypeName(table), paging.Mode, paging.Limit,
+		code, parameterErr.PublicDetails, maximum, outcome)
+}
+
+// objectTypeName is the name of the object type table reads, or empty for the
+// backing resource of an indirect relation.
+func (e *bindJoinExecutor) objectTypeName(table int) string {
+	if e.schema == nil || table < 0 || table >= len(e.plan.Tables) {
+		return ""
+	}
+	if objectType := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; objectType != nil {
+		return objectType.OTName
+	}
+	return ""
 }

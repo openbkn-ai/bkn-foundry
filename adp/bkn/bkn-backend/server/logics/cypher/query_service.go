@@ -1288,6 +1288,20 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_Unsupported).
 			WithErrorDetails(localizedText)
 	}
+	var pagingRejected *PagingRejectedError
+	if errors.As(err, &pagingRejected) {
+		// The executor chose the page size, so the caller is sent to neither
+		// WHERE nor ORDER BY, even when the page carried them: the resource's
+		// paging settings are the administrator's to check.
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.QueryFailed.Detail.PagingRejected",
+			map[string]any{"objectType": pagingRejected.ObjectType})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
+			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": "paging_rejected"})
+	}
 	statementErr := statementRejection(err)
 	var resourceErr *interfaces.VegaResourceQueryParameterError
 	if (statementErr != nil && statementErr.Kind == interfaces.DependencyInvalidTemporalFormat) ||

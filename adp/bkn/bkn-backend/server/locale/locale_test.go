@@ -88,6 +88,31 @@ func TestCypherSortedReadRejectedDetailRenders(t *testing.T) {
 	}
 }
 
+func TestCypherPagingRejectedDetailRenders(t *testing.T) {
+	Register()
+	tests := []struct {
+		objectType string
+		zh         string
+		en         string
+	}{
+		{"BOM", "对象类 BOM 绑定的 HTTP API 资源拒绝了 Cypher 读取它时使用的每页条数。问题不在查询语句里，不需要修改 WHERE、ORDER BY 或 LIMIT；请联系管理员检查该数据资源的分页设置（单页上限和默认条数）。",
+			"The HTTP API resource bound to object type BOM refused the page size Cypher read it with. The query is not at fault: there is no need to change WHERE, ORDER BY or LIMIT. Ask an administrator to check the resource's paging settings (its page size maximum and default)."},
+		{"", "查询涉及的关联数据所在的 HTTP API 资源拒绝了 Cypher 读取它时使用的每页条数。问题不在查询语句里，不需要修改 WHERE、ORDER BY 或 LIMIT；请联系管理员检查该数据资源的分页设置（单页上限和默认条数）。",
+			"The HTTP API resource behind the link data the query reads refused the page size Cypher read it with. The query is not at fault: there is no need to change WHERE, ORDER BY or LIMIT. Ask an administrator to check the resource's paging settings (its page size maximum and default)."},
+	}
+	for _, tt := range tests {
+		for language, want := range map[i18n.Language]string{i18n.SimplifiedChinese: tt.zh, i18n.AmericanEnglish: tt.en} {
+			t.Run(tt.objectType+"/"+string(language), func(t *testing.T) {
+				got, err := i18n.Render(language, "BknBackend.Cypher.QueryFailed.Detail.PagingRejected",
+					map[string]any{"objectType": tt.objectType})
+				if err != nil || got != want {
+					t.Fatalf("Render() = %q, %v; want %q", got, err, want)
+				}
+			})
+		}
+	}
+}
+
 func TestCypherReadRejectedDetailRenders(t *testing.T) {
 	Register()
 	tests := []struct {
