@@ -561,7 +561,12 @@ class InvokeRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
-    track_model_requests: bool = False
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class TaskVersionOut(BaseModel):
@@ -584,7 +589,12 @@ class RunRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
-    track_model_requests: bool = False
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class PromptSpec(BaseModel):
