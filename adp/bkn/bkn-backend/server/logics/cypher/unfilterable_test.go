@@ -494,6 +494,7 @@ func TestQueryOutsideSQLRefusesEveryConditionOnAnUnfilterablePropertyAlike(t *te
 		"across a link":   {"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE o.amount ENDS WITH '5' RETURN c.name AS name", "string"},
 		"optional suffix": {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount ENDS WITH '5' RETURN c.name AS name, o.id AS id", "string"},
 		"optional sum":    {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount + 1 > 2 RETURN c.name AS name, o.id AS id", "integer"},
+		"optional anchor": {"MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) WHERE c.name IS NOT NULL AND o.amount = 5 RETURN o.id AS id, c.name AS name", "integer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, vega := unfilterableService(unfilterableAmount("json"))

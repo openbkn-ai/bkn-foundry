@@ -18,14 +18,14 @@ import (
 // A resource can keep a field readable while refusing a condition on it: vega-backend's
 // filterable switch, false by default for JSON. The resource data API then rejects the
 // whole read, which reached the caller as a failed query with no reason (#3365). The
-// bind-join executor checks the conditions it pushes against the resources' own schemas
-// first, and refuses the statement naming the property.
+// bind-join executor checks every condition that reads one node alone against the
+// resources' own schemas first, and refuses the statement naming the property, whether
+// the condition would be pushed or evaluated here (openbkn-ee#1839).
 //
-// Only a condition on the field itself is checked. The executor pushes comparisons
-// (==, !=, in, like, prefix, null), and vega-backend checks those against the field,
-// except on a dataset's text field with a keyword subfield in its queryable local
-// index, which serves them instead (logics.VegaPropertyRefusesConditions). A condition kept as a
-// residual is evaluated here and never reaches the data source.
+// A field refuses conditions when vega-backend would check a pushed comparison
+// (==, !=, in, like, prefix, null) against it and refuse it, which it does except on a
+// dataset's text field with a keyword subfield in its queryable local index, which
+// serves them instead (logics.VegaPropertyRefusesConditions).
 
 // UnfilterableConditionError is a statement whose condition names a property the
 // resource that stores it cannot filter on.

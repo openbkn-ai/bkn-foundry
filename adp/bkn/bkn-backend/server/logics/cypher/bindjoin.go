@@ -234,6 +234,9 @@ func (e *bindJoinExecutor) prepare() error {
 			for _, term := range conjuncts(condition) {
 				tables := predicateTables(term)
 				walkPredicateColumns(term, need)
+				// A condition on the anchor alone is refused too, though it
+				// narrows no read: one rule for every condition the caller
+				// writes is one the caller can follow.
 				if err := e.checkFilterable(tables, term); err != nil {
 					return err
 				}
