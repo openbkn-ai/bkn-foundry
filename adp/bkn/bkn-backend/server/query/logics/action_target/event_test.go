@@ -636,6 +636,31 @@ func TestHitsAreClippedToTheLedger(t *testing.T) {
 	}
 }
 
+// An event keeps the first attributes in the order the query returns its columns, not by name:
+// of c1 to c65, c65 is the one left out (c9 was, sorted by name).
+func TestCypherAttributesKeepTheColumnOrder(t *testing.T) {
+	selector, m := newSelector(t, 100)
+	columns := []interfaces.CypherColumn{{Name: "key"}, {Name: "name"}}
+	entry := map[string]any{"key": "7", "name": "PO 7"}
+	for i := 1; i <= interfaces.EventAttributesMax+1; i++ {
+		column := fmt.Sprintf("c%d", i)
+		columns = append(columns, interfaces.CypherColumn{Name: column})
+		entry[column] = json.Number(strconv.Itoa(i))
+	}
+	m.rules.EXPECT().QueryCypher(gomock.Any(), "kn", "main", gomock.Any()).Return(&interfaces.CypherQueryResult{
+		Columns: columns, Entries: []map[string]any{entry},
+	}, nil)
+	selection, err := selector.Select(context.Background(), "kn", "main", cypherAction(nil), CheckClock{At: checkAt, Location: shanghai})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes := selection.Targets[0].Attributes
+	last := fmt.Sprintf("c%d", interfaces.EventAttributesMax+1)
+	if _, kept := attributes[last]; kept || len(attributes) != interfaces.EventAttributesMax {
+		t.Fatalf("%s is left out and the %d before it kept: %d kept, %s kept %v", last, interfaces.EventAttributesMax, len(attributes), last, kept)
+	}
+}
+
 // The ledger refuses a whole rule check that has an attribute named in more than its 128
 // characters, so such an attribute is left out and the others are recorded.
 func TestAttributeNamesFitTheLedger(t *testing.T) {

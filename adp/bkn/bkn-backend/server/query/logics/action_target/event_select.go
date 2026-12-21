@@ -54,6 +54,9 @@ type Selection struct {
 	Covered          []string
 	Limited          bool
 	RowFilterApplied *bool
+	// Columns are the attributes in the order the source returns them: an event keeps the first
+	// EventAttributesMax of them. Attributes it does not list come after, by name.
+	Columns []string
 	// Message explains a check that read less than every object, for the check record.
 	Message string
 }
@@ -204,7 +207,7 @@ func (s *Selector) finish(ctx context.Context, knID, branch string, selection *S
 			target.Name = target.Key
 		}
 		target.Name = clip(target.Name, interfaces.EventNameMax)
-		target.Attributes = clipAttributes(target.Attributes)
+		target.Attributes = clipAttributes(target.Attributes, selection.Columns)
 		if target.Detail != nil {
 			if encoded, err := json.Marshal(target.Detail); err != nil || len(encoded) > interfaces.EventDetailMaxBytes {
 				target.Detail = nil
@@ -230,18 +233,18 @@ func clip(text string, max int) string {
 	return string([]rune(text)[:max])
 }
 
-// clipAttributes keeps at most the ledger's number of attributes, by name, each clipped.
-func clipAttributes(attributes map[string]interfaces.EventAttribute) map[string]interfaces.EventAttribute {
+// clipAttributes keeps at most the ledger's number of attributes, the first in order, each
+// clipped.
+func clipAttributes(attributes map[string]interfaces.EventAttribute, order []string) map[string]interfaces.EventAttribute {
 	if attributes == nil {
 		return map[string]interfaces.EventAttribute{}
 	}
 	names := make([]string, 0, len(attributes))
-	for name := range attributes {
+	for _, name := range attributeOrder(attributes, order) {
 		if name != "" && utf8.RuneCountInString(name) <= interfaces.EventAttributeNameMax {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
 	if len(names) > interfaces.EventAttributesMax {
 		names = names[:interfaces.EventAttributesMax]
 	}
@@ -254,6 +257,26 @@ func clipAttributes(attributes map[string]interfaces.EventAttribute) map[string]
 		}
 	}
 	return clipped
+}
+
+// attributeOrder lists the names of attributes in order, then those order does not list, by name.
+func attributeOrder(attributes map[string]interfaces.EventAttribute, order []string) []string {
+	names := make([]string, 0, len(attributes))
+	listed := make(map[string]bool, len(order))
+	for _, name := range order {
+		if _, exists := attributes[name]; exists && !listed[name] {
+			listed[name] = true
+			names = append(names, name)
+		}
+	}
+	rest := make([]string, 0, len(attributes)-len(names))
+	for name := range attributes {
+		if !listed[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	return append(names, rest...)
 }
 
 func textAttribute(value any) interfaces.EventAttribute {
@@ -412,7 +435,8 @@ func (s *Selector) scanByCondition(ctx context.Context, knID, branch string, con
 		return nil, dependencyFailed(err, "query %s by the condition", subject.OTID)
 	}
 	rowFilter := objects.RowFilterApplied
-	selection := &Selection{Limited: objects.Incomplete || len(objects.Datas) > limit, RowFilterApplied: &rowFilter}
+	selection := &Selection{Limited: objects.Incomplete || len(objects.Datas) > limit, RowFilterApplied: &rowFilter,
+		Columns: attributes}
 	for _, data := range objects.Datas {
 		identity, _ := data[interfaces.SYSTEM_PROPERTY_INSTANCE_IDENTITY].(map[string]any)
 		if len(identity) == 0 {
