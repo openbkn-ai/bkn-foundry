@@ -55,6 +55,20 @@ func (mr *MockVegaBackendAccessMockRecorder) CloseResourceDataCursor(ctx, cursor
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseResourceDataCursor", reflect.TypeOf((*MockVegaBackendAccess)(nil).CloseResourceDataCursor), ctx, cursor, isProxyReq)
 }
 
+// CloseResourceDataCursorAs mocks base method.
+func (m *MockVegaBackendAccess) CloseResourceDataCursorAs(ctx context.Context, cursor string, as interfaces.VegaIdentity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseResourceDataCursorAs", ctx, cursor, as)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CloseResourceDataCursorAs indicates an expected call of CloseResourceDataCursorAs.
+func (mr *MockVegaBackendAccessMockRecorder) CloseResourceDataCursorAs(ctx, cursor, as any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseResourceDataCursorAs", reflect.TypeOf((*MockVegaBackendAccess)(nil).CloseResourceDataCursorAs), ctx, cursor, as)
+}
+
 // CreateCatalog mocks base method.
 func (m *MockVegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {
 	m.ctrl.T.Helper()
@@ -185,6 +199,20 @@ func (mr *MockVegaBackendAccessMockRecorder) GetResourceSchema(ctx, id, operatio
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourceSchema", reflect.TypeOf((*MockVegaBackendAccess)(nil).GetResourceSchema), ctx, id, operation, isProxyReq)
 }
 
+// GetResourceSchemaAs mocks base method.
+func (m *MockVegaBackendAccess) GetResourceSchemaAs(ctx context.Context, id, operation string, as interfaces.VegaIdentity, schema any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetResourceSchemaAs", ctx, id, operation, as, schema)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// GetResourceSchemaAs indicates an expected call of GetResourceSchemaAs.
+func (mr *MockVegaBackendAccessMockRecorder) GetResourceSchemaAs(ctx, id, operation, as, schema any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetResourceSchemaAs", reflect.TypeOf((*MockVegaBackendAccess)(nil).GetResourceSchemaAs), ctx, id, operation, as, schema)
+}
+
 // GetResourcesByIDs mocks base method.
 func (m *MockVegaBackendAccess) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
 	m.ctrl.T.Helper()
@@ -213,6 +241,21 @@ func (m *MockVegaBackendAccess) QueryResourceData(ctx context.Context, resourceI
 func (mr *MockVegaBackendAccessMockRecorder) QueryResourceData(ctx, resourceID, params, isProxyReq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryResourceData", reflect.TypeOf((*MockVegaBackendAccess)(nil).QueryResourceData), ctx, resourceID, params, isProxyReq)
+}
+
+// QueryResourceDataAs mocks base method.
+func (m *MockVegaBackendAccess) QueryResourceDataAs(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams, as interfaces.VegaIdentity) (*interfaces.DatasetQueryResponse, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "QueryResourceDataAs", ctx, resourceID, params, as)
+	ret0, _ := ret[0].(*interfaces.DatasetQueryResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// QueryResourceDataAs indicates an expected call of QueryResourceDataAs.
+func (mr *MockVegaBackendAccessMockRecorder) QueryResourceDataAs(ctx, resourceID, params, as any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryResourceDataAs", reflect.TypeOf((*MockVegaBackendAccess)(nil).QueryResourceDataAs), ctx, resourceID, params, as)
 }
 
 // RawQuery mocks base method.

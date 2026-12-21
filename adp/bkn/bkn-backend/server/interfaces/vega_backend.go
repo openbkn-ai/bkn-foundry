@@ -148,19 +148,32 @@ type ResourcesListResponse struct {
 	Limit  int             `json:"limit"`
 }
 
-// DatasetQueryResponse represents dataset query response.
+// DatasetQueryResponse is a page of a Vega resource data query.
 type DatasetQueryResponse struct {
-	Entries    []map[string]any          `json:"entries"`
-	TotalCount *int64                    `json:"total_count,omitempty"`
-	Paging     *ResourceDataPagingResult `json:"paging,omitzero"`
+	IsApproximate *bool                     `json:"is_approximate"`
+	QuerySource   string                    `json:"query_source"`
+	Entries       []map[string]any          `json:"entries"`
+	TotalCount    *int64                    `json:"total_count,omitempty"`
+	SearchAfter   []any                     `json:"search_after"`
+	Paging        *ResourceDataPagingResult `json:"paging,omitzero"`
+	IsSorted      bool                      `json:"is_sorted"`
+	Warnings      []string                  `json:"warnings,omitempty"`
 }
 
+// ResourceDataPagingMode is Vega's paging mode of a resource data query.
+type ResourceDataPagingMode string
+
+const (
+	ResourceDataPagingModeSingle ResourceDataPagingMode = "single"
+	ResourceDataPagingModeCursor ResourceDataPagingMode = "cursor"
+)
+
 type ResourceDataPagingRequest struct {
-	Mode         string `json:"mode,omitempty"`
-	Offset       int    `json:"offset,omitzero"`
-	Limit        int    `json:"limit,omitzero"`
-	KeepAliveSec int    `json:"keep_alive_sec,omitzero"`
-	Cursor       string `json:"cursor,omitempty"`
+	Mode         ResourceDataPagingMode `json:"mode,omitempty"`
+	Offset       int                    `json:"offset,omitzero"`
+	Limit        int                    `json:"limit,omitzero"`
+	KeepAliveSec int                    `json:"keep_alive_sec,omitzero"`
+	Cursor       string                 `json:"cursor,omitempty"`
 }
 
 type ResourceDataPagingResult struct {
@@ -168,9 +181,11 @@ type ResourceDataPagingResult struct {
 	ExpiresAtSec *int64  `json:"expires_at_sec"`
 }
 
-// ResourceDataQueryParams represents resource data query parameters.
+// ResourceDataQueryParams is the body of a Vega resource data query. The
+// aggregate fields follow Vega's resource data analytics contract.
 type ResourceDataQueryParams struct {
 	FilterCondition map[string]any            `json:"filter_condition,omitempty"`
+	SearchAfter     []any                     `json:"search_after,omitempty"`
 	Paging          ResourceDataPagingRequest `json:"paging"`
 	NeedTotal       bool                      `json:"need_total,omitzero"`
 	Sort            []*SortParams             `json:"sort,omitempty"`
@@ -178,4 +193,8 @@ type ResourceDataQueryParams struct {
 	// IgnoreLocalIndex reads a table resource from its data source even when
 	// vega-backend holds a local index of it.
 	IgnoreLocalIndex *bool `json:"ignore_local_index,omitempty"`
+
+	Aggregation map[string]any   `json:"aggregation,omitempty"`
+	GroupBy     []map[string]any `json:"group_by,omitempty"`
+	Having      map[string]any   `json:"having,omitempty"`
 }
