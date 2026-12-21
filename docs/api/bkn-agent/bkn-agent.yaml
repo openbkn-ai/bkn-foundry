@@ -2605,6 +2605,9 @@ components:
         track_model_requests:
           type: boolean
           title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model client
+            retries so every HTTP attempt can be associated with a distinct receipt; transient
+            model errors can fail the task and may require a caller-managed retry.
           default: false
       type: object
       required:
@@ -2971,6 +2974,9 @@ components:
         track_model_requests:
           type: boolean
           title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model client
+            retries so every HTTP attempt can be associated with a distinct receipt; transient
+            model errors can fail the task and may require a caller-managed retry.
           default: false
       type: object
       required:
