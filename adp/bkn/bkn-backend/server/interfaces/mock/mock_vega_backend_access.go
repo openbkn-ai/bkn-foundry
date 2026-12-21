@@ -41,6 +41,20 @@ func (m *MockVegaBackendAccess) EXPECT() *MockVegaBackendAccessMockRecorder {
 	return m.recorder
 }
 
+// CloseResourceDataCursor mocks base method.
+func (m *MockVegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string, isProxyReq bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseResourceDataCursor", ctx, cursor, isProxyReq)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CloseResourceDataCursor indicates an expected call of CloseResourceDataCursor.
+func (mr *MockVegaBackendAccessMockRecorder) CloseResourceDataCursor(ctx, cursor, isProxyReq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseResourceDataCursor", reflect.TypeOf((*MockVegaBackendAccess)(nil).CloseResourceDataCursor), ctx, cursor, isProxyReq)
+}
+
 // CreateCatalog mocks base method.
 func (m *MockVegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {
 	m.ctrl.T.Helper()

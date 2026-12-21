@@ -1043,3 +1043,47 @@ func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {
 		})
 	}
 }
+
+// A cursor is released through the route that opened it, as the identity that
+// opened it; one already gone is nothing to release.
+func TestCloseResourceDataCursor(t *testing.T) {
+	proxy := interfaces.AccountInfo{ID: "proxy-1", Type: interfaces.KNProxyAccountTypeApp}
+	for _, tc := range []struct {
+		name    string
+		proxied bool
+		url     string
+		status  int
+		wantErr bool
+	}{
+		{name: "caller", url: "http://vega/resources/cursors/c%2F1", status: http.StatusNoContent},
+		{name: "proxy", proxied: true, url: "http://vega/proxy/resources/cursors/c%2F1", status: http.StatusNoContent},
+		{name: "already gone", url: "http://vega/resources/cursors/c%2F1", status: http.StatusNotFound},
+		{name: "refused", url: "http://vega/resources/cursors/c%2F1", status: http.StatusForbidden, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			access := &vegaBackendAccess{baseUrl: "http://vega", httpClient: httpClient}
+			ctx := resourceReadTestContext(t)
+			if tc.proxied {
+				ctx = interfaces.WithProxyAccount(ctx, proxy)
+			}
+			httpClient.EXPECT().DeleteNoUnmarshal(gomock.Any(), tc.url, gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, headers map[string]string) (int, []byte, error) {
+					assert.Equal(t, "user-42", headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
+					if tc.proxied {
+						assert.Equal(t, proxy.ID, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+					} else {
+						assert.Empty(t, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+					}
+					return tc.status, nil, nil
+				})
+			err := access.CloseResourceDataCursor(ctx, "c/1", tc.proxied)
+			if tc.wantErr {
+				var dependencyErr *interfaces.DependencyError
+				require.ErrorAs(t, err, &dependencyErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

@@ -427,7 +427,7 @@ RETURN h AS source, 'HOME_RESULT' AS relationType,
 
 Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog. On the SQL execution path, Cypher reads the SQL source without a local index.
 
-When an object type is bound to a resource outside a SQL data source, such as a dataset or an OpenSearch index, or when a query reads object types from more than one data source, the query cannot become one SQL statement. It is read table by table through the resource data API and joined instead. Nothing changes for the caller; the path is chosen automatically.
+When an object type is bound to a resource outside a SQL data source, such as a dataset, an OpenSearch index or an HTTP API resource, or when a query reads object types from more than one data source, the query cannot become one SQL statement. It is read table by table through the resource data API and joined instead. Nothing changes for the caller; the path is chosen automatically.
 
 Only the basic forms are available there:
 
@@ -447,6 +447,7 @@ Only the basic forms are available there:
 - A form that is not available returns 400, naming what cannot be used. explain only compiles and cannot see where an object type's data lives, so this refusal comes when the query runs.
 - A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE or inline condition on it returns 400 `Unsupported` naming the property, before any data is read; returning it and filtering on other properties are unaffected, so to compare its values, return them and compare. A relation type whose key fields cannot be filtered on, common on API resources, is not refused: the object type at the other end is read whole, under its own conditions, and the rows are matched on the key here, which reads more data.
 - Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`, so narrow it with conditions.
+- An HTTP API resource is read in the pages its paging rule allows, none larger than its page maximum, or all at once when it has no paging rule. An API does not sort on request, so a query with ORDER BY reads every matching row, within the same limit, and sorts them here; with LIMIT and no ORDER BY, reading stops once SKIP + LIMIT rows are in. A resource whose data you may query but whose definition you may not view (`view_detail`) could be an API resource, so ORDER BY over it is applied the same way.
 - Only relation types join by key here. Two nodes connected only by an equality such as `a.code = b.code` are read in full, combined pairwise and then filtered, which easily exceeds the limit; use a relation type where there is one. explain gives no warning for this.
 
 ---
