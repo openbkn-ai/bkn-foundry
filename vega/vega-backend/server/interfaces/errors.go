@@ -42,6 +42,18 @@ func (e *QueryExecutionBudgetError) Error() string {
 }
 func (e *QueryExecutionBudgetError) Unwrap() error { return e.Cause }
 
+// ResourceQueryabilityError describes a resource state that prevents querying.
+type ResourceQueryabilityError struct {
+	MetadataUnavailable bool
+	detail              string
+}
+
+func NewResourceQueryabilityError(detail string, metadataUnavailable bool) *ResourceQueryabilityError {
+	return &ResourceQueryabilityError{MetadataUnavailable: metadataUnavailable, detail: detail}
+}
+
+func (e *ResourceQueryabilityError) Error() string { return e.detail }
+
 // SourceReadForbiddenError reports that a source account cannot read a resource.
 // Connectors return this error so callers can choose the appropriate response.
 type SourceReadForbiddenError struct{ Cause error }

@@ -404,19 +404,38 @@ func rawQueryUnknownColumn(status int, body []byte) bool {
 	return strings.HasPrefix(details, "query references an unknown column")
 }
 
-// rawQueryTemporalFormatError recognizes the public temporal format reason.
-func rawQueryTemporalFormatError(status int, body []byte) bool {
-	if status != http.StatusBadRequest {
-		return false
+// rawQueryParameterReason recognizes public Raw Query parameter reasons.
+func rawQueryParameterReason(status int, body []byte) interfaces.DependencyErrorKind {
+	if status != http.StatusBadRequest && status != http.StatusNotImplemented {
+		return ""
 	}
 	var refusal struct {
-		ErrorCode string `json:"error_code"`
-		Metadata  struct {
+		ErrorCode    string          `json:"error_code"`
+		ErrorDetails json.RawMessage `json:"error_details"`
+		Metadata     struct {
 			Reason interfaces.DependencyErrorKind `json:"reason"`
 		} `json:"metadata"`
 	}
-	return json.Unmarshal(body, &refusal) == nil && refusal.ErrorCode == "VegaBackend.Query.InvalidParameter" &&
-		refusal.Metadata.Reason == interfaces.DependencyInvalidTemporalFormat
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	switch {
+	case status == http.StatusBadRequest && refusal.ErrorCode == "VegaBackend.Query.InvalidParameter" &&
+		(refusal.Metadata.Reason == interfaces.DependencyInvalidTemporalFormat ||
+			refusal.Metadata.Reason == interfaces.DependencyUnsupportedViewSQLSource):
+		return refusal.Metadata.Reason
+	case status == http.StatusNotImplemented && refusal.ErrorCode == "VegaBackend.Query.MultiCatalogNotSupported" &&
+		refusal.Metadata.Reason == interfaces.DependencyUnsupportedViewSQLSource:
+		return refusal.Metadata.Reason
+	case status == http.StatusBadRequest && refusal.ErrorCode == "VegaBackend.LogicalView.DefinitionInvalid":
+		var details struct {
+			Reason interfaces.DependencyErrorKind `json:"reason"`
+		}
+		if json.Unmarshal(refusal.ErrorDetails, &details) == nil && details.Reason == interfaces.DependencyViewSourceFieldMismatch {
+			return details.Reason
+		}
+	}
+	return ""
 }
 
 // rawQueryTimedOut reports a raw query vega-backend gave up on at the
@@ -822,14 +841,16 @@ func (vba *vegaBackendAccess) RawQuery(ctx context.Context, req *interfaces.RawQ
 	}
 
 	if respCode != http.StatusOK {
-		kind := dependencyKindForStatus(respCode)
-		switch {
-		case rawQueryTemporalFormatError(respCode, respData):
-			kind = interfaces.DependencyInvalidTemporalFormat
-		case rawQuerySourceUnsupported(respCode, respData):
-			kind = interfaces.DependencyUnsupportedSource
-		case rawQueryUnknownColumn(respCode, respData):
-			kind = interfaces.DependencyUnknownColumn
+		kind := rawQueryParameterReason(respCode, respData)
+		if kind == "" {
+			switch {
+			case rawQuerySourceUnsupported(respCode, respData):
+				kind = interfaces.DependencyUnsupportedSource
+			case rawQueryUnknownColumn(respCode, respData):
+				kind = interfaces.DependencyUnknownColumn
+			default:
+				kind = dependencyKindForStatus(respCode)
+			}
 		}
 		if rawQueryTimedOut(req, kind, elapsed) {
 			kind = interfaces.DependencyTimeout

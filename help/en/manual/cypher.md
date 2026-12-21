@@ -425,6 +425,8 @@ RETURN h AS source, 'HOME_RESULT' AS relationType,
 
 ## 🗂️ Object types on datasets and indexes
 
+Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog. On the SQL execution path, Cypher reads the SQL source without a local index.
+
 When an object type is bound to a resource outside a SQL data source, such as a dataset, an OpenSearch index or an HTTP API resource, or when a query reads object types from more than one data source, the query cannot become one SQL statement. It is read table by table through the resource data API and joined instead. Nothing changes for the caller; the path is chosen automatically.
 
 Only the basic forms are available there:

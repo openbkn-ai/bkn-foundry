@@ -10,16 +10,13 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 	"uuid"
 
-	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
-	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
@@ -35,12 +32,6 @@ type cursorSessionManager struct {
 const defaultCursorMaxSessions = 1000
 const defaultCursorMaxSessionsPerAccount = 100
 const reclaimThreshold = 0.8
-
-var errCursorSessionLimitReached = errors.New("cursor session limit reached")
-var errCursorAccountLimitReached = errors.New("account cursor session limit reached")
-var errCursorSessionBusy = errors.New("cursor session is busy")
-var errCursorSessionNotFound = errors.New("cursor session not found")
-var errCursorSessionForbidden = errors.New("cursor session belongs to another account")
 
 var rawQueryCursorSessions = newCursorSessionManager(defaultCursorMaxSessions, defaultCursorMaxSessionsPerAccount)
 
@@ -325,11 +316,6 @@ func cursorOwner(ctx context.Context) interfaces.AccountInfo {
 	return interfaces.AccountInfo{ID: account.ID, Type: account.Type}
 }
 
-func cursorOwnerMismatch(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
-		WithErrorDetails("cursor does not belong to the current account")
-}
-
 // CloseCursorSession releases a cursor owned by the calling account.
 func CloseCursorSession(ctx context.Context, cursor string) error {
 	owner := cursorOwner(ctx)
@@ -347,11 +333,6 @@ func CloseCursorSession(ctx context.Context, cursor string) error {
 	default:
 		return err
 	}
-}
-
-func cursorInUseError(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorInUse).
-		WithErrorDetails("cursor is in use, please retry later")
 }
 
 func (m *cursorSessionManager) markPageSuccess(session *interfaces.CursorSession) {

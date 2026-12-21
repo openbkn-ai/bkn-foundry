@@ -27,7 +27,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query/query_error"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -35,6 +34,7 @@ import (
 const rawQueryTotalCountColumn = "_raw_query_total_count"
 
 type preparedSQLQuery struct {
+	catalogID        string
 	catalog          *interfaces.Catalog
 	resourceIDs      []string
 	builder          *sb.SelectBuilder
@@ -43,15 +43,6 @@ type preparedSQLQuery struct {
 	sourceValidator  interfaces.SQLQueryCursorValidator
 	// publicColumns maps a physical column name to its public field name; ambiguous names map to "".
 	publicColumns map[string]string
-}
-
-// nameUnknownColumn fills the public name of an unknown column reported by the source driver.
-// The physical name is only echoed through a public field name; unmapped names are omitted.
-func nameUnknownColumn(err error, publicColumns map[string]string) {
-	var invalid *interfaces.SourceQueryInvalidParameterError
-	if errors.As(err, &invalid) && invalid.Column == "" && invalid.DriverColumn != "" {
-		invalid.Column = publicColumns[invalid.DriverColumn]
-	}
 }
 
 type rawSQLBuildOptions struct {
@@ -168,7 +159,7 @@ func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, req *interf
 		warnings = directWarnings
 	}
 
-	prepared, err := rqs.prepareBoundSQL(ctx, req.Query, ids, nil, sources, warnings, req.CursorValidator)
+	prepared, err := rqs.prepareSQLWithBoundSources(ctx, req.Query, ids, nil, sources, warnings, req.CursorValidator, false)
 	if err != nil {
 		return nil, withRawQueryErrorResources(err, ids)
 	}
@@ -219,7 +210,7 @@ func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *i
 	prepared *preparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
 	session, err := rawQueryCursorSessions.create(
 		cursorOwner(ctx),
-		prepared.catalog.ID,
+		prepared.catalogID,
 		prepared.resourceIDs,
 		req.Paging.Limit,
 		req.Paging.KeepAliveSec,
@@ -311,11 +302,6 @@ func (rqs *rawQueryService) continueSQL(ctx context.Context, session *interfaces
 	}
 	result, err := rqs.executeSQLCursorPage(queryCtx, session, warnings)
 	return result, withRawQueryErrorResources(err, session.ResourceIDs)
-}
-
-func cursorCatalogChanged(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_ExecuteFailed).
-		WithErrorDetails("cursor catalog changed")
 }
 
 func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session *interfaces.CursorSession) (*interfaces.Catalog, []string, error) {
@@ -504,12 +490,8 @@ func (rqs *rawQueryService) queryResources(ctx context.Context, resourceIDs []st
 }
 
 func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resources []*interfaces.Resource) (*interfaces.Catalog, error) {
-	// Verify that every resource belongs to the same catalog.
-	catalogIDs := make(map[string]bool)
-	for _, r := range resources {
-		catalogIDs[r.CatalogID] = true
-	}
-	if len(catalogIDs) > 1 {
+	catalogID, err := sqlSourcesCatalogID(resources)
+	if err != nil {
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "VegaBackend.Validation.Detail.MultiCatalogJoinNotSupported", nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
@@ -517,14 +499,23 @@ func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resour
 		return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, verrors.VegaBackend_Query_MultiCatalogNotSupported).
 			WithErrorDetails(localizedText)
 	}
+	return rqs.loadQueryCatalog(ctx, catalogID)
+}
 
-	// Load the catalog.
-	var catalogID string
-	for id := range catalogIDs {
-		catalogID = id
-		break
+func sqlSourcesCatalogID(resources []*interfaces.Resource) (string, error) {
+	if len(resources) == 0 {
+		return "", nil
 	}
+	catalogID := resources[0].CatalogID
+	for _, source := range resources[1:] {
+		if source.CatalogID != catalogID {
+			return "", errSQLSourcesAcrossCatalogs
+		}
+	}
+	return catalogID, nil
+}
 
+func (rqs *rawQueryService) loadQueryCatalog(ctx context.Context, catalogID string) (*interfaces.Catalog, error) {
 	// Resource authorization covers the query. The internal catalog load still enforces its lifecycle.
 	catalog, err := rqs.cs.InternalGetByID(ctx, catalogID, true)
 	if err != nil {
@@ -549,8 +540,26 @@ func ensureCatalogEnabled(ctx context.Context, catalog *interfaces.Catalog) erro
 	return nil
 }
 
-// prepareBoundSQL validates and binds only the physical sources supplied by the caller.
-func (rqs *rawQueryService) prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
+func (rqs *rawQueryService) prepareSQLWithBoundSources(ctx context.Context, query *sb.SelectBuilder, ids []string,
+	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string,
+	validator interfaces.SQLQueryCursorValidator, viewSQL bool) (*preparedSQLQuery, error) {
+	prepared, err := prepareBoundSQL(ctx, query, ids, declared, sources, warnings, validator)
+	if err != nil {
+		return nil, boundSQLPreparationHTTPError(ctx, err, viewSQL)
+	}
+	catalog, err := rqs.loadQueryCatalog(ctx, prepared.catalogID)
+	if err != nil {
+		return nil, sqlSourceReadError(ctx, err)
+	}
+	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
+		return nil, sqlBuilderQueryForbidden(ctx)
+	}
+	prepared.catalog = catalog
+	return prepared, nil
+}
+
+// prepareBoundSQL validates and binds the declared physical sources before looking up their catalog.
+func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
 	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string,
 	validator interfaces.SQLQueryCursorValidator) (*preparedSQLQuery, error) {
 	if declared == nil {
@@ -560,18 +569,18 @@ func (rqs *rawQueryService) prepareBoundSQL(ctx context.Context, query *sb.Selec
 	for _, resource := range sources {
 		if resource == nil || resource.ID == "" || resource.Category != interfaces.ResourceCategoryTable ||
 			resource.SourceIdentifier == "" || seen[resource.ID] {
-			return nil, sqlBuilderQueryInvalid(ctx, "SQL execution received invalid physical sources")
+			return nil, invalidBoundSQLSourceError("SQL execution received invalid physical sources")
 		}
 		seen[resource.ID] = true
 		if resource.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-			return nil, sqlBuilderQueryForbidden(ctx)
+			return nil, errSQLSourceForbidden
 		}
-		if _, err := resourcelogic.EnsureResourceQueryable(ctx, resource); err != nil {
-			return nil, sqlSourceReadError(ctx, err)
+		if err := resourcelogic.CheckResourceQueryable(resource); err != nil {
+			return nil, err
 		}
 		if previous := declared[resource.ID]; previous != nil &&
 			(previous.UpdateTime != resource.UpdateTime || previous.CatalogID != resource.CatalogID || previous.SourceIdentifier != resource.SourceIdentifier) {
-			return nil, sqlBuilderCursorChanged(ctx)
+			return nil, errSQLSourceChanged
 		}
 		declared[resource.ID] = resource
 	}
@@ -580,7 +589,7 @@ func (rqs *rawQueryService) prepareBoundSQL(ctx context.Context, query *sb.Selec
 	for _, table := range sqlBuilderTables(query) {
 		resource := declared[table.ResourceID]
 		if resource == nil || resource.Category != interfaces.ResourceCategoryTable {
-			return nil, sqlBuilderQueryInvalid(ctx, "SQL query contains an undeclared physical source")
+			return nil, invalidBoundSQLSourceError("SQL query contains an undeclared physical source")
 		}
 		if _, exists := versions[resource.ID]; !exists {
 			physical = append(physical, resource)
@@ -589,18 +598,15 @@ func (rqs *rawQueryService) prepareBoundSQL(ctx context.Context, query *sb.Selec
 		bindSQLTableMetadata(table, resource)
 	}
 	if len(physical) == 0 {
-		return nil, sqlBuilderQueryInvalid(ctx, "SQL query requires a physical source")
+		return nil, invalidBoundSQLSourceError("SQL query requires a physical source")
 	}
-	catalog, err := rqs.catalogForQueryResources(ctx, physical)
+	catalogID, err := sqlSourcesCatalogID(physical)
 	if err != nil {
-		return nil, sqlSourceReadError(ctx, err)
-	}
-	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-		return nil, sqlBuilderQueryForbidden(ctx)
+		return nil, err
 	}
 
 	return &preparedSQLQuery{
-		catalog:          catalog,
+		catalogID:        catalogID,
 		resourceIDs:      ids,
 		builder:          query,
 		resourceVersions: versions,
@@ -790,40 +796,6 @@ func rawSQLCountQuery(query *sb.SelectBuilder, forResourceData bool) *sb.SelectB
 	).FromSelect(query, "_raw_query_total")
 }
 
-func sqlBuilderExecutionError(ctx context.Context, err error) error {
-	if errors.Is(err, interfaces.ErrQueryPageSessionExpired) {
-		return cursorNotFoundError(ctx)
-	}
-	var forbidden *interfaces.SourceReadForbiddenError
-	if errors.As(err, &forbidden) {
-		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Resource_SourceReadForbidden)
-	}
-	if httpErr := query_error.TemporalFormatHTTPError(ctx, err, verrors.VegaBackend_Query_InvalidParameter); httpErr != nil {
-		return httpErr
-	}
-	if detail, ok := interfaces.RequestSideQueryError(err); ok {
-		return sqlBuilderQueryInvalid(ctx, detail)
-	}
-	failure := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
-		WithErrorDetails("query execution failed")
-	var missing *interfaces.SourceRelationNotFoundError
-	if errors.As(err, &missing) {
-		// The public error hides the relation, and internal callers can recheck the source definition.
-		return errors.Join(failure, missing)
-	}
-	return failure
-}
-
-// sqlSourceReadError 保留扩展和元数据失败的公开错误契约，不暴露隐藏来源详情。
-func sqlSourceReadError(ctx context.Context, err error) error {
-	var failure *httperrors.HTTPError
-	if errors.As(err, &failure) {
-		return httperrors.NewHTTPError(ctx, failure.HTTPCode, failure.ErrorCode).
-			WithErrorDetails("SQL query source is unavailable")
-	}
-	return sqlBuilderExecutionError(ctx, err)
-}
-
 // invalidateSourceCursor 权限或来源变化终止结果集，读取前的临时服务错误允许重试。
 func invalidateSourceCursor(session *interfaces.CursorSession, err error) {
 	if session.QueryFormat != interfaces.QueryFormatSQL && session.ReadSession == nil {
@@ -865,13 +837,6 @@ func (rqs *rawQueryService) validateSQLBuilderCursor(ctx context.Context, sessio
 	return nil
 }
 
-func sqlBuilderCursorChanged(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_ExecuteFailed).WithErrorDetails("cursor source metadata changed; start a new query")
-}
-func sqlBuilderQueryInvalid(ctx context.Context, detail string) error {
-	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).WithErrorDetails(detail)
-}
-
 // sqlBuilderTables 按来源出现顺序遍历 ParseSQL 产出的表，包含集合查询分支、括号 JOIN 组和子查询。
 func sqlBuilderTables(node sb.SqlNode) []*sb.Table {
 	switch n := node.(type) {
@@ -896,8 +861,4 @@ func sqlBuilderTables(node sb.SqlNode) []*sb.Table {
 	default:
 		return nil
 	}
-}
-
-func sqlBuilderQueryForbidden(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
 }

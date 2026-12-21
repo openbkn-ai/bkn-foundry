@@ -1,3 +1,4 @@
+import os
 import time
 # import logging
 
@@ -98,7 +99,12 @@ def snow_id():
     return idx
 
 
-worker = IdWorker(1, 1, 0)
+# Distinct gateway instances sharing a metering store must use distinct IDs.
+worker = IdWorker(
+    int(os.getenv("MF_MODEL_SNOWFLAKE_DATACENTER_ID", "1")),
+    int(os.getenv("MF_MODEL_SNOWFLAKE_WORKER_ID", "1")),
+    0,
+)
 
 
 
