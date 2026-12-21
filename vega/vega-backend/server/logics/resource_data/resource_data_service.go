@@ -662,6 +662,11 @@ func apiResourceCursorRequest(ctx context.Context, res *interfaces.Resource,
 		}
 		request.Paging.Limit = int(rule.DefaultLimit)
 	}
+	// 游标的页长只是读取粒度，调用方按 next_cursor 读完全部数据；超过资源单页上限时按上限翻页，
+	// 不拒绝整个读取。单页读取的页长就是结果条数，超限仍由 API 扩展拒绝，避免悄悄少返回。
+	if rule.MaxLimit > 0 && int64(request.Paging.Limit) > rule.MaxLimit {
+		request.Paging.Limit = int(rule.MaxLimit)
+	}
 	return &request, nil
 }
 
