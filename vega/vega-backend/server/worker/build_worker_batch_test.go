@@ -1779,6 +1779,53 @@ func TestBuildLocalIndexSchemaAppliesTaskIndexConfigWithoutMutatingResourceSchem
 		assert.Nil(t, res.SchemaDefinition[0].Features[0].Config)
 		assert.Nil(t, res.SchemaDefinition[1].Features[0].Config)
 	})
+
+	for _, tc := range []struct {
+		name         string
+		schemaConfig map[string]any
+		taskAnalyzer string
+		wantConfig   map[string]any
+	}{
+		{
+			name:         "inherits analyzer without replacing other mapping settings",
+			schemaConfig: map[string]any{"search_analyzer": "standard"},
+			taskAnalyzer: " ik_max_word ",
+			wantConfig:   map[string]any{"analyzer": "ik_max_word", "search_analyzer": "standard"},
+		},
+		{
+			name:         "compares and writes normalized explicit analyzer",
+			schemaConfig: map[string]any{"analyzer": " standard ", "search_analyzer": "standard"},
+			taskAnalyzer: "standard",
+			wantConfig:   map[string]any{"analyzer": "standard", "search_analyzer": "standard"},
+		},
+		{
+			name:         "omits blank analyzer while retaining other mapping settings",
+			schemaConfig: map[string]any{"analyzer": " ", "search_analyzer": "standard"},
+			taskAnalyzer: "",
+			wantConfig:   map[string]any{"search_analyzer": "standard"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+				{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+					{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: tc.schemaConfig},
+				}},
+			}}
+			task := buildTaskWithFulltext("title", tc.taskAnalyzer)
+			sourceConfig := make(map[string]any, len(tc.schemaConfig))
+			for key, value := range tc.schemaConfig {
+				sourceConfig[key] = value
+			}
+
+			schema, err := buildLocalIndexSchema(task, res)
+			require.NoError(t, err)
+			require.Len(t, schema, 1)
+			require.Len(t, schema[0].Features, 1)
+			assert.Equal(t, tc.wantConfig, schema[0].Features[0].Config)
+			assert.Equal(t, sourceConfig, res.SchemaDefinition[0].Features[0].Config)
+			assert.Equal(t, tc.taskAnalyzer, task.IndexConfig.Features["title"].Fulltext.Analyzer)
+		})
+	}
 }
 
 func workerAccountFromCtx(ctx context.Context) (interfaces.AccountInfo, bool) {
