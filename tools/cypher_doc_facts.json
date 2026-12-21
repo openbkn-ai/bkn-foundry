@@ -17,6 +17,11 @@
       "en": "basic forms"
     },
     {
+      "name": "saved query and composite views on SQL tables can back objects or relationships",
+      "zh": "对象类和关系类.{0,35}同一 Catalog.{0,25}query 或 composite 逻辑视图",
+      "en": "object and relation types.{0,40}saved query or composite logical views.{0,60}in the same Catalog"
+    },
+    {
       "name": "explain does not see dataset-only refusals",
       "zh": "explain[^。]{0,60}照样通过",
       "en": "passes (?:explain|the plan)"

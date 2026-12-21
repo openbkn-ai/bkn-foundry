@@ -29,7 +29,7 @@ info:
     JOIN（含括号连接组）、UNION / UNION ALL、DISTINCT、分组、排序和 LIMIT/OFFSET，
     并由 Resource/Catalog 对应的目标连接器生成源端 SQL 及绑定参数。
 
-    Table 统一以 `Resource.schema_definition[].name` 为唯一公开字段名称，字段、来源别名和输出别名
+    Table 和逻辑视图统一以 `Resource.schema_definition[].name` 为唯一公开字段名称，字段、来源别名和输出别名
     精确区分大小写；不接受隐藏物理名称或源端大小写兼容。未知字段和大小写不符在访问连接器前返回安全 400。
     投影 `*` / `alias.*` 按公开 Schema 顺序展开，`COUNT(*)` 保持函数语义；空或缺失 Schema 不回退源端解析，
     但常量投影及 `COUNT(*)` 不需要字段。Table 的公开名称匹配后映射到物理列，结果仍保留公开名称。
@@ -134,7 +134,11 @@ paths:
         UNION / UNION ALL 按位置组合各分支，使用首分支列名；整体排序及分页作用于组合结果。
         分支局部排序与 LIMIT 使用括号限定；UNION DISTINCT 与 UNION 同义。全部分支必须通过资源权限与同物理 Catalog 校验。
 
-        SQL 可引用的逻辑视图仅限基于物理表的已保存衍生视图。来源表必须与该视图的 `catalog_id` 一致。
+        SQL 可引用已保存的 `derived`、`query` 和 `composite` 逻辑视图。视图的所有依赖须为具备 SQL 能力的物理表，
+        并与视图的 `catalog_id` 一致。整条语句的直接表和视图依赖须位于同一个物理 Catalog。
+        每处视图引用仅公开已发布的字段，保留其定义中的计算、过滤和集合语义。SQL 在源库执行，可以混合引用表和视图。
+        调用者须对直接引用的资源各自持有查询权限。视图内部依赖遵循视图的访问规则。
+        游标续页复核直接资源权限、视图定义和所有物理依赖，并继续使用首屏的源库读会话。
         首次执行发现跨目录来源时，返回 400 `VegaBackend.LogicalView.DefinitionInvalid`，
         `error_details.reason` 为 `source_catalog_mismatch`。续页复核发现跨目录来源时，
         终止游标会话并返回 409 `VegaBackend.Query.ExecuteFailed`。
@@ -193,6 +197,17 @@ paths:
                   paging:
                     mode: cursor
                     limit: 20
+              queryAndCompositeViews:
+                summary: 组合自定义查询视图与复合视图的公开结果
+                value:
+                  query_format: sql
+                  query: >-
+                    SELECT q.order_key, c.customer_key
+                    FROM {{saved_order_query}} q
+                    JOIN {{saved_order_customer_composite}} c ON q.order_key = c.order_key
+                  paging:
+                    mode: single
+                    limit: 20
       responses:
         "200":
           description: 查询成功
@@ -216,6 +231,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "501":
+          description: 整条 SQL 的物理来源跨目录。包含逻辑视图的 SQL 使用 `metadata.reason` 值 `unsupported_view_sql_source`。
+          content:
+            application/json:
+              schema:
+                $ref: "../_shared/errors.yaml#/components/schemas/Error"
 components:
   securitySchemes:
     OAuth2:
@@ -225,7 +246,7 @@ components:
       description: |
         请求参数 / 请求体非法。常见 errcode：
         - `VegaBackend.InvalidParameter.RequestBody`：body schema 不合法
-        - `VegaBackend.LogicalView.DefinitionInvalid`：首次执行时发现已保存的衍生视图定义失效，来源跨目录时 `error_details.reason` 为 `source_catalog_mismatch`
+        - `VegaBackend.LogicalView.DefinitionInvalid`：首次执行时发现已保存的视图定义失效，来源跨目录时 `error_details.reason` 为 `source_catalog_mismatch`
         - `VegaBackend.Query.InvalidParameter`：`query_format` 或 paging 参数非法，
           SQL 引用不存在或大小写不符的公开字段、歧义字段、重复来源别名、越界位置引用，函数参数或分组用法非法，
           或 SQL 违反只读策略。公开字段绑定识别到未知字段时，`error_details` 为
@@ -234,6 +255,7 @@ components:
           能唯一对应一个公开字段则带上该公开字段名，否则为不带列名的 `query references an unknown column`
           （只在 SQL 查询首次执行时对应；游标翻页等路径不带列名）。
           连接器明确识别到源库拒绝日期格式或精度时，`metadata.reason` 为 `invalid_temporal_format`。
+          逻辑视图来源类型不支持 SQL 时，`metadata.reason` 为 `unsupported_view_sql_source`。
           其他连接器明确归类的参数错误固定为 `invalid source query parameter`。
           这些错误均不包含数据库驱动原文。
           违反只读策略时固定为 `raw query rejected by read-only policy`
@@ -278,7 +300,7 @@ components:
         - `VegaBackend.Resource.MetadataUnavailable`：其他可查询状态下 Resource 的 `last_discover_status=missing`，或 `schema_definition` 为空
         - `VegaBackend.Query.CursorInUse`：cursor 正在续页，当前请求可稍后重试
         - `VegaBackend.Query.CursorResourceChanged`：cursor 绑定的 Resource 或 Resource 版本已变化
-        - `VegaBackend.Query.ExecuteFailed`：cursor 所用的 Catalog 或来源元数据已变化，或续页发现衍生视图的来源表跨目录。需重新发起查询
+        - `VegaBackend.Query.ExecuteFailed`：cursor 所用的 Catalog、视图定义或来源元数据已变化，或续页发现视图的来源表跨目录。需重新发起查询
 
         Resource 条件同时出现时，判断优先级为 `disabled`、`stale`、`missing`、空 schema。
       content:

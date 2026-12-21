@@ -1346,15 +1346,27 @@ func executionError(ctx context.Context, err error) error {
 		// value or a form the source will not take, such as a string compared
 		// with a date column, and is not blamed on the mappings (openbkn-ee#1702).
 		key := "BknBackend.Cypher.InvalidParameter.Detail.StatementRejected"
-		if statementErr.Kind == interfaces.DependencyUnknownColumn {
+		var reason interfaces.DependencyErrorKind
+		switch statementErr.Kind {
+		case interfaces.DependencyUnknownColumn:
 			key = "BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing"
+		case interfaces.DependencyUnsupportedViewSQLSource:
+			key = "BknBackend.Cypher.InvalidParameter.Detail.UnsupportedViewSQLSource"
+			reason = statementErr.Kind
+		case interfaces.DependencyViewSourceFieldMismatch:
+			key = "BknBackend.Cypher.InvalidParameter.Detail.ViewSourceFieldMismatch"
+			reason = statementErr.Kind
 		}
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), key, nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+		failure := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
 			WithErrorDetails(localizedText)
+		if reason != "" {
+			return failure.WithMetadata(map[string]any{"reason": string(reason)})
+		}
+		return failure
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed)
 }
@@ -1377,7 +1389,8 @@ func conditionRejected(err error) bool {
 func statementRejection(err error) *interfaces.DependencyError {
 	var dependencyErr *interfaces.DependencyError
 	if errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
-		dependencyErr.Operation == "raw_query" && dependencyErr.HTTPStatus == http.StatusBadRequest &&
+		dependencyErr.Operation == "raw_query" &&
+		(dependencyErr.HTTPStatus == http.StatusBadRequest || dependencyErr.Kind == interfaces.DependencyUnsupportedViewSQLSource) &&
 		dependencyErr.Kind != interfaces.DependencyUnsupportedSource {
 		return dependencyErr
 	}
