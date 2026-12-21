@@ -518,6 +518,15 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 
 	var rows []map[string]any
 	resourceID := e.plan.Tables[table].ResourceID
+	// open is the cursor to pages not read yet. However the read stops before
+	// its last page (enough rows, the read budget, a failure, a cancellation),
+	// the cursor is released rather than left open until it expires.
+	var open string
+	defer func() {
+		if open != "" {
+			e.releaseCursor(ctx, open)
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -536,23 +545,26 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 			}
 			return nil, err
 		}
+		// The page read took the cursor it continued; the one it returns, if
+		// any, is the cursor now open.
+		open = ""
+		if response.Paging != nil && response.Paging.NextCursor != nil {
+			open = *response.Paging.NextCursor
+		}
 		if e.rowsRead.Add(int64(len(response.Entries))) > int64(e.limits.maxRows) {
 			return nil, &ReadBudgetError{Limit: e.limits.maxRows}
 		}
 		rows = append(rows, response.Entries...)
-		if (e.window != nil && !e.window.follow) || len(response.Entries) == 0 || response.Paging == nil ||
-			response.Paging.NextCursor == nil || *response.Paging.NextCursor == "" {
+		if (e.window != nil && !e.window.follow) || len(response.Entries) == 0 || open == "" {
 			return rows, nil
 		}
-		next := *response.Paging.NextCursor
 		if e.window != nil && len(rows) >= e.window.limit {
-			e.releaseCursor(ctx, next)
 			return rows, nil
 		}
 		// A continuation carries the cursor alone; vega-backend refuses
 		// anything else beside it.
 		params = &interfaces.ResourceDataQueryParams{
-			Paging: interfaces.ResourceDataPagingRequest{Cursor: next},
+			Paging: interfaces.ResourceDataPagingRequest{Cursor: open},
 		}
 	}
 }
@@ -1124,6 +1136,13 @@ func (e *bindJoinExecutor) readWindowFor(defaultLimit int64) *readWindow {
 	}
 	if _, isAPI := e.apiSource(0); isAPI {
 		return e.apiWindow(int(limit))
+	}
+	// A resource whose definition could not be read may be an HTTP API
+	// resource, which returns rows in its own order whatever sort it is
+	// asked for, and a page of a few rows cannot show whether it did. So its
+	// rows are read and sorted here, as an API resource's are.
+	if len(plan.OrderBy) > 0 && e.sourceUnknown(0) {
+		return nil
 	}
 
 	var sortParams []*interfaces.SortParams

@@ -6,6 +6,7 @@ package cypher
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"testing"
@@ -281,4 +282,102 @@ func TestBindJoinExecutorReadsAPIResourcesByTheirOwnRules(t *testing.T) {
 	if want := []map[string]any{{"id": "o-3"}, {"id": "o-2"}}; !reflect.DeepEqual(result.Entries, want) {
 		t.Fatalf("entries = %v, want %v", result.Entries, want)
 	}
+}
+
+// hiddenAPIVega is apiVega for a caller who may read the resources' data but
+// not their definitions: query_data without view_detail.
+type hiddenAPIVega struct {
+	*apiVega
+	hidden map[string]bool
+}
+
+func (v *hiddenAPIVega) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
+	account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	if !isProxyReq && v.hidden[account.ID] {
+		return nil, interfaces.NewDependencyError("vega", "resource", interfaces.DependencyForbidden, http.StatusForbidden)
+	}
+	return v.apiVega.GetResourcesByIDs(ctx, ids, isProxyReq)
+}
+
+// A caller who may read a resource's data but not its definition leaves the
+// executor unable to tell an HTTP API resource from a table. An API ignores the
+// sort it is asked for, so the executor does not rely on one: it reads the rows
+// and orders them itself, and a Top N is the right N.
+func TestQueryOutsideSQLSortsRowsWhoseSourceItCannotSee(t *testing.T) {
+	caller, _ := callerContext().Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+	for query, want := range map[string][]map[string]any{
+		"MATCH (o:Order) RETURN o.id AS id ORDER BY id DESC LIMIT 1":       {{"id": "o-3"}},
+		"MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount DESC LIMIT 1": {{"id": "o-2"}},
+	} {
+		vega := newAPIVega(nil)
+		// The API takes any page size, so only its order is at issue.
+		vega.api.apis["res_order"] = fakeAPI{pageLimit: defaultBindJoinLimits.pageSize}
+		service := apiService(vega, nil)
+		service.vba = &hiddenAPIVega{apiVega: vega, hidden: map[string]bool{caller.ID: true}}
+		result, err := service.Query(callerContext(), interfaces.CypherQuery{
+			KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: query})
+		if err != nil {
+			t.Errorf("%s: %v", query, err)
+			continue
+		}
+		if !reflect.DeepEqual(result.Entries, want) {
+			t.Errorf("%s: entries = %v, want %v", query, result.Entries, want)
+		}
+		for _, read := range vega.api.readsOf("res_order") {
+			if read.Paging.Mode == interfaces.VEGA_PAGING_MODE_SINGLE {
+				t.Errorf("%s: relied on one sorted page %+v", query, read.Paging)
+			}
+		}
+	}
+}
+
+// A read that stops before its cursor's last page releases the cursor, however
+// it stops: with enough rows, past the read budget, or cancelled. The release
+// outlives the query's own context, which a cancelled read has already ended.
+func TestBindJoinReleasesTheCursorOfAReadThatStopsEarly(t *testing.T) {
+	read := func(t *testing.T, limits bindJoinLimits, cancelAfter int) (*fakeDataAPI, []string, error) {
+		t.Helper()
+		data := newFakeDataAPI(bindJoinData())
+		plan, schema := compileBindJoin(t, "MATCH (o:Order) RETURN count(*) AS n", nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		reads := 0
+		reader := func(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+			response, err := data.read(ctx, resourceID, params)
+			if reads++; reads == cancelAfter {
+				cancel()
+			}
+			return response, err
+		}
+		var releasedLive []string
+		closer := func(ctx context.Context, cursor string) {
+			if ctx.Err() == nil {
+				releasedLive = append(releasedLive, cursor)
+			}
+			data.close(ctx, cursor)
+		}
+		_, _, err := runBindJoin(ctx, plan, schema, reader, closer, limits, interfaces.CYPHER_DEFAULT_LIMIT)
+		return data, releasedLive, err
+	}
+
+	t.Run("read budget", func(t *testing.T) {
+		data, released, err := read(t, bindJoinLimits{batchSize: 10, pageSize: 1, maxRows: 2, workers: 1}, 0)
+		var budget *ReadBudgetError
+		if !errors.As(err, &budget) {
+			t.Fatalf("err = %v, want the read budget", err)
+		}
+		if len(data.pending) != 0 || len(released) != 1 {
+			t.Fatalf("cursors left open: %v, released: %v", data.pending, released)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		data, released, err := read(t, bindJoinLimits{batchSize: 10, pageSize: 1, maxRows: 100, workers: 1}, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want the cancellation", err)
+		}
+		if len(data.pending) != 0 || len(released) != 1 {
+			t.Fatalf("cursors left open: %v, released while the context was live: %v", data.pending, released)
+		}
+	})
 }
