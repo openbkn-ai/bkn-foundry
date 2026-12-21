@@ -15,12 +15,12 @@ from app.core import builtin_tools, context_loader
 from app.core.checkpoint import open_checkpointer
 from app.core.first_call_thinking import FirstCallThinking
 from app.core.llm import build_chat_model, current_thinking_mode
-from app.core.structured import StructuredOutputError, structured_extract_with_path
+from app.core.structured import structured_extract_with_path
 from app.core.prompt import resolve_prompt
 from app.core.agent_settings import instruction_block, shared_limits
 from app.core.context_budget import context_middleware
 from app.core.tool_budget import budget_instruction, budget_middleware
-from app.core.public_chat import NoAnswer, PublicChat, classify_failure
+from app.core.public_chat import NoAnswer, PublicChat
 from app.extension import load_skills
 from app.core.tools import apply_tool_call_cap, instrument_tool_calls, load_tools
 from app.commons.i18n import build_error_content
@@ -481,11 +481,7 @@ async def stream_chat(
                     except Exception as e:  # Errors must be sent explicitly onto the stream, never swallowed
                         if public:
                             logger.exception("public execution %s failed", public.run_id)
-                            code, upstream = (
-                                ("BknAgent.MetricDesign.ProposalInvalid", None)
-                                if system_extension and isinstance(e, StructuredOutputError)
-                                else classify_failure(e)
-                            )
+                            code, upstream = public.failure(e)
                             yield _sse("error", {**_stream_error(code), "upstream": upstream})
                         else:
                             yield _sse("error", _stream_error("BknAgent.Chat.Failed", detail=str(e)))

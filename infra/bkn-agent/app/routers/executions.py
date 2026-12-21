@@ -439,6 +439,8 @@ async def _execute_impl(
         else None
     )
     public.builtin_run = run
+    if structured:
+        public.invalid_code = structured.invalid_code
 
     async def events():
         _active[run_id] = asyncio.current_task()
