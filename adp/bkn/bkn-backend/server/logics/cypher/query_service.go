@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/relation_type"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 )
 
 // MaxQueryLength bounds the submitted text. Parsing is linear, but an
@@ -100,6 +103,9 @@ type compiledQuery struct {
 	schema            *Schema
 	traceDescriptor   json.RawMessage
 	permissionImpacts []interfaces.CypherPermissionImpact
+	// masked are the returned columns whose values are masked before the
+	// result is returned; see authorizeProperties.
+	masked []maskedColumn
 }
 
 // Query compiles a Cypher query against one knowledge network and runs the
@@ -114,8 +120,11 @@ type compiledQuery struct {
 // its parent network. The other is the caller's level on every property the
 // query names. A property at none does not exist for them, and is reported as
 // unknown the way a property outside the model is. A compiled statement reads
-// columns as they are and nothing masks them, so a property they may see only
-// masked or as schema is refused by name rather than read; only full is read.
+// columns as they are, so a property they may see only as schema is refused by
+// name rather than read, and so is one they may see only masked, unless the
+// query does nothing with it but return it: its values are then masked with
+// the property's rule before the result leaves here. Every other use needs
+// full.
 //
 // Past that the caller needs nothing on the vega resources behind those
 // concepts. The statement goes to vega-backend's ordinary raw query route
@@ -183,6 +192,9 @@ func (s *cypherQueryService) Query(ctx context.Context, query interfaces.CypherQ
 	}
 	if err := decimalColumnsAsNumbers(result.Columns, result.Entries); err != nil {
 		return nil, executionError(ctx, err)
+	}
+	if err := maskResult(ctx, query.KNID, compiled, result); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -542,17 +554,27 @@ func (s *cypherQueryService) objectTypeLevels(ctx context.Context, knID string, 
 	return levels, nil
 }
 
-// authorizeProperties requires full access to every property the query names.
+// authorizeProperties requires full access to every property the query names,
+// with one exception: a property the caller may see only masked can be
+// returned as it is, its values masked with the property's rule, when the
+// query does nothing else with it (see maskableReturns) and the rule is
+// usable. Its columns are then recorded on the compiled query to be masked,
+// and it is listed among the permission impacts of the answer, so an agent can
+// say that the values are masked and how to ask for more.
 //
 // It applies to every caller, whichever identity the statement then runs
 // under: a grant on the resource says nothing about the level the model gives
 // each property. The levels are the ones loaded before the query was bound,
-// so this asks bkn-safe nothing new. A masked or schema property is refused by
-// name, the way the query wrote it, by object type and property; the caller
-// may know it exists, while the column behind it is no more theirs to learn
-// than the table is. A property at none was already reported as unknown.
+// so this asks bkn-safe nothing new. Any other masked or schema property is
+// refused by name, the way the query wrote it, by object type and property;
+// the caller may know it exists, while the column behind it is no more theirs
+// to learn than the table is. A property at none was already reported as
+// unknown.
 func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID string, compiled *compiledQuery) error {
 	plan := compiled.plan
+	maskable := maskableReturns(compiled)
+	var masked []maskedColumn
+	maskedByObjectType := map[string][]string{}
 	byObjectType := map[string][]string{}
 	seen := make(map[PlanProperty]bool, len(plan.Properties))
 	for _, property := range plan.Properties {
@@ -594,6 +616,23 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 				// that ever change, the answer must still be the unknown one.
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
 					WithErrorDetails(compiled.schema.unknownProperty(objectType, property).Error())
+			case interfaces.PROPERTY_ACCESS_MASKED:
+				aliases, returnedOnly := maskable[PlanProperty{ObjectTypeID: objectTypeID, Property: property}]
+				dataProperty := dataPropertyNamed(objectType, property)
+				var rule *maskrule.Rule
+				if returnedOnly {
+					rule = usableMaskRule(knID, objectTypeID, dataProperty)
+				}
+				if rule != nil {
+					for _, alias := range aliases {
+						masked = append(masked, maskedColumn{alias: alias, objectTypeID: objectTypeID,
+							property: property, propertyType: dataProperty.Type, rule: rule})
+					}
+					maskedByObjectType[objectTypeID] = append(maskedByObjectType[objectTypeID], property)
+					break
+				}
+				denied = append(denied, objectTypeID+"."+property)
+				deniedProperties = append(deniedProperties, property)
 			default:
 				// Masked, schema, or a property bkn-safe gave no level for.
 				denied = append(denied, objectTypeID+"."+property)
@@ -608,6 +647,8 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 		}
 	}
 	if len(denied) == 0 {
+		compiled.masked = masked
+		compiled.permissionImpacts = withMaskedProperties(compiled.permissionImpacts, maskedByObjectType)
 		return nil
 	}
 	impactObjectTypeIDs := make([]string, 0, len(impactByObjectType))
@@ -627,6 +668,32 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 	return httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_Cypher_PropertyForbidden).
 		WithErrorDetails(localizedText).
 		WithMetadata(map[string]any{"permission_impacts": impacts})
+}
+
+// withMaskedProperties adds to the permission impacts of a query that runs the
+// properties it returns masked, by object type, beside any row filter already
+// listed there. The impacts stay sorted by object type.
+func withMaskedProperties(impacts []interfaces.CypherPermissionImpact,
+	maskedByObjectType map[string][]string) []interfaces.CypherPermissionImpact {
+	if len(maskedByObjectType) == 0 {
+		return impacts
+	}
+	byObjectType := make(map[string]interfaces.CypherPermissionImpact, len(impacts)+len(maskedByObjectType))
+	for _, impact := range impacts {
+		byObjectType[impact.ObjectTypeID] = impact
+	}
+	for objectTypeID, properties := range maskedByObjectType {
+		impact := byObjectType[objectTypeID]
+		impact.ObjectTypeID = objectTypeID
+		impact.Properties = append(slices.Clone(impact.Properties), properties...)
+		byObjectType[objectTypeID] = impact
+	}
+	objectTypeIDs := slices.Sorted(maps.Keys(byObjectType))
+	merged := make([]interfaces.CypherPermissionImpact, 0, len(objectTypeIDs))
+	for _, objectTypeID := range objectTypeIDs {
+		merged = append(merged, byObjectType[objectTypeID])
+	}
+	return merged
 }
 
 func rowFilterPermissionImpacts(objectTypeIDs []string) []interfaces.CypherPermissionImpact {

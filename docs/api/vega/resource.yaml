@@ -612,7 +612,8 @@ paths:
           409 `VegaBackend.LogicalView.SchemaMismatch`。若推导期间物理来源或 SELECT 引用的源字段发生变化，
           返回 409 `VegaBackend.Resource.UpdateConflict`。校验失败或发生冲突时保留上次保存的定义。
         - 只有 API 资源使用 `api_definition` 和 `api_validation`，只有逻辑视图使用 `logical_view_definition`。
-          API 资源与逻辑视图均忽略 `index_config`。
+          API 资源、自定义 SQL 查询视图和复合视图支持 `index_config`，不支持配置增量字段。
+          派生视图忽略 `index_config` 并使用来源资源的索引。
         - 更新 Dataset 时，省略 `schema_definition` 或传 null 会保留已存字段。显式提交空数组返回 400。
         - Dataset 已有文档时，不允许通过普通更新改变字段、Feature、embedding 模型或其他索引
           结构；请求返回 409，需通过显式重建流程处理历史数据。
@@ -998,6 +999,10 @@ components:
           description: |
             `feature_type=keyword` 时，`ignore_above` 必须是 1–8191 的整数；省略时继承
             `index_config.default_keyword_ignore_above`，资源默认值为 256。
+            构建托管本地索引时，`feature_type=fulltext` 可通过 `analyzer` 指定字段分词器，
+            省略时继承 `index_config.default_fulltext_analyzer`。两处均省略时，Vega 省略 mapping 的
+            `analyzer`，由 OpenSearch 使用索引默认分词器。索引未设置 `analysis.analyzer.default`
+            时使用 `standard`。
             特性配置。`feature_type=vector` 时，`embedding_model` 为模型管理服务中的
             embedding `model_id`；省略时继承 `index_config.default_embedding_model`。服务端在
             创建/更新时查询模型登记信息并写入只读 `dimension`，调用方不应指定它。
@@ -1682,6 +1687,9 @@ components:
           items:
             type: string
         default_fulltext_analyzer:
+          description: |
+            可省略。构建托管本地索引时，字段级 `config.analyzer` 优先，字段未指定分词器时才用此值。
+            服务端按当前环境校验非空的有效分词器。Dataset 物理 mapping 只使用字段级分词器配置。
           type: string
         default_embedding_model:
           description: 默认 embedding 模型的 `model_id`；vector feature 未设置 `config.embedding_model` 时使用。

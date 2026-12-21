@@ -39,33 +39,43 @@ func (e *UnfilterableConditionError) Error() string {
 }
 
 // sourceFacts is what the resources a plan reads say about reading them through
-// the resource data API: the columns they cannot filter on, and which of them are
-// HTTP API resources and how those page.
+// the resource data API: the columns they cannot filter on, which of them are
+// HTTP API resources and how those page, and which could not be looked up.
 type sourceFacts struct {
 	unfilterable map[string]map[string]bool
 	api          map[string]apiSource
+	// unknown lists the resources whose definitions could not be read, so
+	// whether each is an HTTP API resource is not known.
+	unknown map[string]bool
 }
 
 // sourceFacts looks up the resources a plan reads, as the identity that will read
-// them. A lookup that fails leaves the facts out: the data source still refuses a
-// condition it cannot filter on, as a parameter error, and an API resource's
-// cursor still pages within its paging rule.
+// them. Reading a definition takes view_detail, and reading data query_data, so
+// a caller may hold the second alone. A resource that cannot be looked up is
+// listed as unknown: the data source still refuses a condition it cannot filter
+// on, as a parameter error, but whether it applies a sort is not known, so the
+// executor sorts its rows itself (readWindowFor).
 func (s *cypherQueryService) sourceFacts(ctx context.Context, plan *Plan, isProxyReq bool) sourceFacts {
 	ids := planResourceIDs(plan)
 	if len(ids) == 0 {
 		return sourceFacts{}
 	}
+	unknown := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		unknown[id] = true
+	}
 	resources, err := s.vba.GetResourcesByIDs(ctx, ids, isProxyReq)
 	if err != nil {
-		logger.Infof("Cypher could not read the definitions of %d resources it reads: %s",
+		logger.Infof("Cypher could not read the definitions of %d resources it reads, so it sorts their rows itself: %s",
 			len(ids), common.SafeErrorSummary(err))
-		return sourceFacts{}
+		return sourceFacts{unknown: unknown}
 	}
-	facts := sourceFacts{unfilterable: map[string]map[string]bool{}, api: map[string]apiSource{}}
+	facts := sourceFacts{unfilterable: map[string]map[string]bool{}, api: map[string]apiSource{}, unknown: unknown}
 	for _, resource := range resources {
 		if resource == nil {
 			continue
 		}
+		delete(unknown, resource.ID)
 		if resource.Category == interfaces.ResourceCategoryAPI {
 			facts.api[resource.ID] = apiSourceOf(resource)
 		}
@@ -85,12 +95,13 @@ func (s *cypherQueryService) sourceFacts(ctx context.Context, plan *Plan, isProx
 // withSources is the schema a query read through the resource data API runs
 // with. It is a copy: the compiled query's schema is not changed.
 func (s *Schema) withSources(facts sourceFacts) *Schema {
-	if s == nil || (len(facts.unfilterable) == 0 && len(facts.api) == 0) {
+	if s == nil || (len(facts.unfilterable) == 0 && len(facts.api) == 0 && len(facts.unknown) == 0) {
 		return s
 	}
 	copied := *s
 	copied.unfilterable = facts.unfilterable
 	copied.apiSources = facts.api
+	copied.unknownSources = facts.unknown
 	return &copied
 }
 
