@@ -71,7 +71,7 @@ func TestActionParameterKeepsAnExplicitEmptyValueInJSONV2(t *testing.T) {
 	}
 }
 
-// Regression for openbkn-ai/openbkn-ee#1886: a constant of a recognition target keeps an empty
+// Regression: a constant of a recognition target keeps an empty
 // list or an empty string through a save and read-back, and only a missing value stays missing.
 func TestActionTargetParameterKeepsAnExplicitEmptyValueInJSONV2(t *testing.T) {
 	cases := []struct {
