@@ -18,14 +18,14 @@ import (
 // A resource can keep a field readable while refusing a condition on it: vega-backend's
 // filterable switch, false by default for JSON. The resource data API then rejects the
 // whole read, which reached the caller as a failed query with no reason (#3365). The
-// bind-join executor checks the conditions it pushes against the resources' own schemas
-// first, and refuses the statement naming the property.
+// bind-join executor checks every condition that reads one node alone against the
+// resources' own schemas first, and refuses the statement naming the property, whether
+// the condition would be pushed or evaluated here (openbkn-ee#1839).
 //
-// Only a condition on the field itself is checked. The executor pushes comparisons
-// (==, !=, in, like, prefix, null), and vega-backend checks those against the field,
-// except on a dataset's text field with a keyword subfield in its queryable local
-// index, which serves them instead (logics.VegaPropertyRefusesConditions). A condition kept as a
-// residual is evaluated here and never reaches the data source.
+// A field refuses conditions when vega-backend would check a pushed comparison
+// (==, !=, in, like, prefix, null) against it and refuse it, which it does except on a
+// dataset's text field with a keyword subfield in its queryable local index, which
+// serves them instead (logics.VegaPropertyRefusesConditions).
 
 // UnfilterableConditionError is a statement whose condition names a property the
 // resource that stores it cannot filter on.
@@ -122,9 +122,20 @@ func (e *bindJoinExecutor) keyUnfilterable(next int, sides []joinSide) bool {
 	return false
 }
 
-// checkFilterable refuses a condition the executor would push to a table whose
-// resource cannot filter on one of the columns it names.
-func (e *bindJoinExecutor) checkFilterable(table int, predicate PlanPredicate) error {
+// checkFilterable refuses a condition that reads one table alone, whose resource
+// cannot filter on a column it names. It does so whether or not the condition
+// could be handed to the data source: a suffix, a date, a sum or two columns of
+// the same row are evaluated here, but only after the table is read whole,
+// which is what the refusal spares, and one rule for every operator is one the
+// caller can follow. A condition that reads more than one table is evaluated
+// here after they are all read, whatever their resources filter on, so it is
+// not refused; among them is the one a pattern adds so that two hops are not
+// the same relationship.
+func (e *bindJoinExecutor) checkFilterable(tables []int, predicate PlanPredicate) error {
+	if len(tables) != 1 {
+		return nil
+	}
+	table := tables[0]
 	if e.schema == nil || len(e.schema.unfilterable) == 0 || table < 0 || table >= len(e.plan.Tables) {
 		return nil
 	}

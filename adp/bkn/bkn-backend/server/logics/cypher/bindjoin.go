@@ -206,11 +206,11 @@ func (e *bindJoinExecutor) prepare() error {
 	for _, term := range terms {
 		tables := predicateTables(term)
 		walkPredicateColumns(term, need)
+		if err := e.checkFilterable(tables, term); err != nil {
+			return err
+		}
 		if len(tables) == 1 && !e.plan.Tables[tables[0]].Optional {
 			if pushed, ok := pushFilter(term, e.dates); ok {
-				if err := e.checkFilterable(tables[0], term); err != nil {
-					return err
-				}
 				e.filters[tables[0]] = append(e.filters[tables[0]], pushed)
 				continue
 			}
@@ -234,13 +234,16 @@ func (e *bindJoinExecutor) prepare() error {
 			for _, term := range conjuncts(condition) {
 				tables := predicateTables(term)
 				walkPredicateColumns(term, need)
+				// A condition on the anchor alone is refused too, though it
+				// narrows no read: one rule for every condition the caller
+				// writes is one the caller can follow.
+				if err := e.checkFilterable(tables, term); err != nil {
+					return err
+				}
 				// A condition on the attached table alone narrows the rows it
 				// can attach, which is exactly what reading it filtered does.
 				if len(tables) == 1 && tables[0] == join.OptionalTable {
 					if pushed, ok := pushFilter(term, e.dates); ok {
-						if err := e.checkFilterable(join.OptionalTable, term); err != nil {
-							return err
-						}
 						e.filters[join.OptionalTable] = append(e.filters[join.OptionalTable], pushed)
 						continue
 					}
@@ -982,7 +985,12 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		return nil, nil, fmt.Errorf("the bind-join executor does not run this query; the SQL path does")
 	}
 	if plan.Limit != nil && *plan.Limit == 0 {
-		// LIMIT 0 keeps no row, whatever the rows are, so none is read.
+		// LIMIT 0 keeps no row, whatever the rows are, so none is read. A
+		// statement the executor refuses before reading is refused all the
+		// same, as it is with any other LIMIT.
+		if err := checkConditions(plan, schema); err != nil {
+			return nil, nil, err
+		}
 		entries, _, err := finishRows(plan, nil, defaultLimit, false, newDateEvaluation(plan, schema))
 		if err != nil {
 			return nil, nil, err
@@ -1020,6 +1028,43 @@ func runBindJoin(ctx context.Context, plan *Plan, schema *Schema, read dataReade
 		return nil, nil, err
 	}
 	return bindJoinColumns(plan, schema, entries), entries, nil
+}
+
+// checkConditions refuses, without reading anything, what running plan would
+// refuse before its first read: a condition on a property its resource cannot
+// filter on (checkFilterable). It looks at the plans runBindJoin runs: each
+// branch of a branched plan, the stage of each semi-join, and the plan itself.
+func checkConditions(plan *Plan, schema *Schema) error {
+	if len(plan.Branches) > 0 {
+		for _, branch := range plan.Branches {
+			if err := checkConditions(branch.Plan, schema); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var stages []*Plan
+	var walk func(PlanPredicate)
+	walk = func(predicate PlanPredicate) {
+		switch node := predicate.(type) {
+		case PlanSemiJoin:
+			stages = append(stages, node.Sub)
+		case PlanLogical:
+			for _, operand := range node.Operands {
+				walk(operand)
+			}
+		case PlanNegation:
+			walk(node.Operand)
+		}
+	}
+	walk(plan.Where)
+	for _, stage := range stages {
+		if err := checkConditions(stage, schema); err != nil {
+			return err
+		}
+	}
+	_, err := newBindJoinExecutor(throughBackings(plan), schema, nil, nil, defaultBindJoinLimits)
+	return err
 }
 
 // runBranches matches the pattern of a branched plan: each branch as a query

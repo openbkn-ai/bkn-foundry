@@ -373,8 +373,11 @@ components:
             MATCH; in OPTIONAL MATCH it is refused with 400 naming the relation type. A
             property its resource can return but not filter on (filterable false on the
             object type's data property, the default for a JSON field) may be returned, but a
-            WHERE or inline condition on it is refused with 400 naming the property, before
-            any data is read. A relation whose key fields cannot be filtered on, as on most
+            WHERE, inline or OPTIONAL MATCH condition on it that reads that node alone is
+            refused with 400 naming the property, before any data is read, whatever its
+            operator (ENDS WITH, a date, arithmetic and a comparison with another property
+            of the same node included); one that also reads another node is evaluated after
+            the read and is not refused. A relation whose key fields cannot be filtered on, as on most
             API resources, is not refused: the other end is read whole under its own
             conditions and matched on the key after the read. An HTTP API resource is read in
             the pages its paging rule allows, or all at once without one; as an API does not
