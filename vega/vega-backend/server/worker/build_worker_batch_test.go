@@ -1987,8 +1987,8 @@ func testFullResourceBuild(t *testing.T) {
 				return interfaces.BuildTaskStatusRunning, nil
 			}).MinTimes(1)
 			first, second := map[string]any{"id": int64(1), "line": "a"}, map[string]any{"id": int64(1), "line": "b"}
-			page := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{first}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}, TotalCount: new(int64(2))}
-			last := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{second}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}}
+			page := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{first}, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{}, TotalCount: new(int64(2))}
+			last := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{second}, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{}}
 			var readErr error
 			switch tc.name {
 			case "duplicate across pages":
@@ -2068,7 +2068,7 @@ func testFullResourceBuild(t *testing.T) {
 			if tc.kind == "api" && tc.publish {
 				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: "last"}}).
 					Return(&interfaces.ResourceDataQueryResult{
-						Paging: &interfaces.PagingResponse{}, QuerySource: interfaces.ResourceQuerySourceSource,
+						Paging: &interfaces.PagingResponse{}, QuerySource: interfaces.ResourceQueryFromSource,
 					}, nil)
 			}
 			if cursor != "" && tc.name != "cancel" {
@@ -2184,7 +2184,7 @@ func TestResourceBuildScanRead(t *testing.T) {
 		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle}, IgnoreLocalIndex: new(true), OutputFields: fields, NeedTotal: true, FullIndexBuild: true,
 		}).Return(&interfaces.ResourceDataQueryResult{
-			Entries: entries, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{},
+			Entries: entries, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{},
 		}, nil)
 		scan := &resourceBuildScan{}
 		first, more, err := scan.read(t.Context(), rds, resource, fields, nil, 2)
@@ -2202,7 +2202,7 @@ func TestResourceBuildScanRead(t *testing.T) {
 		rds := vmock.NewMockResourceDataService(gomock.NewController(t))
 		scan := &resourceBuildScan{cursor: "next"}
 		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
-			QuerySource: interfaces.ResourceQuerySourceLocalIndex, Paging: &interfaces.PagingResponse{},
+			QuerySource: interfaces.ResourceQueryFromLocalIndex, Paging: &interfaces.PagingResponse{},
 		}, nil)
 		page, more, err := scan.read(t.Context(), rds, resource, []string{"id"}, nil, 2)
 		require.ErrorContains(t, err, "source data")

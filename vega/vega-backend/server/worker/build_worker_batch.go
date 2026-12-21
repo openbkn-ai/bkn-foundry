@@ -422,7 +422,7 @@ func (scan *resourceBuildScan) read(ctx context.Context, rds interfaces.Resource
 				return nil, false, errors.New("full build source returned an invalid continuation")
 			}
 		}
-		if page.QuerySource != interfaces.ResourceQuerySourceSource {
+		if page.QuerySource != interfaces.ResourceQueryFromSource {
 			return nil, false, errors.New("full build requires source data")
 		}
 		if isAPI && !single && len(page.Entries) > 0 && scan.cursor == "" {
