@@ -17,7 +17,6 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
@@ -43,12 +42,11 @@ func (s *cypherQueryService) explainSourceFailure(ctx context.Context, compiled 
 		httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter) {
 		return err
 	}
-	// A failure already given its reason keeps it: a stale mapping elsewhere in
-	// the plan did not cause it. A refused page size is the resource's paging,
-	// whatever the query's properties are mapped to.
-	switch httpErr.Metadata["reason"] {
-	case string(interfaces.DependencyInvalidTemporalFormat), string(interfaces.DependencyUnsupportedViewSQLSource),
-		string(interfaces.DependencyViewSourceFieldMismatch), pagingRejectedReason:
+	// A failure already given a reason keeps it, whichever reason it is: the
+	// reason is what the caller acts on, and a stale mapping elsewhere in the
+	// plan did not cause it. A failure a stale mapping may explain, such as a
+	// column the data source does not have, is therefore given no reason.
+	if reason, _ := httpErr.Metadata["reason"].(string); reason != "" {
 		return err
 	}
 	stale := s.staleMappings(ctx, compiled)
