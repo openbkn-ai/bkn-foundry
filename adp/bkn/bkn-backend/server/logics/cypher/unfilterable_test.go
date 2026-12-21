@@ -495,6 +495,13 @@ func TestQueryOutsideSQLRefusesEveryConditionOnAnUnfilterablePropertyAlike(t *te
 		"optional suffix": {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount ENDS WITH '5' RETURN c.name AS name, o.id AS id", "string"},
 		"optional sum":    {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount + 1 > 2 RETURN c.name AS name, o.id AS id", "integer"},
 		"optional anchor": {"MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) WHERE c.name IS NOT NULL AND o.amount = 5 RETURN o.id AS id, c.name AS name", "integer"},
+		// LIMIT 0 reads nothing, and the statement is still refused.
+		"limit 0":            {"MATCH (o:Order) WHERE o.amount = 5 RETURN o.id AS id LIMIT 0", "integer"},
+		"limit 0 suffix":     {"MATCH (o:Order) WHERE o.amount ENDS WITH '5' RETURN o.id AS id LIMIT 0", "string"},
+		"limit 0 inline":     {"MATCH (o:Order {amount: 5}) RETURN o.id AS id SKIP 1 LIMIT 0", "integer"},
+		"limit 0 link":       {"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE o.amount = 5 RETURN c.name AS name LIMIT 0", "integer"},
+		"limit 0 optional":   {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount = 5 RETURN c.name AS name LIMIT 0", "integer"},
+		"limit 0 aggregated": {"MATCH (o:Order) WHERE o.amount = 5 RETURN count(*) AS n LIMIT 0", "integer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, vega := unfilterableService(unfilterableAmount("json"))
@@ -630,6 +637,95 @@ func TestQueryOutsideSQLAnswersEveryConditionOnAFilterableProperty(t *testing.T)
 			}
 			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("ids = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A row policy is merged into the statement's conditions, so one on a property
+// its resource cannot filter on is refused as the caller's own condition is,
+// before anything is read, whatever the LIMIT.
+func TestQueryOutsideSQLRefusesARowPolicyOnAnUnfilterableProperty(t *testing.T) {
+	five := int64(5)
+	for _, query := range []string{
+		"MATCH (o:Order) RETURN o.id AS id",
+		"MATCH (o:Order) RETURN o.id AS id LIMIT 0",
+		"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) RETURN c.name AS name",
+	} {
+		service, vega := unfilterableService(unfilterableAmount("json"))
+		for _, objectType := range service.schema.(*fakeSchemaSource).objectTypes {
+			for _, dp := range objectType.DataProperties {
+				if objectType.OTID == "ot_order" && dp.Name == "amount" {
+					dp.Type = "integer"
+				}
+			}
+		}
+		permission := &stubPermission{rowFilters: map[string]interfaces.RowFilterPredicate{
+			"kn_1/ot_order": {Kind: "in", Property: "amount", Values: []interfaces.RowFilterValue{{Type: "integer", Integer: &five}}},
+		}}
+		service.ps = permission
+		_, err := service.Query(callerContext(), interfaces.CypherQuery{
+			KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: query,
+		})
+		if len(permission.rowFilterCalls) == 0 {
+			t.Fatalf("%s: the row policy was never resolved", query)
+		}
+		var httpErr *httperrors.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+			httpErr.ErrorCode != "BknBackend.Cypher.Unsupported" {
+			t.Fatalf("%s: err = %v, want a 400 refusal", query, err)
+		}
+		details, _ := httpErr.ErrorDetails.(string)
+		if !strings.Contains(details, "amount") || !strings.Contains(details, "Order") || strings.Contains(details, "f_total") {
+			t.Errorf("%s: details = %q, want the property and object type by name, not the column", query, details)
+		}
+		if len(vega.readers) != 0 {
+			t.Errorf("%s: read the data API %d times before refusing", query, len(vega.readers))
+		}
+	}
+}
+
+// LIMIT 0 reads nothing, from the branches of a pattern with relationship type
+// alternatives and from an earlier stage alike; a condition any of them would
+// refuse is refused all the same.
+func TestBindJoinRefusesAnUnfilterableConditionUnderLimitZero(t *testing.T) {
+	for name, c := range map[string]struct {
+		query            string
+		alternatives     bool
+		resource, column string
+		objectType       string
+		property         string
+	}{
+		"branches": {query: "MATCH (m:matches)-[:home_team|away_team]->(t:teams) WHERE m.goals = 5 RETURN m.id AS id LIMIT 0",
+			alternatives: true, resource: "res_match", column: "f_goals", objectType: "matches", property: "goals"},
+		"stage": {query: "MATCH (o:Order) WHERE o.amount = 5 WITH DISTINCT o.customer_code AS code " +
+			"MATCH (c:Customer) WHERE c.code = code RETURN c.name AS name LIMIT 0",
+			resource: "res_order", column: "f_amount", objectType: "Order", property: "amount"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := newFakeDataAPI(bindJoinData())
+			var plan *Plan
+			var schema *Schema
+			if c.alternatives {
+				plan, schema = mustCompileAlt(t, c.query), altSchema(t)
+				if len(plan.Branches) == 0 {
+					t.Fatalf("the pattern was not planned as branches")
+				}
+			} else {
+				plan, schema = compileBindJoin(t, c.query, nil)
+				if len(plan.subPlans()) == 0 {
+					t.Fatalf("the earlier stage was not planned as a semi-join")
+				}
+			}
+			schema = schema.withSources(sourceFacts{unfilterable: map[string]map[string]bool{c.resource: {c.column: true}}})
+			_, _, err := runBindJoin(context.Background(), plan, schema, data.read, data.close,
+				defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
+			var refused *UnfilterableConditionError
+			if !errors.As(err, &refused) || refused.ObjectType != c.objectType || refused.Property != c.property {
+				t.Fatalf("err = %v, want %s.%s refused", err, c.objectType, c.property)
+			}
+			if len(data.reads) != 0 {
+				t.Errorf("read %d times before refusing", len(data.reads))
 			}
 		})
 	}
