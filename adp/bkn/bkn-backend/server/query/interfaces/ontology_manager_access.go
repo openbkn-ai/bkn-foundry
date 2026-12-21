@@ -58,4 +58,8 @@ type OntologyManagerAccess interface {
 	// internal route of bkn-backend. The statement is planned and authorized there like any
 	// other Cypher query, so the caller's own permissions decide what it reads.
 	RunCypher(ctx context.Context, knID string, branch string, query *CypherQueryRequest) (*CypherQueryResult, error)
+	// MCPIgnoresLocalIndex reports whether the network's MCP instance queries read the data
+	// sources instead of the local index. It does no authorization of its own: callers ask
+	// for a query they have already authorized. A missing network reads as false.
+	MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error)
 }

@@ -35,6 +35,7 @@ var errorcodeZhCN = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.IncludeTypeInfoInvalid":             "include_type_info 必须为布尔值，当前为 {{.value}}。",
 		"OntologyQuery.Validation.Detail.IncludeLogicParamsInvalid":          "include_logic_params 必须为布尔值，当前为 {{.value}}。",
 		"OntologyQuery.Validation.Detail.IgnoreLocalIndexInvalid":            "ignore_local_index 必须为布尔值，当前为 {{.value}}。",
+		"OntologyQuery.Validation.Detail.ChannelInvalid":                     "channel 只能为空或 mcp，当前为 {{.value}}。",
 		"OntologyQuery.Validation.Detail.ExcludedSystemPropertyInvalid":      "不支持系统属性 {{.field}}；支持 _instance_id、_instance_identity 和 _display。",
 		"OntologyQuery.Validation.Detail.ConditionDecodeFailed":              "解析过滤条件失败：{{.error}}",
 		"OntologyQuery.Validation.Detail.DirectionInvalid":                   "direction 必须为 forward、backward 或 bidirectional，当前为 {{.value}}。",

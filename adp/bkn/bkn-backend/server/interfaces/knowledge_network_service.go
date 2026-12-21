@@ -51,4 +51,9 @@ type KNService interface {
 	// GetKNNamesByIDs gets knowledge-network names in batches by ID for object-level authorization pages. It bypasses
 	// authorization filtering, skips missing IDs, and returns empty entries for empty IDs.
 	GetKNNamesByIDs(ctx context.Context, ids []string) (*KNBatchNamesResp, error)
+
+	// GetKNMCPIgnoreLocalIndex reports whether MCP instance queries on the network skip the
+	// local index. It bypasses authorization: the query routes call it after they have
+	// authorized the query itself. A missing network reads as false.
+	GetKNMCPIgnoreLocalIndex(ctx context.Context, knID string) (bool, error)
 }

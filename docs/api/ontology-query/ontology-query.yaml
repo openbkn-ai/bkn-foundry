@@ -27,6 +27,9 @@ info:
     absent; a known zero is preserved.
     Changing `ignore_local_index` requires a new query rather than continuing
     an existing cursor.
+    Instance and subgraph reads marked `channel=mcp` (the Context Loader's agent
+    queries) that leave `ignore_local_index` unset follow the network's
+    `mcp_ignore_local_index` setting; full-text and vector conditions keep the index.
 
     ## Knowledge-network versions
 
@@ -254,6 +257,13 @@ paths:
         description: 是否跳过资源的本地索引并查询数据源，默认 false；参数是否适用及 match/knn 等算子是否受支持，由 Vega 根据资源的查询能力决定。
         schema:
           type: boolean
+        in: query
+        required: false
+      - name: channel
+        description: 查询经由的接入渠道，可为空或 mcp。为 mcp 且未传 ignore_local_index 时，由知识网络的 MCP 设置（mcp_ignore_local_index）决定是否跳过本地索引；条件含 match、match_phrase、multi_match、knn、knn_vector 时仍走本地索引；读不到设置时走本地索引。其他取值返回 400。
+        schema:
+          type: string
+          enum: ["", "mcp"]
         in: query
         required: false
       - name: X-HTTP-Method-Override
@@ -813,6 +823,13 @@ paths:
         description: 是否跳过资源的本地索引并查询数据源，默认 false；参数是否适用及 match/knn 等算子是否受支持，由 Vega 根据资源的查询能力决定。
         schema:
           type: boolean
+        in: query
+        required: false
+      - name: channel
+        description: 查询经由的接入渠道，可为空或 mcp。为 mcp 且未传 ignore_local_index 时，由知识网络的 MCP 设置（mcp_ignore_local_index）决定是否跳过本地索引；条件含 match、match_phrase、multi_match、knn、knn_vector 时仍走本地索引；读不到设置时走本地索引。其他取值返回 400。
+        schema:
+          type: string
+          enum: ["", "mcp"]
         in: query
         required: false
       - name: x-http-method-override

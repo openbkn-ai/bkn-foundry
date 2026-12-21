@@ -207,6 +207,10 @@ func (r *restHandler) GetObjectsInObjectType(c *gin.Context, visitor hydra.Visit
 
 	// Validate query parameters.
 	objectsQueryParas, err := validateObjectsQueryParameters(ctx, includeTypeInfo, ignoreLocalIndex, IncludeLogicParams, excludeSystemProperties)
+	var mcpIndexSetting bool
+	if err == nil {
+		mcpIndexSetting, err = mcpIndexSettingApplies(ctx, c, oerrors.OntologyQuery_ObjectType_InvalidParameter)
+	}
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 		// Set error attributes on the trace.
@@ -270,6 +274,9 @@ func (r *restHandler) GetObjectsInObjectType(c *gin.Context, visitor hydra.Visit
 		return r.qas.AuthorizeObjectTypeQuery(ctx, knID, branch, otID)
 	}) {
 		return
+	}
+	if mcpIndexSetting {
+		r.applyMCPIndexSetting(ctx, knID, &query.CommonQueryParameters, query.ActualCondition)
 	}
 
 	// Execute the query.
