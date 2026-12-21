@@ -114,6 +114,8 @@ paths:
             construct appears. A date comparison refused by the data source may instead have
             metadata.reason set to invalid_temporal_format. The details give the expected formats
             and the global maximum of nine fractional digits.
+            A view that cannot run as SQL reports metadata.reason as unsupported_view_sql_source.
+            A saved view with a backing field that no longer matches reports source_field_mismatch.
           content:
             application/json:
               schema:
@@ -352,6 +354,9 @@ components:
             row. Refused: MATCH after a second WITH, a WITH after the second MATCH other than to compare two lists, WITH DISTINCT, WITH *, ORDER BY / SKIP /
             LIMIT on WITH, IN / string predicates in its WHERE, and aggregating in a WITH after
             the first.
+
+            Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog.
+            On the SQL execution path, Cypher reads the SQL source without a local index.
 
             Object types bound to a resource outside a SQL data source (a dataset, an index or
             an HTTP API resource),

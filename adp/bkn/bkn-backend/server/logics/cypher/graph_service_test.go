@@ -6,6 +6,7 @@
 package cypher
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -17,6 +18,115 @@ import (
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
+
+type sqlViewGraphVega struct {
+	recordingVega
+}
+
+func (v *sqlViewGraphVega) GetResourcesByIDs(_ context.Context, ids []string, _ bool) ([]*interfaces.VegaResource, error) {
+	resources := make([]*interfaces.VegaResource, 0, len(ids))
+	for _, id := range ids {
+		resources = append(resources, &interfaces.VegaResource{ID: id, CatalogID: "sql_catalog", Category: "logical_view"})
+	}
+	return resources, nil
+}
+
+func TestQuerySQLViewBackedObjectsAndRelationship(t *testing.T) {
+	vega := &sqlViewGraphVega{}
+	service := graphService(vega)
+	service.appSetting.ServerSetting.CypherExecutor = common.CypherExecutorSQL
+	placedBy := service.schema.(*fakeSchemaSource).relationTypes[0]
+	placedBy.Type = interfaces.RELATION_TYPE_INDIRECT
+	placedBy.SourceObjectTypeID = "ot_order"
+	placedBy.TargetObjectTypeID = "ot_customer"
+	placedBy.MappingRules = &interfaces.InDirectMapping{
+		BackingDataSource:  &interfaces.ResourceInfo{Type: interfaces.DATA_SOURCE_TYPE_RESOURCE, ID: "res_order_customer"},
+		SourceMappingRules: []interfaces.Mapping{rule("id", "order_key")},
+		TargetMappingRules: []interfaces.Mapping{rule("customer_key", "code")},
+	}
+	query := func(t *testing.T, cypher string) (*interfaces.CypherQueryResult, error) {
+		t.Helper()
+		vega.request = nil
+		result, err := service.Query(callerContext(), interfaces.CypherQuery{
+			KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: cypher,
+		})
+		if vega.request == nil || vega.request.QueryFormat != interfaces.VEGA_QUERY_FORMAT_SQL {
+			t.Fatalf("%s did not execute through Raw SQL", cypher)
+		}
+		return result, err
+	}
+	t.Run("customers", func(t *testing.T) {
+		vega.response = &interfaces.RawQueryResponse{Entries: []map[string]any{
+			{"_graph_0": "C001"}, {"_graph_0": "C002"},
+		}}
+		result, err := query(t, "MATCH (c:Customer) RETURN c LIMIT 25")
+		if err != nil || len(result.Entries) != 2 || !strings.Contains(vega.request.Query, "{{res_customer}}") {
+			t.Fatalf("customer view query: result=%v err=%v SQL=%s", result, err, vega.request.Query)
+		}
+		for i, want := range []string{"C001", "C002"} {
+			customer, ok := result.Entries[i]["c"].(interfaces.CypherObjectValue)
+			if !ok || customer.Key["code"].Value != want {
+				t.Fatalf("customer %d = %#v, want %s", i, result.Entries[i]["c"], want)
+			}
+		}
+	})
+	t.Run("orders and changed source response", func(t *testing.T) {
+		const orders = "MATCH (o:Order) RETURN o, o.amount AS amount LIMIT 25"
+		ids := []string{"O101", "O102", "O201"}
+		for _, firstAmount := range []int{110, 140, 110} {
+			wantAmounts := []int{firstAmount, 210, 310}
+			vega.response = &interfaces.RawQueryResponse{Entries: []map[string]any{
+				{"_graph_0": ids[0], "amount": firstAmount},
+				{"_graph_0": ids[1], "amount": 210},
+				{"_graph_0": ids[2], "amount": 310},
+			}}
+			result, err := query(t, orders)
+			if err != nil || len(result.Entries) != len(ids) || !strings.Contains(vega.request.Query, "{{res_order}}") {
+				t.Fatalf("order view query: result=%v err=%v SQL=%s", result, err, vega.request.Query)
+			}
+			for i, entry := range result.Entries {
+				order, ok := entry["o"].(interfaces.CypherObjectValue)
+				if !ok || order.Key["id"].Value != ids[i] || entry["amount"] != wantAmounts[i] {
+					t.Fatalf("order %d = %#v, want %s/%d", i, entry, ids[i], wantAmounts[i])
+				}
+			}
+		}
+		vega.err = interfaces.NewDependencyError("vega", "raw_query", interfaces.DependencyDownstreamError, http.StatusConflict)
+		result, err := query(t, orders)
+		if err == nil || result != nil {
+			t.Fatalf("disabled order view: result=%v err=%v", result, err)
+		}
+		vega.err = nil
+		result, err = query(t, orders)
+		if err != nil || len(result.Entries) != len(ids) || result.Entries[0]["amount"] != 110 {
+			t.Fatalf("re-enabled order view: result=%v err=%v", result, err)
+		}
+	})
+	t.Run("relationships through the backing view", func(t *testing.T) {
+		vega.response = &interfaces.RawQueryResponse{Entries: []map[string]any{
+			{"_graph_0": "O101", "_graph_1": "C001", "_graph_2": "O101", "_graph_3": "C001"},
+			{"_graph_0": "O102", "_graph_1": "C001", "_graph_2": "O102", "_graph_3": "C001"},
+			{"_graph_0": "O201", "_graph_1": "C002", "_graph_2": "O201", "_graph_3": "C002"},
+		}}
+		result, err := query(t, "MATCH (o:Order)-[r:PLACED_BY]->(c:Customer) RETURN o, r, c LIMIT 25")
+		if err != nil || len(result.Entries) != 3 {
+			t.Fatalf("relationship view query: result=%v err=%v", result, err)
+		}
+		for _, id := range []string{"res_customer", "res_order", "res_order_customer"} {
+			if !strings.Contains(vega.request.Query, "{{"+id+"}}") {
+				t.Fatalf("relationship SQL did not reference %s: %s", id, vega.request.Query)
+			}
+		}
+		want := [][2]string{{"O101", "C001"}, {"O102", "C001"}, {"O201", "C002"}}
+		for i, row := range result.Entries {
+			edge, ok := row["r"].(interfaces.CypherRelationValue)
+			if !ok || edge.RelationTypeID != "rt_placed_by" || len(edge.Basis) != 2 ||
+				edge.Source.Key["id"].Value != want[i][0] || edge.Target.Key["code"].Value != want[i][1] {
+				t.Fatalf("relationship %d = %#v, want edge %v", i, row["r"], want[i])
+			}
+		}
+	})
+}
 
 // graphService is the relation model with primary keys, which a node value
 // needs for its identity, configured for the bind-join executor: a query

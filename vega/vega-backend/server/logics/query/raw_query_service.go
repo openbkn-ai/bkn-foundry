@@ -44,17 +44,6 @@ type rawQueryService struct {
 	cl rate.ConcurrencyLimiter
 }
 
-func connectorInitializationError(ctx context.Context, err error) error {
-	if errors.Is(err, factory.ErrConnectorEntitlementDenied) {
-		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied).WithErrorDetails(err.Error())
-	}
-	if errors.Is(err, factory.ErrConnectorDisabled) {
-		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Connector_Disabled).WithErrorDetails(err.Error())
-	}
-	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
-		WithErrorDetails("connector initialization failed")
-}
-
 // NewRawQueryService creates SQL query services (singleton pattern)
 func NewRawQueryService(appSetting *common.AppSetting) interfaces.RawQueryService {
 	ConfigureCursorSessions(appSetting.QuerySetting.CursorMaxSessions, appSetting.QuerySetting.CursorMaxSessionsPerAccount)
@@ -303,21 +292,6 @@ func queryResourceID(query any) string {
 	queryMap, _ := query.(map[string]any)
 	resourceID, _ := queryMap["resource_id"].(string)
 	return resourceID
-}
-
-func cursorSessionCreateError(ctx context.Context, err error) error {
-	if errors.Is(err, errCursorSessionForbidden) {
-		return cursorOwnerMismatch(ctx)
-	}
-	if errors.Is(err, errCursorAccountLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("per-account cursor session limit reached")
-	}
-	if errors.Is(err, errCursorSessionLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("global cursor session limit reached")
-	}
-	return err
 }
 
 func (rqs *rawQueryService) prepareOpenSearchCursorQuery(ctx context.Context, req *interfaces.RawQueryRequest) (map[string]any, *interfaces.Resource, *interfaces.Catalog, string, error) {
@@ -621,30 +595,6 @@ func withExecutedResourceIDs(result *interfaces.ResourceDataQueryResult, resourc
 	return result
 }
 
-type rawQueryResourceError struct {
-	err         error
-	resourceIDs []string
-}
-
-func (e *rawQueryResourceError) Error() string { return e.err.Error() }
-func (e *rawQueryResourceError) Unwrap() error { return e.err }
-
-func withRawQueryErrorResources(err error, resourceIDs []string) error {
-	if err == nil || len(resourceIDs) == 0 {
-		return err
-	}
-	return &rawQueryResourceError{err: err, resourceIDs: append([]string(nil), resourceIDs...)}
-}
-
-// RawQueryErrorResourceIDs returns the targets resolved before the query failed.
-func RawQueryErrorResourceIDs(err error) []string {
-	var target *rawQueryResourceError
-	if errors.As(err, &target) {
-		return target.resourceIDs
-	}
-	return nil
-}
-
 func queryExecutionContext(ctx context.Context, queryTimeoutSec int) (context.Context, context.CancelFunc) {
 	if queryTimeoutSec <= 0 {
 		return ctx, func() {}
@@ -699,8 +649,15 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 
-	return &preparedSQLQuery{catalog: catalog, resourceIDs: ids, warnings: warnings, builder: query,
-		resourceVersions: versions, publicColumns: publicSQLColumns(resources)}, nil
+	return &preparedSQLQuery{
+		catalogID:        catalog.ID,
+		catalog:          catalog,
+		resourceIDs:      ids,
+		warnings:         warnings,
+		builder:          query,
+		resourceVersions: versions,
+		publicColumns:    publicSQLColumns(resources),
+	}, nil
 }
 
 // prepareExtendedSQLBuilder 将业务来源准备交给可选扩展，执行器只绑定其声明的物理来源。
@@ -715,7 +672,8 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 			declared[resource.ID] = resource
 		case interfaces.ResourceCategoryLogicalView:
 		default:
-			return nil, sqlBuilderQueryInvalid(ctx, "unsupported SQL resource category")
+			return nil, sqlBuilderQueryInvalid(ctx, "unsupported SQL resource category").
+				WithMetadata(map[string]any{"reason": unsupportedViewSQLSource})
 		}
 	}
 	preparer := resourcelogic.GetLogicalViewService()
@@ -740,5 +698,5 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 	if prepared == nil || prepared.CursorValidator == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
 	}
-	return rqs.prepareBoundSQL(ctx, query, ids, declared, prepared.Sources, warnings, prepared.CursorValidator)
+	return rqs.prepareSQLWithBoundSources(ctx, query, ids, declared, prepared.Sources, warnings, prepared.CursorValidator, true)
 }
