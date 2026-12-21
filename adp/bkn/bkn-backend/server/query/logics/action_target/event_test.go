@@ -661,6 +661,46 @@ func TestCypherAttributesKeepTheColumnOrder(t *testing.T) {
 	}
 }
 
+// Whatever the ledger's limits cut is reported, for the trial and the check record, not recorded
+// in silence.
+func TestClippedHitsAreReported(t *testing.T) {
+	selector, _ := newSelector(t, 100)
+	attributes := map[string]interfaces.EventAttribute{
+		"note":                   {Key: strings.Repeat("长", 251), Label: strings.Repeat("长", 251)},
+		strings.Repeat("列", 129): {Key: "a", Label: "a"},
+	}
+	columns := []string{"note"}
+	for i := 1; i <= interfaces.EventAttributesMax; i++ {
+		column := fmt.Sprintf("c%d", i)
+		columns = append(columns, column)
+		attributes[column] = interfaces.EventAttribute{Key: "v", Label: "v"}
+	}
+	selection := &Selection{Subject: &interfaces.ObjectType{}, Columns: columns, Targets: []EventTarget{
+		{EventHit: interfaces.EventHit{Key: strings.Repeat("k", interfaces.EventKeyMax+1)}},
+		{EventHit: interfaces.EventHit{Key: "k1", Name: strings.Repeat("名", interfaces.EventNameMax+1), Attributes: attributes,
+			Detail: map[string]any{"metric": strings.Repeat("x", interfaces.EventDetailMaxBytes)}}},
+		{EventHit: interfaces.EventHit{Key: "k2", Name: "short", Attributes: map[string]interfaces.EventAttribute{"c64": {Key: "v", Label: "v"}}}},
+	}}
+	selector.finish(context.Background(), "kn", "main", selection, 100)
+	want := interfaces.EventClipped{Keys: 1, Names: 1, Details: 1,
+		Attributes: []string{fmt.Sprintf("c%d", interfaces.EventAttributesMax), strings.Repeat("列", 129)}, Values: []string{"note"}}
+	if !reflect.DeepEqual(selection.Clipped, want) {
+		t.Fatalf("clipped = %+v", selection.Clipped)
+	}
+	for _, part := range []string{"1 objects had keys longer", "1 names were cut", "2 attributes were left out", "values of 1 attributes were cut", "1 details"} {
+		if !strings.Contains(selection.Message, part) {
+			t.Errorf("message %q does not say %q", selection.Message, part)
+		}
+	}
+
+	quiet := &Selection{Subject: &interfaces.ObjectType{}, Targets: []EventTarget{{EventHit: interfaces.EventHit{Key: "k", Name: "n",
+		Attributes: map[string]interfaces.EventAttribute{"a": {Key: "v", Label: "v"}}}}}}
+	selector.finish(context.Background(), "kn", "main", quiet, 100)
+	if !reflect.DeepEqual(quiet.Clipped, interfaces.EventClipped{}) || quiet.Message != "" {
+		t.Fatalf("nothing cut reports nothing: %+v %q", quiet.Clipped, quiet.Message)
+	}
+}
+
 // The ledger refuses a whole rule check that has an attribute named in more than its 128
 // characters, so such an attribute is left out and the others are recorded.
 func TestAttributeNamesFitTheLedger(t *testing.T) {

@@ -57,6 +57,8 @@ type Selection struct {
 	// Columns are the attributes in the order the source returns them: an event keeps the first
 	// EventAttributesMax of them. Attributes it does not list come after, by name.
 	Columns []string
+	// Clipped is what the ledger's limits cut from the hits.
+	Clipped interfaces.EventClipped
 	// Message explains a check that read less than every object, for the check record.
 	Message string
 }
@@ -169,7 +171,8 @@ func (s *Selector) Select(ctx context.Context, knID, branch string, action *inte
 }
 
 // finish keeps what the ledger takes: the first hit of each key, at most limit hits, names and
-// attributes clipped to the ledger's sizes. A cut selection covers only the hits it kept.
+// attributes clipped to the ledger's sizes. A cut selection covers only the hits it kept, and what
+// the sizes cut is reported in Clipped and the message.
 func (s *Selector) finish(ctx context.Context, knID, branch string, selection *Selection, limit int) {
 	kept := make([]EventTarget, 0, min(len(selection.Targets), limit))
 	seen := make(map[string]bool, len(selection.Targets))
@@ -201,18 +204,42 @@ func (s *Selector) finish(ctx context.Context, knID, branch string, selection *S
 		selection.Message = joinMessage(selection.Message, fmt.Sprintf("%d objects had keys longer than %d characters and were left out", dropped, interfaces.EventKeyMax))
 	}
 	s.fillNames(ctx, knID, branch, selection)
+	clipped := interfaces.EventClipped{Keys: dropped}
+	var leftOut, cut nameList
 	for index := range selection.Targets {
 		target := &selection.Targets[index]
 		if target.Name == "" {
 			target.Name = target.Key
 		}
-		target.Name = clip(target.Name, interfaces.EventNameMax)
-		target.Attributes = clipAttributes(target.Attributes, selection.Columns)
+		if name := clip(target.Name, interfaces.EventNameMax); name != target.Name {
+			target.Name = name
+			clipped.Names++
+		}
+		var left, values []string
+		target.Attributes, left, values = clipAttributes(target.Attributes, selection.Columns)
+		leftOut.add(left)
+		cut.add(values)
 		if target.Detail != nil {
 			if encoded, err := json.Marshal(target.Detail); err != nil || len(encoded) > interfaces.EventDetailMaxBytes {
 				target.Detail = nil
+				clipped.Details++
 			}
 		}
+	}
+	clipped.Attributes, clipped.Values = leftOut.names, cut.names
+	selection.Clipped = clipped
+	if clipped.Names > 0 {
+		selection.Message = joinMessage(selection.Message, fmt.Sprintf("%d names were cut to %d characters", clipped.Names, interfaces.EventNameMax))
+	}
+	if len(leftOut.seen) > 0 {
+		selection.Message = joinMessage(selection.Message, fmt.Sprintf("%d attributes were left out: an event keeps the first %d, each named in at most %d characters",
+			len(leftOut.seen), interfaces.EventAttributesMax, interfaces.EventAttributeNameMax))
+	}
+	if len(cut.seen) > 0 {
+		selection.Message = joinMessage(selection.Message, fmt.Sprintf("values of %d attributes were cut to %d characters", len(cut.seen), interfaces.EventAttributeKeyMax))
+	}
+	if clipped.Details > 0 {
+		selection.Message = joinMessage(selection.Message, fmt.Sprintf("%d details larger than %d bytes were left out", clipped.Details, interfaces.EventDetailMaxBytes))
 	}
 	if selection.RowFilterApplied != nil && *selection.RowFilterApplied {
 		selection.Message = joinMessage(selection.Message, "a row filter narrowed what the executor reads of "+selection.Subject.OTID)
@@ -234,29 +261,52 @@ func clip(text string, max int) string {
 }
 
 // clipAttributes keeps at most the ledger's number of attributes, the first in order, each
-// clipped.
-func clipAttributes(attributes map[string]interfaces.EventAttribute, order []string) map[string]interfaces.EventAttribute {
-	if attributes == nil {
-		return map[string]interfaces.EventAttribute{}
-	}
-	names := make([]string, 0, len(attributes))
+// clipped. It names the attributes it left out and those whose value it cut; an attribute without
+// a name is left out unnamed.
+func clipAttributes(attributes map[string]interfaces.EventAttribute, order []string) (
+	clipped map[string]interfaces.EventAttribute, leftOut, cut []string) {
+	clipped = make(map[string]interfaces.EventAttribute, min(len(attributes), interfaces.EventAttributesMax))
 	for _, name := range attributeOrder(attributes, order) {
-		if name != "" && utf8.RuneCountInString(name) <= interfaces.EventAttributeNameMax {
-			names = append(names, name)
+		switch {
+		case name == "":
+			continue
+		case utf8.RuneCountInString(name) > interfaces.EventAttributeNameMax || len(clipped) == interfaces.EventAttributesMax:
+			leftOut = append(leftOut, name)
+			continue
 		}
-	}
-	if len(names) > interfaces.EventAttributesMax {
-		names = names[:interfaces.EventAttributesMax]
-	}
-	clipped := make(map[string]interfaces.EventAttribute, len(names))
-	for _, name := range names {
 		attribute := attributes[name]
-		clipped[name] = interfaces.EventAttribute{
+		kept := interfaces.EventAttribute{
 			Key:   clip(attribute.Key, interfaces.EventAttributeKeyMax),
 			Label: clip(attribute.Label, interfaces.EventAttributeLabelMax),
 		}
+		if kept != attribute {
+			cut = append(cut, name)
+		}
+		clipped[name] = kept
 	}
-	return clipped
+	return clipped, leftOut, cut
+}
+
+// nameList collects distinct names in the order they come, listing at most EventAttributesMax of
+// them.
+type nameList struct {
+	names []string
+	seen  map[string]bool
+}
+
+func (l *nameList) add(names []string) {
+	for _, name := range names {
+		if l.seen[name] {
+			continue
+		}
+		if l.seen == nil {
+			l.seen = map[string]bool{}
+		}
+		l.seen[name] = true
+		if len(l.names) < interfaces.EventAttributesMax {
+			l.names = append(l.names, name)
+		}
+	}
 }
 
 // attributeOrder lists the names of attributes in order, then those order does not list, by name.

@@ -39,6 +39,23 @@ type EventAttribute struct {
 	Label string `json:"label"`
 }
 
+// EventClipped is what the ledger's limits cut from the hits of a selection, so that a trial and
+// a check record say so instead of recording less in silence. Attributes and Values name at most
+// EventAttributesMax attributes each, in the order of the source's columns.
+type EventClipped struct {
+	// Keys counts the objects left out for a key longer than EventKeyMax characters.
+	Keys int `json:"keys,omitempty"`
+	// Names counts the hits whose name was cut to EventNameMax characters.
+	Names int `json:"names,omitempty"`
+	// Attributes names the attributes a hit left out: past the first EventAttributesMax, or named
+	// in more than EventAttributeNameMax characters.
+	Attributes []string `json:"attributes,omitempty"`
+	// Values names the attributes whose value a hit cut to EventAttributeKeyMax characters.
+	Values []string `json:"values,omitempty"`
+	// Details counts the hits whose detail was larger than EventDetailMaxBytes and left out.
+	Details int `json:"details,omitempty"`
+}
+
 // EventHit is one object a check found: its identity key, its name and the attributes the event
 // carries. Detail is written to the event only when the check opens it.
 type EventHit struct {
