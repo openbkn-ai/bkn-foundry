@@ -122,7 +122,7 @@ type ActionEventTargets struct {
 // check time or day shifted by the duration in Value.
 type ActionTargetParameter struct {
 	ValueFrom string `json:"value_from"`
-	Value     any    `json:"value,omitempty"`
+	Value     any    `json:"value,omitzero"`
 }
 
 // ActionCypherTargets selects the objects a Cypher query returns.

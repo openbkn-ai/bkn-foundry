@@ -70,3 +70,49 @@ func TestActionParameterKeepsAnExplicitEmptyValueInJSONV2(t *testing.T) {
 		t.Errorf("required must be omitted when false, got %s", fields["required"])
 	}
 }
+
+// Regression for openbkn-ai/openbkn-ee#1886: a constant of a recognition target keeps an empty
+// list or an empty string through a save and read-back, and only a missing value stays missing.
+func TestActionTargetParameterKeepsAnExplicitEmptyValueInJSONV2(t *testing.T) {
+	cases := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"empty list", []any{}, `[]`},
+		{"empty string", "", `""`},
+		{"false", false, `false`},
+		{"zero", 0, `0`},
+		{"list", []any{"a"}, `["a"]`},
+		{"missing", nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			config := ActionOperationConfig{Type: ActionOperationEvent, Targets: &ActionEventTargets{Cypher: &ActionCypherTargets{
+				Query:      "MATCH (o:order) WHERE o.order_id IN $ids RETURN o.order_id AS key",
+				Parameters: map[string]ActionTargetParameter{"ids": {ValueFrom: "const", Value: c.value}},
+			}}}
+			raw, err := jsoncodec.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored ActionOperationConfig
+			if err := jsoncodec.Unmarshal(raw, &restored); err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]jsontext.Value
+			parameter, err := jsoncodec.Marshal(restored.Targets.Cypher.Parameters["ids"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := jsoncodec.Unmarshal(parameter, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := fields["value"]; c.want == "" && ok {
+				t.Errorf("value = %s, want it omitted", got)
+			} else if c.want != "" && string(got) != c.want {
+				t.Errorf("value = %q after a read-back of %s, want %s", got, raw, c.want)
+			}
+		})
+	}
+}
