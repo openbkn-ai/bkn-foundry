@@ -13,15 +13,20 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 )
 
-var _ interfaces.ActionIndexSyncBackend = (*vegaBackendAccess)(nil)
-
-func NewIndexSyncAccess(setting *common.AppSetting) interfaces.ActionIndexSyncBackend {
-	return &vegaBackendAccess{appSetting: setting, httpClient: common.NewHTTPClient(), baseURL: setting.VegaBackendUrl}
+// indexSyncAccess runs Vega key builds for action index sync as the caller.
+type indexSyncAccess struct {
+	httpClient rest.HTTPClient
+	baseURL    string
 }
 
-func (v *vegaBackendAccess) CreateKeyBuild(ctx context.Context, resourceID string, keys []map[string]any) (string, error) {
+func NewIndexSyncAccess(setting *common.AppSetting) interfaces.ActionIndexSyncBackend {
+	return &indexSyncAccess{httpClient: common.NewHTTPClient(), baseURL: setting.VegaBackendUrl}
+}
+
+func (v *indexSyncAccess) CreateKeyBuild(ctx context.Context, resourceID string, keys []map[string]any) (string, error) {
 	headers, err := callerHeaders(ctx)
 	if err != nil {
 		return "", err
@@ -47,7 +52,7 @@ func (v *vegaBackendAccess) CreateKeyBuild(ctx context.Context, resourceID strin
 	return response.ID, nil
 }
 
-func (v *vegaBackendAccess) GetKeyBuild(ctx context.Context, taskID string) (string, error) {
+func (v *indexSyncAccess) GetKeyBuild(ctx context.Context, taskID string) (string, error) {
 	headers, err := callerHeaders(ctx)
 	if err != nil {
 		return "", err
@@ -72,7 +77,7 @@ func (v *vegaBackendAccess) GetKeyBuild(ctx context.Context, taskID string) (str
 	return response.Status, nil
 }
 
-func (v *vegaBackendAccess) RetryKeyBuild(ctx context.Context, taskID string) error {
+func (v *indexSyncAccess) RetryKeyBuild(ctx context.Context, taskID string) error {
 	headers, err := callerHeaders(ctx)
 	if err != nil {
 		return err

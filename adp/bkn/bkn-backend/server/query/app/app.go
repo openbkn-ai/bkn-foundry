@@ -23,6 +23,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/licverify"
 
+	bkninterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/drivenadapters/agent_operator"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/drivenadapters/auth"
@@ -209,8 +210,8 @@ func RunActionLogRetention(options Options) {
 
 // Assemble wires the query services. bkn-backend has already initialized the
 // shared runtimes (logging, OpenTelemetry, entitlement and evidence); modeling
-// reads its definitions in process.
-func Assemble(options Options, modeling *bkn_backend.Access) *Application {
+// reads its definitions in process and vega is its Vega client.
+func Assemble(options Options, modeling *bkn_backend.Access, vega bkninterfaces.VegaBackendAccess) *Application {
 	appSetting := common.NewSetting()
 
 	logics.SetAuthAccess(auth.NewHydraAuthAccess(appSetting))
@@ -219,7 +220,7 @@ func Assemble(options Options, modeling *bkn_backend.Access) *Application {
 	logics.SetOntologyManagerAccess(modeling)
 	logics.SetEventRuleAccess(modeling)
 	logics.SetOpenSearchAccess(opensearch.NewOpenSearchAccess(appSetting))
-	logics.SetVegaBackendAccess(vega_backend.NewVegaBackendAccess(appSetting))
+	logics.SetVegaBackendAccess(vega_backend.NewVegaBackendAccess(vega))
 	logics.SetProxyContextResolver(proxycontext.NewProxyContextResolver(modeling))
 
 	server := &Application{

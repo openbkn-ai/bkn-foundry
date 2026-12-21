@@ -575,7 +575,7 @@ func Boot(options Options) *Application {
 	server := &Application{
 		appSetting:       appSetting,
 		roles:            serverRoles,
-		query:            queryapp.Assemble(options.Query, bkn_backend.New(appSetting)),
+		query:            queryapp.Assemble(options.Query, bkn_backend.New(appSetting), logics.VBA),
 		queryOptions:     options.Query,
 		db:               db,
 		otelProviders:    otelProviders,
