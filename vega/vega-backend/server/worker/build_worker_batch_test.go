@@ -1779,6 +1779,53 @@ func TestBuildLocalIndexSchemaAppliesTaskIndexConfigWithoutMutatingResourceSchem
 		assert.Nil(t, res.SchemaDefinition[0].Features[0].Config)
 		assert.Nil(t, res.SchemaDefinition[1].Features[0].Config)
 	})
+
+	for _, tc := range []struct {
+		name         string
+		schemaConfig map[string]any
+		taskAnalyzer string
+		wantConfig   map[string]any
+	}{
+		{
+			name:         "inherits analyzer without replacing other mapping settings",
+			schemaConfig: map[string]any{"search_analyzer": "standard"},
+			taskAnalyzer: " ik_max_word ",
+			wantConfig:   map[string]any{"analyzer": "ik_max_word", "search_analyzer": "standard"},
+		},
+		{
+			name:         "compares and writes normalized explicit analyzer",
+			schemaConfig: map[string]any{"analyzer": " standard ", "search_analyzer": "standard"},
+			taskAnalyzer: "standard",
+			wantConfig:   map[string]any{"analyzer": "standard", "search_analyzer": "standard"},
+		},
+		{
+			name:         "omits blank analyzer while retaining other mapping settings",
+			schemaConfig: map[string]any{"analyzer": " ", "search_analyzer": "standard"},
+			taskAnalyzer: "",
+			wantConfig:   map[string]any{"search_analyzer": "standard"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+				{Name: "title", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+					{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: tc.schemaConfig},
+				}},
+			}}
+			task := buildTaskWithFulltext("title", tc.taskAnalyzer)
+			sourceConfig := make(map[string]any, len(tc.schemaConfig))
+			for key, value := range tc.schemaConfig {
+				sourceConfig[key] = value
+			}
+
+			schema, err := buildLocalIndexSchema(task, res)
+			require.NoError(t, err)
+			require.Len(t, schema, 1)
+			require.Len(t, schema[0].Features, 1)
+			assert.Equal(t, tc.wantConfig, schema[0].Features[0].Config)
+			assert.Equal(t, sourceConfig, res.SchemaDefinition[0].Features[0].Config)
+			assert.Equal(t, tc.taskAnalyzer, task.IndexConfig.Features["title"].Fulltext.Analyzer)
+		})
+	}
 }
 
 func workerAccountFromCtx(ctx context.Context) (interfaces.AccountInfo, bool) {
@@ -1940,8 +1987,8 @@ func testFullResourceBuild(t *testing.T) {
 				return interfaces.BuildTaskStatusRunning, nil
 			}).MinTimes(1)
 			first, second := map[string]any{"id": int64(1), "line": "a"}, map[string]any{"id": int64(1), "line": "b"}
-			page := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{first}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}, TotalCount: new(int64(2))}
-			last := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{second}, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{}}
+			page := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{first}, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{}, TotalCount: new(int64(2))}
+			last := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{second}, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{}}
 			var readErr error
 			switch tc.name {
 			case "duplicate across pages":
@@ -2021,7 +2068,7 @@ func testFullResourceBuild(t *testing.T) {
 			if tc.kind == "api" && tc.publish {
 				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: "last"}}).
 					Return(&interfaces.ResourceDataQueryResult{
-						Paging: &interfaces.PagingResponse{}, QuerySource: interfaces.ResourceQuerySourceSource,
+						Paging: &interfaces.PagingResponse{}, QuerySource: interfaces.ResourceQueryFromSource,
 					}, nil)
 			}
 			if cursor != "" && tc.name != "cancel" {
@@ -2137,7 +2184,7 @@ func TestResourceBuildScanRead(t *testing.T) {
 		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle}, IgnoreLocalIndex: new(true), OutputFields: fields, NeedTotal: true, FullIndexBuild: true,
 		}).Return(&interfaces.ResourceDataQueryResult{
-			Entries: entries, QuerySource: interfaces.ResourceQuerySourceSource, Paging: &interfaces.PagingResponse{},
+			Entries: entries, QuerySource: interfaces.ResourceQueryFromSource, Paging: &interfaces.PagingResponse{},
 		}, nil)
 		scan := &resourceBuildScan{}
 		first, more, err := scan.read(t.Context(), rds, resource, fields, nil, 2)
@@ -2155,7 +2202,7 @@ func TestResourceBuildScanRead(t *testing.T) {
 		rds := vmock.NewMockResourceDataService(gomock.NewController(t))
 		scan := &resourceBuildScan{cursor: "next"}
 		rds.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{
-			QuerySource: interfaces.ResourceQuerySourceLocalIndex, Paging: &interfaces.PagingResponse{},
+			QuerySource: interfaces.ResourceQueryFromLocalIndex, Paging: &interfaces.PagingResponse{},
 		}, nil)
 		page, more, err := scan.read(t.Context(), rds, resource, []string{"id"}, nil, 2)
 		require.ErrorContains(t, err, "source data")

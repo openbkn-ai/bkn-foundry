@@ -709,6 +709,15 @@ type accountDataAPI struct {
 	resources map[string]*interfaces.VegaResource
 }
 
+// CloseResourceDataCursor releases a cursor, as a read that stops before its
+// last page does.
+func (v *accountDataAPI) CloseResourceDataCursor(ctx context.Context, cursor string, _ bool) error {
+	if v.api != nil {
+		v.api.close(ctx, cursor)
+	}
+	return nil
+}
+
 func (v *accountDataAPI) QueryResourceData(ctx context.Context, resourceID string,
 	params *interfaces.ResourceDataQueryParams, isProxyReq bool) (*interfaces.DatasetQueryResponse, error) {
 	account, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)

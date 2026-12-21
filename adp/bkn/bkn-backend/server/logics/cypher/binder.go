@@ -50,6 +50,9 @@ type Schema struct {
 	// apiSources lists the resources read through an HTTP API, with how they
 	// page (api_source.go).
 	apiSources map[string]apiSource
+	// unknownSources lists the resources whose definitions the identity
+	// reading them could not read, so any of them may be an HTTP API resource.
+	unknownSources map[string]bool
 }
 
 // Visibility answers which of a knowledge network's object types and relation

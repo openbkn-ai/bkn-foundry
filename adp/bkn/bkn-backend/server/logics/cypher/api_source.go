@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
@@ -64,6 +65,15 @@ func (e *bindJoinExecutor) apiSource(table int) (apiSource, bool) {
 	return source, ok
 }
 
+// sourceUnknown reports whether table's resource could not be looked up, so
+// whether it is an HTTP API resource is not known.
+func (e *bindJoinExecutor) sourceUnknown(table int) bool {
+	if e.schema == nil || table < 0 || table >= len(e.plan.Tables) {
+		return false
+	}
+	return e.schema.unknownSources[e.plan.Tables[table].ResourceID]
+}
+
 // pageLimit is how many rows one cursor page of table asks for: the executor's
 // page size, within an HTTP API's paging rule.
 func (e *bindJoinExecutor) pageLimit(table int) int {
@@ -88,13 +98,22 @@ func (e *bindJoinExecutor) apiWindow(limit int) *readWindow {
 	return &readWindow{limit: limit, follow: pageLimit == 0 || limit > pageLimit}
 }
 
+// cursorReleaseTimeout bounds releasing a cursor, which can happen after the
+// query's own context has ended.
+const cursorReleaseTimeout = 2 * time.Second
+
 // releaseCursor lets go of a cursor before its last page, so its session does
-// not stay open in vega-backend until it expires. It is best effort: the
-// cursor expires on its own anyway.
+// not stay open in vega-backend until it expires. A read that stops because
+// its context ended still releases it, so the release keeps the context's
+// identity but not its end. It is best effort: the cursor expires on its own
+// anyway.
 func (e *bindJoinExecutor) releaseCursor(ctx context.Context, cursor string) {
-	if e.closeCursor != nil {
-		e.closeCursor(ctx, cursor)
+	if e.closeCursor == nil {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cursorReleaseTimeout)
+	defer cancel()
+	e.closeCursor(ctx, cursor)
 }
 
 // cursorReleaser releases a cursor through vega-backend as the identity that

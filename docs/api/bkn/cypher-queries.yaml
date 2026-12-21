@@ -27,13 +27,20 @@ paths:
         object type and relation type the query names; a network-wide query_data grant covers
         them, since the child operation inherits from its parent network. Every property the
         query names -- in RETURN, WHERE, ORDER BY, an aggregate or an inline property map --
-        must have the effective property access level full for the caller. A property at
-        level none does not exist for the caller: naming it is a 400
-        BknBackend.Cypher.InvalidQuery "unknown property", exactly as for a property outside
-        the model, and it is never offered as a suggestion. A Column Masking (`masked`) or schema-only property is
+        must have the effective property access level full for the caller, with the one
+        exception below. A property at level none does not exist for the caller: naming it is
+        a 400 BknBackend.Cypher.InvalidQuery "unknown property", exactly as for a property
+        outside the model, and it is never offered as a suggestion. A schema-only property is
         refused with 403 BknBackend.Cypher.PropertyForbidden naming it as
-        object_type_id.property. Join keys that a relation type maps are not checked unless
-        the query names them. Column Masking is not applied to Cypher results.
+        object_type_id.property. A Column Masking (`masked`) property may be returned, masked:
+        when every place the query names it is a RETURN column holding the property alone
+        (under its own name or an alias), and the property has a mask rule that fits its
+        type, its values are masked with that rule before the response is sent, as an object
+        query masks them; a value the rule cannot mask is left out of its row. Any other use
+        -- a filter, ORDER BY (also by its alias), an aggregate, grouping, DISTINCT, an
+        expression or function, WITH, UNION, or a semi-join -- or a property with no usable
+        mask rule, is refused with the same 403 as a schema-only property. Join keys that a
+        relation type maps are not checked unless the query names them.
 
         The caller needs no grant on the vega resources behind those object types. The
         compiled statement runs through vega-backend's raw query under the caller's own
@@ -127,8 +134,9 @@ paths:
             error_code distinguishes the reason:
             Public.Forbidden (the caller may query nothing in this knowledge network, or carries
             no identity),
-            BknBackend.Cypher.PropertyForbidden (the query names a Column Masking (`masked`) or schema-only
-            property; error_details lists them as object_type_id.property),
+            BknBackend.Cypher.PropertyForbidden (the query names a schema-only property, or uses a
+            Column Masking (`masked`) property other than by returning it, or one with no usable
+            mask rule; error_details lists them as object_type_id.property),
             BknBackend.Cypher.Forbidden (vega-backend refused a resource the compiled statement
             reads to the caller, and the knowledge network's proxy account could not be used or
             was refused too). The statement is never included.
@@ -376,7 +384,9 @@ components:
             conditions and matched on the key after the read. An HTTP API resource is read in
             the pages its paging rule allows, or all at once without one; as an API does not
             sort on request, ORDER BY reads every matching row and sorts them after the read,
-            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in.
+            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in. A resource
+            whose data the caller may query but whose definition it may not view (view_detail)
+            could be an API resource, so ORDER BY over it is applied the same way.
 
             In the semi-join form each row of the second stage is kept once if its value is
             among the first stage's, however often the first stage produced it; v may also be
