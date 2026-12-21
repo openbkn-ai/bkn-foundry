@@ -15,6 +15,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
+	otelcodes "go.opentelemetry.io/otel/codes"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
@@ -211,6 +212,41 @@ func TestQueryOutsideSQLReportsARejectedUnconditionedReadAsAFailedRead(t *testin
 			}
 			if details, _ := httpErr.ErrorDetails.(string); details != readRejectedDetails(t, "Order") {
 				t.Errorf("details = %q, want the refused read of Order", details)
+			}
+		})
+	}
+}
+
+// A read the caller's statement got refused is answered as a 4xx and is not
+// the service's fault, so it does not mark the query span as an error the way
+// a failed read of a resource does.
+func TestQueryOutsideSQLMarksTheSpanOnlyForAServerFault(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		query      string
+		wantCode   int
+		wantStatus otelcodes.Code
+	}{
+		{"refused sorted window", "MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount LIMIT 10",
+			http.StatusBadRequest, otelcodes.Unset},
+		{"refused read without a condition", "MATCH (o:Order) RETURN o.id AS id LIMIT 25",
+			http.StatusInternalServerError, otelcodes.Error},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans := recordSpans(t)
+			vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}}
+			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: tc.query,
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != tc.wantCode {
+				t.Fatalf("err = %v, want HTTP %d", err, tc.wantCode)
+			}
+			if spans.status != tc.wantStatus {
+				t.Errorf("span status = %v, want %v", spans.status, tc.wantStatus)
 			}
 		})
 	}
