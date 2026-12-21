@@ -908,6 +908,97 @@ func TestResourceDataServiceQueryAPICursor(t *testing.T) {
 	assert.Nil(t, second.Paging.NextCursor)
 }
 
+func TestAPIResourceCursorRequest(t *testing.T) {
+	paged := func(mode string, defaultLimit, maxLimit int64) *interfaces.Resource {
+		return &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "api"}, Category: interfaces.ResourceCategoryAPI,
+			APIDefinition: &interfaces.APIDefinition{PagingRule: &interfaces.APIPagingRule{
+				Mode: mode, DefaultLimit: defaultLimit, MaxLimit: maxLimit,
+			}},
+		}
+	}
+	cursor := func(limit int) *interfaces.ResourceDataQueryParams {
+		return &interfaces.ResourceDataQueryParams{
+			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: limit, KeepAliveSec: 60},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		resource *interfaces.Resource
+		limit    int
+		want     int
+	}{
+		{name: "游标页长超过单页上限时按上限翻页", resource: paged("page", 30, 100), limit: 5000, want: 100},
+		{name: "offset 模式同样按上限翻页", resource: paged("offset", 30, 100), limit: 101, want: 100},
+		{name: "页长等于上限时保持不变", resource: paged("page", 30, 100), limit: 100, want: 100},
+		{name: "页长低于上限时保持不变", resource: paged("page", 30, 100), limit: 5, want: 5},
+		{name: "未指定页长时使用默认页长", resource: paged("page", 30, 100), limit: 0, want: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := cursor(tc.limit)
+			request, err := apiResourceCursorRequest(t.Context(), tc.resource, params)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, request.Paging.Limit)
+			assert.Equal(t, interfaces.PagingModeCursor, request.Paging.Mode)
+			assert.Equal(t, tc.limit, params.Paging.Limit, "调用方的参数不应被改写")
+		})
+	}
+
+	t.Run("单页读取超过上限时不截断", func(t *testing.T) {
+		params := &interfaces.ResourceDataQueryParams{
+			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 101},
+		}
+		request, err := apiResourceCursorRequest(t.Context(), paged("page", 30, 100), params)
+		require.NoError(t, err)
+		assert.Same(t, params, request)
+	})
+
+	t.Run("游标按上限逐页读完整个资源", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs := mock_interfaces.NewMockResourceService(ctrl)
+		service := &resourceDataService{rs: rs}
+		previous := resourcelogic.GetAPIResourceService()
+		extension := mock_interfaces.NewMockAPIResourceService(ctrl)
+		resourcelogic.SetAPIResourceService(extension)
+		t.Cleanup(func() { resourcelogic.SetAPIResourceService(previous) })
+		resource := paged("page", 1, 2)
+		resource.CatalogID = "catalog"
+		resource.APIEffectType = interfaces.APIEffectRead
+		resource.Enabled = true
+		resource.Status = interfaces.ResourceStatusActive
+		resource.SchemaDefinition = []*interfaces.Property{{Name: "id"}}
+		ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "caller"})
+		page := func(offset int) *interfaces.ResourceDataQueryParams {
+			return &interfaces.ResourceDataQueryParams{
+				Paging:       interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Offset: offset, Limit: 2},
+				OutputFields: []string{"id"},
+			}
+		}
+		gomock.InOrder(
+			rs.EXPECT().CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
+			extension.EXPECT().Query(gomock.Any(), resource, page(0)).
+				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}}, nil),
+			rs.EXPECT().CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
+			extension.EXPECT().Query(gomock.Any(), resource, page(2)).
+				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 3}}}, nil),
+		)
+		first, err := service.QueryWithPaging(ctx, resource, &interfaces.ResourceDataQueryParams{
+			Paging:       interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 5000, KeepAliveSec: 60},
+			OutputFields: []string{"id"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"id": 1}, {"id": 2}}, first.Entries)
+		require.NotNil(t, first.Paging.NextCursor)
+
+		second, err := service.QueryWithPaging(ctx, resource, &interfaces.ResourceDataQueryParams{
+			Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"id": 3}}, second.Entries)
+		assert.Nil(t, second.Paging.NextCursor)
+	})
+}
+
 func TestIndexedAPICursorReadsSourceWithoutStableSort(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

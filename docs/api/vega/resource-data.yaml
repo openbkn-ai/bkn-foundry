@@ -847,7 +847,10 @@ components:
           type: [integer, "null"]
           minimum: 0
         limit:
-          description: 单次最多返回条数。cursor 首请求缺省、0 或 null 时使用 10000，显式值的范围为 1–10000。
+          description: |
+            单次最多返回条数。cursor 首请求缺省、0 或 null 时使用 10000，显式值的范围为 1–10000。
+            API 资源按其 paging_rule 读取：cursor 首请求缺省时使用 default_limit，显式值超过 max_limit 时按 max_limit 翻页，调用方继续按 next_cursor 读取；
+            single 请求的 limit 超过 max_limit 时返回 400，不截断结果。
           type: [integer, "null"]
           minimum: 0
         keep_alive_sec:
