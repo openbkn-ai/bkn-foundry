@@ -237,7 +237,7 @@ func clipAttributes(attributes map[string]interfaces.EventAttribute) map[string]
 	}
 	names := make([]string, 0, len(attributes))
 	for name := range attributes {
-		if name != "" && utf8.RuneCountInString(name) <= interfaces.EventAttributeKeyMax {
+		if name != "" && utf8.RuneCountInString(name) <= interfaces.EventAttributeNameMax {
 			names = append(names, name)
 		}
 	}

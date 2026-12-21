@@ -636,6 +636,22 @@ func TestHitsAreClippedToTheLedger(t *testing.T) {
 	}
 }
 
+// The ledger refuses a whole rule check that has an attribute named in more than its 128
+// characters, so such an attribute is left out and the others are recorded.
+func TestAttributeNamesFitTheLedger(t *testing.T) {
+	selector, _ := newSelector(t, 100)
+	fits := strings.Repeat("列", interfaces.EventAttributeNameMax)
+	long := fits + "列"
+	selection := &Selection{Subject: &interfaces.ObjectType{}, Targets: []EventTarget{{EventHit: interfaces.EventHit{
+		Key: "k", Attributes: map[string]interfaces.EventAttribute{fits: {Key: "a", Label: "a"}, long: {Key: "b", Label: "b"}},
+	}}}}
+	selector.finish(context.Background(), "kn", "main", selection, 100)
+	attributes := selection.Targets[0].Attributes
+	if _, kept := attributes[long]; kept || len(attributes) != 1 {
+		t.Fatalf("an attribute named in %d characters is left out: kept %d attributes", interfaces.EventAttributeNameMax+1, len(attributes))
+	}
+}
+
 func TestDependencyReasonKeepsMetricPermissionDetailAsText(t *testing.T) {
 	const detail = "query_data with full property access was not granted for every object metric input"
 	err := httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden).

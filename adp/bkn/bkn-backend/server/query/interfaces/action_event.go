@@ -25,6 +25,7 @@ const (
 	EventKeyMax            = 250
 	EventNameMax           = 256
 	EventAttributesMax     = 64
+	EventAttributeNameMax  = 128
 	EventAttributeKeyMax   = 250
 	EventAttributeLabelMax = 250
 	EventDetailMaxBytes    = 16 << 10
