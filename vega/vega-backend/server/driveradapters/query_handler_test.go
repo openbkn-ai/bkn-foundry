@@ -60,7 +60,7 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 					TotalCount:    &totalCount,
 					IsSorted:      true,
 					IsApproximate: true,
-					QuerySource:   interfaces.ResourceQuerySourceSource,
+					QuerySource:   interfaces.ResourceQueryFromSource,
 					ResourceIDs:   []string{"table-id"},
 					SearchAfter:   []any{"1"},
 					Warnings:      []string{"deprecated resource"},

@@ -46,12 +46,12 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 	for _, field := range resource.SchemaDefinition {
 		fields[field.Name] = field
 	}
-	seen := make(map[string]bool, len(params.GroupBy))
+	groupFields := make(map[string]bool, len(params.GroupBy))
 	for i, group := range params.GroupBy {
-		if seen[group.Property] {
+		if groupFields[group.Property] {
 			return nil, interfaces.NewConditionBuildError("duplicate group_by field %q", group.Property)
 		}
-		seen[group.Property] = true
+		groupFields[group.Property] = true
 		if alias != "" && group.Property == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
@@ -67,10 +67,9 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		}
 		sources = append(sources, map[string]any{strconv.Itoa(i): map[string]any{kind: definition}})
 	}
-	for _, field := range params.Sort {
-		if !seen[field.Field] && (alias == "" || field.Field != alias && field.Field != "__value") {
-			return nil, interfaces.NewConditionBuildError("sort field %q is not a group or aggregate output", field.Field)
-		}
+
+	if err := validateAggregateSortFields(params.Sort, groupFields, alias); err != nil {
+		return nil, err
 	}
 	var havingParams map[string]any
 	metricField := indexHavingField(params, fields)
@@ -291,6 +290,18 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		IsApproximate: params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct",
 		IsSorted:      len(params.Sort) > 0,
 	}, nil
+}
+
+func validateAggregateSortFields(sortFields []*interfaces.SortField, groupFields map[string]bool, alias string) error {
+	for _, field := range sortFields {
+		if field == nil {
+			return interfaces.NewConditionBuildError("sort items must be objects")
+		}
+		if !groupFields[field.Field] && (alias == "" || field.Field != alias && field.Field != "__value") {
+			return interfaces.NewConditionBuildError("sort field %q is not a group or aggregate output", field.Field)
+		}
+	}
+	return nil
 }
 
 func compositeGroupKey(key map[string]any, dimensions int) ([]any, error) {

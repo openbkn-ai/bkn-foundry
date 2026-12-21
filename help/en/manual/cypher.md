@@ -489,9 +489,10 @@ RETURN sum(i.amount) AS total
 ## 🔐 Permissions
 
 - Each object type and relation type the query reads needs `query_data`; a network-wide grant covers them.
-- Every property the query names (in RETURN, WHERE, ORDER BY, an aggregate or an inline map) needs the caller's access level `full`:
+- Every property the query names (in RETURN, WHERE, ORDER BY, an aggregate or an inline map) needs the caller's access level `full`, with one exception:
   - a property at level `none` does not exist for the caller, so naming it reads as an unknown property, exactly like a misspelt one;
-  - a property at level `masked` (column masking) or `schema` (structure only) is refused with 403 `PropertyForbidden`, naming it.
+  - a property at level `schema` (structure only) is refused with 403 `PropertyForbidden`, naming it;
+  - a property at level `masked` (column masking) can be returned directly in RETURN (aliased or not); its values are masked with the property's mask rule, as an object query masks them, and a value the rule cannot mask is left out of its row. Filtering, sorting (by its alias too), aggregating, grouping, DISTINCT, an expression or function, WITH, UNION or a semi-join on it, or a property with no usable mask rule, is refused with the same 403 `PropertyForbidden`.
 - Row filters are compiled into the SQL, including the first stage of a semi-join.
 - An object type the caller may not query is absent from the model the query compiles against, so naming it reads as an unknown label. The interface cannot be used to find out what a model contains.
 - The generated SQL is never returned: it names physical tables and columns.
@@ -508,7 +509,7 @@ RETURN sum(i.amount) AS total
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` above 10000 |
 | 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, a condition or ORDER BY sort the data source of a dataset, an index, an API or another resource rejected (`error_details` says whether to check WHERE or ORDER BY), or a compiled statement the data source rejected |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | The evidence a `collect` reads reaches 10000 rows, or a query on datasets or indexes reads more than the limit or runs out of time |
-| 403 | `BknBackend.Cypher.PropertyForbidden` | Names a masked or structure-only property |
+| 403 | `BknBackend.Cypher.PropertyForbidden` | Names a structure-only property, or uses a masked one other than by returning it |
 | 403 | `BknBackend.Cypher.Forbidden` | The data source refused a resource the query reads, and the network's proxy account could not be used |
 | 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run; or the data source of a dataset, an index, an API or another resource rejected a read that carried neither a condition nor the query's ORDER BY, which the query cannot fix: `error_details` names the object type, and an administrator needs to check the data resource bound to it |
 

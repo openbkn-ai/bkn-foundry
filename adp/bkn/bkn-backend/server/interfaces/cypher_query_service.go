@@ -88,7 +88,9 @@ type CypherQueryResult struct {
 }
 
 // CypherPermissionImpact identifies one object type whose row or property
-// policy affected a Cypher query. Properties contains logical property names.
+// policy affected a Cypher query. Properties contains logical property names:
+// those refused when the query was refused, or those returned masked when it
+// ran.
 type CypherPermissionImpact struct {
 	ObjectTypeID     string   `json:"object_type_id"`
 	Properties       []string `json:"properties,omitempty"`
