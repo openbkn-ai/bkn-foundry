@@ -59,6 +59,37 @@ func runStale(vega *staleVega, query string) error {
 	return err
 }
 
+func TestQueryPreservesAViewSourceRejection(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		reason interfaces.DependencyErrorKind
+		status int
+	}{
+		{"unsupported view", interfaces.DependencyUnsupportedViewSQLSource, http.StatusBadRequest},
+		{"views across Catalogs", interfaces.DependencyUnsupportedViewSQLSource, http.StatusNotImplemented},
+		{"mismatched source field", interfaces.DependencyViewSourceFieldMismatch, http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			vega := &staleVega{
+				recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query", test.reason, test.status)},
+				fields:        []string{"f_id"},
+			}
+			err := runStale(vega, "MATCH (o:Order) RETURN o.amount AS amount")
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter {
+				t.Fatalf("error = %v, want the public view-source rejection", err)
+			}
+			if got := httpErr.Metadata["reason"]; got != string(test.reason) {
+				t.Errorf("reason = %v, want %s", got, test.reason)
+			}
+			if strings.Contains(err.Error(), "f_total") || strings.Contains(err.Error(), "stale_mappings") {
+				t.Errorf("error exposed the mapped column or replaced the view-source rejection: %v", err)
+			}
+		})
+	}
+}
+
 // #3515: a property mapped to a field its resource no longer has -- here only its
 // case changed after a new scan -- failed as "the compiled query failed, retry
 // later", whether vega-backend refused the statement or the data source failed it.

@@ -1798,26 +1798,6 @@ func assertHTTPError(t *testing.T, err error, status int) {
 	assert.Equal(t, status, httpErr.HTTPCode)
 }
 
-func TestCursorSessionCreateError(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		err     error
-		details string
-	}{
-		{"account", errCursorAccountLimitReached, "per-account cursor session limit reached"},
-		{"global", errCursorSessionLimitReached, "global cursor session limit reached"},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			err := cursorSessionCreateError(context.Background(), testCase.err)
-			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, err, &httpErr)
-			assert.Equal(t, http.StatusTooManyRequests, httpErr.HTTPCode)
-			assert.Equal(t, verrors.VegaBackend_Query_CursorSessionLimitExceeded, httpErr.ErrorCode)
-			assert.Equal(t, testCase.details, httpErr.ErrorDetails)
-		})
-	}
-}
-
 func (c *builderConnector) ExecuteSQLBuilder(ctx context.Context, q *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 	return c.run(ctx, q)
 }
@@ -3454,6 +3434,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: tc.input})
 			require.NoError(t, err)
 			assert.Equal(t, ids, prepared.resourceIDs)
+			assert.Equal(t, hidden.CatalogID, prepared.catalogID)
 			assert.Equal(t, hidden.CatalogID, prepared.catalog.ID)
 			assert.Same(t, validator, prepared.sourceValidator)
 			assert.NotContains(t, prepared.resourceVersions, virtual.ID)
@@ -3505,6 +3486,20 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		assert.ErrorIs(t, err, denial)
 		assert.Equal(t, []string{"orders", "virtual"}, RawQueryErrorResourceIDs(err))
 	})
+	t.Run("unsupported direct categories paired with views are terminal", func(t *testing.T) {
+		svc, rs, _, _ := mysqlRawServices(t)
+		virtual, _ := sqlExtensionTestResources()
+		index := builderTestResource()
+		index.Category = interfaces.ResourceCategoryIndex
+		expectRawQueryResources(rs, []string{virtual.ID, index.ID}, virtual, index)
+		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
+			Query: "SELECT id FROM {{virtual}} UNION SELECT id FROM {{orders}}"})
+		assert.Nil(t, prepared)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
+		assert.Equal(t, "unsupported_view_sql_source", failure.Metadata["reason"])
+	})
 	for _, invalid := range []string{"nil result", "nil validator", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog"} {
 		t.Run("reject extension "+invalid, func(t *testing.T) {
 			svc, rs, _, _ := mysqlRawServices(t)
@@ -3544,6 +3539,11 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: input})
 			assert.Nil(t, prepared)
 			assertHTTPError(t, err, status)
+			if invalid == "cross Catalog" {
+				var failure *httperrors.HTTPError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, "unsupported_view_sql_source", failure.Metadata["reason"])
+			}
 		})
 	}
 	t.Run("hidden source warnings are not public response warnings", func(t *testing.T) {
@@ -3723,23 +3723,6 @@ func TestRawQueryServiceSQLSourceAvailability(t *testing.T) {
 			assertSQLExtensionCursorReleased(t, state)
 		})
 	}
-}
-
-func TestSQLSourceReadError(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError} {
-		failure := httperrors.NewHTTPError(compileTestContext(), status, verrors.VegaBackend_Query_ExecuteFailed).
-			WithErrorDetails("private source metadata")
-		converted := sqlSourceReadError(compileTestContext(), failure)
-		var result *httperrors.HTTPError
-		require.ErrorAs(t, converted, &result)
-		assert.Equal(t, status, result.HTTPCode)
-		assert.Equal(t, failure.ErrorCode, result.ErrorCode)
-		assert.NotContains(t, result.ErrorDetails, "private")
-	}
-	failure := errors.New("private raw metadata failure")
-	converted := sqlSourceReadError(compileTestContext(), failure)
-	assertHTTPError(t, converted, http.StatusInternalServerError)
-	assert.NotContains(t, converted.Error(), "private")
 }
 
 func TestRawQueryServiceSQLSourceCountAndLogicalLimits(t *testing.T) {

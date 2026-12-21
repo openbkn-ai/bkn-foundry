@@ -43,7 +43,9 @@ func (s *cypherQueryService) explainSourceFailure(ctx context.Context, compiled 
 		httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter) {
 		return err
 	}
-	if httpErr.Metadata["reason"] == string(interfaces.DependencyInvalidTemporalFormat) {
+	switch httpErr.Metadata["reason"] {
+	case string(interfaces.DependencyInvalidTemporalFormat), string(interfaces.DependencyUnsupportedViewSQLSource),
+		string(interfaces.DependencyViewSourceFieldMismatch):
 		return err
 	}
 	stale := s.staleMappings(ctx, compiled)

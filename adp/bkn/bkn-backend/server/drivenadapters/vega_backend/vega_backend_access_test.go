@@ -963,7 +963,7 @@ func TestRawQueryUnknownColumn(t *testing.T) {
 	assert.NotContains(t, err.Error(), "F_TOTAL")
 }
 
-func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
+func TestRawQueryClassifiesFailureMetadata(t *testing.T) {
 	const invalidCode = "VegaBackend.Query.InvalidParameter"
 	for _, tc := range []struct {
 		name     string
@@ -974,6 +974,9 @@ func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
 	}{
 		{"reason only", invalidCode, 400, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyInvalidTemporalFormat},
 		{"extra metadata", invalidCode, 400, `{"reason":"invalid_temporal_format","private":"source secret"}`, interfaces.DependencyInvalidTemporalFormat},
+		{"unsupported view source", invalidCode, 400, `{"reason":"unsupported_view_sql_source","private":"source secret"}`, interfaces.DependencyUnsupportedViewSQLSource},
+		{"view across catalogs", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{"reason":"unsupported_view_sql_source"}`, interfaces.DependencyUnsupportedViewSQLSource},
+		{"legacy multi-catalog failure", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{}`, interfaces.DependencyUnsupportedSource},
 		{"missing reason", invalidCode, 400, `{}`, interfaces.DependencyDownstreamError},
 		{"unrecognized reason", invalidCode, 400, `{"reason":"source secret"}`, interfaces.DependencyDownstreamError},
 		{"wrong metadata shape", invalidCode, 400, `["invalid_temporal_format"]`, interfaces.DependencyDownstreamError},
@@ -993,6 +996,31 @@ func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
 			require.ErrorAs(t, err, &dependencyErr)
 			assert.Equal(t, tc.wantKind, dependencyErr.Kind)
 			assert.NotContains(t, err.Error(), "source secret")
+		})
+	}
+}
+
+func TestRawQueryClassifiesSavedViewFieldMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   interfaces.DependencyErrorKind
+	}{
+		{"source_field_mismatch", interfaces.DependencyViewSourceFieldMismatch},
+		{"source_catalog_mismatch", interfaces.DependencyDownstreamError},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(http.StatusBadRequest, []byte(`{"error_code":"VegaBackend.LogicalView.DefinitionInvalid",`+
+					`"error_details":{"reason":"`+tc.reason+`","fields":["private_field"]}}`), nil)
+			access := &vegaBackendAccess{httpClient: httpClient, baseUrl: "http://vega"}
+			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
+				interfaces.AccountInfo{ID: "user-42", Type: "user"})
+			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{Query: "SELECT 1"}, false)
+			var failure *interfaces.DependencyError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.want, failure.Kind)
+			assert.NotContains(t, err.Error(), "private_field")
 		})
 	}
 }
