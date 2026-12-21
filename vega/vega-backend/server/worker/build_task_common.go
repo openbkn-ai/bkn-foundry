@@ -329,15 +329,10 @@ func buildTaskHasEmbedding(buildTask *interfaces.BuildTask) bool {
 	return false
 }
 
-// analyzerOf returns the analyzer name from fulltext feature configuration, or an empty string when absent.
+// analyzerOf 返回全文特征去除首尾空白后的分词器名称。
 func analyzerOf(config map[string]any) string {
-	if config == nil {
-		return ""
-	}
-	if v, ok := config["analyzer"].(string); ok {
-		return v
-	}
-	return ""
+	analyzer, _ := config["analyzer"].(string)
+	return strings.TrimSpace(analyzer)
 }
 
 func validateTaskFulltextFeatures(schema []*interfaces.Property, buildTask *interfaces.BuildTask) error {
@@ -364,14 +359,19 @@ func validateTaskFulltextFeatures(schema []*interfaces.Property, buildTask *inte
 			if !ok {
 				return fmt.Errorf("resource schema fulltext field %q is not in build task index config", fieldName)
 			}
-			taskAnalyzer := fulltextConfig.Analyzer
+			taskAnalyzer := strings.TrimSpace(fulltextConfig.Analyzer)
 			schemaAnalyzer := analyzerOf(feature.Config)
 			if schemaAnalyzer != "" && schemaAnalyzer != taskAnalyzer {
 				return fmt.Errorf("resource schema fulltext analyzer %q for field %q does not match build task analyzer %q", schemaAnalyzer, fieldName, taskAnalyzer)
 			}
-			if taskAnalyzer != "" && schemaAnalyzer == "" {
-				feature.Config = map[string]any{"analyzer": taskAnalyzer}
+			if taskAnalyzer == "" {
+				delete(feature.Config, "analyzer")
+				continue
 			}
+			if feature.Config == nil {
+				feature.Config = map[string]any{}
+			}
+			feature.Config["analyzer"] = taskAnalyzer
 		}
 	}
 	for field := range fulltextConfigs {
