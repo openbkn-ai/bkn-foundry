@@ -407,8 +407,10 @@ func TestQueryResourceDataClassifiesTemporalFailureMetadata(t *testing.T) {
 				require.ErrorAs(t, err, &failure)
 				assert.Equal(t, interfaces.DependencyInvalidTemporalFormat, failure.Kind)
 				assert.Equal(t, "public detail", failure.PublicDetails)
+				assert.Equal(t, tc.code, failure.ErrorCode)
 			} else if errors.As(err, &failure) {
 				assert.Empty(t, failure.Kind)
+				assert.Equal(t, tc.code, failure.ErrorCode)
 			}
 		})
 	}

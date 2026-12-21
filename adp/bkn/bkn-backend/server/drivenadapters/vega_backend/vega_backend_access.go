@@ -702,7 +702,7 @@ func (vba *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID 
 					failure.ErrorCode == "VegaBackend.Query.InvalidParameter.OutputField" {
 					oteltrace.AddHttpAttrs4Error(span, respCode, failure.ErrorCode, "Vega rejected resource query parameters")
 					detail, _ := failure.ErrorDetails.(string)
-					parameterErr := &interfaces.VegaResourceQueryParameterError{PublicDetails: detail}
+					parameterErr := &interfaces.VegaResourceQueryParameterError{PublicDetails: detail, ErrorCode: failure.ErrorCode}
 					if temporal {
 						parameterErr.Kind = interfaces.DependencyInvalidTemporalFormat
 					}

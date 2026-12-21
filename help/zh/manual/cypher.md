@@ -511,7 +511,7 @@ RETURN sum(i.amount) AS total
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | `collect` 读取的证据达到 10000 行；或数据集、索引上的查询要读的数据超过上限或超时 |
 | 403 | `BknBackend.Cypher.PropertyForbidden` | 写到了仅结构的属性，或把脱敏属性用在了直接返回以外的地方 |
 | 403 | `BknBackend.Cypher.Forbidden` | 数据源拒绝了查询读取的资源，知识网络的代理账号也不可用 |
-| 500 | `BknBackend.Cypher.QueryFailed` | 编译出的语句执行失败；或数据集、索引、API 等资源的数据源拒绝了一次既没带条件、也没按 ORDER BY 排序的读取，这时问题不在查询，`error_details` 会写出被拒绝的对象类，需要管理员检查它绑定的数据资源 |
+| 500 | `BknBackend.Cypher.QueryFailed` | 编译出的语句执行失败；或数据集、索引、API 等资源的数据源拒绝了一次既没带条件、也没按 ORDER BY 排序的读取，这时问题不在查询，`error_details` 会写出被拒绝的对象类，需要管理员检查它绑定的数据资源；或 HTTP API 资源拒绝了 Cypher 读取它时的每页条数，而按它自己的分页规则重读一次又不可行（这一页带着查询的 ORDER BY）或仍被拒绝：`metadata.reason` 为 `paging_rejected`，`error_details` 写出对象类，需要管理员检查该资源的分页设置（单页上限和默认条数），不必改 WHERE、ORDER BY 或 LIMIT |
 
 Context Loader 原样返回这些错误（HTTP 状态、`error_code`、`description`、`error_details`、`metadata`），REST 与 MCP 一致。只有连不上、超时，或响应不是标准错误体时，才是 `agentRetrieval.<状态>.CommonExternalServerError`。
 

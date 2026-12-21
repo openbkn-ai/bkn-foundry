@@ -160,7 +160,12 @@ paths:
             resource data API rejects a read that carried neither a condition nor the query's ORDER
             BY (an unconditioned table, or a later page of any table), error_details names the
             object type: the query is not at fault, and the data resource bound to that object
-            type needs an administrator's check.
+            type needs an administrator's check. When an HTTP API resource refuses the page size
+            a read asks it for, the read is made again once with the page size left to the
+            resource's paging rule; when that cannot be done (the page carried the query's ORDER
+            BY) or is refused too, metadata.reason is paging_rejected and error_details names the
+            object type: WHERE, ORDER BY and LIMIT are not at fault, and the resource's paging
+            settings need an administrator's check.
           content:
             application/json:
               schema:

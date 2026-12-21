@@ -30,6 +30,8 @@ const (
 type VegaResourceQueryParameterError struct {
 	PublicDetails string
 	Kind          DependencyErrorKind
+	// ErrorCode is vega-backend's own error code, for logs.
+	ErrorCode string
 }
 
 func (*VegaResourceQueryParameterError) Error() string {
