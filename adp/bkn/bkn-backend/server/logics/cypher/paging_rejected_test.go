@@ -153,6 +153,39 @@ func TestQueryOutsideSQLReportsARefusedPageSizeAsTheResourcesPaging(t *testing.T
 	}
 }
 
+// A refused page size stays the resource's paging to check even when a
+// property the query names has a mapping that went stale: the read failed on
+// its paging, not on the mapping, so the stale-mapping lookup a failed read
+// otherwise pays for does not replace the reason.
+func TestQueryOutsideSQLKeepsARefusedPageSizeOverAStaleMapping(t *testing.T) {
+	vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{
+		PublicDetails: "API paging limit exceeds the Resource maximum"}}
+	vega.resources = map[string]*interfaces.VegaResource{
+		"res_order": {ID: "res_order", Category: "dataset"},
+		// Customer.name is mapped to f_name; a new scan renamed it F_NAME.
+		"res_customer": {ID: "res_customer", CatalogID: "cat_1", Category: "table", SchemaDefinition: []*interfaces.Property{
+			{Name: "f_code", Type: "string"}, {Name: "F_NAME", Type: "string"},
+		}},
+	}
+	service := datasetService(&vega.datasetVega)
+	service.vba = vega
+	_, err := service.Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) RETURN o.id AS id, c.name AS name",
+	})
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusInternalServerError ||
+		httpErr.ErrorCode != "BknBackend.Cypher.QueryFailed" {
+		t.Fatalf("err = %v, want a 500 query failure", err)
+	}
+	if reason, _ := httpErr.Metadata["reason"].(string); reason != "paging_rejected" {
+		t.Errorf("metadata = %v, want reason paging_rejected", httpErr.Metadata)
+	}
+	if _, ok := httpErr.Metadata["stale_mappings"]; ok {
+		t.Errorf("metadata = %v, want no stale_mappings", httpErr.Metadata)
+	}
+}
+
 // Any other refusal keeps its meaning: a sort or condition the data source
 // will not take is still the caller's to change.
 func TestQueryOutsideSQLKeepsOtherRefusalsTheCallersToChange(t *testing.T) {

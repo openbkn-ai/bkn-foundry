@@ -43,9 +43,12 @@ func (s *cypherQueryService) explainSourceFailure(ctx context.Context, compiled 
 		httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter) {
 		return err
 	}
+	// A failure already given its reason keeps it: a stale mapping elsewhere in
+	// the plan did not cause it. A refused page size is the resource's paging,
+	// whatever the query's properties are mapped to.
 	switch httpErr.Metadata["reason"] {
 	case string(interfaces.DependencyInvalidTemporalFormat), string(interfaces.DependencyUnsupportedViewSQLSource),
-		string(interfaces.DependencyViewSourceFieldMismatch):
+		string(interfaces.DependencyViewSourceFieldMismatch), pagingRejectedReason:
 		return err
 	}
 	stale := s.staleMappings(ctx, compiled)

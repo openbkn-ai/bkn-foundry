@@ -1337,6 +1337,10 @@ func graphOutsideSQL(read *graphRead) bool {
 // the statement reads, so a missing grant reads as one; a parameter error when
 // the data source refused the read as a bad request, since running it again
 // cannot succeed; and a query failure for anything else.
+// pagingRejectedReason marks a failure as an HTTP API resource refusing the
+// page size it was read with.
+const pagingRejectedReason = "paging_rejected"
+
 func executionError(ctx context.Context, err error) error {
 	if vegaRefused(err) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_Cypher_Forbidden)
@@ -1367,7 +1371,7 @@ func executionError(ctx context.Context, err error) error {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
-			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": "paging_rejected"})
+			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": pagingRejectedReason})
 	}
 	statementErr := statementRejection(err)
 	var resourceErr *interfaces.VegaResourceQueryParameterError
