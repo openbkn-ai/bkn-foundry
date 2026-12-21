@@ -2602,11 +2602,70 @@ components:
             type: object
           - type: 'null'
           title: Response Format
+        track_model_requests:
+          type: boolean
+          title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model client
+            retries so every HTTP attempt can be associated with a distinct receipt; transient
+            model errors can fail the task and may require a caller-managed retry.
+          default: false
       type: object
       required:
       - message
       title: InvokeRequest
       description: Synchronous one-shot execution; agent_id is taken from the path.
+    ModelRequestReceipt:
+      properties:
+        client_request_id:
+          type: string
+          title: Client Request Id
+        gateway_request_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Gateway Request Id
+        model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Id
+        started_at:
+          type: integer
+          title: Started At
+        finished_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Finished At
+        status:
+          type: string
+          enum:
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        http_status:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Http Status
+        input_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Input Tokens
+        output_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Output Tokens
+      type: object
+      required:
+      - client_request_id
+      - started_at
+      - status
+      title: ModelRequestReceipt
     OverrideDeleted:
       properties:
         deleted:
@@ -2912,6 +2971,13 @@ components:
             type: object
           - type: 'null'
           title: Response Format
+        track_model_requests:
+          type: boolean
+          title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model client
+            retries so every HTTP attempt can be associated with a distinct receipt; transient
+            model errors can fail the task and may require a caller-managed retry.
+          default: false
       type: object
       required:
       - agent_id
@@ -3145,6 +3211,13 @@ components:
           - type: integer
           - type: 'null'
           title: Unmetered Calls
+        model_requests:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ModelRequestReceipt'
+            type: array
+          - type: 'null'
+          title: Model Requests
         status:
           type: string
           enum:

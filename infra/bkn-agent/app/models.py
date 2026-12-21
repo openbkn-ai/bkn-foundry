@@ -561,6 +561,12 @@ class InvokeRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class TaskVersionOut(BaseModel):
@@ -583,6 +589,12 @@ class RunRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class PromptSpec(BaseModel):
@@ -706,6 +718,18 @@ class ThreadOut(BaseModel):
     messages: list[ThreadMessage]
 
 
+class ModelRequestReceipt(BaseModel):
+    client_request_id: str
+    gateway_request_id: Optional[str] = None
+    model_id: Optional[str] = None
+    started_at: int
+    finished_at: Optional[int] = None
+    status: Literal["running", "succeeded", "failed", "cancelled"]
+    http_status: Optional[int] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+
+
 class TaskOut(BaseModel):
     task_id: str
     agent_id: str
@@ -720,6 +744,7 @@ class TaskOut(BaseModel):
     output_tokens: Optional[int] = None
     model_calls: Optional[int] = None
     unmetered_calls: Optional[int] = None
+    model_requests: Optional[list[ModelRequestReceipt]] = None
     status: Literal["pending", "running", "succeeded", "failed"]
     input: Optional[dict] = None
     output: Optional[str] = None

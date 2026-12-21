@@ -36,6 +36,8 @@ async def invoke(
         raise not_found("agent", agent_id)
 
     agent, execution = await dao.task_agent(session, agent, req.agent_version)
+    if req.track_model_requests:
+        execution["track_model_requests"] = True
     task_input = {
         "message": req.message,
         "prompt_vars": req.prompt_vars,
@@ -72,6 +74,8 @@ async def run(
         raise bad_request("BknAgent.Task.ModeMismatch", agent_id=req.agent_id, mode=agent.mode)
 
     agent, execution = await dao.task_agent(session, agent, req.agent_version)
+    if req.track_model_requests:
+        execution["track_model_requests"] = True
     task_input = {
         "message": req.message,
         "prompt_vars": req.prompt_vars,
@@ -86,7 +90,7 @@ async def run(
         task = await dao.create_task(session, agent.agent_id, task_input, account.account_id)
     else:
         material = {
-            "request": req.model_dump(mode="json"),
+            "request": req.model_dump(mode="json", exclude=set() if req.track_model_requests else {"track_model_requests"}),
             "locale": get_effective_locale(),
             "thinking_mode": head_request.headers.get("x-bkn-agent-thinking-mode", ""),
         }

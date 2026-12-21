@@ -327,8 +327,3 @@ func ReadResourceCursorPage(ctx context.Context, session *interfaces.CursorSessi
 		TotalCount: page.TotalCount,
 	}, nil
 }
-
-func cursorNotFoundError(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_InvalidParameter).
-		WithErrorDetails("cursor not found or expired")
-}

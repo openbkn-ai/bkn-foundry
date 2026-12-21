@@ -47,6 +47,29 @@ class TestUsedModelOpenai:
         }]
 
     @pytest.mark.asyncio
+    async def test_private_stream_keeps_request_correlation(self):
+        from app.controller import model_audit_controller as audit
+        from sse_starlette import EventSourceResponse
+        from uuid import uuid4
+
+        client_id = str(uuid4())
+        observed = []
+
+        async def stream():
+            observed.append(audit.model_metering_request.get().request_id)
+            yield "result"
+
+        with patch.object(llm_controller, "_used_model_openai", new_callable=AsyncMock,
+                          return_value=EventSourceResponse(stream())):
+            response = await used_model_openai({}, "user", "zh", "test",
+                                                {audit.MODEL_CLIENT_REQUEST_HEADER: client_id})
+            assert audit.model_metering_request.get() is None
+            async for _ in response.body_iterator:
+                pass
+            assert observed == [response.headers[audit.MODEL_REQUEST_HEADER]]
+            assert audit.model_metering_request.get() is None
+
+    @pytest.mark.asyncio
     async def test_stream_parameter_type_error(self, valid_request):
         """Test test stream parameter type error."""
         request = valid_request.copy()

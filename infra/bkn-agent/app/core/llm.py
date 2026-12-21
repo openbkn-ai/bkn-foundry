@@ -1,4 +1,7 @@
+import asyncio
 import json
+import time
+from uuid import uuid4
 from contextvars import ContextVar, Token
 from typing import Any, AsyncIterator, Optional
 
@@ -63,6 +66,70 @@ def _record_task_tokens(*candidates: Any) -> None:
             usage["model_calls"] = usage.get("model_calls", 0) + 1
             return
     usage["unmetered_calls"] = usage.get("unmetered_calls", 0) + 1
+
+
+def _begin_model_request(kwargs: dict) -> Optional[dict]:
+    usage = _task_usage.get()
+    if usage is None or not usage.get("track_model_requests"):
+        return None
+    receipt = {
+        "client_request_id": str(uuid4()),
+        "started_at": time.time_ns() // 1_000_000,
+        "status": "running",
+    }
+    kwargs["extra_headers"]["x-bkn-model-client-request-id"] = receipt["client_request_id"]
+    if usage.get("metering_task_id"):
+        kwargs["extra_headers"]["x-bkn-model-agent-task-id"] = usage["metering_task_id"]
+    usage.setdefault("model_requests", []).append(receipt)
+    return receipt
+
+
+def _failed_completion_usage(error: BaseException) -> tuple[dict, tuple]:
+    """A structured response can fail parsing after the provider has billed it."""
+    completion = getattr(error, "completion", None)
+    if completion is not None:
+        usage = getattr(completion, "usage", None)
+        if usage is not None and hasattr(usage, "model_dump"):
+            counts = usage.model_dump()
+            if _usage_counts(counts) is not None:
+                return {"model_name": getattr(completion, "model", None)}, (counts,)
+    response = getattr(error, "response", None)
+    if response is not None and response.status_code == 200:
+        try:
+            body = response.json()
+        except (ValueError, RuntimeError):
+            return {}, ()
+        if isinstance(body, dict) and _usage_counts(body.get("usage")) is not None:
+            return {"model_name": body.get("model")}, (body["usage"],)
+    return {}, ()
+
+
+def _finish_model_request(receipt, metadata=None, candidates=(), error=None):
+    if receipt is None:
+        return
+    metadata = metadata or {}
+    headers = _header_map(metadata)
+    response = getattr(error, "response", None)
+    if response is not None:
+        headers.update({str(k).lower(): str(v) for k, v in response.headers.items()})
+        receipt["http_status"] = response.status_code
+    gateway_id = headers.get("x-bkn-model-request-id")
+    if gateway_id:
+        receipt["gateway_request_id"] = gateway_id
+    model_id = metadata.get("model_name") or metadata.get("model")
+    if model_id:
+        receipt["model_id"] = model_id
+    for candidate in candidates:
+        counts = _usage_counts(candidate)
+        if counts is not None:
+            receipt["input_tokens"], receipt["output_tokens"] = counts
+            break
+    receipt["finished_at"] = time.time_ns() // 1_000_000
+    receipt["status"] = (
+        "cancelled" if isinstance(error, (asyncio.CancelledError, GeneratorExit))
+        else "failed" if error is not None
+        else "succeeded"
+    )
 
 
 # `first` thinks for the first model call of each question and not after: on the agent loop
@@ -192,16 +259,31 @@ class TraceChatOpenAI(ChatOpenAI):
                 **evidence.operation_headers(operation_id, parent_event_id),
                 **evidence.model_context_headers(messages, operation_id),
             }
-        result = await super()._agenerate(messages, stop, run_manager, **kwargs)
+        receipt = _begin_model_request(kwargs)
+        try:
+            result = await super()._agenerate(messages, stop, run_manager, **kwargs)
+        except BaseException as error:
+            if receipt is not None:
+                metadata, candidates = _failed_completion_usage(error)
+                if metadata.get("model_name"):
+                    _record_task_model(self.model_name, metadata)
+                _finish_model_request(receipt, metadata, candidates, error)
+                _record_task_tokens(*candidates)
+            raise
+        metadata = dict(result.llm_output or {})
+        candidates = ()
         if result.generations:
-            _record_task_model(self.model_name, {
-                **(result.llm_output or {}),
-                **result.generations[0].message.response_metadata,
-            })
-            _record_task_tokens(
+            metadata.update(result.generations[0].generation_info or {})
+            metadata.update(result.generations[0].message.response_metadata)
+            candidates = (
                 getattr(result.generations[0].message, "usage_metadata", None),
                 (result.llm_output or {}).get("token_usage"),
             )
+            _record_task_model(self.model_name, metadata)
+            _record_task_tokens(*candidates)
+        elif receipt is not None:
+            _record_task_tokens()
+        _finish_model_request(receipt, metadata, candidates)
         if operation_id and result.generations:
             _record_model_response(result.generations[0].message, operation_id)
         return result
@@ -231,21 +313,34 @@ class TraceChatOpenAI(ChatOpenAI):
         # them on every chunk and others send zeros before the real count. The
         # largest count of each field is that total, as the gateway meters it.
         stream_usage: Optional[dict[str, int]] = None
-        async for chunk in super()._astream(*args, **kwargs):
-            counts = _usage_counts(getattr(chunk.message, "usage_metadata", None))
-            if counts is not None:
-                stream_usage = {
-                    "input_tokens": max((stream_usage or {}).get("input_tokens", 0), counts[0]),
-                    "output_tokens": max((stream_usage or {}).get("output_tokens", 0), counts[1]),
-                }
-            if chunk.message.response_metadata:
-                response_metadata.update(chunk.message.response_metadata)
-            if chunk.generation_info:
-                response_metadata.update(chunk.generation_info)
-            candidate_body = chunk.message.additional_kwargs.get("bkn_trace")
-            if isinstance(candidate_body, dict):
-                trace_body.update(candidate_body)
-            yield chunk
+        receipt = _begin_model_request(kwargs)
+        try:
+            async for chunk in super()._astream(*args, **kwargs):
+                counts = _usage_counts(getattr(chunk.message, "usage_metadata", None))
+                if counts is not None:
+                    stream_usage = {
+                        "input_tokens": max((stream_usage or {}).get("input_tokens", 0), counts[0]),
+                        "output_tokens": max((stream_usage or {}).get("output_tokens", 0), counts[1]),
+                    }
+                if chunk.message.response_metadata:
+                    response_metadata.update(chunk.message.response_metadata)
+                if chunk.generation_info:
+                    response_metadata.update(chunk.generation_info)
+                candidate_body = chunk.message.additional_kwargs.get("bkn_trace")
+                if isinstance(candidate_body, dict):
+                    trace_body.update(candidate_body)
+                yield chunk
+        except BaseException as error:
+            if receipt is not None:
+                metadata, candidates = _failed_completion_usage(error)
+                response_metadata.update(metadata)
+                if metadata.get("model_name"):
+                    _record_task_model(self.model_name, metadata)
+                _finish_model_request(receipt, response_metadata, candidates or (stream_usage,), error)
+                # An interrupted stream may contain partial usage only.
+                _record_task_tokens(*candidates)
+            raise
+        _finish_model_request(receipt, response_metadata, (stream_usage,))
         _record_task_model(self.model_name, response_metadata)
         _record_task_tokens(stream_usage)
         if operation_id:
@@ -297,6 +392,8 @@ def build_chat_model(
         thinking_mode = "disabled"
     if thinking_mode:
         kwargs["default_headers"] = {"x-bkn-model-thinking-mode": thinking_mode}
+    if (_task_usage.get() or {}).get("track_model_requests"):
+        kwargs["max_retries"] = 0
     return TraceChatOpenAI(
         base_url=config.MF_MODEL_API_PRIVATE_BASE,
         api_key="internal",

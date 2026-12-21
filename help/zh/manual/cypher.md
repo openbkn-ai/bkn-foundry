@@ -425,6 +425,8 @@ RETURN h AS source, '主场结果' AS relationType,
 
 ## 🗂️ 数据集和索引上的对象类
 
+对象类和关系类可以绑定基于同一 Catalog 内物理 SQL 表的已保存 query 或 composite 逻辑视图。SQL 执行路径直接读取源库，无需本地索引。
+
 对象类绑定的资源不在 SQL 数据源里，比如数据集（dataset）、OpenSearch 索引或 HTTP API 资源，或者一条查询读到的对象类分布在多个数据源时，查询不能编译成一条 SQL，改为通过资源数据接口逐表读取，再关联起来。调用方式不变，系统会自动选择。
 
 这时只支持基础写法：

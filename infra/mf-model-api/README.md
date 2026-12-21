@@ -49,6 +49,26 @@ lands in OpenAI's `code` field, preserving the machine-readable identity.
 
 Regression tests are in `app/test/test_openai_error.py` and `app/test/test_llm_error_contract.py`.
 
+## Model Request Metering Receipts
+
+Internal callers can provide `x-bkn-model-client-request-id` and
+`x-bkn-model-agent-task-id` as UUIDs. The gateway responds with
+`x-bkn-model-request-id`, allocated using the existing metering ID generator.
+The first metering message for that request uses this ID as its `conf_id`.
+The request-start and metering events link the client, Agent task and gateway
+IDs, including subsequent metering entries and whether each entry was queued.
+The gateway ID remains available for failed responses when the gateway creates
+a response. Usage and queue delivery may still be unavailable.
+
+Request-level reconciliation uses the metering transport record and the
+gateway audit events. The Model Manager aggregates usage in its billing table,
+so an individual request ID may be absent from that table.
+
+Gateways sharing a metering store need distinct Snowflake worker identities.
+The optional environment variables `MF_MODEL_SNOWFLAKE_DATACENTER_ID` and
+`MF_MODEL_SNOWFLAKE_WORKER_ID` each accept integers from 0 to 31 and default
+to 1.
+
 ## Optional Streaming Usage
 
 For OpenAI-compatible API models (`OtherClient`), missing or null `usage` does
