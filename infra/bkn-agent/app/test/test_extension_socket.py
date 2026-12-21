@@ -163,6 +163,49 @@ def test_a_registration_that_fails_part_way_leaves_nothing_behind(monkeypatch, c
     assert extension.mounts() is None
 
 
+def test_an_answer_off_the_schema_ends_as_the_structured_execution_schema_failure(monkeypatch):
+    """The model's answer did not match the schema at all: the run ends with the
+    execution's own schema failure, not another execution's code."""
+    from app.core.structured import StructuredOutputError
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (_, factory, calls):
+            async with factory() as session:
+                session.add(AgentRow(
+                    f_agent_id=AGENT_ID, f_name="Probe", f_mode="chat", f_prompt_id=None,
+                    f_tools=[], f_skills=[], f_status="published", f_create_user="admin",
+                    f_update_user="admin", f_create_time=1, f_update_time=1,
+                ))
+                await session.commit()
+
+            async def chat(session, agent, req, account_id, account_type, *, public, system_extension):
+                await dao.touch_thread(session, req.thread_id, agent.agent_id, account_id)
+
+                async def events():
+                    # What the graph sends when the structured answer cannot be extracted.
+                    code, upstream = public.failure(StructuredOutputError("'title' is a required property"))
+                    yield "event: error\ndata: " + json.dumps({"code": code, "upstream": upstream}) + "\n\n"
+
+                return events()
+
+            monkeypatch.setattr(executions, "stream_chat", chat)
+            extension.Registry().add_structured_execution(STRUCTURED)
+            extension.Registry().add_router(_probe_router(), tags=["Probe"])
+            served = FastAPI()
+            served.include_router(executions.router, prefix=API_PREFIX)
+            _include_extension_routes(served)
+            served.dependency_overrides = app.dependency_overrides
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=served), base_url="http://test") as client:
+                body = {"client_request_id": "r-1", "scope": {"kn_id": "network-1"}, "message": "Name it"}
+                response = await client.post(f"{API_PREFIX}/probe-design/executions", json=body, headers=AUTH)
+                assert response.status_code == 200, response.text
+                terminal = parse_sse(response.text)[-1][1]
+                assert terminal["status"] == "failed"
+                assert terminal["error"]["code"] == INVALID
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("answer, outcome", [({"title": "Orders"}, "succeeded"), ({"name": "x"}, "failed")])
 def test_a_structured_execution_runs_through_the_public_execution_path(monkeypatch, answer, outcome):
     async def run():
