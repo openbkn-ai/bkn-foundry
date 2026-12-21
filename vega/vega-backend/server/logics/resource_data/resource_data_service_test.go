@@ -926,19 +926,24 @@ func TestAPIResourceCursorRequest(t *testing.T) {
 		name     string
 		resource *interfaces.Resource
 		limit    int
+		offset   int
 		want     int
 	}{
 		{name: "游标页长超过单页上限时按上限翻页", resource: paged("page", 30, 100), limit: 5000, want: 100},
 		{name: "offset 模式同样按上限翻页", resource: paged("offset", 30, 100), limit: 101, want: 100},
+		{name: "非零偏移保留原值供源端校验对齐", resource: paged("page", 30, 100), limit: 150, offset: 150, want: 100},
+		{name: "回源页长使用 API 资源上限", resource: paged("page", 30, 15000), limit: 20000, want: 15000},
 		{name: "页长等于上限时保持不变", resource: paged("page", 30, 100), limit: 100, want: 100},
 		{name: "页长低于上限时保持不变", resource: paged("page", 30, 100), limit: 5, want: 5},
 		{name: "未指定页长时使用默认页长", resource: paged("page", 30, 100), limit: 0, want: 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := cursor(tc.limit)
+			params.Paging.Offset = tc.offset
 			request, err := apiResourceCursorRequest(t.Context(), tc.resource, params)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, request.Paging.Limit)
+			assert.Equal(t, tc.offset, request.Paging.Offset)
 			assert.Equal(t, interfaces.PagingModeCursor, request.Paging.Mode)
 			assert.Equal(t, tc.limit, params.Paging.Limit, "调用方的参数不应被改写")
 		})
@@ -953,7 +958,7 @@ func TestAPIResourceCursorRequest(t *testing.T) {
 		assert.Same(t, params, request)
 	})
 
-	t.Run("游标按上限逐页读完整个资源", func(t *testing.T) {
+	t.Run("游标从非零偏移按上限逐页读取", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		rs := mock_interfaces.NewMockResourceService(ctrl)
 		service := &resourceDataService{rs: rs}
@@ -974,27 +979,28 @@ func TestAPIResourceCursorRequest(t *testing.T) {
 				OutputFields: []string{"id"},
 			}
 		}
+		const startOffset = 2
 		gomock.InOrder(
 			rs.EXPECT().CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
-			extension.EXPECT().Query(gomock.Any(), resource, page(0)).
-				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}}, nil),
+			extension.EXPECT().Query(gomock.Any(), resource, page(startOffset)).
+				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 3}, {"id": 4}}}, nil),
 			rs.EXPECT().CheckResourcePermission(ctx, resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil),
-			extension.EXPECT().Query(gomock.Any(), resource, page(2)).
-				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 3}}}, nil),
+			extension.EXPECT().Query(gomock.Any(), resource, page(startOffset+2)).
+				Return(&interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 5}}}, nil),
 		)
 		first, err := service.QueryWithPaging(ctx, resource, &interfaces.ResourceDataQueryParams{
-			Paging:       interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 5000, KeepAliveSec: 60},
+			Paging:       interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Offset: startOffset, Limit: 5000, KeepAliveSec: 60},
 			OutputFields: []string{"id"},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{{"id": 1}, {"id": 2}}, first.Entries)
+		assert.Equal(t, []map[string]any{{"id": 3}, {"id": 4}}, first.Entries)
 		require.NotNil(t, first.Paging.NextCursor)
 
 		second, err := service.QueryWithPaging(ctx, resource, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Cursor: *first.Paging.NextCursor},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{{"id": 3}}, second.Entries)
+		assert.Equal(t, []map[string]any{{"id": 5}}, second.Entries)
 		assert.Nil(t, second.Paging.NextCursor)
 	})
 }
