@@ -577,14 +577,17 @@ components:
                         maximum: 3600
         sort:
           description: |
+            各 Resource Data 查询通道均校验业务排序字段。排序字段须使用当前通道可查询的资源公开字段
+            或受支持的聚合输出。任一业务排序字段不存在时，整单返回 HTTP 400 参数错误，混合排序和游标首屏也适用。
             普通明细查询中，`_score` 是系统评分字段。本地索引或原生 Index 按评分排序，
             SQL 物理表、自定义 SQL 查询视图和复合视图回源时忽略评分排序，保留其他排序项的顺序及方向。
-            SQL 回源时若只请求按 `_score` 排序，`is_sorted` 为 false。HTTP API 回源忽略排序并返回 warnings。
+            SQL 回源时若只请求按 `_score` 排序，`is_sorted` 为 false。
+            HTTP API 回源先校验排序字段，再忽略合法排序、保留上游顺序并返回 `warnings`。
             同名源字段通过重扫发布后的业务字段名（如 `field_score`）读取。聚合查询中，`__value` 代表实际聚合结果列，即使 aggregation.alias 使用自定义名称。
             省略 aggregation 且使用 HAVING count(*) 时，隐式计数输出同样为 `__value`，可用于排序。
-            索引分组仅支持按 group_by 字段、实际聚合结果别名或其 `__value` 引用排序。
-            对 Schema 中存在但不属于这些输出的普通字段排序，返回 HTTP 400 参数错误，
-            不再像旧 terms 分组路径一样静默忽略；即使该字段是聚合输入，也不能据此排序。
+            索引聚合的排序字段须为 `group_by` 字段、实际聚合结果别名或 `__value`。
+            按其他字段排序会返回 HTTP 400 参数错误，包括未作为分组键输出的聚合输入字段。
+            索引聚合未分组时最多返回一行，`is_sorted` 为 false。
             分组查询保留用户指定的排序优先级和方向，再按 group_by 顺序追加尚未排序的分组键升序，
             以保证并列结果在 offset/limit 分页时具有确定顺序；未指定排序时按全部分组键升序。
             分组查询的显式排序统一为升序 NULL 在前、降序 NULL 在后；PostgreSQL 源库

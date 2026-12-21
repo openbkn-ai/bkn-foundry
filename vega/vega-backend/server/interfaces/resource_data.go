@@ -32,8 +32,8 @@ const (
 	BinaryModeMetadata = "metadata"
 	BinaryModeContent  = "content"
 
-	ResourceQuerySourceLocalIndex = "local_index"
-	ResourceQuerySourceSource     = "source"
+	ResourceQueryFromLocalIndex = "local_index"
+	ResourceQueryFromSource     = "source"
 
 	ResourceValueReasonNotRequested = "not_requested"
 
