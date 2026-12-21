@@ -363,13 +363,14 @@ func resolveApplicabilityCondition(cfg *cond.CondCfg, inputs map[string]any) (*c
 }
 
 // TrialResult is a selection as a trial shows it: how many objects it found, at most
-// EventTrialHitsMax of them, without the detail a check records.
+// EventTrialHitsMax of them, without the detail a check records, and what the ledger's limits cut.
 func TrialResult(selection *Selection) *interfaces.EventTrialResult {
 	trial := &interfaces.EventTrialResult{
 		Hits:             make([]interfaces.EventHit, 0, min(len(selection.Targets), interfaces.EventTrialHitsMax)),
 		HitCount:         len(selection.Targets),
 		Limited:          selection.Limited,
 		RowFilterApplied: selection.RowFilterApplied,
+		Clipped:          selection.Clipped,
 	}
 	if selection.Subject != nil {
 		trial.Subject = selection.Subject.OTID
