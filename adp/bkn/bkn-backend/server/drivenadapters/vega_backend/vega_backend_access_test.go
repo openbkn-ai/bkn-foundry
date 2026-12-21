@@ -21,6 +21,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	rmock "github.com/openbkn-ai/bkn-foundry/comm-go/rest/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1276,5 +1277,127 @@ func TestResourceReadsKeepStatusOfBrokenAnswer(t *testing.T) {
 				assert.NotContains(t, err.Error(), "10.0.0.1")
 			})
 		}
+	}
+}
+
+// cannedVega answers every request with one reply and records what was sent.
+type cannedVega struct {
+	rest.HTTPClient
+	status int
+	body   string
+	err    error
+	sent   string
+}
+
+func (c *cannedVega) reply(method, rawURL string, headers map[string]string) (int, []byte, error) {
+	if override := headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE]; override != "" {
+		method += " as " + override
+	}
+	c.sent = method + " " + rawURL + " by " + headers[interfaces.HTTP_HEADER_ACCOUNT_ID]
+	return c.status, []byte(c.body), c.err
+}
+
+func (c *cannedVega) GetNoUnmarshal(_ context.Context, rawURL string, query url.Values, headers map[string]string) (int, []byte, error) {
+	if len(query) > 0 {
+		rawURL += "?" + query.Encode()
+	}
+	return c.reply(http.MethodGet, rawURL, headers)
+}
+
+func (c *cannedVega) PostNoUnmarshal(_ context.Context, rawURL string, headers map[string]string, _ any) (int, []byte, error) {
+	return c.reply(http.MethodPost, rawURL, headers)
+}
+
+func (c *cannedVega) PutNoUnmarshal(_ context.Context, rawURL string, headers map[string]string, _ any) (int, []byte, error) {
+	return c.reply(http.MethodPut, rawURL, headers)
+}
+
+func (c *cannedVega) DeleteNoUnmarshal(_ context.Context, rawURL string, headers map[string]string) (int, []byte, error) {
+	return c.reply(http.MethodDelete, rawURL, headers)
+}
+
+// TestCatalogAndDocumentCallsKeepTheirContract pins what the catalog, resource
+// and dataset document methods send and the errors they hand back.
+func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
+	data := "http://vega/resources/ds-1/data"
+	for _, c := range []struct {
+		name    string // the operation its errors name
+		sent    string
+		done    int  // the status Vega answers success with
+		decodes bool // fails on an answer that is not JSON
+		missing bool // takes a 404 as nothing there
+		call    func(*vegaBackendAccess, context.Context) (any, error)
+	}{
+		{"GetCatalogByID", "GET http://vega/catalogs/c%2F1", http.StatusOK, true, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.GetCatalogByID(ctx, "c/1") }},
+		{"CreateCatalog", "POST http://vega/catalogs", http.StatusCreated, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.CreateCatalog(ctx, &interfaces.CatalogRequest{Name: "c"})
+			}},
+		{"GetResourceByID", "GET http://vega/resources/r1", http.StatusOK, true, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.GetResourceByID(ctx, "r1") }},
+		{"GetResourcesByIDs", "GET http://vega/resources/r1,r2?ignore_missing=true", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.GetResourcesByIDs(ctx, []string{"r1", "r2"}, false)
+			}},
+		{"CreateResource", "POST http://vega/resources", http.StatusCreated, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.CreateResource(ctx, &interfaces.VegaResource{Name: "r"})
+			}},
+		{"DeleteResource", "DELETE http://vega/resources/r1", http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return nil, a.DeleteResource(ctx, "r1") }},
+		{"DeleteDatasetDocumentByID", "DELETE " + data + "/d1", http.StatusNoContent, false, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentByID(ctx, "ds-1", "d1", false)
+			}},
+		{"DeleteDatasetDocumentByID", "DELETE " + data + "/d1,d2?ignore_missing=true", http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentsByIDs(ctx, "ds-1", []string{"d1", "d2"}, false)
+			}},
+		{"DeleteDatasetDocumentsByQuery", "POST as DELETE " + data, http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentsByQuery(ctx, "ds-1", map[string]any{"field": "id"}, false)
+			}},
+		{"WriteDatasetDocument", "PUT " + data + "/d1", http.StatusOK, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.WriteDatasetDocument(ctx, "ds-1", "d1", map[string]any{"id": "d1"}, false)
+			}},
+	} {
+		t.Run(c.sent, func(t *testing.T) {
+			var sent string
+			ask := func(status int, body string, failure error) (any, error) {
+				vega := &cannedVega{status: status, body: body, err: failure}
+				defer func() { sent = vega.sent }()
+				return c.call(&vegaBackendAccess{httpClient: vega, baseUrl: "http://vega"}, resourceReadTestContext(t))
+			}
+
+			_, err := ask(c.done, `{}`, nil)
+			require.NoError(t, err)
+			assert.Equal(t, c.sent+" by user-42", sent)
+			_, err = ask(http.StatusOK, `{}`, nil)
+			require.NoError(t, err)
+
+			_, err = ask(0, "", errors.New("dial tcp 10.0.0.1:443: connection refused"))
+			assert.EqualError(t, err, "vega dependency request failed")
+
+			_, err = ask(http.StatusForbidden, `{"error_details":"secret"}`, nil)
+			assert.EqualError(t, err, c.name+" returned HTTP 403")
+			assert.True(t, interfaces.IsVegaForbidden(err))
+
+			got, err := ask(http.StatusNotFound, "not-json", nil)
+			if c.missing {
+				require.NoError(t, err)
+				assert.Nil(t, got)
+			} else {
+				assert.EqualError(t, err, c.name+" returned HTTP 404")
+			}
+
+			_, err = ask(http.StatusOK, "not-json", nil)
+			if c.decodes {
+				assert.ErrorContains(t, err, "failed to unmarshal "+c.name+" response")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
 	}
 }
