@@ -109,14 +109,16 @@ type ActionTrialResponse struct {
 }
 
 // EventTrialResult is what a record-event action would record if it checked now: at most
-// EventTrialHitsMax of its hits, how many there are (up to the selection limit), and whether the
-// selection was cut at that limit. RowFilterApplied is set only when it is known.
+// EventTrialHitsMax of its hits, how many there are (up to the selection limit), whether the
+// selection was cut at that limit, and what the ledger's limits cut from the hits (absent when
+// they cut nothing). RowFilterApplied is set only when it is known.
 type EventTrialResult struct {
-	Subject          string     `json:"subject"`
-	Hits             []EventHit `json:"hits"`
-	HitCount         int        `json:"hit_count"`
-	Limited          bool       `json:"limited"`
-	RowFilterApplied *bool      `json:"row_filter_applied,omitzero"`
+	Subject          string       `json:"subject"`
+	Hits             []EventHit   `json:"hits"`
+	HitCount         int          `json:"hit_count"`
+	Limited          bool         `json:"limited"`
+	RowFilterApplied *bool        `json:"row_filter_applied,omitzero"`
+	Clipped          EventClipped `json:"clipped,omitzero"`
 }
 
 // ActionTrialService tries an action type definition without saving or executing it.
