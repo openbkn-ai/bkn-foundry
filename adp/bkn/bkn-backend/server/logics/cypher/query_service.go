@@ -832,10 +832,7 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 		return s.querySQL(ctx, query, compiled, true)
 	}
 	if err != nil {
-		if !vegaRefused(err) {
-			common.LogSafeError(ctx, "Cypher bind-join execution failed", err)
-		}
-		return nil, executionError(ctx, err)
+		return nil, failExecution(ctx, "Cypher bind-join execution failed", err)
 	}
 
 	return &interfaces.CypherQueryResult{
@@ -1308,10 +1305,7 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		return nil, outsideSQLTooLarge(ctx)
 	}
 	if err != nil {
-		if !vegaRefused(err) {
-			common.LogSafeError(ctx, "Cypher query outside SQL failed", err)
-		}
-		return nil, executionError(ctx, err)
+		return nil, failExecution(ctx, "Cypher query outside SQL failed", err)
 	}
 	if compiled.graph != nil {
 		return s.graphResult(ctx, compiled, entries)
@@ -1340,6 +1334,19 @@ func graphOutsideSQL(read *graphRead) bool {
 // pagingRejectedReason marks a failure as an HTTP API resource refusing the
 // page size it was read with.
 const pagingRejectedReason = "paging_rejected"
+
+// failExecution answers an execution failure and logs it as an error only
+// when the answer is a server fault. A 4xx is the caller's statement or
+// permissions, which the answer already explains; logging it would mark the
+// query span as failed for a query the service answered as it should.
+func failExecution(ctx context.Context, operation string, err error) error {
+	failure := executionError(ctx, err)
+	var httpErr *httperrors.HTTPError
+	if !errors.As(failure, &httpErr) || httpErr.HTTPCode >= http.StatusInternalServerError {
+		common.LogSafeError(ctx, operation, err)
+	}
+	return failure
+}
 
 func executionError(ctx context.Context, err error) error {
 	if vegaRefused(err) {
