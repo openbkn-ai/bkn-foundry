@@ -3,6 +3,7 @@ package vega_backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	rmock "github.com/openbkn-ai/bkn-foundry/comm-go/rest/mock"
 	"github.com/smartystreets/goconvey/convey"
 	"go.opentelemetry.io/otel"
@@ -18,9 +21,16 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 
+	bknvega "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/vega_backend"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
+
+// newTestAccess reads through bkn-backend's own Vega client sending to
+// httpClient.
+func newTestAccess(httpClient rest.HTTPClient) *vegaBackendAccess {
+	return &vegaBackendAccess{vega: bknvega.New("http://vega", httpClient)}
+}
 
 func TestVegaBackendAccessBuildProxyHeadersPropagatesDualPrincipalAndTraceContext(t *testing.T) {
 	convey.Convey("buildProxyHeaders includes caller, proxy, and trace headers", t, func() {
@@ -102,10 +112,7 @@ func TestVegaBackendAccessQueryResourceDataUsesLocalClientSpan(t *testing.T) {
 				return http.StatusOK, []byte(`{"entries":[]}`), nil
 			})
 
-		access := &vegaBackendAccess{
-			httpClient: mockHTTPClient,
-			baseURL:    "http://vega",
-		}
+		access := newTestAccess(mockHTTPClient)
 		response, err := access.QueryResourceData(ctx, "resource-1", &interfaces.ResourceDataQueryParams{})
 		convey.So(err, convey.ShouldBeNil)
 		convey.So(response.Entries, convey.ShouldBeEmpty)
@@ -139,7 +146,7 @@ func TestNormalizeResourceDataQueryParams(t *testing.T) {
 }
 
 func TestVegaBackendAccessRejectsMissingOrMismatchedProxyContextBeforeIO(t *testing.T) {
-	access := &vegaBackendAccess{baseURL: "http://vega"}
+	access := newTestAccess(nil)
 	if _, err := access.QueryResourceData(context.Background(), "resource-1", nil); err == nil {
 		t.Fatal("expected missing proxy context to fail")
 	}
@@ -152,7 +159,7 @@ func TestVegaBackendAccessRejectsMissingOrMismatchedProxyContextBeforeIO(t *test
 func TestVegaBackendAccessClosesResourceCursorAsOriginalCaller(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+	access := newTestAccess(httpClient)
 	ctx := trustedResourceProxyContext(t.Context(), "resource-1")
 	proxy, _ := interfaces.TrustedProxyContextFromContext(ctx)
 	proxy.ProxyVersion = 0
@@ -182,7 +189,7 @@ func TestVegaBackendAccessGetResourceSchemaUsesViewDetailProxyEndpoint(t *testin
 			}
 			return http.StatusOK, []byte(`{"schema_definition":[{"name":"id","type":"string"}]}`), nil
 		})
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+	access := newTestAccess(httpClient)
 	ctx := trustedResourceProxyContext(context.Background(), "resource-1")
 	trusted, _ := interfaces.TrustedProxyContextFromContext(ctx)
 	trusted.Binding.Operation = interfaces.PermissionOperationViewDetail
@@ -216,10 +223,7 @@ func TestVegaBackendAccessQueryResourceDataPreservesLargeIntegers(t *testing.T) 
 				"paging":{"next_cursor":"vega-cursor","expires_at_sec":12345}
 			}`), nil)
 
-		access := &vegaBackendAccess{
-			httpClient: mockHTTPClient,
-			baseURL:    "http://vega",
-		}
+		access := newTestAccess(mockHTTPClient)
 		response, err := access.QueryResourceData(trustedResourceProxyContext(context.Background(), "resource-1"),
 			"resource-1", &interfaces.ResourceDataQueryParams{})
 		convey.So(err, convey.ShouldBeNil)
@@ -268,7 +272,7 @@ func TestVegaBackendAccessQueryResourceDataErrorDetails(t *testing.T) {
 		httpClient := rmock.NewMockHTTPClient(ctrl)
 		httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(http.StatusBadRequest, []byte(`{"error_code":"VegaBackend.Resource.InvalidParameter","description":"invalid parameter","error_details":"re-save the resource configuration and rebuild the local index"}`), nil)
-		access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+		access := newTestAccess(httpClient)
 
 		_, err := access.QueryResourceData(trustedResourceProxyContext(context.Background(), "resource-1"),
 			"resource-1", &interfaces.ResourceDataQueryParams{})
@@ -286,7 +290,7 @@ func TestVegaBackendAccessQueryResourceDataErrorDetails(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		httpClient := rmock.NewMockHTTPClient(ctrl)
 		httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusBadRequest, []byte(`{"error_code":"VegaBackend.Resource.QueryValueExceedsKeywordLimit","metadata":{"field":"status","limit":256}}`), nil)
-		access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+		access := newTestAccess(httpClient)
 		result, err := access.QueryResourceData(trustedResourceProxyContext(context.Background(), "resource-1"), "resource-1", &interfaces.ResourceDataQueryParams{})
 		downstream, ok := interfaces.AsVegaDownstreamError(err)
 		if result != nil || !ok || downstream.StatusCode != http.StatusBadRequest {
@@ -303,7 +307,7 @@ func TestVegaBackendAccessQueryResourceDataErrorDetails(t *testing.T) {
 		httpClient := rmock.NewMockHTTPClient(ctrl)
 		httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 			Return(http.StatusForbidden, []byte(`{"error_code":"VegaBackend.Resource.Forbidden","error_details":"catalog catalog-secret"}`), nil)
-		access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+		access := newTestAccess(httpClient)
 
 		_, err := access.QueryResourceData(trustedResourceProxyContext(context.Background(), "resource-1"),
 			"resource-1", &interfaces.ResourceDataQueryParams{})
@@ -331,7 +335,7 @@ func TestVegaBackendAccessQueryResourceDataCursorInUse(t *testing.T) {
 			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
 			body := fmt.Appendf(nil, `{"error_code":%q,"description":"private-catalog","error_details":"private-token","metadata":{"cursor":"private-token"}}`, tc.code)
 			httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(tc.status, body, nil)
-			access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+			access := newTestAccess(httpClient)
 			_, err := access.QueryResourceData(trustedResourceProxyContext(t.Context(), "resource-1"), "resource-1",
 				&interfaces.ResourceDataQueryParams{Paging: interfaces.ResourceDataPagingRequest{Cursor: "opaque"}})
 			downstream, ok := interfaces.AsVegaDownstreamError(err)
@@ -395,7 +399,7 @@ func TestQueryResourceDataDecodesSortStatusAndWarnings(t *testing.T) {
 			client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 				Return(http.StatusOK, fmt.Appendf(nil, `{"entries":[],"warnings":[%q]%s}`, warning, tc.sortField), nil)
 
-			access := &vegaBackendAccess{baseURL: "http://vega", httpClient: client}
+			access := newTestAccess(client)
 			result, err := access.QueryResourceData(trustedResourceProxyContext(t.Context(), "resource-1"), "resource-1", nil)
 			if err != nil || result == nil || result.IsSorted != tc.wantSorted ||
 				len(result.Warnings) != 1 || result.Warnings[0] != warning {
@@ -429,7 +433,7 @@ func TestQueryResourceDataLocalIndexContract(t *testing.T) {
 					}
 					return http.StatusOK, []byte(`{"entries":[],"query_source":"local_index"}`), nil
 				})
-			result, err := (&vegaBackendAccess{baseURL: "http://vega", httpClient: client}).QueryResourceData(
+			result, err := newTestAccess(client).QueryResourceData(
 				trustedResourceProxyContext(context.Background(), "resource-1"), "resource-1", params)
 			if err != nil {
 				t.Fatal(err)
@@ -446,5 +450,81 @@ func TestQueryResourceDataLocalIndexContract(t *testing.T) {
 				t.Errorf("query_source lost: %s", encoded)
 			}
 		})
+	}
+}
+
+// Vega refusing a read becomes a VegaDownstreamError that carries none of its
+// body, a read that got no answer keeps its cause for the caller's errors.Is,
+// and a cursor already gone is nothing to release.
+func TestVegaBackendAccessMapsReadFailures(t *testing.T) {
+	ctx := trustedResourceProxyContext(t.Context(), "resource-1")
+	schemaCtx := trustedResourceProxyContext(t.Context(), "resource-1")
+	trusted, _ := interfaces.TrustedProxyContextFromContext(schemaCtx)
+	trusted.Binding.Operation = interfaces.PermissionOperationViewDetail
+
+	client := rmock.NewMockHTTPClient(gomock.NewController(t))
+	access := newTestAccess(client)
+	client.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(http.StatusNotFound, []byte(`{"error_details":"catalog-secret"}`), nil)
+	_, err := access.GetResourceSchema(schemaCtx, "resource-1")
+	downstream, ok := interfaces.AsVegaDownstreamError(err)
+	if !ok || downstream.StatusCode != http.StatusNotFound || strings.Contains(err.Error(), "catalog-secret") {
+		t.Fatalf("schema refusal = %#v", err)
+	}
+
+	client.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(0, nil, context.DeadlineExceeded)
+	if _, err := access.GetResourceSchema(schemaCtx, "resource-1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("schema transport failure = %v", err)
+	}
+	client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(0, nil, context.DeadlineExceeded)
+	_, err = access.QueryResourceData(ctx, "resource-1", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("data transport failure = %v", err)
+	}
+	if _, ok := interfaces.AsVegaDownstreamError(err); ok {
+		t.Fatalf("a read that got no answer is not a Vega refusal: %v", err)
+	}
+
+	for status, wantErr := range map[int]bool{http.StatusNoContent: false, http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		client.EXPECT().DeleteNoUnmarshal(gomock.Any(), "http://vega/resources/cursors/c1", gomock.Any()).Return(status, nil, nil)
+		if err := access.CloseResourceDataCursor(ctx, "c1"); (err != nil) != wantErr {
+			t.Fatalf("close cursor HTTP %d = %v", status, err)
+		}
+	}
+}
+
+// Vega answering 200 with a body that is not JSON is neither an HTTP error, a
+// context failure nor a Vega refusal, the three things query callers check
+// before falling back to their own 500; and the body stays out of the error.
+func TestVegaBackendAccessTreatsUnreadableAnswerAsInternal(t *testing.T) {
+	ctx := trustedResourceProxyContext(t.Context(), "resource-1")
+	schemaCtx := trustedResourceProxyContext(t.Context(), "resource-1")
+	trusted, _ := interfaces.TrustedProxyContextFromContext(schemaCtx)
+	trusted.Binding.Operation = interfaces.PermissionOperationViewDetail
+	body := []byte(`not-json-row-secret`)
+
+	client := rmock.NewMockHTTPClient(gomock.NewController(t))
+	access := newTestAccess(client)
+	client.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusOK, body, nil)
+	_, schemaErr := access.GetResourceSchema(schemaCtx, "resource-1")
+	client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusOK, body, nil)
+	_, dataErr := access.QueryResourceData(ctx, "resource-1", nil)
+
+	for name, err := range map[string]error{"schema": schemaErr, "data": dataErr} {
+		if err == nil {
+			t.Fatalf("%s: an unreadable answer was accepted", name)
+		}
+		var httpErr *httperrors.HTTPError
+		if errors.As(err, &httpErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: an unreadable answer must not pass as a caller-facing error: %v", name, err)
+		}
+		if _, ok := interfaces.AsVegaDownstreamError(err); ok {
+			t.Fatalf("%s: an unreadable answer is not a Vega refusal: %v", name, err)
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Fatalf("%s: error text carries the body: %v", name, err)
+		}
 	}
 }
