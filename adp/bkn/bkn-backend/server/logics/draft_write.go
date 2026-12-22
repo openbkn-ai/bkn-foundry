@@ -61,6 +61,16 @@ func DraftWriteFrom(ctx context.Context) *DraftWrite {
 //   - any other branch of a versioned network is refused. Request handlers already route
 //     writes to the draft; this catches a write resolved before versioning was enabled.
 func GuardDefinitionWrite(ctx context.Context, tx *sql.Tx, knID, branch string, exclusive bool) error {
+	return guardNetworkWrite(ctx, tx, knID, branch, exclusive, true)
+}
+
+// GuardNetworkMetadataWrite keeps the network-wide metadata update serialized
+// with version operations without advancing the branch's definition revision.
+func GuardNetworkMetadataWrite(ctx context.Context, tx *sql.Tx, knID, branch string) error {
+	return guardNetworkWrite(ctx, tx, knID, branch, true, false)
+}
+
+func guardNetworkWrite(ctx context.Context, tx *sql.Tx, knID, branch string, exclusive, definition bool) error {
 	if KNVA == nil || tx == nil {
 		return nil
 	}
@@ -94,6 +104,13 @@ func GuardDefinitionWrite(ctx context.Context, tx *sql.Tx, knID, branch string, 
 				WithErrorDetails(detail)
 		}
 		dw.RefuseDraftChanges = false
+	}
+	if !definition {
+		if expected != nil && *expected != state.DraftRevision {
+			return httperrors.NewHTTPError(ctx, http.StatusConflict, berrors.BknBackend_KNVersion_DraftRevisionMismatch).
+				WithErrorDetails(map[string]any{"draft_revision": state.DraftRevision})
+		}
+		return nil
 	}
 	revision, ok, err := KNVA.MarkDraftWritten(ctx, tx, knID, expected)
 	if err != nil {

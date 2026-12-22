@@ -1503,7 +1503,12 @@ func (kns *knowledgeNetworkService) UpdateKN(ctx context.Context, tx *sql.Tx, kn
 				berrors.BknBackend_KnowledgeNetwork_InternalError_BeginTransactionFailed).
 				WithErrorDetails(err.Error())
 		}
-		if err = logics.GuardDefinitionWrite(ctx, tx, kn.KNID, kn.Branch, true); err != nil {
+		if kn.KeepSkillContent {
+			err = logics.GuardNetworkMetadataWrite(ctx, tx, kn.KNID, kn.Branch)
+		} else {
+			err = logics.GuardDefinitionWrite(ctx, tx, kn.KNID, kn.Branch, true)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}

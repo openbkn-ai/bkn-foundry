@@ -182,3 +182,52 @@ class TestModelAuditController:
 
             # Async sending should complete quickly, under one second.
             assert elapsed < 1.0
+
+
+@pytest.mark.asyncio
+async def test_late_gateway_metering_receipt_uses_only_actual_records():
+    from uuid import uuid4
+    from app.controller import model_audit_controller as audit
+
+    request = audit.begin_model_metering_request({audit.MODEL_CLIENT_REQUEST_HEADER: str(uuid4()),
+                                                  "x-bkn-model-agent-task-id": str(uuid4())})
+    token = audit.model_metering_request.set(request)
+    try:
+        with patch(PRODUCE_PATH, new_callable=AsyncMock, return_value=True):
+            await audit.add_llm_model_call_log(logics.AddModelUsedAudit(
+                model_id="model", user_id="owner", input_tokens=12, output_tokens=8, status="success"))
+        with patch("app.dao.model_request_receipt.save_receipt") as save:
+            await audit.persist_model_request_receipt(request, "owner", "user", True)
+            owner, account_type, task_id, receipt = save.call_args.args
+            assert (owner, account_type, task_id) == ("owner", "user", request.agent_task_id)
+            assert receipt["gateway_request_id"] == request.request_id
+            assert receipt["metering_state"] == "confirmed"
+            assert (receipt["input_tokens"], receipt["output_tokens"]) == (12, 8)
+            assert receipt["metering_records"][0]["metering_id"] == request.request_id
+            await audit.persist_model_request_receipt(request, "owner", "user", False)
+            assert save.call_args.args[-1]["metering_state"] == "unconfirmed"
+        with patch(PRODUCE_PATH, new_callable=AsyncMock, return_value=False):
+            await audit.add_llm_model_call_log(logics.AddModelUsedAudit(
+                model_id="model", user_id="owner", input_tokens=2, output_tokens=3, status="success"))
+        with patch("app.dao.model_request_receipt.save_receipt") as save:
+            await audit.persist_model_request_receipt(request, "owner", "user", True)
+            assert save.call_args.args[-1]["metering_state"] == "unconfirmed"
+            assert "input_tokens" not in save.call_args.args[-1]
+    finally:
+        audit.model_metering_request.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_gateway_receipt_read_is_scoped_to_account_and_task():
+    from uuid import uuid4
+    from starlette.requests import Request
+    from app.routers.private_route import model_request_receipts
+
+    task_id = str(uuid4())
+    request = Request({"type": "http", "headers": [(b"x-account-id", b"owner"), (b"x-account-type", b"user")]})
+    with patch("app.dao.model_request_receipt.read_receipts", return_value=[]) as read:
+        assert await model_request_receipts(task_id, request) == {"entries": []}
+        read.assert_called_once_with("owner", "user", task_id)
+        denied = await model_request_receipts(task_id, Request({"type": "http", "headers": []}))
+        assert denied.status_code == 401
+        read.assert_called_once()

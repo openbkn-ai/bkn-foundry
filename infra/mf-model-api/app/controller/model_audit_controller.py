@@ -3,7 +3,7 @@ from app.interfaces import logics
 from app.logs.stand_log import StandLogger
 import json
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from app.utils.metering_producer import produce_metering_record
@@ -18,6 +18,7 @@ class ModelMeteringRequest:
     client_request_id: str
     agent_task_id: str | None = None
     meter_count: int = 0
+    records: list[dict] = field(default_factory=list)
 
     def next_metering_id(self) -> str:
         self.meter_count += 1
@@ -73,6 +74,14 @@ async def add_llm_model_call_log(para: logics.AddModelUsedAudit):
             'status': para.status
         }
 
+        if request:
+            record = {
+                "metering_id": metering_id, "model_id": para.model_id, "account_id": para.user_id,
+                "input_tokens": para.input_tokens, "output_tokens": para.output_tokens,
+                "status": para.status, "metering_queued": False,
+            }
+            request.records.append(record)
+
         # Convert message data to JSON.
         message_json = json.dumps(message_data, ensure_ascii=False)
 
@@ -86,6 +95,7 @@ async def add_llm_model_call_log(para: logics.AddModelUsedAudit):
         t2 = time.time()
 
         if request:
+            record["metering_queued"] = bool(success)
             StandLogger.info_log(json.dumps({
                 "event": "model_request_metering",
                 "request_id": request.request_id,
@@ -107,3 +117,36 @@ async def add_llm_model_call_log(para: logics.AddModelUsedAudit):
     except Exception as e:
         StandLogger.error(f"将token消费信息写入计量队列时出错: {e}")
 
+
+
+async def persist_model_request_receipt(request: ModelMeteringRequest, account_id: str, account_type: str, completed: bool):
+    if not request.agent_task_id or not account_id or account_type not in ("user", "app"):
+        return
+    from asyncio import to_thread
+    from time import time_ns
+    from app.dao.model_request_receipt import save_receipt
+
+    # Failed zero-token audit entries can represent unknown provider usage.
+    # Only complete, accepted metering events with actual counts settle a request.
+    records = request.records
+    confirmed = completed and bool(records) and len(records) == request.meter_count and all(
+        row["account_id"] == account_id and row["metering_queued"] and row["input_tokens"] >= 0 and row["output_tokens"] >= 0
+        and row["input_tokens"] + row["output_tokens"] > 0 for row in records
+    )
+    receipt = {
+        "gateway_request_id": request.request_id,
+        "client_request_id": request.client_request_id,
+        "finished_at": time_ns() // 1_000_000,
+        "metering_state": "confirmed" if confirmed else "unconfirmed",
+        "metering_records": [{key: value for key, value in row.items() if key != "account_id"} for row in records],
+    }
+    if confirmed:
+        receipt["input_tokens"] = sum(row["input_tokens"] for row in records)
+        receipt["output_tokens"] = sum(row["output_tokens"] for row in records)
+        models = {row["model_id"] for row in records}
+        if len(models) == 1:
+            receipt["model_id"] = next(iter(models))
+    try:
+        await to_thread(save_receipt, account_id, account_type, request.agent_task_id, receipt)
+    except Exception as error:
+        StandLogger.error(f"Model request receipt persistence failed: {type(error).__name__}")

@@ -576,12 +576,28 @@ class TaskVersionOut(BaseModel):
     tool_free: bool
 
 
+class TaskModelBudget(BaseModel):
+    agent_version: int = Field(ge=1)
+    model_id: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+    context_tokens: int = Field(ge=1)
+    max_output_tokens: int = Field(ge=1)
+    timeout_s: int = Field(ge=1)
+
+
+class PlannedTaskModel(BaseModel):
+    model_id: str = Field(min_length=1, max_length=200)
+    context_tokens: int = Field(ge=1, strict=True)
+    max_output_tokens: int = Field(ge=1, strict=True)
+
+
 class RunRequest(BaseModel):
     agent_id: str
     agent_version: Optional[int] = Field(
         default=None, ge=1, le=2147483647, strict=True,
         description="Run this existing agent version; omitted uses the current configuration.",
     )
+    planned_model: Optional[PlannedTaskModel] = None
     message: str = Field(min_length=1)
     skills: list[str] = Field(default_factory=list)
     prompt_override: Optional[str] = None
@@ -728,6 +744,8 @@ class ModelRequestReceipt(BaseModel):
     http_status: Optional[int] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
+    metering_state: Optional[Literal["confirmed", "unconfirmed"]] = None
+    metering_records: Optional[list[dict]] = None
 
 
 class TaskOut(BaseModel):
