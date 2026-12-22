@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 from uuid import uuid4
 from contextvars import ContextVar, Token
@@ -29,6 +30,15 @@ async def checkpoint_usage():
     checkpoint = _usage_checkpoint.get()
     if checkpoint is not None:
         await checkpoint()
+
+
+async def checkpoint_finished_usage():
+    # Completion data is persisted again with the terminal task status.
+    # A checkpoint write failure must not replace the original model outcome.
+    try:
+        await checkpoint_usage()
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to checkpoint finished model usage")
 
 
 def set_task_usage(usage: dict) -> Token:
@@ -285,7 +295,7 @@ class TraceChatOpenAI(ChatOpenAI):
                     _record_task_model(self.model_name, metadata)
                 _finish_model_request(receipt, metadata, candidates, error)
                 _record_task_tokens(*candidates)
-                await checkpoint_usage()
+                await checkpoint_finished_usage()
             raise
         metadata = dict(result.llm_output or {})
         candidates = ()
@@ -302,7 +312,7 @@ class TraceChatOpenAI(ChatOpenAI):
             _record_task_tokens()
         _finish_model_request(receipt, metadata, candidates)
         if receipt is not None:
-            await checkpoint_usage()
+            await checkpoint_finished_usage()
         if operation_id and result.generations:
             _record_model_response(result.generations[0].message, operation_id)
         return result
@@ -358,13 +368,13 @@ class TraceChatOpenAI(ChatOpenAI):
                 _finish_model_request(receipt, response_metadata, candidates or (stream_usage,), error)
                 # An interrupted stream may contain partial usage only.
                 _record_task_tokens(*candidates)
-                await checkpoint_usage()
+                await checkpoint_finished_usage()
             raise
         _finish_model_request(receipt, response_metadata, (stream_usage,))
         _record_task_model(self.model_name, response_metadata)
         _record_task_tokens(stream_usage)
         if receipt is not None:
-            await checkpoint_usage()
+            await checkpoint_finished_usage()
         if operation_id:
             receipt = type(
                 "ModelFactReceipt",

@@ -192,6 +192,7 @@ def merge_model_usage(task: TaskOut, entries: list[dict]) -> TaskOut:
                 receipt.gateway_request_id = gateway_id
                 if isinstance(entry.get("metering_records"), list):
                     receipt.metering_records = entry["metering_records"]
+                receipt.metering_state = "unconfirmed"
                 if (entry.get("metering_state") == "confirmed"
                         and all(type(value) is int and value >= 0 for value in counts)
                         and type(entry.get("finished_at")) is int and entry["finished_at"] > 0):
@@ -202,9 +203,8 @@ def merge_model_usage(task: TaskOut, entries: list[dict]) -> TaskOut:
                     if receipt.status == "running":
                         receipt.status = "cancelled"
         if receipt.metering_state is None:
-            receipt.metering_state = "confirmed" if (receipt.gateway_request_id
-                    and receipt.input_tokens is not None and receipt.output_tokens is not None
-                    and receipt.finished_at and receipt.status != "running") else "unconfirmed"
+            # Only a gateway metering receipt can establish confirmation.
+            receipt.metering_state = "unconfirmed"
     # A duplicate gateway ID is ambiguous and cannot contribute twice.
     gateway_ids = Counter(receipt.gateway_request_id for receipt in receipts if receipt.gateway_request_id)
     client_ids = Counter(receipt.client_request_id for receipt in receipts)
@@ -228,9 +228,7 @@ def merge_model_usage(task: TaskOut, entries: list[dict]) -> TaskOut:
 async def reconcile_model_usage(task: TaskOut, account: Account) -> TaskOut:
     if task.model_requests is None or task.status not in ("succeeded", "failed"):
         return task
-    pending = any(not receipt.gateway_request_id or receipt.input_tokens is None
-                  or receipt.output_tokens is None or receipt.status == "running"
-                  for receipt in task.model_requests)
+    pending = any(receipt.metering_state != "confirmed" for receipt in task.model_requests)
     entries = []
     if pending:
         try:

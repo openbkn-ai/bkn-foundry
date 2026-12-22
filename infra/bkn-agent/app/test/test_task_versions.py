@@ -555,8 +555,13 @@ def test_late_metering_reconciles_original_requests_without_changing_task_outcom
     receipt = {"client_request_id": "two", "gateway_request_id": "g2", "finished_at": 4,
                "metering_state": "confirmed", "input_tokens": 25, "output_tokens": 6}
     foreign = {**receipt, "client_request_id": "foreign"}
+    original = {**receipt, "client_request_id": "one", "gateway_request_id": "g1",
+                "input_tokens": 10, "output_tokens": 5}
+    merge_model_usage(task, [{**original, "metering_state": "unconfirmed"}, receipt])
+    assert task.model_requests[0].metering_state == "unconfirmed"
+    assert task.unmetered_calls == 2
     for _ in range(2):
-        merge_model_usage(task, [receipt, foreign])
+        merge_model_usage(task, [original, receipt, foreign])
         assert (task.input_tokens, task.output_tokens, task.model_calls, task.unmetered_calls) == (35, 11, 2, 1)
         assert task.status == "failed" and task.failure_detail == "timeout" and task.update_time == 3
         assert task.model_requests[1].gateway_request_id == "g2"
@@ -594,3 +599,47 @@ def test_tracked_request_identity_checkpoint_precedes_model_call(monkeypatch):
     asyncio.run(run())
     assert observed and persisted[-1]["model_requests"][0]["status"] == "cancelled"
     assert persisted[-1]["unmetered_calls"] == 1
+
+def test_local_usage_does_not_confirm_gateway_metering():
+    from app.models import TaskOut
+    from app.routers.tasks import merge_model_usage
+
+    task = TaskOut(task_id="task", agent_id="agent", status="succeeded", create_time=1, update_time=3,
+                   model_requests=[{"client_request_id": "one", "gateway_request_id": "g1",
+                                    "status": "succeeded", "started_at": 1, "finished_at": 2,
+                                    "input_tokens": 10, "output_tokens": 5}])
+    merge_model_usage(task, [])
+    assert task.model_requests[0].metering_state == "unconfirmed"
+    assert (task.input_tokens, task.output_tokens, task.unmetered_calls) == (10, 5, 1)
+
+
+@pytest.mark.parametrize("model_fails", [False, True])
+def test_completion_checkpoint_failure_preserves_model_outcome(monkeypatch, model_fails):
+    checkpoint = AsyncMock(side_effect=[None, RuntimeError("database unavailable")])
+
+    async def generate(self, *args, **kwargs):
+        if model_fails:
+            raise ValueError("original model error")
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+    monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
+    monkeypatch.setattr(llm.evidence, "new_operation", lambda: (None, None))
+    usage = {"track_model_requests": True, "metering_task_id": "task"}
+
+    async def run():
+        usage_token = llm.set_task_usage(usage)
+        checkpoint_token = llm.set_usage_checkpoint(checkpoint)
+        try:
+            model = llm.build_chat_model("m", streaming=False)
+            if model_fails:
+                with pytest.raises(ValueError, match="original model error"):
+                    await model._agenerate([])
+            else:
+                assert (await model._agenerate([])).generations[0].message.content == "ok"
+        finally:
+            llm.reset_usage_checkpoint(checkpoint_token)
+            llm.reset_task_usage(usage_token)
+
+    asyncio.run(run())
+    assert checkpoint.await_count == 2
+    assert usage["model_requests"][0]["status"] == ("failed" if model_fails else "succeeded")
