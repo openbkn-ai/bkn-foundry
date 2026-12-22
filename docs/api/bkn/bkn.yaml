@@ -58,6 +58,8 @@ paths:
         contains action types (403), event classes (400, unsupported object type kind) or object metrics (501),
         and imports an archive that declares capability mounts without them, reporting this as a single
         `capabilities.skipped` entry with reason `edition_restricted`.
+
+        Internal API: POST /api/bkn-backend/in/v1/bkns. Other behavior is the same; the caller is resolved from headers and OAuth is not required.
       operationId: uploadBKN
       security:
         - OAuth2: []
@@ -184,7 +186,10 @@ paths:
       tags:
         - BKN Import/Export
       summary: Download a BKN tar archive
-      description: Export a business knowledge network as a BKN tar archive. For the archive format, see docs/design/bkn/features/bkn_docs/SPECIFICATION.md
+      description: |
+        Export a business knowledge network as a BKN tar archive. For the archive format, see docs/design/bkn/features/bkn_docs/SPECIFICATION.md
+
+        Internal API: GET /api/bkn-backend/in/v1/bkns/{kn_id}. Other behavior is the same; the caller is resolved from headers and OAuth is not required.
       operationId: downloadBKN
       security:
         - OAuth2: []

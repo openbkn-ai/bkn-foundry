@@ -41,7 +41,7 @@ func TestVegaBackendAccessDraftReadsDataAsTheCaller(t *testing.T) {
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://vega/resources/resource-1/data", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
 			if headers[interfaces.HTTP_HEADER_ACCOUNT_ID] != "user-1" || headers[interfaces.HTTP_HEADER_ACCOUNT_TYPE] != "user" ||
-				headers[interfaces.HTTP_HEADER_METHOD_OVERRIDE] != http.MethodGet {
+				headers[http.CanonicalHeaderKey(interfaces.HTTP_HEADER_METHOD_OVERRIDE)] != http.MethodGet {
 				t.Fatalf("unexpected caller headers: %#v", headers)
 			}
 			for name := range headers {
@@ -51,7 +51,7 @@ func TestVegaBackendAccessDraftReadsDataAsTheCaller(t *testing.T) {
 			}
 			return http.StatusOK, []byte(`{"entries":[]}`), nil
 		})
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+	access := newTestAccess(httpClient)
 	if _, err := access.QueryResourceData(draftContext(t), "resource-1", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestVegaBackendAccessDraftReadsSchemaAsTheCaller(t *testing.T) {
 			}
 			return http.StatusOK, []byte(`{"schema_definition":[{"name":"id","type":"string"}]}`), nil
 		})
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+	access := newTestAccess(httpClient)
 	if got, err := access.GetResourceSchema(draftContext(t), "resource-1"); err != nil || len(got.SchemaDefinition) != 1 {
 		t.Fatalf("GetResourceSchema() = %#v, %v", got, err)
 	}
@@ -81,7 +81,7 @@ func TestVegaBackendAccessProxyContextWinsOverTheDraftPin(t *testing.T) {
 }
 
 func TestVegaBackendAccessRunningVersionStillNeedsTheProxy(t *testing.T) {
-	access := &vegaBackendAccess{baseURL: "http://vega"}
+	access := newTestAccess(nil)
 	pin, _ := interfaces.NewKNVersionPin("", "")
 	_ = pin.Observe("3", "")
 	ctx := interfaces.WithKNVersionPin(context.Background(), pin)

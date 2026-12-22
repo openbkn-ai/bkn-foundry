@@ -9,9 +9,11 @@ package vega_backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	attr "go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -33,7 +36,6 @@ var (
 )
 
 type vegaBackendAccess struct {
-	appSetting *common.AppSetting
 	httpClient rest.HTTPClient
 	baseUrl    string
 	// now reads the clock a raw query is timed with; nil is the wall clock.
@@ -47,17 +49,17 @@ func (vba *vegaBackendAccess) clock() time.Time {
 	return time.Now()
 }
 
-// NewVegaBackendAccess creates a new vega-backend access instance
+// NewVegaBackendAccess returns the process's vega-backend client.
 func NewVegaBackendAccess(appSetting *common.AppSetting) interfaces.VegaBackendAccess {
 	vbAccessOnce.Do(func() {
-		vbAccess = &vegaBackendAccess{
-			appSetting: appSetting,
-			httpClient: common.NewHTTPClient(),
-			baseUrl:    appSetting.VegaBackendUrl,
-		}
+		vbAccess = New(appSetting.VegaBackendUrl, common.NewHTTPClient())
 	})
-
 	return vbAccess
+}
+
+// New creates a vega-backend client that sends through httpClient.
+func New(baseURL string, httpClient rest.HTTPClient) interfaces.VegaBackendAccess {
+	return &vegaBackendAccess{httpClient: httpClient, baseUrl: baseURL}
 }
 
 func (vba *vegaBackendAccess) buildHeaders(ctx context.Context, isProxyReq bool) (map[string]string, error) {
@@ -96,268 +98,235 @@ func (vba *vegaBackendAccess) resourceDataURL(resourceID string, isProxyReq bool
 func (vba *vegaBackendAccess) GetCatalogByID(ctx context.Context, id string) (*interfaces.Catalog, error) {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Get catalog by ID")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("catalog_id").String(id))
-
-	httpUrl := fmt.Sprintf("%s/catalogs/%s", vba.baseUrl, url.PathEscape(id))
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodGet,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	headers, err := vba.buildHeaders(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	respCode, respData, err := vba.httpClient.GetNoUnmarshal(ctx, httpUrl, nil, headers)
-	logger.Debugf("GetCatalogByID finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "GetCatalogByID http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http get catalog by ID failed")
-		return nil, fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode == http.StatusNotFound {
-		oteltrace.AddHttpAttrs4Ok(span, respCode)
-		return nil, nil
-	}
-
-	if respCode != http.StatusOK {
-		err := fmt.Errorf("GetCatalogByID returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "GetCatalogByID failed", err)
-		logger.Debugf("GetCatalogByID response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
-		return nil, err
-	}
-
+	httpURL := vba.baseUrl + "/catalogs/" + url.PathEscape(id)
+	traceRequest(span, http.MethodGet, httpURL)
 	var catalog interfaces.Catalog
-	if err := json.Unmarshal([]byte(respData), &catalog); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal GetCatalogByID response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal GetCatalogByID response failed")
-		return nil, fmt.Errorf("failed to unmarshal GetCatalogByID response: %v", err)
+	status, err := vba.call(ctx, span, "GetCatalogByID", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, nil, headers)
+	}, &catalog, http.StatusOK, http.StatusNotFound)
+	if err != nil || status == http.StatusNotFound {
+		return nil, err
 	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &catalog, nil
 }
 
 func (vba *vegaBackendAccess) CreateCatalog(ctx context.Context, req *interfaces.CatalogRequest) (*interfaces.Catalog, error) {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Create catalog")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("catalog_name").String(req.Name))
-
-	httpUrl := fmt.Sprintf("%s/catalogs", vba.baseUrl)
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodPost,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	headers, err := vba.buildHeaders(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	respCode, respData, err := vba.httpClient.PostNoUnmarshal(ctx, httpUrl, headers, req)
-	logger.Debugf("CreateCatalog finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "CreateCatalog http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http create catalog failed")
-		return nil, fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode != http.StatusCreated && respCode != http.StatusOK {
-		err := fmt.Errorf("CreateCatalog returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "CreateCatalog failed", err)
-		logger.Debugf("CreateCatalog response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 201 or 200")
-		return nil, err
-	}
-
+	httpURL := vba.baseUrl + "/catalogs"
+	traceRequest(span, http.MethodPost, httpURL)
 	var catalog interfaces.Catalog
-	if err := json.Unmarshal([]byte(respData), &catalog); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal CreateCatalog response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal CreateCatalog response failed")
-		return nil, fmt.Errorf("failed to unmarshal CreateCatalog response: %v", err)
+	if _, err := vba.call(ctx, span, "CreateCatalog", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.PostNoUnmarshal(ctx, httpURL, headers, req)
+	}, &catalog, http.StatusCreated, http.StatusOK); err != nil {
+		return nil, err
 	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &catalog, nil
+}
+
+type resourceEntries struct {
+	Entries []*interfaces.VegaResource `json:"entries"`
 }
 
 func (vba *vegaBackendAccess) GetResourceByID(ctx context.Context, id string) (*interfaces.VegaResource, error) {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Get resource by ID")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("resource_id").String(id))
-
-	httpUrl := fmt.Sprintf("%s/resources/%s", vba.baseUrl, url.PathEscape(id))
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodGet,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	headers, err := vba.buildHeaders(ctx, false)
-	if err != nil {
+	httpURL := vba.resourceBaseURL(false) + "/" + url.PathEscape(id)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	if _, err := vba.call(ctx, span, "GetResourceByID", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, nil, headers)
+	}, &found, http.StatusOK, http.StatusNotFound); err != nil || len(found.Entries) == 0 {
 		return nil, err
 	}
-	respCode, respData, err := vba.httpClient.GetNoUnmarshal(ctx, httpUrl, nil, headers)
-	logger.Debugf("GetResourceByID finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "GetResourceByID http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http get resource by ID failed")
-		return nil, fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode == http.StatusNotFound {
-		oteltrace.AddHttpAttrs4Ok(span, respCode)
-		return nil, nil
-	}
-
-	if respCode != http.StatusOK {
-		err := &interfaces.VegaStatusError{Operation: "GetResourceByID", HTTPStatus: respCode}
-		common.LogSafeError(ctx, "GetResourceByID failed", err)
-		logger.Debugf("GetResourceByID response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
-		return nil, err
-	}
-
-	var resourceData struct {
-		Entries []*interfaces.VegaResource `json:"entries"`
-	}
-	if err := json.Unmarshal([]byte(respData), &resourceData); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal GetResourceByID response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal GetResourceByID response failed")
-		return nil, fmt.Errorf("failed to unmarshal GetResourceByID response: %v", err)
-	}
-
-	if len(resourceData.Entries) == 0 {
-		oteltrace.AddHttpAttrs4Ok(span, respCode)
-		return nil, nil
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return resourceData.Entries[0], nil
+	return found.Entries[0], nil
 }
 
 // GetResourcesByIDs reads several resources in one request. Ids that do not exist are left out of the
 // result rather than failing the request (ignore_missing), so callers detect them by absence. Vega
 // still refuses the whole batch when the caller may not view any one of them.
 func (vba *vegaBackendAccess) GetResourcesByIDs(ctx context.Context, ids []string, isProxyReq bool) ([]*interfaces.VegaResource, error) {
-	if len(ids) == 0 && !isProxyReq {
+	if len(ids) == 0 {
+		if isProxyReq {
+			if _, err := vba.buildHeaders(ctx, true); err != nil {
+				return nil, err
+			}
+		}
 		return []*interfaces.VegaResource{}, nil
 	}
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Get resources by IDs")
 	defer span.End()
 	span.SetAttributes(attr.Key("resource_count").Int(len(ids)))
-
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return []*interfaces.VegaResource{}, nil
-	}
 	escaped := make([]string, len(ids))
 	for i, id := range ids {
 		escaped[i] = url.PathEscape(id)
 	}
-	httpUrl := fmt.Sprintf("%s/%s", vba.resourceBaseURL(isProxyReq), strings.Join(escaped, ","))
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodGet,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	respCode, respData, err := vba.httpClient.GetNoUnmarshal(ctx, httpUrl,
-		url.Values{"ignore_missing": []string{"true"}}, headers)
-	logger.Debugf("GetResourcesByIDs finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "GetResourcesByIDs http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http get resources by IDs failed")
-		return nil, fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode != http.StatusOK {
-		err := &interfaces.VegaStatusError{Operation: "GetResourcesByIDs", HTTPStatus: respCode}
-		common.LogSafeError(ctx, "GetResourcesByIDs failed", err)
-		logger.Debugf("GetResourcesByIDs response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
+	httpURL := vba.resourceBaseURL(isProxyReq) + "/" + strings.Join(escaped, ",")
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	if _, err := vba.call(ctx, span, "GetResourcesByIDs", isProxyReq, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{"ignore_missing": []string{"true"}}, headers)
+	}, &found, http.StatusOK); err != nil {
 		return nil, err
 	}
-
-	var resourceData struct {
-		Entries []*interfaces.VegaResource `json:"entries"`
-	}
-	if err := json.Unmarshal([]byte(respData), &resourceData); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal GetResourcesByIDs response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal GetResourcesByIDs response failed")
-		return nil, fmt.Errorf("failed to unmarshal GetResourcesByIDs response: %v", err)
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return resourceData.Entries, nil
+	return found.Entries, nil
 }
 
 // GetResourceSchema reads the schema using the caller and optional proxy from
 // ctx. Vega rechecks permission for the exact declared operation.
 func (vba *vegaBackendAccess) GetResourceSchema(ctx context.Context, id, operation string, isProxyReq bool) (*interfaces.VegaResource, error) {
-	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Get resource schema")
-	defer span.End()
-
+	failed := func(kind interfaces.DependencyErrorKind, status int) error {
+		return interfaces.NewDependencyError("vega", "get_resource_schema", kind, status)
+	}
 	if id == "" || (operation != interfaces.OPERATION_TYPE_VIEW_DETAIL && operation != interfaces.OPERATION_TYPE_QUERY_DATA) {
-		return nil, interfaces.NewDependencyError("vega", "get_resource_schema",
-			interfaces.DependencyInvalidBinding, 0)
+		return nil, failed(interfaces.DependencyInvalidBinding, 0)
 	}
-
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return nil, interfaces.NewDependencyError("vega", "get_resource_schema", interfaces.DependencyForbidden, http.StatusForbidden)
-	}
-	httpURL := fmt.Sprintf("%s/%s/schema", vba.resourceBaseURL(isProxyReq), url.PathEscape(id))
-	params := url.Values{"operation": []string{operation}}
-
-	respCode, respData, err := vba.httpClient.GetNoUnmarshal(ctx, httpURL, params, headers)
-	logger.Debugf("GetResourceSchema finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-	if err != nil {
-		common.LogSafeError(ctx, "GetResourceSchema request failed", err)
-		kind := interfaces.DependencyTransportKind(err)
-		return nil, interfaces.NewDependencyError("vega", "get_resource_schema", kind, respCode)
-	}
-
-	kind := dependencyKindForStatus(respCode)
-	if kind != "" {
-		logger.Debugf("GetResourceSchema response: %s", common.SafeTextSummary("response", string(respData)))
-		return nil, interfaces.NewDependencyError("vega", "get_resource_schema", kind, respCode)
-	}
-
+	as := interfaces.VegaIdentity{Proxy: isProxyReq, Headers: func(ctx context.Context) (map[string]string, error) {
+		headers, err := vba.buildHeaders(ctx, isProxyReq)
+		if err != nil {
+			return nil, failed(interfaces.DependencyForbidden, http.StatusForbidden)
+		}
+		return headers, nil
+	}}
 	var payload struct {
 		ID               string                  `json:"id"`
 		Name             string                  `json:"name"`
 		Category         string                  `json:"category"`
 		SchemaDefinition *[]*interfaces.Property `json:"schema_definition"`
 	}
-	if err := jsoncodec.Unmarshal(respData, &payload); err != nil || payload.ID != id ||
-		payload.Name == "" || payload.SchemaDefinition == nil {
-		invalidErr := interfaces.NewDependencyError("vega", "get_resource_schema",
-			interfaces.DependencyInvalidResponse, respCode)
-		if err != nil {
-			common.LogSafeError(ctx, "GetResourceSchema response was invalid", err)
-		} else {
-			common.LogSafeError(ctx, "GetResourceSchema response was invalid", invalidErr)
-		}
+	if err := vba.GetResourceSchemaAs(ctx, id, operation, as, &payload); err != nil {
+		return nil, dependencyError("get_resource_schema", err)
+	}
+	if payload.ID != id || payload.Name == "" || payload.SchemaDefinition == nil {
+		invalidErr := failed(interfaces.DependencyInvalidResponse, http.StatusOK)
+		common.LogSafeError(ctx, "GetResourceSchema response was invalid", invalidErr)
 		return nil, invalidErr
 	}
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &interfaces.VegaResource{
 		ID: payload.ID, Name: payload.Name, Category: payload.Category, SchemaDefinition: *payload.SchemaDefinition,
 	}, nil
+}
+
+// GetResourceSchemaAs reads a resource schema as `as` and decodes Vega's
+// answer into schema.
+func (vba *vegaBackendAccess) GetResourceSchemaAs(ctx context.Context, id, operation string, as interfaces.VegaIdentity, schema any) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Get resource schema")
+	defer span.End()
+
+	httpURL := fmt.Sprintf("%s/%s/schema", vba.resourceBaseURL(as.Proxy), url.PathEscape(id))
+	traceRequest(span, http.MethodGet, httpURL)
+	return vba.read(ctx, span, "get_resource_schema", as, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{"operation": []string{operation}}, headers)
+	}, schema, http.StatusOK)
+}
+
+// identity is who this module's own resource reads go out as: the caller in
+// ctx, plus the proxy in ctx when isProxyReq.
+func (vba *vegaBackendAccess) identity(isProxyReq bool) interfaces.VegaIdentity {
+	return interfaces.VegaIdentity{Proxy: isProxyReq, Headers: func(ctx context.Context) (map[string]string, error) {
+		return vba.buildHeaders(ctx, isProxyReq)
+	}}
+}
+
+func traceRequest(span trace.Span, method, httpURL string) {
+	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{HttpUrl: httpURL, HttpMethod: method, HttpContentType: rest.ContentTypeJson})
+}
+
+// send makes one request as `as` and records its failure on span. Vega
+// answering a status outside accept comes back as a *interfaces.VegaRefusal
+// and a request that got no answer as a *transportFailure.
+func (vba *vegaBackendAccess) send(ctx context.Context, span trace.Span, operation string, as interfaces.VegaIdentity,
+	request func(headers map[string]string) (int, []byte, error), accept ...int) (int, []byte, error) {
+	headers, err := as.Headers(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	status, body, err := request(headers)
+	logger.Debugf("vega %s finished, response code is [%d], %s", operation, status, common.SafeErrorSummary(err))
+	if err != nil {
+		common.LogSafeError(ctx, "vega "+operation+" request failed", err)
+		oteltrace.AddHttpAttrs4Error(span, status, "InternalError", "Http request failed")
+		return status, nil, &transportFailure{error: err, status: status}
+	}
+	if !slices.Contains(accept, status) {
+		refusal := &interfaces.VegaRefusal{StatusCode: status, Body: body}
+		common.LogSafeError(ctx, "vega "+operation+" failed", refusal)
+		logger.Debugf("vega %s response: %s", operation, common.SafeTextSummary("response", string(body)))
+		oteltrace.AddHttpAttrs4Error(span, status, "InternalError", "Http unexpected response status")
+		return status, body, refusal
+	}
+	return status, body, nil
+}
+
+// call sends a request as the caller in ctx, plus its proxy when isProxyReq,
+// and decodes any answer but a 404 into out with encoding/json. Failures keep
+// the texts these methods have always returned; a refusal is a
+// *interfaces.VegaStatusError.
+func (vba *vegaBackendAccess) call(ctx context.Context, span trace.Span, name string, isProxyReq bool,
+	request func(headers map[string]string) (int, []byte, error), out any, accept ...int) (int, error) {
+	status, body, err := vba.send(ctx, span, name, vba.identity(isProxyReq), request, accept...)
+	switch err.(type) {
+	case nil:
+	case *transportFailure:
+		return status, errors.New("vega dependency request failed")
+	case *interfaces.VegaRefusal:
+		return status, &interfaces.VegaStatusError{Operation: name, HTTPStatus: status}
+	default:
+		return status, err
+	}
+	if out != nil && status != http.StatusNotFound {
+		if err := json.Unmarshal(body, out); err != nil {
+			common.LogSafeError(ctx, "vega "+name+" response was invalid", err)
+			oteltrace.AddHttpAttrs4Error(span, status, "InternalError", "Unmarshal response failed")
+			return status, fmt.Errorf("failed to unmarshal %s response: %v", name, err)
+		}
+	}
+	oteltrace.AddHttpAttrs4Ok(span, status)
+	return status, nil
+}
+
+// read sends a resource read as `as` and decodes Vega's answer into out when
+// out is not nil.
+func (vba *vegaBackendAccess) read(ctx context.Context, span trace.Span, operation string, as interfaces.VegaIdentity,
+	request func(headers map[string]string) (int, []byte, error), out any, accept ...int) error {
+	status, body, err := vba.send(ctx, span, operation, as, request, accept...)
+	if err != nil {
+		return err
+	}
+	// Dynamic resource fields keep their original JSON number representation.
+	if out != nil {
+		if err := jsoncodec.Unmarshal(body, out); err != nil {
+			common.LogSafeError(ctx, "vega "+operation+" response was invalid", err)
+			oteltrace.AddHttpAttrs4Error(span, status, "InternalError", "Unmarshal response failed")
+			return interfaces.NewDependencyError("vega", operation, interfaces.DependencyInvalidResponse, status)
+		}
+	}
+	oteltrace.AddHttpAttrs4Ok(span, status)
+	return nil
+}
+
+// transportFailure is a resource read that got no answer from Vega: the cause
+// as is, plus any status that came back before the read failed.
+type transportFailure struct {
+	error
+	status int
+}
+
+func (e *transportFailure) Unwrap() error { return e.error }
+
+// dependencyError is a resource read failure as this module hands it out: a
+// DependencyError that keeps neither the network cause nor Vega's answer.
+func dependencyError(operation string, err error) error {
+	if transport, ok := errors.AsType[*transportFailure](err); ok {
+		return interfaces.NewDependencyError("vega", operation, interfaces.DependencyTransportKind(transport.error), transport.status)
+	}
+	if refusal, ok := errors.AsType[*interfaces.VegaRefusal](err); ok {
+		return interfaces.NewDependencyError("vega", operation, dependencyKindForStatus(refusal.StatusCode), refusal.StatusCode)
+	}
+	return err
 }
 
 // rawQuerySourceUnsupported reports a raw query refused for where its
@@ -404,19 +373,38 @@ func rawQueryUnknownColumn(status int, body []byte) bool {
 	return strings.HasPrefix(details, "query references an unknown column")
 }
 
-// rawQueryTemporalFormatError recognizes the public temporal format reason.
-func rawQueryTemporalFormatError(status int, body []byte) bool {
-	if status != http.StatusBadRequest {
-		return false
+// rawQueryParameterReason recognizes public Raw Query parameter reasons.
+func rawQueryParameterReason(status int, body []byte) interfaces.DependencyErrorKind {
+	if status != http.StatusBadRequest && status != http.StatusNotImplemented {
+		return ""
 	}
 	var refusal struct {
-		ErrorCode string `json:"error_code"`
-		Metadata  struct {
+		ErrorCode    string          `json:"error_code"`
+		ErrorDetails json.RawMessage `json:"error_details"`
+		Metadata     struct {
 			Reason interfaces.DependencyErrorKind `json:"reason"`
 		} `json:"metadata"`
 	}
-	return json.Unmarshal(body, &refusal) == nil && refusal.ErrorCode == "VegaBackend.Query.InvalidParameter" &&
-		refusal.Metadata.Reason == interfaces.DependencyInvalidTemporalFormat
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	switch {
+	case status == http.StatusBadRequest && refusal.ErrorCode == "VegaBackend.Query.InvalidParameter" &&
+		(refusal.Metadata.Reason == interfaces.DependencyInvalidTemporalFormat ||
+			refusal.Metadata.Reason == interfaces.DependencyUnsupportedViewSQLSource):
+		return refusal.Metadata.Reason
+	case status == http.StatusNotImplemented && refusal.ErrorCode == "VegaBackend.Query.MultiCatalogNotSupported" &&
+		refusal.Metadata.Reason == interfaces.DependencyUnsupportedViewSQLSource:
+		return refusal.Metadata.Reason
+	case status == http.StatusBadRequest && refusal.ErrorCode == "VegaBackend.LogicalView.DefinitionInvalid":
+		var details struct {
+			Reason interfaces.DependencyErrorKind `json:"reason"`
+		}
+		if json.Unmarshal(refusal.ErrorDetails, &details) == nil && details.Reason == interfaces.DependencyViewSourceFieldMismatch {
+			return details.Reason
+		}
+	}
+	return ""
 }
 
 // rawQueryTimedOut reports a raw query vega-backend gave up on at the
@@ -449,84 +437,26 @@ func dependencyKindForStatus(status int) interfaces.DependencyErrorKind {
 func (vba *vegaBackendAccess) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Create resource")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("resource_name").String(req.Name))
-
-	httpUrl := fmt.Sprintf("%s/resources", vba.baseUrl)
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodPost,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	headers, err := vba.buildHeaders(ctx, false)
-	if err != nil {
-		return err
-	}
-	respCode, respData, err := vba.httpClient.PostNoUnmarshal(ctx, httpUrl, headers, req)
-	logger.Debugf("CreateResource finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "CreateResource http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http create resource failed")
-		return fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode != http.StatusCreated && respCode != http.StatusOK {
-		err := fmt.Errorf("CreateResource returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "CreateResource failed", err)
-		logger.Errorf("CreateResource failed: response_code=%d, response=%s", respCode, string(respData))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 201 or 200")
-		return err
-	}
-
-	var resource interfaces.VegaResource
-	if err := json.Unmarshal([]byte(respData), &resource); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal CreateResource response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal CreateResource response failed")
-		return fmt.Errorf("failed to unmarshal CreateResource response: %v", err)
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return nil
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodPost, httpURL)
+	var created interfaces.VegaResource
+	_, err := vba.call(ctx, span, "CreateResource", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.PostNoUnmarshal(ctx, httpURL, headers, req)
+	}, &created, http.StatusCreated, http.StatusOK)
+	return err
 }
 
 func (vba *vegaBackendAccess) DeleteResource(ctx context.Context, id string) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete resource")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("resource_id").String(id))
-
-	httpUrl := fmt.Sprintf("%s/resources/%s", vba.baseUrl, url.PathEscape(id))
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodDelete,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	headers, err := vba.buildHeaders(ctx, false)
-	if err != nil {
-		return err
-	}
-	respCode, respData, err := vba.httpClient.DeleteNoUnmarshal(ctx, httpUrl, headers)
-	logger.Debugf("DeleteResource finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "DeleteResource http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http delete resource failed")
-		return fmt.Errorf("vega dependency request failed")
-	}
-
-	if respCode != http.StatusNoContent && respCode != http.StatusOK {
-		err := fmt.Errorf("DeleteResource returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "DeleteResource failed", err)
-		logger.Debugf("DeleteResource response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 204 or 200")
-		return err
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return nil
+	httpURL := vba.resourceBaseURL(false) + "/" + url.PathEscape(id)
+	traceRequest(span, http.MethodDelete, httpURL)
+	_, err := vba.call(ctx, span, "DeleteResource", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	}, nil, http.StatusNoContent, http.StatusOK)
+	return err
 }
 
 func (vba *vegaBackendAccess) DeleteDatasetDocumentByID(ctx context.Context, datasetID string, docID string, isProxyReq bool) error {
@@ -551,91 +481,36 @@ func (vba *vegaBackendAccess) DeleteDatasetDocumentsByIDs(ctx context.Context, d
 func (vba *vegaBackendAccess) deleteDatasetDocuments(ctx context.Context, datasetID, encodedIDs string, isProxyReq, ignoreMissing bool) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset documents by ID")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
-	if !ignoreMissing {
+	httpURL := vba.resourceDataURL(datasetID, isProxyReq) + "/" + encodedIDs
+	// Whole-network deletion is replayable. A document already absent from the
+	// index is the desired result, not a reason to strand the business row.
+	accept := []int{http.StatusNoContent, http.StatusOK, http.StatusNotFound}
+	if ignoreMissing {
+		httpURL += "?ignore_missing=true"
+		accept = accept[:2]
+	} else {
 		docID, _ := url.PathUnescape(encodedIDs)
 		span.SetAttributes(attr.Key("doc_id").String(docID))
 	}
-
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return err
-	}
-	httpUrl := vba.resourceDataURL(datasetID, isProxyReq) + "/" + encodedIDs
-	if ignoreMissing {
-		httpUrl += "?ignore_missing=true"
-	}
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:    httpUrl,
-		HttpMethod: http.MethodDelete,
-	})
-
-	respCode, respData, err := vba.httpClient.DeleteNoUnmarshal(ctx, httpUrl, headers)
-	logger.Debugf("DeleteDatasetDocumentByID finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		common.LogSafeError(ctx, "DeleteDatasetDocumentByID http request failed", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http delete dataset document by ID failed")
-		return fmt.Errorf("vega dependency request failed")
-	}
-
-	// Whole-network deletion is replayable. A document already absent from the
-	// index is the desired result, not a reason to strand the business row.
-	if respCode != http.StatusNoContent && respCode != http.StatusOK && (ignoreMissing || respCode != http.StatusNotFound) {
-		err := fmt.Errorf("DeleteDatasetDocumentByID returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "DeleteDatasetDocumentByID failed", err)
-		logger.Debugf("DeleteDatasetDocumentByID response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http unexpected response status")
-		return err
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return nil
+	traceRequest(span, http.MethodDelete, httpURL)
+	_, err := vba.call(ctx, span, "DeleteDatasetDocumentByID", isProxyReq, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
+	}, nil, accept...)
+	return err
 }
 
 func (vba *vegaBackendAccess) DeleteDatasetDocumentsByQuery(ctx context.Context, datasetID string, filterCondition map[string]any, isProxyReq bool) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Delete dataset documents by query")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
-
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return err
-	}
-	httpUrl := vba.resourceDataURL(datasetID, isProxyReq)
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodPost,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	reqBody := map[string]any{
-		"filter_condition": filterCondition,
-	}
-
-	headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE] = http.MethodDelete
-	respCode, respData, err := vba.httpClient.PostNoUnmarshal(ctx, httpUrl, headers, reqBody)
-	logger.Debugf("DeleteDatasetDocumentsByQuery finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		safeErr := fmt.Errorf("vega dependency request failed")
-		common.LogSafeError(ctx, "DeleteDatasetDocumentsByQuery failed: "+common.SafeErrorSummary(err), safeErr)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http delete dataset documents by query failed")
-		return safeErr
-	}
-
-	if respCode != http.StatusNoContent && respCode != http.StatusOK {
-		err := fmt.Errorf("DeleteDatasetDocumentsByQuery returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "DeleteDatasetDocumentsByQuery failed", err)
-		logger.Debugf("DeleteDatasetDocumentsByQuery response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 204 or 200")
-		return err
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
-	return nil
+	httpURL := vba.resourceDataURL(datasetID, isProxyReq)
+	traceRequest(span, http.MethodPost, httpURL)
+	_, err := vba.call(ctx, span, "DeleteDatasetDocumentsByQuery", isProxyReq, func(headers map[string]string) (int, []byte, error) {
+		headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE] = http.MethodDelete
+		return vba.httpClient.PostNoUnmarshal(ctx, httpURL, headers, map[string]any{"filter_condition": filterCondition})
+	}, nil, http.StatusNoContent, http.StatusOK)
+	return err
 }
 
 // QueryResourceData reads through the caller, managed proxy, or concept dataset route.
@@ -643,67 +518,64 @@ func (vba *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID 
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Query dataset data")
 	defer span.End()
 
-	span.SetAttributes(attr.Key("dataset_id").String(resourceID))
+	response, err := vba.queryResourceData(ctx, span, resourceID, params, vba.identity(isProxyReq))
+	if refusal, ok := errors.AsType[*interfaces.VegaRefusal](err); ok {
+		if parameterErr := resourceQueryParameterError(refusal); parameterErr != nil {
+			oteltrace.AddHttpAttrs4Error(span, refusal.StatusCode, parameterErr.ErrorCode, "Vega rejected resource query parameters")
+			return nil, parameterErr
+		}
+	}
+	if err != nil {
+		return nil, dependencyError("resource_data", err)
+	}
+	return response, nil
+}
 
+// QueryResourceDataAs reads one page of resource data as `as`.
+func (vba *vegaBackendAccess) QueryResourceDataAs(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams, as interfaces.VegaIdentity) (*interfaces.DatasetQueryResponse, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Query dataset data")
+	defer span.End()
+	return vba.queryResourceData(ctx, span, resourceID, params, as)
+}
+
+func (vba *vegaBackendAccess) queryResourceData(ctx context.Context, span trace.Span, resourceID string,
+	params *interfaces.ResourceDataQueryParams, as interfaces.VegaIdentity) (*interfaces.DatasetQueryResponse, error) {
+	span.SetAttributes(attr.Key("dataset_id").String(resourceID))
 	request, err := resourceDataQueryRequest(params)
 	if err != nil {
 		return nil, err
 	}
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return nil, err
-	}
-	httpUrl := vba.resourceDataURL(resourceID, isProxyReq)
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpUrl,
-		HttpMethod:      http.MethodPost,
-		HttpContentType: rest.ContentTypeJson,
-	})
-	headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE] = http.MethodGet
-	respCode, respData, err := vba.httpClient.PostNoUnmarshal(ctx, httpUrl, headers, request)
-	logger.Debugf("QueryDatasetData finished, response code is [%d], %s", respCode, common.SafeErrorSummary(err))
-
-	if err != nil {
-		safeErr := interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyTransportKind(err), respCode)
-		common.LogSafeError(ctx, "QueryDatasetData failed: "+common.SafeErrorSummary(err), safeErr)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http query dataset data failed")
-		return nil, safeErr
-	}
-
-	if respCode != http.StatusOK {
-		err := interfaces.NewDependencyError("vega", "resource_data", dependencyKindForStatus(respCode), respCode)
-		common.LogSafeError(ctx, fmt.Sprintf("QueryDatasetData returned HTTP %d", respCode), err)
-		logger.Debugf("QueryDatasetData response: %s", common.SafeTextSummary("response", string(respData)))
-		if respCode == http.StatusBadRequest {
-			var failure httperrors.BaseError
-			if jsoncodec.Unmarshal(respData, &failure) == nil {
-				temporal := failure.Metadata["reason"] == string(interfaces.DependencyInvalidTemporalFormat) &&
-					(failure.ErrorCode == "VegaBackend.Resource.InvalidParameter" || failure.ErrorCode == "VegaBackend.Query.InvalidParameter")
-				if temporal || failure.ErrorCode == "VegaBackend.Query.InvalidParameter" ||
-					failure.ErrorCode == "VegaBackend.Query.InvalidParameter.OutputField" {
-					oteltrace.AddHttpAttrs4Error(span, respCode, failure.ErrorCode, "Vega rejected resource query parameters")
-					detail, _ := failure.ErrorDetails.(string)
-					parameterErr := &interfaces.VegaResourceQueryParameterError{PublicDetails: detail}
-					if temporal {
-						parameterErr.Kind = interfaces.DependencyInvalidTemporalFormat
-					}
-					return nil, parameterErr
-				}
-			}
-		}
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
-		return nil, err
-	}
-
+	httpURL := vba.resourceDataURL(resourceID, as.Proxy)
+	traceRequest(span, http.MethodPost, httpURL)
 	var response interfaces.DatasetQueryResponse
-	// Dynamic resource fields must keep their original JSON number representation.
-	if err := jsoncodec.Unmarshal(respData, &response); err != nil {
-		common.LogSafeError(ctx, "Failed to unmarshal QueryDatasetData response", err)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Unmarshal QueryDatasetData response failed")
-		return nil, interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyInvalidResponse, respCode)
+	if err := vba.read(ctx, span, "resource_data", as, func(headers map[string]string) (int, []byte, error) {
+		headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE] = http.MethodGet
+		return vba.httpClient.PostNoUnmarshal(ctx, httpURL, headers, request)
+	}, &response, http.StatusOK); err != nil {
+		return nil, err
 	}
-	oteltrace.AddHttpAttrs4Ok(span, respCode)
 	return &response, nil
+}
+
+// resourceQueryParameterError is a 400 Vega gives for the query's own
+// parameters, carrying its public detail; nil for any other refusal.
+func resourceQueryParameterError(refusal *interfaces.VegaRefusal) *interfaces.VegaResourceQueryParameterError {
+	var failure httperrors.BaseError
+	if refusal.StatusCode != http.StatusBadRequest || jsoncodec.Unmarshal(refusal.Body, &failure) != nil {
+		return nil
+	}
+	temporal := failure.Metadata["reason"] == string(interfaces.DependencyInvalidTemporalFormat) &&
+		(failure.ErrorCode == "VegaBackend.Resource.InvalidParameter" || failure.ErrorCode == "VegaBackend.Query.InvalidParameter")
+	if !temporal && failure.ErrorCode != "VegaBackend.Query.InvalidParameter" &&
+		failure.ErrorCode != "VegaBackend.Query.InvalidParameter.OutputField" {
+		return nil
+	}
+	detail, _ := failure.ErrorDetails.(string)
+	parameterErr := &interfaces.VegaResourceQueryParameterError{PublicDetails: detail, ErrorCode: failure.ErrorCode}
+	if temporal {
+		parameterErr.Kind = interfaces.DependencyInvalidTemporalFormat
+	}
+	return parameterErr
 }
 
 func resourceDataQueryRequest(params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryParams, error) {
@@ -717,41 +589,36 @@ func resourceDataQueryRequest(params *interfaces.ResourceDataQueryParams) (*inte
 	return &request, nil
 }
 
+// CloseResourceDataCursor releases a cursor through the route that opened it. A
+// cursor that has already expired or ended answers 404, which leaves nothing to release.
+func (vba *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string, isProxyReq bool) error {
+	return dependencyError("resource_cursor", vba.CloseResourceDataCursorAs(ctx, cursor, vba.identity(isProxyReq)))
+}
+
+// CloseResourceDataCursorAs releases a cursor as `as`, which must be the
+// identity and route that opened it.
+func (vba *vegaBackendAccess) CloseResourceDataCursorAs(ctx context.Context, cursor string, as interfaces.VegaIdentity) error {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Close resource data cursor")
+	defer span.End()
+
+	cursorsURL := vba.resourceBaseURL(as.Proxy) + "/cursors"
+	// The cursor is a bearer handle for the rows behind it; the span names the route only.
+	traceRequest(span, http.MethodDelete, cursorsURL)
+	return vba.read(ctx, span, "resource_cursor", as, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.DeleteNoUnmarshal(ctx, cursorsURL+"/"+url.PathEscape(cursor), headers)
+	}, nil, http.StatusNoContent, http.StatusOK, http.StatusNotFound)
+}
+
 func (vba *vegaBackendAccess) WriteDatasetDocument(ctx context.Context, datasetID, docID string, document map[string]any, isProxyReq bool) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Write dataset document")
 	defer span.End()
-
 	span.SetAttributes(attr.Key("dataset_id").String(datasetID))
-	headers, err := vba.buildHeaders(ctx, isProxyReq)
-	if err != nil {
-		return err
-	}
 	httpURL := vba.resourceDataURL(datasetID, isProxyReq) + "/" + url.PathEscape(docID)
-	oteltrace.AddAttrs4InternalHttp(span, oteltrace.TraceAttrs{
-		HttpUrl:         httpURL,
-		HttpMethod:      http.MethodPut,
-		HttpContentType: rest.ContentTypeJson,
-	})
-
-	respCode, respData, err := vba.httpClient.PutNoUnmarshal(ctx, httpURL, headers, document)
-	logger.Debugf("WriteDatasetDocument finished, document_id is [%s], response code is [%d], %s",
-		docID, respCode, common.SafeErrorSummary(err))
-	if err != nil {
-		safeErr := fmt.Errorf("vega dependency request failed")
-		common.LogSafeError(ctx, "WriteDatasetDocument failed: "+common.SafeErrorSummary(err), safeErr)
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http replace dataset document failed")
-		return safeErr
-	}
-	if respCode != http.StatusOK {
-		err := fmt.Errorf("WriteDatasetDocument returned HTTP %d", respCode)
-		common.LogSafeError(ctx, "WriteDatasetDocument failed", err)
-		logger.Debugf("WriteDatasetDocument response: %s", common.SafeTextSummary("response", string(respData)))
-		oteltrace.AddHttpAttrs4Error(span, respCode, "InternalError", "Http status is not 200")
-		return err
-	}
-
-	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
-	return nil
+	traceRequest(span, http.MethodPut, httpURL)
+	_, err := vba.call(ctx, span, "WriteDatasetDocument", isProxyReq, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.PutNoUnmarshal(ctx, httpURL, headers, document)
+	}, nil, http.StatusOK)
+	return err
 }
 
 func (vba *vegaBackendAccess) RawQuery(ctx context.Context, req *interfaces.RawQueryRequest, isProxyReq bool) (*interfaces.RawQueryResponse, error) {
@@ -793,14 +660,16 @@ func (vba *vegaBackendAccess) RawQuery(ctx context.Context, req *interfaces.RawQ
 	}
 
 	if respCode != http.StatusOK {
-		kind := dependencyKindForStatus(respCode)
-		switch {
-		case rawQueryTemporalFormatError(respCode, respData):
-			kind = interfaces.DependencyInvalidTemporalFormat
-		case rawQuerySourceUnsupported(respCode, respData):
-			kind = interfaces.DependencyUnsupportedSource
-		case rawQueryUnknownColumn(respCode, respData):
-			kind = interfaces.DependencyUnknownColumn
+		kind := rawQueryParameterReason(respCode, respData)
+		if kind == "" {
+			switch {
+			case rawQuerySourceUnsupported(respCode, respData):
+				kind = interfaces.DependencyUnsupportedSource
+			case rawQueryUnknownColumn(respCode, respData):
+				kind = interfaces.DependencyUnknownColumn
+			default:
+				kind = dependencyKindForStatus(respCode)
+			}
 		}
 		if rawQueryTimedOut(req, kind, elapsed) {
 			kind = interfaces.DependencyTimeout

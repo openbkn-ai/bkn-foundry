@@ -138,7 +138,7 @@ func runAlt(t *testing.T, query string) [][]any {
 	t.Helper()
 	plan := mustCompileAlt(t, query)
 	api := newFakeDataAPI(altData())
-	_, entries, err := runBindJoin(context.Background(), plan, altSchema(t), api.read, defaultBindJoinLimits,
+	_, entries, err := runBindJoin(context.Background(), plan, altSchema(t), api.read, nil, defaultBindJoinLimits,
 		interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
@@ -338,7 +338,7 @@ func TestAlternativesRelationshipIsOfTheTypeThatMatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := newFakeDataAPI(altData())
-	_, rows, err := runBindJoin(context.Background(), read.flat, schema, api.read, defaultBindJoinLimits,
+	_, rows, err := runBindJoin(context.Background(), read.flat, schema, api.read, nil, defaultBindJoinLimits,
 		interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		t.Fatal(err)

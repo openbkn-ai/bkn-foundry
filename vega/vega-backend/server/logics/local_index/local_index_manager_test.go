@@ -206,6 +206,43 @@ func TestLocalIndexManagerValidateAnalyzerUsesRefreshedSnapshot(t *testing.T) {
 }
 
 func TestLocalIndexManagerListDocuments(t *testing.T) {
+	t.Run("preserves grouped result aliases for sorting and projection", func(t *testing.T) {
+		connector := newLocalIndexTestConnector(gomock.NewController(t))
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "created_at", Type: interfaces.DataType_Datetime},
+		}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy: []*interfaces.GroupByItem{
+				{Property: "created_at", ResultAlias: "created_day", CalendarInterval: "day"},
+				{Property: "created_at", ResultAlias: "created_month", CalendarInterval: "month"},
+			},
+			Sort:         []*interfaces.SortField{{Field: "created_month", Direction: interfaces.DESC_DIRECTION}},
+			OutputFields: []string{"created_day"},
+		}
+		expected := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{
+			{"created_day": json.Number("1767398400000"), "created_month": json.Number("1767225600000")},
+		}}
+		connector.EXPECT().ExecuteQuery(gomock.Any(), "index", gomock.Any(), params).DoAndReturn(
+			func(_ context.Context, _ string, queryResource *interfaces.Resource, request *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				require.Len(t, queryResource.SchemaDefinition, 1)
+				assert.Equal(t, "created_at", queryResource.SchemaDefinition[0].Name)
+				assert.Equal(t, "created_month", request.Sort[0].Field)
+				assert.Equal(t, []string{"created_day"}, request.OutputFields)
+				return expected, nil
+			})
+		manager := &localIndexManager{lic: connector}
+		result, err := manager.ListDocuments(t.Context(), "index", resource, params)
+		require.NoError(t, err)
+		assert.Equal(t, expected.Entries, result.Entries)
+
+		params.GroupBy[1].Property = "missing"
+		result, err = manager.ListDocuments(t.Context(), "index", resource, params)
+		assert.Nil(t, result)
+		var conditionError *interfaces.ConditionBuildError
+		require.ErrorAs(t, err, &conditionError)
+		assert.ErrorContains(t, err, `field "missing" not found in schema`)
+	})
+
 	t.Run("grouped decimal metadata reaches the connector before result ordering", func(t *testing.T) {
 		for _, countHaving := range []bool{false, true} {
 			connector := newLocalIndexTestConnector(gomock.NewController(t))

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"go.uber.org/mock/gomock"
@@ -89,6 +90,7 @@ func TestGetObjectTypeReadsAsTheCallerAndConverts(t *testing.T) {
 			objectType := &binterfaces.ObjectType{}
 			objectType.OTID = "ot-1"
 			objectType.OTName = "Order"
+			objectType.IncrementalKey = "seq"
 			return []*binterfaces.ObjectType{objectType}, nil
 		})
 	pin, _ := interfaces.NewKNVersionPin("draft", "")
@@ -97,6 +99,11 @@ func TestGetObjectTypeReadsAsTheCallerAndConverts(t *testing.T) {
 	objectType, found, err := f.access.GetObjectType(ctx, "kn-1", "", "ot-1")
 	if err != nil || !found || objectType.OTID != "ot-1" || objectType.OTName != "Order" {
 		t.Fatalf("GetObjectType = %+v, %v, %v", objectType, found, err)
+	}
+	// The incremental key serves the result cache and stays out of every response.
+	if encoded, err := json.Marshal(objectType); objectType.IncrementalKey != "seq" || err != nil ||
+		strings.Contains(string(encoded), "incremental_key") {
+		t.Fatalf("incremental key = %q, response = %s, %v", objectType.IncrementalKey, encoded, err)
 	}
 	// The draft revision read is pinned for every later read of the query.
 	if version, revision := pin.Requested(); version != "draft" || revision != "7" {
@@ -213,6 +220,20 @@ func TestRunCypherKeepsNumbersAndMapsRefusals(t *testing.T) {
 	if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
 		httpErr.ErrorCode != oerrors.OntologyQuery_ObjectType_InvalidParameter {
 		t.Fatalf("refused statement err = %v", err)
+	}
+}
+
+func TestMCPSettingIsReadWithoutAnyOtherCall(t *testing.T) {
+	f := newFixture(t, nil)
+	f.kns.EXPECT().GetKNMCPIgnoreLocalIndex(gomock.Any(), "kn-1").Return(true, nil)
+	if ignore, err := f.access.MCPIgnoresLocalIndex(callerContext(), "kn-1"); err != nil || !ignore {
+		t.Fatalf("MCPIgnoresLocalIndex = %v, %v", ignore, err)
+	}
+
+	readErr := errors.New("db down")
+	f.kns.EXPECT().GetKNMCPIgnoreLocalIndex(gomock.Any(), "kn-1").Return(false, readErr)
+	if _, err := f.access.MCPIgnoresLocalIndex(callerContext(), "kn-1"); !errors.Is(err, readErr) {
+		t.Fatalf("err = %v, want the read error", err)
 	}
 }
 

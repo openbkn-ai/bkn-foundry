@@ -180,6 +180,10 @@ type ObjectType struct {
 	UpdateTime int64       `json:"update_time" mapstructure:"update_time"`
 
 	ModuleType string `json:"module_type"`
+
+	// IncrementalKey names the property that shows the data's changes. It decides
+	// whether a result may be cached and is not part of any response.
+	IncrementalKey string `json:"-" mapstructure:"-"`
 }
 
 type ObjectTypeStatus struct {

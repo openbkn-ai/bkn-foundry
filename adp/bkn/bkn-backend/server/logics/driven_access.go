@@ -10,6 +10,7 @@ import (
 	"database/sql"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/resultcache"
 )
 
 var (
@@ -42,6 +43,9 @@ var (
 	UMA            interfaces.UserMgmtAccess
 	VBA            interfaces.VegaBackendAccess
 	VTA            interfaces.ValueTypeAccess
+
+	// ResultCache is shared by the modeling and the query side; nil without Redis.
+	ResultCache *resultcache.Cache
 )
 
 func SetDB(db *sql.DB) {
@@ -149,6 +153,10 @@ func SetUserMgmtAccess(uma interfaces.UserMgmtAccess) {
 
 func SetVegaBackendAccess(vba interfaces.VegaBackendAccess) {
 	VBA = vba
+}
+
+func SetResultCache(cache *resultcache.Cache) {
+	ResultCache = cache
 }
 
 func SetValueTypeAccess(vta interfaces.ValueTypeAccess) {

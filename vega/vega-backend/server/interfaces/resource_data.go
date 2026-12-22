@@ -32,8 +32,8 @@ const (
 	BinaryModeMetadata = "metadata"
 	BinaryModeContent  = "content"
 
-	ResourceQuerySourceLocalIndex = "local_index"
-	ResourceQuerySourceSource     = "source"
+	ResourceQueryFromLocalIndex = "local_index"
+	ResourceQueryFromSource     = "source"
 
 	ResourceValueReasonNotRequested = "not_requested"
 
@@ -62,6 +62,8 @@ type GroupByItem struct {
 	Property         string `json:"property"`                    // Grouping dimension
 	Description      string `json:"description,omitempty"`       // Documentation/debugging only
 	CalendarInterval string `json:"calendar_interval,omitempty"` // The calendar_interval parameter of date_histogram supports: minute, hour, day, week, month, quarter, year
+	// ResultAlias preserves the published group name when an index query uses a different source field.
+	ResultAlias string `json:"-"`
 }
 
 // HavingClause represents a HAVING clause for aggregation filtering.
@@ -145,6 +147,14 @@ type ResourceValue struct {
 	Mode       string `json:"mode"`
 	ByteLength *int64 `json:"byte_length,omitempty"`
 	Data       any    `json:"data,omitzero"`
+}
+
+// OutputName is the group key in the result and in aggregate sort requests.
+func (group *GroupByItem) OutputName() string {
+	if group.ResultAlias != "" {
+		return group.ResultAlias
+	}
+	return group.Property
 }
 
 // AggregateOutputAlias 解析实际输出的聚合列，包含 HAVING count(*) 生成的隐式计数列。

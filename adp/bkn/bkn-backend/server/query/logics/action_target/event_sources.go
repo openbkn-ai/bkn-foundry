@@ -98,7 +98,7 @@ func queryCypher(ctx context.Context, rules interfaces.EventRuleAccess, knID, br
 // nodeHits reads a result whose column holds nodes of the subject: the node's key is the hit's,
 // a name column names it, and every other column is an attribute.
 func nodeHits(table eventTable, nodeColumn string, subject *interfaces.ObjectType) (*Selection, error) {
-	selection := &Selection{Limited: table.Limited}
+	selection := &Selection{Limited: table.Limited, Columns: table.Columns}
 	for index, entry := range table.Entries {
 		node, _ := entry[nodeColumn].(map[string]any)
 		if node == nil {
@@ -149,7 +149,7 @@ func tableHits(table eventTable, subject *interfaces.ObjectType) (*Selection, er
 	if !hasKey {
 		return nil, selectionFailed("the result has no key column")
 	}
-	selection := &Selection{Limited: table.Limited}
+	selection := &Selection{Limited: table.Limited, Columns: table.Columns}
 	for index, entry := range table.Entries {
 		raw := entry[eventKeyColumn]
 		if raw == nil {

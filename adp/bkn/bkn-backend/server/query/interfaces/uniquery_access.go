@@ -10,6 +10,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
+	bkninterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 )
 
@@ -22,10 +23,7 @@ type ViewQuery struct {
 	SearchAfterParams
 }
 
-type SortParams struct {
-	Field     string `json:"field"`
-	Direction string `json:"direction"`
-}
+type SortParams = bkninterfaces.SortParams
 
 // SearchAfterArray preserves large integer precision.
 type SearchAfterArray []any

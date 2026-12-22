@@ -89,7 +89,7 @@ func runShipment(t *testing.T, query string, parameters map[string]any, now time
 		t.Fatalf("%s: the plan is SQL-only, want it to run in memory", query)
 	}
 	api := newFakeDataAPI(shipmentData())
-	_, entries, err := runBindJoin(context.Background(), plan, schema, api.read, defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
+	_, entries, err := runBindJoin(context.Background(), plan, schema, api.read, nil, defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
@@ -520,7 +520,7 @@ func TestDateArithmeticReadsItsColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := newFakeDataAPI(shipmentData())
-	if _, _, err := runBindJoin(context.Background(), plan, schema, api.read, defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT); err != nil {
+	if _, _, err := runBindJoin(context.Background(), plan, schema, api.read, nil, defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT); err != nil {
 		t.Fatal(err)
 	}
 	reads := api.readsOf("res_shipment")

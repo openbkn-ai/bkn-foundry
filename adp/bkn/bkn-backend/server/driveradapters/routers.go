@@ -254,8 +254,8 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiV1.GET("/resources", r.ListResources)
 
 	// BKN import and export (RESTful design).
-	apiV1.POST("/bkns", r.UploadBKN)         // Upload a BKN tar archive for import.
-	apiV1.GET("/bkns/:kn_id", r.DownloadBKN) // Download a BKN tar archive for export.
+	apiV1.POST("/bkns", r.UploadBKNByEx)         // Upload a BKN tar archive for import.
+	apiV1.GET("/bkns/:kn_id", r.DownloadBKNByEx) // Download a BKN tar archive for export.
 	// Check the definitions of a network: read-only, any specification.
 	apiV1.GET("/bkns/:kn_id/check", r.CheckBKN)
 
@@ -298,6 +298,10 @@ func (r *restHandler) register(c *gin.Engine, professional bool) {
 	apiInV1.GET("/knowledge-networks/:kn_id/overview-graph", r.ListOverviewGraphByIn)
 	apiInV1.POST("/knowledge-networks/:kn_id/validation", r.verifyJsonContentType(), r.ValidateKNByIn)
 	apiInV1.POST("/knowledge-networks/:kn_id/relation-type-paths", r.GetRelationTypePathsByIn)
+
+	// BKN import and export for background work that outlives the caller's sign-in.
+	apiInV1.POST("/bkns", r.UploadBKNByIn)
+	apiInV1.GET("/bkns/:kn_id", r.DownloadBKNByIn)
 
 	// Concept groups.
 	apiInV1.POST("/knowledge-networks/:kn_id/concept-groups", r.verifyJsonContentType(), r.CreateConceptGroupByIn)

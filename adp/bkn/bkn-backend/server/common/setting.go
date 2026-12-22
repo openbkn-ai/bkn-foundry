@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/mitchellh/mapstructure"
 	libdb "github.com/openbkn-ai/bkn-foundry/comm-go/db"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
@@ -54,6 +55,23 @@ type ServerSetting struct {
 	// service rather than cut off by the gateway. BKN_CYPHER_QUERY_TIMEOUT_SEC
 	// overrides the file.
 	CypherQueryTimeoutSec int `mapstructure:"cypherQueryTimeoutSec"`
+	// ResultCache configures the cache of query results kept in Redis.
+	ResultCache ResultCacheSetting `mapstructure:"resultCache"`
+}
+
+// ResultCacheSetting configures logics/resultcache. It is read on every query,
+// so a change of the configuration file applies without a restart.
+type ResultCacheSetting struct {
+	// Enabled turns the cache on. BKN_RESULT_CACHE_ENABLED overrides the file.
+	Enabled bool `mapstructure:"enabled"`
+	// MaxEntryBytes is the largest compressed result that is kept.
+	MaxEntryBytes int `mapstructure:"maxEntryBytes"`
+	// IdleTTL is how long an entry nobody reads stays in Redis. It only frees
+	// memory: an entry is used only after its data is confirmed unchanged.
+	IdleTTL time.Duration `mapstructure:"idleTTL"`
+	// MinGain is how many times cheaper than the query a check for changed data
+	// has to be; otherwise the query runs without the cache.
+	MinGain int `mapstructure:"minGain"`
 }
 
 // The Cypher executors CypherExecutor selects between.
@@ -87,6 +105,32 @@ type AppSetting struct {
 	// AgentOperatorUrl is the single agent-operator-integration internal-v1 base, e.g.
 	// {scheme}://{host}:{port}/api/agent-operator-integration/internal-v1
 	AgentOperatorUrl string
+	// RedisSetting is nil when depServices has no redis entry.
+	RedisSetting *RedisSetting
+}
+
+// RedisSetting is the depServices.redis entry every platform service shares.
+type RedisSetting struct {
+	ConnectType string           `mapstructure:"connectType"`
+	EnableSSL   bool             `mapstructure:"enableSSL"`
+	ConnectInfo RedisConnectInfo `mapstructure:"connectInfo"`
+}
+
+// RedisConnectInfo holds the addresses and accounts of every connect type; only
+// those of RedisSetting.ConnectType are used.
+type RedisConnectInfo struct {
+	Username         string `mapstructure:"username"`
+	Password         string `mapstructure:"password"`
+	Host             string `mapstructure:"host"`
+	Port             int    `mapstructure:"port"`
+	MasterHost       string `mapstructure:"masterHost"`
+	MasterPort       int    `mapstructure:"masterPort"`
+	SentinelHost     string `mapstructure:"sentinelHost"`
+	SentinelPort     int    `mapstructure:"sentinelPort"`
+	SentinelUsername string `mapstructure:"sentinelUsername"`
+	SentinelPassword string `mapstructure:"sentinelPassword"`
+	MasterGroupName  string `mapstructure:"masterGroupName"`
+	PoolSize         int    `mapstructure:"poolSize"`
 }
 
 const (
@@ -103,6 +147,7 @@ const (
 	modelFactoryAPIServiceName     string = "mf-model-api"
 	vegaBackendServiceName         string = "vega-backend"
 	agentOperatorServiceName       string = "agent-operator-integration"
+	redisServiceName               string = "redis"
 
 	DATA_BASE_NAME string = "openbkn"
 )
@@ -136,6 +181,11 @@ func initSetting(vp *viper.Viper) {
 	_ = vp.BindEnv("server.cypherExecutor", "BKN_CYPHER_EXECUTOR")
 	vp.SetDefault("server.cypherQueryTimeoutSec", DefaultCypherQueryTimeoutSec)
 	_ = vp.BindEnv("server.cypherQueryTimeoutSec", "BKN_CYPHER_QUERY_TIMEOUT_SEC")
+	vp.SetDefault("server.resultCache.enabled", false)
+	_ = vp.BindEnv("server.resultCache.enabled", "BKN_RESULT_CACHE_ENABLED")
+	vp.SetDefault("server.resultCache.maxEntryBytes", 4<<20)
+	vp.SetDefault("server.resultCache.idleTTL", 24*time.Hour)
+	vp.SetDefault("server.resultCache.minGain", 3)
 
 	vp.AddConfigPath(configPath)
 	vp.SetConfigName(configName)
@@ -179,6 +229,8 @@ func loadSetting(vp *viper.Viper) {
 	SetVegaBackendSetting()
 
 	SetAgentOperatorSetting()
+
+	SetRedisSetting()
 
 	appSetting.OtelSetting.ServiceName = version.ServerName
 	appSetting.OtelSetting.ServiceVersion = version.ServerVersion
@@ -307,4 +359,20 @@ func SetAgentOperatorSetting() {
 	port := setting["port"].(int)
 
 	appSetting.AgentOperatorUrl = fmt.Sprintf("%s://%s:%d/api/agent-operator-integration/internal-v1", protocol, host, port)
+}
+
+// SetRedisSetting reads the Redis connection. Only the result cache uses Redis, so
+// a missing or unreadable entry leaves the service running without the cache.
+func SetRedisSetting() {
+	appSetting.RedisSetting = nil
+	entry, ok := appSetting.DepServices[redisServiceName]
+	if !ok {
+		return
+	}
+	setting := &RedisSetting{}
+	if err := mapstructure.WeakDecode(entry, setting); err != nil {
+		logger.Errorf("depServices.%s is not usable, the result cache stays off: %v", redisServiceName, err)
+		return
+	}
+	appSetting.RedisSetting = setting
 }

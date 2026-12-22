@@ -163,6 +163,21 @@ func (mr *MockKNAccessMockRecorder) GetKNByID(ctx, knID, branch any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetKNByID", reflect.TypeOf((*MockKNAccess)(nil).GetKNByID), ctx, knID, branch)
 }
 
+// GetKNMCPIgnoreLocalIndex mocks base method.
+func (m *MockKNAccess) GetKNMCPIgnoreLocalIndex(ctx context.Context, knID string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetKNMCPIgnoreLocalIndex", ctx, knID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetKNMCPIgnoreLocalIndex indicates an expected call of GetKNMCPIgnoreLocalIndex.
+func (mr *MockKNAccessMockRecorder) GetKNMCPIgnoreLocalIndex(ctx, knID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetKNMCPIgnoreLocalIndex", reflect.TypeOf((*MockKNAccess)(nil).GetKNMCPIgnoreLocalIndex), ctx, knID)
+}
+
 // GetKNNamesByIDs mocks base method.
 func (m *MockKNAccess) GetKNNamesByIDs(ctx context.Context, ids []string, branch string) ([]*interfaces.KNNameEntry, error) {
 	m.ctrl.T.Helper()

@@ -2,7 +2,7 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package query
+package raw_query
 
 import (
 	"context"
@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/go-sql-driver/mysql"
-	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -25,9 +23,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
@@ -50,7 +47,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 				require.ErrorAs(t, err, &failure)
 				assert.Equal(t, http.StatusConflict, failure.HTTPCode)
 				assert.Equal(t, verrors.VegaBackend_Query_CursorResourceChanged, failure.ErrorCode)
-				assert.Empty(t, rawQueryCursorSessions.sessions)
+				assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 			})
 		}
 	})
@@ -175,7 +172,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 				require.ErrorAs(t, err, &failure)
 				assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 				assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, failure.ErrorCode)
-				assert.Empty(t, rawQueryCursorSessions.sessions)
+				assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 			})
 		}
 	})
@@ -256,13 +253,13 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		globalLimit int
-		saturate    func(*interfaces.Catalog) rate.AcquireParams
+		saturate    func(*interfaces.Catalog) query_control.AcquireParams
 	}{
-		{"global", 1, func(*interfaces.Catalog) rate.AcquireParams {
-			return rate.AcquireParams{CatalogID: "another-catalog"}
+		{"global", 1, func(*interfaces.Catalog) query_control.AcquireParams {
+			return query_control.AcquireParams{CatalogID: "another-catalog"}
 		}},
-		{"physical catalog", 2, func(catalog *interfaces.Catalog) rate.AcquireParams {
-			return rate.AcquireParams{CatalogID: catalog.ID, MaxConcurrentQueries: 1}
+		{"physical catalog", 2, func(catalog *interfaces.Catalog) query_control.AcquireParams {
+			return query_control.AcquireParams{CatalogID: catalog.ID, MaxConcurrentQueries: 1}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,9 +270,9 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 				EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql",
 				ConnectorCfg: interfaces.ConnectorConfig{"concurrent": int64(1)},
 			}
-			svc.cl = rate.NewConcurrencyLimiter(rate.ConcurrencyConfig{
+			svc.cl = query_control.NewConcurrencyLimiter(query_control.ConcurrencyConfig{
 				Enabled: true,
-				Global:  rate.GlobalConcurrencyConfig{MaxConcurrentQueries: tc.globalLimit},
+				Global:  query_control.GlobalConcurrencyConfig{MaxConcurrentQueries: tc.globalLimit},
 			})
 			ctx := compileTestContext()
 
@@ -331,7 +328,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 			expectRateLimited(request)
 			request.Paging.Mode = interfaces.PagingModeCursor
 			expectRateLimited(request)
-			require.Empty(t, rawQueryCursorSessions.sessions)
+			require.Zero(t, rawQueryCursorSessions.ActiveCount())
 
 			expectPage(false)
 			mock := nativeSQLConnectorMocks(t, cf, "mysql", 1)[0]
@@ -362,7 +359,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 
 func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	svc, rs, cs, cf := mysqlRawServices(t)
-	rawQueryCursorSessions.configure(10, 1)
+	rawQueryCursorSessions = query_control.NewCursorSessionManager(10, 1)
 	view, source := sqlExtensionTestResources()
 	catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 	for range 3 {
@@ -398,8 +395,8 @@ func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	second, err := openCursor("caller-b")
 	require.NoError(t, err)
 	require.NotNil(t, second.Paging.NextCursor)
-	assert.Equal(t, interfaces.AccountInfo{ID: "caller-a", Type: "user"}, rawQueryCursorSessions.sessions[*first.Paging.NextCursor].Owner)
-	assert.Equal(t, interfaces.AccountInfo{ID: "caller-b", Type: "user"}, rawQueryCursorSessions.sessions[*second.Paging.NextCursor].Owner)
+	assert.Equal(t, interfaces.AccountInfo{ID: "caller-a", Type: "user"}, retainedCursor(t, proxyContext("caller-a"), *first.Paging.NextCursor).Owner)
+	assert.Equal(t, interfaces.AccountInfo{ID: "caller-b", Type: "user"}, retainedCursor(t, proxyContext("caller-b"), *second.Paging.NextCursor).Owner)
 
 	forbiddenCtx := context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "another-account"})
 	_, err = svc.InternalExecuteSQL(forbiddenCtx, &interfaces.SQLExecutionRequest{
@@ -432,18 +429,18 @@ func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	assert.Equal(t, []map[string]any{{"id": int64(2)}}, result.Entries)
 	assert.Nil(t, result.Paging.NextCursor)
 
-	assertHTTPError(t, CloseCursorSession(ctx, *second.Paging.NextCursor), http.StatusForbidden)
+	assertHTTPError(t, rawQueryCursorSessions.CloseCursorSession(ctx, *second.Paging.NextCursor), http.StatusForbidden)
 	originalCtx := context.WithValue(ctx, interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "caller-b", Type: "user"})
-	require.NoError(t, CloseCursorSession(originalCtx, *second.Paging.NextCursor))
+	require.NoError(t, rawQueryCursorSessions.CloseCursorSession(originalCtx, *second.Paging.NextCursor))
 }
 
 func TestSQLResourceDataCursorRejectsPublishedIndexRevision(t *testing.T) {
 	svc, _, _, _ := mysqlRawServices(t)
 	view, _ := sqlExtensionTestResources()
 	ctx := cursorTestContext(t.Context(), "owner")
-	session, err := rawQueryCursorSessions.create(cursorOwner(ctx), view.CatalogID, []string{view.ID}, 1, 0, 60)
+	session, err := rawQueryCursorSessions.Create(ctx, view.CatalogID, []string{view.ID}, 1, 0, 60)
 	require.NoError(t, err)
-	t.Cleanup(func() { rawQueryCursorSessions.remove(session.ID) })
+	t.Cleanup(func() { rawQueryCursorSessions.Remove(session.ID) })
 	reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
 	session.Lock()
 	session.ResourceDataResourceID = view.ID
@@ -477,35 +474,48 @@ func TestResourceDataCursorAfterViewModeSwitch(t *testing.T) {
 			svc, _, _, _ := mysqlRawServices(t)
 			view, source := sqlExtensionTestResources()
 			ctx := cursorTestContext(t.Context(), "owner")
-			var session *interfaces.CursorSession
-			var err error
+			manager := query_control.SharedCursorSessions()
+			isolatedManager := rawQueryCursorSessions
+			rawQueryCursorSessions = manager
+			t.Cleanup(func() { rawQueryCursorSessions = isolatedManager })
+			reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
+			var cursor string
 			if wasSQL {
-				session, err = rawQueryCursorSessions.create(cursorOwner(ctx), source.CatalogID, []string{view.ID}, 1, 0, 60)
+				session, err := manager.Create(ctx, source.CatalogID, []string{view.ID}, 1, 0, 60)
+				require.NoError(t, err)
+				cursor = session.ID
+				session.Lock()
+				session.ResourceDataResourceID = view.ID
+				session.ResourceDataUpdateTime = view.UpdateTime
+				session.ReadSession = reader
+				session.Unlock()
 			} else {
 				params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
-				session, err = rawQueryCursorSessions.createResourceData(cursorOwner(ctx), view, params)
+				runner := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams,
+					session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+					session.ReadSession = reader
+					session.ReadHasMore = true
+					return &interfaces.ResourceDataQueryResult{}, nil
+				})
+				first, err := query_control.ExecuteInitialResourceDataCursor(ctx, view, nil, interfaces.ResourceCategoryIndex, params, runner)
+				require.NoError(t, err)
+				require.NotNil(t, first.Paging.NextCursor)
+				cursor = *first.Paging.NextCursor
 			}
-			require.NoError(t, err)
-			t.Cleanup(func() { rawQueryCursorSessions.remove(session.ID) })
-			reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
-			session.Lock()
-			session.ResourceDataResourceID = view.ID
-			session.ResourceDataUpdateTime = view.UpdateTime
-			session.ReadSession = reader
-			session.Unlock()
+			t.Cleanup(func() { manager.Remove(cursor) })
 
 			changed := *view
 			changed.UpdateTime++
 			continueView := func(caller context.Context, current *interfaces.Resource) (*interfaces.ResourceDataQueryResult, error) {
 				if wasSQL {
-					return ExecuteResourceDataCursorContinuationWithRunner(caller, current, source, session.ID, nil)
+					return query_control.ExecuteResourceDataCursorContinuation(caller, current, source, cursor, nil)
 				}
 				return svc.InternalExecuteSQL(caller, &interfaces.SQLExecutionRequest{
 					ResourceDataResourceID: current.ID, ResourceDataUpdateTime: current.UpdateTime,
-					Paging: interfaces.PagingRequest{Cursor: session.ID},
+					Paging: interfaces.PagingRequest{Cursor: cursor},
 				})
 			}
-			_, err = continueView(ctx, view)
+			_, err := continueView(ctx, view)
 			assertHTTPError(t, err, http.StatusNotFound)
 			_, err = continueView(cursorTestContext(ctx, "other"), &changed)
 			assertHTTPError(t, err, http.StatusForbidden)
@@ -519,29 +529,6 @@ func TestResourceDataCursorAfterViewModeSwitch(t *testing.T) {
 			assert.Equal(t, verrors.VegaBackend_Query_CursorResourceChanged, failure.ErrorCode)
 			_, err = continueView(ctx, &changed)
 			assertHTTPError(t, err, http.StatusNotFound)
-		})
-	}
-}
-
-func TestSQLBuilderExecutionErrorPreservesMissingRelation(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		cause    error
-		classify func(error) error
-	}{
-		{"PostgreSQL", &pq.Error{Code: "42P01", Message: "private relation"}, (&postgresql.PostgresqlConnector{}).ClassifyQueryError},
-		{"MariaDB", &mysql.MySQLError{Number: 1146, Message: "private relation"}, (&mariadb.MariaDBConnector{}).ClassifyQueryError},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := sqlBuilderExecutionError(t.Context(), tc.classify(tc.cause))
-			var missing *interfaces.SourceRelationNotFoundError
-			require.ErrorAs(t, err, &missing)
-			assert.ErrorIs(t, missing, tc.cause)
-			var failure *httperrors.HTTPError
-			require.ErrorAs(t, err, &failure)
-			assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
-			assert.Equal(t, verrors.VegaBackend_Query_ExecuteFailed, failure.ErrorCode)
-			assert.NotContains(t, err.Error(), "private relation")
 		})
 	}
 }
@@ -583,7 +570,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 		assert.Equal(t, []map[string]any{{"id": int64(1)}}, result.Entries)
 		assert.Nil(t, result.TotalCount)
 		assert.Nil(t, result.Paging.NextCursor)
-		assert.Empty(t, rawQueryCursorSessions.sessions)
+		assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 	})
 
 	for _, mode := range []interfaces.PagingMode{interfaces.PagingModeSingle, interfaces.PagingModeCursor} {
@@ -648,7 +635,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 					})
 					assertHTTPError(t, err, http.StatusInternalServerError)
 					assert.Nil(t, result)
-					assert.Empty(t, rawQueryCursorSessions.sessions)
+					assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 					return
 				}
 				req := &interfaces.SQLExecutionRequest{
@@ -679,8 +666,82 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 					assert.Equal(t, []map[string]any{{"id": int64(2)}}, result.Entries)
 				}
 				assert.Nil(t, result.Paging.NextCursor)
-				assert.Empty(t, rawQueryCursorSessions.sessions)
+				assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 			})
 		}
 	}
+}
+
+func TestRawQueryServiceMultiSourceViewCursor(t *testing.T) {
+	svc, resources, catalogs, connectors := mysqlRawServices(t)
+	view, firstSource := sqlExtensionTestResources()
+	secondSource := *firstSource
+	secondSource.ID = "second-source"
+	secondSource.SourceIdentifier = "`second`"
+	secondSource.UpdateTime++
+	catalog := &interfaces.Catalog{
+		EntityMetadata: interfaces.EntityMetadata{ID: firstSource.CatalogID}, Enabled: true, ConnectorType: "mysql",
+	}
+	validated := 0
+	validator := &sqlTestCursorValidator{validate: func(_ context.Context, direct []*interfaces.Resource) error {
+		validated++
+		assert.Equal(t, []*interfaces.Resource{view}, direct)
+		return nil
+	}}
+	registerSQLTestPreparer(t, func(_ context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+		require.Equal(t, []*interfaces.Resource{view}, direct)
+		query.FromPart = &sb.Subquery{Alias: "v", Query: sb.Select(&sb.Column{Qualifier: "h", Name: "id"}).
+			From(&sb.Table{ResourceID: firstSource.ID, Alias: "h"}).
+			Join(&sb.Table{ResourceID: secondSource.ID, Alias: "s"}, &sb.Eq{
+				Left: &sb.Column{Qualifier: "h", Name: "id"}, Right: &sb.Column{Qualifier: "s", Name: "id"},
+			})}
+		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{firstSource, &secondSource}, CursorValidator: validator}, nil
+	})
+	expectRawQueryResources(resources, []string{view.ID}, view)
+	catalogs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+	statement := "SELECT `v`.`id` FROM (SELECT `h`.`id` FROM `hidden` AS `h` INNER JOIN `second` AS `s` ON (`h`.`id` = `s`.`id`)) AS `v`"
+	count := &sqlCursorCount{statement: "SELECT COUNT(*) AS `_raw_query_total_count` FROM (" + statement + ") AS `_raw_query_total`", total: 3}
+	rows := sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3)
+	opened := mysqlRawCursorRows(t, connectors, statement, rows, nil, count)
+	ctx := compileTestContext()
+	first, err := svc.Execute(ctx, &interfaces.RawQueryRequest{
+		QueryFormat: interfaces.QueryFormatSQL, Query: "SELECT v.id FROM {{virtual}} AS v", NeedTotal: true,
+		Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"id": int64(1)}}, first.Entries)
+	require.NotNil(t, first.TotalCount)
+	assert.EqualValues(t, 3, *first.TotalCount)
+	assert.Equal(t, []string{view.ID}, first.ResourceIDs)
+	require.NotNil(t, first.Paging.NextCursor)
+	cursor := *first.Paging.NextCursor
+	read := <-opened
+	assert.Zero(t, validated)
+
+	expectContinuation := func(currentSecondSource *interfaces.Resource) {
+		expectRawQueryResources(resources, []string{view.ID}, view)
+		catalogs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+		connectors.EXPECT().GetConnectorAvailability("mysql").Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
+		resources.EXPECT().InternalGetByID(gomock.Any(), nil, firstSource.ID).Return(firstSource, nil)
+		resources.EXPECT().InternalGetByID(gomock.Any(), nil, secondSource.ID).Return(currentSecondSource, nil)
+	}
+	expectContinuation(&secondSource)
+	second, err := svc.Execute(ctx, &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: cursor}})
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"id": int64(2)}}, second.Entries)
+	assert.Equal(t, first.TotalCount, second.TotalCount)
+	require.NotNil(t, second.Paging.NextCursor)
+	assert.Equal(t, cursor, *second.Paging.NextCursor)
+	assert.NoError(t, read.ctx.Err())
+
+	changedSource := secondSource
+	changedSource.UpdateTime++
+	expectContinuation(&changedSource)
+	last, err := svc.Execute(ctx, &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: cursor}})
+	assert.Nil(t, last)
+	assertHTTPError(t, err, http.StatusConflict)
+	assert.NotContains(t, err.Error(), secondSource.ID)
+	assert.Equal(t, 2, validated)
+	assert.Zero(t, rawQueryCursorSessions.ActiveCount())
+	assert.ErrorIs(t, read.ctx.Err(), context.Canceled)
 }

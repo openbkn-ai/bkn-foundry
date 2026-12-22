@@ -30,7 +30,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
-	querylogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
@@ -378,7 +378,7 @@ func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnect
 func (scan *resourceBuildScan) close(ctx context.Context) {
 	if scan.cursor != "" {
 		// 最后一页已由查询服务关闭，提前退出时主动释放尚未消费的会话。
-		if err := querylogic.CloseCursorSession(context.WithoutCancel(ctx), scan.cursor); err != nil {
+		if err := query_control.CloseCursorSession(context.WithoutCancel(ctx), scan.cursor); err != nil {
 			logger.Warnf("Failed to close resource build cursor")
 		}
 	}
@@ -422,7 +422,7 @@ func (scan *resourceBuildScan) read(ctx context.Context, rds interfaces.Resource
 				return nil, false, errors.New("full build source returned an invalid continuation")
 			}
 		}
-		if page.QuerySource != interfaces.ResourceQuerySourceSource {
+		if page.QuerySource != interfaces.ResourceQueryFromSource {
 			return nil, false, errors.New("full build requires source data")
 		}
 		if isAPI && !single && len(page.Entries) > 0 && scan.cursor == "" {

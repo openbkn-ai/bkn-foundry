@@ -41,13 +41,13 @@ func runGraph(t *testing.T, data map[string][]map[string]any, query string,
 		return nil, nil, err
 	}
 	api := newFakeDataAPI(data)
-	_, rows, err := runBindJoin(context.Background(), read.flat, schema, api.read,
+	_, rows, err := runBindJoin(context.Background(), read.flat, schema, api.read, nil,
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err != nil {
 		return nil, nil, err
 	}
 	if read.chosen != nil {
-		_, chosen, err := runBindJoin(context.Background(), read.chosen, schema, api.read,
+		_, chosen, err := runBindJoin(context.Background(), read.chosen, schema, api.read, nil,
 			defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 		if err != nil {
 			return nil, nil, err

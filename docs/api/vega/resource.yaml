@@ -240,7 +240,8 @@ paths:
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
         草稿直接引用的所有来源均须属于草稿的 `catalog_id`，调用方须拥有来源的 `query_data` 权限。
-        `derived` 接受一个物理 Table 或 Index；`query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
+        `derived` 接受一个物理 Table、原生 Index 或 Dataset。
+        `query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
         API 草稿使用 `category=api` 和 `api_effect_type=read`。服务端通过目标 Catalog 执行一次有界读取。
         新建草稿需要 Catalog 的 `resource_manage`，编辑草稿携带资源 `id` 并需要该资源的 `modify` 和 `query_data`。
         `api_definition.response`、响应 JSON Schema 和资源 `schema_definition` 可以省略，服务端根据样例提出候选。
@@ -612,7 +613,8 @@ paths:
           409 `VegaBackend.LogicalView.SchemaMismatch`。若推导期间物理来源或 SELECT 引用的源字段发生变化，
           返回 409 `VegaBackend.Resource.UpdateConflict`。校验失败或发生冲突时保留上次保存的定义。
         - 只有 API 资源使用 `api_definition` 和 `api_validation`，只有逻辑视图使用 `logical_view_definition`。
-          API 资源与逻辑视图均忽略 `index_config`。
+          API 资源、自定义 SQL 查询视图和复合视图支持 `index_config`，不支持配置增量字段。
+          派生视图忽略 `index_config` 并使用来源资源的索引。
         - 更新 Dataset 时，省略 `schema_definition` 或传 null 会保留已存字段。显式提交空数组返回 400。
         - Dataset 已有文档时，不允许通过普通更新改变字段、Feature、embedding 模型或其他索引
           结构；请求返回 409，需通过显式重建流程处理历史数据。
@@ -998,6 +1000,10 @@ components:
           description: |
             `feature_type=keyword` 时，`ignore_above` 必须是 1–8191 的整数；省略时继承
             `index_config.default_keyword_ignore_above`，资源默认值为 256。
+            构建托管本地索引时，`feature_type=fulltext` 可通过 `analyzer` 指定字段分词器，
+            省略时继承 `index_config.default_fulltext_analyzer`。两处均省略时，Vega 省略 mapping 的
+            `analyzer`，由 OpenSearch 使用索引默认分词器。索引未设置 `analysis.analyzer.default`
+            时使用 `standard`。
             特性配置。`feature_type=vector` 时，`embedding_model` 为模型管理服务中的
             embedding `model_id`；省略时继承 `index_config.default_embedding_model`。服务端在
             创建/更新时查询模型登记信息并写入只读 `dimension`，调用方不应指定它。
@@ -1516,11 +1522,18 @@ components:
           type: object
           required: [source_resource_id]
           properties:
-            source_resource_id: {type: string, pattern: "\\S"}
+            source_resource_id:
+              type: string
+              pattern: "\\S"
+              description: 与视图属于同一 Catalog 的单个来源资源 ID，支持物理 Table、原生 Index 或 Dataset。
             filter_condition:
               type: [object, "null"]
               description: 以来源公开字段名表达的固定过滤条件。
         schema_definition:
+          description: |
+            发布名可以沿用所绑定来源字段的名称，同一来源字段也可以绑定多个不同发布名。
+            发布名与来源 schema 中其他字段的 `name` 或 `original_name` 完全相同时，返回 HTTP 400。
+            该校验覆盖来源 schema 的全部字段。
           type: array
           minItems: 1
           items:
@@ -1682,6 +1695,9 @@ components:
           items:
             type: string
         default_fulltext_analyzer:
+          description: |
+            可省略。构建托管本地索引时，字段级 `config.analyzer` 优先，字段未指定分词器时才用此值。
+            服务端按当前环境校验非空的有效分词器。Dataset 物理 mapping 只使用字段级分词器配置。
           type: string
         default_embedding_model:
           description: 默认 embedding 模型的 `model_id`；vector feature 未设置 `config.embedding_model` 时使用。

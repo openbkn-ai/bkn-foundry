@@ -773,6 +773,11 @@ components:
         skill_content:
           description: The network's SKILL.md body. Optional.
           type: string
+        mcp_ignore_local_index:
+          description: >-
+            Whether the Context Loader (MCP) answers exact instance queries of this network from the
+            source databases instead of the local index. Optional; false when left out.
+          type: boolean
         concept_groups:
           description: Concept groups to create with the network, each in the structure of the concept group creation request. Optional.
           type: array
@@ -800,9 +805,9 @@ components:
             type: object
     UpdateKnowledgeNetwork:
       description: >-
-        Business knowledge network update request body. Name, tags, comment, icon and color belong to
-        the network and apply to every branch. skill_content applies to the branch named by the
-        `branch` query parameter only.
+        Business knowledge network update request body. Name, tags, comment, icon, color and
+        mcp_ignore_local_index belong to the network and apply to every branch. skill_content applies
+        to the branch named by the `branch` query parameter only.
       required:
         - name
       type: object
@@ -833,6 +838,11 @@ components:
             The network's SKILL.md body on this branch. Leave it out to keep the stored value; send an
             empty string to remove it.
           type: string
+        mcp_ignore_local_index:
+          description: >-
+            Whether the Context Loader (MCP) answers exact instance queries of this network from the
+            source databases instead of the local index. Leave it out to keep the stored value.
+          type: boolean
     ListKN:
       description: Business knowledge network list
       required:
@@ -1014,6 +1024,12 @@ components:
             Absent when the package carries no SKILL.md, and also withheld from a caller whose only
             access to this network is navigation through a visible child resource.
           type: string
+        mcp_ignore_local_index:
+          description: >-
+            Whether the Context Loader (MCP) answers exact instance queries of this network from the
+            source databases instead of the local index. Queries that search by text or vector
+            (match, match_phrase, multi_match, knn) and semantic search still use the local index.
+          type: boolean
         creator:
           $ref: '../_shared/common.yaml#/components/schemas/AccountInfo'
         create_time:

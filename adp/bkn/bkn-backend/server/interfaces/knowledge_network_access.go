@@ -36,6 +36,10 @@ type KNAccess interface {
 	// empty IDs return empty entries.
 	GetKNNamesByIDs(ctx context.Context, ids []string, branch string) ([]*KNNameEntry, error)
 	ListKNChildResourceCandidates(ctx context.Context, knIDs []string, branch string) ([]KNChildResourceCandidate, error)
+	// GetKNMCPIgnoreLocalIndex reads whether MCP instance queries on the network's main branch
+	// skip the local index. It reads that one column, without authorization; a missing network
+	// reads as false.
+	GetKNMCPIgnoreLocalIndex(ctx context.Context, knID string) (bool, error)
 
 	ListKnSrcs(ctx context.Context, query KNsQueryParams) ([]PermissionResource, error)
 }

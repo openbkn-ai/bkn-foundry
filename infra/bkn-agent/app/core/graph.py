@@ -15,12 +15,12 @@ from app.core import builtin_tools, context_loader
 from app.core.checkpoint import open_checkpointer
 from app.core.first_call_thinking import FirstCallThinking
 from app.core.llm import build_chat_model, current_thinking_mode
-from app.core.structured import StructuredOutputError, structured_extract_with_path
+from app.core.structured import structured_extract_with_path
 from app.core.prompt import resolve_prompt
 from app.core.agent_settings import instruction_block, shared_limits
 from app.core.context_budget import context_middleware
 from app.core.tool_budget import budget_instruction, budget_middleware
-from app.core.public_chat import NoAnswer, PublicChat, classify_failure
+from app.core.public_chat import NoAnswer, PublicChat
 from app.extension import load_skills
 from app.core.tools import apply_tool_call_cap, instrument_tool_calls, load_tools
 from app.commons.i18n import build_error_content
@@ -101,10 +101,18 @@ async def stream_chat(
             system_prompt += "\n\n" + system_extension
         if public:
             public.prompt_version = prompt_version
+            if public.project_id is not None:
+                system_prompt += (
+                    f"\nThe selected project is {public.project_id}. "
+                    "Tools may only access this project. "
+                )
+            else:
+                system_prompt += (
+                    f"\nThe selected knowledge network is {public.kn_id}. "
+                    "Tools may only access this network. "
+                )
             system_prompt += (
-                f"\nThe selected knowledge network is {public.kn_id}. "
-                "Tools may only access this network. Do not claim a tool "
-                "succeeded when it returned an error."
+                "Do not claim a tool succeeded when it returned an error."
             ) + instruction_block(public.instructions)
         skill_ids = list(dict.fromkeys([*agent.skills, *req.skills]))
         system_prompt += await load_skills(skill_ids, account_id, account_type)
@@ -481,11 +489,7 @@ async def stream_chat(
                     except Exception as e:  # Errors must be sent explicitly onto the stream, never swallowed
                         if public:
                             logger.exception("public execution %s failed", public.run_id)
-                            code, upstream = (
-                                ("BknAgent.MetricDesign.ProposalInvalid", None)
-                                if system_extension and isinstance(e, StructuredOutputError)
-                                else classify_failure(e)
-                            )
+                            code, upstream = public.failure(e)
                             yield _sse("error", {**_stream_error(code), "upstream": upstream})
                         else:
                             yield _sse("error", _stream_error("BknAgent.Chat.Failed", detail=str(e)))

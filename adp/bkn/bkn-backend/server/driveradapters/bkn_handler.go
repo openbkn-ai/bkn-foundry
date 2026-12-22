@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/hydra"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
@@ -27,6 +28,7 @@ import (
 	attr "go.opentelemetry.io/otel/attribute"
 
 	bknsdk "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/bkn-specification/bkn"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/visitor"
 	berrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
@@ -37,17 +39,28 @@ const (
 	bknBindingPolicyDetach   = "detach"
 )
 
-// UploadBKN imports an uploaded BKN tar archive (external endpoint).
-func (r *restHandler) UploadBKN(c *gin.Context) {
-	logger.Debug("Handler UploadBKN Start")
-	ctx, span := oteltrace.StartServerSpan(c)
-	defer span.End()
-
+// UploadBKNByEx imports an uploaded BKN tar archive (external endpoint).
+func (r *restHandler) UploadBKNByEx(c *gin.Context) {
 	// Verify the access token.
-	visitor, err := r.verifyOAuth(ctx, c)
+	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
 	if err != nil {
 		return
 	}
+	r.UploadBKN(c, visitor)
+}
+
+// UploadBKNByIn imports an uploaded BKN tar archive (internal endpoint).
+func (r *restHandler) UploadBKNByIn(c *gin.Context) {
+	// The account comes from the request headers; the permission check decides what it may write.
+	visitor := visitor.GenerateVisitor(c)
+	r.UploadBKN(c, visitor)
+}
+
+// UploadBKN imports an uploaded BKN tar archive.
+func (r *restHandler) UploadBKN(c *gin.Context, visitor hydra.Visitor) {
+	logger.Debug("Handler UploadBKN Start")
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
 
 	accountInfo := interfaces.AccountInfo{
 		ID:   visitor.ID,
@@ -449,17 +462,28 @@ func detachBKNExternalBindings(kn *interfaces.KN) {
 	}
 }
 
-// DownloadBKN exports a BKN tar archive (external endpoint).
-func (r *restHandler) DownloadBKN(c *gin.Context) {
-	logger.Debug("Handler DownloadBKN Start")
-	ctx, span := oteltrace.StartServerSpan(c)
-	defer span.End()
-
+// DownloadBKNByEx exports a BKN tar archive (external endpoint).
+func (r *restHandler) DownloadBKNByEx(c *gin.Context) {
 	// Verify the access token.
-	visitor, err := r.verifyOAuth(ctx, c)
+	visitor, err := r.verifyOAuth(i18n.GetLanguageCtx(c), c)
 	if err != nil {
 		return
 	}
+	r.DownloadBKN(c, visitor)
+}
+
+// DownloadBKNByIn exports a BKN tar archive (internal endpoint).
+func (r *restHandler) DownloadBKNByIn(c *gin.Context) {
+	// The account comes from the request headers; the permission check decides what it may read.
+	visitor := visitor.GenerateVisitor(c)
+	r.DownloadBKN(c, visitor)
+}
+
+// DownloadBKN exports a BKN tar archive.
+func (r *restHandler) DownloadBKN(c *gin.Context, visitor hydra.Visitor) {
+	logger.Debug("Handler DownloadBKN Start")
+	ctx, span := oteltrace.StartServerSpan(c)
+	defer span.End()
 
 	accountInfo := interfaces.AccountInfo{
 		ID:   visitor.ID,

@@ -130,6 +130,19 @@ class StructuredExecution:
     authorize: Optional[Callable[[Any, str, dict], Awaitable[None]]] = None
 
 
+PROJECT_CHAT_AGENT_ID = "bkn-project-assistant"
+
+
+@dataclass(frozen=True)
+class ProjectChatExecution:
+    """A built-in Chat Agent whose tools operate within one project."""
+
+    agent_id: str
+    provider_name: str
+    authorize: Callable[[Any, str], Awaitable[None]]
+    turn_context_model: type
+
+
 class Registry:
     """The object handed to an ``openbkn.ee`` entry point."""
 
@@ -155,6 +168,11 @@ class Registry:
             raise ValueError(f"structured execution {execution.protocol} is already registered")
         _structured[execution.protocol] = execution
 
+    def add_project_chat_execution(self, execution: ProjectChatExecution) -> None:
+        if execution.agent_id != PROJECT_CHAT_AGENT_ID or execution.agent_id in _project_chats:
+            raise ValueError(f"unsupported or duplicate project Chat Agent {execution.agent_id}")
+        _project_chats[execution.agent_id] = execution
+
     def add_error_messages(
         self, *, en_us: dict[str, dict], zh_cn: dict[str, dict]
     ) -> None:
@@ -170,6 +188,7 @@ _mounts: Optional[ProfessionalMounts] = None
 _routers: list[tuple[Any, tuple[str, ...]]] = []
 _providers: list[str] = []
 _structured: dict[str, StructuredExecution] = {}
+_project_chats: dict[str, ProjectChatExecution] = {}
 _loaded = False
 
 
@@ -209,6 +228,7 @@ def reset() -> None:
         builtin_tools.unregister(name)
     _providers.clear()
     _structured.clear()
+    _project_chats.clear()
     _loaded = False
 
 
@@ -223,6 +243,10 @@ def structured_execution(protocol: str) -> Optional[StructuredExecution]:
 
 def structured_execution_for(agent_id: str) -> Optional[StructuredExecution]:
     return next((item for item in _structured.values() if item.agent_id == agent_id), None)
+
+
+def project_chat_execution(agent_id: str) -> Optional[ProjectChatExecution]:
+    return _project_chats.get(agent_id)
 
 
 def mounts() -> Optional[ProfessionalMounts]:

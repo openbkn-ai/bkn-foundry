@@ -128,6 +128,12 @@ type KN struct {
 	// ReplaceContent makes an overwrite import delete the definitions the package leaves out.
 	ReplaceContent bool `json:"-" mapstructure:"-"`
 
+	// MCPIgnoreLocalIndex makes the Context Loader (MCP) answer exact instance queries of this
+	// network from the source databases instead of the local index. It is a setting of the
+	// network, shared by all its branches. A detail or list read always carries it; a create or
+	// update that leaves it out stores false or keeps the stored value.
+	MCPIgnoreLocalIndex *bool `json:"mcp_ignore_local_index,omitempty" mapstructure:"-"`
+
 	Branch string `json:"branch,omitempty" mapstructure:"branch"`
 	// Versioning is true in a create request for a network versioned from the start, and the
 	// version state in a read of a versioned network.

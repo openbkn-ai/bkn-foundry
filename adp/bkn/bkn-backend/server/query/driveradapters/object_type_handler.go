@@ -207,6 +207,10 @@ func (r *restHandler) GetObjectsInObjectType(c *gin.Context, visitor hydra.Visit
 
 	// Validate query parameters.
 	objectsQueryParas, err := validateObjectsQueryParameters(ctx, includeTypeInfo, ignoreLocalIndex, IncludeLogicParams, excludeSystemProperties)
+	var mcpIndexSetting bool
+	if err == nil {
+		mcpIndexSetting, err = mcpIndexSettingApplies(ctx, c, oerrors.OntologyQuery_ObjectType_InvalidParameter)
+	}
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 		// Set error attributes on the trace.
@@ -270,6 +274,9 @@ func (r *restHandler) GetObjectsInObjectType(c *gin.Context, visitor hydra.Visit
 		return r.qas.AuthorizeObjectTypeQuery(ctx, knID, branch, otID)
 	}) {
 		return
+	}
+	if mcpIndexSetting {
+		r.applyMCPIndexSetting(ctx, knID, &query.CommonQueryParameters, query.ActualCondition)
 	}
 
 	// Execute the query.
@@ -381,14 +388,20 @@ func (r *restHandler) GetObjectsProperties(c *gin.Context, visitor hydra.Visitor
 
 	// Whether to include object type information.
 	includeTypeInfo := c.DefaultQuery("include_type_info", interfaces.DEFAULT_INCLUDE_TYPE_INFO)
+	// Whether to bypass the table resource local index when reading the objects; default is false.
+	ignoreLocalIndex := c.DefaultQuery("ignore_local_index", interfaces.DEFAULT_IGNORE_LOCAL_INDEX)
 	// List of system fields to exclude.
 	excludeSystemProperties := c.QueryArray("exclude_system_properties")
 
 	// Validate query parameters.
 	objectsQueryParas, err := validateObjectsQueryParameters(ctx, includeTypeInfo,
-		interfaces.DEFAULT_IGNORE_LOCAL_INDEX,
+		ignoreLocalIndex,
 		interfaces.DEFAULT_INCLUDE_LOGIC_PARAMS,
 		excludeSystemProperties)
+	var mcpIndexSetting bool
+	if err == nil {
+		mcpIndexSetting, err = mcpIndexSettingApplies(ctx, c, oerrors.OntologyQuery_ObjectType_InvalidParameter)
+	}
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 		// Set error attributes on the trace.
@@ -452,6 +465,10 @@ func (r *restHandler) GetObjectsProperties(c *gin.Context, visitor hydra.Visitor
 		return r.qas.AuthorizeObjectTypeQuery(ctx, knID, branch, otID)
 	}) {
 		return
+	}
+	// The objects are looked up by their identities only, so no condition needs the index.
+	if mcpIndexSetting {
+		r.applyMCPIndexSetting(ctx, knID, &query.CommonQueryParameters)
 	}
 
 	// Execute the query.
