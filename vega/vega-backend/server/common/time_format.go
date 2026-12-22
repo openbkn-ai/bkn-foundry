@@ -208,6 +208,47 @@ func FormatCalendarResult(value any, wallClock bool) (string, error) {
 	return instant.Format(time.RFC3339Nano), nil
 }
 
+// DatetimeKeyText 把无时区日期时间主键写成 "YYYY-MM-DD HH:MM:SS[.fffffffff]"（省略尾部零），
+// 让源端行、按键请求和 CDC 事件指向同一行时得到同一个文档 ID。
+// time.Time 直接取日历读数：驱动按会话时区或 UTC 承载无时区列，读数就是源值。
+// 无偏移文本按原样取读数；带偏移文本先换到部署时区，与查询结果使用的时区一致。
+// 无法识别或超过纳秒精度的值返回 false。
+func DatetimeKeyText(value any) (string, bool) {
+	if raw, ok := value.([]byte); ok {
+		value = string(raw)
+	}
+	switch item := value.(type) {
+	case time.Time:
+		return item.Format(DatetimeLayout), true
+	case string:
+		text := strings.TrimSpace(item)
+		parts := calendarInputPattern.FindStringSubmatch(text)
+		if parts == nil || len(text) == len(time.DateOnly) || strings.HasPrefix(parts[1], ",") ||
+			ISODatetimeFractionDigits(text) > 9 {
+			return "", false
+		}
+		text = strings.Replace(text, " ", "T", 1)
+		if parts[2] == "" {
+			native, err := time.Parse(ISO8601DatetimeLayout, text)
+			if err != nil {
+				return "", false
+			}
+			return native.Format(DatetimeLayout), true
+		}
+		instant, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			return "", false
+		}
+		location, err := ServerLocation()
+		if err != nil {
+			return "", false
+		}
+		return instant.In(location).Format(DatetimeLayout), true
+	default:
+		return "", false
+	}
+}
+
 // WallClockText 用服务时区的日历读数表示日期或时间。
 func (v CalendarValue) WallClockText() string {
 	if v.DateOnly {

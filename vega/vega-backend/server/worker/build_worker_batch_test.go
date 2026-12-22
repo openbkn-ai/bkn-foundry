@@ -1234,6 +1234,74 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 	}
 }
 
+func TestPrepareKeyIndexChanges(t *testing.T) {
+	t.Run("matches date keys across request and source spellings", func(t *testing.T) {
+		resource := workerTestResource()
+		resource.SchemaDefinition = []*interfaces.Property{
+			{Name: "trade_day", Type: interfaces.DataType_Date},
+			{Name: "close", Type: interfaces.DataType_String},
+		}
+		resource.IndexConfig.PrimaryKeyFields = []string{"trade_day"}
+		resource.IndexConfig.IncrementalFields = nil
+		keys := []map[string]any{
+			{"trade_day": "2024-01-01"},
+			// ValidateKeys turns an RFC3339 request into a time value.
+			{"trade_day": time.Date(2024, 1, 2, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))},
+		}
+		fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
+		params, requested, err := buildKeyReadParams(t.Context(), resource, keys, fieldMap)
+		require.NoError(t, err)
+		require.Len(t, params.FilterCondCfg.SubConds, 2)
+		assert.Equal(t, "2024-01-01", params.FilterCondCfg.SubConds[0].Value)
+		assert.Equal(t, "2024-01-02", params.FilterCondCfg.SubConds[1].Value)
+
+		source := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("server", -5*3600))
+		documents, missing, err := prepareKeyIndexChanges(resource, requested, []map[string]any{{"trade_day": source, "close": "10.5"}}, nil)
+		require.NoError(t, err)
+
+		foundID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}})
+		require.NoError(t, err)
+		missingID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-02"}})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]map[string]any{foundID: {"trade_day": "2024-01-01", "close": "10.5"}}, documents)
+		assert.Equal(t, []string{missingID}, missing)
+	})
+
+	t.Run("matches zone-less datetime keys and stores the source reading", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		resource := workerTestResource()
+		resource.SchemaDefinition = []*interfaces.Property{
+			{Name: "booked_at", OriginalType: "timestamp", Type: interfaces.DataType_Timestamp},
+			{Name: "close", Type: interfaces.DataType_String},
+		}
+		resource.IndexConfig.PrimaryKeyFields = []string{"booked_at"}
+		resource.IndexConfig.IncrementalFields = nil
+		// ValidateKeys writes datetime requests as server-zone wall clocks.
+		keys := []map[string]any{{"booked_at": "2024-01-02 03:04:05.12"}, {"booked_at": "2024-01-02 03:04:06"}}
+		fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
+		params, requested, err := buildKeyReadParams(t.Context(), resource, keys, fieldMap)
+		require.NoError(t, err)
+		require.Len(t, params.FilterCondCfg.SubConds, 2)
+		assert.Equal(t, "2024-01-02 03:04:05.12", params.FilterCondCfg.SubConds[0].Value)
+
+		// PostgreSQL returns timestamp without time zone as a wall clock carried in UTC.
+		source := time.Date(2024, 1, 2, 3, 4, 5, 120000000, time.UTC)
+		wallClock := func(nativeType string) bool { return nativeType == "timestamp" }
+		documents, missing, err := prepareKeyIndexChanges(resource, requested,
+			[]map[string]any{{"booked_at": source, "close": "10.5"}}, wallClock)
+		require.NoError(t, err)
+
+		foundID, err := generateDocumentID([]interfaces.KeyValue{{Key: "booked_at", Value: "2024-01-02 03:04:05.12"}})
+		require.NoError(t, err)
+		missingID, err := generateDocumentID([]interfaces.KeyValue{{Key: "booked_at", Value: "2024-01-02 03:04:06"}})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]map[string]any{foundID: {"booked_at": "2024-01-02T03:04:05.12+08:00", "close": "10.5"}}, documents)
+		assert.Equal(t, []string{missingID}, missing)
+	})
+}
+
 func TestBatchBuildWorkerKeysFailsWithoutTableReadSession(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tasks := vmock.NewMockBuildTaskService(ctrl)
@@ -2139,11 +2207,11 @@ func TestNormalizeBatchBuildDocument(t *testing.T) {
 	schema := []*interfaces.Property{{Name: "json", Type: interfaces.DataType_Json}, {Name: "day", Type: interfaces.DataType_Date}}
 	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: schema}
 	doc := map[string]any{"json": "null", "day": "2026-01-01T02:00:00Z"}
-	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
 	assert.Equal(t, "null", doc["json"])
 	assert.Equal(t, "2026-01-01", doc["day"])
 	resource.Category = interfaces.ResourceCategoryLogicalView
-	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
 	assert.Nil(t, doc["json"])
 
 	t.Run("API datetime values use the source instant for the index", func(t *testing.T) {
@@ -2167,7 +2235,7 @@ func TestNormalizeBatchBuildDocument(t *testing.T) {
 			"epoch_max":      json.Number("9223372036854775807"),
 			"epoch_max_text": "9223372036854775807",
 		}
-		require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+		require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
 		assert.Equal(t, "2026-11-04T05:14:15.123456789Z", doc["created_at"])
 		assert.Equal(t, "2026-11-04T17:14:15Z", doc["updated_at"])
 		assert.Equal(t, "1970-01-01T00:00:02.026Z", doc["epoch_text"])

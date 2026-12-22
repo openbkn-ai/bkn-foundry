@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/entitlement"
@@ -257,7 +258,39 @@ func (cf *connectorFactory) ValidateBuildSchema(tp string, resource *interfaces.
 	if !connector.GetEnabled() {
 		return fmt.Errorf("connector %s is disabled: %w", tp, ErrConnectorDisabled)
 	}
-	return connector.ValidateBuildSchema(resource)
+	if err := connector.ValidateBuildSchema(resource); err != nil {
+		return err
+	}
+	return validateDatetimeKeySources(tp, connector, resource)
+}
+
+// validateDatetimeKeySources 只允许连接器确认无时区的源列作日期时间主键。
+// 带时区的列在会话时区切换或夏令时回拨时读数会变化，文档 ID 无法保持稳定。
+func validateDatetimeKeySources(tp string, connector interfaces.Connector, resource *interfaces.Resource) error {
+	if resource == nil || resource.IndexConfig == nil {
+		return nil
+	}
+	checker, supported := connector.(interfaces.ZonelessDatetimeKeyConnector)
+	for _, field := range resource.IndexConfig.PrimaryKeyFields {
+		i := slices.IndexFunc(resource.SchemaDefinition, func(property *interfaces.Property) bool {
+			return property != nil && property.Name == field
+		})
+		if i < 0 {
+			continue
+		}
+		property := resource.SchemaDefinition[i]
+		if property.Type != interfaces.DataType_Datetime && property.Type != interfaces.DataType_Timestamp {
+			continue
+		}
+		if !supported {
+			return fmt.Errorf("primary key field %q: connector %s does not support %s primary keys", field, tp, property.Type)
+		}
+		if !checker.IsZonelessDatetimeType(property.OriginalType) {
+			return fmt.Errorf("primary key field %q has source type %q, which carries a time zone; only zone-less date-time columns can be primary keys",
+				field, property.OriginalType)
+		}
+	}
+	return nil
 }
 
 // ValidateFilterCondition 直接复用连接器的完整条件转换，不访问源端。
