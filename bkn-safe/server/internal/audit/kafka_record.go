@@ -29,6 +29,7 @@ var safeAdminResourceTypes = map[string]string{
 	"property-levels":          "property_level",
 	"property-grants":          "property_grant",
 	"row-filter-policies":      "row_filter_policy",
+	"data-permission":          "data_permission_configuration",
 	"profile":                  "user",
 }
 

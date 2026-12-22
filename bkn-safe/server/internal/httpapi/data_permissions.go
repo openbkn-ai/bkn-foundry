@@ -121,6 +121,7 @@ func prepareDataPermissionRequest(ctx context.Context, enforcer *authz.Enforcer,
 		Edition:       enforcer.DecisionEdition(),
 		Properties:    permdata.Request{AccessorID: caller.UserID},
 		ModelVersions: make(map[string]string, len(body.Items)),
+		RelationPaths: datapolicy.RelationPathsFromContext(ctx),
 	}
 	refs := make([]authz.ResourceRef, 0, len(body.Items))
 	for _, item := range body.Items {

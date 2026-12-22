@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/config"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	rowfiltersocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
 )
 
@@ -29,7 +30,7 @@ const (
 // The upstream is mandatory: management writes must fail closed when it is
 // unavailable, rather than accepting a policy which a read path cannot safely
 // enforce.
-func NewRowFilterPublishedObjectTypeResolver(upstream config.UpstreamConfig) (RowFilterPublishedObjectTypeResolver, error) {
+func NewRowFilterPublishedObjectTypeResolver(upstream, relationUpstream config.UpstreamConfig) (RowFilterPublishedObjectTypeResolver, error) {
 	baseURL, err := url.ParseRequestURI(upstream.BaseURL)
 	if err != nil || baseURL.Scheme == "" || baseURL.Host == "" {
 		return nil, fmt.Errorf("invalid ontology-query base URL")
@@ -37,13 +38,21 @@ func NewRowFilterPublishedObjectTypeResolver(upstream config.UpstreamConfig) (Ro
 	if upstream.Timeout <= 0 {
 		return nil, fmt.Errorf("ontology-query timeout must be positive")
 	}
-	baseURL.Path = strings.TrimRight(baseURL.Path, "/") + rowFilterCapabilityPath
-	return &rowFilterPublishedObjectTypeResolver{endpoint: baseURL.String(), client: &http.Client{Timeout: upstream.Timeout}}, nil
+	basePath := strings.TrimRight(baseURL.Path, "/")
+	relationURL, err := url.ParseRequestURI(relationUpstream.BaseURL)
+	if err != nil || relationURL.Scheme == "" || relationURL.Host == "" || relationUpstream.Timeout <= 0 {
+		return nil, fmt.Errorf("invalid BKN backend upstream")
+	}
+	relationURL.Path = strings.TrimRight(relationURL.Path, "/") + "/api/bkn-backend/in/v1/data-permission-relations"
+	baseURL.Path = basePath + rowFilterCapabilityPath
+	return &rowFilterPublishedObjectTypeResolver{endpoint: baseURL.String(), relationEndpoint: relationURL.String(), client: &http.Client{Timeout: upstream.Timeout}, relationClient: &http.Client{Timeout: relationUpstream.Timeout}}, nil
 }
 
 type rowFilterPublishedObjectTypeResolver struct {
-	endpoint string
-	client   *http.Client
+	endpoint         string
+	relationEndpoint string
+	client           *http.Client
+	relationClient   *http.Client
 }
 
 func (resolver *rowFilterPublishedObjectTypeResolver) ResolvePublishedObjectType(ctx context.Context, operatorID, objectTypeRef string) (rowfiltersocket.PublishedObjectType, error) {
@@ -80,4 +89,40 @@ func (resolver *rowFilterPublishedObjectTypeResolver) ResolvePublishedObjectType
 		return rowfiltersocket.PublishedObjectType{}, fmt.Errorf("row-filter capability object type mismatch")
 	}
 	return capability, nil
+}
+
+// ResolveRelationPath invokes BKN's private, bounded relation evaluator using
+// the validated publisher identity. The requested path is not user input on
+// the data-query surface: it comes from the versioned permission configuration.
+func (resolver *rowFilterPublishedObjectTypeResolver) ResolveRelationPath(ctx context.Context, actor string, body datapolicy.RelationPathRequest) (datapolicy.RelationPathResponse, error) {
+	if actor == "" {
+		return datapolicy.RelationPathResponse{}, fmt.Errorf("relation permission actor is required")
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return datapolicy.RelationPathResponse{}, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, resolver.relationEndpoint, bytes.NewReader(payload))
+	if err != nil {
+		return datapolicy.RelationPathResponse{}, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(rowFilterAccountIDHeader, actor)
+	request.Header.Set(rowFilterAccountTypeHeader, rowFilterOperatorAccountType)
+	response, err := resolver.relationClient.Do(request)
+	if err != nil {
+		return datapolicy.RelationPathResponse{}, fmt.Errorf("relation permission resolution: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return datapolicy.RelationPathResponse{}, fmt.Errorf("relation permission upstream returned status %d", response.StatusCode)
+	}
+	var result datapolicy.RelationPathResponse
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return datapolicy.RelationPathResponse{}, err
+	}
+	if result.Version == "" || (!body.ValidateOnly && result.Version != body.Path.Version) || len(result.Values) > 1000 {
+		return datapolicy.RelationPathResponse{}, fmt.Errorf("invalid relation permission result")
+	}
+	return result, nil
 }

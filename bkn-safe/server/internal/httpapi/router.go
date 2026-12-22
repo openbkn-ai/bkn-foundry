@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	"gorm.io/gorm"
@@ -113,6 +114,12 @@ func New(deps Deps) *gin.Engine {
 		abortInternalError(c)
 	}))
 	r.Use(requestIDMiddleware())
+	if paths, ok := deps.RowFilterPublishedObjectTypes.(datapolicy.RelationPathResolver); ok {
+		r.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(datapolicy.WithRelationPaths(c.Request.Context(), paths))
+			c.Next()
+		})
+	}
 	r.Use(rest.LanguageMiddleware())
 	recorder := deps.Audit
 	if deps.Decisions != nil {
