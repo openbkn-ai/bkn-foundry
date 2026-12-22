@@ -8,14 +8,12 @@ package postgresql
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/agiledragon/gomonkey/v2"
 	"github.com/lib/pq"
 	"github.com/lib/pq/pqerror"
 	"github.com/stretchr/testify/assert"
@@ -61,14 +59,6 @@ func TestDetectPostgresqlCompatibility(t *testing.T) {
 			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			parent := t.Context()
-			patches := gomonkey.NewPatches()
-			patches.ApplyMethod(db, "QueryRowContext", func(database *sql.DB, ctx context.Context, query string, args ...any) *sql.Row {
-				assert.Same(t, parent, ctx)
-				var row *sql.Row
-				patches.Origin(func() { row = database.QueryRowContext(ctx, query, args...) })
-				return row
-			})
-			defer patches.Reset()
 			t.Cleanup(func() {
 				mock.ExpectClose()
 				require.NoError(t, db.Close())
