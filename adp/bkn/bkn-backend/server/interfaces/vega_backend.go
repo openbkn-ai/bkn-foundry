@@ -148,6 +148,12 @@ type ResourcesListResponse struct {
 	Limit  int             `json:"limit"`
 }
 
+// Where Vega read the page of a resource data query from.
+const (
+	VEGA_QUERY_SOURCE_SOURCE      = "source"
+	VEGA_QUERY_SOURCE_LOCAL_INDEX = "local_index"
+)
+
 // DatasetQueryResponse is a page of a Vega resource data query.
 type DatasetQueryResponse struct {
 	IsApproximate *bool                     `json:"is_approximate"`

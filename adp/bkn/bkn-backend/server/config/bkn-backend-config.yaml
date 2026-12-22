@@ -16,6 +16,16 @@ server:
   proxyOutboxCleanupInterval: 3600
   # Subgraph BFS only: silent truncate for filtered_cross_join virtual edges per relation step
   filteredCrossJoinMaxEdgeExpand: 10000
+  # Query results kept in Redis (depServices.redis) and reused while the object
+  # types' incremental keys show that the data has not changed.
+  resultCache:
+    enabled: false
+    # Largest compressed result that is kept.
+    maxEntryBytes: 4194304
+    # How long a result nobody reads stays in Redis.
+    idleTTL: 24h
+    # Check for changed data only when that is this many times cheaper than the query.
+    minGain: 3
 log:
   logLevel: debug
   developMode: false
@@ -84,3 +94,19 @@ depServices:
     host: 192.168.40.115
     port: 13014
     protocol: http
+  redis:
+    connectType: sentinel
+    enableSSL: false
+    connectInfo:
+      username: root
+      password: ""
+      host: ""
+      port: 6379
+      masterHost: ""
+      masterPort: 6379
+      sentinelHost: redis-sentinel.resource.svc.cluster.local
+      sentinelPort: 26379
+      sentinelUsername: root
+      sentinelPassword: ""
+      masterGroupName: mymaster
+      poolSize: 10
