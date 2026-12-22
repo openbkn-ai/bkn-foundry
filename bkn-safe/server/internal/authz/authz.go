@@ -1095,6 +1095,11 @@ func (en *Enforcer) AccessibleResourceScopeAnyOperation(accessorID,
 	if idx.superAdmin {
 		return []string{}, true, false, nil
 	}
+	if resourceType == "object_type" {
+		if err := en.loadAutomaticBase(context.Background(), accessorID, idx, nil); err != nil {
+			return nil, false, false, err
+		}
+	}
 	operations, err := en.Registry().Operations(context.Background(), resourceType)
 	if err != nil {
 		return nil, false, false, err
@@ -1239,6 +1244,21 @@ func (en *Enforcer) accessibleResources(accessorID, resourceType, op string, vis
 		}
 		seen[id] = true
 		out = append(out, id)
+	}
+	if resourceType == "object_type" {
+		idx, err := en.grantIndex(accessorID)
+		if err != nil {
+			return nil, err
+		}
+		if err := en.loadAutomaticBase(context.Background(), accessorID, idx, nil); err != nil {
+			return nil, err
+		}
+		for _, grant := range idx.automaticGrants {
+			if grant.Operation == op && !seen[grant.ObjectTypeRef] {
+				seen[grant.ObjectTypeRef] = true
+				out = append(out, grant.ObjectTypeRef)
+			}
+		}
 	}
 	inherited, err := en.inheritedResources(accessorID, resourceType, op, visitedTypes)
 	if err != nil {

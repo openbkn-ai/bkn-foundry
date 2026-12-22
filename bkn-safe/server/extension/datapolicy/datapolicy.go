@@ -47,9 +47,10 @@ type Resolution struct {
 }
 
 type Response struct {
-	Rows     rowfilter.Response
-	Columns  permdata.Response
-	Controls map[string]ControlledObject
+	BaseOperations []string
+	Rows           rowfilter.Response
+	Columns        permdata.Response
+	Controls       map[string]ControlledObject
 }
 
 // Resolver must read all template, membership and legacy policy state using
@@ -83,7 +84,6 @@ func LoadControls(ctx context.Context, db *gorm.DB, refs []string) (map[string]C
 	}
 	for _, control := range records {
 		if !rowfilter.ValidObjectTypeRef(control.ObjectTypeRef) ||
-			(!control.RowManaged && !control.ColumnManaged) ||
 			control.Revision == "" || control.ModelVersion == "" {
 			return nil, fmt.Errorf("invalid controlled object state")
 		}
@@ -100,8 +100,10 @@ func RequireUncontrolled(ctx context.Context, db *gorm.DB, refs []string) error 
 	if err != nil {
 		return err
 	}
-	if len(controls) != 0 {
-		return ErrCombinedDecisionRequired
+	for _, control := range controls {
+		if control.Deleted || control.RowManaged || control.ColumnManaged {
+			return ErrCombinedDecisionRequired
+		}
 	}
 	return nil
 }
@@ -119,10 +121,18 @@ func Resolve(ctx context.Context, tx *gorm.DB, request Request) (Response, error
 		return Response{}, err
 	}
 	rows := rowfilter.Request{Caller: request.Caller, ObjectTypeRefs: refs}
-	result := Response{Controls: controls}
+	// Base-only mappings participate in the internal configuration snapshot,
+	// while the existing BKN wire contract exposes only row/column controls.
+	dataControls := make(map[string]ControlledObject, len(controls))
+	for ref, control := range controls {
+		if control.RowManaged || control.ColumnManaged {
+			dataControls[ref] = control
+		}
+	}
+	result := Response{Controls: dataControls}
 	registered := implementation.Load()
 	if !request.Edition.AtLeast(licverify.EditionEnterprise) {
-		if len(controls) > 0 {
+		if len(dataControls) > 0 {
 			return Response{}, ErrResolverUnavailable
 		}
 		result.Rows, err = rowfilter.Fallback(rows)
@@ -142,7 +152,7 @@ func Resolve(ctx context.Context, tx *gorm.DB, request Request) (Response, error
 		return Response{}, ErrResolverUnavailable
 	}
 	for ref, control := range controls {
-		if control.Deleted || request.ModelVersions[ref] != control.ModelVersion {
+		if control.Deleted || ((control.RowManaged || control.ColumnManaged) && request.ModelVersions[ref] != control.ModelVersion) {
 			return Response{}, ErrModelVersionMismatch
 		}
 	}
