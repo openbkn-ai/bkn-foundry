@@ -266,6 +266,7 @@ func TestUnchangedDataIsQueriedOnce(t *testing.T) {
 		assert.Equal(t, outcomeMiss, w.read(t.Context(), c, w.request()).outcome)
 		w.counts()
 		for range 5 {
+			synctest.Wait() // A read answers before its probe lock is released.
 			hit := w.read(t.Context(), c, w.request())
 			assert.Equal(t, outcomeHit, hit.outcome)
 			assert.Equal(t, first.value, hit.value, "numbers, nulls and empty fields come back as they were")
