@@ -56,7 +56,10 @@ type data struct {
 	closed     []string
 }
 
-func (d *data) CloseResourceDataCursor(_ context.Context, cursor string) error {
+func (d *data) CloseResourceDataCursor(_ context.Context, cursor string, proxy bool) error {
+	if !proxy {
+		return errors.New("expected managed proxy when closing cursor")
+	}
 	d.closed = append(d.closed, cursor)
 	return nil
 }

@@ -164,6 +164,33 @@ type CondCfg struct {
 	TrustedRelation *relationfilter.Filter `json:"-" mapstructure:"-"`
 }
 
+// indexOnlyOperations are the full-text and vector operations: only the local index can
+// evaluate them, so a query using one cannot read the data sources directly.
+var indexOnlyOperations = map[string]struct{}{
+	OperationMatch:       {},
+	OperationMatchPhrase: {},
+	OperationMultiMatch:  {},
+	OperationKNN:         {},
+	OperationKNNVector:   {},
+}
+
+// NeedsLocalIndex reports whether the condition, or any condition nested in it, uses an
+// operation only the local index can evaluate. A nil condition needs no index.
+func (c *CondCfg) NeedsLocalIndex() bool {
+	if c == nil {
+		return false
+	}
+	if _, ok := indexOnlyOperations[c.Operation]; ok {
+		return true
+	}
+	for _, sub := range c.SubConds {
+		if sub.NeedsLocalIndex() {
+			return true
+		}
+	}
+	return false
+}
+
 // MarshalJSON customizes JSON serialization by flattening RemainCfg into the top level.
 func (c *CondCfg) MarshalJSON() ([]byte, error) {
 	// Create a temporary struct to serialize standard fields.

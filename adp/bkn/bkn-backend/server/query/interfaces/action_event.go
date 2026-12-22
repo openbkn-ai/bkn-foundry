@@ -25,6 +25,7 @@ const (
 	EventKeyMax            = 250
 	EventNameMax           = 256
 	EventAttributesMax     = 64
+	EventAttributeNameMax  = 128
 	EventAttributeKeyMax   = 250
 	EventAttributeLabelMax = 250
 	EventDetailMaxBytes    = 16 << 10
@@ -36,6 +37,23 @@ const (
 type EventAttribute struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
+}
+
+// EventClipped is what the ledger's limits cut from the hits of a selection, so that a trial and
+// a check record say so instead of recording less in silence. Attributes and Values name at most
+// EventAttributesMax attributes each, in the order of the source's columns.
+type EventClipped struct {
+	// Keys counts the objects left out for a key longer than EventKeyMax characters.
+	Keys int `json:"keys,omitempty"`
+	// Names counts the hits whose name was cut to EventNameMax characters.
+	Names int `json:"names,omitempty"`
+	// Attributes names the attributes a hit left out: past the first EventAttributesMax, or named
+	// in more than EventAttributeNameMax characters.
+	Attributes []string `json:"attributes,omitempty"`
+	// Values names the attributes whose value a hit cut to EventAttributeKeyMax characters.
+	Values []string `json:"values,omitempty"`
+	// Details counts the hits whose detail was larger than EventDetailMaxBytes and left out.
+	Details int `json:"details,omitempty"`
 }
 
 // EventHit is one object a check found: its identity key, its name and the attributes the event
@@ -91,14 +109,16 @@ type ActionTrialResponse struct {
 }
 
 // EventTrialResult is what a record-event action would record if it checked now: at most
-// EventTrialHitsMax of its hits, how many there are (up to the selection limit), and whether the
-// selection was cut at that limit. RowFilterApplied is set only when it is known.
+// EventTrialHitsMax of its hits, how many there are (up to the selection limit), whether the
+// selection was cut at that limit, and what the ledger's limits cut from the hits (absent when
+// they cut nothing). RowFilterApplied is set only when it is known.
 type EventTrialResult struct {
-	Subject          string     `json:"subject"`
-	Hits             []EventHit `json:"hits"`
-	HitCount         int        `json:"hit_count"`
-	Limited          bool       `json:"limited"`
-	RowFilterApplied *bool      `json:"row_filter_applied,omitzero"`
+	Subject          string       `json:"subject"`
+	Hits             []EventHit   `json:"hits"`
+	HitCount         int          `json:"hit_count"`
+	Limited          bool         `json:"limited"`
+	RowFilterApplied *bool        `json:"row_filter_applied,omitzero"`
+	Clipped          EventClipped `json:"clipped,omitzero"`
 }
 
 // ActionTrialService tries an action type definition without saving or executing it.

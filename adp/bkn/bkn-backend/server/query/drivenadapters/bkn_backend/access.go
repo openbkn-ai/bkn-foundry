@@ -581,6 +581,12 @@ func (a *Access) RunCypher(ctx context.Context, knID string, branch string,
 	return nil, queryError(ctx, status, code, source)
 }
 
+// MCPIgnoresLocalIndex reads the network's MCP setting for skipping the local index. The
+// read is a single column with no authorization: the caller has already authorized the query.
+func (a *Access) MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error) {
+	return a.kns.GetKNMCPIgnoreLocalIndex(ctx, knID)
+}
+
 // QueryCypher runs a read-only Cypher query of a branch of the network for an event rule.
 func (a *Access) QueryCypher(ctx context.Context, knID, branch string,
 	query *interfaces.CypherQueryRequest) (*interfaces.CypherQueryResult, error) {

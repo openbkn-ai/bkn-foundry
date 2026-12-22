@@ -2989,6 +2989,19 @@ def _status_error(status, body):
     )
 
 
+def test_an_answer_off_the_schema_fails_under_the_structured_execution_own_code():
+    from app.core.structured import StructuredOutputError
+
+    off_schema = StructuredOutputError("'kind' is a required property")
+    public = PublicChat("run", "network-1")
+    # A plain public turn has no schema of its own to miss.
+    assert public.failure(off_schema) == ("BknAgent.Chat.Failed", None)
+
+    public.invalid_code = "BknAgent.BusinessKnowledge.ProposalInvalid"
+    assert public.failure(off_schema) == ("BknAgent.BusinessKnowledge.ProposalInvalid", None)
+    assert public.failure(RuntimeError("boom")) == ("BknAgent.Chat.Failed", None)
+
+
 def test_failures_are_classified_with_the_upstream_error():
     import httpx
     import openai

@@ -216,6 +216,20 @@ func TestRunCypherKeepsNumbersAndMapsRefusals(t *testing.T) {
 	}
 }
 
+func TestMCPSettingIsReadWithoutAnyOtherCall(t *testing.T) {
+	f := newFixture(t, nil)
+	f.kns.EXPECT().GetKNMCPIgnoreLocalIndex(gomock.Any(), "kn-1").Return(true, nil)
+	if ignore, err := f.access.MCPIgnoresLocalIndex(callerContext(), "kn-1"); err != nil || !ignore {
+		t.Fatalf("MCPIgnoresLocalIndex = %v, %v", ignore, err)
+	}
+
+	readErr := errors.New("db down")
+	f.kns.EXPECT().GetKNMCPIgnoreLocalIndex(gomock.Any(), "kn-1").Return(false, readErr)
+	if _, err := f.access.MCPIgnoresLocalIndex(callerContext(), "kn-1"); !errors.Is(err, readErr) {
+		t.Fatalf("err = %v, want the read error", err)
+	}
+}
+
 func TestEventRuleCypherKeepsBknBackendRefusal(t *testing.T) {
 	f := newFixture(t, nil)
 	f.kns.EXPECT().CheckKNExistByID(gomock.Any(), "kn-1", binterfaces.MAIN_BRANCH).Return("", false, nil)

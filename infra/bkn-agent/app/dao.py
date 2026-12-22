@@ -475,6 +475,7 @@ def _task_out(row: TaskRow) -> TaskOut:
         output_tokens=execution.get("output_tokens"),
         model_calls=execution.get("model_calls"),
         unmetered_calls=execution.get("unmetered_calls"),
+        model_requests=execution.get("model_requests"),
         status=row.f_status,
         input=row.f_input,
         output=row.f_output,
@@ -508,6 +509,20 @@ async def create_task(
     return _task_out(row)
 
 
+def idempotent_task_id(agent_id: str, account_id: str, account_type: str, key: str) -> str:
+    identity = json.dumps([account_type, account_id, agent_id, key], separators=(",", ":"))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "openbkn:agent-task:" + identity))
+
+
+async def find_idempotent_task(session: AsyncSession, agent_id: str, account_id: str,
+                               account_type: str, key: str, request_hash: str) -> Optional[TaskOut]:
+    task_id = idempotent_task_id(agent_id, account_id, account_type, key)
+    task = await get_task(session, task_id, account_id=account_id)
+    if task is not None and (task.agent_id != agent_id or (task.input or {}).get("request_hash") != request_hash):
+        raise err(409, "BknAgent.Task.IdempotencyConflict")
+    return task
+
+
 async def create_idempotent_task(
     session: AsyncSession,
     agent_id: str,
@@ -518,9 +533,8 @@ async def create_idempotent_task(
     request_hash: str,
 ) -> tuple[TaskOut, bool]:
     """Reuse one durable task per caller/key; the PK arbitrates concurrent starts."""
-    identity = json.dumps([account_type, account_id, agent_id, key], separators=(",", ":"))
-    task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "openbkn:agent-task:" + identity))
-    task = await get_task(session, task_id, account_id=account_id)
+    task_id = idempotent_task_id(agent_id, account_id, account_type, key)
+    task = await find_idempotent_task(session, agent_id, account_id, account_type, key, request_hash)
     created = False
     if task is None:
         stored_input = {**task_input, "request_hash": request_hash, "idempotency_key": key}

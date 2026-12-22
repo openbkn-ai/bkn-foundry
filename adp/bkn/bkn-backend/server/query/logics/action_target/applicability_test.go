@@ -267,6 +267,24 @@ func TestTryApplicabilityByFunction(t *testing.T) {
 	}
 }
 
+// A trial says what the ledger's limits would cut, and says nothing when they cut nothing.
+func TestATrialSaysWhatTheLedgerWouldCut(t *testing.T) {
+	clipped := interfaces.EventClipped{Attributes: []string{"c65"}, Values: []string{"note"}}
+	selection := &Selection{Subject: &purchaseOrder, Clipped: clipped,
+		Targets: []EventTarget{{EventHit: interfaces.EventHit{Key: "1", Name: "PO 1"}}}}
+	encoded, err := json.Marshal(TrialResult(selection))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"clipped":{"attributes":["c65"],"values":["note"]}`) {
+		t.Fatalf("trial = %s", encoded)
+	}
+	selection.Clipped = interfaces.EventClipped{}
+	if encoded, _ = json.Marshal(TrialResult(selection)); strings.Contains(string(encoded), "clipped") {
+		t.Fatalf("a trial nothing was cut from has no clipped: %s", encoded)
+	}
+}
+
 func TestTryApplicabilityByCondition(t *testing.T) {
 	selector, m := newSelector(t, 100)
 	action := closeOrder()

@@ -268,7 +268,18 @@ async def execute_task(task_id: str, agent: AgentOut, req_input: dict, account_i
     /invoke waits for it synchronously."""
     execution = dict(req_input.get("execution") or {})
     execution["model"] = agent.model or config.DEFAULT_MODEL
+    if execution.get("track_model_requests"):
+        execution["model_requests"] = []
+        execution["metering_task_id"] = task_id
     token = llm.set_task_usage(execution)
+    checkpoint_lock = asyncio.Lock()
+
+    async def checkpoint():
+        async with checkpoint_lock:
+            async with SessionLocal() as session:
+                await dao.set_task_status(session, task_id, "running", execution=execution)
+
+    checkpoint_token = llm.set_usage_checkpoint(checkpoint if execution.get("track_model_requests") else None)
     try:
         async with SessionLocal() as session:
             await dao.set_task_status(session, task_id, "running", execution=execution)
@@ -288,12 +299,17 @@ async def execute_task(task_id: str, agent: AgentOut, req_input: dict, account_i
         async with SessionLocal() as session:
             # succeeded must mean the result is usable (the vega build-task lesson)
             await dao.set_task_status(session, task_id, "succeeded", output=output, execution=execution)
+    except asyncio.CancelledError:
+        async with SessionLocal() as session:
+            await dao.set_task_status(session, task_id, "failed", failure_detail="Task cancelled", execution=execution)
+        raise
     except Exception as e:  # A failure must persist failure_detail; never swallow the error
         detail = getattr(e, "detail", None)
         detail_text = str(detail) if detail else f"{type(e).__name__}: {e}"
         async with SessionLocal() as session:
             await dao.set_task_status(session, task_id, "failed", failure_detail=detail_text, execution=execution)
     finally:
+        llm.reset_usage_checkpoint(checkpoint_token)
         llm.reset_task_usage(token)
 
 

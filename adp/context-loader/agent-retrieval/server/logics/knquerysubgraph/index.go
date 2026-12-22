@@ -40,7 +40,7 @@ func NewKnQuerySubgraphService() KnQuerySubgraphService {
 		conf := config.NewConfigLoader()
 		kqsService = &knQuerySubgraphService{
 			Logger:        conf.GetLogger(),
-			OntologyQuery: drivenadapters.NewOntologyQueryAccess(),
+			OntologyQuery: drivenadapters.NewMCPOntologyQueryAccess(),
 		}
 	})
 	return kqsService

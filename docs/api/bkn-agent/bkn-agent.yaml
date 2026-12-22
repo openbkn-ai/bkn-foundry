@@ -1097,6 +1097,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/agents/{agent_id}/task-model-budget:
+    get:
+      tags:
+      - BknAgent
+      summary: Get Task Model Budget
+      operationId: get_task_model_budget_api_bkn_agent_v1_agents__agent_id__task_model_budget_get
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskModelBudget'
+        4XX:
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/bkn-agent/v1/invoke/{agent_id}:
     post:
       tags:
@@ -2602,11 +2630,87 @@ components:
             type: object
           - type: 'null'
           title: Response Format
+        track_model_requests:
+          type: boolean
+          title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model
+            client retries so every HTTP attempt can be associated with a distinct
+            receipt; transient model errors can fail the task and may require a caller-managed
+            retry.
+          default: false
       type: object
       required:
       - message
       title: InvokeRequest
       description: Synchronous one-shot execution; agent_id is taken from the path.
+    ModelRequestReceipt:
+      properties:
+        client_request_id:
+          type: string
+          title: Client Request Id
+        gateway_request_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Gateway Request Id
+        model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Id
+        started_at:
+          type: integer
+          title: Started At
+        finished_at:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Finished At
+        status:
+          type: string
+          enum:
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          title: Status
+        http_status:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Http Status
+        input_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Input Tokens
+        output_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Output Tokens
+        metering_state:
+          anyOf:
+          - type: string
+            enum:
+            - confirmed
+            - unconfirmed
+          - type: 'null'
+          title: Metering State
+        metering_records:
+          anyOf:
+          - items:
+              additionalProperties: true
+              type: object
+            type: array
+          - type: 'null'
+          title: Metering Records
+      type: object
+      required:
+      - client_request_id
+      - started_at
+      - status
+      title: ModelRequestReceipt
     OverrideDeleted:
       properties:
         deleted:
@@ -2649,6 +2753,27 @@ components:
       - account_id
       - source
       title: OverrideState
+    PlannedTaskModel:
+      properties:
+        model_id:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Model Id
+        context_tokens:
+          type: integer
+          minimum: 1.0
+          title: Context Tokens
+        max_output_tokens:
+          type: integer
+          minimum: 1.0
+          title: Max Output Tokens
+      type: object
+      required:
+      - model_id
+      - context_tokens
+      - max_output_tokens
+      title: PlannedTaskModel
     PromptExport:
       properties:
         prompt_id:
@@ -2893,6 +3018,10 @@ components:
           - type: 'null'
           title: Agent Version
           description: Run this existing agent version; omitted uses the current configuration.
+        planned_model:
+          anyOf:
+          - $ref: '#/components/schemas/PlannedTaskModel'
+          - type: 'null'
         message:
           type: string
           minLength: 1
@@ -2912,6 +3041,14 @@ components:
             type: object
           - type: 'null'
           title: Response Format
+        track_model_requests:
+          type: boolean
+          title: Track Model Requests
+          description: Record individual model request usage. Disables automatic model
+            client retries so every HTTP attempt can be associated with a distinct
+            receipt; transient model errors can fail the task and may require a caller-managed
+            retry.
+          default: false
       type: object
       required:
       - agent_id
@@ -3097,6 +3234,41 @@ components:
       required:
       - content
       title: SharedPromptPublish
+    TaskModelBudget:
+      properties:
+        agent_version:
+          type: integer
+          minimum: 1.0
+          title: Agent Version
+        model_id:
+          type: string
+          minLength: 1
+          title: Model Id
+        model_name:
+          type: string
+          minLength: 1
+          title: Model Name
+        context_tokens:
+          type: integer
+          minimum: 1.0
+          title: Context Tokens
+        max_output_tokens:
+          type: integer
+          minimum: 1.0
+          title: Max Output Tokens
+        timeout_s:
+          type: integer
+          minimum: 1.0
+          title: Timeout S
+      type: object
+      required:
+      - agent_version
+      - model_id
+      - model_name
+      - context_tokens
+      - max_output_tokens
+      - timeout_s
+      title: TaskModelBudget
     TaskOut:
       properties:
         task_id:
@@ -3145,6 +3317,13 @@ components:
           - type: integer
           - type: 'null'
           title: Unmetered Calls
+        model_requests:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ModelRequestReceipt'
+            type: array
+          - type: 'null'
+          title: Model Requests
         status:
           type: string
           enum:

@@ -59,6 +59,82 @@ func runStale(vega *staleVega, query string) error {
 	return err
 }
 
+func TestQueryPreservesAViewSourceRejection(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		reason interfaces.DependencyErrorKind
+		status int
+	}{
+		{"unsupported view", interfaces.DependencyUnsupportedViewSQLSource, http.StatusBadRequest},
+		{"views across Catalogs", interfaces.DependencyUnsupportedViewSQLSource, http.StatusNotImplemented},
+		{"mismatched source field", interfaces.DependencyViewSourceFieldMismatch, http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			vega := &staleVega{
+				recordingVega: recordingVega{err: interfaces.NewDependencyError("vega", "raw_query", test.reason, test.status)},
+				fields:        []string{"f_id"},
+			}
+			err := runStale(vega, "MATCH (o:Order) RETURN o.amount AS amount")
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != berrors.BknBackend_Cypher_InvalidParameter {
+				t.Fatalf("error = %v, want the public view-source rejection", err)
+			}
+			if got := httpErr.Metadata["reason"]; got != string(test.reason) {
+				t.Errorf("reason = %v, want %s", got, test.reason)
+			}
+			if strings.Contains(err.Error(), "f_total") || strings.Contains(err.Error(), "stale_mappings") {
+				t.Errorf("error exposed the mapped column or replaced the view-source rejection: %v", err)
+			}
+		})
+	}
+}
+
+// A failure that already has a reason keeps it, whichever reason it is and
+// whether it was refused or failed: the reason is what the caller acts on, and
+// a stale mapping did not cause it. Only a failure without a reason is
+// explained by the mappings, so a reason added later needs no exemption of
+// its own.
+func TestStaleMappingsLeaveAFailureWithAReasonAsItIs(t *testing.T) {
+	vega := &staleVega{fields: []string{"f_id", "F_TOTAL"}}
+	service := staleService(vega)
+	ctx := callerContext()
+	compiled, err := service.compile(ctx, interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) RETURN o.amount AS amount",
+	})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	failures := map[string]func() *httperrors.HTTPError{
+		"refused": func() *httperrors.HTTPError {
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter)
+		},
+		"failed": func() *httperrors.HTTPError {
+			return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed)
+		},
+	}
+	for name, failure := range failures {
+		for _, reason := range []string{
+			string(interfaces.DependencyInvalidTemporalFormat),
+			string(interfaces.DependencyUnsupportedViewSQLSource),
+			string(interfaces.DependencyViewSourceFieldMismatch),
+			pagingRejectedReason,
+			"a_reason_added_later",
+		} {
+			given := failure().WithMetadata(map[string]any{"reason": reason})
+			if got := service.explainSourceFailure(ctx, compiled, given); got != error(given) {
+				t.Errorf("%s with reason %s: err = %v, want it unchanged", name, reason, got)
+			}
+		}
+		// Without a reason the stale mapping is what the caller is told.
+		var httpErr *httperrors.HTTPError
+		got := service.explainSourceFailure(ctx, compiled, failure())
+		if !errors.As(got, &httpErr) || httpErr.Metadata["stale_mappings"] == nil {
+			t.Errorf("%s without a reason: err = %v, want the stale mapping named", name, got)
+		}
+	}
+}
+
 // #3515: a property mapped to a field its resource no longer has -- here only its
 // case changed after a new scan -- failed as "the compiled query failed, retry
 // later", whether vega-backend refused the statement or the data source failed it.

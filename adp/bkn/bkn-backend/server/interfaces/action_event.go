@@ -46,7 +46,7 @@ type ActionEventTargets struct {
 // time or date moved by an ISO 8601 duration.
 type ActionTargetParameter struct {
 	ValueFrom string `json:"value_from" mapstructure:"value_from"`
-	Value     any    `json:"value,omitempty" mapstructure:"value"`
+	Value     any    `json:"value,omitzero" mapstructure:"value"`
 }
 
 // ActionCypherTargets selects the objects a read-only Cypher query of the network returns.

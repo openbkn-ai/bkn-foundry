@@ -135,6 +135,21 @@ func (mr *MockOntologyManagerAccessMockRecorder) ListRelationTypes(ctx, knID, br
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListRelationTypes", reflect.TypeOf((*MockOntologyManagerAccess)(nil).ListRelationTypes), ctx, knID, branch, query)
 }
 
+// MCPIgnoresLocalIndex mocks base method.
+func (m *MockOntologyManagerAccess) MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MCPIgnoresLocalIndex", ctx, knID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// MCPIgnoresLocalIndex indicates an expected call of MCPIgnoresLocalIndex.
+func (mr *MockOntologyManagerAccessMockRecorder) MCPIgnoresLocalIndex(ctx, knID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MCPIgnoresLocalIndex", reflect.TypeOf((*MockOntologyManagerAccess)(nil).MCPIgnoresLocalIndex), ctx, knID)
+}
+
 // RunCypher mocks base method.
 func (m *MockOntologyManagerAccess) RunCypher(ctx context.Context, knID, branch string, query *interfaces.CypherQueryRequest) (*interfaces.CypherQueryResult, error) {
 	m.ctrl.T.Helper()

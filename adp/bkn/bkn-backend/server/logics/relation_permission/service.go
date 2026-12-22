@@ -416,15 +416,11 @@ func fingerprint(req Request, branch *interfaces.KNResolvedBranch, objects []*in
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
 }
 
-type resourceCursorCloser interface {
-	CloseResourceDataCursor(context.Context, string) error
-}
-
 func (s Service) closeCursor(ctx context.Context, cursor string) {
-	if closer, ok := s.Vega.(resourceCursorCloser); ok && cursor != "" {
+	if cursor != "" {
 		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_ = closer.CloseResourceDataCursor(closeCtx, cursor)
+		_ = s.Vega.CloseResourceDataCursor(closeCtx, cursor, true)
 	}
 }
 

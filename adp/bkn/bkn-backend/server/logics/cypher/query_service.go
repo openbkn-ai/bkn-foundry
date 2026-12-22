@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/relation_type"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 )
 
 // MaxQueryLength bounds the submitted text. Parsing is linear, but an
@@ -100,6 +103,9 @@ type compiledQuery struct {
 	schema            *Schema
 	traceDescriptor   json.RawMessage
 	permissionImpacts []interfaces.CypherPermissionImpact
+	// masked are the returned columns whose values are masked before the
+	// result is returned; see authorizeProperties.
+	masked []maskedColumn
 }
 
 // Query compiles a Cypher query against one knowledge network and runs the
@@ -114,8 +120,11 @@ type compiledQuery struct {
 // its parent network. The other is the caller's level on every property the
 // query names. A property at none does not exist for them, and is reported as
 // unknown the way a property outside the model is. A compiled statement reads
-// columns as they are and nothing masks them, so a property they may see only
-// masked or as schema is refused by name rather than read; only full is read.
+// columns as they are, so a property they may see only as schema is refused by
+// name rather than read, and so is one they may see only masked, unless the
+// query does nothing with it but return it: its values are then masked with
+// the property's rule before the result leaves here. Every other use needs
+// full.
 //
 // Past that the caller needs nothing on the vega resources behind those
 // concepts. The statement goes to vega-backend's ordinary raw query route
@@ -183,6 +192,9 @@ func (s *cypherQueryService) Query(ctx context.Context, query interfaces.CypherQ
 	}
 	if err := decimalColumnsAsNumbers(result.Columns, result.Entries); err != nil {
 		return nil, executionError(ctx, err)
+	}
+	if err := maskResult(ctx, query.KNID, compiled, result); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -548,17 +560,27 @@ func (s *cypherQueryService) objectTypeLevels(ctx context.Context, knID string, 
 	return levels, nil
 }
 
-// authorizeProperties requires full access to every property the query names.
+// authorizeProperties requires full access to every property the query names,
+// with one exception: a property the caller may see only masked can be
+// returned as it is, its values masked with the property's rule, when the
+// query does nothing else with it (see maskableReturns) and the rule is
+// usable. Its columns are then recorded on the compiled query to be masked,
+// and it is listed among the permission impacts of the answer, so an agent can
+// say that the values are masked and how to ask for more.
 //
 // It applies to every caller, whichever identity the statement then runs
 // under: a grant on the resource says nothing about the level the model gives
 // each property. The levels are the ones loaded before the query was bound,
-// so this asks bkn-safe nothing new. A masked or schema property is refused by
-// name, the way the query wrote it, by object type and property; the caller
-// may know it exists, while the column behind it is no more theirs to learn
-// than the table is. A property at none was already reported as unknown.
+// so this asks bkn-safe nothing new. Any other masked or schema property is
+// refused by name, the way the query wrote it, by object type and property;
+// the caller may know it exists, while the column behind it is no more theirs
+// to learn than the table is. A property at none was already reported as
+// unknown.
 func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID string, compiled *compiledQuery) error {
 	plan := compiled.plan
+	maskable := maskableReturns(compiled)
+	var masked []maskedColumn
+	maskedByObjectType := map[string][]string{}
 	byObjectType := map[string][]string{}
 	seen := make(map[PlanProperty]bool, len(plan.Properties))
 	for _, property := range plan.Properties {
@@ -600,6 +622,23 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 				// that ever change, the answer must still be the unknown one.
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
 					WithErrorDetails(compiled.schema.unknownProperty(objectType, property).Error())
+			case interfaces.PROPERTY_ACCESS_MASKED:
+				aliases, returnedOnly := maskable[PlanProperty{ObjectTypeID: objectTypeID, Property: property}]
+				dataProperty := dataPropertyNamed(objectType, property)
+				var rule *maskrule.Rule
+				if returnedOnly {
+					rule = usableMaskRule(knID, objectTypeID, dataProperty)
+				}
+				if rule != nil {
+					for _, alias := range aliases {
+						masked = append(masked, maskedColumn{alias: alias, objectTypeID: objectTypeID,
+							property: property, propertyType: dataProperty.Type, rule: rule})
+					}
+					maskedByObjectType[objectTypeID] = append(maskedByObjectType[objectTypeID], property)
+					break
+				}
+				denied = append(denied, objectTypeID+"."+property)
+				deniedProperties = append(deniedProperties, property)
 			default:
 				// Masked, schema, or a property bkn-safe gave no level for.
 				denied = append(denied, objectTypeID+"."+property)
@@ -614,6 +653,8 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 		}
 	}
 	if len(denied) == 0 {
+		compiled.masked = masked
+		compiled.permissionImpacts = withMaskedProperties(compiled.permissionImpacts, maskedByObjectType)
 		return nil
 	}
 	impactObjectTypeIDs := make([]string, 0, len(impactByObjectType))
@@ -633,6 +674,32 @@ func (s *cypherQueryService) authorizeProperties(ctx context.Context, knID strin
 	return httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_Cypher_PropertyForbidden).
 		WithErrorDetails(localizedText).
 		WithMetadata(map[string]any{"permission_impacts": impacts})
+}
+
+// withMaskedProperties adds to the permission impacts of a query that runs the
+// properties it returns masked, by object type, beside any row filter already
+// listed there. The impacts stay sorted by object type.
+func withMaskedProperties(impacts []interfaces.CypherPermissionImpact,
+	maskedByObjectType map[string][]string) []interfaces.CypherPermissionImpact {
+	if len(maskedByObjectType) == 0 {
+		return impacts
+	}
+	byObjectType := make(map[string]interfaces.CypherPermissionImpact, len(impacts)+len(maskedByObjectType))
+	for _, impact := range impacts {
+		byObjectType[impact.ObjectTypeID] = impact
+	}
+	for objectTypeID, properties := range maskedByObjectType {
+		impact := byObjectType[objectTypeID]
+		impact.ObjectTypeID = objectTypeID
+		impact.Properties = append(slices.Clone(impact.Properties), properties...)
+		byObjectType[objectTypeID] = impact
+	}
+	objectTypeIDs := slices.Sorted(maps.Keys(byObjectType))
+	merged := make([]interfaces.CypherPermissionImpact, 0, len(objectTypeIDs))
+	for _, objectTypeID := range objectTypeIDs {
+		merged = append(merged, byObjectType[objectTypeID])
+	}
+	return merged
 }
 
 func rowFilterPermissionImpacts(objectTypeIDs []string) []interfaces.CypherPermissionImpact {
@@ -771,10 +838,7 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 		return s.querySQL(ctx, query, compiled, true)
 	}
 	if err != nil {
-		if !vegaRefused(err) {
-			common.LogSafeError(ctx, "Cypher bind-join execution failed", err)
-		}
-		return nil, executionError(ctx, err)
+		return nil, failExecution(ctx, "Cypher bind-join execution failed", err)
 	}
 
 	return &interfaces.CypherQueryResult{
@@ -787,7 +851,9 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 
 // runBindJoin executes under the caller and, after a refusal the proxy can
 // answer, again under the proxy. The whole execution shares one timeout; see
-// bindJoinTimeoutFor.
+// bindJoinTimeoutFor. Each run first reads the resources' definitions as the
+// identity it reads them as, so that a condition on a field they cannot filter
+// on is refused by name and an HTTP API resource is read as it pages.
 func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.CypherQuery,
 	compiled *compiledQuery, plan *Plan, fallsBack bool) ([]interfaces.RawQueryColumn, []map[string]any, error) {
 	span := trace.SpanFromContext(ctx)
@@ -814,7 +880,8 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 			return s.vba.QueryResourceData(ctx, resourceID, params, isProxyReq)
 		}
 	}
-	columns, entries, err := runBindJoin(ctx, plan, compiled.schema, read(false),
+	schema := compiled.schema.withSources(s.sourceFacts(ctx, plan, false))
+	columns, entries, err := runBindJoin(ctx, plan, schema, read(false), s.cursorReleaser(false),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
@@ -836,7 +903,8 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 		query.KNID, caller.ID, proxy.account.ID, strings.Join(proxy.resourceIDs, ","))
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
 
-	columns, entries, err = runBindJoin(proxyCtx, plan, compiled.schema, read(true),
+	schema = compiled.schema.withSources(s.sourceFacts(proxyCtx, plan, true))
+	columns, entries, err = runBindJoin(proxyCtx, plan, schema, read(true), s.cursorReleaser(true),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	return columns, entries, timedOut(err)
 }
@@ -1247,11 +1315,7 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		// them, so the executor runs nothing it does not already run.
 		plan = compiled.graph.flat
 	}
-	// Every condition the executor pushes is checked against the resources' own
-	// schemas first, so one on a field they cannot filter on is refused by name.
-	checked := *compiled
-	checked.schema = compiled.schema.withUnfilterable(s.unfilterableColumns(ctx, plan))
-	columns, entries, err := s.runBindJoin(ctx, query, &checked, plan, false)
+	columns, entries, err := s.runBindJoin(ctx, query, compiled, plan, false)
 	if errors.Is(err, errQueryOutOfTime) {
 		return nil, queryTimeoutError(ctx)
 	}
@@ -1260,10 +1324,7 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		return nil, outsideSQLTooLarge(ctx)
 	}
 	if err != nil {
-		if !vegaRefused(err) {
-			common.LogSafeError(ctx, "Cypher query outside SQL failed", err)
-		}
-		return nil, executionError(ctx, err)
+		return nil, failExecution(ctx, "Cypher query outside SQL failed", err)
 	}
 	if compiled.graph != nil {
 		return s.graphResult(ctx, compiled, entries)
@@ -1289,6 +1350,23 @@ func graphOutsideSQL(read *graphRead) bool {
 // the statement reads, so a missing grant reads as one; a parameter error when
 // the data source refused the read as a bad request, since running it again
 // cannot succeed; and a query failure for anything else.
+// pagingRejectedReason marks a failure as an HTTP API resource refusing the
+// page size it was read with.
+const pagingRejectedReason = "paging_rejected"
+
+// failExecution answers an execution failure and logs it as an error only
+// when the answer is a server fault. A 4xx is the caller's statement or
+// permissions, which the answer already explains; logging it would mark the
+// query span as failed for a query the service answered as it should.
+func failExecution(ctx context.Context, operation string, err error) error {
+	failure := executionError(ctx, err)
+	var httpErr *httperrors.HTTPError
+	if !errors.As(failure, &httpErr) || httpErr.HTTPCode >= http.StatusInternalServerError {
+		common.LogSafeError(ctx, operation, err)
+	}
+	return failure
+}
+
 func executionError(ctx context.Context, err error) error {
 	if vegaRefused(err) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, berrors.BknBackend_Cypher_Forbidden)
@@ -1306,6 +1384,20 @@ func executionError(ctx context.Context, err error) error {
 		}
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_Unsupported).
 			WithErrorDetails(localizedText)
+	}
+	var pagingRejected *PagingRejectedError
+	if errors.As(err, &pagingRejected) {
+		// The executor chose the page size, so the caller is sent to neither
+		// WHERE nor ORDER BY, even when the page carried them: the resource's
+		// paging settings are the administrator's to check.
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.QueryFailed.Detail.PagingRejected",
+			map[string]any{"objectType": pagingRejected.ObjectType})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
+			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": pagingRejectedReason})
 	}
 	statementErr := statementRejection(err)
 	var resourceErr *interfaces.VegaResourceQueryParameterError
@@ -1365,15 +1457,27 @@ func executionError(ctx context.Context, err error) error {
 		// value or a form the source will not take, such as a string compared
 		// with a date column, and is not blamed on the mappings (openbkn-ee#1702).
 		key := "BknBackend.Cypher.InvalidParameter.Detail.StatementRejected"
-		if statementErr.Kind == interfaces.DependencyUnknownColumn {
+		var reason interfaces.DependencyErrorKind
+		switch statementErr.Kind {
+		case interfaces.DependencyUnknownColumn:
 			key = "BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing"
+		case interfaces.DependencyUnsupportedViewSQLSource:
+			key = "BknBackend.Cypher.InvalidParameter.Detail.UnsupportedViewSQLSource"
+			reason = statementErr.Kind
+		case interfaces.DependencyViewSourceFieldMismatch:
+			key = "BknBackend.Cypher.InvalidParameter.Detail.ViewSourceFieldMismatch"
+			reason = statementErr.Kind
 		}
 		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), key, nil)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+		failure := httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
 			WithErrorDetails(localizedText)
+		if reason != "" {
+			return failure.WithMetadata(map[string]any{"reason": string(reason)})
+		}
+		return failure
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed)
 }
@@ -1396,7 +1500,8 @@ func conditionRejected(err error) bool {
 func statementRejection(err error) *interfaces.DependencyError {
 	var dependencyErr *interfaces.DependencyError
 	if errors.As(err, &dependencyErr) && dependencyErr.Dependency == "vega" &&
-		dependencyErr.Operation == "raw_query" && dependencyErr.HTTPStatus == http.StatusBadRequest &&
+		dependencyErr.Operation == "raw_query" &&
+		(dependencyErr.HTTPStatus == http.StatusBadRequest || dependencyErr.Kind == interfaces.DependencyUnsupportedViewSQLSource) &&
 		dependencyErr.Kind != interfaces.DependencyUnsupportedSource {
 		return dependencyErr
 	}

@@ -9,6 +9,7 @@ package knowledge_network
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -142,6 +143,54 @@ func Test_knowledgeNetworkAccess_CheckKNExistByID(t *testing.T) {
 	})
 }
 
+func Test_knowledgeNetworkAccess_GetKNMCPIgnoreLocalIndex(t *testing.T) {
+	Convey("test GetKNMCPIgnoreLocalIndex\n", t, func() {
+		appSetting := &common.AppSetting{}
+		kna, smock := MockNewKNAccess(appSetting)
+
+		sqlStr := "SELECT f_mcp_ignore_local_index FROM t_knowledge_network WHERE f_id = ? AND f_branch = ?"
+
+		Convey("reads the main branch row \n", func() {
+			rows := sqlmock.NewRows([]string{"f_mcp_ignore_local_index"}).AddRow(1)
+			smock.ExpectQuery(sqlStr).WithArgs("kn1", interfaces.MAIN_BRANCH).WillReturnRows(rows)
+
+			ignore, err := kna.GetKNMCPIgnoreLocalIndex(testCtx, "kn1")
+			So(err, ShouldBeNil)
+			So(ignore, ShouldBeTrue)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
+		Convey("reads false when the switch is off \n", func() {
+			rows := sqlmock.NewRows([]string{"f_mcp_ignore_local_index"}).AddRow(0)
+			smock.ExpectQuery(sqlStr).WithArgs("kn1", interfaces.MAIN_BRANCH).WillReturnRows(rows)
+
+			ignore, err := kna.GetKNMCPIgnoreLocalIndex(testCtx, "kn1")
+			So(err, ShouldBeNil)
+			So(ignore, ShouldBeFalse)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
+		Convey("reads a missing network as false \n", func() {
+			smock.ExpectQuery(sqlStr).WithArgs("kn1", interfaces.MAIN_BRANCH).WillReturnError(sql.ErrNoRows)
+
+			ignore, err := kna.GetKNMCPIgnoreLocalIndex(testCtx, "kn1")
+			So(err, ShouldBeNil)
+			So(ignore, ShouldBeFalse)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
+		Convey("returns a database error \n", func() {
+			expectedErr := errors.New("some error")
+			smock.ExpectQuery(sqlStr).WithArgs("kn1", interfaces.MAIN_BRANCH).WillReturnError(expectedErr)
+
+			ignore, err := kna.GetKNMCPIgnoreLocalIndex(testCtx, "kn1")
+			So(err, ShouldResemble, expectedErr)
+			So(ignore, ShouldBeFalse)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+	})
+}
+
 func Test_knowledgeNetworkAccess_CheckKNExistByName(t *testing.T) {
 	Convey("test CheckKNExistByName\n", t, func() {
 		appSetting := &common.AppSetting{}
@@ -201,8 +250,8 @@ func Test_knowledgeNetworkAccess_CreateKN(t *testing.T) {
 		kna, smock := MockNewKNAccess(appSetting)
 
 		sqlStr := fmt.Sprintf("INSERT INTO %s (f_id,f_name,f_tags,f_comment,f_icon,f_color,f_bkn_raw_content,f_skill_content,"+
-			"f_branch,f_creator,f_creator_type,f_create_time,f_updater,f_updater_type,f_update_time) "+
-			"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", KN_TABLE_NAME)
+			"f_mcp_ignore_local_index,f_branch,f_creator,f_creator_type,f_create_time,f_updater,f_updater_type,f_update_time) "+
+			"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", KN_TABLE_NAME)
 
 		Convey("CreateKN Success \n", func() {
 			smock.ExpectBegin()
@@ -215,6 +264,33 @@ func Test_knowledgeNetworkAccess_CreateKN(t *testing.T) {
 			if err := smock.ExpectationsWereMet(); err != nil {
 				t.Errorf("there were unfulfilled expectations: %s", err)
 			}
+		})
+
+		createArgs := func(mcpIgnoreLocalIndex bool) []driver.Value {
+			return []driver.Value{"kn1", "Knowledge Network 1", sqlmock.AnyArg(), "test comment", "icon1", "color1",
+				"detail1", "", mcpIgnoreLocalIndex, interfaces.MAIN_BRANCH, "admin", "admin", testUpdateTime,
+				"admin", "admin", testUpdateTime}
+		}
+
+		Convey("CreateKN stores false when the MCP setting is left out \n", func() {
+			smock.ExpectBegin()
+			smock.ExpectExec(sqlStr).WithArgs(createArgs(false)...).WillReturnResult(sqlmock.NewResult(1, 1))
+
+			tx, _ := kna.db.Begin()
+			So(kna.CreateKN(testCtx, tx, testKN), ShouldBeNil)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
+		})
+
+		Convey("CreateKN stores the MCP setting it is given \n", func() {
+			kn := *testKN
+			on := true
+			kn.MCPIgnoreLocalIndex = &on
+			smock.ExpectBegin()
+			smock.ExpectExec(sqlStr).WithArgs(createArgs(true)...).WillReturnResult(sqlmock.NewResult(1, 1))
+
+			tx, _ := kna.db.Begin()
+			So(kna.CreateKN(testCtx, tx, &kn), ShouldBeNil)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
 
 		Convey("CreateKN Exec sql error\n", func() {
@@ -263,16 +339,16 @@ func Test_knowledgeNetworkAccess_ListKNs(t *testing.T) {
 		appSetting := &common.AppSetting{}
 		kna, smock := MockNewKNAccess(appSetting)
 
-		sqlStr := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, "+
+		sqlStr := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, f_mcp_ignore_local_index, "+
 			"f_branch, f_creator, f_creator_type, f_create_time, f_updater, f_updater_type, f_update_time "+
 			"FROM %s WHERE %s", KN_TABLE_NAME, oneRowPerNetwork)
 
 		rows := sqlmock.NewRows([]string{
-			"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content",
+			"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content", "f_mcp_ignore_local_index",
 			"f_branch", "f_creator", "f_creator_type", "f_create_time",
 			"f_updater", "f_updater_type", "f_update_time",
 		}).AddRow(
-			"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "skill",
+			"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "skill", int64(1),
 			"main", "admin", "admin", testUpdateTime,
 			"admin", "admin", testUpdateTime,
 		)
@@ -286,6 +362,8 @@ func Test_knowledgeNetworkAccess_ListKNs(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(len(kns), ShouldEqual, 1)
 			So(kns[0].KNID, ShouldEqual, "kn1")
+			So(kns[0].MCPIgnoreLocalIndex, ShouldNotBeNil)
+			So(*kns[0].MCPIgnoreLocalIndex, ShouldBeTrue)
 
 			if err := smock.ExpectationsWereMet(); err != nil {
 				t.Errorf("there were unfulfilled expectations: %s", err)
@@ -319,11 +397,11 @@ func Test_knowledgeNetworkAccess_ListKNs(t *testing.T) {
 
 		Convey("ListKNs Scan error \n", func() {
 			rows := sqlmock.NewRows([]string{
-				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content",
+				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content", "f_mcp_ignore_local_index",
 				"f_branch", "f_creator", "f_creator_type", "f_create_time",
 				"f_updater", "f_updater_type", "f_update_time", "f_update_time",
 			}).AddRow(
-				"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "detail",
+				"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "detail", int64(1),
 				"main", "admin", "admin", testUpdateTime,
 				"admin", "admin", testUpdateTime, "testUpdateTime",
 			)
@@ -350,13 +428,13 @@ func Test_knowledgeNetworkAccess_ListKNs(t *testing.T) {
 					Direction: "ASC",
 				},
 			}
-			sqlStrWithAll := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, "+
+			sqlStrWithAll := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, f_mcp_ignore_local_index, "+
 				"f_branch, f_creator, f_creator_type, f_create_time, f_updater, f_updater_type, f_update_time "+
 				"FROM %s WHERE %s AND (instr(f_name, ?) > 0 OR instr(f_id, ?) > 0) AND instr(f_tags, ?) > 0 ORDER BY f_name ASC LIMIT 20 OFFSET 10",
 				KN_TABLE_NAME, oneRowPerNetwork)
 
 			rows := sqlmock.NewRows([]string{
-				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content",
+				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content", "f_mcp_ignore_local_index",
 				"f_branch", "f_creator", "f_creator_type", "f_create_time",
 				"f_updater", "f_updater_type", "f_update_time",
 			})
@@ -436,7 +514,7 @@ func Test_knowledgeNetworkAccess_GetKNByID(t *testing.T) {
 		appSetting := &common.AppSetting{}
 		kna, smock := MockNewKNAccess(appSetting)
 
-		sqlStr := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, "+
+		sqlStr := fmt.Sprintf("SELECT f_id, f_name, f_tags, f_comment, f_icon, f_color, f_bkn_raw_content, f_skill_content, f_mcp_ignore_local_index, "+
 			"f_branch, f_creator, f_creator_type, f_create_time, f_updater, f_updater_type, f_update_time "+
 			"FROM %s WHERE f_id = ? AND f_branch = ?", KN_TABLE_NAME)
 
@@ -445,11 +523,11 @@ func Test_knowledgeNetworkAccess_GetKNByID(t *testing.T) {
 
 		Convey("GetKNByID Success \n", func() {
 			rows := sqlmock.NewRows([]string{
-				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content",
+				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content", "f_mcp_ignore_local_index",
 				"f_branch", "f_creator", "f_creator_type", "f_create_time",
 				"f_updater", "f_updater_type", "f_update_time",
 			}).AddRow(
-				"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "detail",
+				"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "detail", int64(1),
 				"main", "admin", "admin", testUpdateTime,
 				"admin", "admin", testUpdateTime,
 			)
@@ -460,10 +538,31 @@ func Test_knowledgeNetworkAccess_GetKNByID(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(kn, ShouldNotBeNil)
 			So(kn.KNID, ShouldEqual, "kn1")
+			So(kn.MCPIgnoreLocalIndex, ShouldNotBeNil)
+			So(*kn.MCPIgnoreLocalIndex, ShouldBeTrue)
 
 			if err := smock.ExpectationsWereMet(); err != nil {
 				t.Errorf("there were unfulfilled expectations: %s", err)
 			}
+		})
+
+		Convey("GetKNByID carries a stored false MCP setting \n", func() {
+			rows := sqlmock.NewRows([]string{
+				"f_id", "f_name", "f_tags", "f_comment", "f_icon", "f_color", "f_bkn_raw_content", "f_skill_content", "f_mcp_ignore_local_index",
+				"f_branch", "f_creator", "f_creator_type", "f_create_time",
+				"f_updater", "f_updater_type", "f_update_time",
+			}).AddRow(
+				"kn1", "Knowledge Network 1", `"tag1"`, "comment", "icon", "color", "detail", "detail", int64(0),
+				"main", "admin", "admin", testUpdateTime,
+				"admin", "admin", testUpdateTime,
+			)
+			smock.ExpectQuery(sqlStr).WithArgs(knID, branch).WillReturnRows(rows)
+
+			kn, err := kna.GetKNByID(testCtx, knID, branch)
+			So(err, ShouldBeNil)
+			So(kn.MCPIgnoreLocalIndex, ShouldNotBeNil)
+			So(*kn.MCPIgnoreLocalIndex, ShouldBeFalse)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
 
 		Convey("GetKNByID Success no row \n", func() {
@@ -552,6 +651,24 @@ func Test_knowledgeNetworkAccess_UpdateKN(t *testing.T) {
 			if err := smock.ExpectationsWereMet(); err != nil {
 				t.Errorf("there were unfulfilled expectations: %s", err)
 			}
+		})
+
+		Convey("UpdateKN writes the MCP setting to every branch \n", func() {
+			withSetting := *kn
+			off := false
+			withSetting.MCPIgnoreLocalIndex = &off
+			settingSQL := fmt.Sprintf("UPDATE %s SET f_color = ?, f_comment = ?, f_icon = ?, f_mcp_ignore_local_index = ?, "+
+				"f_name = ?, f_tags = ?, f_update_time = ?, f_updater = ?, f_updater_type = ? WHERE f_id = ?", KN_TABLE_NAME)
+			smock.ExpectBegin()
+			smock.ExpectExec(settingSQL).
+				WithArgs("color1", "updated comment", "icon1", false, "Updated Knowledge Network", sqlmock.AnyArg(),
+					testUpdateTime, "admin", "admin", "kn1").
+				WillReturnResult(sqlmock.NewResult(0, 2))
+			smock.ExpectExec(contentSQL).WithArgs("raw", "skill", "dev", "kn1").WillReturnResult(sqlmock.NewResult(0, 1))
+
+			tx, _ := kna.db.Begin()
+			So(kna.UpdateKN(testCtx, tx, &withSetting), ShouldBeNil)
+			So(smock.ExpectationsWereMet(), ShouldBeNil)
 		})
 
 		Convey("UpdateKN failed on basic info \n", func() {

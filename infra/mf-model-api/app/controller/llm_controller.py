@@ -8,6 +8,12 @@ from app.utils.param_verify_utils import *
 from app.utils.reshape_utils import *
 from app.utils import log_redact, openai_error
 from sse_starlette import EventSourceResponse
+from app.controller.model_audit_controller import (
+    MODEL_REQUEST_HEADER,
+    begin_model_metering_request,
+    model_metering_request,
+    persist_model_request_receipt,
+)
 import json
 import time
 
@@ -47,24 +53,49 @@ def _parse_cached_quota(value):
 
 
 async def used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
-    # The caller's own choice for this call, on either face: whether the model thinks it through.
-    thinking_mode = ""
-    if trace_headers:
-        candidate = str(trace_headers.get("x-bkn-model-thinking-mode", "")).strip().lower()
-        if candidate in {"enabled", "disabled"}:
-            thinking_mode = candidate
-    if "stream" not in request.keys():
-        stream = True
-    else:
-        stream = request["stream"]
-        if not isinstance(stream, bool):
-            error_dict = ModelFactory_Router_ParamError_TypeError_Error.copy()
-            error_dict["detail"] = "stream " + error_dict["detail"]
-            StandLogger.error(error_dict["detail"])
-            return envelope_error_response(error_dict, 400)
+    # Only trusted internal model calls opt into task-level metering correlation.
+    correlation = begin_model_metering_request(trace_headers) if private else None
+    if correlation is None:
+        return await _used_model_openai(request, user_id, language, func_module, trace_headers, role, private)
+    StandLogger.info_log(json.dumps({
+        "event": "model_request_started",
+        "request_id": correlation.request_id,
+        "client_request_id": correlation.client_request_id,
+        "agent_task_id": correlation.agent_task_id,
+    }))
+    account_type = (trace_headers or {}).get("x-account-type", "")
+    token = model_metering_request.set(correlation)
+    try:
+        response = await _used_model_openai(request, user_id, language, func_module, trace_headers, role, private)
+    except BaseException:
+        await persist_model_request_receipt(correlation, user_id, account_type, False)
+        raise
+    finally:
+        model_metering_request.reset(token)
+    response.headers[MODEL_REQUEST_HEADER] = correlation.request_id
+    if isinstance(response, EventSourceResponse):
+        # The async iterator can start after this handler returns.
+        original = response.body_iterator
 
-    model_name = request["model"]
-    model_id = request["model_id"]
+        async def correlated_stream():
+            stream_token = model_metering_request.set(correlation)
+            completed = False
+            try:
+                async for chunk in original:
+                    yield chunk
+                completed = True
+            finally:
+                model_metering_request.reset(stream_token)
+                await persist_model_request_receipt(correlation, user_id, account_type, completed)
+
+        response.body_iterator = correlated_stream()
+    else:
+        await persist_model_request_receipt(correlation, user_id, account_type, True)
+    return response
+
+
+async def resolve_model_data(model_name, model_id):
+    """Resolve the same cached configuration used for actual model calls."""
     is_default = False
     if not model_name and not model_id:
         model_name = "default_model_3ed523"
@@ -120,7 +151,45 @@ async def used_model_openai(request, user_id, language, func_module, trace_heade
         error_dict = DataBaseError.copy()
         error_dict["detail"] = str(e)
         return envelope_error_response(error_dict, 500)
-    model_data = model_info[0]
+    return model_info[0]
+
+
+async def model_capacity(model_name: str):
+    model_data = await resolve_model_data(model_name, "")
+    if isinstance(model_data, JSONResponse):
+        return model_data
+    # The model catalog stores lengths in thousands of tokens. Export only
+    # the execution identity and capacity, never the provider configuration.
+    try:
+        capacity = int(model_data["f_max_model_len"]) * 1000
+        if capacity <= 0 or not model_data["f_model_name"] or not model_data["f_model_id"]:
+            raise ValueError("invalid model capacity")
+    except (TypeError, ValueError, KeyError):
+        return envelope_error_response(DataBaseError, 500)
+    return {"model_id": str(model_data["f_model_id"]), "model_name": model_data["f_model_name"],
+            "context_tokens": capacity}
+
+
+async def _used_model_openai(request, user_id, language, func_module, trace_headers=None, role=None, private=True):
+    # The caller's own choice for this call, on either face: whether the model thinks it through.
+    thinking_mode = ""
+    if trace_headers:
+        candidate = str(trace_headers.get("x-bkn-model-thinking-mode", "")).strip().lower()
+        if candidate in {"enabled", "disabled"}:
+            thinking_mode = candidate
+    if "stream" not in request.keys():
+        stream = True
+    else:
+        stream = request["stream"]
+        if not isinstance(stream, bool):
+            error_dict = ModelFactory_Router_ParamError_TypeError_Error.copy()
+            error_dict["detail"] = "stream " + error_dict["detail"]
+            StandLogger.error(error_dict["detail"])
+            return envelope_error_response(error_dict, 400)
+
+    model_data = await resolve_model_data(request["model"], request["model_id"])
+    if isinstance(model_data, JSONResponse):
+        return model_data
     model_series = model_data["f_model_series"]
     context_size = model_data["f_max_model_len"]
     model_id = model_data["f_model_id"]

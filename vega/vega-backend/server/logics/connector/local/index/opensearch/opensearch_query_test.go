@@ -1418,30 +1418,77 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 	}
 }
 
-func TestOpenSearchConnectorSingleAggregateDoesNotReportSort(t *testing.T) {
-	client, err := newTestOpenSearchClient(t, osclient.Config{
-		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
-		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
-			var body map[string]any
-			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
-			assert.NotContains(t, body, "sort")
-			response := `{` + completeSearchMetadata + `,"hits":{"hits":[]},"aggregations":{"total":{"value":2}}}`
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
-		}),
-	})
-	require.NoError(t, err)
+func TestOpenSearchConnectorSingleAggregateSort(t *testing.T) {
 	resource := &interfaces.Resource{
 		Category:         interfaces.ResourceCategoryIndex,
 		SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}},
 	}
-	params := &interfaces.ResourceDataQueryParams{
-		Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count", Alias: "total"},
-		Sort:        []*interfaces.SortField{{Field: "total", Direction: interfaces.ASC_DIRECTION}},
+	for _, mode := range []struct {
+		name             string
+		allowApproximate bool
+		count            any
+		responses        []string
+	}{
+		{name: "approximate", allowApproximate: true, count: json.Number("2"), responses: []string{
+			`{` + completeSearchMetadata + `,"hits":{"hits":[]},"aggregations":{"total":{"value":2}}}`,
+		}},
+		{name: "exact", count: int64(2), responses: []string{
+			`{"pit_id":"snapshot","_shards":{"total":1,"successful":1,"failed":0}}`,
+			`{` + completeSearchMetadata + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":1},"doc_count":1},{"key":{"value":2},"doc_count":1}],"after_key":{"value":2}}}}`,
+			`{` + completeSearchMetadata + `,"aggregations":{"__distinct":{"buckets":[]}}}`,
+			`{"pits":[{"pit_id":"snapshot","successful":true}]}`,
+		}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name      string
+				field     *interfaces.SortField
+				wantError string
+			}{
+				{name: "aggregate alias", field: &interfaces.SortField{Field: "total", Direction: interfaces.ASC_DIRECTION}},
+				{name: "aggregate value reference", field: &interfaces.SortField{Field: "__value", Direction: interfaces.ASC_DIRECTION}},
+				{name: "non-output field", field: &interfaces.SortField{Field: "id", Direction: interfaces.ASC_DIRECTION}, wantError: `sort field "id" is not a group or aggregate output`},
+				{name: "nil sort item", wantError: "sort items must be objects"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					requests := 0
+					client, err := newTestOpenSearchClient(t, osclient.Config{
+						Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+						Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+							if strings.HasSuffix(request.URL.Path, "/_search") {
+								var body map[string]any
+								require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+								assert.NotContains(t, body, "sort")
+							}
+							require.Less(t, requests, len(mode.responses), "unexpected OpenSearch request")
+							response := mode.responses[requests]
+							requests++
+							return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+						}),
+					})
+					require.NoError(t, err)
+					params := &interfaces.ResourceDataQueryParams{
+						Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count_distinct", Alias: "total", AllowApproximate: new(mode.allowApproximate)},
+						Sort:        []*interfaces.SortField{tc.field},
+					}
+					result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "orders", resource, params)
+					if tc.wantError != "" {
+						assert.Zero(t, requests)
+						assert.Nil(t, result)
+						var conditionErr *interfaces.ConditionBuildError
+						require.ErrorAs(t, err, &conditionErr)
+						assert.ErrorContains(t, conditionErr, tc.wantError)
+						return
+					}
+					require.NoError(t, err)
+					assert.Equal(t, []map[string]any{{"total": mode.count}}, result.Entries)
+					assert.Equal(t, mode.allowApproximate, result.IsApproximate)
+					assert.False(t, result.IsSorted)
+					assert.Equal(t, len(mode.responses), requests)
+				})
+			}
+		})
 	}
-	result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "orders", resource, params)
-	require.NoError(t, err)
-	assert.Equal(t, []map[string]any{{"total": json.Number("2")}}, result.Entries)
-	assert.False(t, result.IsSorted)
 }
 
 func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {

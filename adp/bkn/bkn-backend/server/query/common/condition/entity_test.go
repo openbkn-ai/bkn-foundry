@@ -42,3 +42,31 @@ func TestCondCfgMarshalPreservesExplicitValues(t *testing.T) {
 		})
 	}
 }
+
+func TestNeedsLocalIndex(t *testing.T) {
+	leaf := func(operation string) *CondCfg { return &CondCfg{Name: "name", Operation: operation, Value: "x"} }
+	for _, tc := range []struct {
+		name      string
+		condition *CondCfg
+		want      bool
+	}{
+		{name: "no condition"},
+		{name: "equality", condition: leaf(OperationEq)},
+		{name: "like", condition: leaf(OperationLike)},
+		{name: "match", condition: leaf(OperationMatch), want: true},
+		{name: "match phrase", condition: leaf(OperationMatchPhrase), want: true},
+		{name: "multi match", condition: leaf(OperationMultiMatch), want: true},
+		{name: "knn", condition: leaf(OperationKNN), want: true},
+		{name: "knn vector", condition: leaf(OperationKNNVector), want: true},
+		{name: "exact conditions nested", condition: &CondCfg{Operation: OperationAnd, SubConds: []*CondCfg{
+			leaf(OperationEq), {Operation: OperationOr, SubConds: []*CondCfg{leaf(OperationIn), nil}}}}},
+		{name: "match nested two levels down", condition: &CondCfg{Operation: OperationAnd, SubConds: []*CondCfg{
+			leaf(OperationEq), {Operation: OperationOr, SubConds: []*CondCfg{leaf(OperationIn), leaf(OperationMatch)}}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.condition.NeedsLocalIndex(); got != tc.want {
+				t.Fatalf("NeedsLocalIndex() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

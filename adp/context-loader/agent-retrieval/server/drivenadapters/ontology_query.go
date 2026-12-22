@@ -34,11 +34,21 @@ type ontologyQueryClient struct {
 	logger     interfaces.Logger
 	baseURL    string
 	httpClient interfaces.HTTPClient
+	// channel, when set, tells bkn-backend which channel the instance and subgraph queries come
+	// through, so the network's settings for that channel apply.
+	channel string
 }
+
+// channelMCP marks the queries agents run: bkn-backend applies the network's MCP query
+// settings to them, such as reading the data sources instead of the local index.
+const channelMCP = "mcp"
 
 var (
 	ontologyQueryOnce sync.Once
 	ontologyQuery     interfaces.DrivenOntologyQuery
+
+	mcpOntologyQueryOnce sync.Once
+	mcpOntologyQuery     interfaces.DrivenOntologyQuery
 )
 
 const (
@@ -75,6 +85,21 @@ func NewOntologyQueryAccess() interfaces.DrivenOntologyQuery {
 		}
 	})
 	return ontologyQuery
+}
+
+// NewMCPOntologyQueryAccess creates the client for the instance queries agents run: it marks
+// them channel=mcp, so the network's MCP query settings apply to them.
+func NewMCPOntologyQueryAccess() interfaces.DrivenOntologyQuery {
+	mcpOntologyQueryOnce.Do(func() {
+		configLoader := config.NewConfigLoader()
+		mcpOntologyQuery = &ontologyQueryClient{
+			logger:     configLoader.GetLogger(),
+			baseURL:    configLoader.OntologyQuery.BuildURL("/api/ontology-query"),
+			httpClient: newKnVersionClient(rest.NewHTTPClient()),
+			channel:    channelMCP,
+		}
+	})
+	return mcpOntologyQuery
 }
 
 // NewObjectSchemaAccess returns the same ontology-query client through the
@@ -198,6 +223,9 @@ func (o *ontologyQueryClient) QueryObjectInstances(ctx context.Context, req *int
 	query.Set("include_logic_params", strconv.FormatBool(req.IncludeLogicParams))
 	if req.IgnoreLocalIndex {
 		query.Set("ignore_local_index", "true")
+	}
+	if o.channel != "" {
+		query.Set("channel", o.channel)
 	}
 	for _, prop := range req.ExcludeSystemProperties {
 		query.Add("exclude_system_properties", prop)
@@ -426,6 +454,9 @@ func (o *ontologyQueryClient) ExploreSubgraph(ctx context.Context, req *interfac
 	if req.IgnoreLocalIndex {
 		query.Set("ignore_local_index", "true")
 	}
+	if o.channel != "" {
+		query.Set("channel", o.channel)
+	}
 	for _, prop := range req.ExcludeSystemProperties {
 		query.Add("exclude_system_properties", prop)
 	}
@@ -463,6 +494,9 @@ func (o *ontologyQueryClient) QueryInstanceSubgraph(ctx context.Context, req *in
 	queryParams := []string{}
 	if req.IncludeLogicParams {
 		queryParams = append(queryParams, fmt.Sprintf("include_logic_params=%v", req.IncludeLogicParams))
+	}
+	if o.channel != "" {
+		queryParams = append(queryParams, "channel="+url.QueryEscape(o.channel))
 	}
 	// Fix query_type to relation_path.
 	queryParams = append(queryParams, "query_type=relation_path")

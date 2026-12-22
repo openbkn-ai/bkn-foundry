@@ -425,7 +425,9 @@ RETURN h AS source, 'HOME_RESULT' AS relationType,
 
 ## 🗂️ Object types on datasets and indexes
 
-When an object type is bound to a resource outside a SQL data source, such as a dataset or an OpenSearch index, or when a query reads object types from more than one data source, the query cannot become one SQL statement. It is read table by table through the resource data API and joined instead. Nothing changes for the caller; the path is chosen automatically.
+Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog. On the SQL execution path, Cypher reads the SQL source without a local index.
+
+When an object type is bound to a resource outside a SQL data source, such as a dataset, an OpenSearch index or an HTTP API resource, or when a query reads object types from more than one data source, the query cannot become one SQL statement. It is read table by table through the resource data API and joined instead. Nothing changes for the caller; the path is chosen automatically.
 
 Only the basic forms are available there:
 
@@ -443,8 +445,9 @@ Only the basic forms are available there:
 | `collect` | No |
 
 - A form that is not available returns 400, naming what cannot be used. explain only compiles and cannot see where an object type's data lives, so this refusal comes when the query runs.
-- A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE or inline condition on it returns 400 `Unsupported` naming the property, before any data is read; returning it and filtering on other properties are unaffected, so to compare its values, return them and compare. A relation type whose key fields cannot be filtered on, common on API resources, is not refused: the object type at the other end is read whole, under its own conditions, and the rows are matched on the key here, which reads more data.
+- A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE, inline or OPTIONAL MATCH condition on it that reads that node alone returns 400 `Unsupported` naming the property, before any data is read, whatever it is written with: `=`, `IN`, `STARTS WITH`, `ENDS WITH`, a date, arithmetic, or another property of the same node alike. A condition that also reads another node, such as `a.amount < b.amount`, is evaluated here once both are read and is not refused. Returning it and filtering on other properties are unaffected, so to compare its values, return them and compare. A relation type whose key fields cannot be filtered on, common on API resources, is not refused: the object type at the other end is read whole, under its own conditions, and the rows are matched on the key here, which reads more data.
 - Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`, so narrow it with conditions.
+- An HTTP API resource is read in the pages its paging rule allows, none larger than its page maximum, or all at once when it has no paging rule. An API does not sort on request, so a query with ORDER BY reads every matching row, within the same limit, and sorts them here; with LIMIT and no ORDER BY, reading stops once SKIP + LIMIT rows are in. A resource whose data you may query but whose definition you may not view (`view_detail`) could be an API resource, so ORDER BY over it is applied the same way.
 - Only relation types join by key here. Two nodes connected only by an equality such as `a.code = b.code` are read in full, combined pairwise and then filtered, which easily exceeds the limit; use a relation type where there is one. explain gives no warning for this.
 
 ---
@@ -486,9 +489,10 @@ RETURN sum(i.amount) AS total
 ## 🔐 Permissions
 
 - Each object type and relation type the query reads needs `query_data`; a network-wide grant covers them.
-- Every property the query names (in RETURN, WHERE, ORDER BY, an aggregate or an inline map) needs the caller's access level `full`:
+- Every property the query names (in RETURN, WHERE, ORDER BY, an aggregate or an inline map) needs the caller's access level `full`, with one exception:
   - a property at level `none` does not exist for the caller, so naming it reads as an unknown property, exactly like a misspelt one;
-  - a property at level `masked` (column masking) or `schema` (structure only) is refused with 403 `PropertyForbidden`, naming it.
+  - a property at level `schema` (structure only) is refused with 403 `PropertyForbidden`, naming it;
+  - a property at level `masked` (column masking) can be returned directly in RETURN (aliased or not); its values are masked with the property's mask rule, as an object query masks them, and a value the rule cannot mask is left out of its row. Filtering, sorting (by its alias too), aggregating, grouping, DISTINCT, an expression or function, WITH, UNION or a semi-join on it, or a property with no usable mask rule, is refused with the same 403 `PropertyForbidden`.
 - Row filters are compiled into the SQL, including the first stage of a semi-join.
 - An object type the caller may not query is absent from the model the query compiles against, so naming it reads as an unknown label. The interface cannot be used to find out what a model contains.
 - The generated SQL is never returned: it names physical tables and columns.
@@ -505,9 +509,9 @@ RETURN sum(i.amount) AS total
 | 400 | `BknBackend.Cypher.LimitExceeded` | `LIMIT` above 10000 |
 | 400 | `BknBackend.Cypher.InvalidParameter` | Empty or oversized query, an invalid parameter, a condition or ORDER BY sort the data source of a dataset, an index, an API or another resource rejected (`error_details` says whether to check WHERE or ORDER BY), or a compiled statement the data source rejected |
 | 400 | `BknBackend.Cypher.ReadBudgetExceeded` | The evidence a `collect` reads reaches 10000 rows, or a query on datasets or indexes reads more than the limit or runs out of time |
-| 403 | `BknBackend.Cypher.PropertyForbidden` | Names a masked or structure-only property |
+| 403 | `BknBackend.Cypher.PropertyForbidden` | Names a structure-only property, or uses a masked one other than by returning it |
 | 403 | `BknBackend.Cypher.Forbidden` | The data source refused a resource the query reads, and the network's proxy account could not be used |
-| 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run; or the data source of a dataset, an index, an API or another resource rejected a read that carried neither a condition nor the query's ORDER BY, which the query cannot fix: `error_details` names the object type, and an administrator needs to check the data resource bound to it |
+| 500 | `BknBackend.Cypher.QueryFailed` | The compiled statement failed to run; or the data source of a dataset, an index, an API or another resource rejected a read that carried neither a condition nor the query's ORDER BY, which the query cannot fix: `error_details` names the object type, and an administrator needs to check the data resource bound to it; or an HTTP API resource refused the page size Cypher read it with, and reading it again once by its own paging rule was not possible (the page carried the query's ORDER BY) or was refused too: `metadata.reason` is `paging_rejected`, `error_details` names the object type, and the resource's paging settings (page maximum and default) need an administrator's check, not WHERE, ORDER BY or LIMIT |
 
 Context Loader returns these errors as bkn-backend sent them (HTTP status, `error_code`, `description`, `error_details`, `metadata`), for REST and MCP alike. Only a failed connection, a timeout, or a response that is not a standard error is reported as `agentRetrieval.<status>.CommonExternalServerError`.
 

@@ -382,6 +382,40 @@ func Test_KnowledgeNetworkRestHandler_UpdateKN(t *testing.T) {
 			}
 		})
 
+		// The MCP setting is saved on its own page; saving the basic info elsewhere must not reset it.
+		Convey("UpdateKN passes the MCP setting through and leaves it out when the request does\n", func() {
+			on, off := true, false
+			for body, want := range map[string]*bool{
+				`{"name":"kn1"}`: nil,
+				`{"name":"kn1","mcp_ignore_local_index":true}`:  &on,
+				`{"name":"kn1","mcp_ignore_local_index":false}`: &off,
+			} {
+				kns.EXPECT().CheckKNExistByID(gomock.Any(), knID, gomock.Any()).Return("kn1", true, nil)
+				kns.EXPECT().UpdateKN(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.KN, _ bool) error {
+						So(got.MCPIgnoreLocalIndex, ShouldResemble, want)
+						return nil
+					})
+
+				req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader([]byte(body)))
+				req.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, req)
+
+				So(w.Result().StatusCode, ShouldEqual, http.StatusNoContent)
+			}
+		})
+
+		Convey("UpdateKN rejects an MCP setting that is not a boolean\n", func() {
+			body := `{"name":"kn1","mcp_ignore_local_index":"yes"}`
+			req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader([]byte(body)))
+			req.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Result().StatusCode, ShouldEqual, http.StatusBadRequest)
+		})
+
 		Convey("Failed UpdateKN ShouldBind Error\n", func() {
 			req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader([]byte("invalid json")))
 			req.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)

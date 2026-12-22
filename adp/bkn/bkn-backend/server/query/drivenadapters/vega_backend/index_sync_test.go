@@ -19,7 +19,7 @@ import (
 func TestVegaBackendAccessCreateKeyBuild(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	httpClient := rmock.NewMockHTTPClient(ctrl)
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: httpClient}
+	access := &indexSyncAccess{baseURL: "http://vega", httpClient: httpClient}
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "alice", Type: "user"})
 	keys := []map[string]any{{"id": json.Number("9007199254740993")}}
 	httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), "http://vega/build-tasks", gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ string, headers map[string]string, request any) (int, []byte, error) {
@@ -52,7 +52,7 @@ func TestVegaBackendAccessGetKeyBuild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			client := rmock.NewMockHTTPClient(ctrl)
-			access := &vegaBackendAccess{baseURL: "http://vega", httpClient: client}
+			access := &indexSyncAccess{baseURL: "http://vega", httpClient: client}
 			client.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/build-tasks/task", nil, gomock.Any()).Return(tc.code, []byte(tc.body), nil)
 			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "alice", Type: "user"})
 			status, err := access.GetKeyBuild(ctx, "task")
@@ -70,7 +70,7 @@ func TestVegaBackendAccessGetKeyBuild(t *testing.T) {
 func TestVegaBackendAccessRetryKeyBuild(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	client := rmock.NewMockHTTPClient(ctrl)
-	access := &vegaBackendAccess{baseURL: "http://vega", httpClient: client}
+	access := &indexSyncAccess{baseURL: "http://vega", httpClient: client}
 	client.EXPECT().PostNoUnmarshal(gomock.Any(), "http://vega/build-tasks/task/start", gomock.Any(), map[string]any{"reset": false}).Return(http.StatusAccepted, []byte(nil), nil)
 	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "alice", Type: "user"})
 	require.NoError(t, access.RetryKeyBuild(ctx, "task"))

@@ -704,6 +704,69 @@ func Test_BKNRestHandler_DownloadBKN(t *testing.T) {
 	})
 }
 
+// The internal routes serve background work that outlives the caller's sign-in: they take the
+// account from the request headers and never ask for a token. The mock auth service expects no
+// call, so verifying one would fail the test.
+func Test_BKNRestHandler_InternalArchive(t *testing.T) {
+	Convey("Test BKNHandler internal archive routes\n", t, func() {
+		test := setGinMode()
+		defer test()
+
+		engine := gin.New()
+		engine.Use(gin.Recovery())
+
+		mockCtrl := gomock.NewController(t)
+		defer mockCtrl.Finish()
+
+		as := bmock.NewMockAuthService(mockCtrl)
+		kns := bmock.NewMockKNService(mockCtrl)
+		bs := bmock.NewMockBKNService(mockCtrl)
+		cbs := bmock.NewMockCapabilityBindingService(mockCtrl)
+
+		handler := MockNewBKNRestHandler(&common.AppSetting{}, as, kns, bs)
+		handler.cbs = cbs
+		handler.RegisterPublic(engine)
+
+		account := interfaces.AccountInfo{ID: "user-1", Type: "user"}
+		withAccount := func(req *http.Request) *http.Request {
+			req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, account.ID)
+			req.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_TYPE, account.Type)
+			return req
+		}
+
+		Convey("Imports as the account in the headers\n", func() {
+			kns.EXPECT().CreateKN(gomock.Any(), gomock.Any(), interfaces.ImportMode_Overwrite, false).
+				DoAndReturn(func(ctx context.Context, _ *interfaces.KN, _ string, _ bool) (string, error) {
+					So(ctx.Value(interfaces.ACCOUNT_INFO_KEY), ShouldResemble, account)
+					return "kn1", nil
+				})
+			cbs.EXPECT().ImportCapabilitiesTx(gomock.Any(), nil, "kn1", gomock.Any(), gomock.Any()).
+				Return(&interfaces.CapabilityImportReport{}, nil, nil)
+
+			req := withAccount(newMultipartRequest(t, "/api/bkn-backend/in/v1/bkns", "test.tar", newValidBKNTar(t)))
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+		})
+
+		Convey("Exports as the account in the headers\n", func() {
+			bs.EXPECT().ExportToTar(gomock.Any(), "kn1", interfaces.MAIN_BRANCH, interfaces.BKN_EXPORT_SPEC_AUTO).
+				DoAndReturn(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+					So(ctx.Value(interfaces.ACCOUNT_INFO_KEY), ShouldResemble, account)
+					return []byte("tar-content"), nil
+				})
+
+			req := withAccount(httptest.NewRequest(http.MethodGet, "/api/bkn-backend/in/v1/bkns/kn1", nil))
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			So(w.Result().StatusCode, ShouldEqual, http.StatusOK)
+			So(w.Body.String(), ShouldEqual, "tar-content")
+		})
+	})
+}
+
 func Test_BKNRestHandler_CheckBKN(t *testing.T) {
 	Convey("Test BKNHandler CheckBKN\n", t, func() {
 		test := setGinMode()

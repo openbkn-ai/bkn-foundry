@@ -130,7 +130,7 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 				Entries:     []map[string]any{{"id": "doc-1"}},
 				TotalCount:  new(int64(1)),
 				Paging:      &interfaces.PagingResponse{},
-				QuerySource: interfaces.ResourceQuerySourceLocalIndex,
+				QuerySource: interfaces.ResourceQueryFromLocalIndex,
 			}, nil
 		})
 
@@ -450,7 +450,7 @@ func Test_ResourceDataRestHandler_QueryResourceData(t *testing.T) {
 			assert.True(t, params.NeedTotal)
 			assert.Equal(t, new(interfaces.BinaryModeMetadata), params.BinaryMode)
 			assert.Equal(t, interfaces.Format_Original, params.Format)
-			return &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{}, TotalCount: new(int64(8)), Paging: &interfaces.PagingResponse{}}, nil
+			return &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{}, TotalCount: new(int64(8)), Paging: &interfaces.PagingResponse{}}, nil
 		})
 		request := httptest.NewRequest(http.MethodPost, "/api/vega-backend/in/v1/resources/res-1/data", strings.NewReader(`{"paging":{"mode":"single","offset":0,"limit":2},"need_total":true}`))
 		request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
@@ -1345,36 +1345,49 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 			name, body, expected string
 			result               *interfaces.ResourceDataQueryResult
 			category             string
+			sort                 []*interfaces.SortField
+			errorDetails         string
 		}{
 			{
 				name: "single without total", body: `{}`,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{{"id": json.Number("9007199254740993")}}, Columns: []interfaces.ColumnInfo{{Name: "id"}}, Paging: &interfaces.PagingResponse{}},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{{"id": json.Number("9007199254740993")}}, Columns: []interfaces.ColumnInfo{{Name: "id"}}, Paging: &interfaces.PagingResponse{}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[{"id":9007199254740993}],"paging":{"next_cursor":null,"expires_at_sec":null}}`,
 			},
 			{
 				name: "requested total single page", body: `{"paging":{"mode":"single","limit":2},"need_total":true}`,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{}, TotalCount: new(int64(8)), Paging: &interfaces.PagingResponse{}},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{}, TotalCount: new(int64(8)), Paging: &interfaces.PagingResponse{}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[],"total_count":8,"paging":{"next_cursor":null,"expires_at_sec":null}}`,
 			},
 			{
 				name: "requested total unavailable", body: `{"need_total":true}`,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{{"id": 1}}},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{{"id": 1}}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[{"id":1}]}`,
 			},
 			{
 				name: "requested total is a known zero", body: `{"need_total":true}`,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{}, TotalCount: new(int64(0))},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{}, TotalCount: new(int64(0))},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[],"total_count":0}`,
 			},
 			{
-				name: "includes sort and deprecation warnings", body: `{"sort":[null]}`,
-				result: &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{},
+				name: "includes sort and deprecation warnings", body: `{"sort":[{"field":"id","direction":"asc"}]}`,
+				sort: []*interfaces.SortField{{Field: "id", Direction: "asc"}},
+				result: &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{},
 					Warnings: []string{"resource resource-1 (example) is deprecated", "API Resource does not support sorting; sort was ignored"}},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":false,"entries":[],"warnings":["resource resource-1 (example) is deprecated","API Resource does not support sorting; sort was ignored"]}`,
 			},
 			{
+				name: "rejects a sort with an unknown field", body: `{"sort":[{"field":"id","direction":"asc"},{"field":"missing","direction":"desc"}]}`,
+				sort:         []*interfaces.SortField{{Field: "id", Direction: "asc"}, {Field: "missing", Direction: "desc"}},
+				errorDetails: `field "missing" not found in schema`,
+			},
+			{
+				name: "rejects a null sort item", body: `{"sort":[null]}`,
+				sort:         []*interfaces.SortField{nil},
+				errorDetails: "sort items must be objects",
+			},
+			{
 				name: "passes through known sorting", body: `{"sort":[{"field":"id","direction":"asc"}]}`, category: interfaces.ResourceCategoryTable,
-				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQuerySourceSource, Entries: []map[string]any{}, IsSorted: true},
+				result:   &interfaces.ResourceDataQueryResult{QuerySource: interfaces.ResourceQueryFromSource, Entries: []map[string]any{}, IsSorted: true},
 				expected: `{"query_source":"source","is_approximate":false,"is_sorted":true,"entries":[]}`,
 			},
 		} {
@@ -1402,7 +1415,18 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 					engine, _, _, rds = setupResourceDataHandlerTest(t)
 
 				}
-				rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).Return(test.result, resource.Category, nil)
+				rds.EXPECT().QueryByID(gomock.Any(), resource.ID, gomock.Any()).
+					DoAndReturn(func(ctx context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, string, error) {
+						if test.sort != nil {
+							assert.Equal(t, test.sort, params.Sort)
+						}
+						if test.errorDetails != "" {
+							err := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
+								WithErrorDetails(test.errorDetails)
+							return nil, resource.Category, err
+						}
+						return test.result, resource.Category, nil
+					})
 				request := httptest.NewRequest(http.MethodPost, url, strings.NewReader(test.body))
 				request.Header.Set(interfaces.HTTP_HEADER_METHOD_OVERRIDE, http.MethodGet)
 				request.Header.Set("Content-Type", "application/json")
@@ -1411,6 +1435,14 @@ func TestRestHandlerAPIResourceDataResponse(t *testing.T) {
 				}
 				recorder := httptest.NewRecorder()
 				engine.ServeHTTP(recorder, request)
+				if test.errorDetails != "" {
+					require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+					var response httperrors.BaseError
+					require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+					assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, response.ErrorCode)
+					assert.Equal(t, test.errorDetails, response.ErrorDetails)
+					return
+				}
 				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 				assert.JSONEq(t, test.expected, recorder.Body.String())
 			})

@@ -153,7 +153,7 @@ func newMCPServerForProfile(
 	b.add(toolKeySearchSchema, handleSearchSchema(knSearchService))
 	b.add(toolKeySearchInstance, handleSearchInstance(knSearchService, guide))
 
-	ontologyQuery := drivenadapters.NewOntologyQueryAccess()
+	ontologyQuery := drivenadapters.NewMCPOntologyQueryAccess()
 	b.add(toolKeyQueryObjectInstance, handleQueryObjectInstance(ontologyQuery, guide))
 
 	knQuerySubgraphService := logicsKqs.NewKnQuerySubgraphService()

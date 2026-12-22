@@ -986,7 +986,7 @@ func TestOperationAuditBKNImportRealHandler(t *testing.T) {
 			}
 			engine := gin.New()
 			engine.Use(h.OperationAudit())
-			engine.POST("/api/bkn-backend/v1/bkns", h.UploadBKN)
+			engine.POST("/api/bkn-backend/v1/bkns", h.UploadBKNByEx)
 			archive := newValidBKNTar(t)
 			if tc.invalid {
 				archive = []byte("invalid archive")

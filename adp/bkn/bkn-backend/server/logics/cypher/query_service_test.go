@@ -24,6 +24,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
@@ -32,10 +33,12 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
 
-// spanRecorder keeps the attributes set on any span started while it is the
-// global tracer provider, which is enough to read what the query span says.
+// spanRecorder keeps the attributes and the status set on any span started
+// while it is the global tracer provider, which is enough to read what the
+// query span says.
 type spanRecorder struct {
-	attrs map[string]string
+	attrs  map[string]string
+	status otelcodes.Code
 }
 
 type recordingSpan struct {
@@ -47,6 +50,10 @@ func (s recordingSpan) SetAttributes(attributes ...attribute.KeyValue) {
 	for _, kv := range attributes {
 		s.recorder.attrs[string(kv.Key)] = kv.Value.String()
 	}
+}
+
+func (s recordingSpan) SetStatus(code otelcodes.Code, _ string) {
+	s.recorder.status = code
 }
 
 type recordingTracer struct {
@@ -622,10 +629,11 @@ var queriesNamingAmount = []struct {
 		"MATCH (c:Customer) WHERE c.code = a RETURN c.name"},
 }
 
-// #1545: a compiled statement reads the column as it is, and nothing masks
-// it. A property the caller may know exists but not read in full -- masked or
-// schema -- is refused wherever the query names it, by its logical name, and
-// nothing reaches vega-backend.
+// #1545: a compiled statement reads the column as it is. A property the caller
+// may know exists but not read in full -- schema, or masked with no mask rule
+// to apply, as amount is here -- is refused wherever the query names it, by its
+// logical name, and nothing reaches vega-backend. A masked property with a
+// rule that is only returned is masked instead; see masked_projection_test.go.
 func TestQueryRefusesPropertyWithoutFullAccess(t *testing.T) {
 	for _, level := range []string{interfaces.PROPERTY_ACCESS_MASKED, interfaces.PROPERTY_ACCESS_SCHEMA} {
 		for _, tc := range queriesNamingAmount {
