@@ -2660,6 +2660,20 @@ components:
           - type: integer
           - type: 'null'
           title: Output Tokens
+        metering_state:
+          anyOf:
+          - type: string
+            enum: [confirmed, unconfirmed]
+          - type: 'null'
+          title: Metering State
+        metering_records:
+          anyOf:
+          - type: array
+            items:
+              type: object
+              additionalProperties: true
+          - type: 'null'
+          title: Metering Records
       type: object
       required:
       - client_request_id

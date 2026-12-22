@@ -497,3 +497,100 @@ def test_failed_task_persists_utf8_detail_and_survives_recovery(monkeypatch, cap
                 assert "Truncated task failure detail" in caplog.text
 
     asyncio.run(run())
+
+
+def test_planned_document_model_budget_pins_version_and_limits(monkeypatch):
+    from app.models import TaskModelBudget
+    from app.routers import tasks
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, factory, _):
+            await seed_versions(factory)
+            async with factory() as session:
+                version = await session.get(AgentVersionRow, (AGENT, 2))
+                version.f_limits = {"max_output_tokens": 32000, "timeout_s": 600}
+                await session.commit()
+            async def resolve(agent, execution):
+                assert execution["agent_version"] == 2
+                assert agent.limits.max_output_tokens == 32000
+                return TaskModelBudget(agent_version=2, model_id="model-A", model_name="resolved-default",
+                                       context_tokens=128000, max_output_tokens=32000, timeout_s=600)
+            monkeypatch.setattr(tasks, "resolve_task_model", resolve)
+            submitted = []
+            def submit(task_id, agent, inputs, *args):
+                submitted.append((agent.model, agent.limits.max_output_tokens, inputs["execution"]))
+            monkeypatch.setattr(runner, "submit_task", submit)
+            response = await client.get(f"/api/bkn-agent/v1/agents/{AGENT}/task-model-budget", headers=HEADERS)
+            assert response.status_code == 200 and response.json()["context_tokens"] == 128000
+            payload = {"agent_id": AGENT, "agent_version": 2, "message": "Extract", "planned_model": {
+                "model_id": "model-A", "context_tokens": 128000, "max_output_tokens": 12000}}
+            headers = {**HEADERS, "Idempotency-Key": "document-unit"}
+            first = await client.post("/api/bkn-agent/v1/run", headers=headers, json=payload)
+            async def changed_capacity(agent, execution):
+                return TaskModelBudget(agent_version=2, model_id="model-B", model_name="new-default",
+                                       context_tokens=64000, max_output_tokens=32000, timeout_s=600)
+            monkeypatch.setattr(tasks, "resolve_task_model", changed_capacity)
+            second = await client.post("/api/bkn-agent/v1/run", headers=headers, json=payload)
+            assert first.status_code == second.status_code == 200
+            assert first.json()["task_id"] == second.json()["task_id"]
+            assert len(submitted) == 1 and submitted[0][:2] == ("resolved-default", 12000)
+            assert submitted[0][2]["model_id"] == "model-A"
+            payload["planned_model"]["model_id"] = "different"
+            response = await client.post("/api/bkn-agent/v1/run", headers=HEADERS, json=payload)
+            assert response.status_code == 409 and len(submitted) == 1
+    asyncio.run(run())
+
+
+def test_late_metering_reconciles_original_requests_without_changing_task_outcome():
+    from app.models import TaskOut
+    from app.routers.tasks import merge_model_usage
+
+    task = TaskOut(task_id="task", agent_id="agent", status="failed", create_time=1, update_time=3,
+                   failure_detail="timeout", model_requests=[
+                       {"client_request_id": "one", "gateway_request_id": "g1", "status": "failed",
+                        "started_at": 1, "finished_at": 2, "input_tokens": 10, "output_tokens": 5},
+                       {"client_request_id": "two", "status": "running", "started_at": 2},
+                       {"client_request_id": "three", "status": "cancelled", "started_at": 2},
+                   ])
+    receipt = {"client_request_id": "two", "gateway_request_id": "g2", "finished_at": 4,
+               "metering_state": "confirmed", "input_tokens": 25, "output_tokens": 6}
+    foreign = {**receipt, "client_request_id": "foreign"}
+    for _ in range(2):
+        merge_model_usage(task, [receipt, foreign])
+        assert (task.input_tokens, task.output_tokens, task.model_calls, task.unmetered_calls) == (35, 11, 2, 1)
+        assert task.status == "failed" and task.failure_detail == "timeout" and task.update_time == 3
+        assert task.model_requests[1].gateway_request_id == "g2"
+        assert task.model_requests[2].metering_state == "unconfirmed"
+    merge_model_usage(task, [{**receipt, "client_request_id": "three", "gateway_request_id": "g3", "metering_state": "unconfirmed"}])
+    assert task.unmetered_calls == 1
+
+
+def test_tracked_request_identity_checkpoint_precedes_model_call(monkeypatch):
+    import copy
+    persisted = []
+    observed = []
+
+    async def checkpoint():
+        persisted.append(copy.deepcopy(usage))
+
+    async def generate(self, *args, **kwargs):
+        request_id = kwargs["extra_headers"]["x-bkn-model-client-request-id"]
+        assert persisted[-1]["model_requests"][0]["client_request_id"] == request_id
+        observed.append(request_id)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(ChatOpenAI, "_agenerate", generate)
+    monkeypatch.setattr(llm.evidence, "new_operation", lambda: (None, None))
+    usage = {"track_model_requests": True, "metering_task_id": "task"}
+    async def run():
+        token = llm.set_task_usage(usage)
+        checkpoint_token = llm.set_usage_checkpoint(checkpoint)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await llm.build_chat_model("m", streaming=False)._agenerate([])
+        finally:
+            llm.reset_usage_checkpoint(checkpoint_token)
+            llm.reset_task_usage(token)
+    asyncio.run(run())
+    assert observed and persisted[-1]["model_requests"][0]["status"] == "cancelled"
+    assert persisted[-1]["unmetered_calls"] == 1
