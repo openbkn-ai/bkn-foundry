@@ -12,11 +12,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/mohae/deepcopy"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
@@ -64,6 +67,34 @@ func generateDocumentID(keys []interfaces.KeyValue) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// canonicalizeTemporalKeys 生成文档 ID 前统一日期与日期时间主键的写法：驱动返回的 time.Time、
+// API 文本、按键请求和 CDC 数值指向同一行时得到同一个 ID。日期写成 YYYY-MM-DD，日期时间写成
+// 无时区的 YYYY-MM-DD HH:MM:SS[.fffffffff]。其他类型保持原值，已有 ID 不变。
+// sourceTypes 按源列名给出 CDC 逻辑类型，用于识别 Debezium 天数与时间戳单位。
+func canonicalizeTemporalKeys(keys []interfaces.KeyValue, schema []*interfaces.Property, sourceTypes map[string]string) {
+	for i := range keys {
+		j := slices.IndexFunc(schema, func(property *interfaces.Property) bool {
+			return property != nil && property.Name == keys[i].Key
+		})
+		if j < 0 {
+			continue
+		}
+		logicalType := sourceTypes[schema[j].OriginalName]
+		switch schema[j].Type {
+		case interfaces.DataType_Date:
+			keys[i].Value = normalizeBuildTemporalValue(interfaces.DataType_Date, keys[i].Value, logicalType)
+		case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+			value := keys[i].Value
+			if wallClock, ok := debeziumWallClock(value, logicalType); ok {
+				value = wallClock
+			}
+			if text, ok := common.DatetimeKeyText(value); ok {
+				keys[i].Value = text
+			}
+		}
+	}
+}
+
 func extractKeyValues(fields []string, document map[string]any) ([]interfaces.KeyValue, error) {
 	if document == nil {
 		return nil, fmt.Errorf("build document ID: document is required")
@@ -80,11 +111,11 @@ func extractKeyValues(fields []string, document map[string]any) ([]interfaces.Ke
 	return values, nil
 }
 
-// normalizeBuildDocumentFields 规范源端 JSON、日历日期与日内时间，不套用 HTTP 过滤输入的接受集。
-// sourceTypes 来自 CDC 消息 schema；缺失逻辑类型时不猜测数字的时间单位。
+// normalizeBuildDocumentFields 规范源端 JSON、日历日期、日内时间与 CDC 无时区日期时间，
+// 不套用 HTTP 过滤输入的接受集。sourceTypes 来自 CDC 消息 schema；缺失逻辑类型时不猜测数字的时间单位。
 func normalizeBuildDocumentFields(document map[string]any, properties []*interfaces.Property, sourceTypes map[string]string) error {
 	for _, property := range properties {
-		if property == nil || (property.Type != interfaces.DataType_Json && property.Type != interfaces.DataType_Time && property.Type != interfaces.DataType_Date) {
+		if property == nil {
 			continue
 		}
 		value, exists := document[property.Name]
@@ -92,16 +123,59 @@ func normalizeBuildDocumentFields(document map[string]any, properties []*interfa
 			continue
 		}
 
-		if property.Type == interfaces.DataType_Time || property.Type == interfaces.DataType_Date {
-			logicalType := sourceTypes[property.OriginalName]
+		logicalType := sourceTypes[property.OriginalName]
+		switch property.Type {
+		case interfaces.DataType_Time, interfaces.DataType_Date:
 			document[property.Name] = normalizeBuildTemporalValue(property.Type, value, logicalType)
-		} else {
+		case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+			// Debezium 以 UTC 数值传递墙上时间；按部署时区写出，与源端查询结果一致。
+			// 驱动读出的 time.Time 由 anchorWallClockDatetimes 按连接器的列类型判断。
+			if wallClock, ok := debeziumWallClock(value, logicalType); ok {
+				if err := writeWallClockDatetime(document, property.Name, wallClock); err != nil {
+					return err
+				}
+			}
+		case interfaces.DataType_Json:
 			normalized, err := normalizeJSONValue(value)
 			if err != nil {
 				return fmt.Errorf("JSON field %q: %w", property.Name, err)
 			}
 			document[property.Name] = normalized
 		}
+	}
+	return nil
+}
+
+// anchorWallClockDatetimes 把无时区源列读出的 time.Time 写成部署时区的 RFC3339，与源端查询结果一致。
+// 驱动可能以 UTC 承载无时区值（如 PostgreSQL timestamp），直接序列化会被索引当成另一个时刻。
+// isWallClock 由表连接器按原始类型判断；为 nil 时不改动文档。
+func anchorWallClockDatetimes(document map[string]any, properties []*interfaces.Property, isWallClock func(string) bool) error {
+	if isWallClock == nil {
+		return nil
+	}
+	for _, property := range properties {
+		if property == nil || (property.Type != interfaces.DataType_Datetime && property.Type != interfaces.DataType_Timestamp) ||
+			property.OriginalType == "" || !isWallClock(property.OriginalType) {
+			continue
+		}
+		if native, ok := document[property.Name].(time.Time); ok {
+			if err := writeWallClockDatetime(document, property.Name, native); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// writeWallClockDatetime 只在部署时区配置错误时失败；无法表示的日历值保留原值，由索引写入报告。
+func writeWallClockDatetime(document map[string]any, name string, wallClock time.Time) error {
+	text, err := common.FormatCalendarResult(wallClock, true)
+	if err == nil {
+		document[name] = text
+		return nil
+	}
+	if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
+		return fmt.Errorf("date-time field %q: %w", name, err)
 	}
 	return nil
 }

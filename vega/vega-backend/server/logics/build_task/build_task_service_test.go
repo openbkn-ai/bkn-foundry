@@ -26,6 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -1398,6 +1399,32 @@ func TestValidateKeys(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"id": test.want}}, got)
 			})
+		}
+	})
+	t.Run("canonicalizes datetime keys in the deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		resource := &interfaces.Resource{
+			Category:    interfaces.ResourceCategoryTable,
+			IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"booked_at"}},
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "booked_at", Type: interfaces.DataType_Datetime, OriginalType: "datetime(6)"},
+			},
+		}
+		// 无时区文本按原样取值；带时区文本先换到部署时区，再与同一时刻的写法去重。
+		got, err := ValidateKeys(resource, []map[string]any{
+			{"booked_at": "2024-01-02 03:04:05.120"},
+			{"booked_at": "2024-01-02T03:04:05.12+08:00"},
+			{"booked_at": "2024-01-01T19:04:05.12Z"},
+			{"booked_at": "2024-01-02T03:04:05"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"booked_at": "2024-01-02 03:04:05.12"}, {"booked_at": "2024-01-02 03:04:05"}}, got)
+		for _, rejected := range []any{"2024-01-02", "2024-02-30 00:00:00", json.Number("1704164645120"), true} {
+			got, err := ValidateKeys(resource, []map[string]any{{"booked_at": rejected}})
+			require.ErrorContains(t, err, `primary key field "booked_at" must be a date-time string`, "%v", rejected)
+			assert.Nil(t, got)
 		}
 	})
 	for _, test := range []struct {
