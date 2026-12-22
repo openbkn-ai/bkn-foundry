@@ -450,13 +450,23 @@ func (m *CursorSessionManager) markPageSuccess(session *interfaces.CursorSession
 	atomic.StoreInt64(&session.ExpiresAtSec, now+int64(session.KeepAliveSec))
 }
 
-// 调用方持有会话锁。换发游标会使旧游标失效，会话继续占用原配额。
-func (m *CursorSessionManager) renewResourceDataCursor(session *interfaces.CursorSession) bool {
+// 调用方持有会话锁。在同一把管理器锁内检查失效，再结束会话或换发游标。
+func (m *CursorSessionManager) completeResourceDataPage(session *interfaces.CursorSession, hasNext bool) bool {
 	m.mu.Lock()
 	if m.removeInvalidatedResourceDataCursorLocked(session) {
 		m.mu.Unlock()
 		closeCursorResources(session)
 		return false
+	}
+	if !hasNext {
+		closedSession, removed := m.removeLocked(session.ID)
+		activeSessions := len(m.sessions)
+		m.mu.Unlock()
+		if removed {
+			closeCursorResources(closedSession)
+			logger.Debugf("Cursor session closed at final page: catalog_id=%s, active_sessions=%d", closedSession.CatalogID, activeSessions)
+		}
+		return true
 	}
 	nextCursor := uuid.NewV7().String()
 	delete(m.sessions, session.ID)

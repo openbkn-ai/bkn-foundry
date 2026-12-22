@@ -395,7 +395,7 @@ func TestCursorSessionManagerMarkPageSuccess(t *testing.T) {
 	})
 }
 
-func TestCursorSessionManagerRenewResourceDataCursor(t *testing.T) {
+func TestCursorSessionManagerCompleteResourceDataPage(t *testing.T) {
 	manager := NewCursorSessionManager(4, 1)
 	owner := cursorTestAccount("account-a")
 	resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource-1"}, CatalogID: "catalog-1"}
@@ -405,9 +405,10 @@ func TestCursorSessionManagerRenewResourceDataCursor(t *testing.T) {
 
 	oldCursor := session.ID
 	session.Lock()
-	manager.renewResourceDataCursor(session)
+	completed := manager.completeResourceDataPage(session, true)
 	session.Unlock()
 
+	require.True(t, completed)
 	assert.NotEqual(t, oldCursor, session.ID)
 	manager.Remove(oldCursor)
 	_, err = manager.createResourceData(owner, resource, nil, params)

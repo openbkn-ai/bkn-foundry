@@ -188,8 +188,17 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 		})
 	}
 
-	for _, change := range []string{"permission denied", "source revision changed"} {
-		t.Run("in-flight source snapshot with "+change, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		permissionDenied bool
+		hasMore          bool
+	}{
+		{name: "permission denied on intermediate page", permissionDenied: true, hasMore: true},
+		{name: "permission denied on final page", permissionDenied: true},
+		{name: "source revision changed on intermediate page", hasMore: true},
+		{name: "source revision changed on final page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			source := &interfaces.Resource{
 				EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset,
 			}
@@ -202,7 +211,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 					Entries: []map[string]any{{"id": 1}}, HasMore: true,
 				}, nil),
 				stream.EXPECT().ReadPage(ctx, 1).DoAndReturn(func(context.Context, int) (*interfaces.QueryPage, error) {
-					if change == "permission denied" {
+					if tc.permissionDenied {
 						InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusForbidden})
 					} else {
 						changed := *source
@@ -212,7 +221,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 						assert.Nil(t, page)
 					}
 					assert.False(t, closed)
-					return &interfaces.QueryPage{Entries: []map[string]any{{"id": 2}}, HasMore: true}, nil
+					return &interfaces.QueryPage{Entries: []map[string]any{{"id": 2}}, HasMore: tc.hasMore}, nil
 				}),
 				stream.EXPECT().Close().DoAndReturn(func() error {
 					closed = true

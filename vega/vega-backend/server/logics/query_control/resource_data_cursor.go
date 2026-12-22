@@ -207,26 +207,26 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 			return nil, err
 		}
 	}
-	if !hasNext {
-		sharedCursorSessions.Finish(session.ID)
-		page.Paging = &interfaces.PagingResponse{}
-		return page, nil
+	if hasNext {
+		if session.ReadSession == nil && usesLookahead {
+			page.Entries = entries[:session.PageLimit]
+			pageAdvance = len(page.Entries)
+		}
+		if session.ReadSession == nil {
+			session.PageOffset += pageAdvance
+		}
+		if len(page.SearchAfter) > 0 {
+			session.SearchAfter = append([]any(nil), page.SearchAfter...)
+		}
 	}
-	if session.ReadSession == nil && usesLookahead {
-		entries = entries[:session.PageLimit]
-		pageAdvance = len(entries)
-	}
-	page.Entries = entries
-	if session.ReadSession == nil {
-		session.PageOffset += pageAdvance
-	}
-	if len(page.SearchAfter) > 0 {
-		session.SearchAfter = append([]any(nil), page.SearchAfter...)
-	}
-	if !sharedCursorSessions.renewResourceDataCursor(session) {
+	if !sharedCursorSessions.completeResourceDataPage(session, hasNext) {
 		return nil, CursorNotFoundError(ctx)
 	}
-	page.Paging = cursorPagingResponse(session)
+	if hasNext {
+		page.Paging = cursorPagingResponse(session)
+	} else {
+		page.Paging = &interfaces.PagingResponse{}
+	}
 	return page, nil
 }
 

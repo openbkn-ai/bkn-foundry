@@ -99,7 +99,8 @@ paths:
         续页返回的记录少于预期，或还有下一页但索引未返回排序值时，返回 400，提示在排序末尾加上唯一字段后重新查询。
         PIT 失效时返回 404，需重新发起查询。
         Dataset 来源的衍生视图在续页时检查授权、资源与来源绑定。检查发现不兼容变化时，
-        结束游标并释放 PIT。已有请求正在读取时，读取结束后释放 PIT，并停止换发游标。
+        结束游标并释放 PIT。若已在取页期间登记失效，正在读取的请求在本次读取结束后释放 PIT，
+        返回 404 并丢弃本页结果。该规则也适用于末页，客户端需从首屏重新查询。
         本地索引精确查询值超过 keyword `ignore_above` 时，返回 HTTP 400
         `VegaBackend.Resource.QueryValueExceedsKeywordLimit`。`metadata.field` 为请求字段名，
         `metadata.limit` 为正整数长度上限，单位为 UTF-16 code units。
