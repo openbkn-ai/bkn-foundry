@@ -19,7 +19,7 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query/query_error"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_error"
 )
 
 type pendingEmbedding struct {

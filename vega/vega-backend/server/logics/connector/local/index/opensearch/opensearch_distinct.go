@@ -66,14 +66,18 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	sources := make([]any, 0, len(params.GroupBy)+1)
 	groupFields := make(map[string]bool, len(params.GroupBy))
 	for i, group := range params.GroupBy {
-		if group.Property == alias {
+		name := group.OutputName()
+		if groupFields[name] {
+			return nil, interfaces.NewConditionBuildError("duplicate group_by field %q", name)
+		}
+		if name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
 		groupField, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
-		groupFields[group.Property] = true
+		groupFields[name] = true
 		definition := map[string]any{
 			"field":          groupField,
 			"missing_bucket": true,
@@ -226,7 +230,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 						case json.Number:
 							value = json.Number(strings.Clone(string(key)))
 						}
-						group.row[cfg.Property] = value
+						group.row[cfg.OutputName()] = value
 					}
 					groups[string(encoded)] = group
 				}
@@ -305,7 +309,8 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 			}
 		}
 		for _, group := range params.GroupBy {
-			if comparison := compareAggregationValues(rows[i][group.Property], rows[j][group.Property]); comparison != 0 {
+			name := group.OutputName()
+			if comparison := compareAggregationValues(rows[i][name], rows[j][name]); comparison != 0 {
 				return comparison < 0
 			}
 		}
