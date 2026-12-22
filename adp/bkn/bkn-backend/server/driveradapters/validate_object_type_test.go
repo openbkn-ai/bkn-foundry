@@ -113,6 +113,30 @@ func Test_ValidateObjectType(t *testing.T) {
 			So(err, ShouldNotBeNil)
 		})
 
+		Convey("Primary keys accept date, datetime, and timestamp but not time\n", func() {
+			newObjectType := func(keyType string) *interfaces.ObjectType {
+				return &interfaces.ObjectType{
+					ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{
+						OTID:   "ot1",
+						OTName: "object1",
+						DataProperties: []*interfaces.DataProperty{
+							{Name: "trade_date", Type: keyType, DisplayName: "trade_date"},
+						},
+						PrimaryKeys: []string{"trade_date"},
+						DisplayKey:  "trade_date",
+					},
+				}
+			}
+			for _, keyType := range []string{"date", "datetime", "timestamp"} {
+				So(ValidateObjectType(ctx, newObjectType(keyType), true), ShouldBeNil)
+			}
+
+			err := ValidateObjectType(ctx, newObjectType("time"), true)
+			So(err, ShouldNotBeNil)
+			httpErr := err.(*httperrors.HTTPError)
+			So(httpErr.ErrorCode, ShouldEqual, berrors.BknBackend_ObjectType_InvalidParameter)
+		})
+
 		Convey("Failed with empty display key\n", func() {
 			ot := &interfaces.ObjectType{
 				ObjectTypeWithKeyField: interfaces.ObjectTypeWithKeyField{

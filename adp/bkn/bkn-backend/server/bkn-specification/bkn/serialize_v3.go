@@ -8,6 +8,7 @@ package bkn
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -98,21 +99,51 @@ func writeDefinitionFrontmatter(sb *strings.Builder, opts serializeOptions, typ,
 		return
 	}
 	_, _ = fmt.Fprintf(sb, "---\n")
-	_, _ = fmt.Fprintf(sb, "type: %s\n", typ)
-	_, _ = fmt.Fprintf(sb, "id: %s\n", id)
-	_, _ = fmt.Fprintf(sb, "name: %s\n", name)
-	_, _ = fmt.Fprintf(sb, "tags: [%s]\n", strings.Join(tags, ", "))
+	writeFieldsV2(sb, scalarField("type", typ), scalarField("id", id), scalarField("name", name), listField("tags", tags))
 	for _, field := range extra {
-		if !field.legacy || field.value == nil {
-			continue
+		if field.legacy && field.value != nil {
+			writeFieldsV2(sb, field)
 		}
-		items := make([]string, 0, len(field.value.Content))
-		for _, item := range field.value.Content {
-			items = append(items, item.Value)
-		}
-		_, _ = fmt.Fprintf(sb, "%s: [%s]\n", field.key, strings.Join(items, ", "))
 	}
 	_, _ = fmt.Fprintf(sb, "---\n\n")
+}
+
+// writeFieldsV2 writes 2.x frontmatter fields. A value is written bare, as it always was, unless the
+// 2.x reader would not get the same value back ("订单: 明细", 001, "a #b"); then the encoder quotes it.
+func writeFieldsV2(sb *strings.Builder, fields ...frontmatterField) {
+	for _, field := range fields {
+		line := bareFieldV2(field)
+		if !readsBackV2(line, field) {
+			line = encodeYAML(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{strNode(field.key), field.value}})
+		}
+		sb.WriteString(line)
+	}
+}
+
+func bareFieldV2(field frontmatterField) string {
+	if field.value.Kind == yaml.SequenceNode {
+		return fmt.Sprintf("%s: [%s]\n", field.key, strings.Join(nodeValues(field.value), ", "))
+	}
+	return fmt.Sprintf("%s: %s\n", field.key, field.value.Value)
+}
+
+func readsBackV2(line string, field frontmatterField) bool {
+	var fm map[string]any
+	if err := yaml.Unmarshal([]byte(line), &fm); err != nil || len(fm) != 1 {
+		return false
+	}
+	if field.value.Kind == yaml.SequenceNode {
+		return slices.Equal(strSliceVal(fm, field.key), nodeValues(field.value))
+	}
+	return strVal(fm, field.key) == field.value.Value
+}
+
+func nodeValues(list *yaml.Node) []string {
+	values := make([]string, 0, len(list.Content))
+	for _, item := range list.Content {
+		values = append(values, item.Value)
+	}
+	return values
 }
 
 func encodeYAML(node *yaml.Node) string {

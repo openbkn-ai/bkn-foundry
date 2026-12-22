@@ -152,7 +152,7 @@ func TestGetKafkaKeyValuesUsesConfiguredDocumentIDFields(t *testing.T) {
 	values, err := getKafkaKeyValues([]string{"id", "payload"}, map[string]any{
 		"id":      1,
 		"payload": map[string]any{"region": "cn"},
-	}, []*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "payload", OriginalName: "payload"}})
+	}, []*interfaces.Property{{Name: "id", OriginalName: "id"}, {Name: "payload", OriginalName: "payload"}}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []interfaces.KeyValue{
@@ -246,9 +246,46 @@ func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
 			updated := map[string]any{"id": 3, "source_time": json.Number("43200123456"), "source_label": "updated"}
 			require.NoError(t, worker.handleUpdateOperation(t.Context(), map[string]any{"id": 2}, updated,
 				"index", task, &embeddingPipeline{}, schema, eventSchema))
-			require.NoError(t, worker.handleDeleteOperation(t.Context(), map[string]any{"id": 3}, "index", task, schema))
+			require.NoError(t, worker.handleDeleteOperation(t.Context(), map[string]any{"id": 3}, "index", task, schema, eventSchema))
 		})
 	}
+}
+
+func TestStreamingBuildWritesDateKeysAsBatchDocumentIDs(t *testing.T) {
+	lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+	worker := &streamingBuildWorker{lim: lim}
+	task := &interfaces.BuildTask{IndexConfig: &interfaces.BuildTaskIndexConfig{
+		IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"trade_day"}},
+	}}
+	schema := []*interfaces.Property{
+		{Name: "trade_day", OriginalName: "day", Type: interfaces.DataType_Date},
+		{Name: "close", OriginalName: "close", Type: interfaces.DataType_String},
+	}
+	var eventSchema map[string]any
+	require.NoError(t, jsoncodec.Unmarshal([]byte(`{"fields":[{"field":"after","fields":[
+		{"field":"day","name":"io.debezium.time.Date"}
+	]}]}`), &eventSchema))
+	// 19723 and 19724 are Debezium epoch days for 2024-01-01 and 2024-01-02.
+	firstID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}})
+	require.NoError(t, err)
+	secondID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-02"}})
+	require.NoError(t, err)
+	gomock.InOrder(
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: firstID, Document: map[string]any{
+			"trade_day": "2024-01-01", "close": "10.5",
+		}}}).DoAndReturn(successfulIndexDocuments),
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: secondID, Document: map[string]any{
+			"trade_day": "2024-01-02", "close": "11",
+		}}}).DoAndReturn(successfulIndexDocuments),
+		lim.EXPECT().DeleteDocument(gomock.Any(), "index", firstID).Return(nil),
+		lim.EXPECT().DeleteDocument(gomock.Any(), "index", secondID).Return(nil),
+	)
+
+	require.NoError(t, worker.handleCreateOperation(t.Context(), map[string]any{"day": json.Number("19723")},
+		map[string]any{"day": json.Number("19723"), "close": "10.5"}, "index", task, &embeddingPipeline{}, schema, eventSchema))
+	require.NoError(t, worker.handleUpdateOperation(t.Context(), map[string]any{"day": json.Number("19723")},
+		map[string]any{"day": json.Number("19724"), "close": "11"}, "index", task, &embeddingPipeline{}, schema, eventSchema))
+	require.NoError(t, worker.handleDeleteOperation(t.Context(), map[string]any{"day": json.Number("19724")}, "index", task, schema, eventSchema))
 }
 
 func TestHandleUpdateOperationWritesReplacementBeforeDeletingOldDocument(t *testing.T) {
