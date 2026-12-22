@@ -31,12 +31,14 @@ var (
 		"update_time": "f_update_time",
 	}
 
-	// Primary key property types can only be integer, unsigned integer, string, or text.
+	// Primary key property types can only be integer, unsigned integer, string, text, or date.
+	// A date has one calendar reading in any time zone; datetime and timestamp do not.
 	ValidPrimaryKeyTypes = map[string]bool{
 		data_type.DATATYPE_INTEGER:          true,
 		data_type.DATATYPE_UNSIGNED_INTEGER: true,
 		data_type.DATATYPE_STRING:           true,
 		data_type.DATATYPE_TEXT:             true,
+		data_type.DATATYPE_DATE:             true,
 	}
 
 	// Display property types support integer, unsigned integer, float, decimal, string, text, date, timestamp, time, datetime, and boolean.

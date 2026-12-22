@@ -429,7 +429,7 @@ Incremental Key: updated_at
 | `float` | | ✓ | |
 | `decimal` | | ✓ | |
 | `boolean` | | ✓ | |
-| `date` | | ✓ | |
+| `date` | ✓ | ✓ | |
 | `time` | | ✓ | |
 | `datetime` | | ✓ | ✓ |
 | `timestamp` | | ✓ | ✓ |

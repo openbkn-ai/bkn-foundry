@@ -86,7 +86,7 @@ func normType(s string) string {
 }
 
 var validPrimaryKeyTypes = map[string]bool{
-	"integer": true, "unsigned integer": true, "string": true, "text": true,
+	"integer": true, "unsigned integer": true, "string": true, "text": true, "date": true,
 }
 
 var validDisplayKeyTypes = map[string]bool{
@@ -562,7 +562,7 @@ func validateObjectTypeDeep(result *ValidationResult, table string, ot *BknObjec
 			nt := normType(prop.Type)
 			if !validPrimaryKeyTypes[nt] {
 				appendError(result, table, "primary_keys", "invalid_object_type",
-					fmt.Sprintf("primary key %q type %q must be integer, unsigned integer, string, or text", pk, prop.Type))
+					fmt.Sprintf("primary key %q type %q must be integer, unsigned integer, string, text, or date", pk, prop.Type))
 			}
 		}
 	}

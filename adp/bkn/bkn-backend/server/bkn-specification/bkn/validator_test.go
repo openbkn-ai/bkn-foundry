@@ -256,6 +256,19 @@ func TestValidateNetwork_RejectsRemovedMetricLogicProperty(t *testing.T) {
 	assert.Contains(t, fmt.Sprintf("%+v", res.Errors), "data_source.type must be cypher")
 }
 
+func TestValidateNetwork_PrimaryKeyTypes(t *testing.T) {
+	for keyType, ok := range map[string]bool{"date": true, "Date": true, "datetime": false, "timestamp": false, "float": false} {
+		t.Run(keyType, func(t *testing.T) {
+			net := networkWithLogicSource("cypher", &ResourceInfo{
+				Type: "cypher", Statement: "MATCH (n:x {k: $id}) RETURN count(n)",
+			})
+			net.ObjectTypes[0].DataProperties[0].Type = keyType
+			res := ValidateNetwork(net)
+			assert.Equal(t, ok, !strings.Contains(fmt.Sprintf("%+v", res.Errors), `primary key "k" type`), "%+v", res.Errors)
+		})
+	}
+}
+
 // networkWithLogicSource builds a minimal valid network whose only logic property carries src.
 func networkWithLogicSource(propType string, src *ResourceInfo) *BknNetwork {
 	return &BknNetwork{
