@@ -283,12 +283,12 @@
       "id": "graph_analysis",
       "name": "图分析",
       "_source": "workshop (openbkn-ee)",
-      "_note": "图探索分析画布的授权根，只做到分析级。分析的卡片查询仍以用户身份经平台校验知识网络权限。",
+      "_note": "图探索分析画布与已保存的图探索画布的授权根，只做到单个分析或画布。其中的数据查询仍以用户身份经平台校验知识网络权限，分享不授予数据权限。",
       "operations": [
-        {"id": "view", "name": "查看", "description": "查看分析的卡片、连线、页面与 AI 对话。"},
-        {"id": "modify", "name": "修改", "description": "修改分析的卡片、连线、页面，并向 AI 提问；需要同时具有查看分析权限。", "requires": ["view"]},
-        {"id": "delete", "name": "删除", "description": "删除分析；需要同时具有修改分析权限。", "requires": ["modify"]},
-        {"id": "authorize", "name": "授权", "description": "配置分析的访问权限；需要同时具有查看分析权限。", "requires": ["view"]}
+        {"id": "view", "name": "查看", "description": "查看分析的卡片、连线、页面与 AI 对话，或打开图探索画布；其中的数据仍按知识网络权限显示。"},
+        {"id": "modify", "name": "修改", "description": "修改分析的卡片、连线、页面，并向 AI 提问，或修改图探索画布；需要同时具有查看权限。", "requires": ["view"]},
+        {"id": "delete", "name": "删除", "description": "删除分析或图探索画布；需要同时具有修改权限。", "requires": ["modify"]},
+        {"id": "authorize", "name": "授权", "description": "配置分析或图探索画布的访问权限；需要同时具有查看权限。", "requires": ["view"]}
       ]
     },
     {
