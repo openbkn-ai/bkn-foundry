@@ -1234,6 +1234,40 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 	}
 }
 
+func TestPrepareKeyIndexChanges(t *testing.T) {
+	t.Run("matches date keys across request and source spellings", func(t *testing.T) {
+		resource := workerTestResource()
+		resource.SchemaDefinition = []*interfaces.Property{
+			{Name: "trade_day", Type: interfaces.DataType_Date},
+			{Name: "close", Type: interfaces.DataType_String},
+		}
+		resource.IndexConfig.PrimaryKeyFields = []string{"trade_day"}
+		resource.IndexConfig.IncrementalFields = nil
+		keys := []map[string]any{
+			{"trade_day": "2024-01-01"},
+			// ValidateKeys turns an RFC3339 request into a time value.
+			{"trade_day": time.Date(2024, 1, 2, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))},
+		}
+		fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
+		params, requested, err := buildKeyReadParams(t.Context(), resource, keys, fieldMap)
+		require.NoError(t, err)
+		require.Len(t, params.FilterCondCfg.SubConds, 2)
+		assert.Equal(t, "2024-01-01", params.FilterCondCfg.SubConds[0].Value)
+		assert.Equal(t, "2024-01-02", params.FilterCondCfg.SubConds[1].Value)
+
+		source := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("server", -5*3600))
+		documents, missing, err := prepareKeyIndexChanges(resource, requested, []map[string]any{{"trade_day": source, "close": "10.5"}})
+		require.NoError(t, err)
+
+		foundID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}})
+		require.NoError(t, err)
+		missingID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-02"}})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]map[string]any{foundID: {"trade_day": "2024-01-01", "close": "10.5"}}, documents)
+		assert.Equal(t, []string{missingID}, missing)
+	})
+}
+
 func TestBatchBuildWorkerKeysFailsWithoutTableReadSession(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tasks := vmock.NewMockBuildTaskService(ctrl)

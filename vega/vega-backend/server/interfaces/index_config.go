@@ -14,11 +14,13 @@ import (
 )
 
 // PRIMARY_KEY_TYPES are scalar types whose values have a stable document-ID
-// representation across the supported table connectors.
+// representation across the supported table connectors. Dates qualify because
+// document IDs write them as YYYY-MM-DD; datetimes depend on a time zone.
 var PRIMARY_KEY_TYPES = map[string]struct{}{
 	DataType_Integer:         {},
 	DataType_UnsignedInteger: {},
 	DataType_String:          {},
+	DataType_Date:            {},
 }
 
 // INCREMENTAL_FIELD_TYPES are scalar types supported by batch keyset sorting,

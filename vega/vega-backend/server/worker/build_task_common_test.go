@@ -118,6 +118,55 @@ func TestGenerateDocumentID(t *testing.T) {
 	require.ErrorContains(t, err, `build key field "id" is missing`)
 }
 
+func TestCanonicalizeDateKeys(t *testing.T) {
+	schema := []*interfaces.Property{
+		{Name: "trade_day", OriginalName: "source_day", Type: interfaces.DataType_Date},
+		{Name: "booked_at", OriginalName: "booked_at", Type: interfaces.DataType_Datetime},
+		{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer},
+	}
+	dateID := func(t *testing.T, value any, sourceTypes map[string]string) string {
+		t.Helper()
+		keys := []interfaces.KeyValue{{Key: "trade_day", Value: value}, {Key: "id", Value: int64(7)}}
+		canonicalizeDateKeys(keys, schema, sourceTypes)
+		id, err := generateDocumentID(keys)
+		require.NoError(t, err)
+		return id
+	}
+
+	t.Run("one calendar day gives one document ID from every source", func(t *testing.T) {
+		want, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}, {Key: "id", Value: int64(7)}})
+		require.NoError(t, err)
+		for name, tc := range map[string]struct {
+			value       any
+			sourceTypes map[string]string
+		}{
+			"API or request text": {value: "2024-01-01"},
+			"driver value":        {value: time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))},
+			"checkpoint RFC3339":  {value: "2024-01-01T00:00:00+08:00"},
+			"driver bytes":        {value: []byte("2024-01-01")},
+			"Debezium epoch days": {value: json.Number("19723"), sourceTypes: map[string]string{"source_day": "io.debezium.time.Date"}},
+			"Kafka Connect date":  {value: 19723, sourceTypes: map[string]string{"source_day": "org.apache.kafka.connect.data.Date"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				assert.Equal(t, want, dateID(t, tc.value, tc.sourceTypes))
+			})
+		}
+	})
+
+	t.Run("other key types keep their existing document IDs", func(t *testing.T) {
+		instant := time.Date(2024, 1, 1, 8, 30, 0, 0, time.UTC)
+		keys := []interfaces.KeyValue{{Key: "booked_at", Value: instant}, {Key: "id", Value: int64(7)}, {Key: "unknown", Value: "2024-01-01T00:00:00Z"}}
+		canonicalizeDateKeys(keys, schema, nil)
+		assert.Equal(t, []interfaces.KeyValue{{Key: "booked_at", Value: instant}, {Key: "id", Value: int64(7)}, {Key: "unknown", Value: "2024-01-01T00:00:00Z"}}, keys)
+	})
+
+	t.Run("day numbers without a CDC date type are not guessed", func(t *testing.T) {
+		keys := []interfaces.KeyValue{{Key: "trade_day", Value: json.Number("19723")}}
+		canonicalizeDateKeys(keys, schema, nil)
+		assert.Equal(t, json.Number("19723"), keys[0].Value)
+	})
+}
+
 func TestNormalizeBuildDocumentFields(t *testing.T) {
 	t.Run("calendar dates keep source days and durations remain source values", func(t *testing.T) {
 		native := time.Date(2026, 10, 19, 0, 0, 0, 0, time.FixedZone("test", 8*3600))

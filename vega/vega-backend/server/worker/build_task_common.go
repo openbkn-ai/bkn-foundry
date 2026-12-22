@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mohae/deepcopy"
@@ -62,6 +63,20 @@ func generateDocumentID(keys []interfaces.KeyValue) (string, error) {
 	}
 	sum := sha256.Sum256(serialized)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// canonicalizeDateKeys 生成文档 ID 前把日期主键写成 YYYY-MM-DD：驱动返回的 time.Time、
+// API 文本、按键请求和 CDC 天数指向同一行时得到同一个 ID。其他类型保持原值，已有 ID 不变。
+// sourceTypes 按源列名给出 CDC 逻辑类型，用于识别 Debezium 天数。
+func canonicalizeDateKeys(keys []interfaces.KeyValue, schema []*interfaces.Property, sourceTypes map[string]string) {
+	for i := range keys {
+		j := slices.IndexFunc(schema, func(property *interfaces.Property) bool {
+			return property != nil && property.Name == keys[i].Key
+		})
+		if j >= 0 && schema[j].Type == interfaces.DataType_Date {
+			keys[i].Value = normalizeBuildTemporalValue(interfaces.DataType_Date, keys[i].Value, sourceTypes[schema[j].OriginalName])
+		}
+	}
 }
 
 func extractKeyValues(fields []string, document map[string]any) ([]interfaces.KeyValue, error) {

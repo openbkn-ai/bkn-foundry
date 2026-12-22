@@ -1675,6 +1675,7 @@ components:
           description: |
             Required for full and incremental builds. The fields must identify a unique source row. For tables, fields absent from incremental_fields are appended to the internal batch cursor.
             Decimal table fields with a positive precision and a nonpositive scale are eligible. Their key values use the signed 64-bit integer representation.
+            Date fields are eligible and identify documents by their YYYY-MM-DD calendar day. Datetime and timestamp fields are not eligible because their reading depends on a time zone.
           type: array
           items:
             type: string

@@ -714,6 +714,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 						return err
 					}
 				}
+				canonicalizeDateKeys(keyValues, resource.SchemaDefinition, nil)
 				docID, err := generateDocumentID(keyValues)
 				if err != nil {
 					return err
@@ -936,6 +937,7 @@ func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
 		if err != nil {
 			return nil, nil, err
 		}
+		canonicalizeDateKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, err
@@ -990,6 +992,7 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if err != nil {
 			return nil, nil, errors.New("source row is missing its primary key")
 		}
+		canonicalizeDateKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, errors.New("could not encode source primary key")

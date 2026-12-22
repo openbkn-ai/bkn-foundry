@@ -475,6 +475,24 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 		require.Contains(t, httpErr.ErrorDetails, `unsupported type "text"`)
 	})
 
+	t.Run("allows date primary keys but not datetime or timestamp", func(t *testing.T) {
+		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+			{Name: "trade_day", Type: interfaces.DataType_Date},
+			{Name: "booked_at", Type: interfaces.DataType_Datetime},
+			{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+		}}
+		require.NoError(t, ValidateIndexConfigKeyFields(context.Background(), resource, &interfaces.ResourceIndexConfig{
+			PrimaryKeyFields: []string{"trade_day"},
+		}))
+		for field, fieldType := range map[string]string{"booked_at": "datetime", "updated_at": "timestamp"} {
+			err := ValidateIndexConfigKeyFields(context.Background(), resource, &interfaces.ResourceIndexConfig{
+				PrimaryKeyFields: []string{field},
+			})
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields)
+			assert.Contains(t, httpErr.ErrorDetails, fmt.Sprintf("unsupported type %q", fieldType))
+		}
+	})
+
 	t.Run("rejects duplicate primary keys and unsupported incremental types", func(t *testing.T) {
 		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields: []string{"id", "id"},
