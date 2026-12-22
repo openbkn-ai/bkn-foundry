@@ -15,7 +15,7 @@ from app.auth import Account, Delegation
 from app.commons import locale
 from app.config import config
 from app.errors import err
-from app.extension import enterprise, professional
+from app.extension import PROJECT_CHAT_AGENT_ID, enterprise, professional
 
 
 async def _post(url: str, **kwargs) -> dict:
@@ -227,6 +227,7 @@ EDITION_RESERVED_AGENT_IDS = (
     "bkn-project-concept-extraction",
     "bkn-project-document-extraction",
     "bkn-project-document-ask",
+    PROJECT_CHAT_AGENT_ID,
 )
 
 # Every built-in Agent id, core first. The protections and the System Admin

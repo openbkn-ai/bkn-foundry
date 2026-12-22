@@ -421,8 +421,32 @@ ResponseFormat = Annotated[Optional[dict[str, Any]], AfterValidator(_check_json_
 class ExecutionScope(BaseModel):
     # A field this version does not know (sent by a newer page) is ignored and not
     # stored, so the request runs and its retries still match.
-    model_config = {"extra": "ignore"}
-    kn_id: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)
+    model_config = {
+        "extra": "ignore",
+        "json_schema_extra": {
+            "oneOf": [
+                {"required": ["kn_id"], "properties": {"kn_id": {"type": "string"}, "project_id": {"type": "null"}}},
+                {"required": ["project_id"], "properties": {"project_id": {"type": "string"}}, "not": {"required": ["kn_id"]}},
+            ]
+        },
+    }
+    kn_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
+    project_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _project_scope_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("project_id") is not None:
+            if set(value) != {"project_id"}:
+                raise ValueError("a project scope contains only project_id")
+        return value
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        if (self.kn_id is None) == (self.project_id is None):
+            raise ValueError("exactly one execution scope is required")
+        return self
+
     # Analysis is inference over backend-collected evidence, never a tool runner.
     purpose: Optional[Literal["eval_root_cause"]] = Field(
         default=None,
@@ -486,6 +510,7 @@ class ExecutionRequest(BaseModel):
         ),
     )
     context: ExecutionScope
+    turn_context: Optional[dict[str, Any]] = None
 
 
 class AgentSetting(BaseModel):
