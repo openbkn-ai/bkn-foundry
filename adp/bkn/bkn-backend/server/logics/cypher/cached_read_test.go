@@ -18,6 +18,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -244,12 +245,14 @@ func TestTableSourcesCoverSubplansAndBackingTables(t *testing.T) {
 		dataProperty("seq", "f_seq"))
 	customer.IncrementalKey = "seq"
 	schema := &Schema{objectTypesByID: map[string]*interfaces.ObjectType{"ot_customer": customer}}
-	known := PlanTable{ResourceID: "res_customer", ObjectTypeID: "ot_customer"}
+	known := PlanTable{ResourceID: "res_customer", ObjectTypeID: "ot_customer", PermissionFilter: &PlanRelationMembership{
+		Scope: relationfilter.Filter{Stages: []relationfilter.Stage{{ResourceID: "res_scope"}}},
+	}}
 	backing := PlanTable{ResourceID: "res_link", ObjectTypeID: "ot_customer", Backing: true}
 	plan := &Plan{Tables: []PlanTable{known}, Union: &PlanUnion{Parts: []*Plan{{Tables: []PlanTable{backing}}}}}
 
 	assert.Equal(t, []resultcache.Source{
-		{ResourceID: "res_customer", Field: "f_seq", Type: "string"}, {ResourceID: "res_link"},
+		{ResourceID: "res_customer", Field: "f_seq", Type: "string"}, {ResourceID: "res_scope"}, {ResourceID: "res_link"},
 	}, tableSources(plan, schema))
 }
 

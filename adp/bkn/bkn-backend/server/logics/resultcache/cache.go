@@ -149,7 +149,9 @@ func (r *read[T]) answer(ctx context.Context) (*T, string, error) {
 		return bypass(outcomeNoStore)
 	}
 	body, err := json.Marshal(r.request.Body)
-	if err != nil || usesClock.Match(body) {
+	// Relation membership depends on other resources that are not included in
+	// the fingerprints of a single-resource read. Always resolve it afresh.
+	if err != nil || usesClock.Match(body) || bytes.Contains(body, []byte(`"operation":"relation_in"`)) {
 		return bypass(outcomeVolatile)
 	}
 	identity := digest(r.request.Identity)
