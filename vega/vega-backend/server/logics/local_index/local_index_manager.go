@@ -492,6 +492,12 @@ func (lim *localIndexManager) validateQueryFields(resource *interfaces.Resource,
 			if alias != "" && (sort.Field == alias || sort.Field == "__value") {
 				continue
 			}
+			// 分组的结果别名由连接器用于排序，实际分组字段在下方校验。
+			if slices.ContainsFunc(params.GroupBy, func(group *interfaces.GroupByItem) bool {
+				return group != nil && group.ResultAlias != "" && group.ResultAlias == sort.Field
+			}) {
+				continue
+			}
 			fields = append(fields, sort.Field)
 		}
 	}

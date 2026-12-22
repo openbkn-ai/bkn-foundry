@@ -2,7 +2,7 @@
 //
 // Licensed under the Apache License, Version 2.0.
 
-package query
+package query_control
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestOpenResourceTableCursor(t *testing.T) {
@@ -45,7 +46,7 @@ func TestOpenResourceTableCursor(t *testing.T) {
 			connector.EXPECT().Close(gomock.Any()).Return(nil),
 		)
 		require.NoError(t, OpenResourceTableCursor(t.Context(), session, connector, reader, resource, params))
-		defer closeSQLCursorResources(session)
+		defer closeCursorResources(session)
 		assert.Zero(t, params.Timeout)
 		page, err := ReadResourceCursorPage(t.Context(), session)
 		require.NoError(t, err)
@@ -77,7 +78,7 @@ func TestOpenResourceTableCursor(t *testing.T) {
 			connector.EXPECT().Close(gomock.Any()).Return(nil),
 		)
 		require.NoError(t, OpenResourceTableCursor(ctx, session, connector, reader, resource, params))
-		defer closeSQLCursorResources(session)
+		defer closeCursorResources(session)
 		page, err := ReadResourceCursorPage(ctx, session)
 		require.NoError(t, err)
 		assert.Nil(t, page.TotalCount)
@@ -86,10 +87,10 @@ func TestOpenResourceTableCursor(t *testing.T) {
 }
 
 func TestIsStructuredResourceCursor(t *testing.T) {
-	previousManager := rawQueryCursorSessions
-	manager := newCursorSessionManager(10, 9)
-	rawQueryCursorSessions = manager
-	t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+	previousManager := sharedCursorSessions
+	manager := NewCursorSessionManager(10, 9)
+	sharedCursorSessions = manager
+	t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 	ctx := cursorTestContext(t.Context(), "account-1")
 	view := &interfaces.Resource{
@@ -98,7 +99,7 @@ func TestIsStructuredResourceCursor(t *testing.T) {
 		CatalogID:      "catalog-1",
 	}
 	owner := cursorTestAccount("account-1")
-	structured, err := manager.createResourceData(owner, view,
+	structured, err := manager.createResourceData(owner, view, nil,
 		&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
 	require.NoError(t, err)
 	sql, err := manager.create(owner, view.CatalogID, []string{view.ID}, 1, 0, 60)
@@ -130,11 +131,139 @@ func TestIsStructuredResourceCursor(t *testing.T) {
 	}
 }
 
+func TestInvalidateBoundResourceDataCursor(t *testing.T) {
+	previousManager := sharedCursorSessions
+	manager := NewCursorSessionManager(10, 9)
+	sharedCursorSessions = manager
+	t.Cleanup(func() { sharedCursorSessions = previousManager })
+
+	owner := cursorTestAccount("owner")
+	ctx := cursorTestContext(t.Context(), owner.ID)
+	view := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "view"}, Category: interfaces.ResourceCategoryLogicalView,
+	}
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		resourceID string
+		status     int
+		unbound    bool
+		noReader   bool
+		wantClosed bool
+	}{
+		{name: "forbidden", ctx: ctx, resourceID: view.ID, status: http.StatusForbidden, wantClosed: true},
+		{name: "missing", ctx: ctx, resourceID: view.ID, status: http.StatusNotFound, wantClosed: true},
+		{name: "no longer queryable", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, wantClosed: true},
+		{name: "wrong owner", ctx: cursorTestContext(t.Context(), "other"), resourceID: view.ID, status: http.StatusForbidden},
+		{name: "wrong resource", ctx: ctx, resourceID: "other-view", status: http.StatusNotFound},
+		{name: "transient failure", ctx: ctx, resourceID: view.ID, status: http.StatusServiceUnavailable},
+		{name: "direct cursor", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, unbound: true},
+		{name: "without retained session", ctx: ctx, resourceID: view.ID, status: http.StatusConflict, noReader: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var source *interfaces.Resource
+			if !tc.unbound {
+				source = &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}}
+			}
+			session, err := manager.createResourceData(owner, view, source,
+				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
+			require.NoError(t, err)
+			session.Lock()
+			closed := false
+			if !tc.noReader {
+				stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
+				stream.EXPECT().Close().DoAndReturn(func() error {
+					closed = true
+					return nil
+				})
+				session.ReadSession = stream
+			}
+			session.Unlock()
+			t.Cleanup(func() { manager.Remove(session.ID) })
+
+			cause := &httperrors.HTTPError{HTTPCode: tc.status}
+			InvalidateBoundResourceDataCursor(tc.ctx, tc.resourceID, session.ID, cause)
+			assert.Equal(t, tc.wantClosed, closed)
+			assert.Equal(t, !tc.wantClosed, IsStructuredResourceCursor(ctx, view.ID, session.ID))
+		})
+	}
+
+	for _, change := range []string{"permission denied", "source revision changed"} {
+		t.Run("in-flight source snapshot with "+change, func(t *testing.T) {
+			source := &interfaces.Resource{
+				EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset,
+			}
+			ctrl := gomock.NewController(t)
+			stream := vmock.NewMockQueryPageSession(ctrl)
+			var cursor string
+			closed := false
+			gomock.InOrder(
+				stream.EXPECT().ReadPage(ctx, 1).Return(&interfaces.QueryPage{
+					Entries: []map[string]any{{"id": 1}}, HasMore: true,
+				}, nil),
+				stream.EXPECT().ReadPage(ctx, 1).DoAndReturn(func(context.Context, int) (*interfaces.QueryPage, error) {
+					if change == "permission denied" {
+						InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusForbidden})
+					} else {
+						changed := *source
+						changed.UpdateTime++
+						page, err := ExecuteResourceDataCursorContinuation(ctx, view, &changed, cursor, nil)
+						assertHTTPError(t, err, http.StatusNotFound)
+						assert.Nil(t, page)
+					}
+					assert.False(t, closed)
+					return &interfaces.QueryPage{Entries: []map[string]any{{"id": 2}}, HasMore: true}, nil
+				}),
+				stream.EXPECT().Close().DoAndReturn(func() error {
+					closed = true
+					return nil
+				}),
+			)
+			execute := testutil.ResourceDataPageRunnerFunc(func(ctx context.Context, _ *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+				if session.ReadSession == nil {
+					session.ReadSession = stream
+				}
+				return ReadResourceCursorPage(ctx, session)
+			})
+			params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
+			first, err := ExecuteInitialResourceDataCursor(ctx, view, source, interfaces.ResourceCategoryIndex, params, execute)
+			require.NoError(t, err)
+			require.NotNil(t, first.Paging.NextCursor)
+			cursor = *first.Paging.NextCursor
+			result, err := ExecuteResourceDataCursorContinuation(ctx, view, source, cursor, execute)
+			if result != nil && result.Paging.NextCursor != nil {
+				t.Cleanup(func() { manager.Remove(*result.Paging.NextCursor) })
+			}
+			assertHTTPError(t, err, http.StatusNotFound)
+			assert.Nil(t, result)
+			assert.True(t, closed)
+			assert.Zero(t, manager.accountSessionCounts[owner])
+		})
+	}
+
+	t.Run("releasing a cursor without reading still closes its invalidated snapshot", func(t *testing.T) {
+		source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}}
+		session, err := manager.createResourceData(owner, view, source,
+			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}})
+		require.NoError(t, err)
+		cursor := session.ID
+		acquired, err := sharedCursorSessions.Acquire(ctx, cursor)
+		require.NoError(t, err)
+		stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
+		stream.EXPECT().Close().Return(nil)
+		acquired.ReadSession = stream
+		InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusConflict})
+		manager.Release(acquired)
+		assert.False(t, IsStructuredResourceCursor(ctx, view.ID, cursor))
+		assert.Zero(t, manager.accountSessionCounts[owner])
+	})
+}
+
 func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 	t.Run("busy cursor can be retried after a failure before source consumption", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -142,13 +271,13 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		params := &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		}
-		execute := func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			return &interfaces.ResourceDataQueryResult{
 				Entries:    []map[string]any{{"id": page.Paging.Offset + 1}},
 				TotalCount: new(int64(2)),
 			}, nil
-		}
-		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(ctx, "account-1"), resource, params, execute)
+		})
+		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(ctx, "account-1"), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		cursor := *first.Paging.NextCursor
@@ -158,8 +287,8 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		finished := make(chan error, 1)
 		readErr := errors.New("source read did not start")
 		go func() {
-			_, err := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, cursor,
-				func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			_, err := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, nil, cursor,
+				testutil.ResourceDataPageRunnerFunc(func(context.Context, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					close(entered)
 					select {
 					case <-release:
@@ -167,7 +296,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
-				})
+				}))
 			finished <- err
 		}()
 		select {
@@ -178,10 +307,10 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			t.Fatalf("continuation did not start: %v", <-finished)
 		}
 
-		_, busyErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, cursor, execute)
-		_, wrongAccountErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-2"), resource, cursor, execute)
+		_, busyErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, nil, cursor, execute)
+		_, wrongAccountErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-2"), resource, nil, cursor, execute)
 		otherResource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-2"}, Category: interfaces.ResourceCategoryAPI}
-		_, wrongResourceErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), otherResource, cursor, execute)
+		_, wrongResourceErr := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), otherResource, nil, cursor, execute)
 		close(release)
 		require.ErrorIs(t, <-finished, readErr)
 
@@ -192,7 +321,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 		assertHTTPError(t, wrongAccountErr, http.StatusForbidden)
 		assertHTTPError(t, wrongResourceErr, http.StatusNotFound)
 
-		last, err := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, cursor, execute)
+		last, err := ExecuteResourceDataCursorContinuation(cursorTestContext(ctx, "account-1"), resource, nil, cursor, execute)
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"id": 2}}, last.Entries)
 		assert.Nil(t, last.Paging.NextCursor)
@@ -208,9 +337,9 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			{name: "requested total available", needTotal: true, hasTotal: true},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				previousManager := rawQueryCursorSessions
-				rawQueryCursorSessions = newCursorSessionManager(10, 9)
-				t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+				previousManager := sharedCursorSessions
+				sharedCursorSessions = NewCursorSessionManager(10, 9)
+				t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
 				params := &interfaces.ResourceDataQueryParams{
@@ -220,14 +349,14 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					Sort:            []*interfaces.SortField{{Field: "id", Direction: interfaces.ASC_DIRECTION}},
 				}
 				var offsets []int
-				execute := func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					offsets = append(offsets, page.Paging.Offset)
 					assert.Equal(t, interfaces.PagingModeSingle, page.Paging.Mode)
 					assert.Equal(t, 2, page.Paging.Limit)
 					assert.Equal(t, params.OutputFields, page.OutputFields)
 					assert.Equal(t, params.FilterCondition, page.FilterCondition)
 					assert.Equal(t, test.needTotal && (!test.hasTotal || page.Paging.Offset == 0), page.NeedTotal)
-					result := &interfaces.ResourceDataQueryResult{IsSorted: true, Warnings: []string{"sort was ignored"}}
+					result := &interfaces.ResourceDataQueryResult{IsSorted: false, Warnings: []string{"sort was ignored"}}
 					switch page.Paging.Offset {
 					case 0:
 						if test.hasTotal {
@@ -238,26 +367,26 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 						result.Entries = []map[string]any{{"id": 3}, {"id": 4}}
 					}
 					return result, nil
-				}
-				first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+				})
+				first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 				require.NoError(t, err)
 				require.NotNil(t, first.Paging.NextCursor)
 				assert.False(t, first.IsSorted)
 				assert.Equal(t, []string{"sort was ignored"}, first.Warnings)
 				token := *first.Paging.NextCursor
-				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "wrong-account"), resource, token, execute)
+				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "wrong-account"), resource, nil, token, execute)
 				assertHTTPError(t, err, http.StatusForbidden)
 				assert.Equal(t, []int{0}, offsets)
 
 				readErr := errors.New("source failed before reading a page")
-				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token,
-					func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token,
+					testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 						assert.Equal(t, 2, page.Paging.Offset)
 						return nil, readErr
-					})
+					}))
 				require.ErrorIs(t, err, readErr)
 
-				second, err := ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+				second, err := ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"id": 3}, {"id": 4}}, second.Entries)
 				assert.False(t, second.IsSorted)
@@ -270,20 +399,20 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					assert.Nil(t, second.TotalCount)
 					require.NotNil(t, second.Paging.NextCursor)
 					// A caller that fails after reading the source page still holds the old token.
-					_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+					_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 					assertHTTPError(t, err, http.StatusNotFound)
 					require.Equal(t, []int{0, 2}, offsets)
 					assert.NotEqual(t, token, *second.Paging.NextCursor)
 					assertHTTPError(t, CloseCursorSession(cursorTestContext(t.Context(), "account-1"), token), http.StatusNotFound)
 
-					final, err := ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, *second.Paging.NextCursor, execute)
+					final, err := ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, *second.Paging.NextCursor, execute)
 					require.NoError(t, err)
 					assert.Empty(t, final.Entries)
 					assert.False(t, final.IsSorted)
 					assert.Nil(t, final.Paging.NextCursor)
 					assert.Equal(t, []int{0, 2, 4}, offsets)
 				}
-				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 				assertHTTPError(t, err, http.StatusNotFound)
 			})
 		}
@@ -305,9 +434,9 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			{name: "page reported total from zero offset", mode: "page", total: 3, offsets: []int{0, 2, 4}, rowIDs: []int{1, 2, 3}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				previousManager := rawQueryCursorSessions
-				rawQueryCursorSessions = newCursorSessionManager(10, 9)
-				t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+				previousManager := sharedCursorSessions
+				sharedCursorSessions = NewCursorSessionManager(10, 9)
+				t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 				zero := 0
 				resource := &interfaces.Resource{
@@ -319,7 +448,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					NeedTotal: test.needTotal,
 				}
 				calls := 0
-				execute := func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					require.Less(t, calls, len(test.offsets))
 					assert.Equal(t, interfaces.PagingModeSingle, page.Paging.Mode)
 					assert.Equal(t, 2, page.Paging.Limit)
@@ -334,9 +463,9 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					}
 					calls++
 					return result, nil
-				}
+				})
 
-				result, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+				result, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 				for i := range test.offsets {
 					require.NoError(t, err)
 					if i < len(test.rowIDs) {
@@ -354,7 +483,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 						break
 					}
 					require.NotNil(t, result.Paging.NextCursor, "missing continuation after source offset %d", test.offsets[i])
-					result, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, *result.Paging.NextCursor, execute)
+					result, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, *result.Paging.NextCursor, execute)
 				}
 				assert.Equal(t, len(test.offsets), calls)
 			})
@@ -372,9 +501,9 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			{name: "page from nonzero offset", mode: "page", offset: 2},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				previousManager := rawQueryCursorSessions
-				rawQueryCursorSessions = newCursorSessionManager(10, 9)
-				t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+				previousManager := sharedCursorSessions
+				sharedCursorSessions = NewCursorSessionManager(10, 9)
+				t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 				resource := &interfaces.Resource{
 					EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
@@ -385,7 +514,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 					NeedTotal: true,
 				}
 				calls := 0
-				execute := func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					calls++
 					if calls == 1 {
 						return &interfaces.ResourceDataQueryResult{
@@ -393,14 +522,14 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 						}, nil
 					}
 					return &interfaces.ResourceDataQueryResult{}, nil
-				}
-				first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+				})
+				first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 				require.NoError(t, err)
 				require.NotNil(t, first.Paging.NextCursor)
 				token := *first.Paging.NextCursor
-				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 				assertHTTPError(t, err, http.StatusBadGateway)
-				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+				_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 				assertHTTPError(t, err, http.StatusNotFound)
 				assert.Equal(t, 2, calls)
 			})
@@ -408,28 +537,28 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 	})
 
 	t.Run("API cursor ends when the next offset cannot be represented", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{
 			Mode: interfaces.PagingModeCursor, Offset: math.MaxInt, Limit: 1,
 		}}
-		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params,
-			func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params,
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				assert.Equal(t, math.MaxInt, page.Paging.Offset)
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}}, nil
-			})
+			}))
 		require.NoError(t, err)
 		require.Len(t, result.Entries, 1)
 		assert.Nil(t, result.Paging.NextCursor)
 	})
 
 	t.Run("API page cursor fails when the known total requires an unrepresentable offset", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{
 			EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryAPI,
@@ -439,62 +568,62 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			Mode: interfaces.PagingModeCursor, Offset: math.MaxInt - 3, Limit: 2,
 		}}
 		calls := 0
-		execute := func(_ context.Context, page *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, page *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			require.Less(t, calls, 2)
 			assert.Equal(t, math.MaxInt-3+calls*2, page.Paging.Offset)
 			calls++
 			return &interfaces.ResourceDataQueryResult{
 				Entries: []map[string]any{{"id": calls}}, TotalCount: new(int64(math.MaxInt)),
 			}, nil
-		}
-		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+		})
+		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		token := *first.Paging.NextCursor
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 		assertHTTPError(t, err, http.StatusBadGateway)
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, token, execute)
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, token, execute)
 		assertHTTPError(t, err, http.StatusNotFound)
 		assert.Equal(t, 2, calls)
 	})
 
 	t.Run("API cursor rejects expired and changed resources before requesting another page", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		manager := newCursorSessionManager(10, 9)
-		rawQueryCursorSessions = manager
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		manager := NewCursorSessionManager(10, 9)
+		sharedCursorSessions = manager
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "api-1"}, UpdateTime: 1, Category: interfaces.ResourceCategoryAPI}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}
 		calls := 0
-		execute := func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			calls++
 			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}}, nil
-		}
-		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+		})
+		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		changed := *resource
 		changed.UpdateTime++
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), &changed, *first.Paging.NextCursor, execute)
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), &changed, nil, *first.Paging.NextCursor, execute)
 		assertHTTPError(t, err, http.StatusNotFound)
 
-		second, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, params, execute)
+		second, err := ExecuteInitialResourceDataCursor(cursorTestContext(t.Context(), "account-1"), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, second.Paging.NextCursor)
 		session, ok := manager.acquire(*second.Paging.NextCursor)
 		require.True(t, ok)
 		atomic.StoreInt64(&session.ExpiresAtSec, 0)
-		manager.release(session)
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, *second.Paging.NextCursor, execute)
+		manager.Release(session)
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(t.Context(), "account-1"), resource, nil, *second.Paging.NextCursor, execute)
 		assertHTTPError(t, err, http.StatusNotFound)
 		assert.Equal(t, 2, calls)
 	})
 
 	t.Run("pages and closes", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
 		params := &interfaces.ResourceDataQueryParams{
@@ -502,24 +631,24 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			Sort:   []*interfaces.SortField{{Field: "id", Direction: interfaces.ASC_DIRECTION}},
 		}
 		var offsets []int
-		executor := func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			offsets = append(offsets, pageParams.Paging.Offset)
 			assert.Equal(t, params.Sort, pageParams.Sort)
 			pageParams.Sort = nil
 			if pageParams.Paging.Offset == 0 {
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}}, TotalCount: new(int64(3)), IsApproximate: true}, nil
+				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}}, TotalCount: new(int64(3)), IsApproximate: true, IsSorted: true}, nil
 			}
-			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 3}}, TotalCount: new(int64(3))}, nil
-		}
+			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 3}}, TotalCount: new(int64(3)), IsSorted: true}, nil
+		})
 
-		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource, params, executor)
+		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource, nil, resource.Category, params, executor)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		assert.Len(t, first.Entries, 2)
 		assert.True(t, first.IsApproximate)
 		assert.True(t, first.IsSorted)
 
-		final, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, *first.Paging.NextCursor, executor)
+		final, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, nil, *first.Paging.NextCursor, executor)
 		require.NoError(t, err)
 		assert.Len(t, final.Entries, 1)
 		assert.False(t, final.IsApproximate)
@@ -529,65 +658,65 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 	})
 
 	t.Run("preserves need total", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
 		params := &interfaces.ResourceDataQueryParams{
 			NeedTotal: true,
 			Paging:    interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		}
-		executor := func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			if pageParams.Paging.Offset == 0 {
 				assert.True(t, pageParams.NeedTotal)
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2)), IsSorted: true}, nil
+				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2)), IsSorted: false}, nil
 			}
 			assert.False(t, pageParams.NeedTotal)
-			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 2}}, TotalCount: new(int64(99)), IsSorted: true}, nil
-		}
+			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 2}}, TotalCount: new(int64(99)), IsSorted: false}, nil
+		})
 
-		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource, params, executor)
+		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource, nil, resource.Category, params, executor)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		assert.Equal(t, new(int64(2)), first.TotalCount)
 		assert.False(t, first.IsSorted)
 
-		continuation, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, *first.Paging.NextCursor, executor)
+		continuation, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, nil, *first.Paging.NextCursor, executor)
 		require.NoError(t, err)
 		assert.False(t, continuation.IsSorted)
 		assert.Equal(t, new(int64(2)), continuation.TotalCount)
 	})
 
 	t.Run("rejects wrong resource", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"}
 		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
-			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
-			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			nil, resource.Category, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2))}, nil
-			})
+			}))
 		require.NoError(t, err)
 		require.NotNil(t, result.Paging.NextCursor)
 
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-2"}}, *result.Paging.NextCursor,
-			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-2"}}, nil, *result.Paging.NextCursor,
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil
-			})
+			}))
 		assertHTTPError(t, err, 404)
 	})
 
 	t.Run("preserves opensearch search after", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "index-1"}, CatalogID: "catalog-1"}
 		var continuationSearchAfter []any
-		executor := func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			var resultSearchAfter []any
 
 			if pageParams.Paging.Offset == 0 {
@@ -596,21 +725,21 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			}
 			continuationSearchAfter = append([]any(nil), pageParams.SearchAfter...)
 			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{}, TotalCount: new(int64(2)), SearchAfter: resultSearchAfter}, nil
-		}
+		})
 
 		first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
-			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
+			nil, resource.Category, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, *first.Paging.NextCursor, executor)
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, nil, *first.Paging.NextCursor, executor)
 		require.NoError(t, err)
 		assert.Equal(t, []any{"sort-2"}, continuationSearchAfter)
 	})
 
 	t.Run("uses last returned hit for search after", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "index-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryIndex}
 		pages := []struct {
@@ -622,7 +751,7 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			{entries: []map[string]any{{"id": 3}}, searchAfter: []any{"sort-3"}},
 		}
 		pageIndex := 0
-		executor := func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			var resultSearchAfter2 []any
 
 			require.Equal(t, 1, pageParams.Paging.Limit)
@@ -633,14 +762,14 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 			pageIndex++
 			resultSearchAfter2 = append([]any(nil), page.searchAfter...)
 			return &interfaces.ResourceDataQueryResult{Entries: page.entries, TotalCount: new(int64(len(pages))), SearchAfter: resultSearchAfter2}, nil
-		}
+		})
 
 		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
-			&interfaces.ResourceDataQueryParams{NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
+			nil, resource.Category, &interfaces.ResourceDataQueryParams{NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
 		require.NoError(t, err)
 		assert.Equal(t, []map[string]any{{"id": 1}}, result.Entries)
 		for expectedID := 2; result.Paging.NextCursor != nil; expectedID++ {
-			result, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, *result.Paging.NextCursor, executor)
+			result, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, nil, *result.Paging.NextCursor, executor)
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"id": expectedID}}, result.Entries)
 		}
@@ -648,62 +777,62 @@ func TestExecuteResourceDataCursorContinuation(t *testing.T) {
 	})
 
 	t.Run("rejects updated resource", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, CatalogID: "catalog-1", UpdateTime: 100}
 		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
-			&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
-			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			nil, resource.Category, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2))}, nil
-			})
+			}))
 		require.NoError(t, err)
 		require.NotNil(t, result.Paging.NextCursor)
 
 		updatedResource := *resource
 		updatedResource.UpdateTime++
 		executed := false
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &updatedResource, *result.Paging.NextCursor,
-			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), &updatedResource, nil, *result.Paging.NextCursor,
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				executed = true
 				return &interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil
-			})
+			}))
 		assertHTTPError(t, err, http.StatusNotFound)
 		assert.False(t, executed)
 
-		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, *result.Paging.NextCursor,
-			func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), resource, nil, *result.Paging.NextCursor,
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				return &interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil
-			})
+			}))
 		assertHTTPError(t, err, http.StatusNotFound)
 	})
 }
 
-func TestExecuteInitialResourceDataCursorWithCategory(t *testing.T) {
+func TestExecuteInitialResourceDataCursorPaginationCategory(t *testing.T) {
 	t.Run("uses physical pagination category", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		rawQueryCursorSessions = newCursorSessionManager(10, 9)
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		sharedCursorSessions = NewCursorSessionManager(10, 9)
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView, CatalogID: "catalog-1"}
-		result, err := ExecuteInitialResourceDataCursorWithCategory(cursorTestContext(context.Background(), "account-1"), resource,
-			interfaces.ResourceCategoryIndex,
+		result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource,
+			nil, interfaces.ResourceCategoryIndex,
 			&interfaces.ResourceDataQueryParams{NeedTotal: true, Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
-			func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			testutil.ResourceDataPageRunnerFunc(func(_ context.Context, pageParams *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				var resultSearchAfter3 []any
 
 				assert.Equal(t, 1, pageParams.Paging.Limit)
 				assert.True(t, pageParams.NeedTotal)
 				resultSearchAfter3 = []any{"sort-1"}
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}}, TotalCount: new(int64(2)), SearchAfter: resultSearchAfter3}, nil
-			})
+			}))
 		require.NoError(t, err)
 		require.NotNil(t, result.Paging.NextCursor)
 	})
 }
 
-func TestExecuteResourceDataCursorContinuationWithRunnerRejectsChangedSource(t *testing.T) {
+func TestExecuteResourceDataCursorContinuationRejectsChangedSource(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*interfaces.Resource)
@@ -714,34 +843,34 @@ func TestExecuteResourceDataCursorContinuationWithRunnerRejectsChangedSource(t *
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			previousManager := rawQueryCursorSessions
-			rawQueryCursorSessions = newCursorSessionManager(10, 9)
-			t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+			previousManager := sharedCursorSessions
+			sharedCursorSessions = NewCursorSessionManager(10, 9)
+			t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 			view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10}
 			source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "source-1"}, Category: interfaces.ResourceCategoryTable,
 				UpdateTime: 20, LocalIndexName: "source-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable}
 			calls := 0
-			executor := ResourceDataPageExecutor(func(_ context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+			executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, params *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				var resultSearchAfter4 []any
 
 				calls++
 				resultSearchAfter4 = []any{"next"}
 				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": calls}}, TotalCount: new(int64(2)), SearchAfter: resultSearchAfter4}, nil
 			})
-			first, err := ExecuteInitialResourceDataCursorWithCategoryRunner(cursorTestContext(context.Background(), "account-1"), view,
+			first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), view,
 				source, interfaces.ResourceCategoryIndex,
 				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
 			require.NoError(t, err)
 			require.NotNil(t, first.Paging.NextCursor)
-			second, err := ExecuteResourceDataCursorContinuationWithRunner(cursorTestContext(context.Background(), "account-1"), view,
+			second, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), view,
 				source, *first.Paging.NextCursor, executor)
 			require.NoError(t, err)
 			require.NotNil(t, second.Paging.NextCursor)
 
 			changed := *source
 			tc.change(&changed)
-			_, err = ExecuteResourceDataCursorContinuationWithRunner(cursorTestContext(context.Background(), "account-1"), view,
+			_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), view,
 				&changed, *second.Paging.NextCursor, executor)
 			assertHTTPError(t, err, http.StatusNotFound)
 			assert.Equal(t, 2, calls)
@@ -753,66 +882,66 @@ func TestExecuteInitialResourceDataCursor(t *testing.T) {
 	t.Run("a proxy account alone cannot open a cursor", func(t *testing.T) {
 		ctx := interfaces.WithProxyAccount(t.Context(), interfaces.AccountInfo{ID: "proxy", Type: "app"})
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
-		result, err := ExecuteInitialResourceDataCursor(ctx, resource, &interfaces.ResourceDataQueryParams{
+		result, err := ExecuteInitialResourceDataCursor(ctx, resource, nil, resource.Category, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
-		}, func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		}, testutil.ResourceDataPageRunnerFunc(func(context.Context, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			t.Error("cursor without the original account must fail before reading data")
 			return nil, errors.New("unexpected data read")
-		})
+		}))
 		assert.Nil(t, result)
 		assertHTTPError(t, err, http.StatusForbidden)
 	})
 
 	t.Run("shares quota across proxies and binds cursor to caller ID and type", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		manager := newCursorSessionManager(4, 1)
-		rawQueryCursorSessions = manager
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		manager := NewCursorSessionManager(4, 1)
+		sharedCursorSessions = manager
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"}
 		params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}
-		execute := func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+		execute := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 			return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2))}, nil
-		}
+		})
 		caller := cursorTestContext(t.Context(), "caller")
 		proxy := interfaces.AccountInfo{ID: "proxy-a", Type: "app"}
-		first, err := ExecuteInitialResourceDataCursor(interfaces.WithProxyAccount(caller, proxy), resource, params, execute)
+		first, err := ExecuteInitialResourceDataCursor(interfaces.WithProxyAccount(caller, proxy), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, first.Paging.NextCursor)
 		token := *first.Paging.NextCursor
-		_, err = ExecuteInitialResourceDataCursor(caller, resource, params, execute)
+		_, err = ExecuteInitialResourceDataCursor(caller, resource, nil, resource.Category, params, execute)
 		assertHTTPError(t, err, http.StatusTooManyRequests)
 		otherType := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, interfaces.AccountInfo{ID: "caller", Type: "app"})
-		second, err := ExecuteInitialResourceDataCursor(interfaces.WithProxyAccount(otherType, proxy), resource, params, execute)
+		second, err := ExecuteInitialResourceDataCursor(interfaces.WithProxyAccount(otherType, proxy), resource, nil, resource.Category, params, execute)
 		require.NoError(t, err)
 		require.NotNil(t, second.Paging.NextCursor)
-		_, err = ExecuteResourceDataCursorContinuation(otherType, resource, token, execute)
+		_, err = ExecuteResourceDataCursorContinuation(otherType, resource, nil, token, execute)
 		assertHTTPError(t, err, http.StatusForbidden)
 		assertHTTPError(t, CloseCursorSession(otherType, token), http.StatusForbidden)
 		otherProxy := interfaces.AccountInfo{ID: "proxy-b", Type: "app"}
-		_, err = ExecuteResourceDataCursorContinuation(interfaces.WithProxyAccount(caller, otherProxy), resource, token, execute)
+		_, err = ExecuteResourceDataCursorContinuation(interfaces.WithProxyAccount(caller, otherProxy), resource, nil, token, execute)
 		require.NoError(t, err)
 
 	})
 
 	t.Run("active initial page is not reclaimed", func(t *testing.T) {
-		previousManager := rawQueryCursorSessions
-		manager := newCursorSessionManager(10, 9)
-		rawQueryCursorSessions = manager
-		t.Cleanup(func() { rawQueryCursorSessions = previousManager })
+		previousManager := sharedCursorSessions
+		manager := NewCursorSessionManager(10, 9)
+		sharedCursorSessions = manager
+		t.Cleanup(func() { sharedCursorSessions = previousManager })
 
 		started := make(chan struct{})
 		finish := make(chan struct{})
 		resultCh := make(chan *interfaces.ResourceDataQueryResult, 1)
 		errCh := make(chan error, 1)
 		go func() {
-			result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"),
-				&interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1"},
+			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "table-1"}, CatalogID: "catalog-1", Category: interfaces.ResourceCategoryTable}
+			result, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), resource, nil, resource.Category,
 				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}},
-				func(_ context.Context, _ *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+				testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					close(started)
 					<-finish
 					return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": 1}, {"id": 2}}, TotalCount: new(int64(2))}, nil
-				})
+				}))
 			resultCh <- result
 			errCh <- err
 		}()

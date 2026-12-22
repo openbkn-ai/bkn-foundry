@@ -4,14 +4,14 @@
 // Licensed under the Apache License, Version 2.0.
 // See the LICENSE file in the project root for details.
 
-// Package rate provides rate limiting and concurrency control for VEGA queries.
-// This package implements a two-level concurrency control mechanism:
+// Package query_control manages VEGA query concurrency and cursor sessions.
+// The concurrency limiter has two levels:
 // 1. Global concurrency control: Protects VEGA service itself
 // 2. Catalog-level concurrency control: Protects downstream data sources
 //
 // The two levels work in a complementary relationship (AND logic), not mutually exclusive.
 // A query can only proceed if BOTH global and catalog permits are acquired.
-package rate
+package query_control
 
 import (
 	"fmt"

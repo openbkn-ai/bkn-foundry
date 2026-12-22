@@ -26,7 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
-	querylogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/sync_checkpoint"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
@@ -2053,9 +2053,10 @@ func testFullResourceBuild(t *testing.T) {
 				}
 				if tc.name == "cancel" {
 					params.Paging.Limit = 3
-					realPage, err := querylogic.ExecuteInitialResourceDataCursor(ctx, r, params, func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+					runner := testutil.ResourceDataPageRunnerFunc(func(context.Context, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 						return page, nil
 					})
+					realPage, err := query_control.ExecuteInitialResourceDataCursor(ctx, r, nil, r.Category, params, runner)
 					require.NoError(t, err)
 					cursor = *realPage.Paging.NextCursor
 					return realPage, nil
@@ -2127,7 +2128,7 @@ func testFullResourceBuild(t *testing.T) {
 				assert.Equal(t, interfaces.ResourceLocalIndexStatusAvailable, r.LocalIndexStatus)
 				if tc.name == "cancel" {
 					assert.Equal(t, []string{"a"}, indexed)
-					require.Error(t, querylogic.CloseCursorSession(ctx, cursor))
+					require.Error(t, query_control.CloseCursorSession(ctx, cursor))
 				}
 			}
 		})

@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0.
 // See the LICENSE file in the project root for details.
 
-package query
+package raw_query
 
 import (
 	"context"
@@ -41,26 +41,6 @@ func TestConnectorInitializationError(t *testing.T) {
 		require.Equal(t, http.StatusConflict, httpErr.HTTPCode)
 		require.Equal(t, verrors.VegaBackend_Connector_Disabled, httpErr.ErrorCode)
 	})
-}
-
-func TestCursorSessionCreateError(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		err     error
-		details string
-	}{
-		{"account", errCursorAccountLimitReached, "per-account cursor session limit reached"},
-		{"global", errCursorSessionLimitReached, "global cursor session limit reached"},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			err := cursorSessionCreateError(context.Background(), testCase.err)
-			var httpErr *httperrors.HTTPError
-			require.ErrorAs(t, err, &httpErr)
-			assert.Equal(t, http.StatusTooManyRequests, httpErr.HTTPCode)
-			assert.Equal(t, verrors.VegaBackend_Query_CursorSessionLimitExceeded, httpErr.ErrorCode)
-			assert.Equal(t, testCase.details, httpErr.ErrorDetails)
-		})
-	}
 }
 
 func TestSQLSourceReadError(t *testing.T) {

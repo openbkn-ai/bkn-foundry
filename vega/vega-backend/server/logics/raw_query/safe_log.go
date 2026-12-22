@@ -2,7 +2,7 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package query
+package raw_query
 
 import (
 	"crypto/sha256"

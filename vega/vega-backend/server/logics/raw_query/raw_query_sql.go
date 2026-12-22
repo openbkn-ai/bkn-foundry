@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0.
 // See the LICENSE file in the project root.
 
-package query
+package raw_query
 
 import (
 	"context"
@@ -27,7 +27,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -91,9 +91,9 @@ func (rqs *rawQueryService) InternalExecuteSQL(ctx context.Context, req *interfa
 	return rqs.executePreparedSQL(ctx, prepared, &execution)
 }
 
-func (rqs *rawQueryService) acquireResourceSQLPermit(ctx context.Context, catalog *interfaces.Catalog) (rate.ReleaseFunc, error) {
+func (rqs *rawQueryService) acquireResourceSQLPermit(ctx context.Context, catalog *interfaces.Catalog) (query_control.ReleaseFunc, error) {
 	concurrent, _ := common.NumberAsInt64(catalog.ConnectorCfg["concurrent"])
-	release, failure := rate.AcquireQueryPermit(ctx, rqs.cl, rate.AcquireParams{
+	release, failure := query_control.AcquireQueryPermit(ctx, rqs.cl, query_control.AcquireParams{
 		CatalogID:            catalog.ID,
 		MaxConcurrentQueries: concurrent,
 	})
@@ -208,8 +208,8 @@ func (rqs *rawQueryService) executePreparedSQL(ctx context.Context, prepared *pr
 
 func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *interfaces.SQLExecutionRequest,
 	prepared *preparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
-	session, err := rawQueryCursorSessions.create(
-		cursorOwner(ctx),
+	session, err := rawQueryCursorSessions.Create(
+		ctx,
 		prepared.catalogID,
 		prepared.resourceIDs,
 		req.Paging.Limit,
@@ -217,7 +217,7 @@ func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *i
 		req.QueryTimeoutSec,
 	)
 	if err != nil {
-		return nil, withRawQueryErrorResources(cursorSessionCreateError(ctx, err), prepared.resourceIDs)
+		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 	}
 	session.Lock()
 	defer session.Unlock()
@@ -232,14 +232,14 @@ func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *i
 	session.ResourceDataUpdateTime = req.ResourceDataUpdateTime
 
 	if err := rqs.openSQLBuilderCursor(ctx, session, prepared.catalog); err != nil {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 	}
 	result, err := rqs.executeSQLCursorPage(ctx, session, prepared.warnings)
 	if err != nil {
 		// The client has not received this token, so it cannot retry this
 		// session. Do not retain it until idle expiry.
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 	}
 	return result, withRawQueryErrorResources(err, prepared.resourceIDs)
 }
@@ -250,18 +250,18 @@ func (rqs *rawQueryService) continueResourceSQL(ctx context.Context, req *interf
 		req.CursorValidator != nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL continuation requires only the resource binding and cursor")
 	}
-	session, err := acquireQueryCursor(ctx, req.Paging.Cursor)
+	session, err := rawQueryCursorSessions.Acquire(ctx, req.Paging.Cursor)
 	if err == nil {
-		defer rawQueryCursorSessions.release(session)
+		defer rawQueryCursorSessions.Release(session)
 	}
-	if err := validateStructuredCursorBinding(ctx, session, req.ResourceDataResourceID, err); err != nil {
+	if err := query_control.ValidateStructuredCursorBinding(ctx, session, req.ResourceDataResourceID, err); err != nil {
 		return nil, err
 	}
-	if err := validateCursorResourceBinding(ctx, session, req.ResourceDataResourceID, req.ResourceDataUpdateTime); err != nil {
+	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, req.ResourceDataResourceID, req.ResourceDataUpdateTime); err != nil {
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if session.ResourceDataParams != nil {
-		return nil, cursorNotFoundError(ctx)
+		return nil, query_control.CursorNotFoundError(ctx)
 	}
 	if session.QueryFormat != interfaces.QueryFormatSQL {
 		return nil, withRawQueryErrorResources(sqlBuilderQueryInvalid(ctx, "cursor does not contain a SQL query"), session.ResourceIDs)
@@ -282,15 +282,15 @@ func (rqs *rawQueryService) continueSQL(ctx context.Context, session *interfaces
 		catalog, warnings, err = rqs.checkSameDataSource(queryCtx, session.ResourceIDs)
 	}
 	if err != nil {
-		invalidateSourceCursor(session, err)
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if catalog.ID != session.CatalogID {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), session.ResourceIDs)
 	}
 	if err := rqs.validateSQLBuilderCursor(queryCtx, session, catalog); err != nil {
-		invalidateSourceCursor(session, err)
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if session.ResourceDataResourceID != "" && rqs.cl != nil {
@@ -340,16 +340,16 @@ func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session
 func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *interfaces.CursorSession,
 	warnings []string) (*interfaces.ResourceDataQueryResult, error) {
 	if session.PageOffset > math.MaxInt-session.PageLimit {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 		return nil, sqlBuilderQueryInvalid(ctx, "cursor paging offset exceeds the supported range")
 	}
 
-	page, err := readSourceCursorPage(context.WithoutCancel(ctx), session)
+	page, err := rawQueryCursorSessions.ReadSourcePage(context.WithoutCancel(ctx), session)
 	if err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 	if err := table.FormatCalendarRows(page.Columns, page.Entries); err != nil {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 
@@ -364,11 +364,10 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 	}
 	if page.HasMore {
 		session.PageOffset += session.PageLimit
-		rawQueryCursorSessions.markPageSuccess(session)
-		result.Paging = cursorPagingResponse(session)
+		result.Paging = rawQueryCursorSessions.ExtendCursor(session)
 	} else {
 		result.Paging = &interfaces.PagingResponse{}
-		rawQueryCursorSessions.closeSession(session.ID)
+		rawQueryCursorSessions.Finish(session.ID)
 	}
 	result.TotalCount = session.TotalCount
 	return withExecutedResourceIDs(result, session.ResourceIDs), nil
@@ -384,27 +383,6 @@ func hasExplicitSQLOrder(query *sb.SelectBuilder) bool {
 		}
 	}
 	return false
-}
-
-func validateCursorResourceBinding(ctx context.Context, session *interfaces.CursorSession,
-	resourceID string, updateTime int64) error {
-	if session.ResourceDataResourceID == "" {
-		if resourceID != "" {
-			return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
-				WithErrorDetails("raw query cursor cannot be used for resource data paging")
-		}
-		return nil
-	}
-	if resourceID != session.ResourceDataResourceID {
-		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
-			WithErrorDetails("cursor does not belong to the current resource")
-	}
-	if updateTime != session.ResourceDataUpdateTime {
-		rawQueryCursorSessions.closeSession(session.ID)
-		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
-			WithErrorDetails("resource changed after cursor creation")
-	}
-	return nil
 }
 
 func rawQueryTotalCount(result *interfaces.ResourceDataQueryResult) (int64, error) {
@@ -794,17 +772,6 @@ func rawSQLCountQuery(query *sb.SelectBuilder, forResourceData bool) *sb.SelectB
 			Name: rawQueryTotalCountColumn,
 		},
 	).FromSelect(query, "_raw_query_total")
-}
-
-// invalidateSourceCursor 权限或来源变化终止结果集，读取前的临时服务错误允许重试。
-func invalidateSourceCursor(session *interfaces.CursorSession, err error) {
-	if session.QueryFormat != interfaces.QueryFormatSQL && session.ReadSession == nil {
-		return
-	}
-	var failure *httperrors.HTTPError
-	if errors.As(err, &failure) && (failure.HTTPCode == http.StatusForbidden || failure.HTTPCode == http.StatusNotFound || failure.HTTPCode == http.StatusConflict || failure.ErrorCode == verrors.VegaBackend_Query_MultiCatalogNotSupported) {
-		rawQueryCursorSessions.remove(session.ID)
-	}
 }
 
 func (rqs *rawQueryService) validateSQLBuilderCursor(ctx context.Context, session *interfaces.CursorSession, catalog *interfaces.Catalog) error {

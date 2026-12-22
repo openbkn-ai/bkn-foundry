@@ -48,11 +48,12 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 	}
 	groupFields := make(map[string]bool, len(params.GroupBy))
 	for i, group := range params.GroupBy {
-		if groupFields[group.Property] {
-			return nil, interfaces.NewConditionBuildError("duplicate group_by field %q", group.Property)
+		name := group.OutputName()
+		if groupFields[name] {
+			return nil, interfaces.NewConditionBuildError("duplicate group_by field %q", name)
 		}
-		groupFields[group.Property] = true
-		if alias != "" && group.Property == alias {
+		groupFields[name] = true
+		if alias != "" && name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
 		field, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
@@ -181,7 +182,7 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 				case json.Number:
 					value = json.Number(strings.Clone(string(v)))
 				}
-				row[cfg.Property] = value
+				row[cfg.OutputName()] = value
 			}
 			var value any
 			if params.Aggregation != nil {
@@ -270,7 +271,8 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 			}
 		}
 		for _, group := range params.GroupBy {
-			if comparison := compareAggregationValues(rows[i][group.Property], rows[j][group.Property]); comparison != 0 {
+			name := group.OutputName()
+			if comparison := compareAggregationValues(rows[i][name], rows[j][name]); comparison != 0 {
 				return comparison < 0
 			}
 		}

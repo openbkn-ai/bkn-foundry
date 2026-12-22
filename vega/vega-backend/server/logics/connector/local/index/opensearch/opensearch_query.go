@@ -1278,7 +1278,7 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	outputs := make(map[string]bool, len(params.GroupBy)+1)
 	for _, group := range params.GroupBy {
 		if group != nil && group.CalendarInterval == "" && dates[group.Property] {
-			outputs[group.Property] = true
+			outputs[group.OutputName()] = true
 		}
 	}
 	if metric := params.Aggregation; metric != nil && (metric.Aggr == "min" || metric.Aggr == "max") && dates[metric.Property] {
