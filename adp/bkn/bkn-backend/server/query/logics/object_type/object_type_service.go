@@ -1233,6 +1233,7 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 			IncludeTypeInfo:         true, // Object type information needs to be returned.
 			IncludeLogicParams:      true, // Logical-property calculation parameters need to be returned.
 			ExcludeSystemProperties: query.ExcludeSystemProperties,
+			IgnoreLocalIndex:        query.IgnoreLocalIndex,
 		},
 		ObjectQueryInfo: &interfaces.ObjectQueryInfo{
 			InstanceIdentity: query.InstanceIdentities,
