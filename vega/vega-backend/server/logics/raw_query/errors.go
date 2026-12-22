@@ -2,7 +2,7 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package query
+package raw_query
 
 import (
 	"context"
@@ -13,7 +13,8 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query/query_error"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_error"
 )
 
 const unsupportedViewSQLSource = "unsupported_view_sql_source"
@@ -27,12 +28,6 @@ var (
 type invalidBoundSQLSourceError string
 
 func (err invalidBoundSQLSourceError) Error() string { return string(err) }
-
-var errCursorSessionLimitReached = errors.New("cursor session limit reached")
-var errCursorAccountLimitReached = errors.New("account cursor session limit reached")
-var errCursorSessionBusy = errors.New("cursor session is busy")
-var errCursorSessionNotFound = errors.New("cursor session not found")
-var errCursorSessionForbidden = errors.New("cursor session belongs to another account")
 
 type rawQueryResourceError struct {
 	err         error
@@ -100,7 +95,7 @@ func boundSQLPreparationHTTPError(ctx context.Context, err error, viewSQL bool) 
 
 func sqlBuilderExecutionError(ctx context.Context, err error) error {
 	if errors.Is(err, interfaces.ErrQueryPageSessionExpired) {
-		return cursorNotFoundError(ctx)
+		return query_control.CursorNotFoundError(ctx)
 	}
 	var forbidden *interfaces.SourceReadForbiddenError
 	if errors.As(err, &forbidden) {
@@ -150,36 +145,6 @@ func nameUnknownColumn(err error, publicColumns map[string]string) {
 	if errors.As(err, &invalid) && invalid.Column == "" && invalid.DriverColumn != "" {
 		invalid.Column = publicColumns[invalid.DriverColumn]
 	}
-}
-
-func cursorSessionCreateError(ctx context.Context, err error) error {
-	if errors.Is(err, errCursorSessionForbidden) {
-		return cursorOwnerMismatch(ctx)
-	}
-	if errors.Is(err, errCursorAccountLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("per-account cursor session limit reached")
-	}
-	if errors.Is(err, errCursorSessionLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("global cursor session limit reached")
-	}
-	return err
-}
-
-func cursorOwnerMismatch(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Query_InvalidParameter).
-		WithErrorDetails("cursor does not belong to the current account")
-}
-
-func cursorInUseError(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorInUse).
-		WithErrorDetails("cursor is in use, please retry later")
-}
-
-func cursorNotFoundError(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_InvalidParameter).
-		WithErrorDetails("cursor not found or expired")
 }
 
 func cursorCatalogChanged(ctx context.Context) error {

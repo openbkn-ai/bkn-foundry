@@ -27,8 +27,8 @@ info:
     absent; a known zero is preserved.
     Changing `ignore_local_index` requires a new query rather than continuing
     an existing cursor.
-    Instance and subgraph reads marked `channel=mcp` (the Context Loader's agent
-    queries) that leave `ignore_local_index` unset follow the network's
+    Instance, subgraph and object-property reads marked `channel=mcp` (the Context
+    Loader's agent queries) that leave `ignore_local_index` unset follow the network's
     `mcp_ignore_local_index` setting; full-text and vector conditions keep the index.
 
     ## Knowledge-network versions
@@ -2074,6 +2074,19 @@ paths:
             enum: ["_instance_id", "_instance_identity", "_display"]
         style: form
         explode: true
+        in: query
+        required: false
+      - name: ignore_local_index
+        description: 读取对象时是否跳过资源的本地索引并查询数据源，默认 false；参数是否适用由 Vega 根据资源的查询能力决定。逻辑属性的计算不受此参数影响。
+        schema:
+          type: boolean
+        in: query
+        required: false
+      - name: channel
+        description: 查询经由的接入渠道，可为空或 mcp。为 mcp 且未传 ignore_local_index 时，由知识网络的 MCP 设置（mcp_ignore_local_index）决定读取对象时是否跳过本地索引；读不到设置时走本地索引。其他取值返回 400。
+        schema:
+          type: string
+          enum: ["", "mcp"]
         in: query
         required: false
       - name: x-http-method-override

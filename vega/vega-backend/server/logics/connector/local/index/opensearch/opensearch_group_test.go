@@ -68,6 +68,38 @@ func groupedPage(buckets, after string) string {
 }
 
 func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
+	t.Run("preserves two aliases of the same calendar field", func(t *testing.T) {
+		conn, _, _ := groupedQueryConnector(t, []string{
+			groupedPage(`[{"key":{"0":1767225600000,"1":1767225600000},"doc_count":2},{"key":{"0":1767398400000,"1":1767225600000},"doc_count":1}]`,
+				`{"0":1767398400000,"1":1767225600000}`),
+			groupedPage(`[]`, ""),
+		}, func(body map[string]any) {
+			group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
+			sources := group["composite"].(map[string]any)["sources"]
+			assert.Equal(t, []any{
+				map[string]any{"0": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "day", "missing_bucket": true}}},
+				map[string]any{"1": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "month", "missing_bucket": true}}},
+			}, sources)
+		})
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime},
+		}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy: []*interfaces.GroupByItem{
+				{Property: "created_at", ResultAlias: "created_day", CalendarInterval: "day"},
+				{Property: "created_at", ResultAlias: "created_month", CalendarInterval: "month"},
+			},
+			Sort: []*interfaces.SortField{{Field: "created_day", Direction: interfaces.DESC_DIRECTION}},
+		}
+		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{
+			{"created_day": json.Number("1767398400000"), "created_month": json.Number("1767225600000")},
+			{"created_day": json.Number("1767225600000"), "created_month": json.Number("1767225600000")},
+		}, result.Entries)
+		assert.True(t, result.IsSorted)
+	})
+
 	t.Run("implicit count sorts NULL groups before applying offset and limit", func(t *testing.T) {
 		for _, direction := range []string{interfaces.ASC_DIRECTION, interfaces.DESC_DIRECTION} {
 			for _, offset := range []int{0, 1} {

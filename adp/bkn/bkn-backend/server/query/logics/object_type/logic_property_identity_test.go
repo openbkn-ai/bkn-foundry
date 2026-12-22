@@ -112,3 +112,29 @@ func TestCypherLogicPropertyReachesBknBackendAsTheCaller(t *testing.T) {
 		t.Fatalf("GetObjectPropertyValue() = %#v, %v", result.Datas, err)
 	}
 }
+
+// The objects behind a logic-property query are read the way the caller asked: an MCP query on a
+// network that skips the index reads them from the data source, like an instance query does.
+func TestObjectPropertyValueReadsObjectsAsAsked(t *testing.T) {
+	for _, ignore := range []bool{false, true} {
+		service, omAccess, vba := newCypherLogicService(t, fullPropertyAccessStub{})
+		omAccess.EXPECT().GetObjectType(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(cypherLogicObjectType(), true, nil)
+		vba.EXPECT().QueryResourceData(gomock.Any(), "res1", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+				if got := params.IgnoreLocalIndex != nil && *params.IgnoreLocalIndex; got != ignore {
+					t.Errorf("ignore_local_index sent to Vega = %v, want %v", got, ignore)
+				}
+				return &interfaces.DatasetQueryResponse{Entries: []map[string]any{{"id": "123", "region": "north"}}}, nil
+			})
+
+		query := &interfaces.ObjectPropertyValueQuery{
+			KNID: "kn1", Branch: "main", ObjectTypeID: "ot1",
+			InstanceIdentities: []map[string]any{{"id": "123"}}, Properties: []string{"region"},
+		}
+		query.IgnoreLocalIndex = ignore
+		if _, err := service.GetObjectPropertyValue(context.Background(), query); err != nil {
+			t.Fatalf("GetObjectPropertyValue() error = %v", err)
+		}
+	}
+}

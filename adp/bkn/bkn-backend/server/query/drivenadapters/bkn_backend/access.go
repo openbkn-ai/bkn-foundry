@@ -236,6 +236,7 @@ func (a *Access) GetObjectType(ctx context.Context, knID string, branch string, 
 		}
 		if len(converted) > 0 {
 			objectType, found = converted[0], true
+			objectType.IncrementalKey = entries[0].IncrementalKey
 		}
 		return nil
 	})

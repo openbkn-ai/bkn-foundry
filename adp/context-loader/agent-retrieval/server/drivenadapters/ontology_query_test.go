@@ -371,8 +371,8 @@ func TestQueryObjectInstances_DownstreamServerErrorUntouched(t *testing.T) {
 	})
 }
 
-// TestChannelMarksOnlyMCPQueries checks that the MCP client marks its instance and subgraph
-// queries channel=mcp in the URL, and that the plain client leaves them unmarked.
+// TestChannelMarksOnlyMCPQueries checks that the MCP client marks its instance, subgraph and
+// logic-property queries channel=mcp in the URL, and that the plain client leaves them unmarked.
 func TestChannelMarksOnlyMCPQueries(t *testing.T) {
 	calls := []struct {
 		name string
@@ -388,6 +388,10 @@ func TestChannelMarksOnlyMCPQueries(t *testing.T) {
 		}},
 		{"relation path subgraph", func(client *ontologyQueryClient) error {
 			_, err := client.QueryInstanceSubgraph(context.Background(), &interfaces.QueryInstanceSubgraphReq{KnID: "kn-001"})
+			return err
+		}},
+		{"logic properties", func(client *ontologyQueryClient) error {
+			_, err := client.QueryLogicProperties(context.Background(), &interfaces.QueryLogicPropertiesReq{KnID: "kn-001", OtID: "ot-001"})
 			return err
 		}},
 	}

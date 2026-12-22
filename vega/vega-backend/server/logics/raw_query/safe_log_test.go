@@ -2,7 +2,7 @@
 //
 // Licensed under the Apache License, Version 2.0.
 
-package query
+package raw_query
 
 import (
 	"crypto/sha256"

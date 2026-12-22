@@ -23,7 +23,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common/visitor"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/raw_query"
 )
 
 // RawQueryByEx handles POST /api/vega-backend/v1/resources/query (External)
@@ -65,7 +66,7 @@ func (r *restHandler) closeCursor(c *gin.Context, caller hydra.Visitor) {
 
 	oteltrace.AddHttpAttrs4API(span, oteltrace.GetAttrsByGinCtx(c))
 
-	err := query.CloseCursorSession(ctx, c.Param("cursor"))
+	err := query_control.CloseCursorSession(ctx, c.Param("cursor"))
 	if err != nil {
 		httpErr := httpErrorOrInternal(ctx, err, errors.VegaBackend_Query_ExecuteFailed)
 		otellog.LogError(ctx, "Close cursor failed", httpErr)
@@ -113,7 +114,7 @@ func (r *restHandler) rawQuery(c *gin.Context, caller hydra.Visitor) ([]string, 
 		req.QueryTimeoutSec = 60
 	}
 
-	qs := query.NewRawQueryService(r.appSetting)
+	qs := raw_query.NewRawQueryService(r.appSetting)
 	resp, err := qs.Execute(ctx, &req)
 	var resourceIDs []string
 	if resp != nil {
@@ -121,7 +122,7 @@ func (r *restHandler) rawQuery(c *gin.Context, caller hydra.Visitor) ([]string, 
 	}
 	if err != nil {
 		if len(resourceIDs) == 0 {
-			resourceIDs = query.RawQueryErrorResourceIDs(err)
+			resourceIDs = raw_query.RawQueryErrorResourceIDs(err)
 		}
 		httpErr := proxyResourceHTTPError(ctx, err, errors.VegaBackend_Query_ExecuteFailed)
 		otellog.LogError(ctx, "Execute raw query failed", httpErr)

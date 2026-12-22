@@ -12,6 +12,7 @@ from app.core.graph import (
 )
 from app.db import get_session
 from app.errors import err, not_found
+from app.extension import PROJECT_CHAT_AGENT_ID
 from app.models import ThreadOut
 from app.routers import executions
 
@@ -20,7 +21,7 @@ router = APIRouter()
 
 async def _owned_row(session: AsyncSession, thread_id: str, account: Account):
     row = await dao.get_thread_row(session, thread_id)
-    if not row or row.f_account_id != account.account_id:  # A non-owner answers exactly like a missing thread.
+    if not row or row.f_account_id != account.account_id or row.f_agent_id == PROJECT_CHAT_AGENT_ID:
         raise not_found("thread", thread_id)
     return row
 

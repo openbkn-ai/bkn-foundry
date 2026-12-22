@@ -26,6 +26,8 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"go.opentelemetry.io/otel/attribute"
 
+	blogics "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/resultcache"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
@@ -44,6 +46,7 @@ type objectTypeService struct {
 	mfa             interfaces.ModelFactoryAccess
 	omAccess        interfaces.OntologyManagerAccess
 	vba             interfaces.VegaBackendAccess
+	cache           *resultcache.Cache
 	proxy           interfaces.ProxyContextResolver
 	propertyAccess  interfaces.PropertyAccessService
 	rowFilters      interfaces.RowFilterService
@@ -66,6 +69,7 @@ func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeSe
 			mfa:             logics.MFA,
 			omAccess:        logics.OMA,
 			vba:             logics.VBA,
+			cache:           blogics.ResultCache,
 			proxy:           logics.PCR,
 			propertyAccess:  permissionlogic.NewPropertyAccessService(appSetting),
 			rowFilters:      permissionlogic.NewRowFilterService(appSetting),
@@ -925,7 +929,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		// Preserve the established object-query source preference. Aggregate
 		// execution deliberately leaves physical source selection to Vega.
 		params.IgnoreLocalIndex = &query.IgnoreLocalIndex
-		resp, nativePaging, err = ots.queryResourcePage(ctx, objectType.DataSource.ID, query, params, pagingMode, stable, mode)
+		resp, nativePaging, err = ots.queryResourcePage(ctx, objectType, query, params, pagingMode, stable, mode)
 	} else if aggregate.operation == "count_rows" && len(aggregate.groupBy) == 0 {
 		// Vega's existing need_total contract counts the authorized filtered
 		// resource rows. Only one detail row is requested and never returned to
@@ -935,7 +939,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 		params.Paging = interfaces.ResourceDataPagingRequest{
 			Mode: interfaces.ResourceDataPagingModeSingle, Limit: 1,
 		}
-		resp, err = ots.vba.QueryResourceData(ctx, objectType.DataSource.ID, params)
+		resp, err = ots.readResource(ctx, objectType, params)
 	} else {
 		measureField := "*"
 		params.Sort = nil
@@ -981,7 +985,7 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 			limit = interfaces.MAX_LIMIT
 		}
 		params.Paging = interfaces.ResourceDataPagingRequest{Mode: interfaces.ResourceDataPagingModeSingle, Limit: limit}
-		resp, err = ots.vba.QueryResourceData(ctx, objectType.DataSource.ID, params)
+		resp, err = ots.readResource(ctx, objectType, params)
 	}
 	if err != nil {
 		// When downstream identifies a caller-side issue (4xx), pass through the original status code and carry its reason upward.
@@ -1140,10 +1144,11 @@ func (ots *objectTypeService) objectResourceQueryError(ctx context.Context, err 
 const continuousScanCursorTTL = 2 * time.Minute
 
 // queryResourcePage reads one page and reports whether it issued a Vega cursor request.
-func (ots *objectTypeService) queryResourcePage(ctx context.Context, resourceID string,
+func (ots *objectTypeService) queryResourcePage(ctx context.Context, objectType interfaces.ObjectType,
 	query *interfaces.ObjectQueryBaseOnObjectType, params *interfaces.ResourceDataQueryParams,
 	pagingMode interfaces.ResourceDataPagingMode, stable bool, mode objectReadMode) (*interfaces.DatasetQueryResponse, bool, error) {
 	cursorMode := pagingMode == interfaces.ResourceDataPagingModeCursor
+	resourceID := objectType.DataSource.ID
 	if query.ResourceCursor != "" && (cursorMode || mode == objectReadFullScan) {
 		resp, err := ots.vba.QueryResourceData(ctx, resourceID, &interfaces.ResourceDataQueryParams{
 			Paging: interfaces.ResourceDataPagingRequest{Cursor: query.ResourceCursor},
@@ -1174,14 +1179,42 @@ func (ots *objectTypeService) queryResourcePage(ctx context.Context, resourceID 
 	singleParams.Paging = interfaces.ResourceDataPagingRequest{
 		Mode: interfaces.ResourceDataPagingModeSingle, Limit: query.Limit, Offset: query.Offset,
 	}
-	resp, err := ots.vba.QueryResourceData(ctx, resourceID, &singleParams)
+	resp, err := ots.readResource(ctx, objectType, &singleParams)
 	if mode == objectReadSample && query.Offset == 0 && isAPISamplePagingRejection(err) {
 		// Let Vega use the API's own paging rule. The sample still caps the
 		// returned rows at the requested size.
 		singleParams.Paging.Limit = 0
-		resp, err = ots.vba.QueryResourceData(ctx, resourceID, &singleParams)
+		resp, err = ots.readResource(ctx, objectType, &singleParams)
 	}
 	return resp, false, err
+}
+
+// readResource answers a read without a cursor from the result cache, or queries
+// Vega, which authorizes the network's proxy account where there is one.
+func (ots *objectTypeService) readResource(ctx context.Context, objectType interfaces.ObjectType,
+	params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+	// A query that outlives a canceled read must not see the caller change them.
+	sent := *params
+	resourceID := objectType.DataSource.ID
+	var identity any
+	if proxy, ok := interfaces.TrustedProxyContextFromContext(ctx); ok {
+		identity = []any{proxy.Proxy.Type, proxy.Proxy.ID, proxy.Binding}
+	} else {
+		caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
+		identity = []any{caller.Type, caller.ID}
+	}
+	source := resultcache.Source{ResourceID: resourceID}
+	for _, property := range objectType.DataProperties {
+		if property.Name == objectType.IncrementalKey {
+			source.Field, source.Type = property.MappedField.Name, property.Type
+		}
+	}
+	return resultcache.Read(ctx, ots.cache, resultcache.Request{
+		Identity: identity, API: "resource data " + resourceID, Body: &sent,
+		Sources: []resultcache.Source{source}, Probe: ots.vba.QueryResourceData,
+	}, func(ctx context.Context) (*interfaces.DatasetQueryResponse, error) {
+		return ots.vba.QueryResourceData(ctx, resourceID, &sent)
+	})
 }
 
 func isAPISamplePagingRejection(err error) bool {
@@ -1270,6 +1303,7 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 			IncludeTypeInfo:         true, // Object type information needs to be returned.
 			IncludeLogicParams:      true, // Logical-property calculation parameters need to be returned.
 			ExcludeSystemProperties: query.ExcludeSystemProperties,
+			IgnoreLocalIndex:        query.IgnoreLocalIndex,
 		},
 		ObjectQueryInfo: &interfaces.ObjectQueryInfo{
 			InstanceIdentity: query.InstanceIdentities,

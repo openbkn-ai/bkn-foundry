@@ -53,6 +53,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/opensearch"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/permission"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/redis_client"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/relation_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/risk_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/drivenadapters/user_mgmt"
@@ -63,6 +64,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 	knlogic "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/knowledge_network"
 	permission_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/resultcache"
 	vega_backend_service "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/vega_backend"
 	queryapp "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/app"
 	querytrace "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/bkntrace"
@@ -556,6 +558,15 @@ func Boot(options Options) *Application {
 	logics.SetRiskTypeAccess(risk_type.NewRiskTypeAccess(appSetting))
 	logics.SetValueTypeAccess(value_type.NewValueTypeAccess(appSetting))
 	logics.SetVegaBackendAccess(vega_backend.NewVegaBackendAccess(appSetting))
+	if appSetting.RedisSetting != nil {
+		if rdb, err := redis_client.New(appSetting.RedisSetting); err != nil {
+			logger.Errorf("The result cache stays off, its Redis is misconfigured: %v", err)
+		} else {
+			logics.SetResultCache(resultcache.New(rdb, func() common.ResultCacheSetting {
+				return appSetting.ServerSetting.ResultCache
+			}))
+		}
+	}
 
 	if options.NewActionTypeService != nil {
 		logics.ATS = options.NewActionTypeService(appSetting)

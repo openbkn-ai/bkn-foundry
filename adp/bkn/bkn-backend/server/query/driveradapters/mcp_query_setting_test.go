@@ -30,6 +30,8 @@ type mcpQueryEndpoint struct {
 	body func(operation string) string
 	// expect makes the query service record the IgnoreLocalIndex it receives.
 	expect func(ots *omock.MockObjectTypeService, kns *omock.MockKnowledgeNetworkService, got *bool)
+	// byIdentity marks an endpoint that looks objects up by identity and takes no filter.
+	byIdentity bool
 }
 
 func mcpQueryEndpoints() []mcpQueryEndpoint {
@@ -79,6 +81,19 @@ func mcpQueryEndpoints() []mcpQueryEndpoint {
 					})
 			},
 		},
+		{
+			name:       "logic properties",
+			route:      "/knowledge-networks/kn-1/object-types/ot-1/properties",
+			body:       func(string) string { return `{"_instance_identities":[{"id":"o-1"}],"properties":["score"]}` },
+			byIdentity: true,
+			expect: func(ots *omock.MockObjectTypeService, _ *omock.MockKnowledgeNetworkService, got *bool) {
+				ots.EXPECT().GetObjectPropertyValue(gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ context.Context, query *interfaces.ObjectPropertyValueQuery) (interfaces.Objects, error) {
+						*got = query.IgnoreLocalIndex
+						return interfaces.Objects{}, nil
+					})
+			},
+		},
 	}
 }
 
@@ -87,6 +102,7 @@ func serveMCPQuery(t *testing.T, handler *restHandler, target, body string) *htt
 	engine := gin.New()
 	engine.POST("/knowledge-networks/:kn_id/object-types/:ot_id", handler.GetObjectsInObjectTypeByIn)
 	engine.POST("/knowledge-networks/:kn_id/subgraph", handler.GetObjectsSubgraphByIn)
+	engine.POST("/knowledge-networks/:kn_id/object-types/:ot_id/properties", handler.GetObjectsPropertiesByIn)
 	request := httptest.NewRequest(http.MethodPost, target, bytes.NewBufferString(body))
 	request.Header.Set(interfaces.CONTENT_TYPE_NAME, interfaces.CONTENT_TYPE_JSON)
 	request.Header.Set(interfaces.HTTP_HEADER_ACCOUNT_ID, "user-1")
@@ -132,6 +148,9 @@ func TestMCPQueriesFollowTheNetworkIndexSetting(t *testing.T) {
 	}
 	for _, endpoint := range mcpQueryEndpoints() {
 		for _, tc := range cases {
+			if endpoint.byIdentity && tc.operation != "==" {
+				continue // No filter, so no full-text or vector search.
+			}
 			t.Run(endpoint.name+"/"+tc.name, func(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				ots := omock.NewMockObjectTypeService(ctrl)

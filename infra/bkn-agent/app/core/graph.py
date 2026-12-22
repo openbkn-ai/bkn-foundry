@@ -101,10 +101,18 @@ async def stream_chat(
             system_prompt += "\n\n" + system_extension
         if public:
             public.prompt_version = prompt_version
+            if public.project_id is not None:
+                system_prompt += (
+                    f"\nThe selected project is {public.project_id}. "
+                    "Tools may only access this project. "
+                )
+            else:
+                system_prompt += (
+                    f"\nThe selected knowledge network is {public.kn_id}. "
+                    "Tools may only access this network. "
+                )
             system_prompt += (
-                f"\nThe selected knowledge network is {public.kn_id}. "
-                "Tools may only access this network. Do not claim a tool "
-                "succeeded when it returned an error."
+                "Do not claim a tool succeeded when it returned an error."
             ) + instruction_block(public.instructions)
         skill_ids = list(dict.fromkeys([*agent.skills, *req.skills]))
         system_prompt += await load_skills(skill_ids, account_id, account_type)

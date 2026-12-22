@@ -34,6 +34,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/relation_type"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/resultcache"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 )
 
@@ -50,6 +51,8 @@ type cypherQueryService struct {
 	// from the compiled plan.
 	proxies interfaces.KNProxyBindingResolver
 	vba     interfaces.VegaBackendAccess
+	// cache keeps results of reads through vba; nil keeps none.
+	cache *resultcache.Cache
 	// bindJoinTimeout bounds one bind-join execution; zero means its share of
 	// the request's time.
 	bindJoinTimeout time.Duration
@@ -79,6 +82,7 @@ func NewCypherQueryService(appSetting *common.AppSetting) interfaces.CypherQuery
 			),
 			proxies: proxies,
 			vba:     logics.VBA,
+			cache:   logics.ResultCache,
 		}
 		// The object type service runs a logic property's statement with explain when it saves it.
 		object_type.RegisterCypherQueryService(cypherQueryServiceInst)
@@ -242,7 +246,7 @@ func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.Cyph
 	if err != nil {
 		return nil, err
 	}
-	response, err := s.execute(ctx, query, compiled.plan, interfaces.RawQueryRequest{
+	response, err := s.execute(ctx, query, compiled, interfaces.RawQueryRequest{
 		Query:       compiled.statement,
 		QueryFormat: interfaces.VEGA_QUERY_FORMAT_SQL,
 		Paging: interfaces.ResourceDataPagingRequest{
@@ -282,7 +286,7 @@ func (s *cypherQueryService) queryGraph(ctx context.Context, query interfaces.Cy
 	if err != nil {
 		return nil, err
 	}
-	response, err := s.execute(ctx, query, compiled.plan, interfaces.RawQueryRequest{
+	response, err := s.execute(ctx, query, compiled, interfaces.RawQueryRequest{
 		Query:       read.statement,
 		QueryFormat: interfaces.VEGA_QUERY_FORMAT_SQL,
 		Paging: interfaces.ResourceDataPagingRequest{
@@ -761,12 +765,12 @@ type proxyExecution struct {
 //
 // Vega checks query_data on every referenced resource under the identity
 // selected by its caller or proxy route.
-func (s *cypherQueryService) execute(ctx context.Context, query interfaces.CypherQuery, plan *Plan,
+func (s *cypherQueryService) execute(ctx context.Context, query interfaces.CypherQuery, compiled *compiledQuery,
 	request interfaces.RawQueryRequest) (*interfaces.RawQueryResponse, error) {
 	span := trace.SpanFromContext(ctx)
-	callerRequest := request
+	plan := compiled.plan
 	started := time.Now()
-	response, err := s.vba.RawQuery(ctx, &callerRequest, false)
+	response, err := s.rawQuery(ctx, query, compiled, request, false)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
 		logExecutionFailure(query.KNID, plan, request, time.Since(started), err)
@@ -789,9 +793,8 @@ func (s *cypherQueryService) execute(ctx context.Context, query interfaces.Cyphe
 		query.KNID, caller.ID, proxy.account.ID, strings.Join(proxy.resourceIDs, ","))
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
 
-	proxyRequest := request
 	started = time.Now()
-	response, err = s.vba.RawQuery(proxyCtx, &proxyRequest, true)
+	response, err = s.rawQuery(proxyCtx, query, compiled, request, true)
 	logExecutionFailure(query.KNID, plan, request, time.Since(started), err)
 	return response, err
 }
@@ -875,13 +878,8 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 		return err
 	}
 	caller, _ := ctx.Value(interfaces.ACCOUNT_INFO_KEY).(interfaces.AccountInfo)
-	read := func(isProxyReq bool) dataReader {
-		return func(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-			return s.vba.QueryResourceData(ctx, resourceID, params, isProxyReq)
-		}
-	}
 	schema := compiled.schema.withSources(s.sourceFacts(ctx, plan, false))
-	columns, entries, err := runBindJoin(ctx, plan, schema, read(false), s.cursorReleaser(false),
+	columns, entries, err := runBindJoin(ctx, plan, schema, s.tableReader(plan, schema, false), s.cursorReleaser(false),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	if err == nil || !vegaRefused(err) {
 		span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathCaller))
@@ -904,7 +902,7 @@ func (s *cypherQueryService) runBindJoin(ctx context.Context, query interfaces.C
 	span.SetAttributes(attribute.String(spanAttrExecutionPath, executionPathProxy))
 
 	schema = compiled.schema.withSources(s.sourceFacts(proxyCtx, plan, true))
-	columns, entries, err = runBindJoin(proxyCtx, plan, schema, read(true), s.cursorReleaser(true),
+	columns, entries, err = runBindJoin(proxyCtx, plan, schema, s.tableReader(plan, schema, true), s.cursorReleaser(true),
 		defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
 	return columns, entries, timedOut(err)
 }

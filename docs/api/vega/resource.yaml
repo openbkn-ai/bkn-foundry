@@ -240,7 +240,8 @@ paths:
         创建草稿需要目标 Catalog 的 `resource_manage`。编辑草稿带上已存视图的 `id`，
         服务端核对现有视图的目录、类别、类型以及调用方的 `modify` 权限。
         草稿直接引用的所有来源均须属于草稿的 `catalog_id`，调用方须拥有来源的 `query_data` 权限。
-        `derived` 接受一个物理 Table 或 Index；`query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
+        `derived` 接受一个物理 Table、原生 Index 或 Dataset。
+        `query` 和 `composite` 接受可在源库执行 SQL 的物理 Table。
         API 草稿使用 `category=api` 和 `api_effect_type=read`。服务端通过目标 Catalog 执行一次有界读取。
         新建草稿需要 Catalog 的 `resource_manage`，编辑草稿携带资源 `id` 并需要该资源的 `modify` 和 `query_data`。
         `api_definition.response`、响应 JSON Schema 和资源 `schema_definition` 可以省略，服务端根据样例提出候选。
@@ -1521,11 +1522,18 @@ components:
           type: object
           required: [source_resource_id]
           properties:
-            source_resource_id: {type: string, pattern: "\\S"}
+            source_resource_id:
+              type: string
+              pattern: "\\S"
+              description: 与视图属于同一 Catalog 的单个来源资源 ID，支持物理 Table、原生 Index 或 Dataset。
             filter_condition:
               type: [object, "null"]
               description: 以来源公开字段名表达的固定过滤条件。
         schema_definition:
+          description: |
+            发布名可以沿用所绑定来源字段的名称，同一来源字段也可以绑定多个不同发布名。
+            发布名与来源 schema 中其他字段的 `name` 或 `original_name` 完全相同时，返回 HTTP 400。
+            该校验覆盖来源 schema 的全部字段。
           type: array
           minItems: 1
           items:

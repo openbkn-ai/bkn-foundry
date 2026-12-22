@@ -34,8 +34,8 @@ type ontologyQueryClient struct {
 	logger     interfaces.Logger
 	baseURL    string
 	httpClient interfaces.HTTPClient
-	// channel, when set, tells bkn-backend which channel the instance and subgraph queries come
-	// through, so the network's settings for that channel apply.
+	// channel, when set, tells bkn-backend which channel the instance, subgraph and logic-property
+	// queries come through, so the network's settings for that channel apply.
 	channel string
 }
 
@@ -396,6 +396,9 @@ func withFunctionRuntimeCredential(ctx context.Context, header map[string]string
 // QueryLogicProperties queries logical property values.
 func (o *ontologyQueryClient) QueryLogicProperties(ctx context.Context, req *interfaces.QueryLogicPropertiesReq) (resp *interfaces.QueryLogicPropertiesResp, err error) {
 	uri := fmt.Sprintf(queryLogicPropertiesURI, url.PathEscape(req.KnID), url.PathEscape(req.OtID))
+	if o.channel != "" {
+		uri += "?channel=" + url.QueryEscape(o.channel)
+	}
 	url := fmt.Sprintf("%s%s", o.baseURL, uri)
 
 	// Build the request body.

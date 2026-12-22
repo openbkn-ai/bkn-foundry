@@ -13,6 +13,7 @@ from app.core import llm, runner
 from app.db import get_session
 from app.config import config
 from app.errors import bad_request, err, not_found
+from app.extension import PROJECT_CHAT_AGENT_ID
 from app.models import InvokeRequest, RunRequest, TaskModelBudget, TaskOut
 from app.public_auth import get_served_agent
 
@@ -69,6 +70,8 @@ async def invoke(
     turn and no thread is persisted, while the task record is still stored so the
     run stays observable.
     """
+    if agent_id == PROJECT_CHAT_AGENT_ID:
+        raise not_found("agent", agent_id)
     agent = await get_served_agent(session, agent_id)
     if not agent or agent.status != "published":
         raise not_found("agent", agent_id)
@@ -104,6 +107,8 @@ async def run(
     session: AsyncSession = Depends(get_session),
     idempotency_key: str | None = Header(default=None, min_length=1, max_length=200),
 ):
+    if req.agent_id == PROJECT_CHAT_AGENT_ID:
+        raise not_found("agent", req.agent_id)
     agent = await get_served_agent(session, req.agent_id)
     if not agent:
         raise not_found("agent", req.agent_id)
@@ -254,6 +259,6 @@ async def get_task(
     session: AsyncSession = Depends(get_session),
 ):
     task = await dao.get_task(session, task_id, account_id=account.account_id)
-    if not task:  # A non-owner answers like a missing task; existence is not disclosed.
+    if not task or task.agent_id == PROJECT_CHAT_AGENT_ID:  # Scoped runs use /executions.
         raise not_found("task", task_id)
     return await reconcile_model_usage(task, account)

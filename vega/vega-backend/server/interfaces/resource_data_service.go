@@ -18,8 +18,7 @@ type ResourceDataService interface {
 	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 	// QueryLocalIndexWithPaging reads the published index after the logical-view service authorizes the query.
 	QueryLocalIndexWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
-	// QuerySourcePage executes one physical resource page after the enclosing view has been authorized.
-	// It does not check permissions or manage cursor sessions.
-	// Execution errors retain their original types and condition origins for view mapping at the public boundary.
-	QuerySourcePage(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
+	// QuerySourcePage 为已授权的视图执行一页物理资源查询。session 为 nil 时读取单页。
+	// 调用方负责授权、游标生命周期管理及执行错误的 HTTP 映射。
+	QuerySourcePage(ctx context.Context, resource *Resource, params *ResourceDataQueryParams, session *CursorSession) (*ResourceDataQueryResult, error)
 }
