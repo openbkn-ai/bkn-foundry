@@ -1139,8 +1139,7 @@ func (ots *objectTypeService) FilterObjectTypesForRead(ctx context.Context, knID
 				properties = append(properties, property.Name)
 			}
 		}
-		visibleProperties, err := ots.ps.FilterVisiblePropertyAccess(ctx,
-			interfaces.KNChildResourceID(knID, objectType.OTID), properties)
+		visibleProperties, err := ots.visiblePropertiesForModel(ctx, knID, objectType, properties)
 		if err != nil {
 			return nil, err
 		}

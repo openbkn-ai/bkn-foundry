@@ -9,6 +9,9 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 
 	coresocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -55,7 +58,7 @@ type rowFilterResponse struct {
 // graph exactly once before invoking the EE policy socket. Low-edition
 // binaries receive the documented TRUE fallback; active EE with no resolver
 // and all resolver failures are unavailable decisions, never permissive ones.
-func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directoryService *directory.Service) {
+func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directoryService *directory.Service, db *gorm.DB) {
 	group.POST("/row-filters", func(c *gin.Context) {
 		var body rowFilterRequest
 		if !bind(c, &body) {
@@ -63,6 +66,10 @@ func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directo
 		}
 		if !validRowFilterRequest(body) {
 			replyPublicError(c, http.StatusBadRequest)
+			return
+		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, body.ObjectTypeRefs); err != nil {
+			unavailableError(c, err)
 			return
 		}
 		caller, err := internalrowfilter.NewTrustedCallerResolver(directoryService, enforcer).Resolve(c.Request.Context(), body.AccessorID)
@@ -89,6 +96,10 @@ func registerRowFilter(group *gin.RouterGroup, enforcer *authz.Enforcer, directo
 				Predicate:                rowFilterPredicateFor(entry.Plan.Predicate),
 				EffectiveRowFilterDigest: entry.EffectiveRowFilterDigest,
 			})
+		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, body.ObjectTypeRefs); err != nil {
+			unavailableError(c, err)
+			return
 		}
 		c.JSON(http.StatusOK, response)
 	})

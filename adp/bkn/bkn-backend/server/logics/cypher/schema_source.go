@@ -45,3 +45,12 @@ func (s *serviceSchemaSource) AllRelationTypes(ctx context.Context, knID, branch
 	// (#3410). The query_data filter in LoadSchema is the check that applies.
 	return s.rts.GetAllRelationTypesByKnID(ctx, knID, branch)
 }
+
+// EnrichDataPermissionModels uses the object service's shared metadata
+// enrichment for the subset of models involved in an authorized query.
+func (s *serviceSchemaSource) EnrichDataPermissionModels(ctx context.Context, objects []*interfaces.ObjectType) error {
+	if enricher, ok := s.ots.(interfaces.DataPermissionModelEnricher); ok {
+		return enricher.EnrichDataPermissionModels(ctx, objects)
+	}
+	return nil
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
+	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
 type objectDataStatsService struct {
@@ -69,11 +70,16 @@ func (s *objectDataStatsService) ObjectDataStats(ctx context.Context,
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Compare object type data stats")
 	defer span.End()
 
-	base, err := s.sideStats(ctx, req.Base)
-	if err != nil {
-		return nil, err
+	var base, target *interfaces.ObjectDataStats
+	var err error
+	if resolver, ok := s.ps.(queryinterfaces.DataPermissionsService); ok {
+		base, target, err = s.combinedStats(ctx, req, resolver)
+	} else {
+		base, err = s.sideStats(ctx, req.Base)
+		if err == nil {
+			target, err = s.sideStats(ctx, req.Target)
+		}
 	}
-	target, err := s.sideStats(ctx, req.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +102,7 @@ func (s *objectDataStatsService) ObjectDataStats(ctx context.Context,
 }
 
 // sideStats authorizes, resolves and counts one side.
-func (s *objectDataStatsService) sideStats(ctx context.Context,
-	ref interfaces.ObjectTypeRef) (*interfaces.ObjectDataStats, error) {
+func (s *objectDataStatsService) loadSide(ctx context.Context, ref interfaces.ObjectTypeRef) (*interfaces.ObjectType, error) {
 	branch := ref.Branch
 	if branch == "" {
 		branch = interfaces.MAIN_BRANCH
@@ -129,6 +134,22 @@ func (s *objectDataStatsService) sideStats(ctx context.Context,
 			WithErrorDetails(fmt.Sprintf("object type %q is not bound to a data resource", ref.OTID))
 	}
 
+	return objectType, nil
+}
+
+func (s *objectDataStatsService) sideStats(ctx context.Context, ref interfaces.ObjectTypeRef) (*interfaces.ObjectDataStats, error) {
+	object, err := s.loadSide(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.countSide(ctx, ref, object, nil)
+}
+
+func (s *objectDataStatsService) countSide(ctx context.Context, ref interfaces.ObjectTypeRef, objectType *interfaces.ObjectType, decision *queryinterfaces.DataPermissionsEntry) (*interfaces.ObjectDataStats, error) {
+	branch := ref.Branch
+	if branch == "" {
+		branch = interfaces.MAIN_BRANCH
+	}
 	stats := &interfaces.ObjectDataStats{
 		KNID:       ref.KNID,
 		Branch:     branch,
@@ -137,13 +158,42 @@ func (s *objectDataStatsService) sideStats(ctx context.Context,
 		ResourceID: objectType.DataSource.ID,
 	}
 
-	keyColumns, err := primaryKeyColumns(ctx, objectType)
-	if err != nil {
-		return nil, err
+	var keyColumns []string
+	var err error
+	keyVisible := true
+	if decision != nil && decision.Control != nil && decision.Control.ColumnManaged {
+		levels := map[string]queryinterfaces.PropertyAccessLevel{}
+		for _, field := range decision.Properties {
+			levels[field.Name] = field.Level
+		}
+		for _, key := range objectType.PrimaryKeys {
+			if levels[key] != queryinterfaces.PropertyAccessFull {
+				keyVisible = false
+				break
+			}
+		}
 	}
-	stats.PrimaryKeys = objectType.PrimaryKeys
-
-	where, err := s.statsRowFilter(ctx, ref.KNID, objectType)
+	if keyVisible {
+		keyColumns, err = primaryKeyColumns(ctx, objectType)
+		if err != nil {
+			return nil, err
+		}
+		stats.PrimaryKeys = objectType.PrimaryKeys
+	}
+	var where string
+	if decision == nil {
+		where, err = s.statsRowFilter(ctx, ref.KNID, objectType)
+	} else {
+		raw, encodeErr := json.Marshal(decision.Predicate)
+		if encodeErr != nil {
+			return nil, encodeErr
+		}
+		var predicate interfaces.RowFilterPredicate
+		if err := json.Unmarshal(raw, &predicate); err != nil {
+			return nil, err
+		}
+		where, err = compileStatsRowFilter(ctx, predicate, objectType)
+	}
 	if err != nil {
 		return nil, err
 	}

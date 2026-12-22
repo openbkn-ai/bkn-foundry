@@ -7,6 +7,7 @@ package httpapi
 import (
 	"context"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permdata"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/propertyaccess"
@@ -14,12 +15,13 @@ import (
 )
 
 type propertyGrantManagementServices struct {
-	enforcer *authz.Enforcer
-	db       *gorm.DB
+	enforcer  *authz.Enforcer
+	db        *gorm.DB
+	published RowFilterPublishedObjectTypeResolver
 }
 
-func newPropertyGrantManagementServices(enforcer *authz.Enforcer, db *gorm.DB) permdata.ManagementServices {
-	return &propertyGrantManagementServices{enforcer: enforcer, db: db}
+func newPropertyGrantManagementServices(enforcer *authz.Enforcer, db *gorm.DB, published RowFilterPublishedObjectTypeResolver) permdata.ManagementServices {
+	return &propertyGrantManagementServices{enforcer: enforcer, db: db, published: published}
 }
 
 // AuthorizeUserGrants gives platform authorization administrators an
@@ -80,6 +82,31 @@ func (services *propertyGrantManagementServices) EffectivePropertyLevels(
 	operatorID, objectTypeRef string,
 	propertyNames []string,
 ) (map[string]propertyaccess.Level, error) {
+	controls, err := datapolicy.LoadControls(ctx, services.db, []string{objectTypeRef})
+	if err != nil {
+		return nil, err
+	}
+	if len(controls) != 0 {
+		if services.published == nil {
+			return nil, datapolicy.ErrResolverUnavailable
+		}
+		model, err := services.published.ResolvePublishedObjectType(ctx, operatorID, objectTypeRef)
+		if err != nil {
+			return nil, err
+		}
+		if !model.Published || model.ModelVersion == "" {
+			return nil, datapolicy.ErrModelVersionMismatch
+		}
+		response, err := effectiveCombinedProperties(ctx, services.enforcer, operatorID, objectTypeRef, model.ModelVersion, uniqueStrings(propertyNames))
+		if err != nil {
+			return nil, err
+		}
+		levels := make(map[string]propertyaccess.Level, len(propertyNames))
+		for _, property := range response.Entries[0].Properties {
+			levels[property.Name] = property.Level
+		}
+		return levels, nil
+	}
 	allowed, err := services.enforcer.FilterResourceOpsScoped(ctx, operatorID,
 		[]authz.ResourceRef{{Type: "object_type", ID: objectTypeRef}}, nil,
 		[]string{"view_detail", "query_data"}, authz.VisibilityMatchAll, authz.ScopeEffective)
@@ -99,6 +126,9 @@ func (services *propertyGrantManagementServices) EffectivePropertyLevels(
 		}},
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := datapolicy.RequireUncontrolled(ctx, services.db, []string{objectTypeRef}); err != nil {
 		return nil, err
 	}
 	levels := make(map[string]propertyaccess.Level, len(propertyNames))

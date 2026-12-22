@@ -391,6 +391,9 @@ func (s *cypherQueryService) compile(ctx context.Context, query interfaces.Cyphe
 		// reveals nothing: they already knew which network they asked about.
 		return nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden)
 	}
+	if err := s.loadCombinedPermissions(ctx, query, schema, analyzed); err != nil {
+		return nil, err
+	}
 	// Levels are loaded before names are bound, so a property the caller may
 	// not know exists is already absent while the query is resolved, and no
 	// error or suggestion can mention it.
@@ -543,6 +546,9 @@ func (s *cypherQueryService) objectTypeLevels(ctx context.Context, knID string, 
 	objectType *interfaces.ObjectType) (map[string]string, error) {
 	if levels, ok := schema.PropertyLevels(objectType.OTID); ok {
 		return levels, nil
+	}
+	if schema.rowDecisions != nil {
+		return nil, fmt.Errorf("object type missing from combined data permission snapshot")
 	}
 	names := make([]string, 0, len(objectType.DataProperties))
 	for _, property := range objectType.DataProperties {

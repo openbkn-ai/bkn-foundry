@@ -42,15 +42,16 @@ var (
 )
 
 type objectTypeService struct {
-	appSetting     *common.AppSetting
-	mfa            interfaces.ModelFactoryAccess
-	omAccess       interfaces.OntologyManagerAccess
-	vba            interfaces.VegaBackendAccess
-	cache          *resultcache.Cache
-	proxy          interfaces.ProxyContextResolver
-	propertyAccess interfaces.PropertyAccessService
-	rowFilters     interfaces.RowFilterService
-	cursor         *queryCursorCodec
+	appSetting      *common.AppSetting
+	mfa             interfaces.ModelFactoryAccess
+	omAccess        interfaces.OntologyManagerAccess
+	vba             interfaces.VegaBackendAccess
+	cache           *resultcache.Cache
+	proxy           interfaces.ProxyContextResolver
+	propertyAccess  interfaces.PropertyAccessService
+	rowFilters      interfaces.RowFilterService
+	dataPermissions interfaces.DataPermissionsService
+	cursor          *queryCursorCodec
 }
 
 type objectAggregateSpec struct {
@@ -64,15 +65,16 @@ type objectAggregateSpec struct {
 func NewObjectTypeService(appSetting *common.AppSetting) interfaces.ObjectTypeService {
 	otServiceOnce.Do(func() {
 		otService = &objectTypeService{
-			appSetting:     appSetting,
-			mfa:            logics.MFA,
-			omAccess:       logics.OMA,
-			vba:            logics.VBA,
-			cache:          blogics.ResultCache,
-			proxy:          logics.PCR,
-			propertyAccess: permissionlogic.NewPropertyAccessService(appSetting),
-			rowFilters:     permissionlogic.NewRowFilterService(appSetting),
-			cursor:         newQueryCursorCodec(),
+			appSetting:      appSetting,
+			mfa:             logics.MFA,
+			omAccess:        logics.OMA,
+			vba:             logics.VBA,
+			cache:           blogics.ResultCache,
+			proxy:           logics.PCR,
+			propertyAccess:  permissionlogic.NewPropertyAccessService(appSetting),
+			rowFilters:      permissionlogic.NewRowFilterService(appSetting),
+			dataPermissions: permissionlogic.NewDataPermissionsService(appSetting),
+			cursor:          newQueryCursorCodec(),
 		}
 	})
 	return otService
@@ -101,7 +103,15 @@ func (ots *objectTypeService) GetObjectTypeSchema(ctx context.Context,
 			oerrors.OntologyQuery_ObjectType_InvalidParameter).WithErrorDetails("object type belongs to another knowledge network")
 	}
 	objectType.KNID = knID
-	plan, err := buildPropertyAccessPlan(ctx, ots.propertyAccess, objectType, nil, false)
+	combined, err := ots.resolveCombinedObjectDecision(ctx, objectType, "")
+	if err != nil {
+		return nil, err
+	}
+	propertyResolver := ots.propertyAccess
+	if combined != nil {
+		propertyResolver = combined
+	}
+	plan, err := buildPropertyAccessPlan(ctx, propertyResolver, objectType, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +486,16 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 	// Validate the caller's requested projection, condition and sort before
 	// resolving the downstream proxy. Row-filter-only fields are added later as
 	// hidden execution dependencies after the query_data authorization succeeds.
-	plan, err := buildPropertyAccessPlan(ctx, ots.propertyAccess, objectType, query, true)
+	combined, err := ots.resolveCombinedObjectDecision(ctx, objectType, "")
+	if err != nil {
+		return resps, err
+	}
+	propertyResolver := ots.propertyAccess
+	if combined != nil {
+		propertyResolver = combined
+		query.DataPermissionDecisionDigest = combined.digest
+	}
+	plan, err := buildPropertyAccessPlan(ctx, propertyResolver, objectType, query, true)
 	if err != nil {
 		return resps, err
 	}
@@ -514,13 +533,18 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 	// The version token ties cursors to the version they were read from.
 	versionToken := logics.ReadVersionToken(ctx, proxyContext)
 
-	if ots.rowFilters == nil {
-		return resps, propertyDecisionUnavailable(ctx, fmt.Errorf("row-filter resolver is not configured"))
-	}
 	objectTypeRef := query.KNID + "/" + objectType.OTID
-	decisions, err := ots.rowFilters.ResolveRowFilters(ctx, []string{objectTypeRef})
-	if err != nil {
-		return resps, err
+	var decisions []interfaces.RowFilterDecisionEntry
+	if combined != nil {
+		decisions = []interfaces.RowFilterDecisionEntry{combined.entry.RowFilterDecisionEntry}
+	} else {
+		if ots.rowFilters == nil {
+			return resps, propertyDecisionUnavailable(ctx, fmt.Errorf("row-filter resolver is not configured"))
+		}
+		decisions, err = ots.rowFilters.ResolveRowFilters(ctx, []string{objectTypeRef})
+		if err != nil {
+			return resps, err
+		}
 	}
 	if len(decisions) != 1 || decisions[0].ObjectTypeRef != objectTypeRef ||
 		strings.TrimSpace(decisions[0].EffectiveRowFilterDigest) == "" {
@@ -531,6 +555,9 @@ func (ots *objectTypeService) getObjectsByObjectTypeID(ctx context.Context,
 		return resps, propertyDecisionUnavailable(ctx, err)
 	}
 	query.EffectiveRowFilterDigest = decisions[0].EffectiveRowFilterDigest
+	if combined != nil && combined.entry.Control != nil {
+		query.EffectiveRowFilterDigest = combined.digest
+	}
 	query.RowFilterNoResults = noResults
 	resps.RowFilterApplied = rowCondition != nil || noResults
 	query.ActualCondition = andRowFilterCondition(query.ActualCondition, rowCondition)
@@ -838,22 +865,28 @@ func (ots *objectTypeService) getObjectsFromResource(ctx context.Context, query 
 			if len(response.Entries) == 0 && activeCursor != "" {
 				return ots.objectResourceQueryError(ctx, fmt.Errorf("vega resource cursor returned an empty nonterminal page"), objectType)
 			}
-			decisions, err := ots.rowFilters.ResolveRowFilters(ctx, []string{query.KNID + "/" + objectType.OTID})
-			if err != nil {
-				return err
-			}
-			if len(decisions) != 1 || decisions[0].ObjectTypeRef != query.KNID+"/"+objectType.OTID ||
-				decisions[0].EffectiveRowFilterDigest != query.EffectiveRowFilterDigest {
-				return httperrors.NewHTTPError(ctx, http.StatusConflict, httperrors.PublicError_Conflict).
-					WithErrorDetails("row-filter authorization changed during the object scan")
-			}
-			currentPlan, err := buildPropertyAccessPlan(ctx, ots.propertyAccess, objectType, query, true)
-			if err != nil {
-				return err
-			}
-			if !maps.Equal(currentPlan.decisions, plan.decisions) {
-				return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
-					WithErrorDetails("property authorization changed during the object scan")
+			if query.DataPermissionDecisionDigest != "" {
+				if _, err := ots.resolveCombinedObjectDecision(ctx, objectType, query.DataPermissionDecisionDigest); err != nil {
+					return err
+				}
+			} else {
+				decisions, err := ots.rowFilters.ResolveRowFilters(ctx, []string{query.KNID + "/" + objectType.OTID})
+				if err != nil {
+					return err
+				}
+				if len(decisions) != 1 || decisions[0].ObjectTypeRef != query.KNID+"/"+objectType.OTID ||
+					decisions[0].EffectiveRowFilterDigest != query.EffectiveRowFilterDigest {
+					return httperrors.NewHTTPError(ctx, http.StatusConflict, httperrors.PublicError_Conflict).
+						WithErrorDetails("row-filter authorization changed during the object scan")
+				}
+				currentPlan, err := buildPropertyAccessPlan(ctx, ots.propertyAccess, objectType, query, true)
+				if err != nil {
+					return err
+				}
+				if !maps.Equal(currentPlan.decisions, plan.decisions) {
+					return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
+						WithErrorDetails("property authorization changed during the object scan")
+				}
 			}
 			if len(response.Entries) > 0 {
 				objects, err := ots.projectResourceObjectEntries(ctx, query, objectType, fieldPropMap, plan, response.Entries)

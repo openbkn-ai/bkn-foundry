@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/permdata"
 	coresocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -44,6 +45,15 @@ func registerPropertyLevels(group *gin.RouterGroup, enforcer *authz.Enforcer, db
 		}
 		if !validPropertyLevelsRequest(body) {
 			replyPublicError(c, http.StatusBadRequest)
+			return
+		}
+
+		objectRefs := make([]string, 0, len(body.Items))
+		for _, item := range body.Items {
+			objectRefs = append(objectRefs, item.ObjectTypeRef)
+		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, objectRefs); err != nil {
+			unavailableError(c, err)
 			return
 		}
 
@@ -98,18 +108,26 @@ func registerPropertyLevels(group *gin.RouterGroup, enforcer *authz.Enforcer, db
 			unavailableError(c, err)
 			return
 		}
+		if err := datapolicy.RequireUncontrolled(c.Request.Context(), db, objectRefs); err != nil {
+			unavailableError(c, err)
+			return
+		}
 		c.JSON(http.StatusOK, response)
 	})
 }
 
 func validPropertyLevelsRequest(request propertyLevelsRequest) bool {
+	return validPropertyBatch(request, maxPropertiesPerObjectType, maxPropertiesPerPropertyLevelCall, false)
+}
+
+func validPropertyBatch(request propertyLevelsRequest, perObject, total int, allowEmpty bool) bool {
 	if request.AccessorID == "" || len(request.Items) == 0 || len(request.Items) > maxPropertyLevelObjectTypes {
 		return false
 	}
 	totalProperties := 0
 	seenObjects := make(map[string]struct{}, len(request.Items))
 	for _, item := range request.Items {
-		if !validObjectTypeRef(item.ObjectTypeRef) || len(item.Properties) == 0 || len(item.Properties) > maxPropertiesPerObjectType {
+		if !validObjectTypeRef(item.ObjectTypeRef) || (!allowEmpty && len(item.Properties) == 0) || len(item.Properties) > perObject {
 			return false
 		}
 		if _, duplicate := seenObjects[item.ObjectTypeRef]; duplicate {
@@ -117,7 +135,7 @@ func validPropertyLevelsRequest(request propertyLevelsRequest) bool {
 		}
 		seenObjects[item.ObjectTypeRef] = struct{}{}
 		totalProperties += len(item.Properties)
-		if totalProperties > maxPropertiesPerPropertyLevelCall {
+		if totalProperties > total {
 			return false
 		}
 		seenProperties := make(map[string]struct{}, len(item.Properties))
