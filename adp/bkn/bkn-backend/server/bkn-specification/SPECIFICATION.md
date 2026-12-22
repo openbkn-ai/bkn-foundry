@@ -429,16 +429,18 @@ Incremental Key: updated_at
 | `float` | | ✓ | |
 | `decimal` | | ✓ | |
 | `boolean` | | ✓ | |
-| `date` | | ✓ | |
+| `date` | ✓ | ✓ | |
 | `time` | | ✓ | |
-| `datetime` | | ✓ | ✓ |
-| `timestamp` | | ✓ | ✓ |
+| `datetime` | ✓ | ✓ | ✓ |
+| `timestamp` | ✓ | ✓ | ✓ |
 | `json` | | | |
 | `binary` | | | |
 | `vector` | | | |
 | `point` | | | |
 | `shape` | | | |
 | `ip` | | | |
+
+`datetime`、`timestamp` 作主键时，实例按部署时区下的读数识别；改部署时区会改变实例标识。数据表资源要为这类主键建本地索引，源列须不带时区（MySQL/MariaDB `DATETIME`、PostgreSQL `timestamp without time zone`），否则创建构建任务时报错。
 
 ### 6.5 Mask Rule
 
