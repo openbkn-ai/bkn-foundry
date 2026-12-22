@@ -122,7 +122,16 @@ async def _owned(session, run_id, account):
         or info.get("subject") != _identity(account)
     ):
         raise not_found("task", run_id)
-    kn_id = info["request"]["context"]["kn_id"]
+    scope = info["request"]["context"]
+    project_id = scope.get("project_id")
+    if project_id is not None:
+        project = extension.project_chat_execution(task.agent_id)
+        if (not project or not builtin_served(task.agent_id) or account.delegation is not None
+                or account.account_type != "user" or structured is not None):
+            raise not_found("task", run_id)
+        await project.authorize(account, project_id)
+        return task
+    kn_id = scope["kn_id"]
     # An execution credential reaches only runs on its network and Agent: any
     # other run of the same person is not there for it.
     if account.delegation is not None and (
@@ -256,8 +265,14 @@ async def _execute_impl(
     structured: extension.StructuredExecution | None = None,
     design: Any = None,
 ):
+    project = extension.project_chat_execution(req.agent_id)
+    project_id = req.context.project_id
+    if (project_id is not None) != (project is not None) or (project and structured):
+        raise err(409, "BknAgent.Execution.Unsupported")
+    if not project and req.turn_context is not None:
+        raise err(409, "BknAgent.Execution.Unsupported")
     # Only the built-in Agents admitted on the public surface run here.
-    if req.agent_id not in PUBLIC_AGENT_IDS and not (
+    if not project and req.agent_id not in PUBLIC_AGENT_IDS and not (
         structured and req.agent_id == structured.agent_id
     ):
         raise not_found("agent", req.agent_id)
@@ -276,6 +291,7 @@ async def _execute_impl(
     # An execution credential acts only on the network and Agent it was issued for.
     if account.delegation is not None and (
         structured
+        or project
         or req.agent_id != account.delegation.agent_id
         or req.context.kn_id != account.delegation.kn_id
     ):
@@ -283,7 +299,11 @@ async def _execute_impl(
     agent = await dao.get_agent(session, req.agent_id)
     if not agent or agent.status != "published" or agent.mode != "chat":
         raise not_found("agent", req.agent_id)
-    if structured:
+    if project:
+        if account.account_type != "user":
+            raise err(403, "BknAgent.Execution.Forbidden")
+        await project.authorize(account, project_id)
+    elif structured:
         if account.account_type != "user":
             raise err(403, "BknAgent.Execution.Forbidden")
         await _authorize_structured(
@@ -301,8 +321,18 @@ async def _execute_impl(
         provider = builtin_tools.provider_of(agent.tools)
     except ValueError:
         raise err(409, "BknAgent.Execution.Unsupported")
-    provider_context = _provider_context(req, provider)
-    network_row = await dao.get_network_setting(session, agent.agent_id, req.context.kn_id)
+    if project:
+        if (provider is None or provider.name != project.provider_name or agent.skills
+                or any(ref.get("type") != "builtin" for ref in agent.tools)):
+            raise err(409, "BknAgent.Execution.Unsupported")
+        try:
+            provider_context = project.turn_context_model.model_validate(req.turn_context or {})
+        except ValidationError:
+            raise err(400, "BknAgent.Execution.Unsupported") from None
+        network_row = None
+    else:
+        provider_context = _provider_context(req, provider)
+        network_row = await dao.get_network_setting(session, agent.agent_id, req.context.kn_id)
     user_row = await dao.get_user_setting(session, agent.agent_id, account.account_id)
     effective = merge(
         agent,
@@ -332,6 +362,12 @@ async def _execute_impl(
     for name in ("purpose", "kn_version", "draft_revision", "workshop_task"):
         if getattr(req.context, name) is None:
             request_data["context"].pop(name, None)
+    if project:
+        request_data["context"] = {"project_id": project_id}
+        request_data["turn_context"] = provider_context.model_dump(mode="json")
+    else:
+        request_data["context"].pop("project_id", None)
+        request_data.pop("turn_context", None)
     design_data = design.model_dump(mode="json") if structured else None
     model_id = design.model_id if structured else req.model_id
     protocol = structured.protocol if structured else _PROTOCOL
@@ -422,6 +458,7 @@ async def _execute_impl(
         req.context.kn_id,
         kn_version=req.context.kn_version,
         draft_revision=req.context.draft_revision,
+        project_id=project_id,
     )
     public.instructions = effective.instructions
     public.allowed_tools = effective.allowed_tools
@@ -434,11 +471,14 @@ async def _execute_impl(
             account_id=account.account_id,
             account_type=account.account_type,
             run_id=run_id,
+            project_id=project_id,
         )
         if provider
         else None
     )
     public.builtin_run = run
+    if structured:
+        public.invalid_code = structured.invalid_code
 
     async def events():
         _active[run_id] = asyncio.current_task()
@@ -684,7 +724,8 @@ def _replay(task, fingerprint, account, protocol=_PROTOCOL):
     result = _decode(task)
     if result.status in {"pending", "running"}:
         raise err(409, "BknAgent.Execution.Conflict")
-    public = PublicChat(task.task_id, task.input["request"]["context"]["kn_id"])
+    scope = task.input["request"]["context"]
+    public = PublicChat(task.task_id, scope.get("kn_id"), project_id=scope.get("project_id"))
 
     async def events():
         yield public.event(

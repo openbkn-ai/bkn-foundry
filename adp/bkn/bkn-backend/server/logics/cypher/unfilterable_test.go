@@ -15,6 +15,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
+	otelcodes "go.opentelemetry.io/otel/codes"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
@@ -211,6 +212,41 @@ func TestQueryOutsideSQLReportsARejectedUnconditionedReadAsAFailedRead(t *testin
 			}
 			if details, _ := httpErr.ErrorDetails.(string); details != readRejectedDetails(t, "Order") {
 				t.Errorf("details = %q, want the refused read of Order", details)
+			}
+		})
+	}
+}
+
+// A read the caller's statement got refused is answered as a 4xx and is not
+// the service's fault, so it does not mark the query span as an error the way
+// a failed read of a resource does.
+func TestQueryOutsideSQLMarksTheSpanOnlyForAServerFault(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		query      string
+		wantCode   int
+		wantStatus otelcodes.Code
+	}{
+		{"refused sorted window", "MATCH (o:Order) RETURN o.id AS id ORDER BY o.amount LIMIT 10",
+			http.StatusBadRequest, otelcodes.Unset},
+		{"refused read without a condition", "MATCH (o:Order) RETURN o.id AS id LIMIT 25",
+			http.StatusInternalServerError, otelcodes.Error},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans := recordSpans(t)
+			vega := &rejectingVega{readErr: &interfaces.VegaResourceQueryParameterError{PublicDetails: "field-specific detail"}}
+			vega.resources = map[string]*interfaces.VegaResource{"res_order": {ID: "res_order", Category: "dataset"}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: tc.query,
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != tc.wantCode {
+				t.Fatalf("err = %v, want HTTP %d", err, tc.wantCode)
+			}
+			if spans.status != tc.wantStatus {
+				t.Errorf("span status = %v, want %v", spans.status, tc.wantStatus)
 			}
 		})
 	}
@@ -470,5 +506,263 @@ func TestQueryOutsideSQLJoinsThroughAnUnfilterableLinkKey(t *testing.T) {
 	want := []string{"Ann|Apollo", "Ann|Borealis", "Ann|Cobalt", "Bob|Apollo", "Cid|Cobalt"}
 	if got := entryStrings(result.Entries, "e", "p"); !reflect.DeepEqual(got, want) {
 		t.Errorf("entries = %v, want %v", got, want)
+	}
+}
+
+// openbkn-ee#1839: the refusal held only for a condition the executor could
+// hand to the data source. One it evaluates itself (a suffix, a date, a sum,
+// two properties of the same node, a NOT, OPTIONAL MATCH's other conditions)
+// read the object type whole instead and, on an HTTP API resource, failed as a
+// read. Every condition that narrows the object type alone is refused alike,
+// before anything is read.
+func TestQueryOutsideSQLRefusesEveryConditionOnAnUnfilterablePropertyAlike(t *testing.T) {
+	for name, c := range map[string]struct{ query, amountType string }{
+		"starts with":     {"MATCH (o:Order) WHERE o.amount STARTS WITH '5' RETURN o.id AS id", "string"},
+		"ends with":       {"MATCH (o:Order) WHERE o.amount ENDS WITH '5' RETURN o.id AS id", "string"},
+		"contains":        {"MATCH (o:Order) WHERE o.amount CONTAINS '5' RETURN o.id AS id", "string"},
+		"negated":         {"MATCH (o:Order) WHERE NOT o.amount ENDS WITH '5' RETURN o.id AS id", "string"},
+		"same node":       {"MATCH (o:Order) WHERE o.amount <> o.customer_code RETURN o.id AS id", "string"},
+		"under or":        {"MATCH (o:Order) WHERE o.amount ENDS WITH '5' OR o.id = 'o-1' RETURN o.id AS id", "string"},
+		"date":            {"MATCH (o:Order) WHERE o.amount = date('2026-12-08') RETURN o.id AS id", "date"},
+		"date range":      {"MATCH (o:Order) WHERE o.amount >= date('2026-12-01') RETURN o.id AS id", "date"},
+		"arithmetic":      {"MATCH (o:Order) WHERE o.amount + 1 > 2 RETURN o.id AS id", "integer"},
+		"in":              {"MATCH (o:Order) WHERE o.amount IN [5, 7] RETURN o.id AS id", "integer"},
+		"across a link":   {"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE o.amount ENDS WITH '5' RETURN c.name AS name", "string"},
+		"optional suffix": {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount ENDS WITH '5' RETURN c.name AS name, o.id AS id", "string"},
+		"optional sum":    {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount + 1 > 2 RETURN c.name AS name, o.id AS id", "integer"},
+		"optional anchor": {"MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) WHERE c.name IS NOT NULL AND o.amount = 5 RETURN o.id AS id, c.name AS name", "integer"},
+		// LIMIT 0 reads nothing, and the statement is still refused.
+		"limit 0":            {"MATCH (o:Order) WHERE o.amount = 5 RETURN o.id AS id LIMIT 0", "integer"},
+		"limit 0 suffix":     {"MATCH (o:Order) WHERE o.amount ENDS WITH '5' RETURN o.id AS id LIMIT 0", "string"},
+		"limit 0 inline":     {"MATCH (o:Order {amount: 5}) RETURN o.id AS id SKIP 1 LIMIT 0", "integer"},
+		"limit 0 link":       {"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE o.amount = 5 RETURN c.name AS name LIMIT 0", "integer"},
+		"limit 0 optional":   {"MATCH (c:Customer) OPTIONAL MATCH (c)<-[:PLACED_BY]-(o:Order) WHERE o.amount = 5 RETURN c.name AS name LIMIT 0", "integer"},
+		"limit 0 aggregated": {"MATCH (o:Order) WHERE o.amount = 5 RETURN count(*) AS n LIMIT 0", "integer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, vega := unfilterableService(unfilterableAmount("json"))
+			for _, objectType := range service.schema.(*fakeSchemaSource).objectTypes {
+				for _, dp := range objectType.DataProperties {
+					if objectType.OTID == "ot_order" && dp.Name == "amount" {
+						dp.Type = c.amountType
+					}
+				}
+			}
+			_, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: c.query,
+			})
+			var httpErr *httperrors.HTTPError
+			if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+				httpErr.ErrorCode != "BknBackend.Cypher.Unsupported" {
+				t.Fatalf("err = %v, want a 400 refusal", err)
+			}
+			details, _ := httpErr.ErrorDetails.(string)
+			if !strings.Contains(details, "amount") || !strings.Contains(details, "Order") || strings.Contains(details, "f_total") {
+				t.Errorf("details = %q, want the property and object type by name, not the column", details)
+			}
+			if len(vega.readers) != 0 {
+				t.Errorf("read the data API %d times before refusing", len(vega.readers))
+			}
+		})
+	}
+}
+
+// A condition that also reads another node is evaluated here once both are
+// read, whatever their resources filter on, so it is not refused: neither one
+// the caller wrote between two nodes nor the one a pattern adds so that two
+// hops over a relation type are not the same relationship, which compares
+// primary keys.
+func TestQueryOutsideSQLStillComparesAnUnfilterablePropertyWithAnotherNode(t *testing.T) {
+	filterable, unfilterable := true, false
+	resources := map[string]*interfaces.VegaResource{
+		"res_order": {ID: "res_order", Category: "dataset", SchemaDefinition: []*interfaces.Property{
+			{Name: "f_id", Type: "string", Filterable: &unfilterable},
+			{Name: "f_cust_code", Type: "string", Filterable: &filterable},
+			{Name: "f_total", Type: "json", Filterable: &unfilterable},
+		}},
+		"res_customer": {ID: "res_customer", Category: "dataset", SchemaDefinition: []*interfaces.Property{
+			{Name: "f_code", Type: "string", Filterable: &filterable},
+			{Name: "f_name", Type: "string", Filterable: &filterable},
+		}},
+	}
+	data := map[string][]map[string]any{
+		"res_order": {
+			{"f_id": "o-1", "f_cust_code": "c-1", "f_total": 5},
+			{"f_id": "o-2", "f_cust_code": "c-1", "f_total": 7},
+			{"f_id": "o-3", "f_cust_code": "c-9", "f_total": 9},
+		},
+		"res_customer": {{"f_code": "c-1", "f_name": "Ann"}, {"f_code": "c-9", "f_name": "Cid"}},
+	}
+	for query, want := range map[string][]string{
+		"MATCH (a:Order)-[:PLACED_BY]->(c:Customer)<-[:PLACED_BY]-(b:Order) RETURN a.id AS x, b.id AS y ORDER BY x, y": {
+			"o-1|o-2", "o-2|o-1"},
+		"MATCH (a:Order)-[:PLACED_BY]->(c:Customer)<-[:PLACED_BY]-(b:Order) WHERE a.amount < b.amount RETURN a.id AS x, b.id AS y": {
+			"o-1|o-2"},
+		"MATCH (a:Order), (b:Order) WHERE a.id = b.id AND a.customer_code = 'c-9' RETURN a.id AS x, b.id AS y": {
+			"o-3|o-3"},
+	} {
+		t.Run(query, func(t *testing.T) {
+			vega := &strictVega{datasetVega{accountDataAPI: accountDataAPI{api: newFakeDataAPI(data), resources: resources}}}
+			service := datasetService(&vega.datasetVega)
+			service.vba = vega
+			result, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: query,
+			})
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if got := entryStrings(result.Entries, "x", "y"); !reflect.DeepEqual(got, want) {
+				t.Errorf("entries = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// On a resource that can filter on the property, the same conditions run and
+// keep the rows they should, whether the data source evaluates them or the
+// executor does.
+func TestQueryOutsideSQLAnswersEveryConditionOnAFilterableProperty(t *testing.T) {
+	filterable := true
+	resources := map[string]*interfaces.VegaResource{
+		"res_order": {ID: "res_order", Category: "dataset", SchemaDefinition: []*interfaces.Property{
+			{Name: "f_id", Type: "string", Filterable: &filterable},
+			{Name: "f_cust_code", Type: "string", Filterable: &filterable},
+			{Name: "f_total", Type: "string", Filterable: &filterable},
+		}},
+	}
+	for name, c := range map[string]struct {
+		query, amountType string
+		totals            []any
+		want              []string
+	}{
+		"starts with": {"MATCH (o:Order) WHERE o.amount STARTS WITH 'SO' RETURN o.id AS id ORDER BY id", "string",
+			[]any{"SO-001", "PO-001", "SO-002"}, []string{"o-1", "o-3"}},
+		"ends with": {"MATCH (o:Order) WHERE o.amount ENDS WITH '001' RETURN o.id AS id ORDER BY id", "string",
+			[]any{"SO-001", "PO-001", "SO-002"}, []string{"o-1", "o-2"}},
+		"same node": {"MATCH (o:Order) WHERE o.amount <> o.customer_code RETURN o.id AS id ORDER BY id", "string",
+			[]any{"c-1", "x", "c-3"}, []string{"o-2"}},
+		"arithmetic": {"MATCH (o:Order) WHERE o.amount + 1 > 6 RETURN o.id AS id ORDER BY id", "integer",
+			[]any{5, 7, 9}, []string{"o-2", "o-3"}},
+		"date": {"MATCH (o:Order) WHERE o.amount = date('2026-12-08') RETURN o.id AS id ORDER BY id", "date",
+			[]any{"2026-12-08", "2026-12-09", "2026-12-08"}, []string{"o-1", "o-3"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := map[string][]map[string]any{"res_order": {
+				{"f_id": "o-1", "f_cust_code": "c-1", "f_total": c.totals[0]},
+				{"f_id": "o-2", "f_cust_code": "c-2", "f_total": c.totals[1]},
+				{"f_id": "o-3", "f_cust_code": "c-3", "f_total": c.totals[2]},
+			}}
+			vega := &datasetVega{accountDataAPI: accountDataAPI{api: newFakeDataAPI(data), resources: resources}}
+			service := datasetService(vega)
+			for _, objectType := range service.schema.(*fakeSchemaSource).objectTypes {
+				for _, dp := range objectType.DataProperties {
+					if objectType.OTID == "ot_order" && dp.Name == "amount" {
+						dp.Type = c.amountType
+					}
+				}
+			}
+			result, err := service.Query(callerContext(), interfaces.CypherQuery{
+				KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: c.query,
+			})
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			var got []string
+			for _, entry := range result.Entries {
+				got = append(got, fmt.Sprint(entry["id"]))
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("ids = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A row policy is merged into the statement's conditions, so one on a property
+// its resource cannot filter on is refused as the caller's own condition is,
+// before anything is read, whatever the LIMIT.
+func TestQueryOutsideSQLRefusesARowPolicyOnAnUnfilterableProperty(t *testing.T) {
+	five := int64(5)
+	for _, query := range []string{
+		"MATCH (o:Order) RETURN o.id AS id",
+		"MATCH (o:Order) RETURN o.id AS id LIMIT 0",
+		"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) RETURN c.name AS name",
+	} {
+		service, vega := unfilterableService(unfilterableAmount("json"))
+		for _, objectType := range service.schema.(*fakeSchemaSource).objectTypes {
+			for _, dp := range objectType.DataProperties {
+				if objectType.OTID == "ot_order" && dp.Name == "amount" {
+					dp.Type = "integer"
+				}
+			}
+		}
+		permission := &stubPermission{rowFilters: map[string]interfaces.RowFilterPredicate{
+			"kn_1/ot_order": {Kind: "in", Property: "amount", Values: []interfaces.RowFilterValue{{Type: "integer", Integer: &five}}},
+		}}
+		service.ps = permission
+		_, err := service.Query(callerContext(), interfaces.CypherQuery{
+			KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: query,
+		})
+		if len(permission.rowFilterCalls) == 0 {
+			t.Fatalf("%s: the row policy was never resolved", query)
+		}
+		var httpErr *httperrors.HTTPError
+		if !errors.As(err, &httpErr) || httpErr.HTTPCode != http.StatusBadRequest ||
+			httpErr.ErrorCode != "BknBackend.Cypher.Unsupported" {
+			t.Fatalf("%s: err = %v, want a 400 refusal", query, err)
+		}
+		details, _ := httpErr.ErrorDetails.(string)
+		if !strings.Contains(details, "amount") || !strings.Contains(details, "Order") || strings.Contains(details, "f_total") {
+			t.Errorf("%s: details = %q, want the property and object type by name, not the column", query, details)
+		}
+		if len(vega.readers) != 0 {
+			t.Errorf("%s: read the data API %d times before refusing", query, len(vega.readers))
+		}
+	}
+}
+
+// LIMIT 0 reads nothing, from the branches of a pattern with relationship type
+// alternatives and from an earlier stage alike; a condition any of them would
+// refuse is refused all the same.
+func TestBindJoinRefusesAnUnfilterableConditionUnderLimitZero(t *testing.T) {
+	for name, c := range map[string]struct {
+		query            string
+		alternatives     bool
+		resource, column string
+		objectType       string
+		property         string
+	}{
+		"branches": {query: "MATCH (m:matches)-[:home_team|away_team]->(t:teams) WHERE m.goals = 5 RETURN m.id AS id LIMIT 0",
+			alternatives: true, resource: "res_match", column: "f_goals", objectType: "matches", property: "goals"},
+		"stage": {query: "MATCH (o:Order) WHERE o.amount = 5 WITH DISTINCT o.customer_code AS code " +
+			"MATCH (c:Customer) WHERE c.code = code RETURN c.name AS name LIMIT 0",
+			resource: "res_order", column: "f_amount", objectType: "Order", property: "amount"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := newFakeDataAPI(bindJoinData())
+			var plan *Plan
+			var schema *Schema
+			if c.alternatives {
+				plan, schema = mustCompileAlt(t, c.query), altSchema(t)
+				if len(plan.Branches) == 0 {
+					t.Fatalf("the pattern was not planned as branches")
+				}
+			} else {
+				plan, schema = compileBindJoin(t, c.query, nil)
+				if len(plan.subPlans()) == 0 {
+					t.Fatalf("the earlier stage was not planned as a semi-join")
+				}
+			}
+			schema = schema.withSources(sourceFacts{unfilterable: map[string]map[string]bool{c.resource: {c.column: true}}})
+			_, _, err := runBindJoin(context.Background(), plan, schema, data.read, data.close,
+				defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
+			var refused *UnfilterableConditionError
+			if !errors.As(err, &refused) || refused.ObjectType != c.objectType || refused.Property != c.property {
+				t.Fatalf("err = %v, want %s.%s refused", err, c.objectType, c.property)
+			}
+			if len(data.reads) != 0 {
+				t.Errorf("read %d times before refusing", len(data.reads))
+			}
+		})
 	}
 }

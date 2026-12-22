@@ -22,6 +22,7 @@ import (
 	attr "go.opentelemetry.io/otel/attribute"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
+	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/condition"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/visitor"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
@@ -104,6 +105,10 @@ func (r *restHandler) GetObjectsSubgraph(c *gin.Context, visitor hydra.Visitor) 
 	excludeSystemProperties := c.QueryArray("exclude_system_properties")
 	// Validate query parameters.
 	queryParams, err := validateSugraphQueryParameters(ctx, includeLogicParams, ignoreLocalIndex, excludeSystemProperties)
+	var mcpIndexSetting bool
+	if err == nil {
+		mcpIndexSetting, err = mcpIndexSettingApplies(ctx, c, oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter)
+	}
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 		// Set error attributes on the trace.
@@ -170,6 +175,9 @@ func (r *restHandler) GetObjectsSubgraph(c *gin.Context, visitor hydra.Visitor) 
 	}) {
 		return
 	}
+	if mcpIndexSetting {
+		r.applyMCPIndexSetting(ctx, knID, &query.CommonQueryParameters, query.ActualCondition)
+	}
 
 	// Execute the query.
 	result, err := r.kns.SearchSubgraph(ctx, &query)
@@ -230,6 +238,10 @@ func (r *restHandler) GetObjectsSubgraphByTypePath(c *gin.Context, visitor hydra
 	excludeSystemProperties := c.QueryArray("exclude_system_properties")
 	// Validate query parameters.
 	queryParams, err := validateSugraphQueryParameters(ctx, includeLogicParams, ignoreLocalIndex, excludeSystemProperties)
+	var mcpIndexSetting bool
+	if err == nil {
+		mcpIndexSetting, err = mcpIndexSettingApplies(ctx, c, oerrors.OntologyQuery_KnowledgeNetwork_InvalidParameter)
+	}
 	if err != nil {
 		httpErr := err.(*httperrors.HTTPError)
 		// Set error attributes on the trace.
@@ -295,6 +307,15 @@ func (r *restHandler) GetObjectsSubgraphByTypePath(c *gin.Context, visitor hydra
 		return r.qas.AuthorizeSubgraphByTypePath(ctx, &query)
 	}) {
 		return
+	}
+	if mcpIndexSetting {
+		var conditions []*cond.CondCfg
+		for _, path := range query.Paths.TypePaths {
+			for _, objectType := range path.ObjectTypes {
+				conditions = append(conditions, objectType.ActualCondition)
+			}
+		}
+		r.applyMCPIndexSetting(ctx, knID, &query.CommonQueryParameters, conditions...)
 	}
 
 	// Execute the query.

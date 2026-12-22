@@ -69,7 +69,7 @@ func NewKnLogicPropertyResolverService() interfaces.IKnLogicPropertyResolverServ
 		service = &knLogicPropertyResolverService{
 			logger:              conf.GetLogger(),
 			bknBackendAccess:    bknBackendAccess,
-			ontologyQueryClient: drivenadapters.NewOntologyQueryAccess(),
+			ontologyQueryClient: drivenadapters.NewMCPOntologyQueryAccess(), // Agent queries: channel=mcp.
 			schemaAccess:        drivenadapters.NewObjectSchemaAccess(),
 			dynamicLLM:          newDynamicParamsLLM(conf.GetLogger(), drivenadapters.NewMFModelAPIClient()),
 		}

@@ -177,7 +177,7 @@ func TestBindJoinRunsEveryQueryTheCompilerAccepts(t *testing.T) {
 					}
 					compiled++
 					api := newFakeDataAPI(model.data())
-					_, _, err = runBindJoin(context.Background(), part, schema, api.read, defaultBindJoinLimits,
+					_, _, err = runBindJoin(context.Background(), part, schema, api.read, nil, defaultBindJoinLimits,
 						interfaces.CYPHER_DEFAULT_LIMIT)
 					var budget *ReadBudgetError
 					if err != nil && !errors.As(err, &budget) {

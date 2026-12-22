@@ -106,33 +106,39 @@ func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.Resourc
 // Unknown statuses are treated as queryable to avoid blocking legitimate
 // traffic when new statuses are introduced.
 func EnsureResourceQueryable(ctx context.Context, r *interfaces.Resource) (string, error) {
-	if r == nil {
-		return "", nil
-	}
-	if !r.Enabled {
-		return "", httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_NotQueryable).
-			WithErrorDetails(fmt.Sprintf("resource %s is disabled and cannot be queried", r.ID))
-	}
-	if r.Status == interfaces.ResourceStatusStale {
-		return "", httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_NotQueryable).
-			WithErrorDetails(fmt.Sprintf("resource %s is %s and cannot be queried", r.ID, r.Status))
-	}
-	if r.LastDiscoverStatus == interfaces.DiscoverStatusMissing {
-		return "", httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_MetadataUnavailable).
-			WithErrorDetails("resource is missing from its source; run discovery and restore the source resource before querying")
-	}
-	if len(r.SchemaDefinition) == 0 {
-		details := "resource schema definition is empty; refresh the resource schema before querying"
-		if r.LastDiscoverStatus == interfaces.DiscoverStatusError {
-			details = "resource metadata discovery failed; refresh the resource schema before querying"
+	if failure := CheckResourceQueryable(r); failure != nil {
+		code := verrors.VegaBackend_Resource_NotQueryable
+		if failure.MetadataUnavailable {
+			code = verrors.VegaBackend_Resource_MetadataUnavailable
 		}
-		return "", httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_MetadataUnavailable).
-			WithErrorDetails(details)
+		return "", httperrors.NewHTTPError(ctx, http.StatusConflict, code).WithErrorDetails(failure.Error())
 	}
-	if r.Status == interfaces.ResourceStatusDeprecated {
+	if r != nil && r.Status == interfaces.ResourceStatusDeprecated {
 		return fmt.Sprintf("resource %s (%s) is deprecated", r.ID, r.Name), nil
 	}
 	return "", nil
+}
+
+// CheckResourceQueryable validates resource state without mapping it to an HTTP response.
+func CheckResourceQueryable(r *interfaces.Resource) *interfaces.ResourceQueryabilityError {
+	switch {
+	case r == nil:
+		return nil
+	case !r.Enabled:
+		return interfaces.NewResourceQueryabilityError(fmt.Sprintf("resource %s is disabled and cannot be queried", r.ID), false)
+	case r.Status == interfaces.ResourceStatusStale:
+		return interfaces.NewResourceQueryabilityError(fmt.Sprintf("resource %s is %s and cannot be queried", r.ID, r.Status), false)
+	case r.LastDiscoverStatus == interfaces.DiscoverStatusMissing:
+		return interfaces.NewResourceQueryabilityError("resource is missing from its source; run discovery and restore the source resource before querying", true)
+	case len(r.SchemaDefinition) == 0:
+		detail := "resource schema definition is empty; refresh the resource schema before querying"
+		if r.LastDiscoverStatus == interfaces.DiscoverStatusError {
+			detail = "resource metadata discovery failed; refresh the resource schema before querying"
+		}
+		return interfaces.NewResourceQueryabilityError(detail, true)
+	default:
+		return nil
+	}
 }
 
 // EnsureResourcesQueryable applies EnsureResourceQueryable across a slice and

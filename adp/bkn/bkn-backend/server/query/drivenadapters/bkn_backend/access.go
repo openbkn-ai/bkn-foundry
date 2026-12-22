@@ -236,6 +236,7 @@ func (a *Access) GetObjectType(ctx context.Context, knID string, branch string, 
 		}
 		if len(converted) > 0 {
 			objectType, found = converted[0], true
+			objectType.IncrementalKey = entries[0].IncrementalKey
 		}
 		return nil
 	})
@@ -579,6 +580,12 @@ func (a *Access) RunCypher(ctx context.Context, knID string, branch string,
 		code = oerrors.OntologyQuery_ObjectType_InvalidParameter
 	}
 	return nil, queryError(ctx, status, code, source)
+}
+
+// MCPIgnoresLocalIndex reads the network's MCP setting for skipping the local index. The
+// read is a single column with no authorization: the caller has already authorized the query.
+func (a *Access) MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error) {
+	return a.kns.GetKNMCPIgnoreLocalIndex(ctx, knID)
 }
 
 // QueryCypher runs a read-only Cypher query of a branch of the network for an event rule.

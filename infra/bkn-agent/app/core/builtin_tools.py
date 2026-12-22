@@ -36,7 +36,7 @@ class Run:
     """One execution as a provider sees it."""
 
     provider: "Provider"
-    kn_id: str
+    kn_id: str | None
     context: BaseModel
     account_id: str
     account_type: str
@@ -45,6 +45,7 @@ class Run:
     # The execution's run_id, for what the tools record to name the run that
     # wrote it; empty outside an execution.
     run_id: str = ""
+    project_id: str | None = None
 
 
 @dataclass(frozen=True)

@@ -8,42 +8,24 @@ package vega_backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"sync"
 
-	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
-
+	bkninterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common"
-	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
 
-var (
-	vbOnce sync.Once
-	vb     interfaces.VegaBackendAccess
-)
-
+// vegaBackendAccess reads resources through bkn-backend's Vega client. It
+// decides who each read goes out as and what a refusal tells the caller.
 type vegaBackendAccess struct {
-	appSetting *common.AppSetting
-	httpClient rest.HTTPClient
-	baseURL    string
+	vega bkninterfaces.VegaBackendAccess
 }
 
-// NewVegaBackendAccess creates vega-backend client (aligned with bkn-backend).
-func NewVegaBackendAccess(appSetting *common.AppSetting) interfaces.VegaBackendAccess {
-	vbOnce.Do(func() {
-		vb = &vegaBackendAccess{
-			appSetting: appSetting,
-			httpClient: common.NewHTTPClient(),
-			baseURL:    appSetting.VegaBackendUrl,
-		}
-	})
-	return vb
+// NewVegaBackendAccess reads resources through vega.
+func NewVegaBackendAccess(vega bkninterfaces.VegaBackendAccess) interfaces.VegaBackendAccess {
+	return &vegaBackendAccess{vega: vega}
 }
 
 // readsAsCaller reports whether a data read runs with the caller's own identity instead of
@@ -96,35 +78,28 @@ func (v *vegaBackendAccess) buildProxyHeaders(
 	return common.MergeTraceHeadersForChildOperation(ctx, headers, "vega.resource.proxy.query", 1), nil
 }
 
+// identity is who a read of resourceID for operation goes out as: the caller
+// when readsAsCaller, otherwise the trusted proxy bound to that resource and
+// operation.
+func (v *vegaBackendAccess) identity(ctx context.Context, resourceID, operation string) bkninterfaces.VegaIdentity {
+	if readsAsCaller(ctx) {
+		return bkninterfaces.VegaIdentity{Headers: callerHeaders}
+	}
+	return bkninterfaces.VegaIdentity{Proxy: true, Headers: func(ctx context.Context) (map[string]string, error) {
+		return v.buildProxyHeaders(ctx, resourceID, operation)
+	}}
+}
+
 func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 	resourceID string) (*interfaces.ResourceSchemaResponse, error) {
-	ctx, span := oteltrace.StartNamedClientSpan(ctx, "GetResourceSchema")
-	defer span.End()
-
-	httpURL := fmt.Sprintf("%s/proxy/resources/%s/schema", v.baseURL, url.PathEscape(resourceID))
-	var headers map[string]string
-	var err error
-	if readsAsCaller(ctx) {
-		httpURL = fmt.Sprintf("%s/resources/%s/schema", v.baseURL, url.PathEscape(resourceID))
-		headers, err = callerHeaders(ctx)
-	} else {
-		headers, err = v.buildProxyHeaders(ctx, resourceID, interfaces.PermissionOperationViewDetail)
+	operation := interfaces.PermissionOperationViewDetail
+	var response interfaces.ResourceSchemaResponse
+	err := v.vega.GetResourceSchemaAs(ctx, resourceID, operation, v.identity(ctx, resourceID, operation), &response)
+	if refusal, ok := errors.AsType[*bkninterfaces.VegaRefusal](err); ok {
+		return nil, interfaces.NewVegaDownstreamError(refusal.StatusCode, "")
 	}
 	if err != nil {
 		return nil, err
-	}
-	params := url.Values{"operation": []string{interfaces.PermissionOperationViewDetail}}
-	respCode, respData, err := v.httpClient.GetNoUnmarshal(ctx, httpURL, params, headers)
-	logger.Debugf("GetResourceSchema [%s] code [%d] err [%v]", httpURL, respCode, err)
-	if err != nil {
-		return nil, fmt.Errorf("GetResourceSchema http request failed: %w", err)
-	}
-	if respCode != http.StatusOK {
-		return nil, interfaces.NewVegaDownstreamError(respCode, "")
-	}
-	var response interfaces.ResourceSchemaResponse
-	if err := jsoncodec.Unmarshal(respData, &response); err != nil {
-		return nil, fmt.Errorf("unmarshal GetResourceSchema response: %w", err)
 	}
 	if response.SchemaDefinition == nil {
 		response.SchemaDefinition = []map[string]any{}
@@ -133,65 +108,28 @@ func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 }
 
 func (v *vegaBackendAccess) QueryResourceData(ctx context.Context, resourceID string, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-	ctx, span := oteltrace.StartNamedClientSpan(ctx, "QueryResourceData")
-	defer span.End()
-
-	httpURL := fmt.Sprintf("%s/proxy/resources/%s/data", v.baseURL, url.PathEscape(resourceID))
-	var headers map[string]string
-	var err error
-	if readsAsCaller(ctx) {
-		httpURL = fmt.Sprintf("%s/resources/%s/data", v.baseURL, url.PathEscape(resourceID))
-		headers, err = callerHeaders(ctx)
-	} else {
-		headers, err = v.buildProxyHeaders(ctx, resourceID, interfaces.PermissionOperationQueryData)
+	as := v.identity(ctx, resourceID, interfaces.PermissionOperationQueryData)
+	response, err := v.vega.QueryResourceDataAs(ctx, resourceID, normalizeResourceDataQueryParams(params), as)
+	refusal, ok := errors.AsType[*bkninterfaces.VegaRefusal](err)
+	if !ok {
+		return response, err
 	}
-	if err != nil {
-		return nil, err
+	// Restricted proxy responses may contain resource or catalog identifiers.
+	downstream := interfaces.NewVegaDownstreamError(refusal.StatusCode, string(refusal.Body))
+	if !downstream.CanExposeQueryClientMessage() {
+		return nil, interfaces.NewVegaDownstreamError(refusal.StatusCode, "")
 	}
-	headers[interfaces.HTTP_HEADER_METHOD_OVERRIDE] = http.MethodGet
-
-	request := normalizeResourceDataQueryParams(params)
-	respCode, respData, err := v.httpClient.PostNoUnmarshal(ctx, httpURL, headers, request)
-	logger.Debugf("QueryResourceData [%s] query_hash [%s] code [%d] err [%v]", httpURL, bkntrace.HashValue(request), respCode, err)
-	if err != nil {
-		return nil, fmt.Errorf("QueryResourceData http request failed: %w", err)
-	}
-	if respCode != http.StatusOK {
-		// Restricted proxy responses may contain resource or catalog identifiers.
-		downstream := interfaces.NewVegaDownstreamError(respCode, string(respData))
-		if !downstream.CanExposeQueryClientMessage() {
-			return nil, interfaces.NewVegaDownstreamError(respCode, "")
+	if refusal.StatusCode == http.StatusConflict {
+		return nil, &interfaces.VegaDownstreamError{
+			StatusCode: refusal.StatusCode, ErrorCode: downstream.ErrorCode, Details: downstream.ClientMessage(),
 		}
-		if respCode == http.StatusConflict {
-			return nil, &interfaces.VegaDownstreamError{
-				StatusCode: respCode, ErrorCode: downstream.ErrorCode, Details: downstream.ClientMessage(),
-			}
-		}
-		return nil, downstream
 	}
-	var response interfaces.DatasetQueryResponse
-	// Dynamic resource fields must keep their original JSON number representation.
-	if err := jsoncodec.Unmarshal(respData, &response); err != nil {
-		return nil, fmt.Errorf("unmarshal QueryResourceData response: %w", err)
-	}
-	return &response, nil
+	return nil, downstream
 }
 
 // CloseResourceDataCursor releases a scan session as the original caller.
 func (v *vegaBackendAccess) CloseResourceDataCursor(ctx context.Context, cursor string) error {
-	httpURL := fmt.Sprintf("%s/resources/cursors/%s", v.baseURL, url.PathEscape(cursor))
-	headers, err := callerHeaders(ctx)
-	if err != nil {
-		return err
-	}
-	status, _, err := v.httpClient.DeleteNoUnmarshal(ctx, httpURL, headers)
-	if err != nil {
-		return err
-	}
-	if status != http.StatusNoContent && status != http.StatusNotFound {
-		return fmt.Errorf("close Vega resource cursor returned HTTP %d", status)
-	}
-	return nil
+	return v.vega.CloseResourceDataCursorAs(ctx, cursor, bkninterfaces.VegaIdentity{Headers: callerHeaders})
 }
 
 // normalizeResourceDataQueryParams applies the default paging mode without

@@ -71,12 +71,15 @@ paths:
         `datetime` 和 `timestamp` 的整数毫秒时间戳及其数字字符串形式统一序列化为部署时区的日历时间。
 
         衍生视图的查询和续页校验来源与视图属于同一 `catalog_id`，并沿用来源资源的查询规则。
+        以 Dataset 为来源时，从该 Dataset 的主存储读取数据，JSON 字段保留文档原有类型。
+        调用方使用视图发布的业务字段名，固定过滤作用于明细、总数及支持的聚合结果。
+        使用发布名选择嵌套的 Dataset 字段时，以该发布名返回字段值，数组中的位置保持不变。
         自定义 SQL 查询视图和复合视图回源时，查询和续页校验直接来源属于视图的 `catalog_id`，
         且为可在源库执行 SQL 的物理表（`category=table`）。读取已发布的视图索引时，校验视图的
         查询权限和索引可用状态。
 
-        - 普通资源数据游标在成功取页后换发，重用已消费的游标返回 404。同一游标有请求正在执行时，
-          并发续页返回 409 `VegaBackend.Query.CursorInUse`。正在执行的请求成功后，使用其返回的新游标。
+        - 普通资源数据游标在成功取页后换发，重用已消费的游标返回 404。对仍有效的同一游标发起并发续页时，
+          返回 409 `VegaBackend.Query.CursorInUse`。正在执行的请求成功后，使用其返回的新游标。
           请求失败且原游标仍有效时，可用原游标重试。原游标失效且拿不到成功响应时，从首屏重新查询。
         - 自定义 SQL 查询视图和复合视图回源时沿用 SQL 读会话的游标。还有下一页时，响应返回同一个游标值。
           每次成功取页都会推进会话，再次提交同一游标会读取下一页。同一游标有请求正在执行时，
@@ -95,6 +98,9 @@ paths:
         Vega 在首次取页时使用同一快照的精确总数校验页长，仍只在请求 `need_total=true` 时返回总数。
         续页返回的记录少于预期，或还有下一页但索引未返回排序值时，返回 400，提示在排序末尾加上唯一字段后重新查询。
         PIT 失效时返回 404，需重新发起查询。
+        Dataset 来源的衍生视图在续页时检查授权、资源与来源绑定。检查发现不兼容变化时，
+        结束游标并释放 PIT。若已在取页期间登记失效，正在读取的请求在本次读取结束后释放 PIT，
+        返回 404 并丢弃本页结果。该规则也适用于末页，客户端需从首屏重新查询。
         本地索引精确查询值超过 keyword `ignore_above` 时，返回 HTTP 400
         `VegaBackend.Resource.QueryValueExceedsKeywordLimit`。`metadata.field` 为请求字段名，
         `metadata.limit` 为正整数长度上限，单位为 UTF-16 code units。
@@ -577,14 +583,20 @@ components:
                         maximum: 3600
         sort:
           description: |
-            普通明细查询中，`_score` 是系统评分字段。本地索引或原生 Index 按评分排序，
+            各 Resource Data 查询通道均校验业务排序字段。排序字段须使用当前通道可查询的资源公开字段
+            或受支持的聚合输出。任一业务排序字段不存在时，整单返回 HTTP 400 参数错误，混合排序和游标首屏也适用。
+            普通明细查询中，`_score` 是系统评分字段。本地索引或原生 Index 按评分排序。
+            自定义 SQL 查询视图和复合视图读取自身已发布的本地索引时，使用该索引的评分。
+            Dataset 来源的衍生视图使用来源 Dataset 的索引评分，视图的固定过滤可能影响评分。
             SQL 物理表、自定义 SQL 查询视图和复合视图回源时忽略评分排序，保留其他排序项的顺序及方向。
-            SQL 回源时若只请求按 `_score` 排序，`is_sorted` 为 false。HTTP API 回源忽略排序并返回 warnings。
+            SQL 回源时若只请求按 `_score` 排序，`is_sorted` 为 false。
+            HTTP API 回源先校验排序字段，再忽略合法排序、保留上游顺序并返回 `warnings`。
             同名源字段通过重扫发布后的业务字段名（如 `field_score`）读取。聚合查询中，`__value` 代表实际聚合结果列，即使 aggregation.alias 使用自定义名称。
             省略 aggregation 且使用 HAVING count(*) 时，隐式计数输出同样为 `__value`，可用于排序。
-            索引分组仅支持按 group_by 字段、实际聚合结果别名或其 `__value` 引用排序。
-            对 Schema 中存在但不属于这些输出的普通字段排序，返回 HTTP 400 参数错误，
-            不再像旧 terms 分组路径一样静默忽略；即使该字段是聚合输入，也不能据此排序。
+            索引聚合的排序字段须为 `group_by` 字段、实际聚合结果别名或 `__value`。
+            按其他字段排序会返回 HTTP 400 参数错误，包括未作为分组键输出的聚合输入字段。
+            衍生视图走索引聚合时，在映射来源字段前按视图发布名校验分组排序键。同一来源字段的多个发布名各自校验。
+            索引聚合未分组时最多返回一行，`is_sorted` 为 false。
             分组查询保留用户指定的排序优先级和方向，再按 group_by 顺序追加尚未排序的分组键升序，
             以保证并列结果在 offset/limit 分页时具有确定顺序；未指定排序时按全部分组键升序。
             分组查询的显式排序统一为升序 NULL 在前、降序 NULL 在后；PostgreSQL 源库
@@ -603,7 +615,8 @@ components:
             HTTP 400 `VegaBackend.Query.NoQueryableFields`。真实源连接、执行故障不归入这些错误。
             普通明细查询请求系统 `_score` 时，至少还需指定一个可查询的业务字段。仅指定 `_score`
             返回 HTTP 400 `VegaBackend.Query.NoQueryableFields`。
-            索引通道返回实际评分。SQL 物理表、自定义 SQL 查询视图和复合视图回源时省略系统评分字段，保留其余投影。
+            索引通道返回实际评分，包括读取自身已发布索引的自定义 SQL 查询视图和复合视图，以及读取来源
+            Dataset 索引的衍生视图。SQL 物理表、自定义 SQL 查询视图和复合视图回源时省略系统评分字段，保留其余投影。
             省略或传空列表使用默认投影。本地索引通道对 Binary/Other 字段保留 unavailable
             展示语义，显式请求与默认投影一致；该占位表示索引中无法读取原值。
             OpenSearch 明细查询按显式请求的公开名裁剪文档字段，保留选中嵌套字段的结构与文档元数据。
@@ -629,7 +642,7 @@ components:
             API、自定义 SQL 查询视图和复合视图的 cursor 首请求在省略 sort 或本地索引缺少可完整排序的主键时回源。
             读取本地索引时，在请求的排序项之后按主键配置顺序追加尚未指定的主键字段，用于稳定续页。
             自定义 SQL 查询视图和复合视图的聚合与分组查询始终由源库执行。
-            Dataset 始终读取其本地索引作为主存储，忽略此参数。
+            Dataset 及其衍生视图始终读取 Dataset 的本地索引作为主存储，忽略此参数。
             cursor 续页不得重复传递。
           type: [boolean, "null"]
           default: false
@@ -642,6 +655,10 @@ components:
         group_by:
           description: |
             自定义 SQL 查询视图和复合视图支持按公开字段分组，传入 `group_by.calendar_interval` 时返回 HTTP 400。
+            Dataset 来源的衍生视图可以对同一来源字段的多个发布名同时分组。每个发布名是独立的分组键，
+            可分别指定所支持的 `calendar_interval`。分组结果、`sort` 和 `output_fields` 均使用发布名。
+            索引分组要求每个分组结果名唯一。普通聚合和精确去重遇到重复名称时均返回 HTTP 400，
+            为同一分组名指定不同的 `calendar_interval` 也适用。
             索引分组使用同一 PIT 的 composite 分页，保留 NULL/缺失键及多维 NULL 组合，
             输出真正的 JSON null；空字符串、0、-1 和字符串 "NULL" 保持独立。
             所有索引分组都要求源端支持 OpenSearch PIT 创建、搜索及关闭 API，
@@ -687,7 +704,10 @@ components:
       properties:
         property:
           type: string
-          description: 聚合字段名；`*` 仅支持 aggr=count，表示统计所有行。
+          description: |
+            聚合使用可查询的业务字段名。物理表回源、自定义 SQL 查询视图和复合视图的源库聚合可以通过
+            `property: "*"` 和 `aggr: count` 统计所有行。物理表可设置 `ignore_local_index: true` 选择回源。
+            Dataset、索引通道和衍生视图的 `aggregation.property` 须使用具名字段。
         aggr:
           type: string
           enum: [count, count_distinct, sum, max, min, avg]
@@ -719,8 +739,8 @@ components:
         alias:
           type: string
           description: |
-            聚合结果列别名，省略时使用 `__value`。源表查询允许与未输出的源字段同名，
-            但不得与同时输出的 group_by 字段同名，否则返回参数错误；
+            聚合结果列别名，省略时使用 `__value`。别名可以与未输出的源字段同名。
+            别名与同时输出的 group_by 字段同名时返回参数错误，派生视图按发布名检查这一冲突。
             HAVING count(*) 生成的隐式 `__value` 列也遵守该规则。
     GroupByItem:
       type: object
@@ -765,13 +785,15 @@ components:
           type: boolean
           description: 实际执行至少一项请求排序时为 true。被忽略的排序和隐式分页排序不计入，游标续页沿用首屏。
         query_source:
-          description: 本次查询实际使用的数据路径。`local_index` 表示本资源（含 Dataset）或来源表的本地索引，`source` 表示源表、源端 SQL、HTTP API 或原生 Index。
+          description: |
+            本次查询实际使用的数据路径。`local_index` 表示本资源的本地索引，也涵盖使用来源表本地索引或
+            来源 Dataset 主存储的衍生视图。`source` 表示源表、源端 SQL、HTTP API 或原生 Index。
           type: string
           enum: [local_index, source]
         entries:
           description: |
-            文档条目。表、原生 Index 和逻辑视图的 `json` 字段以普通字符串返回，包括本地索引查询。
-            字段类型元数据仍为 `json`。
+            文档条目。表、原生 Index、自定义 SQL 查询视图、复合视图及以表或原生 Index 为来源的衍生视图，
+            其 `json` 字段以普通字符串返回，包括本地索引查询。字段类型元数据仍为 `json`。
             外部数据源类型已知的 `datetime` 和 `timestamp` 字段按部署时区 `TZ` 输出 RFC3339 字符串，默认 UTC。
             无时区日期时间按部署时区解释，带偏移的值和整数毫秒先按绝对时刻换算。
             对于驱动原样返回的日历读数，无法附加部署时区偏移时保留无偏移的 ISO 8601 日期时间。
@@ -786,8 +808,8 @@ components:
             这些资源的本地索引构建使用结构化 JSON 值，查询时序列化非文本值并保留字符串内容。
             查询不承诺完整还原源端 JSON 类型，源端 IS NULL 筛选仍遵循数据库语义。
             API 资源的 `json` 字段保留原始 JSON 类型。HTTP 回源、本地索引单页查询和游标查询均遵循此约定。
-            Dataset 是 Vega 管理的文档资源，其 `json` 字段保留文档原有类型（如对象、数组、数值）；
-            列表查询和按文档 ID 获取均遵循此约定，不执行上述字符串转换。
+            Dataset 及其衍生视图的 `json` 字段保留文档原有类型（如对象、数组、数值）。
+            Dataset 的列表查询、按文档 ID 获取和 Dataset 衍生视图的查询均遵循此约定。
             Binary 或无法提供内容的字段可返回 `ResourceValue`：`unavailable` 表示
             当前查询无法提供该字段内容（例如该字段不在本地索引中）。
             它不表示源值为 NULL；真实空值返回 null，缺失字段仅表示本次未返回。
@@ -840,11 +862,17 @@ components:
           enum: [single, cursor, "", null]
           default: single
         offset:
-          description: 首次请求的起始偏移；缺省/null 为 0。实际物理查询为 OpenSearch 的非聚合请求要求 offset + limit 不超过 10000。
+          description: |
+            首次请求的起始偏移，缺省或 null 时为 0。实际物理查询为 OpenSearch 的非聚合请求要求 offset + limit 不超过 10000。
+            API 资源回源且 paging_rule.mode 为 page 时，offset 必须是实际页长的整数倍。游标请求的页长超限时，以 max_limit 判断是否对齐。未对齐时返回 400。
           type: [integer, "null"]
           minimum: 0
         limit:
-          description: 单次最多返回条数。cursor 首请求缺省、0 或 null 时使用 10000，显式值的范围为 1–10000。
+          description: |
+            单次最多返回条数。普通查询路径（含本地索引）的 cursor 首请求在 limit 缺省、为 0 或 null 时使用 10000，显式值的范围为 1–10000。
+            API 资源回源且配置了 paging_rule 时，single 和 cursor 首请求在 limit 缺省、为 0 或 null 时使用 default_limit。
+            显式值超过资源的 max_limit 时，cursor 按 max_limit 翻页，调用方通过 next_cursor 继续读取。single 返回 400。
+            API 资源回源且未配置 paging_rule 时，limit 仅接受缺省、0 或 null。
           type: [integer, "null"]
           minimum: 0
         keep_alive_sec:

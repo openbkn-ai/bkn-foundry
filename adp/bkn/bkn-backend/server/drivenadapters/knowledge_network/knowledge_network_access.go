@@ -169,6 +169,7 @@ func (kna *knowledgeNetworkAccess) CreateKN(ctx context.Context, tx *sql.Tx, KN 
 			"f_color",
 			"f_bkn_raw_content",
 			"f_skill_content",
+			"f_mcp_ignore_local_index",
 			"f_branch",
 			"f_creator",
 			"f_creator_type",
@@ -186,6 +187,7 @@ func (kna *knowledgeNetworkAccess) CreateKN(ctx context.Context, tx *sql.Tx, KN 
 			KN.Color,
 			KN.BKNRawContent,
 			KN.SkillContent,
+			KN.MCPIgnoreLocalIndex != nil && *KN.MCPIgnoreLocalIndex,
 			KN.Branch,
 			KN.Creator.ID,
 			KN.Creator.Type,
@@ -230,6 +232,7 @@ func (kna *knowledgeNetworkAccess) ListKNs(ctx context.Context, query interfaces
 		"f_color",
 		"f_bkn_raw_content",
 		"f_skill_content",
+		"f_mcp_ignore_local_index",
 		"f_branch",
 		"f_creator",
 		"f_creator_type",
@@ -290,6 +293,7 @@ func (kna *knowledgeNetworkAccess) ListKNs(ctx context.Context, query interfaces
 			continue
 		}
 		tagsStr := ""
+		mcpIgnoreLocalIndex := false
 		err := rows.Scan(
 			&KN.KNID,
 			&KN.KNName,
@@ -299,6 +303,7 @@ func (kna *knowledgeNetworkAccess) ListKNs(ctx context.Context, query interfaces
 			&KN.Color,
 			&KN.BKNRawContent,
 			&KN.SkillContent,
+			&mcpIgnoreLocalIndex,
 			&KN.Branch,
 			&KN.Creator.ID,
 			&KN.Creator.Type,
@@ -314,6 +319,7 @@ func (kna *knowledgeNetworkAccess) ListKNs(ctx context.Context, query interfaces
 
 		// Convert a tag string to an array.
 		KN.Tags = libCommon.TagString2TagSlice(tagsStr)
+		KN.MCPIgnoreLocalIndex = &mcpIgnoreLocalIndex
 		KNs = append(KNs, &KN)
 	}
 
@@ -450,6 +456,7 @@ func (kna *knowledgeNetworkAccess) GetKNByID(ctx context.Context,
 		"f_color",
 		"f_bkn_raw_content",
 		"f_skill_content",
+		"f_mcp_ignore_local_index",
 		"f_branch",
 		"f_creator",
 		"f_creator_type",
@@ -470,6 +477,7 @@ func (kna *knowledgeNetworkAccess) GetKNByID(ctx context.Context,
 	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
 
 	tagsStr := ""
+	mcpIgnoreLocalIndex := false
 	KN := interfaces.KN{
 		ModuleType: interfaces.MODULE_TYPE_KN,
 	}
@@ -482,6 +490,7 @@ func (kna *knowledgeNetworkAccess) GetKNByID(ctx context.Context,
 		&KN.Color,
 		&KN.BKNRawContent,
 		&KN.SkillContent,
+		&mcpIgnoreLocalIndex,
 		&KN.Branch,
 		&KN.Creator.ID,
 		&KN.Creator.Type,
@@ -501,6 +510,7 @@ func (kna *knowledgeNetworkAccess) GetKNByID(ctx context.Context,
 
 	// Convert a tag string to an array.
 	KN.Tags = libCommon.TagString2TagSlice(tagsStr)
+	KN.MCPIgnoreLocalIndex = &mcpIgnoreLocalIndex
 
 	span.SetStatus(codes.Ok, "")
 	return &KN, nil
@@ -517,19 +527,22 @@ func (kna *knowledgeNetworkAccess) UpdateKN(ctx context.Context, tx *sql.Tx, kn 
 	// Convert tags to a string.
 	tagsStr := libCommon.TagSlice2TagString(kn.Tags)
 
-	// Basic info belongs to the network, so it goes to every branch.
-	info := sq.Update(KN_TABLE_NAME).
-		SetMap(map[string]any{
-			"f_name":         kn.KNName,
-			"f_tags":         tagsStr,
-			"f_comment":      kn.Comment,
-			"f_icon":         kn.Icon,
-			"f_color":        kn.Color,
-			"f_updater":      kn.Updater.ID,
-			"f_updater_type": kn.Updater.Type,
-			"f_update_time":  kn.UpdateTime,
-		}).
-		Where(sq.Eq{"f_id": kn.KNID})
+	// Basic info and settings belong to the network, so they go to every branch.
+	basic := map[string]any{
+		"f_name":         kn.KNName,
+		"f_tags":         tagsStr,
+		"f_comment":      kn.Comment,
+		"f_icon":         kn.Icon,
+		"f_color":        kn.Color,
+		"f_updater":      kn.Updater.ID,
+		"f_updater_type": kn.Updater.Type,
+		"f_update_time":  kn.UpdateTime,
+	}
+	// An update that leaves the setting out keeps the stored value.
+	if kn.MCPIgnoreLocalIndex != nil {
+		basic["f_mcp_ignore_local_index"] = *kn.MCPIgnoreLocalIndex
+	}
+	info := sq.Update(KN_TABLE_NAME).SetMap(basic).Where(sq.Eq{"f_id": kn.KNID})
 	if _, err := kna.execUpdate(ctx, tx, info); err != nil {
 		return err
 	}
@@ -1147,6 +1160,45 @@ func (kna *knowledgeNetworkAccess) GetKNNamesByIDs(ctx context.Context,
 
 	span.SetStatus(codes.Ok, "")
 	return entries, nil
+}
+
+// GetKNMCPIgnoreLocalIndex reads f_mcp_ignore_local_index of the network's main branch row.
+// A missing network reads as false.
+func (kna *knowledgeNetworkAccess) GetKNMCPIgnoreLocalIndex(ctx context.Context, knID string) (bool, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "Select knowledge network MCP query setting")
+	defer span.End()
+
+	span.SetAttributes(
+		attr.Key("db_url").String(libdb.GetDBUrl()),
+		attr.Key("db_type").String(libdb.GetDBType()))
+
+	sqlStr, vals, err := sq.Select(
+		"f_mcp_ignore_local_index").
+		From(KN_TABLE_NAME).
+		Where(sq.Eq{"f_id": knID}).
+		Where(sq.Eq{"f_branch": interfaces.MAIN_BRANCH}).
+		ToSql()
+	if err != nil {
+		common.LogSafeError(ctx, "Failed to build the sql of select knowledge network MCP query setting, error", err)
+		return false, err
+	}
+
+	// Record the processed SQL string.
+	otellog.LogDebug(ctx, common.SafeQuerySummary(sqlStr, len(vals)))
+
+	var ignoreLocalIndex bool
+	err = kna.db.QueryRow(sqlStr, vals...).Scan(&ignoreLocalIndex)
+	if err == sql.ErrNoRows {
+		span.SetAttributes(attr.Key("no_rows").Bool(true))
+		span.SetStatus(codes.Ok, "")
+		return false, nil
+	} else if err != nil {
+		common.LogSafeError(ctx, "Row scan failed, err", err)
+		return false, err
+	}
+
+	span.SetStatus(codes.Ok, "")
+	return ignoreLocalIndex, nil
 }
 
 func (kna *knowledgeNetworkAccess) ListKnSrcs(ctx context.Context,

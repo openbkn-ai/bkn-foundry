@@ -337,14 +337,6 @@ func TestPostgresqlConnectorValidateSchemas(t *testing.T) {
 		connector, mock := newPostgresqlConnectorMock(t, []string{"public", "audit"})
 		defer cleanupPostgresqlConnectorMock(t, connector, mock)
 		parent := t.Context()
-		patches := gomonkey.NewPatches()
-		patches.ApplyMethod(connector.db, "QueryRowContext", func(db *sql.DB, ctx context.Context, query string, args ...any) *sql.Row {
-			assert.Same(t, parent, ctx)
-			var row *sql.Row
-			patches.Origin(func() { row = db.QueryRowContext(ctx, query, args...) })
-			return row
-		})
-		defer patches.Reset()
 
 		mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = \$1\)`).
 			WithArgs("public").
@@ -356,6 +348,21 @@ func TestPostgresqlConnectorValidateSchemas(t *testing.T) {
 		require.NoError(t, connector.validateSchemas(parent))
 		assert.NoError(t, parent.Err())
 		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("query runs under the caller context", func(t *testing.T) {
+		connector, mock := newPostgresqlConnectorMock(t, []string{"public"})
+		defer cleanupPostgresqlConnectorMock(t, connector, mock)
+		// 查询延迟远长于调用方期限，只有带着调用方 context 查询才会按期限中止；期限可能早于查询到达驱动，所以不要求按序消费。
+		mock.MatchExpectationsInOrder(false)
+		mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = \$1\)`).
+			WithArgs("public").
+			WillDelayFor(5 * time.Second).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+
+		require.ErrorIs(t, connector.validateSchemas(ctx), context.DeadlineExceeded)
 	})
 
 	t.Run("query error", func(t *testing.T) {

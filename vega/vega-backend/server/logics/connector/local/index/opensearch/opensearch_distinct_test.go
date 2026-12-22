@@ -177,16 +177,59 @@ func TestExactDistinctSearchErrorsRemainExecutionFailures(t *testing.T) {
 
 func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 	const complete = `"timed_out":false,"_shards":{"total":2,"successful":2,"failed":0}`
+	emptyPage := `{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`
+	sortPages := []string{
+		`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":"empty","value":null},"doc_count":2},{"key":{"0":"ready","value":"a"},"doc_count":3}],"after_key":{"0":"ready","value":"a"}}}}`,
+		emptyPage,
+	}
+	sortedRows := []map[string]any{{"status": "ready", "total": int64(1)}, {"status": "empty", "total": int64(0)}}
 	for _, tc := range []struct {
-		name      string
-		pages     []string
-		groups    []*interfaces.GroupByItem
-		having    *interfaces.HavingClause
-		sort      []*interfaces.SortField
-		paging    interfaces.PagingRequest
-		want      []map[string]any
-		wantError string
+		name               string
+		pages              []string
+		groups             []*interfaces.GroupByItem
+		alias              string
+		having             *interfaces.HavingClause
+		sort               []*interfaces.SortField
+		paging             interfaces.PagingRequest
+		want               []map[string]any
+		wantError          string
+		wantParameterError string
 	}{
+		{name: "sort rejects a non-output field with groups", groups: []*interfaces.GroupByItem{{Property: "status"}},
+			sort: []*interfaces.SortField{{Field: "id", Direction: "asc"}}, pages: []string{emptyPage}, wantParameterError: `sort field "id" is not a group or aggregate output`},
+		{name: "sort rejects a non-output field without groups",
+			sort: []*interfaces.SortField{{Field: "id", Direction: "asc"}}, pages: []string{emptyPage}, wantParameterError: `sort field "id" is not a group or aggregate output`},
+		{name: "sort rejects a nil item", sort: []*interfaces.SortField{nil}, pages: []string{emptyPage}, wantParameterError: "sort items must be objects"},
+		{name: "rejects a duplicate group field",
+			groups: []*interfaces.GroupByItem{{Property: "status"}, {Property: "status"}},
+			pages:  []string{emptyPage}, wantParameterError: `duplicate group_by field "status"`},
+		{name: "rejects a duplicate group alias across calendar intervals",
+			groups: []*interfaces.GroupByItem{
+				{Property: "day", ResultAlias: "created", CalendarInterval: "day"},
+				{Property: "day", ResultAlias: "created", CalendarInterval: "month"},
+			},
+			pages: []string{emptyPage}, wantParameterError: `duplicate group_by field "created"`},
+		{name: "sort by the group key", groups: []*interfaces.GroupByItem{{Property: "status"}}, alias: "total",
+			sort: []*interfaces.SortField{{Field: "status", Direction: "desc"}}, pages: sortPages, want: sortedRows},
+		{name: "preserves two aliases of the same calendar field",
+			groups: []*interfaces.GroupByItem{
+				{Property: "day", ResultAlias: "created_day", CalendarInterval: "day"},
+				{Property: "day", ResultAlias: "created_month", CalendarInterval: "month"},
+			},
+			sort: []*interfaces.SortField{{Field: "created_day", Direction: "desc"}},
+			pages: []string{
+				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"1":1767225600000,"value":"a"},"doc_count":1},{"key":{"0":1767398400000,"1":1767225600000,"value":"b"},"doc_count":1}],"after_key":{"0":1767398400000,"1":1767225600000,"value":"b"}}}}`,
+				emptyPage,
+			},
+			want: []map[string]any{
+				{"created_day": json.Number("1767398400000"), "created_month": json.Number("1767225600000"), "__value": int64(1)},
+				{"created_day": json.Number("1767225600000"), "created_month": json.Number("1767225600000"), "__value": int64(1)},
+			},
+		},
+		{name: "sort by the aggregate alias", groups: []*interfaces.GroupByItem{{Property: "status"}}, alias: "total",
+			sort: []*interfaces.SortField{{Field: "total", Direction: "desc"}}, pages: sortPages, want: sortedRows},
+		{name: "sort by the aggregate value reference", groups: []*interfaces.GroupByItem{{Property: "status"}}, alias: "total",
+			sort: []*interfaces.SortField{{Field: "__value", Direction: "desc"}}, pages: sortPages, want: sortedRows},
 		{name: "empty set", pages: []string{`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"__value": int64(0)}}},
 		{name: "all null", pages: []string{`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":null},"doc_count":7}],"after_key":{"value":null}}}}`, `{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"__value": int64(0)}}},
 		{name: "NULL group key retains null-only and distinct values", groups: []*interfaces.GroupByItem{{Property: "status"}}, pages: []string{
@@ -237,9 +280,10 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":1},"doc_count":3}],"after_key":{"value":1}}}}`}, wantError: "did not advance"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			searches, closes := 0, 0
+			requests, searches, closes := 0, 0, 0
 			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
 				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+					requests++
 					response := `{"pit_id":"snapshot","_shards":{"total":2,"successful":2,"failed":0}}`
 					if request.Method == http.MethodDelete {
 						closes++
@@ -255,7 +299,15 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 			allow := false
 			result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(context.Background(), "orders",
 				&interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, OriginalType: "keyword"}, {Name: "status", OriginalName: "status", Type: interfaces.DataType_String, OriginalType: "keyword"}, {Name: "day", OriginalName: "day", Type: interfaces.DataType_Datetime, OriginalType: "date"}}},
-				&interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count_distinct", AllowApproximate: &allow}, GroupBy: tc.groups, Having: tc.having, Sort: tc.sort, Paging: tc.paging})
+				&interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count_distinct", Alias: tc.alias, AllowApproximate: &allow}, GroupBy: tc.groups, Having: tc.having, Sort: tc.sort, Paging: tc.paging})
+			if tc.wantParameterError != "" {
+				assert.Zero(t, requests, "parameter validation must precede opening the PIT")
+				assert.Nil(t, result)
+				var conditionErr *interfaces.ConditionBuildError
+				require.ErrorAs(t, err, &conditionErr)
+				assert.ErrorContains(t, conditionErr, tc.wantParameterError)
+				return
+			}
 			if tc.wantError != "" {
 				require.ErrorContains(t, err, tc.wantError)
 				assert.Nil(t, result)

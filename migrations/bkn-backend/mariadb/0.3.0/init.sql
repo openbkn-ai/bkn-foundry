@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS t_knowledge_network (
   f_color VARCHAR(40) NOT NULL DEFAULT '' COMMENT '颜色',
   f_bkn_raw_content MEDIUMTEXT NOT NULL COMMENT 'BKNRawContent',
   f_skill_content MEDIUMTEXT NOT NULL COMMENT 'SkillContent',
+  f_mcp_ignore_local_index TINYINT NOT NULL DEFAULT 0 COMMENT 'MCP 精确实例查询是否跳过本地索引',
   f_branch VARCHAR(40) NOT NULL DEFAULT '' COMMENT '分支',
   f_creator VARCHAR(40) NOT NULL DEFAULT '' COMMENT '创建者id',
   f_creator_type VARCHAR(20) NOT NULL DEFAULT '' COMMENT '创建者类型',

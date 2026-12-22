@@ -4,6 +4,7 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 from langchain_core.tools import StructuredTool
+from pydantic import BaseModel
 
 from app.core import context_loader, graph, tools
 from app import evidence, observability
@@ -296,3 +297,32 @@ def test_busy_set_replaces_lock_table():
     """忙碌集合而非锁表：不再按 thread_id 无限增长。"""
     assert isinstance(graph._busy_threads, set)
     assert not hasattr(graph, "_thread_locks")
+
+
+def test_instrumented_tool_accepts_nested_typed_arguments(monkeypatch):
+    class SourceRef(BaseModel):
+        file_id: int
+
+    calls = []
+    async def run(file_refs: list[SourceRef]) -> dict:
+        calls.extend(file_refs)
+        return {"file_id": file_refs[0].file_id}
+
+    async def ignore_events(*args, **kwargs):
+        pass
+
+    hashes = []
+    original_hash = evidence.hash_value
+    def capture_hash(value):
+        result = original_hash(value)
+        hashes.append(result)
+        return result
+
+    monkeypatch.setattr(evidence, "submit_events", ignore_events)
+    monkeypatch.setattr(evidence, "hash_value", capture_hash)
+    tool = StructuredTool.from_function(coroutine=run, name="typed_source", description="source lookup")
+    wrapped = tools.instrument_tool_calls([tool], "acct", "user")[0]
+    result = asyncio.run(wrapped.ainvoke({"file_refs": [{"file_id": 42}]}))
+    assert result == {"file_id": 42}
+    assert calls == [SourceRef(file_id=42)]
+    assert original_hash({"file_refs": [{"file_id": 42}]}) in hashes

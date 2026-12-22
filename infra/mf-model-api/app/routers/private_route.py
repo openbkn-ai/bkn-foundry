@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
+from fastapi.responses import JSONResponse
 
 from app.controller import small_model_controller, llm_controller
 from app.controller.llm_controller import *
@@ -8,6 +9,27 @@ from app.utils.common import get_user_info
 
 private_route = APIRouter()
 
+
+@private_route.get("/model-capacity")
+async def read_model_capacity(model: str = Query("", max_length=200)):
+    return await llm_controller.model_capacity(model)
+
+
+
+@private_route.get("/model-request-receipts/{task_id}")
+async def model_request_receipts(task_id: str, request: Request):
+    from uuid import UUID
+    from asyncio import to_thread
+    from app.dao.model_request_receipt import read_receipts
+
+    account_id, _, account_type = await get_user_info(request)
+    if not account_id or account_type not in ("user", "app"):
+        return JSONResponse(status_code=401, content={"error": {"message": "Account required"}})
+    try:
+        task_id = str(UUID(task_id))
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": {"message": "Invalid task ID"}})
+    return {"entries": await to_thread(read_receipts, account_id, account_type, task_id)}
 
 # Internal large-model invocation endpoint.
 @private_route.post("/chat/completions")

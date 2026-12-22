@@ -405,15 +405,9 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		aggs := map[string]any{}
 
 		// Determine the aggregation function and alias
-		var aggAlias string
+		aggAlias := params.AggregateOutputAlias()
 		var metricBody map[string]any
 		if params.Aggregation != nil {
-			if params.Aggregation.Alias != "" {
-				aggAlias = params.Aggregation.Alias
-			} else {
-				aggAlias = "__value"
-			}
-
 			name := params.Aggregation.Property
 			aggField, err := c.exactMatchPublicName(name, res.SchemaDefinition)
 			if err != nil {
@@ -464,6 +458,9 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 
 		if len(params.GroupBy) > 0 {
 			return c.executeGroupedQuery(ctx, indexName, res, params, query, metricBody)
+		}
+		if err := validateAggregateSortFields(params.Sort, nil, aggAlias); err != nil {
+			return nil, err
 		}
 
 		var havingSelector map[string]any
@@ -1281,7 +1278,7 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	outputs := make(map[string]bool, len(params.GroupBy)+1)
 	for _, group := range params.GroupBy {
 		if group != nil && group.CalendarInterval == "" && dates[group.Property] {
-			outputs[group.Property] = true
+			outputs[group.OutputName()] = true
 		}
 	}
 	if metric := params.Aggregation; metric != nil && (metric.Aggr == "min" || metric.Aggr == "max") && dates[metric.Property] {

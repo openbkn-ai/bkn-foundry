@@ -27,13 +27,20 @@ paths:
         object type and relation type the query names; a network-wide query_data grant covers
         them, since the child operation inherits from its parent network. Every property the
         query names -- in RETURN, WHERE, ORDER BY, an aggregate or an inline property map --
-        must have the effective property access level full for the caller. A property at
-        level none does not exist for the caller: naming it is a 400
-        BknBackend.Cypher.InvalidQuery "unknown property", exactly as for a property outside
-        the model, and it is never offered as a suggestion. A Column Masking (`masked`) or schema-only property is
+        must have the effective property access level full for the caller, with the one
+        exception below. A property at level none does not exist for the caller: naming it is
+        a 400 BknBackend.Cypher.InvalidQuery "unknown property", exactly as for a property
+        outside the model, and it is never offered as a suggestion. A schema-only property is
         refused with 403 BknBackend.Cypher.PropertyForbidden naming it as
-        object_type_id.property. Join keys that a relation type maps are not checked unless
-        the query names them. Column Masking is not applied to Cypher results.
+        object_type_id.property. A Column Masking (`masked`) property may be returned, masked:
+        when every place the query names it is a RETURN column holding the property alone
+        (under its own name or an alias), and the property has a mask rule that fits its
+        type, its values are masked with that rule before the response is sent, as an object
+        query masks them; a value the rule cannot mask is left out of its row. Any other use
+        -- a filter, ORDER BY (also by its alias), an aggregate, grouping, DISTINCT, an
+        expression or function, WITH, UNION, or a semi-join -- or a property with no usable
+        mask rule, is refused with the same 403 as a schema-only property. Join keys that a
+        relation type maps are not checked unless the query names them.
 
         The caller needs no grant on the vega resources behind those object types. The
         compiled statement runs through vega-backend's raw query under the caller's own
@@ -114,6 +121,8 @@ paths:
             construct appears. A date comparison refused by the data source may instead have
             metadata.reason set to invalid_temporal_format. The details give the expected formats
             and the global maximum of nine fractional digits.
+            A view that cannot run as SQL reports metadata.reason as unsupported_view_sql_source.
+            A saved view with a backing field that no longer matches reports source_field_mismatch.
           content:
             application/json:
               schema:
@@ -125,8 +134,9 @@ paths:
             error_code distinguishes the reason:
             Public.Forbidden (the caller may query nothing in this knowledge network, or carries
             no identity),
-            BknBackend.Cypher.PropertyForbidden (the query names a Column Masking (`masked`) or schema-only
-            property; error_details lists them as object_type_id.property),
+            BknBackend.Cypher.PropertyForbidden (the query names a schema-only property, or uses a
+            Column Masking (`masked`) property other than by returning it, or one with no usable
+            mask rule; error_details lists them as object_type_id.property),
             BknBackend.Cypher.Forbidden (vega-backend refused a resource the compiled statement
             reads to the caller, and the knowledge network's proxy account could not be used or
             was refused too). The statement is never included.
@@ -150,7 +160,12 @@ paths:
             resource data API rejects a read that carried neither a condition nor the query's ORDER
             BY (an unconditioned table, or a later page of any table), error_details names the
             object type: the query is not at fault, and the data resource bound to that object
-            type needs an administrator's check.
+            type needs an administrator's check. When an HTTP API resource refuses the page size
+            a read asks it for, the read is made again once with the page size left to the
+            resource's paging rule; when that cannot be done (the page carried the query's ORDER
+            BY) or is refused too, metadata.reason is paging_rejected and error_details names the
+            object type: WHERE, ORDER BY and LIMIT are not at fault, and the resource's paging
+            settings need an administrator's check.
           content:
             application/json:
               schema:
@@ -348,7 +363,11 @@ components:
             LIMIT on WITH, IN / string predicates in its WHERE, and aggregating in a WITH after
             the first.
 
-            Object types bound to a resource outside a SQL data source (a dataset or an index),
+            Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog.
+            On the SQL execution path, Cypher reads the SQL source without a local index.
+
+            Object types bound to a resource outside a SQL data source (a dataset, an index or
+            an HTTP API resource),
             or read from more than one data source, are read through the resource data API and
             joined instead of as one SQL statement. There only the basic forms run: CASE,
             coalesce, the scalar functions, totals over groups, comparing two lists, passing nodes on and collect are
@@ -359,10 +378,18 @@ components:
             MATCH; in OPTIONAL MATCH it is refused with 400 naming the relation type. A
             property its resource can return but not filter on (filterable false on the
             object type's data property, the default for a JSON field) may be returned, but a
-            WHERE or inline condition on it is refused with 400 naming the property, before
-            any data is read. A relation whose key fields cannot be filtered on, as on most
+            WHERE, inline or OPTIONAL MATCH condition on it that reads that node alone is
+            refused with 400 naming the property, before any data is read, whatever its
+            operator (ENDS WITH, a date, arithmetic and a comparison with another property
+            of the same node included); one that also reads another node is evaluated after
+            the read and is not refused. A relation whose key fields cannot be filtered on, as on most
             API resources, is not refused: the other end is read whole under its own
-            conditions and matched on the key after the read.
+            conditions and matched on the key after the read. An HTTP API resource is read in
+            the pages its paging rule allows, or all at once without one; as an API does not
+            sort on request, ORDER BY reads every matching row and sorts them after the read,
+            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in. A resource
+            whose data the caller may query but whose definition it may not view (view_detail)
+            could be an API resource, so ORDER BY over it is applied the same way.
 
             In the semi-join form each row of the second stage is kept once if its value is
             among the first stage's, however often the first stage produced it; v may also be

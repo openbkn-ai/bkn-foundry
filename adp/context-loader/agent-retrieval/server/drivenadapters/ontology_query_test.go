@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"testing"
 
@@ -368,4 +369,72 @@ func TestQueryObjectInstances_DownstreamServerErrorUntouched(t *testing.T) {
 		convey.So(errors.As(err, &he), convey.ShouldBeTrue)
 		convey.So(he.HTTPCode, convey.ShouldEqual, http.StatusInternalServerError)
 	})
+}
+
+// TestChannelMarksOnlyMCPQueries checks that the MCP client marks its instance, subgraph and
+// logic-property queries channel=mcp in the URL, and that the plain client leaves them unmarked.
+func TestChannelMarksOnlyMCPQueries(t *testing.T) {
+	calls := []struct {
+		name string
+		call func(client *ontologyQueryClient) error
+	}{
+		{"object instances", func(client *ontologyQueryClient) error {
+			_, err := client.QueryObjectInstances(context.Background(), &interfaces.QueryObjectInstancesReq{KnID: "kn-001", OtID: "ot-001", Limit: 10})
+			return err
+		}},
+		{"explore subgraph", func(client *ontologyQueryClient) error {
+			_, err := client.ExploreSubgraph(context.Background(), &interfaces.ExploreSubgraphReq{KnID: "kn-001", SourceObjectTypeID: "ot-001"})
+			return err
+		}},
+		{"relation path subgraph", func(client *ontologyQueryClient) error {
+			_, err := client.QueryInstanceSubgraph(context.Background(), &interfaces.QueryInstanceSubgraphReq{KnID: "kn-001"})
+			return err
+		}},
+		{"logic properties", func(client *ontologyQueryClient) error {
+			_, err := client.QueryLogicProperties(context.Background(), &interfaces.QueryLogicPropertiesReq{KnID: "kn-001", OtID: "ot-001"})
+			return err
+		}},
+	}
+	for _, channel := range []string{"", channelMCP} {
+		for _, c := range calls {
+			t.Run(fmt.Sprintf("%s/channel=%q", c.name, channel), func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				mockLogger := mocks.NewMockLogger(ctrl)
+				mockLogger.EXPECT().WithContext(gomock.Any()).Return(mockLogger).AnyTimes()
+				mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+				mockHTTPClient := mocks.NewMockHTTPClient(ctrl)
+				var target string
+				var body any
+				mockHTTPClient.EXPECT().PostBytes(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, url string, _ map[string]string, req any) (int, []byte, error) {
+						target, body = url, req
+						return http.StatusOK, jsonBytes(map[string]any{}), nil
+					})
+				client := &ontologyQueryClient{
+					logger:     mockLogger,
+					baseURL:    "http://localhost:8080/api/ontology-query",
+					httpClient: mockHTTPClient,
+					channel:    channel,
+				}
+
+				if err := c.call(client); err != nil {
+					t.Fatalf("query failed: %v", err)
+				}
+				parsed, err := neturl.Parse(target)
+				if err != nil {
+					t.Fatalf("bad target %q: %v", target, err)
+				}
+				got, present := parsed.Query()["channel"]
+				if channel == "" && present {
+					t.Fatalf("plain client sent channel: %s", target)
+				}
+				if channel != "" && (len(got) != 1 || got[0] != channel) {
+					t.Fatalf("channel = %v, want [%s]: %s", got, channel, target)
+				}
+				if strings.Contains(string(jsonBytes(body)), `"channel"`) {
+					t.Fatalf("channel leaked into the body: %s", jsonBytes(body))
+				}
+			})
+		}
+	}
 }

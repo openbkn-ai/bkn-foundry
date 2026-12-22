@@ -21,6 +21,7 @@ from app.commons.i18n import build_error_content
 from app.core.checkpoint import ThreadUnreadable
 from app.core.citations import CitationCollector
 from app.core.context_budget import budget_messages
+from app.core.structured import StructuredOutputError
 from app.core.unfinished_answer import StreamedText, unfinished
 from app.models import AgentLimits
 
@@ -93,11 +94,12 @@ REASONING_FLUSH_S = 0.3
 @dataclass
 class PublicChat:
     run_id: str
-    kn_id: str
+    kn_id: str | None
     # The network version the run reads, pinned into scoped calls like kn_id.
     # None leaves the tool's own argument and default untouched.
     kn_version: str | None = None
     draft_revision: int | None = None
+    project_id: str | None = None
     sequence: int = 0
     prompt_version: int | None = None
     # Only a lifecycle-issued Context Loader Interaction may be returned as a
@@ -113,6 +115,9 @@ class PublicChat:
     allowed_tools: set[str] | None = None
     # Built-in tools as the network and user layers narrow them; None keeps all.
     allowed_builtin_tools: set[str] | None = None
+    # A structured execution's code for an answer that did not match its schema;
+    # each one names its own, so the caller hears what it asked for went wrong.
+    invalid_code: str | None = None
     usage: dict = field(default_factory=dict)
     # The run's built-in provider state, when the Agent mounts one.
     builtin_run: Any = None
@@ -147,6 +152,12 @@ class PublicChat:
             before = self.end_streaming()
             self.streaming_id = message_id
         return before + self.streaming.feed(text)
+
+    def failure(self, exc: BaseException) -> tuple[str, dict | None]:
+        """The code a failed turn ends with, plus the upstream's own error."""
+        if self.invalid_code and isinstance(exc, StructuredOutputError):
+            return self.invalid_code, None
+        return classify_failure(exc)
 
     def end_streaming(self) -> str:
         """The text still held back from the last streamed reply."""
@@ -604,6 +615,8 @@ class PublicChat:
                 ):
                     tool.handle_tool_error = True
                     guarded.append(tool)
+                continue
+            if self.project_id is not None:
                 continue
             # Only the Context Loader wrapper carries this unforgeable local
             # receipt marker; an arbitrary MCP/toolbox schema is not a boundary.

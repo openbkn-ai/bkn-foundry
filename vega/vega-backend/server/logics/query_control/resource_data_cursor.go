@@ -2,7 +2,7 @@
 //
 // Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
-package query
+package query_control
 
 import (
 	"context"
@@ -17,58 +17,29 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// ResourceDataPageExecutor executes one normalized structured resource query.
-// It is supplied by resource_data to keep connector semantics out of this
-// package while sharing CursorSession lifecycle management with Raw Query.
-type ResourceDataPageExecutor func(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error)
-
-// ResourceDataPageRunner executes a page without requiring a function callback.
+// ResourceDataPageRunner 执行一页资源查询。单页查询的会话为 nil。
 type ResourceDataPageRunner interface {
-	ExecutePage(context.Context, *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error)
+	ExecutePage(context.Context, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error)
 }
 
-type resourceDataCursorPageRunner interface {
-	ExecuteCursorPage(context.Context, *interfaces.ResourceDataQueryParams, *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error)
-}
-
-func (execute ResourceDataPageExecutor) ExecutePage(ctx context.Context,
-	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	return execute(ctx, params)
-}
-
+// ExecuteInitialResourceDataCursor 使用实际数据来源的分页策略执行游标首屏。
 func ExecuteInitialResourceDataCursor(ctx context.Context, resource *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams, execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteInitialResourceDataCursorWithCategory(ctx, resource, resource.Category, params, execute)
-}
-
-// ExecuteInitialResourceDataCursorWithCategory uses the physical data category
-// when a virtual resource (such as a Derived Logic View) delegates to another
-// connector. This keeps its first page and continuation on the same strategy.
-func ExecuteInitialResourceDataCursorWithCategory(ctx context.Context, resource *interfaces.Resource,
-	paginationCategory string, params *interfaces.ResourceDataQueryParams,
-	execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteInitialResourceDataCursorWithCategoryRunner(ctx, resource, nil, paginationCategory, params, execute)
-}
-
-// ExecuteInitialResourceDataCursorWithCategoryRunner starts a cursor with a page runner.
-func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, resource *interfaces.Resource,
 	source *interfaces.Resource, paginationCategory string, params *interfaces.ResourceDataQueryParams,
-	execute ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
-	session, err := rawQueryCursorSessions.createResourceData(cursorOwner(ctx), resource, params)
+	runner ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
+	session, err := sharedCursorSessions.createResourceData(cursorOwner(ctx), resource, source, params)
 	if err != nil {
 		return nil, cursorSessionCreateError(ctx, err)
 	}
 	session.ResourceDataCategory = paginationCategory
-	session.ResourceDataSource = cursorSourceBinding(source)
 	session.PageOffset = params.Paging.Offset
 	if paginationCategory == interfaces.ResourceCategoryAPI && resource.APIDefinition != nil && resource.APIDefinition.PagingRule != nil {
 		session.ResourceDataAPIPageMode = resource.APIDefinition.PagingRule.Mode == "page"
 	}
 	session.Lock()
-	defer session.Unlock()
-	result, err := executeResourceDataCursorPage(ctx, session, execute)
+	defer sharedCursorSessions.Release(session)
+	result, err := executeResourceDataCursorPage(ctx, session, runner)
 	if err != nil {
-		rawQueryCursorSessions.remove(session.ID)
+		sharedCursorSessions.Remove(session.ID)
 	}
 	return result, err
 }
@@ -76,53 +47,91 @@ func ExecuteInitialResourceDataCursorWithCategoryRunner(ctx context.Context, res
 // IsStructuredResourceCursor 只检查注册时已固定的游标类型。视图 SQL 和索引
 // 使用不同的执行器，具体续页仍由对应执行器检查归属、租期和资源版本。
 func IsStructuredResourceCursor(ctx context.Context, resourceID, cursor string) bool {
-	m := rawQueryCursorSessions
+	m := sharedCursorSessions
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	session := m.sessions[cursor]
 	return session != nil && session.Owner == cursorOwner(ctx) && session.ResourceDataParams != nil && session.ResourceDataResourceID == resourceID
 }
 
-func ExecuteResourceDataCursorContinuation(ctx context.Context, resource *interfaces.Resource, cursor string,
-	execute ResourceDataPageExecutor) (*interfaces.ResourceDataQueryResult, error) {
-	return ExecuteResourceDataCursorContinuationWithRunner(ctx, resource, nil, cursor, execute)
+// InvalidateBoundResourceDataCursor 在续页执行前发生不可恢复的依赖错误时释放已绑定的来源快照。
+// 已在读取的快照由当前读页结束时关闭，调用方仍返回原始错误。
+func InvalidateBoundResourceDataCursor(ctx context.Context, resourceID, cursor string, cause error) {
+	if cursor == "" || !sourceCursorInvalidationError(cause) {
+		return
+	}
+	sharedCursorSessions.invalidateBoundResourceDataCursor(cursorOwner(ctx), resourceID, cursor)
 }
 
-// ExecuteResourceDataCursorContinuationWithRunner continues a cursor with a page runner.
-func ExecuteResourceDataCursorContinuationWithRunner(ctx context.Context, resource, source *interfaces.Resource,
-	cursor string, execute ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
+// ExecuteResourceDataCursorContinuation 校验资源和来源绑定后读取下一页。
+func ExecuteResourceDataCursorContinuation(ctx context.Context, resource, source *interfaces.Resource,
+	cursor string, runner ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
 	if resource == nil {
-		return nil, cursorNotFoundError(ctx)
+		return nil, CursorNotFoundError(ctx)
 	}
-	session, err := acquireQueryCursor(ctx, cursor)
+	session, acquireErr := sharedCursorSessions.acquireResourceDataForOwner(cursor, cursorOwner(ctx), resource, source)
+	session, err := queryCursorAcquisitionResult(ctx, session, acquireErr)
 	if err == nil {
-		defer rawQueryCursorSessions.release(session)
+		defer sharedCursorSessions.Release(session)
 	}
-	if err := validateStructuredCursorBinding(ctx, session, resource.ID, err); err != nil {
+	if err := ValidateStructuredCursorBinding(ctx, session, resource.ID, err); err != nil {
 		return nil, err
 	}
 	if session.ResourceDataResourceID != resource.ID {
-		return nil, cursorNotFoundError(ctx)
+		return nil, CursorNotFoundError(ctx)
 	}
 	if session.ResourceDataParams == nil {
 		// A SQL cursor can reach this path after its view switches to field configuration.
-		if err := validateCursorResourceBinding(ctx, session, resource.ID, resource.UpdateTime); err != nil {
+		if err := sharedCursorSessions.ValidateCursorResourceBinding(ctx, session, resource.ID, resource.UpdateTime); err != nil {
 			return nil, err
 		}
-		return nil, cursorNotFoundError(ctx)
+		return nil, CursorNotFoundError(ctx)
 	}
-	if session.ResourceDataUpdateTime != resource.UpdateTime || !sameCursorSource(session.ResourceDataSource, source) {
-		rawQueryCursorSessions.closeSession(session.ID)
-		return nil, cursorNotFoundError(ctx)
+	if resourceDataCursorBindingChanged(session, resource, source) {
+		sharedCursorSessions.Finish(session.ID)
+		return nil, CursorNotFoundError(ctx)
 	}
-	return executeResourceDataCursorPage(ctx, session, execute)
+	return executeResourceDataCursorPage(ctx, session, runner)
 }
 
-// validateStructuredCursorBinding uses the immutable binding of structured cursors
+// ValidateCursorResourceBinding checks the view binding of a cursor.
+func (m *CursorSessionManager) ValidateCursorResourceBinding(ctx context.Context, session *interfaces.CursorSession,
+	resourceID string, updateTime int64) error {
+	if session.ResourceDataResourceID == "" {
+		if resourceID != "" {
+			return cursorResourceChangedError(ctx, "raw query cursor cannot be used for resource data paging")
+		}
+		return nil
+	}
+	if resourceID != session.ResourceDataResourceID {
+		return cursorResourceChangedError(ctx, "cursor does not belong to the current resource")
+	}
+	if updateTime != session.ResourceDataUpdateTime {
+		m.Finish(session.ID)
+		return cursorResourceChangedError(ctx, "resource changed after cursor creation")
+	}
+	return nil
+}
+
+// InvalidateSourceCursor 权限或来源变化终止结果集，读取前的临时服务错误允许重试。
+func (m *CursorSessionManager) InvalidateSourceCursor(session *interfaces.CursorSession, err error) {
+	if session.QueryFormat != interfaces.QueryFormatSQL && session.ReadSession == nil {
+		return
+	}
+	if sourceCursorInvalidationError(err) {
+		m.Remove(session.ID)
+	}
+}
+
+func resourceDataCursorBindingChanged(session *interfaces.CursorSession, resource, source *interfaces.Resource) bool {
+	return session.ResourceDataUpdateTime != resource.UpdateTime || !sameCursorSource(session.ResourceDataSource, source)
+}
+
+// ValidateStructuredCursorBinding uses the immutable binding of structured cursors
 // so that a request for another resource receives the same response even while the cursor is busy.
-func validateStructuredCursorBinding(ctx context.Context, session *interfaces.CursorSession, resourceID string, acquireErr error) error {
+func ValidateStructuredCursorBinding(ctx context.Context, session *interfaces.CursorSession, resourceID string, acquireErr error) error {
 	if session != nil && session.ResourceDataParams != nil && session.ResourceDataResourceID != resourceID {
-		return cursorNotFoundError(ctx)
+		return CursorNotFoundError(ctx)
 	}
 	return acquireErr
 }
@@ -146,7 +155,7 @@ func sameCursorSource(saved *interfaces.ResourceDataCursorSource, source *interf
 }
 
 func executeResourceDataCursorPage(ctx context.Context, session *interfaces.CursorSession,
-	execute ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
+	runner ResourceDataPageRunner) (*interfaces.ResourceDataQueryResult, error) {
 	offset := session.PageOffset
 	params := cloneResourceDataQueryParams(session.ResourceDataParams)
 	params.NeedTotal = session.ResourceDataParams.NeedTotal && session.TotalCount == nil
@@ -162,19 +171,13 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 		params.Paging.Limit++
 	}
 	params.SearchAfter = append([]any(nil), session.SearchAfter...)
-	var page *interfaces.ResourceDataQueryResult
-	var err error
-	if runner, ok := execute.(resourceDataCursorPageRunner); ok {
-		page, err = runner.ExecuteCursorPage(ctx, params, session)
-	} else {
-		page, err = execute.ExecutePage(ctx, params)
-	}
+	page, err := runner.ExecutePage(ctx, params, session)
 	if err != nil {
 		if session.PageOffset != offset {
 			// The source page was consumed before a later step failed.
-			rawQueryCursorSessions.remove(session.ID)
+			sharedCursorSessions.Remove(session.ID)
 		} else {
-			invalidateSourceCursor(session, err)
+			sharedCursorSessions.InvalidateSourceCursor(session, err)
 		}
 		return nil, err
 	}
@@ -185,10 +188,6 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 	page.TotalCount = nil
 	if session.ResourceDataParams.NeedTotal {
 		page.TotalCount = session.TotalCount
-	}
-	// 旧式回调沿用原有约定，页执行器按实际生效的排序项设置 IsSorted。
-	if _, callback := execute.(ResourceDataPageExecutor); callback {
-		page.IsSorted = !isAPI && len(session.ResourceDataParams.Sort) > 0
 	}
 	pageAdvance := len(entries)
 	hasNext := len(entries) > session.PageLimit
@@ -204,28 +203,30 @@ func executeResourceDataCursorPage(ctx context.Context, session *interfaces.Curs
 	} else if isAPI {
 		pageAdvance, hasNext, err = nextAPIResourceCursorPage(ctx, session, len(entries))
 		if err != nil {
-			rawQueryCursorSessions.closeSession(session.ID)
+			sharedCursorSessions.Finish(session.ID)
 			return nil, err
 		}
 	}
-	if !hasNext {
-		rawQueryCursorSessions.closeSession(session.ID)
+	if hasNext {
+		if session.ReadSession == nil && usesLookahead {
+			page.Entries = entries[:session.PageLimit]
+			pageAdvance = len(page.Entries)
+		}
+		if session.ReadSession == nil {
+			session.PageOffset += pageAdvance
+		}
+		if len(page.SearchAfter) > 0 {
+			session.SearchAfter = append([]any(nil), page.SearchAfter...)
+		}
+	}
+	if !sharedCursorSessions.completeResourceDataPage(session, hasNext) {
+		return nil, CursorNotFoundError(ctx)
+	}
+	if hasNext {
+		page.Paging = cursorPagingResponse(session)
+	} else {
 		page.Paging = &interfaces.PagingResponse{}
-		return page, nil
 	}
-	if session.ReadSession == nil && usesLookahead {
-		entries = entries[:session.PageLimit]
-		pageAdvance = len(entries)
-	}
-	page.Entries = entries
-	if session.ReadSession == nil {
-		session.PageOffset += pageAdvance
-	}
-	if len(page.SearchAfter) > 0 {
-		session.SearchAfter = append([]any(nil), page.SearchAfter...)
-	}
-	rawQueryCursorSessions.renewResourceDataCursor(session)
-	page.Paging = cursorPagingResponse(session)
 	return page, nil
 }
 
@@ -301,10 +302,11 @@ func OpenResourceTableCursor(ctx context.Context, session *interfaces.CursorSess
 	return nil
 }
 
-func readSourceCursorPage(ctx context.Context, session *interfaces.CursorSession) (*interfaces.QueryPage, error) {
+// ReadSourcePage consumes a page and removes the cursor on a source read failure.
+func (m *CursorSessionManager) ReadSourcePage(ctx context.Context, session *interfaces.CursorSession) (*interfaces.QueryPage, error) {
 	page, err := session.ReadSession.ReadPage(ctx, session.PageLimit)
 	if err != nil {
-		rawQueryCursorSessions.remove(session.ID)
+		m.Remove(session.ID)
 		return nil, err
 	}
 	session.ReadHasMore = page.HasMore
@@ -313,9 +315,9 @@ func readSourceCursorPage(ctx context.Context, session *interfaces.CursorSession
 
 // ReadResourceCursorPage consumes one page from a retained source snapshot.
 func ReadResourceCursorPage(ctx context.Context, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
-	page, err := readSourceCursorPage(ctx, session)
+	page, err := sharedCursorSessions.ReadSourcePage(ctx, session)
 	if errors.Is(err, interfaces.ErrQueryPageSessionExpired) {
-		return nil, cursorNotFoundError(ctx)
+		return nil, CursorNotFoundError(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -326,9 +328,4 @@ func ReadResourceCursorPage(ctx context.Context, session *interfaces.CursorSessi
 		Entries:    page.Entries,
 		TotalCount: page.TotalCount,
 	}, nil
-}
-
-func cursorNotFoundError(ctx context.Context) error {
-	return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_InvalidParameter).
-		WithErrorDetails("cursor not found or expired")
 }

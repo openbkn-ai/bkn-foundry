@@ -58,23 +58,26 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		return nil, interfaces.NewQueryExecutionBudgetError("exact_distinct_time", ctx.Err())
 	}
 
-	alias := params.Aggregation.Alias
-	if alias == "" {
-		alias = "__value"
-	}
+	alias := params.AggregateOutputAlias()
 	field, err := c.exactMatchPublicName(params.Aggregation.Property, resource.SchemaDefinition)
 	if err != nil {
 		return nil, err
 	}
 	sources := make([]any, 0, len(params.GroupBy)+1)
+	groupFields := make(map[string]bool, len(params.GroupBy))
 	for i, group := range params.GroupBy {
-		if group.Property == alias {
+		name := group.OutputName()
+		if groupFields[name] {
+			return nil, interfaces.NewConditionBuildError("duplicate group_by field %q", name)
+		}
+		if name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
 		groupField, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
+		groupFields[name] = true
 		definition := map[string]any{
 			"field":          groupField,
 			"missing_bucket": true,
@@ -112,6 +115,9 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		}
 	}
 	if err := validateExactDistinctQuery(resource, params); err != nil {
+		return nil, err
+	}
+	if err := validateAggregateSortFields(params.Sort, groupFields, alias); err != nil {
 		return nil, err
 	}
 	pit, err := c.openAggregationPIT(ctx, indexName, "exact_distinct")
@@ -224,7 +230,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 						case json.Number:
 							value = json.Number(strings.Clone(string(key)))
 						}
-						group.row[cfg.Property] = value
+						group.row[cfg.OutputName()] = value
 					}
 					groups[string(encoded)] = group
 				}
@@ -303,7 +309,8 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 			}
 		}
 		for _, group := range params.GroupBy {
-			if comparison := compareAggregationValues(rows[i][group.Property], rows[j][group.Property]); comparison != 0 {
+			name := group.OutputName()
+			if comparison := compareAggregationValues(rows[i][name], rows[j][name]); comparison != 0 {
 				return comparison < 0
 			}
 		}
@@ -320,7 +327,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	return &interfaces.ResourceDataQueryResult{
 		Entries:    rows,
 		TotalCount: total,
-		IsSorted:   len(params.Sort) > 0,
+		IsSorted:   len(params.GroupBy) > 0 && len(params.Sort) > 0,
 	}, nil
 }
 

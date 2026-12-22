@@ -11,20 +11,21 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 )
 
 // A resource can keep a field readable while refusing a condition on it: vega-backend's
 // filterable switch, false by default for JSON. The resource data API then rejects the
 // whole read, which reached the caller as a failed query with no reason (#3365). The
-// bind-join executor checks the conditions it pushes against the resources' own schemas
-// first, and refuses the statement naming the property.
+// bind-join executor checks every condition that reads one node alone against the
+// resources' own schemas first, and refuses the statement naming the property, whether
+// the condition would be pushed or evaluated here (openbkn-ee#1839).
 //
-// Only a condition on the field itself is checked. The executor pushes comparisons
-// (==, !=, in, like, prefix, null), and vega-backend checks those against the field,
-// except on a dataset's text field with a keyword subfield in its queryable local
-// index, which serves them instead (logics.VegaPropertyRefusesConditions). A condition kept as a
-// residual is evaluated here and never reaches the data source.
+// A field refuses conditions when vega-backend would check a pushed comparison
+// (==, !=, in, like, prefix, null) against it and refuse it, which it does except on a
+// dataset's text field with a keyword subfield in its queryable local index, which
+// serves them instead (logics.VegaPropertyRefusesConditions).
 
 // UnfilterableConditionError is a statement whose condition names a property the
 // resource that stores it cannot filter on.
@@ -37,46 +38,70 @@ func (e *UnfilterableConditionError) Error() string {
 	return fmt.Sprintf("property %q of object type %q cannot be filtered on by its data source", e.Property, e.ObjectType)
 }
 
-// unfilterableColumns reads the resources a plan reads and lists, per resource, the
-// columns their data API refuses a condition on. A lookup that fails leaves the check
-// out: the data source still refuses the condition, as a parameter error.
-func (s *cypherQueryService) unfilterableColumns(ctx context.Context, plan *Plan) map[string]map[string]bool {
+// sourceFacts is what the resources a plan reads say about reading them through
+// the resource data API: the columns they cannot filter on, which of them are
+// HTTP API resources and how those page, and which could not be looked up.
+type sourceFacts struct {
+	unfilterable map[string]map[string]bool
+	api          map[string]apiSource
+	// unknown lists the resources whose definitions could not be read, so
+	// whether each is an HTTP API resource is not known.
+	unknown map[string]bool
+}
+
+// sourceFacts looks up the resources a plan reads, as the identity that will read
+// them. Reading a definition takes view_detail, and reading data query_data, so
+// a caller may hold the second alone. A resource that cannot be looked up is
+// listed as unknown: the data source still refuses a condition it cannot filter
+// on, as a parameter error, but whether it applies a sort is not known, so the
+// executor sorts its rows itself (readWindowFor).
+func (s *cypherQueryService) sourceFacts(ctx context.Context, plan *Plan, isProxyReq bool) sourceFacts {
 	ids := planResourceIDs(plan)
 	if len(ids) == 0 {
-		return nil
+		return sourceFacts{}
 	}
-	resources, err := s.vba.GetResourcesByIDs(ctx, ids, false)
+	unknown := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		unknown[id] = true
+	}
+	resources, err := s.vba.GetResourcesByIDs(ctx, ids, isProxyReq)
 	if err != nil {
-		logger.Infof("Cypher could not read the schemas of %d resources to check its conditions: %s",
+		logger.Infof("Cypher could not read the definitions of %d resources it reads, so it sorts their rows itself: %s",
 			len(ids), common.SafeErrorSummary(err))
-		return nil
+		return sourceFacts{unknown: unknown}
 	}
-	unfilterable := map[string]map[string]bool{}
+	facts := sourceFacts{unfilterable: map[string]map[string]bool{}, api: map[string]apiSource{}, unknown: unknown}
 	for _, resource := range resources {
 		if resource == nil {
 			continue
+		}
+		delete(unknown, resource.ID)
+		if resource.Category == interfaces.ResourceCategoryAPI {
+			facts.api[resource.ID] = apiSourceOf(resource)
 		}
 		for _, property := range resource.SchemaDefinition {
 			if !logics.VegaPropertyRefusesConditions(resource, property) {
 				continue
 			}
-			if unfilterable[resource.ID] == nil {
-				unfilterable[resource.ID] = map[string]bool{}
+			if facts.unfilterable[resource.ID] == nil {
+				facts.unfilterable[resource.ID] = map[string]bool{}
 			}
-			unfilterable[resource.ID][property.Name] = true
+			facts.unfilterable[resource.ID][property.Name] = true
 		}
 	}
-	return unfilterable
+	return facts
 }
 
-// withUnfilterable is the schema a query read through the resource data API runs
+// withSources is the schema a query read through the resource data API runs
 // with. It is a copy: the compiled query's schema is not changed.
-func (s *Schema) withUnfilterable(unfilterable map[string]map[string]bool) *Schema {
-	if s == nil || len(unfilterable) == 0 {
+func (s *Schema) withSources(facts sourceFacts) *Schema {
+	if s == nil || (len(facts.unfilterable) == 0 && len(facts.api) == 0 && len(facts.unknown) == 0) {
 		return s
 	}
 	copied := *s
-	copied.unfilterable = unfilterable
+	copied.unfilterable = facts.unfilterable
+	copied.apiSources = facts.api
+	copied.unknownSources = facts.unknown
 	return &copied
 }
 
@@ -97,9 +122,20 @@ func (e *bindJoinExecutor) keyUnfilterable(next int, sides []joinSide) bool {
 	return false
 }
 
-// checkFilterable refuses a condition the executor would push to a table whose
-// resource cannot filter on one of the columns it names.
-func (e *bindJoinExecutor) checkFilterable(table int, predicate PlanPredicate) error {
+// checkFilterable refuses a condition that reads one table alone, whose resource
+// cannot filter on a column it names. It does so whether or not the condition
+// could be handed to the data source: a suffix, a date, a sum or two columns of
+// the same row are evaluated here, but only after the table is read whole,
+// which is what the refusal spares, and one rule for every operator is one the
+// caller can follow. A condition that reads more than one table is evaluated
+// here after they are all read, whatever their resources filter on, so it is
+// not refused; among them is the one a pattern adds so that two hops are not
+// the same relationship.
+func (e *bindJoinExecutor) checkFilterable(tables []int, predicate PlanPredicate) error {
+	if len(tables) != 1 {
+		return nil
+	}
+	table := tables[0]
 	if e.schema == nil || len(e.schema.unfilterable) == 0 || table < 0 || table >= len(e.plan.Tables) {
 		return nil
 	}

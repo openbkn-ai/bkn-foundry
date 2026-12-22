@@ -421,8 +421,32 @@ ResponseFormat = Annotated[Optional[dict[str, Any]], AfterValidator(_check_json_
 class ExecutionScope(BaseModel):
     # A field this version does not know (sent by a newer page) is ignored and not
     # stored, so the request runs and its retries still match.
-    model_config = {"extra": "ignore"}
-    kn_id: str = Field(min_length=1, max_length=128, pattern=_ID_PATTERN)
+    model_config = {
+        "extra": "ignore",
+        "json_schema_extra": {
+            "oneOf": [
+                {"required": ["kn_id"], "properties": {"kn_id": {"type": "string"}, "project_id": {"type": "null"}}},
+                {"required": ["project_id"], "properties": {"project_id": {"type": "string"}}, "not": {"required": ["kn_id"]}},
+            ]
+        },
+    }
+    kn_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
+    project_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _project_scope_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("project_id") is not None:
+            if set(value) != {"project_id"}:
+                raise ValueError("a project scope contains only project_id")
+        return value
+
+    @model_validator(mode="after")
+    def _one_scope(self):
+        if (self.kn_id is None) == (self.project_id is None):
+            raise ValueError("exactly one execution scope is required")
+        return self
+
     # Analysis is inference over backend-collected evidence, never a tool runner.
     purpose: Optional[Literal["eval_root_cause"]] = Field(
         default=None,
@@ -486,6 +510,7 @@ class ExecutionRequest(BaseModel):
         ),
     )
     context: ExecutionScope
+    turn_context: Optional[dict[str, Any]] = None
 
 
 class AgentSetting(BaseModel):
@@ -561,6 +586,12 @@ class InvokeRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class TaskVersionOut(BaseModel):
@@ -570,12 +601,28 @@ class TaskVersionOut(BaseModel):
     tool_free: bool
 
 
+class TaskModelBudget(BaseModel):
+    agent_version: int = Field(ge=1)
+    model_id: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+    context_tokens: int = Field(ge=1)
+    max_output_tokens: int = Field(ge=1)
+    timeout_s: int = Field(ge=1)
+
+
+class PlannedTaskModel(BaseModel):
+    model_id: str = Field(min_length=1, max_length=200)
+    context_tokens: int = Field(ge=1, strict=True)
+    max_output_tokens: int = Field(ge=1, strict=True)
+
+
 class RunRequest(BaseModel):
     agent_id: str
     agent_version: Optional[int] = Field(
         default=None, ge=1, le=2147483647, strict=True,
         description="Run this existing agent version; omitted uses the current configuration.",
     )
+    planned_model: Optional[PlannedTaskModel] = None
     message: str = Field(min_length=1)
     skills: list[str] = Field(default_factory=list)
     prompt_override: Optional[str] = None
@@ -583,6 +630,12 @@ class RunRequest(BaseModel):
     # Structured output: the task output stores the serialized JSON; see
     # ChatRequest.response_format.
     response_format: ResponseFormat = None
+    track_model_requests: bool = Field(
+        default=False,
+        description="Record individual model request usage. Disables automatic model client retries "
+                    "so every HTTP attempt can be associated with a distinct receipt; transient model "
+                    "errors can fail the task and may require a caller-managed retry.",
+    )
 
 
 class PromptSpec(BaseModel):
@@ -706,6 +759,20 @@ class ThreadOut(BaseModel):
     messages: list[ThreadMessage]
 
 
+class ModelRequestReceipt(BaseModel):
+    client_request_id: str
+    gateway_request_id: Optional[str] = None
+    model_id: Optional[str] = None
+    started_at: int
+    finished_at: Optional[int] = None
+    status: Literal["running", "succeeded", "failed", "cancelled"]
+    http_status: Optional[int] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    metering_state: Optional[Literal["confirmed", "unconfirmed"]] = None
+    metering_records: Optional[list[dict]] = None
+
+
 class TaskOut(BaseModel):
     task_id: str
     agent_id: str
@@ -720,6 +787,7 @@ class TaskOut(BaseModel):
     output_tokens: Optional[int] = None
     model_calls: Optional[int] = None
     unmetered_calls: Optional[int] = None
+    model_requests: Optional[list[ModelRequestReceipt]] = None
     status: Literal["pending", "running", "succeeded", "failed"]
     input: Optional[dict] = None
     output: Optional[str] = None

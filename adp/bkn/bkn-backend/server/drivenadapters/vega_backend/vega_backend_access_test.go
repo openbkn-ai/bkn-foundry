@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/rest"
 	rmock "github.com/openbkn-ai/bkn-foundry/comm-go/rest/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +29,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -407,8 +411,10 @@ func TestQueryResourceDataClassifiesTemporalFailureMetadata(t *testing.T) {
 				require.ErrorAs(t, err, &failure)
 				assert.Equal(t, interfaces.DependencyInvalidTemporalFormat, failure.Kind)
 				assert.Equal(t, "public detail", failure.PublicDetails)
+				assert.Equal(t, tc.code, failure.ErrorCode)
 			} else if errors.As(err, &failure) {
 				assert.Empty(t, failure.Kind)
+				assert.Equal(t, tc.code, failure.ErrorCode)
 			}
 		})
 	}
@@ -963,7 +969,7 @@ func TestRawQueryUnknownColumn(t *testing.T) {
 	assert.NotContains(t, err.Error(), "F_TOTAL")
 }
 
-func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
+func TestRawQueryClassifiesFailureMetadata(t *testing.T) {
 	const invalidCode = "VegaBackend.Query.InvalidParameter"
 	for _, tc := range []struct {
 		name     string
@@ -974,6 +980,9 @@ func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
 	}{
 		{"reason only", invalidCode, 400, `{"reason":"invalid_temporal_format"}`, interfaces.DependencyInvalidTemporalFormat},
 		{"extra metadata", invalidCode, 400, `{"reason":"invalid_temporal_format","private":"source secret"}`, interfaces.DependencyInvalidTemporalFormat},
+		{"unsupported view source", invalidCode, 400, `{"reason":"unsupported_view_sql_source","private":"source secret"}`, interfaces.DependencyUnsupportedViewSQLSource},
+		{"view across catalogs", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{"reason":"unsupported_view_sql_source"}`, interfaces.DependencyUnsupportedViewSQLSource},
+		{"legacy multi-catalog failure", "VegaBackend.Query.MultiCatalogNotSupported", 501, `{}`, interfaces.DependencyUnsupportedSource},
 		{"missing reason", invalidCode, 400, `{}`, interfaces.DependencyDownstreamError},
 		{"unrecognized reason", invalidCode, 400, `{"reason":"source secret"}`, interfaces.DependencyDownstreamError},
 		{"wrong metadata shape", invalidCode, 400, `["invalid_temporal_format"]`, interfaces.DependencyDownstreamError},
@@ -997,6 +1006,31 @@ func TestRawQueryClassifiesTemporalFailureMetadata(t *testing.T) {
 	}
 }
 
+func TestRawQueryClassifiesSavedViewFieldMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   interfaces.DependencyErrorKind
+	}{
+		{"source_field_mismatch", interfaces.DependencyViewSourceFieldMismatch},
+		{"source_catalog_mismatch", interfaces.DependencyDownstreamError},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			httpClient.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(http.StatusBadRequest, []byte(`{"error_code":"VegaBackend.LogicalView.DefinitionInvalid",`+
+					`"error_details":{"reason":"`+tc.reason+`","fields":["private_field"]}}`), nil)
+			access := &vegaBackendAccess{httpClient: httpClient, baseUrl: "http://vega"}
+			ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
+				interfaces.AccountInfo{ID: "user-42", Type: "user"})
+			_, err := access.RawQuery(ctx, &interfaces.RawQueryRequest{Query: "SELECT 1"}, false)
+			var failure *interfaces.DependencyError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.want, failure.Kind)
+			assert.NotContains(t, err.Error(), "private_field")
+		})
+	}
+}
+
 func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {
 	for _, status := range []int{http.StatusNoContent, http.StatusNotFound} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -1011,6 +1045,358 @@ func TestDeleteDatasetDocumentsByIDsUsesOneRequest(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, "returned HTTP 404")
+			}
+		})
+	}
+}
+
+// A cursor is released through the route that opened it, as the identity that
+// opened it; one already gone is nothing to release.
+func TestCloseResourceDataCursor(t *testing.T) {
+	proxy := interfaces.AccountInfo{ID: "proxy-1", Type: interfaces.KNProxyAccountTypeApp}
+	for _, tc := range []struct {
+		name    string
+		proxied bool
+		url     string
+		status  int
+		wantErr bool
+	}{
+		{name: "caller", url: "http://vega/resources/cursors/c%2F1", status: http.StatusNoContent},
+		{name: "proxy", proxied: true, url: "http://vega/proxy/resources/cursors/c%2F1", status: http.StatusNoContent},
+		{name: "already gone", url: "http://vega/resources/cursors/c%2F1", status: http.StatusNotFound},
+		{name: "refused", url: "http://vega/resources/cursors/c%2F1", status: http.StatusForbidden, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+			access := &vegaBackendAccess{baseUrl: "http://vega", httpClient: httpClient}
+			ctx := resourceReadTestContext(t)
+			if tc.proxied {
+				ctx = interfaces.WithProxyAccount(ctx, proxy)
+			}
+			httpClient.EXPECT().DeleteNoUnmarshal(gomock.Any(), tc.url, gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, headers map[string]string) (int, []byte, error) {
+					assert.Equal(t, "user-42", headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
+					if tc.proxied {
+						assert.Equal(t, proxy.ID, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+					} else {
+						assert.Empty(t, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+					}
+					return tc.status, nil, nil
+				})
+			err := access.CloseResourceDataCursor(ctx, "c/1", tc.proxied)
+			if tc.wantErr {
+				var dependencyErr *interfaces.DependencyError
+				require.ErrorAs(t, err, &dependencyErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// asIdentity is a read identity that sends fixed headers and records the span
+// it was built under.
+func asIdentity(proxy bool, built *trace.SpanContext) interfaces.VegaIdentity {
+	return interfaces.VegaIdentity{Proxy: proxy, Headers: func(ctx context.Context) (map[string]string, error) {
+		if built != nil {
+			*built = trace.SpanContextFromContext(ctx)
+		}
+		return map[string]string{"x-as": "explicit"}, nil
+	}}
+}
+
+// The ...As reads go out exactly as the identity they are given, on the route
+// it names, and nothing from ctx is added to them.
+func TestResourceReadsAsGivenIdentity(t *testing.T) {
+	for _, proxy := range []bool{false, true} {
+		base := "http://vega/resources"
+		if proxy {
+			base = "http://vega/proxy/resources"
+		}
+		t.Run(base, func(t *testing.T) {
+			client := rmock.NewMockHTTPClient(gomock.NewController(t))
+			access := &vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}
+			ctx := context.Background()
+			onlyAs := func(headers map[string]string) {
+				assert.Equal(t, "explicit", headers["x-as"])
+				assert.Empty(t, headers[interfaces.HTTP_HEADER_ACCOUNT_ID])
+				assert.Empty(t, headers[interfaces.HTTP_HEADER_PROXY_ACCOUNT_ID])
+			}
+
+			client.EXPECT().GetNoUnmarshal(gomock.Any(), base+"/r%2F1/schema", url.Values{"operation": {"view_detail"}}, gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, _ url.Values, headers map[string]string) (int, []byte, error) {
+					onlyAs(headers)
+					return http.StatusOK, []byte(`{"schema_definition":[{"name":"a"}],"effective_permissions":{"a":"read"}}`), nil
+				})
+			var schema struct {
+				SchemaDefinition []map[string]any  `json:"schema_definition"`
+				Permissions      map[string]string `json:"effective_permissions"`
+			}
+			require.NoError(t, access.GetResourceSchemaAs(ctx, "r/1", "view_detail", asIdentity(proxy, nil), &schema))
+			assert.Equal(t, []map[string]any{{"name": "a"}}, schema.SchemaDefinition)
+			assert.Equal(t, map[string]string{"a": "read"}, schema.Permissions)
+
+			client.EXPECT().PostNoUnmarshal(gomock.Any(), base+"/r%2F1/data", gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, _ string, headers map[string]string, _ any) (int, []byte, error) {
+					onlyAs(headers)
+					assert.Equal(t, http.MethodGet, headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE])
+					return http.StatusOK, []byte(`{"entries":[{"id":1}],"total_count":1}`), nil
+				})
+			response, err := access.QueryResourceDataAs(ctx, "r/1", &interfaces.ResourceDataQueryParams{
+				Paging: interfaces.ResourceDataPagingRequest{Mode: interfaces.ResourceDataPagingModeSingle},
+			}, asIdentity(proxy, nil))
+			require.NoError(t, err)
+			assert.Len(t, response.Entries, 1)
+
+			for _, status := range []int{http.StatusNoContent, http.StatusOK, http.StatusNotFound} {
+				client.EXPECT().DeleteNoUnmarshal(gomock.Any(), base+"/cursors/c%2F1", gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ string, headers map[string]string) (int, []byte, error) {
+						onlyAs(headers)
+						return status, nil, nil
+					})
+				require.NoError(t, access.CloseResourceDataCursorAs(ctx, "c/1", asIdentity(proxy, nil)), status)
+			}
+		})
+	}
+}
+
+// The ...As reads hand failures back unmapped: Vega's refusal with its status
+// and body kept out of the error text, a request that got no answer wrapping
+// its cause, and an identity that cannot be built exactly as it failed.
+func TestResourceReadsAsReturnFailuresUnmapped(t *testing.T) {
+	params := &interfaces.ResourceDataQueryParams{Paging: interfaces.ResourceDataPagingRequest{Mode: interfaces.ResourceDataPagingModeSingle}}
+	reads := map[string]func(*vegaBackendAccess, *rmock.MockHTTPClient, interfaces.VegaIdentity, int, []byte, error) error{
+		"schema": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, as interfaces.VegaIdentity, status int, body []byte, err error) error {
+			client.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(status, body, err).MaxTimes(1)
+			var schema map[string]any
+			return access.GetResourceSchemaAs(context.Background(), "r1", "view_detail", as, &schema)
+		},
+		"data": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, as interfaces.VegaIdentity, status int, body []byte, err error) error {
+			client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(status, body, err).MaxTimes(1)
+			_, readErr := access.QueryResourceDataAs(context.Background(), "r1", params, as)
+			return readErr
+		},
+		"cursor": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, as interfaces.VegaIdentity, status int, body []byte, err error) error {
+			client.EXPECT().DeleteNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any()).Return(status, body, err).MaxTimes(1)
+			return access.CloseResourceDataCursorAs(context.Background(), "c1", as)
+		},
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			newAccess := func() (*vegaBackendAccess, *rmock.MockHTTPClient) {
+				client := rmock.NewMockHTTPClient(gomock.NewController(t))
+				return &vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}, client
+			}
+
+			access, client := newAccess()
+			body := []byte(`{"error_code":"VegaBackend.Conflict","error_details":"secret detail"}`)
+			err := read(access, client, asIdentity(false, nil), http.StatusConflict, body, nil)
+			var refusal *interfaces.VegaRefusal
+			require.ErrorAs(t, err, &refusal)
+			assert.Equal(t, http.StatusConflict, refusal.StatusCode)
+			assert.Equal(t, body, refusal.Body)
+			assert.EqualError(t, err, "vega answered HTTP 409")
+
+			access, client = newAccess()
+			err = read(access, client, asIdentity(false, nil), 0, nil, context.DeadlineExceeded)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.EqualError(t, err, context.DeadlineExceeded.Error())
+
+			access, client = newAccess()
+			noIdentity := errors.New("no identity")
+			err = read(access, client, interfaces.VegaIdentity{Headers: func(context.Context) (map[string]string, error) {
+				return nil, noIdentity
+			}}, http.StatusOK, nil, nil)
+			require.Same(t, noIdentity, err)
+		})
+	}
+}
+
+// An identity's headers are built inside the read's own client span, so trace
+// headers derived from them name that span as the parent.
+func TestResourceReadAsBuildsHeadersInsideItsSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	originalProvider := otel.GetTracerProvider()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(originalProvider)
+		require.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	client := rmock.NewMockHTTPClient(gomock.NewController(t))
+	client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(http.StatusOK, []byte(`{"entries":[]}`), nil)
+	access := &vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}
+	var built trace.SpanContext
+	_, err := access.QueryResourceDataAs(context.Background(), "r1", &interfaces.ResourceDataQueryParams{
+		Paging: interfaces.ResourceDataPagingRequest{Mode: interfaces.ResourceDataPagingModeSingle},
+	}, asIdentity(false, &built))
+	require.NoError(t, err)
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, spans[0].SpanContext().SpanID(), built.SpanID())
+}
+
+// A read whose answer broke off after Vega sent its status (a body cut short,
+// a timeout while reading it) keeps that status on its DependencyError, and the
+// network cause stays out of the error text.
+func TestResourceReadsKeepStatusOfBrokenAnswer(t *testing.T) {
+	ctx := context.WithValue(context.Background(), interfaces.ACCOUNT_INFO_KEY,
+		interfaces.AccountInfo{ID: "user-1", Type: interfaces.ACCESSOR_TYPE_USER})
+	params := &interfaces.ResourceDataQueryParams{Paging: interfaces.ResourceDataPagingRequest{Mode: interfaces.ResourceDataPagingModeSingle}}
+	reads := map[string]func(*vegaBackendAccess, *rmock.MockHTTPClient, error) error{
+		"get_resource_schema": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, cause error) error {
+			client.EXPECT().GetNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusOK, nil, cause)
+			_, err := access.GetResourceSchema(ctx, "r1", interfaces.OPERATION_TYPE_VIEW_DETAIL, false)
+			return err
+		},
+		"resource_data": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, cause error) error {
+			client.EXPECT().PostNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusOK, nil, cause)
+			_, err := access.QueryResourceData(ctx, "r1", params, false)
+			return err
+		},
+		"resource_cursor": func(access *vegaBackendAccess, client *rmock.MockHTTPClient, cause error) error {
+			client.EXPECT().DeleteNoUnmarshal(gomock.Any(), gomock.Any(), gomock.Any()).Return(http.StatusOK, nil, cause)
+			return access.CloseResourceDataCursor(ctx, "c1", false)
+		},
+	}
+	causes := map[interfaces.DependencyErrorKind]error{
+		interfaces.DependencyUnavailable: fmt.Errorf("read body from 10.0.0.1: %w", io.ErrUnexpectedEOF),
+		interfaces.DependencyTimeout:     fmt.Errorf("read body from 10.0.0.1: %w", context.DeadlineExceeded),
+	}
+	for operation, read := range reads {
+		for kind, cause := range causes {
+			t.Run(operation+"/"+string(kind), func(t *testing.T) {
+				client := rmock.NewMockHTTPClient(gomock.NewController(t))
+				err := read(&vegaBackendAccess{httpClient: client, baseUrl: "http://vega"}, client, cause)
+
+				var dependencyErr *interfaces.DependencyError
+				require.ErrorAs(t, err, &dependencyErr)
+				assert.Equal(t, interfaces.DependencyError{Dependency: "vega", Operation: operation, Kind: kind, HTTPStatus: http.StatusOK}, *dependencyErr)
+				assert.NotContains(t, err.Error(), "10.0.0.1")
+			})
+		}
+	}
+}
+
+// cannedVega answers every request with one reply and records what was sent.
+type cannedVega struct {
+	rest.HTTPClient
+	status int
+	body   string
+	err    error
+	sent   string
+}
+
+func (c *cannedVega) reply(method, rawURL string, headers map[string]string) (int, []byte, error) {
+	if override := headers[oteltrace.HTTP_HEADER_METHOD_OVERRIDE]; override != "" {
+		method += " as " + override
+	}
+	c.sent = method + " " + rawURL + " by " + headers[interfaces.HTTP_HEADER_ACCOUNT_ID]
+	return c.status, []byte(c.body), c.err
+}
+
+func (c *cannedVega) GetNoUnmarshal(_ context.Context, rawURL string, query url.Values, headers map[string]string) (int, []byte, error) {
+	if len(query) > 0 {
+		rawURL += "?" + query.Encode()
+	}
+	return c.reply(http.MethodGet, rawURL, headers)
+}
+
+func (c *cannedVega) PostNoUnmarshal(_ context.Context, rawURL string, headers map[string]string, _ any) (int, []byte, error) {
+	return c.reply(http.MethodPost, rawURL, headers)
+}
+
+func (c *cannedVega) PutNoUnmarshal(_ context.Context, rawURL string, headers map[string]string, _ any) (int, []byte, error) {
+	return c.reply(http.MethodPut, rawURL, headers)
+}
+
+func (c *cannedVega) DeleteNoUnmarshal(_ context.Context, rawURL string, headers map[string]string) (int, []byte, error) {
+	return c.reply(http.MethodDelete, rawURL, headers)
+}
+
+// TestCatalogAndDocumentCallsKeepTheirContract pins what the catalog, resource
+// and dataset document methods send and the errors they hand back.
+func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
+	data := "http://vega/resources/ds-1/data"
+	for _, c := range []struct {
+		name    string // the operation its errors name
+		sent    string
+		done    int  // the status Vega answers success with
+		decodes bool // fails on an answer that is not JSON
+		missing bool // takes a 404 as nothing there
+		call    func(*vegaBackendAccess, context.Context) (any, error)
+	}{
+		{"GetCatalogByID", "GET http://vega/catalogs/c%2F1", http.StatusOK, true, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.GetCatalogByID(ctx, "c/1") }},
+		{"CreateCatalog", "POST http://vega/catalogs", http.StatusCreated, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.CreateCatalog(ctx, &interfaces.CatalogRequest{Name: "c"})
+			}},
+		{"GetResourceByID", "GET http://vega/resources/r1", http.StatusOK, true, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return a.GetResourceByID(ctx, "r1") }},
+		{"GetResourcesByIDs", "GET http://vega/resources/r1,r2?ignore_missing=true", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.GetResourcesByIDs(ctx, []string{"r1", "r2"}, false)
+			}},
+		{"CreateResource", "POST http://vega/resources", http.StatusCreated, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.CreateResource(ctx, &interfaces.VegaResource{Name: "r"})
+			}},
+		{"DeleteResource", "DELETE http://vega/resources/r1", http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) { return nil, a.DeleteResource(ctx, "r1") }},
+		{"DeleteDatasetDocumentByID", "DELETE " + data + "/d1", http.StatusNoContent, false, true,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentByID(ctx, "ds-1", "d1", false)
+			}},
+		{"DeleteDatasetDocumentByID", "DELETE " + data + "/d1,d2?ignore_missing=true", http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentsByIDs(ctx, "ds-1", []string{"d1", "d2"}, false)
+			}},
+		{"DeleteDatasetDocumentsByQuery", "POST as DELETE " + data, http.StatusNoContent, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.DeleteDatasetDocumentsByQuery(ctx, "ds-1", map[string]any{"field": "id"}, false)
+			}},
+		{"WriteDatasetDocument", "PUT " + data + "/d1", http.StatusOK, false, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return nil, a.WriteDatasetDocument(ctx, "ds-1", "d1", map[string]any{"id": "d1"}, false)
+			}},
+	} {
+		t.Run(c.sent, func(t *testing.T) {
+			var sent string
+			ask := func(status int, body string, failure error) (any, error) {
+				vega := &cannedVega{status: status, body: body, err: failure}
+				defer func() { sent = vega.sent }()
+				return c.call(&vegaBackendAccess{httpClient: vega, baseUrl: "http://vega"}, resourceReadTestContext(t))
+			}
+
+			_, err := ask(c.done, `{}`, nil)
+			require.NoError(t, err)
+			assert.Equal(t, c.sent+" by user-42", sent)
+			_, err = ask(http.StatusOK, `{}`, nil)
+			require.NoError(t, err)
+
+			_, err = ask(0, "", errors.New("dial tcp 10.0.0.1:443: connection refused"))
+			assert.EqualError(t, err, "vega dependency request failed")
+
+			_, err = ask(http.StatusForbidden, `{"error_details":"secret"}`, nil)
+			assert.EqualError(t, err, c.name+" returned HTTP 403")
+			assert.True(t, interfaces.IsVegaForbidden(err))
+
+			got, err := ask(http.StatusNotFound, "not-json", nil)
+			if c.missing {
+				require.NoError(t, err)
+				assert.Nil(t, got)
+			} else {
+				assert.EqualError(t, err, c.name+" returned HTTP 404")
+			}
+
+			_, err = ask(http.StatusOK, "not-json", nil)
+			if c.decodes {
+				assert.ErrorContains(t, err, "failed to unmarshal "+c.name+" response")
+			} else {
+				assert.NoError(t, err)
 			}
 		})
 	}

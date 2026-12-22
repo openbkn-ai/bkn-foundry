@@ -3,7 +3,7 @@
 // Licensed under the Apache License, Version 2.0.
 // See the LICENSE file in the project root for details.
 
-package query
+package raw_query
 
 import (
 	"context"
@@ -26,7 +26,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/rate"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/binding"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
@@ -37,33 +37,24 @@ var (
 	rqService     interfaces.RawQueryService
 )
 
+var rawQueryCursorSessions = query_control.SharedCursorSessions()
+
 type rawQueryService struct {
 	cf interfaces.ConnectorFactory
 	cs interfaces.CatalogService
 	rs interfaces.ResourceService
-	cl rate.ConcurrencyLimiter
-}
-
-func connectorInitializationError(ctx context.Context, err error) error {
-	if errors.Is(err, factory.ErrConnectorEntitlementDenied) {
-		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied).WithErrorDetails(err.Error())
-	}
-	if errors.Is(err, factory.ErrConnectorDisabled) {
-		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Connector_Disabled).WithErrorDetails(err.Error())
-	}
-	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
-		WithErrorDetails("connector initialization failed")
+	cl query_control.ConcurrencyLimiter
 }
 
 // NewRawQueryService creates SQL query services (singleton pattern)
 func NewRawQueryService(appSetting *common.AppSetting) interfaces.RawQueryService {
-	ConfigureCursorSessions(appSetting.QuerySetting.CursorMaxSessions, appSetting.QuerySetting.CursorMaxSessionsPerAccount)
+	query_control.ConfigureCursorSessions(appSetting.QuerySetting.CursorMaxSessions, appSetting.QuerySetting.CursorMaxSessionsPerAccount)
 	rqServiceOnce.Do(func() {
 		rqService = &rawQueryService{
 			cf: factory.NewConnectorFactory(appSetting),
 			cs: catalog.NewCatalogService(appSetting),
 			rs: resourcelogic.NewResourceService(appSetting, dataset.NewDatasetService(appSetting)),
-			cl: rate.QueryConcurrencyLimiter(appSetting.RateLimitingSetting.Concurrency),
+			cl: query_control.QueryConcurrencyLimiter(appSetting.RateLimitingSetting.Concurrency),
 		}
 	})
 	return rqService
@@ -151,15 +142,15 @@ func (rqs *rawQueryService) executeInitialSQLQuery(ctx context.Context, req *int
 
 func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
-	session, err := acquireQueryCursor(ctx, req.Paging.Cursor)
+	session, err := rawQueryCursorSessions.Acquire(ctx, req.Paging.Cursor)
 	if err == nil {
-		defer rawQueryCursorSessions.release(session)
+		defer rawQueryCursorSessions.Release(session)
 	}
-	if err := validateStructuredCursorBinding(ctx, session, "", err); err != nil {
+	if err := query_control.ValidateStructuredCursorBinding(ctx, session, "", err); err != nil {
 		return nil, err
 	}
 
-	if err := validateCursorResourceBinding(ctx, session, "", 0); err != nil {
+	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, "", 0); err != nil {
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	switch session.QueryFormat {
@@ -180,30 +171,30 @@ func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *int
 
 	resources, warnings, err := rqs.queryResources(queryCtx, session.ResourceIDs)
 	if err != nil {
-		invalidateSourceCursor(session, err)
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if len(resources) != 1 || resources[0].SourceIdentifier != session.OpenSearchIndex ||
 		resources[0].UpdateTime != session.ReadResourceUpdateTime {
 		err := sqlBuilderCursorChanged(ctx)
-		invalidateSourceCursor(session, err)
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 
 	resource := resources[0]
 	catalog, err := rqs.catalogForQueryResources(queryCtx, resources)
 	if err != nil {
-		invalidateSourceCursor(session, err)
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
 	}
 	if catalog.ID != session.CatalogID {
 		if session.ReadSession != nil {
-			rawQueryCursorSessions.remove(session.ID)
+			rawQueryCursorSessions.Remove(session.ID)
 		}
 		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), session.ResourceIDs)
 	}
 	if session.ReadSession != nil && (catalog.UpdateTime != session.CatalogUpdateTime || catalog.ConnectorType != session.ConnectorType) {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 		return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), session.ResourceIDs)
 	}
 	result, err := rqs.executeOpenSearchCursorPage(queryCtx, session, catalog, resource, warnings)
@@ -266,11 +257,11 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
 			WithErrorDetails("cursor paging does not support OpenSearch aggregation queries")
 	}
-	session, err := rawQueryCursorSessions.create(
-		cursorOwner(ctx), catalog.ID, []string{queryResourceID(req.Query)}, req.Paging.Limit, req.Paging.KeepAliveSec, req.QueryTimeoutSec,
+	session, err := rawQueryCursorSessions.Create(
+		ctx, catalog.ID, []string{queryResourceID(req.Query)}, req.Paging.Limit, req.Paging.KeepAliveSec, req.QueryTimeoutSec,
 	)
 	if err != nil {
-		return nil, cursorSessionCreateError(ctx, err)
+		return nil, err
 	}
 	session.QueryFormat = interfaces.QueryFormatDSL
 	session.OpenSearchQuery = query
@@ -288,7 +279,7 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 	}
 	result, err := rqs.executeOpenSearchCursorPage(queryCtx, session, catalog, resource, warnings)
 	if err != nil {
-		rawQueryCursorSessions.remove(session.ID)
+		rawQueryCursorSessions.Remove(session.ID)
 	}
 	return result, err
 }
@@ -303,21 +294,6 @@ func queryResourceID(query any) string {
 	queryMap, _ := query.(map[string]any)
 	resourceID, _ := queryMap["resource_id"].(string)
 	return resourceID
-}
-
-func cursorSessionCreateError(ctx context.Context, err error) error {
-	if errors.Is(err, errCursorSessionForbidden) {
-		return cursorOwnerMismatch(ctx)
-	}
-	if errors.Is(err, errCursorAccountLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("per-account cursor session limit reached")
-	}
-	if errors.Is(err, errCursorSessionLimitReached) {
-		return httperrors.NewHTTPError(ctx, http.StatusTooManyRequests, verrors.VegaBackend_Query_CursorSessionLimitExceeded).
-			WithErrorDetails("global cursor session limit reached")
-	}
-	return err
 }
 
 func (rqs *rawQueryService) prepareOpenSearchCursorQuery(ctx context.Context, req *interfaces.RawQueryRequest) (map[string]any, *interfaces.Resource, *interfaces.Catalog, string, error) {
@@ -458,11 +434,10 @@ func (rqs *rawQueryService) executeOpenSearchCursorPage(ctx context.Context, ses
 	if hasNext {
 		session.SearchAfter = append([]any(nil), result.SearchAfter...)
 		session.PageOffset += len(result.Entries)
-		rawQueryCursorSessions.markPageSuccess(session)
-		result.Paging = cursorPagingResponse(session)
+		result.Paging = rawQueryCursorSessions.ExtendCursor(session)
 	} else {
 		result.Paging = &interfaces.PagingResponse{}
-		rawQueryCursorSessions.closeSession(session.ID)
+		rawQueryCursorSessions.Finish(session.ID)
 	}
 	result.IsSorted = true
 	result.TotalCount = session.TotalCount
@@ -471,7 +446,7 @@ func (rqs *rawQueryService) executeOpenSearchCursorPage(ctx context.Context, ses
 }
 
 func readOpenSearchCursorPage(ctx context.Context, session *interfaces.CursorSession, warnings []string) (*interfaces.ResourceDataQueryResult, error) {
-	page, err := readSourceCursorPage(ctx, session)
+	page, err := rawQueryCursorSessions.ReadSourcePage(ctx, session)
 	if err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
@@ -483,11 +458,10 @@ func readOpenSearchCursorPage(ctx context.Context, session *interfaces.CursorSes
 		IsSorted:   true,
 	}
 	if page.HasMore {
-		rawQueryCursorSessions.markPageSuccess(session)
-		result.Paging = cursorPagingResponse(session)
+		result.Paging = rawQueryCursorSessions.ExtendCursor(session)
 	} else {
 		result.Paging = &interfaces.PagingResponse{}
-		rawQueryCursorSessions.closeSession(session.ID)
+		rawQueryCursorSessions.Finish(session.ID)
 	}
 	return withExecutedResourceIDs(result, session.ResourceIDs), nil
 }
@@ -621,30 +595,6 @@ func withExecutedResourceIDs(result *interfaces.ResourceDataQueryResult, resourc
 	return result
 }
 
-type rawQueryResourceError struct {
-	err         error
-	resourceIDs []string
-}
-
-func (e *rawQueryResourceError) Error() string { return e.err.Error() }
-func (e *rawQueryResourceError) Unwrap() error { return e.err }
-
-func withRawQueryErrorResources(err error, resourceIDs []string) error {
-	if err == nil || len(resourceIDs) == 0 {
-		return err
-	}
-	return &rawQueryResourceError{err: err, resourceIDs: append([]string(nil), resourceIDs...)}
-}
-
-// RawQueryErrorResourceIDs returns the targets resolved before the query failed.
-func RawQueryErrorResourceIDs(err error) []string {
-	var target *rawQueryResourceError
-	if errors.As(err, &target) {
-		return target.resourceIDs
-	}
-	return nil
-}
-
 func queryExecutionContext(ctx context.Context, queryTimeoutSec int) (context.Context, context.CancelFunc) {
 	if queryTimeoutSec <= 0 {
 		return ctx, func() {}
@@ -699,8 +649,15 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 
-	return &preparedSQLQuery{catalog: catalog, resourceIDs: ids, warnings: warnings, builder: query,
-		resourceVersions: versions, publicColumns: publicSQLColumns(resources)}, nil
+	return &preparedSQLQuery{
+		catalogID:        catalog.ID,
+		catalog:          catalog,
+		resourceIDs:      ids,
+		warnings:         warnings,
+		builder:          query,
+		resourceVersions: versions,
+		publicColumns:    publicSQLColumns(resources),
+	}, nil
 }
 
 // prepareExtendedSQLBuilder 将业务来源准备交给可选扩展，执行器只绑定其声明的物理来源。
@@ -715,7 +672,8 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 			declared[resource.ID] = resource
 		case interfaces.ResourceCategoryLogicalView:
 		default:
-			return nil, sqlBuilderQueryInvalid(ctx, "unsupported SQL resource category")
+			return nil, sqlBuilderQueryInvalid(ctx, "unsupported SQL resource category").
+				WithMetadata(map[string]any{"reason": unsupportedViewSQLSource})
 		}
 	}
 	preparer := resourcelogic.GetLogicalViewService()
@@ -740,5 +698,5 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 	if prepared == nil || prepared.CursorValidator == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
 	}
-	return rqs.prepareBoundSQL(ctx, query, ids, declared, prepared.Sources, warnings, prepared.CursorValidator)
+	return rqs.prepareSQLWithBoundSources(ctx, query, ids, declared, prepared.Sources, warnings, prepared.CursorValidator, true)
 }
