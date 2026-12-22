@@ -1401,3 +1401,16 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 		})
 	}
 }
+
+func TestGetCatalogByIDReadsCatalogEnvelope(t *testing.T) {
+	mockClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+	mockClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/catalogs/catalog-1", gomock.Any(), gomock.Any()).
+		Return(http.StatusOK, []byte(`{"entries":[{"id":"catalog-1","connector_type":"mysql","enabled":true}]}`), nil)
+	access := &vegaBackendAccess{httpClient: mockClient, baseUrl: "http://vega"}
+	catalog, err := access.GetCatalogByID(resourceReadTestContext(t), "catalog-1")
+	require.NoError(t, err)
+	require.NotNil(t, catalog)
+	assert.Equal(t, "catalog-1", catalog.ID)
+	assert.Equal(t, "mysql", catalog.ConnectorType)
+	assert.True(t, catalog.Enabled)
+}

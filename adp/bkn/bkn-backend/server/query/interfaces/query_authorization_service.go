@@ -31,8 +31,9 @@ type ObjectMetricExecutionAuthorizationService interface {
 // effective authorization decisions that selected its input rows. Callers must
 // still authorize every continuation before comparing this digest.
 type ObjectMetricAuthorizationFingerprint struct {
-	Digest   string
-	Snapshot *DataPermissionSnapshot `json:"-"`
+	Digest       string
+	LiveRelation bool
+	Snapshot     *DataPermissionSnapshot `json:"-"`
 }
 
 // ObjectMetricDataPermissionService prepares a request-local combined decision

@@ -7,6 +7,7 @@ package cypher
 
 import (
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"strings"
 )
 
@@ -88,6 +89,8 @@ func walkPredicateColumns(predicate PlanPredicate, visit func(table int, column 
 	case PlanCondition:
 		visit(node.Table, node.Column)
 	case PlanNullCheck:
+		visit(node.Table, node.Column)
+	case *PlanRelationMembership:
 		visit(node.Table, node.Column)
 	case PlanMembership:
 		visit(node.Table, node.Column)
@@ -180,6 +183,12 @@ func pushFilterNegated(predicate PlanPredicate, negated bool, dates *dateEvaluat
 			operation = "null"
 		}
 		return pushedFilter{condition: map[string]any{"field": node.Column, "operation": operation}}, true
+
+	case *PlanRelationMembership:
+		if negated {
+			return pushedFilter{}, false
+		}
+		return pushedFilter{condition: fieldCondition(node.Column, relationfilter.Operation, node.Scope)}, true
 
 	case PlanMembership:
 		if dates.column(node.Table, node.Column) != notCalendar {

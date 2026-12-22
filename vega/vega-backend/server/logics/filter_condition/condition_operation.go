@@ -88,6 +88,7 @@ func init() {
 		OperationLte:         &LteCond{},
 		OperationLte2:        &LteCond{},
 		OperationIn:          &InCond{},
+		OperationRelationIn:  &RelationInCond{},
 		OperationNotIn:       &NotInCond{},
 		OperationLike:        &LikeCond{},
 		OperationNotLike:     &NotLikeCond{},

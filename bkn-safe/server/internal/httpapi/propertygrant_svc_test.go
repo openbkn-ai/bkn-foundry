@@ -134,6 +134,9 @@ func (effectiveLevelResolver) Resolve(_ context.Context, request permdata.Reques
 
 func TestEffectivePropertyLevelsUsesRuntimeBaseClamp(t *testing.T) {
 	services, enforcer := newPropertyGrantServicesForTest(t)
+	if err := services.db.Create(&model.ControlledObject{ObjectTypeRef: "kn-1/customer", Revision: "1", ModelVersion: "v1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := enforcer.GrantObjectPermission("owner", "object_type", "kn-1/customer", "view_detail"); err != nil {
 		t.Fatal(err)
 	}

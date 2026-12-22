@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/datapolicy"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 
 	coresocket "github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/rowfilter"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/authz"
@@ -41,6 +42,7 @@ type rowFilterPredicate struct {
 	Property   string                   `json:"property,omitempty"`
 	Values     []rowFilterValue         `json:"values,omitempty"`
 	Predicates []rowFilterPredicate     `json:"predicates,omitempty"`
+	Relation   *relationfilter.Filter   `json:"relation,omitempty"`
 }
 
 type rowFilterResponseEntry struct {
@@ -126,6 +128,7 @@ func rowFilterPredicateFor(predicate coresocket.Predicate) rowFilterPredicate {
 	result := rowFilterPredicate{
 		Kind:     predicate.Kind,
 		Property: predicate.Property,
+		Relation: predicate.Relation,
 	}
 	if len(predicate.Values) > 0 {
 		result.Values = make([]rowFilterValue, 0, len(predicate.Values))

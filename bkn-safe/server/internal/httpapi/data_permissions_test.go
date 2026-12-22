@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/openbkn-ai/licverify"
@@ -194,5 +195,74 @@ func TestDataPermissionsLicenseTransitionPreservesControl(t *testing.T) {
 	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionEnterprise))
 	if resp := do(t, r, http.MethodPost, dataPermissionPath, combinedBody("v1")); resp.Code != http.StatusOK || stub.calls != calls+1 {
 		t.Fatalf("restored enterprise decision = %d %s", resp.Code, resp.Body.String())
+	}
+}
+
+type basePolicyResolverStub struct {
+	dataPolicyResolverStub
+	grants []datapolicy.BaseGrant
+}
+
+func (s *basePolicyResolverStub) ResolveBase(_ context.Context, _ *gorm.DB, caller rowfilter.Caller, refs []string) ([]datapolicy.BaseGrant, error) {
+	if caller.UserID != "user-1" {
+		return nil, nil
+	}
+	var out []datapolicy.BaseGrant
+	for _, grant := range s.grants {
+		if refs == nil || slices.Contains(refs, grant.ObjectTypeRef) {
+			out = append(out, grant)
+		}
+	}
+	return out, nil
+}
+
+func TestAutomaticBaseGrantUsesUnifiedDecisionAndDataPermissions(t *testing.T) {
+	entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionEnterprise))
+	stub := &basePolicyResolverStub{grants: []datapolicy.BaseGrant{
+		{ObjectTypeRef: "kn-1/customer", Operation: "query_data", BindingID: "auto"},
+		{ObjectTypeRef: "kn-1/customer", Operation: "view_detail", BindingID: "auto"},
+	}}
+	datapolicy.Register(stub)
+	t.Cleanup(func() { datapolicy.ResetForTest(); entitlement.ResetForTest() })
+	r, e, db := newTestServer(t)
+	seedEnabledUser(t, db, "user-1")
+	seedCatalogOps(t, db, "object_type", "view_detail", "query_data", "modify")
+	if err := db.Create(&datapolicy.ControlledObject{ObjectTypeRef: "kn-1/customer", Revision: "1", ModelVersion: "v1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := e.Check("user-1", "object_type", "kn-1/customer", "query_data")
+	if err != nil || !allowed {
+		t.Fatalf("template grant missing: %v %v", allowed, err)
+	}
+	ids, err := e.AccessibleResources("user-1", "object_type", "query_data")
+	if err != nil || !slices.Contains(ids, "kn-1/customer") {
+		t.Fatalf("template candidate missing: %v %v", ids, err)
+	}
+	allowed, err = e.Check("user-1", "object_type", "kn-1/other", "query_data")
+	if err != nil || allowed {
+		t.Fatalf("template leaked to sibling: %v %v", allowed, err)
+	}
+	response := do(t, r, http.MethodPost, dataPermissionPath, combinedBody("v1"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("combined decision %d %s", response.Code, response.Body.String())
+	}
+	var body dataPermissionsResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Entries[0].BaseLevel != propertyaccess.Full || body.Entries[0].Control != nil {
+		t.Fatalf("base-only decision must use the base level and omit row/column control: %+v", body)
+	}
+	if err := e.DenyObjectPermission("user-1", "object_type", "kn-1/customer", "query_data"); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err = e.Check("user-1", "object_type", "kn-1/customer", "query_data")
+	if err != nil || allowed {
+		t.Fatalf("manual deny lost: %v %v", allowed, err)
+	}
+	stub.grants = nil
+	allowed, err = e.Check("user-1", "object_type", "kn-1/customer", "view_detail")
+	if err != nil || allowed {
+		t.Fatalf("stopped template still grants: %v %v", allowed, err)
 	}
 }

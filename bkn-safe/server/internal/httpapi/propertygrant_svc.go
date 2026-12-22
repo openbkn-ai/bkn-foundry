@@ -86,7 +86,8 @@ func (services *propertyGrantManagementServices) EffectivePropertyLevels(
 	if err != nil {
 		return nil, err
 	}
-	if len(controls) != 0 {
+	control := controls[objectTypeRef]
+	if control.Deleted || control.RowManaged || control.ColumnManaged {
 		if services.published == nil {
 			return nil, datapolicy.ErrResolverUnavailable
 		}

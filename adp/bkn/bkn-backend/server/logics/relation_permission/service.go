@@ -16,12 +16,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics"
 	queryinterfaces "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 	dtype "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces/data_type"
 	rowfilter "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/logics/row_filter"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 )
 
 const (
@@ -44,6 +46,7 @@ type Path struct {
 	StartProperty     string `json:"start_property"`
 	StartType         string `json:"start_type"`
 	Edges             []Edge `json:"edges"`
+	Strategy          string `json:"strategy,omitempty"`
 	Version           string `json:"version,omitempty"`
 }
 
@@ -58,9 +61,10 @@ type Request struct {
 }
 
 type Response struct {
-	Version  string   `json:"version"`
-	RowsRead int      `json:"rows_read,omitempty"`
-	Values   []string `json:"values,omitempty"`
+	Relation *relationfilter.Filter `json:"relation,omitempty"`
+	Version  string                 `json:"version"`
+	RowsRead int                    `json:"rows_read,omitempty"`
+	Values   []string               `json:"values,omitempty"`
 }
 
 type Service struct {
@@ -82,7 +86,7 @@ func (s Service) Resolve(ctx context.Context, req Request) (Response, error) {
 	kn, target, valid := strings.Cut(req.ObjectTypeRef, "/")
 	if !valid || kn == "" || target == "" || strings.Contains(target, "/") || req.Path.StartObjectTypeID == "" ||
 		len(req.Path.Edges) == 0 || len(req.Path.Edges) > maxHops || len(req.Values) > maxKeys ||
-		(!req.ValidateOnly && req.Path.Version == "") {
+		(!req.ValidateOnly && req.Path.Version == "") || (req.Path.Strategy != "" && req.Path.Strategy != "auto" && req.Path.Strategy != "same_source") {
 		return Response{}, ErrInvalidPath
 	}
 	branch, err := logics.ResolvePublishedBranch(ctx, kn, interfaces.KNBranchRequest{Branch: interfaces.MAIN_BRANCH})
@@ -226,16 +230,39 @@ func (s Service) Resolve(ctx context.Context, req Request) (Response, error) {
 			return Response{}, ErrInvalidPath
 		}
 	}
+	ctx = interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{ID: proxy.ProxyAccountID, Type: proxy.ProxyAccountType})
+	if req.Path.Strategy == "same_source" {
+		scope, err := s.nativeRelation(ctx, req, stages)
+		if err != nil {
+			return Response{}, err
+		}
+		if req.ValidateOnly {
+			return Response{Version: version}, nil
+		}
+		return Response{Version: version, Relation: &scope}, nil
+	}
 	if req.ValidateOnly {
 		return Response{Version: version}, nil
 	}
-	ctx = interfaces.WithProxyAccount(ctx, interfaces.AccountInfo{ID: proxy.ProxyAccountID, Type: proxy.ProxyAccountType})
 	values := req.Values
 	budget := min(maxRows, req.RowBudget)
 	if budget <= 0 {
 		return Response{}, ErrBudget
 	}
 	initialBudget := budget
+	var nativeScope *relationfilter.Filter
+	nativeChecked := false
+	tryNative := func() bool {
+		if nativeChecked {
+			return nativeScope != nil
+		}
+		nativeChecked = true
+		scope, err := s.nativeRelation(ctx, req, stages)
+		if err == nil {
+			nativeScope = &scope
+		}
+		return nativeScope != nil
+	}
 	for i, step := range stages {
 		if len(values) == 0 {
 			break
@@ -245,12 +272,70 @@ func (s Service) Resolve(ctx context.Context, req Request) (Response, error) {
 		if i == len(stages)-1 && step.filter == step.output {
 			break
 		}
-		values, err = s.readKeys(ctx, step, values, &budget)
+		values, err = s.readKeys(ctx, step, values, &budget, tryNative)
 		if err != nil {
+			if errors.Is(err, ErrBudget) && budget >= 0 && tryNative() {
+				return Response{Version: version, RowsRead: initialBudget - budget, Relation: nativeScope}, nil
+			}
 			return Response{}, err
 		}
 	}
 	return Response{Version: version, Values: values, RowsRead: initialBudget - budget}, nil
+}
+
+// nativeRelation preserves the complete relationship as a same-source SQL
+// membership filter when bounded key expansion cannot finish.
+func (s Service) nativeRelation(ctx context.Context, req Request, stages []stage) (relationfilter.Filter, error) {
+	ids := make([]string, 0, len(stages))
+	seen := map[string]bool{}
+	for _, step := range stages {
+		id := step.object.DataSource.ID
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	resources, err := s.Vega.GetResourcesByIDs(ctx, ids, true)
+	if err != nil {
+		return relationfilter.Filter{}, err
+	}
+	catalogID := ""
+	found := map[string]bool{}
+	for _, resource := range resources {
+		if resource == nil || !seen[resource.ID] || found[resource.ID] || resource.Category != "table" || resource.CatalogID == "" ||
+			(catalogID != "" && catalogID != resource.CatalogID) {
+			return relationfilter.Filter{}, ErrBudget
+		}
+		found[resource.ID] = true
+		catalogID = resource.CatalogID
+	}
+	if len(found) != len(seen) {
+		return relationfilter.Filter{}, ErrBudget
+	}
+	catalog, err := s.Vega.GetCatalogByID(ctx, catalogID)
+	if err != nil {
+		return relationfilter.Filter{}, err
+	}
+	if catalog == nil || !catalog.Enabled || (catalog.ConnectorType != "mysql" && catalog.ConnectorType != "mariadb" && catalog.ConnectorType != "postgresql") {
+		return relationfilter.Filter{}, ErrBudget
+	}
+	scope := relationfilter.Filter{
+		TargetResourceID: stages[len(stages)-1].object.DataSource.ID,
+		InputType:        req.Path.StartType,
+		Values:           req.Values,
+	}
+	for _, step := range stages[:len(stages)-1] {
+		scope.Stages = append(scope.Stages, relationfilter.Stage{
+			ObjectTypeID: step.object.OTID,
+			ResourceID:   step.object.DataSource.ID,
+			FilterField:  step.filter.name,
+			OutputField:  step.output.name,
+		})
+	}
+	if req.ValidateOnly {
+		return scope, nil
+	}
+	return relationfilter.Normalize(scope)
 }
 
 func exactField(object *interfaces.ObjectType, name string) (field, error) {
@@ -331,7 +416,27 @@ func fingerprint(req Request, branch *interfaces.KNResolvedBranch, objects []*in
 	return "sha256:" + hex.EncodeToString(digest[:]), nil
 }
 
-func (s Service) readKeys(ctx context.Context, step stage, input []string, remaining *int) ([]string, error) {
+func (s Service) closeCursor(ctx context.Context, cursor string) {
+	if cursor != "" {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = s.Vega.CloseResourceDataCursor(closeCtx, cursor, true)
+	}
+}
+
+func outputIsPrimaryKey(step stage) bool {
+	if len(step.object.PrimaryKeys) != 1 {
+		return false
+	}
+	for _, property := range step.object.DataProperties {
+		if property.Name == step.object.PrimaryKeys[0] && property.MappedField != nil {
+			return property.MappedField.Name == step.output.name
+		}
+	}
+	return false
+}
+
+func (s Service) readKeys(ctx context.Context, step stage, input []string, remaining *int, tryNative func() bool) ([]string, error) {
 	values := make(map[string]bool)
 	// Use the same deterministic pagination contract as the existing resource
 	// reader. A primary key supplies a stable tie breaker for repeated keys.
@@ -361,7 +466,13 @@ func (s Service) readKeys(ctx context.Context, step stage, input []string, remai
 				typed = append(typed, key)
 			}
 		}
-		params := &interfaces.ResourceDataQueryParams{FilterCondition: map[string]any{"field": step.filter.name, "operation": "in", "value_from": "const", "value": typed}, OutputFields: []string{step.output.name}, Sort: sortFields, Paging: interfaces.ResourceDataPagingRequest{Mode: "cursor", Limit: pageSize, KeepAliveSec: 60}, NeedTotal: true}
+		if *remaining <= 0 {
+			return nil, ErrBudget
+		}
+		limit := min(pageSize, *remaining)
+		activeCursor := ""
+		defer func() { s.closeCursor(ctx, activeCursor) }()
+		params := &interfaces.ResourceDataQueryParams{FilterCondition: map[string]any{"field": step.filter.name, "operation": "in", "value_from": "const", "value": typed}, OutputFields: []string{step.output.name}, Sort: sortFields, Paging: interfaces.ResourceDataPagingRequest{Mode: "cursor", Limit: limit, KeepAliveSec: 60}, NeedTotal: true}
 		seen := map[string]bool{}
 		var read int64
 		var total *int64
@@ -376,12 +487,21 @@ func (s Service) readKeys(ctx context.Context, step stage, input []string, remai
 			if response == nil {
 				return nil, ErrInvalidPath
 			}
+			activeCursor = ""
+			if response.Paging != nil && response.Paging.NextCursor != nil {
+				activeCursor = *response.Paging.NextCursor
+			}
 			if total == nil {
 				total = response.TotalCount
 			}
 			*remaining -= len(response.Entries)
 			read += int64(len(response.Entries))
 			if *remaining < 0 || total != nil && *total > int64(*remaining)+read {
+				return nil, ErrBudget
+			}
+			// A large primary-key projection can be executed as a source
+			// semijoin immediately, without reading the remaining key pages.
+			if total != nil && *total > maxKeys && outputIsPrimaryKey(step) && tryNative != nil && tryNative() {
 				return nil, ErrBudget
 			}
 			for _, row := range response.Entries {
@@ -412,6 +532,9 @@ func (s Service) readKeys(ctx context.Context, step stage, input []string, remai
 				return nil, ErrInvalidPath
 			}
 			seen[cursor] = true
+			if *remaining == 0 || (*remaining < limit && total == nil) {
+				return nil, ErrBudget
+			}
 			params = &interfaces.ResourceDataQueryParams{Paging: interfaces.ResourceDataPagingRequest{Cursor: cursor}}
 		}
 	}

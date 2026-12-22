@@ -259,5 +259,12 @@ func (en *Enforcer) explanationGrants(ctx context.Context, idx *grantIndex, reso
 			PolicySource: record.PolicySource, AuthoritySource: record.AuthoritySource, Match: match,
 		})
 	}
+	if resource.Type == "object_type" {
+		for _, grant := range idx.automaticGrants {
+			if grant.ObjectTypeRef == resource.ID && grant.Operation == operation {
+				out = append(out, ExplanationGrant{GrantID: grant.BindingID, SubjectID: idx.subjects[0], SubjectKind: "user", Object: object, Operation: operation, Effect: EffectAllow, PolicySource: automaticTemplateSource, AuthoritySource: AuthoritySourceAdminAuthz, Match: "direct"})
+			}
+		}
+	}
 	return out, nil
 }

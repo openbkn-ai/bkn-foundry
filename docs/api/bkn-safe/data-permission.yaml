@@ -1,0 +1,277 @@
+# Copyright openbkn.ai
+#
+# Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
+
+openapi: 3.1.0
+info:
+  title: Automatic object permissions
+  version: 1.0.0
+  description: |
+    Enterprise administration of versioned identity mappings and permission templates.
+    A template can grant base object operations and independently define row and column
+    rules. Base operations merge as exact allows into existing Safe authorization.
+    Draft preview uses the draft; ordinary checks use the published revision.
+servers:
+  - url: /api/safe/v1/admin/data-permission
+security:
+  - BearerAuth: []
+paths:
+  /draft:
+    get:
+      operationId: getAutomaticPermissionDraft
+      description: Requires admin-authz:view.
+      responses:
+        "200":
+          description: Current configuration draft
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Draft"}
+    put:
+      operationId: saveAutomaticPermissionDraft
+      description: Requires admin-authz:grant and admin-authz:revoke. Validates changed configuration and rejects stale revisions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_draft_revision, configuration]
+              properties:
+                expected_draft_revision: {type: integer, minimum: 0}
+                configuration: {$ref: "#/components/schemas/Configuration"}
+      responses:
+        "200":
+          description: Saved draft
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Draft"}
+        "400": {description: Invalid configuration}
+        "409": {description: Revision conflict}
+  /validate:
+    post:
+      operationId: validateAutomaticPermissionDraft
+      description: Requires admin-authz:grant and admin-authz:revoke. Validates the proposed draft without changing its revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_draft_revision, configuration]
+              properties:
+                expected_draft_revision: {type: integer, minimum: 0}
+                configuration: {$ref: "#/components/schemas/Configuration"}
+      responses:
+        "200":
+          description: Valid configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: {type: boolean}
+        "400": {description: Invalid configuration, with error_code and optional metadata}
+        "409": {description: Revision conflict}
+  /directory:
+    get:
+      operationId: getAutomaticPermissionDirectory
+      description: Requires admin-authz:view. Lists synchronized systems and active departments, optionally exact position titles.
+      parameters:
+        - {name: provider_id, in: query, schema: {type: string}}
+        - {name: system_key, in: query, schema: {type: string}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 500}}
+        - {name: include_organization_roots, in: query, schema: {type: boolean}}
+        - {name: include_positions, in: query, schema: {type: boolean}}
+      responses:
+        "200":
+          description: Available directory entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers, departments, total]
+                properties:
+                  providers: {type: array, items: {type: object}}
+                  departments: {type: array, items: {type: object}}
+                  total: {type: integer, minimum: 0}
+                  positions:
+                    type: array
+                    items: {type: string}
+                    description: Exact synchronized titles in the selected system, returned on the first page when requested.
+        "400": {description: Invalid directory selection}
+  /published:
+    get:
+      operationId: getPublishedAutomaticPermissions
+      description: Requires admin-authz:view.
+      responses:
+        "200":
+          description: Active configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [published_revision, configuration]
+                properties:
+                  published_revision: {type: integer, minimum: 0}
+                  configuration: {$ref: "#/components/schemas/Configuration"}
+  /preview:
+    post:
+      operationId: previewAutomaticPermissions
+      description: Requires admin-authz:view and admin-user:view. Evaluates the selected draft for the user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [draft_revision, user_id, object_type_ref]
+              properties:
+                draft_revision: {type: integer, minimum: 0}
+                user_id: {type: string}
+                object_type_ref: {type: string}
+      responses:
+        "200":
+          description: Effective draft operations and row/column decisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [draft_revision, rows, columns, sources]
+                properties:
+                  draft_revision: {type: integer}
+                  base_operations:
+                    type: [array, "null"]
+                    items: {$ref: "#/components/schemas/BaseOperation"}
+                    description: Effective allowed business operations, including existing manual grants. Empty or null means no operation.
+                  rows: {type: array, items: {type: object}}
+                  columns: {type: array, items: {type: object}}
+                  sources: {type: object}
+        "400": {description: Invalid preview}
+        "409": {description: Revision conflict}
+  /publish:
+    post:
+      operationId: publishAutomaticPermissions
+      description: Requires admin-authz:grant and admin-authz:revoke.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_draft_revision, expected_published_revision]
+              properties:
+                expected_draft_revision: {type: integer}
+                expected_published_revision: {type: integer}
+                releases:
+                  type: array
+                  items:
+                    type: object
+                    required: [object_type_ref, rows, columns]
+                    properties:
+                      object_type_ref: {type: string}
+                      rows: {type: boolean}
+                      columns: {type: boolean}
+      responses:
+        "200":
+          description: Published configuration revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [published_revision]
+                properties:
+                  published_revision: {type: integer}
+        "400": {description: Invalid configuration}
+        "409": {description: Revision conflict}
+components:
+  securitySchemes:
+    BearerAuth: {type: http, scheme: bearer}
+  schemas:
+    BaseOperation:
+      type: string
+      enum: [view_detail, query_data, modify, delete]
+    Template:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, maxLength: 128}
+        name: {type: string}
+        stopped: {type: boolean, default: false}
+        base_operations:
+          type: array
+          uniqueItems: true
+          items: {$ref: "#/components/schemas/BaseOperation"}
+          description: Optional exact object grants. Modify and delete require view_detail in this template.
+        rows:
+          type: object
+          properties:
+            all_data: {type: boolean}
+            groups:
+              type: array
+              items:
+                type: array
+                items:
+                  type: object
+                  required: [dimension, scope]
+                  properties:
+                    dimension: {type: string}
+                    scope: {type: string, enum: [current_user, direct_departments, member_organizations, department_descendants]}
+        columns:
+          type: object
+          properties:
+            categories: {$ref: "#/components/schemas/ColumnLevels"}
+            properties: {$ref: "#/components/schemas/ColumnLevels"}
+      description: At least one base, row, or column rule is required.
+    ColumnLevels:
+      type: object
+      additionalProperties: {type: string, enum: [none, schema, masked, full]}
+    Configuration:
+      type: object
+      required: [objects, templates, bindings]
+      properties:
+        objects:
+          type: array
+          items:
+            type: object
+            required: [object_type_ref, model_version, row_managed, column_managed, namespace, dimensions, property_categories]
+            properties:
+              object_type_ref: {type: string}
+              model_version: {type: string}
+              row_managed: {type: boolean}
+              column_managed: {type: boolean}
+              namespace: {type: object}
+              dimensions: {type: object}
+              property_categories: {type: object}
+            description: Base-only mapping may have both managed flags false.
+        templates:
+          type: array
+          items: {$ref: "#/components/schemas/Template"}
+        bindings:
+          type: array
+          items:
+            type: object
+            required: [id, template_id, object_type_refs, subject]
+            properties:
+              id: {type: string}
+              template_id: {type: string}
+              object_type_refs: {type: array, items: {type: string}}
+              subject:
+                allOf: [{$ref: "#/components/schemas/Selector"}]
+                description: A position subject uses an exact synchronized title and requires an SSO namespace.
+              namespace: {type: object}
+              limit: {$ref: "#/components/schemas/Selector"}
+    Selector:
+      type: object
+      required: [type, id]
+      properties:
+        type: {type: string, enum: [user, role, department, organization, position]}
+        id: {type: string}
+        descendants: {type: boolean}
+    Draft:
+      type: object
+      required: [draft_revision, published_revision, configuration]
+      properties:
+        draft_revision: {type: integer, minimum: 0}
+        published_revision: {type: integer, minimum: 0}
+        configuration: {$ref: "#/components/schemas/Configuration"}

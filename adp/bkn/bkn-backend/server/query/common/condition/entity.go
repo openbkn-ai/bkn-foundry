@@ -10,6 +10,7 @@ import (
 	"reflect"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/common/maskrule"
 )
@@ -159,7 +160,8 @@ type CondCfg struct {
 
 	RemainCfg map[string]any `json:"-" mapstructure:",remain"`
 
-	NameField *DataProperty `json:"-" mapstructure:"-"`
+	NameField       *DataProperty          `json:"-" mapstructure:"-"`
+	TrustedRelation *relationfilter.Filter `json:"-" mapstructure:"-"`
 }
 
 // indexOnlyOperations are the full-text and vector operations: only the local index can

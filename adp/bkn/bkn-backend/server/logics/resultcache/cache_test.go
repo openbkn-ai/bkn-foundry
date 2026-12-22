@@ -368,7 +368,7 @@ func TestReadsWithoutAUsableKeyNeverReachRedis(t *testing.T) {
 	}
 }
 
-func TestReadsThatDependOnTheTimeAreNotKept(t *testing.T) {
+func TestReadsWithUntrackedDependenciesAreNotKept(t *testing.T) {
 	filter := func(operation string, value any) any {
 		return &interfaces.ResourceDataQueryParams{FilterCondition: map[string]any{
 			"field": "day", "operation": operation, "value": value,
@@ -378,6 +378,7 @@ func TestReadsThatDependOnTheTimeAreNotKept(t *testing.T) {
 		body any
 		kept bool
 	}{
+		"relation membership":   {filter("relation_in", map[string]any{"stages": []any{"other resource"}}), false},
 		"before":                {filter("before", 3), false},
 		"current":               {filter("current", "month"), false},
 		"date math":             {filter("range", []any{"now-1d", "now"}), false},

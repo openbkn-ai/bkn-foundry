@@ -8,6 +8,7 @@ package cypher
 import (
 	"context"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"slices"
 	"strings"
 
@@ -128,6 +129,10 @@ func (s *cypherQueryService) applyRowFilters(ctx context.Context, knID string,
 			filteredSeen[table.ObjectTypeID] = struct{}{}
 			filteredObjectTypes = append(filteredObjectTypes, table.ObjectTypeID)
 		}
+		if len(relationMemberships(compiled)) != 0 {
+			plan.Tables[tableIndex].PermissionFilter = compiled
+			continue
+		}
 		if joinIndex, optional := optionalJoin[tableIndex]; optional {
 			plan.Joins[joinIndex].Conditions = append(plan.Joins[joinIndex].Conditions, compiled)
 			continue
@@ -147,6 +152,27 @@ func (s *cypherQueryService) applyRowFilters(ctx context.Context, knID string,
 func compileRowFilterPredicate(predicate interfaces.RowFilterPredicate, table int,
 	objectType *interfaces.ObjectType, schema *Schema) (PlanPredicate, error) {
 	switch predicate.Kind {
+	case relationfilter.Operation:
+		if predicate.Relation == nil || objectType.DataSource == nil || predicate.Relation.TargetResourceID != objectType.DataSource.ID {
+			return nil, fmt.Errorf("relation membership target resource changed")
+		}
+		scope, err := relationfilter.Normalize(*predicate.Relation)
+		if err != nil {
+			return nil, err
+		}
+		for _, stage := range scope.Stages {
+			if stage.ObjectTypeID == "" {
+				return nil, fmt.Errorf("relation membership lacks its published object binding")
+			}
+		}
+		if _, err := rowFilterDataProperty(objectType, predicate.Property); err != nil {
+			return nil, err
+		}
+		column, err := schema.Column(objectType, predicate.Property)
+		if err != nil {
+			return nil, err
+		}
+		return &PlanRelationMembership{Table: table, Column: column, Scope: scope}, nil
 	case "true":
 		return nil, nil
 	case "false":
@@ -327,4 +353,38 @@ func combineRowFilterAnd(predicates []PlanPredicate) PlanPredicate {
 	default:
 		return PlanLogical{Operator: "AND", Operands: flattened}
 	}
+}
+
+func relationMemberships(predicate PlanPredicate) []*PlanRelationMembership {
+	switch node := predicate.(type) {
+	case *PlanRelationMembership:
+		return []*PlanRelationMembership{node}
+	case PlanLogical:
+		var result []*PlanRelationMembership
+		for _, child := range node.Operands {
+			result = append(result, relationMemberships(child)...)
+		}
+		return result
+	}
+	return nil
+}
+
+// BuildRelationFilteredTable reuses the Cypher row-filter SQL generator for
+// aggregate callers that need the same live relationship restrictions. It
+// returns the complete source and all required published proxy bindings.
+func BuildRelationFilteredTable(objectType *interfaces.ObjectType, predicate interfaces.RowFilterPredicate) (string, []interfaces.KNProxyBinding, error) {
+	if objectType == nil || objectType.DataSource == nil {
+		return "", nil, fmt.Errorf("relation membership target has no resource")
+	}
+	compiled, err := compileRowFilterPredicate(predicate, 0, objectType, &Schema{})
+	if err != nil {
+		return "", nil, err
+	}
+	if len(relationMemberships(compiled)) == 0 {
+		return "", nil, fmt.Errorf("relation membership predicate required")
+	}
+	plan := &Plan{Tables: []PlanTable{{Alias: "permission_target", ResourceID: objectType.DataSource.ID, ObjectTypeID: objectType.OTID, PermissionFilter: compiled}}}
+	g := &generator{dialect: DialectMySQL, plan: plan}
+	source := g.table(0)
+	return source, proxyBindings(plan), g.err
 }

@@ -446,6 +446,14 @@ func (en *Enforcer) derivedDecisionsWithIndex(ctx context.Context, accessorID st
 	// for many catalogs does not first materialize every child below them.
 	candidateIDsByTypeAndOperation := map[string]map[string][]string{}
 	for _, rules := range rulesByParent {
+		for _, rule := range rules {
+			if rule.childType == "object_type" {
+				if err := en.loadAutomaticBase(ctx, accessorID, idx, nil); err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
 		candidates, err := derivedCandidateIDs(ctx, accessorID, idx, rules)
 		if err != nil {
 			return nil, err
@@ -548,6 +556,17 @@ func (en *Enforcer) operationDecisionsWithIndex(ctx context.Context, accessorID 
 	// policy is read, so super administrators and every entry point above get the
 	// same default deny an ungranted resource gets.
 	want, unentitled := splitUnentitled(want)
+	var objectRefs []string
+	for resource := range want {
+		if resource.Type == "object_type" {
+			objectRefs = append(objectRefs, resource.ID)
+		}
+	}
+	if len(objectRefs) > 0 {
+		if err := en.loadAutomaticBase(ctx, accessorID, idx, objectRefs); err != nil {
+			return nil, err
+		}
+	}
 	base, err := en.baseEffectiveDecisionsWithIndex(ctx, accessorID, idx, want)
 	if err != nil {
 		return nil, err

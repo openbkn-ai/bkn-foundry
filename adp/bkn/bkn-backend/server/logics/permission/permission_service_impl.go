@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/relationfilter"
 	"io"
 	"net/http"
 	"net/url"
@@ -264,6 +265,9 @@ func validateRowFilterResponse(request []string, entries []interfaces.RowFilterD
 }
 
 func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth int) error {
+	if predicate.Relation != nil && predicate.Kind != relationfilter.Operation {
+		return fmt.Errorf("row-filter predicate carries unexpected relation membership")
+	}
 	if depth > 8 {
 		return fmt.Errorf("row-filter predicate exceeds maximum depth")
 	}
@@ -271,6 +275,13 @@ func validateRowFilterPredicate(predicate interfaces.RowFilterPredicate, depth i
 	case "true", "false":
 		if predicate.Property != "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
 			return fmt.Errorf("row-filter constant predicate has fields")
+		}
+	case relationfilter.Operation:
+		if predicate.Relation == nil || strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) != 0 || len(predicate.Predicates) != 0 {
+			return fmt.Errorf("row-filter relation membership is malformed")
+		}
+		if _, err := relationfilter.Normalize(*predicate.Relation); err != nil {
+			return err
 		}
 	case "in", "not_in":
 		if strings.TrimSpace(predicate.Property) == "" || len(predicate.Values) == 0 || len(predicate.Predicates) != 0 {

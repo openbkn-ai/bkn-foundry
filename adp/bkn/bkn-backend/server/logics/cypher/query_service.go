@@ -1117,6 +1117,11 @@ func proxyBindings(plan *Plan) []interfaces.KNProxyBinding {
 			continue
 		}
 		add(interfaces.MODULE_TYPE_OBJECT_TYPE, table.ObjectTypeID, table.ResourceID)
+		for _, membership := range relationMemberships(table.PermissionFilter) {
+			for _, stage := range membership.Scope.Stages {
+				add(interfaces.MODULE_TYPE_OBJECT_TYPE, stage.ObjectTypeID, stage.ResourceID)
+			}
+		}
 	}
 	for _, join := range plan.Joins {
 		add(interfaces.MODULE_TYPE_RELATION_TYPE, join.RelationTypeID, plan.Tables[join.Left].ResourceID)
@@ -1142,6 +1147,14 @@ func planResourceIDs(plan *Plan) []string {
 		if !seen[table.ResourceID] {
 			seen[table.ResourceID] = true
 			resourceIDs = append(resourceIDs, table.ResourceID)
+		}
+		for _, membership := range relationMemberships(table.PermissionFilter) {
+			for _, stage := range membership.Scope.Stages {
+				if !seen[stage.ResourceID] {
+					seen[stage.ResourceID] = true
+					resourceIDs = append(resourceIDs, stage.ResourceID)
+				}
+			}
 		}
 	}
 	for _, sub := range plan.subPlans() {
