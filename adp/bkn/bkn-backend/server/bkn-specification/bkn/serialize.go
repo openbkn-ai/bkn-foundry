@@ -88,19 +88,16 @@ func serializeBknNetwork(doc *BknNetwork, opts serializeOptions) string {
 		writeFrontmatterV3(&sb, fields)
 	} else {
 		_, _ = fmt.Fprintf(&sb, "---\n")
-		_, _ = fmt.Fprintf(&sb, "type: knowledge_network\n")
-		_, _ = fmt.Fprintf(&sb, "id: %s\n", doc.ID)
-		_, _ = fmt.Fprintf(&sb, "name: %s\n", doc.Name)
-		_, _ = fmt.Fprintf(&sb, "tags: [%s]\n", strings.Join(doc.Tags, ", "))
+		writeFieldsV2(&sb, scalarField("type", "knowledge_network"), scalarField("id", doc.ID), scalarField("name", doc.Name), listField("tags", doc.Tags))
 		if opts.eventClasses {
 			_, _ = fmt.Fprintf(&sb, "bkn_spec: \"%s\"\n", BknSpecV21)
 		}
 
 		if doc.Version != "" {
-			_, _ = fmt.Fprintf(&sb, "version: %s\n", doc.Version)
+			writeFieldsV2(&sb, scalarField("version", doc.Version))
 		}
 		if doc.Branch != "" {
-			_, _ = fmt.Fprintf(&sb, "branch: %s\n", doc.Branch)
+			writeFieldsV2(&sb, scalarField("branch", doc.Branch))
 		}
 		if block := serializeCapabilities(doc.Capabilities); block != "" {
 			_, _ = fmt.Fprint(&sb, block)
@@ -529,15 +526,12 @@ func serializeActionType(at *BknActionType, opts serializeOptions) string {
 		writeFrontmatterV3(&sb, fields)
 	} else {
 		_, _ = fmt.Fprintf(&sb, "---\n")
-		_, _ = fmt.Fprintf(&sb, "type: action_type\n")
-		_, _ = fmt.Fprintf(&sb, "id: %s\n", at.ID)
-		_, _ = fmt.Fprintf(&sb, "name: %s\n", at.Name)
-		_, _ = fmt.Fprintf(&sb, "tags: [%s]\n", strings.Join(at.Tags, ", "))
+		writeFieldsV2(&sb, scalarField("type", "action_type"), scalarField("id", at.ID), scalarField("name", at.Name), listField("tags", at.Tags))
 		if actionType != "" {
-			_, _ = fmt.Fprintf(&sb, "action_type: %s\n", actionType)
+			writeFieldsV2(&sb, scalarField("action_type", actionType))
 		}
 		if intent != "" {
-			_, _ = fmt.Fprintf(&sb, "action_intent: %s\n", intent)
+			writeFieldsV2(&sb, scalarField("action_intent", intent))
 		}
 		_, _ = fmt.Fprintf(&sb, "---\n\n")
 	}
