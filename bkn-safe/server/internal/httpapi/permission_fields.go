@@ -32,7 +32,9 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 			unavailableError(c, err)
 			return
 		}
-		if kind == "role" && len(controls) > 0 {
+		control := controls[ref]
+		combined := control.Deleted || control.RowManaged || control.ColumnManaged
+		if kind == "role" && combined {
 			unavailableError(c, datapolicy.ErrCombinedDecisionRequired)
 			return
 		}
@@ -74,7 +76,7 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		for name := range schema.Properties {
 			names = append(names, name)
 		}
-		if len(controls) > 0 {
+		if combined {
 			names = names[:0]
 			for name := range schema.AllProperties {
 				names = append(names, name)
@@ -92,7 +94,7 @@ func registerEffectiveFieldPermissions(g *gin.RouterGroup, e *authz.Enforcer, db
 		}
 		request := permdata.Request{AccessorID: id, Items: []permdata.RequestItem{{ObjectTypeRef: ref, Properties: names, BaseLevel: basePropertyLevel(operations)}}}
 		var response permdata.Response
-		if len(controls) > 0 {
+		if combined {
 			response, err = effectiveCombinedProperties(c.Request.Context(), e, id, ref, schema.ModelVersion, names)
 		} else if kind == "role" {
 			response, err = permdata.ResolveRole(c.Request.Context(), request)

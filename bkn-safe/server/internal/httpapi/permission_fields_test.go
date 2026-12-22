@@ -29,11 +29,17 @@ func TestEffectiveFieldPermissionsIncludesUnconfiguredFieldsAndBaseClamp(t *test
 	if err := db.Create(&model.User{ID: "no-access", Account: "no-access", Enabled: true}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Create(&model.ControlledObject{ObjectTypeRef: "kn/orders", Revision: "1", ModelVersion: "v1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Role{ID: "field-role", Name: "Field role", Source: model.RoleSourceCustom}).Error; err != nil {
+		t.Fatal(err)
+	}
 	r := gin.New()
 	g := r.Group("/api/safe/v1/admin", func(c *gin.Context) { c.Set(ctxAccessorID, adminSub) })
 	registerEffectiveFieldPermissions(g, e, db, permissionFieldSchema{})
-	for _, subject := range []struct{ id, level string }{{adminSub, "full"}, {"no-access", "none"}} {
-		w := adminReq(t, r, http.MethodGet, "/api/safe/v1/admin/permission-projection/fields?accessor_type=user&accessor_id="+subject.id+"&object_type_ref=kn/orders", nil)
+	for _, subject := range []struct{ id, kind, level string }{{adminSub, "user", "full"}, {"no-access", "user", "none"}, {"field-role", "role", "none"}} {
+		w := adminReq(t, r, http.MethodGet, "/api/safe/v1/admin/permission-projection/fields?accessor_type="+subject.kind+"&accessor_id="+subject.id+"&object_type_ref=kn/orders", nil)
 		if w.Code != 200 {
 			t.Fatalf("fields = %d %s", w.Code, w.Body.String())
 		}
