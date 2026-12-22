@@ -45,7 +45,7 @@ func NewKnQueryObjectInstanceHandler() KnQueryObjectInstanceHandler {
 		conf := config.NewConfigLoader()
 		koiHandler = &knQueryObjectInstanceHandler{
 			Logger:        conf.GetLogger(),
-			OntologyQuery: drivenadapters.NewOntologyQueryAccess(),
+			OntologyQuery: drivenadapters.NewMCPOntologyQueryAccess(),
 		}
 	})
 	return koiHandler

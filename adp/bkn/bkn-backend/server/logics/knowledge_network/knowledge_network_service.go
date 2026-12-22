@@ -870,6 +870,12 @@ func (kns *knowledgeNetworkService) GetKNNamesByIDs(ctx context.Context, ids []s
 	return resp, nil
 }
 
+// GetKNMCPIgnoreLocalIndex reads the network's MCP index setting without authorization: the
+// query routes call it for a query they have already authorized.
+func (kns *knowledgeNetworkService) GetKNMCPIgnoreLocalIndex(ctx context.Context, knID string) (bool, error) {
+	return kns.kna.GetKNMCPIgnoreLocalIndex(ctx, knID)
+}
+
 func (kns *knowledgeNetworkService) GetKNByID(ctx context.Context, knID string, branch string, mode string) (*interfaces.KN, error) {
 	return kns.getKNByID(ctx, knID, branch, mode, true)
 }

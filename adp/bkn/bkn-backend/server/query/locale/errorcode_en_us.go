@@ -35,6 +35,7 @@ var errorcodeEnUS = i18n.I18nMessages{
 		"OntologyQuery.Validation.Detail.IncludeTypeInfoInvalid":             "include_type_info must be a boolean; got {{.value}}.",
 		"OntologyQuery.Validation.Detail.IncludeLogicParamsInvalid":          "include_logic_params must be a boolean; got {{.value}}.",
 		"OntologyQuery.Validation.Detail.IgnoreLocalIndexInvalid":            "ignore_local_index must be a boolean; got {{.value}}.",
+		"OntologyQuery.Validation.Detail.ChannelInvalid":                     "channel must be empty or mcp; got {{.value}}.",
 		"OntologyQuery.Validation.Detail.ExcludedSystemPropertyInvalid":      "Unsupported system property {{.field}}; supported values are _instance_id, _instance_identity, and _display.",
 		"OntologyQuery.Validation.Detail.ConditionDecodeFailed":              "Failed to decode the filter condition: {{.error}}",
 		"OntologyQuery.Validation.Detail.DirectionInvalid":                   "direction must be forward, backward, or bidirectional; got {{.value}}.",
