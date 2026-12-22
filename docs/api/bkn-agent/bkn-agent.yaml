@@ -2467,6 +2467,12 @@ components:
             a later turn with a different or missing model_id returns 409.'
         context:
           $ref: '#/components/schemas/ExecutionScope'
+        turn_context:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Turn Context
       additionalProperties: false
       type: object
       required:
@@ -2476,13 +2482,39 @@ components:
       - context
       title: ExecutionRequest
     ExecutionScope:
+      oneOf:
+      - properties:
+          kn_id:
+            type: string
+          project_id:
+            type: 'null'
+        required:
+        - kn_id
+      - not:
+          required:
+          - kn_id
+        properties:
+          project_id:
+            type: string
+        required:
+        - project_id
       properties:
         kn_id:
-          type: string
-          maxLength: 128
-          minLength: 1
-          pattern: ^[0-9A-Za-z_.-]+$
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[0-9A-Za-z_.-]+$
+          - type: 'null'
           title: Kn Id
+        project_id:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[0-9A-Za-z_.-]+$
+          - type: 'null'
+          title: Project Id
         canvas:
           anyOf:
           - additionalProperties: true
@@ -2507,8 +2539,6 @@ components:
             reads the draft; with a kn_version other than draft it is ignored. A read
             after the draft moved on fails instead of mixing revisions.
       type: object
-      required:
-      - kn_id
       title: ExecutionScope
     ExportPackage:
       properties:

@@ -3,6 +3,7 @@ import re
 from typing import Any
 
 from langchain_core.tools import StructuredTool
+from pydantic_core import to_jsonable_python
 
 from app import evidence, extension, observability
 from app.core import builtin_tools, context_loader
@@ -281,7 +282,7 @@ def instrument_tool_calls(tools: list[Any], account_id: str, account_type: str) 
                 tool_id=__tool_id,
                 tool_name=__tool_name,
                 toolbox_id=None,
-                args_hash=evidence.hash_value(kwargs),
+                args_hash=evidence.hash_value(to_jsonable_python(kwargs)),
                 operation_name="bkn.agent.tool.call",
                 operation_id=operation_id,
                 causation_event_id=parent_event_id,

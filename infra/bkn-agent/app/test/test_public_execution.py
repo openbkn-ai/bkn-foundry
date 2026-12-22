@@ -3940,3 +3940,78 @@ def test_an_execution_credential_resolves_to_its_delegator_with_its_scope(monkey
         assert error.value.status_code == 401
 
     asyncio.run(run())
+
+
+def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
+    from pydantic import BaseModel
+    from app import extension
+    from app.core import builtin_tools
+
+    class TurnContext(BaseModel):
+        section: str = ""
+
+    calls = []
+    allowed = {"project-1"}
+
+    async def authorize(account, project_id):
+        assert account.account_id == "user-1"
+        if project_id not in allowed:
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+    provider = builtin_tools.Provider(
+        name="test_project", tool_names=frozenset(), context_key="", context_model=TurnContext,
+        factory=lambda run: [], result_key="project_result", result=lambda run: {},
+    )
+    builtin_tools.register(provider)
+    extension.Registry().add_project_chat_execution(extension.ProjectChatExecution(
+        agent_id=extension.PROJECT_CHAT_AGENT_ID, provider_name=provider.name,
+        authorize=authorize, turn_context_model=TurnContext,
+    ))
+
+    async def run():
+        async with environment(monkeypatch, stream=False) as (client, factory, _):
+            async with factory() as session:
+                session.add(AgentRow(
+                    f_agent_id=extension.PROJECT_CHAT_AGENT_ID, f_name="Project", f_mode="chat",
+                    f_prompt_id="qa-prompt", f_tools=[{"type": "builtin", "provider": provider.name}],
+                    f_skills=[], f_status="published", f_create_user="admin", f_update_user="admin",
+                    f_create_time=1, f_update_time=1,
+                ))
+                await session.commit()
+
+            async def chat(session, agent, req, account_id, account_type, *, public):
+                assert public.kn_id is None and public.project_id == "project-1"
+                assert public.builtin_run.kn_id is None
+                assert public.builtin_run.project_id == "project-1"
+                calls.append(public.builtin_run.context.section)
+                await dao.touch_thread(session, req.thread_id, agent.agent_id, account_id)
+                public.answer.append("Project answer")
+
+                async def events():
+                    yield "event: done\ndata: {}\n\n"
+                return events()
+
+            monkeypatch.setattr(executions, "stream_chat", chat)
+            body = {**BODY, "agent_id": extension.PROJECT_CHAT_AGENT_ID,
+                    "context": {"project_id": "project-1"}, "turn_context": {"section": "sources"}}
+            first = await client.post(URL, json=body, headers=AUTH)
+            assert first.status_code == 200, first.text
+            meta = parse_sse(first.text)[0][1]
+            run_id = meta["run_id"]
+            assert (await client.get(f"{URL}/{run_id}", headers=AUTH)).json()["status"] == "succeeded"
+            second = {**body, "thread_id": meta["thread_id"], "client_request_id": "request-2",
+                      "turn_context": {"section": "tasks"}}
+            assert (await client.post(URL, json=second, headers=AUTH)).status_code == 200
+            assert calls == ["sources", "tasks"]
+            assert (await client.post(URL, json={**body, "context": {"kn_id": "network-1"}}, headers=AUTH)).status_code == 409
+            assert (await client.post(URL, json={**body, "context": {"project_id": "project-1", "kn_id": "network-1"}}, headers=AUTH)).status_code == 400
+            allowed.clear()
+            assert (await client.get(f"{URL}/{run_id}", headers=AUTH)).status_code == 403
+            assert (await client.post(f"{URL}/{run_id}/cancel", headers=AUTH)).status_code == 403
+            assert (await client.post(URL, json=body, headers=AUTH)).status_code == 403
+
+    try:
+        asyncio.run(run())
+    finally:
+        builtin_tools.unregister(provider.name)
+        extension.reset()
