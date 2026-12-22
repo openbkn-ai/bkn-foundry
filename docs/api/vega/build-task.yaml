@@ -168,6 +168,8 @@ paths:
           游标之前的变更和源端删除可能不会反映到索引中。
         - `keys` 要求一个已发布且可写的本地索引以及非空 `keys`。每项是完整主键对象，
           最多接收 100 项，重复主键只计算一次。整数值须保持精确 JSON 整数，字符串值为 1 至 4096 字节。
+          `date` 主键传 `YYYY-MM-DD` 字符串。`datetime`、`timestamp` 主键传 `YYYY-MM-DD HH:MM:SS[.f]`
+          字符串，按部署时区的读数理解；带偏移的 ISO 8601 文本先换算到部署时区。
           传给其他执行类型的非空或空数组均无效。无效输入返回 400 `VegaBackend.BuildTask.InvalidKeys`。
           不可写的索引返回 409 `VegaBackend.BuildTask.KeysIndexUnavailable`。
           调用方应在源端变更已提交后创建任务。Catalog 须连接到能读到已提交变更的源库。
@@ -180,6 +182,9 @@ paths:
         - 构建任务要求 Resource 已配置主键。Resource 层在保存配置和构建准入时校验主键及增量字段。
           字段必须存在于当前 schema 中、不能重复且必须使用受支持的类型，否则构建接口返回 400。
           `precision > 0` 且 `scale <= 0` 的表资源 Decimal 字段可作为构建键，键值使用 `int64` 表示。
+          `date` 字段可作为主键，按日历日 `YYYY-MM-DD` 识别文档。表资源的 `datetime`、`timestamp` 字段也可作为主键，
+          按源列的墙上时间识别文档，源列须不带时区（MySQL/MariaDB `DATETIME`、PostgreSQL `timestamp without time zone`）。
+          带时区的源列（MySQL `TIMESTAMP`、PostgreSQL `timestamptz`）以及未声明支持的连接器在创建任务时返回 400。
         - `index_name` 由服务端分配并在详情、列表响应中返回；请求体不接受该字段。
         - 创建后 status = `pending`。
 

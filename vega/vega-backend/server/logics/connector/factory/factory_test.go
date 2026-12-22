@@ -26,6 +26,7 @@ import (
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/remote"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
@@ -546,6 +547,51 @@ func TestConnectorFactoryValidateBuildSchema(t *testing.T) {
 		connector.EXPECT().ValidateBuildSchema(resource).Return(nil)
 		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"custom": connector}}
 		require.NoError(t, cf.ValidateBuildSchema("custom", resource))
+	})
+	t.Run("datetime keys need a zone-less source column", func(t *testing.T) {
+		resource := func(originalType string) *interfaces.Resource {
+			return &interfaces.Resource{
+				Category: interfaces.ResourceCategoryTable,
+				SchemaDefinition: []*interfaces.Property{
+					{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "bigint"},
+					{Name: "booked_at", Type: interfaces.DataType_Timestamp, OriginalType: originalType},
+				},
+				IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "booked_at"}},
+			}
+		}
+		mysql, pg := mariadb.NewMySQLConnector(), postgresql.NewPostgresqlConnector()
+		mysql.SetEnabled(true)
+		pg.SetEnabled(true)
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"mysql": mysql, "postgresql": pg}}
+		for _, test := range []struct {
+			connectorType, originalType string
+			zoneless                    bool
+		}{
+			{connectorType: "mysql", originalType: "datetime(6)", zoneless: true},
+			{connectorType: "mysql", originalType: "timestamp"},
+			{connectorType: "postgresql", originalType: "timestamp", zoneless: true},
+			{connectorType: "postgresql", originalType: "timestamp(3) without time zone", zoneless: true},
+			{connectorType: "postgresql", originalType: "timestamptz"},
+		} {
+			err := cf.ValidateBuildSchema(test.connectorType, resource(test.originalType))
+			if test.zoneless {
+				assert.NoError(t, err, "%s %s", test.connectorType, test.originalType)
+			} else {
+				assert.ErrorContains(t, err, "carries a time zone", "%s %s", test.connectorType, test.originalType)
+			}
+		}
+	})
+	t.Run("connectors without zone-less reporting reject datetime keys", func(t *testing.T) {
+		connector := vmock.NewMockTableConnector(gomock.NewController(t))
+		resource := &interfaces.Resource{
+			SchemaDefinition: []*interfaces.Property{{Name: "booked_at", Type: interfaces.DataType_Datetime, OriginalType: "datetime"}},
+			IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"booked_at"}},
+		}
+		connector.EXPECT().GetEnabled().Return(true)
+		connector.EXPECT().ValidateBuildSchema(resource).Return(nil)
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"custom-table": connector}}
+		assert.ErrorContains(t, cf.ValidateBuildSchema("custom-table", resource),
+			`connector custom-table does not support datetime primary keys`)
 	})
 }
 

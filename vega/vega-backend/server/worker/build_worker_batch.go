@@ -540,6 +540,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	const batchSize = 1000
 	firstQuery := true
 	var tableConnector interfaces.TableConnector
+	var wallClockTypes func(string) bool
 	var streamConnector interfaces.TableReadSessionConnector
 	var scan *resourceBuildScan
 	if readResourceData {
@@ -561,6 +562,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		if !ok {
 			return fmt.Errorf("connector is not a table connector")
 		}
+		wallClockTypes = tableConnector.IsWallClockType
 
 		if !isIncremental {
 			streamConnector, _ = tableConnector.(interfaces.TableReadSessionConnector)
@@ -714,6 +716,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 						return err
 					}
 				}
+				canonicalizeTemporalKeys(keyValues, resource.SchemaDefinition, nil)
 				docID, err := generateDocumentID(keyValues)
 				if err != nil {
 					return err
@@ -726,7 +729,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 				} else if _, exists := indexDocuments[docID]; exists {
 					return fmt.Errorf("build document ID: duplicate primary key values %q", docID)
 				}
-				if err := normalizeBatchBuildDocument(doc, resource); err != nil {
+				if err := normalizeBatchBuildDocument(doc, resource, wallClockTypes); err != nil {
 					return fmt.Errorf("build document %q: %w", docID, err)
 				}
 				indexDocuments[docID] = doc
@@ -841,11 +844,11 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 		return nil
 	}
 
-	rows, err := bbw.readKeyRows(ctx, catalog, resource, params, len(keys))
+	rows, wallClockTypes, err := bbw.readKeyRows(ctx, catalog, resource, params, len(keys))
 	if err != nil {
 		return err
 	}
-	documents, missing, err := prepareKeyIndexChanges(resource, requested, rows)
+	documents, missing, err := prepareKeyIndexChanges(resource, requested, rows, wallClockTypes)
 	if err != nil {
 		return err
 	}
@@ -899,31 +902,32 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 }
 
 func (bbw *batchBuildWorker) readKeyRows(ctx context.Context, catalog *interfaces.Catalog, resource *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams, limit int) ([]map[string]any, error) {
+	params *interfaces.ResourceDataQueryParams, limit int) ([]map[string]any, func(string) bool, error) {
 	connector, err := bbw.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
 	if err != nil {
-		return nil, errors.New("could not initialize the source connector")
+		return nil, nil, errors.New("could not initialize the source connector")
 	}
 	defer func() { _ = connector.Close(ctx) }()
 
 	source, ok := connector.(interfaces.TableReadSessionConnector)
-	if !ok {
-		return nil, errors.New("source connector does not support table read sessions")
+	tableConnector, isTable := connector.(interfaces.TableConnector)
+	if !ok || !isTable {
+		return nil, nil, errors.New("source connector does not support table read sessions")
 	}
 	if err := connector.Connect(ctx); err != nil {
-		return nil, errors.New("could not connect to the source")
+		return nil, nil, errors.New("could not connect to the source")
 	}
 	readCtx := context.WithoutCancel(ctx)
 	session, err := source.OpenTableRead(readCtx, resource, params)
 	if err != nil {
-		return nil, errors.New("could not open a source key read session")
+		return nil, nil, errors.New("could not open a source key read session")
 	}
 	page, readErr := session.ReadPage(readCtx, limit)
 	closeErr := session.Close()
 	if readErr != nil || closeErr != nil || page == nil || page.HasMore || len(page.Entries) > limit {
-		return nil, errors.New("could not complete the source key read")
+		return nil, nil, errors.New("could not complete the source key read")
 	}
-	return page.Entries, nil
+	return page.Entries, tableConnector.IsWallClockType, nil
 }
 
 func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
@@ -936,6 +940,7 @@ func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
 		if err != nil {
 			return nil, nil, err
 		}
+		canonicalizeTemporalKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, err
@@ -968,8 +973,8 @@ func combineKeyConditions(operation string, conditions []*interfaces.FilterCondC
 	return &interfaces.FilterCondCfg{Operation: operation, SubConds: conditions}
 }
 
-func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any) (
-	map[string]map[string]any, []string, error) {
+func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any,
+	wallClockTypes func(string) bool) (map[string]map[string]any, []string, error) {
 	columns, err := local_index.TableColumnMetadata(resource)
 	if err != nil {
 		return nil, nil, errors.New("could not read source column metadata")
@@ -990,6 +995,7 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if err != nil {
 			return nil, nil, errors.New("source row is missing its primary key")
 		}
+		canonicalizeTemporalKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, errors.New("could not encode source primary key")
@@ -1003,6 +1009,9 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 			return nil, nil, errors.New("source returned multiple rows with the same primary key")
 		}
 		if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
+			return nil, nil, errors.New("could not encode a source row for the local index")
+		}
+		if err := anchorWallClockDatetimes(document, resource.SchemaDefinition, wallClockTypes); err != nil {
 			return nil, nil, errors.New("could not encode a source row for the local index")
 		}
 		documents[id] = document
@@ -1030,7 +1039,8 @@ func normalizeAPIPrimaryKeys(keys []interfaces.KeyValue, document map[string]any
 	return nil
 }
 
-func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.Resource) error {
+// normalizeBatchBuildDocument 规范批量构建文档；wallClockTypes 由表连接器提供，用于识别无时区日期时间列。
+func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.Resource, wallClockTypes func(string) bool) error {
 	if resource.Category == interfaces.ResourceCategoryAPI {
 		// HTTP 已解码 JSON 标量，不能将业务字符串当作 SQL 返回的原始 JSON 文本二次解析。
 		for _, prop := range resource.SchemaDefinition {
@@ -1069,7 +1079,10 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 		}
 		return nil
 	}
-	return normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil)
+	if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
+		return err
+	}
+	return anchorWallClockDatetimes(document, resource.SchemaDefinition, wallClockTypes)
 }
 
 func formatEmbeddingFields(config map[string]*interfaces.SmallModel) string {

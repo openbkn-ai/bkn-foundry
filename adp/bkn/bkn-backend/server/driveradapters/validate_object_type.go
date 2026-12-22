@@ -208,7 +208,7 @@ func validateObjectTypeKeys(ctx context.Context, objectType *interfaces.ObjectTy
 					berrors.BknBackend_ObjectType_InvalidParameter).
 					WithErrorDetails(localizedText)
 			}
-			// Primary key properties support only integer, unsigned integer, string, and text.
+			// Primary key properties support only integer, unsigned integer, string, text, date, datetime, and timestamp.
 			if !interfaces.ValidPrimaryKeyTypes[prop.Type] {
 				localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.ObjectType.InvalidParameter.Detail.PrimaryKeyTypeInvalid", map[string]any{"objectType": objectType.OTName, "key": pKey, "type": prop.Type})
 				if renderErr != nil {
