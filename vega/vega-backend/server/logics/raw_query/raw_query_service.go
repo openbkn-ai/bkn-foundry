@@ -151,7 +151,7 @@ func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	}
 
 	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, "", 0); err != nil {
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
 	switch session.QueryFormat {
 	case interfaces.QueryFormatSQL:
@@ -161,7 +161,7 @@ func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	default:
 		err := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("cursor has unsupported query format")
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
 }
 
@@ -169,36 +169,35 @@ func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *int
 	queryCtx, cancel := queryExecutionContext(ctx, session.QueryTimeoutSec)
 	defer cancel()
 
-	resources, warnings, err := rqs.queryResources(queryCtx, session.ResourceIDs)
+	resources, warnings, err := rqs.queryResources(queryCtx, session.RequestedResourceIDs)
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
-	if len(resources) != 1 || resources[0].SourceIdentifier != session.OpenSearchIndex ||
-		resources[0].UpdateTime != session.ReadResourceUpdateTime {
+	if len(resources) != 1 || !matchesOpenSearchCursorResource(session, resources[0]) {
 		err := sqlBuilderCursorChanged(ctx)
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
 
 	resource := resources[0]
 	catalog, err := rqs.catalogForQueryResources(queryCtx, resources)
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
 	if catalog.ID != session.CatalogID {
 		if session.ReadSession != nil {
 			rawQueryCursorSessions.Remove(session.ID)
 		}
-		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), session.ResourceIDs)
+		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), session.RequestedResourceIDs)
 	}
 	if session.ReadSession != nil && (catalog.UpdateTime != session.CatalogUpdateTime || catalog.ConnectorType != session.ConnectorType) {
 		rawQueryCursorSessions.Remove(session.ID)
-		return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), session.ResourceIDs)
+		return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), session.RequestedResourceIDs)
 	}
 	result, err := rqs.executeOpenSearchCursorPage(queryCtx, session, catalog, resource, warnings)
-	return result, withRawQueryErrorResources(err, session.ResourceIDs)
+	return result, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 }
 
 // prepareSQLQuery is the shared SQL preparation pipeline for both single and
@@ -245,6 +244,12 @@ func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces
 	return prepared, withRawQueryErrorResources(err, resourceIDs)
 }
 
+func matchesOpenSearchCursorResource(session *interfaces.CursorSession, resource *interfaces.Resource) bool {
+	state, exists := session.ResourceStates[resource.ID]
+	return exists && resource.SourceIdentifier == session.ReadIndexName &&
+		resource.UpdateTime == state.UpdateTime && resource.Category == state.Category
+}
+
 func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 	queryCtx, cancel := queryExecutionContext(ctx, req.QueryTimeoutSec)
 	defer cancel()
@@ -257,22 +262,24 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Query_InvalidParameter).
 			WithErrorDetails("cursor paging does not support OpenSearch aggregation queries")
 	}
-	session, err := rawQueryCursorSessions.Create(
-		ctx, catalog.ID, []string{queryResourceID(req.Query)}, req.Paging.Limit, req.Paging.KeepAliveSec, req.QueryTimeoutSec,
-	)
+	session, err := query_control.NewQueryCursor(ctx, catalog.ID, req.Paging, req.QueryTimeoutSec)
 	if err != nil {
 		return nil, err
 	}
 	session.QueryFormat = interfaces.QueryFormatDSL
+	session.RequestedResourceIDs = []string{resource.ID}
+	session.ResourceStates[resource.ID] = interfaces.CursorResourceState{UpdateTime: resource.UpdateTime, Category: resource.Category}
 	session.OpenSearchQuery = query
-	session.OpenSearchIndex = resource.SourceIdentifier
-	session.ReadResourceUpdateTime = resource.UpdateTime
+	session.ReadIndexName = resource.SourceIdentifier
 	session.CatalogUpdateTime = catalog.UpdateTime
 	session.ConnectorType = catalog.ConnectorType
 	session.PageOffset = req.Paging.Offset
 	session.NeedTotal = req.NeedTotal
 	session.Lock()
 	defer session.Unlock()
+	if err := rawQueryCursorSessions.RegisterQueryCursor(ctx, session); err != nil {
+		return nil, err
+	}
 	warnings := make([]string, 0, 1)
 	if warning != "" {
 		warnings = append(warnings, warning)
@@ -442,7 +449,7 @@ func (rqs *rawQueryService) executeOpenSearchCursorPage(ctx context.Context, ses
 	result.IsSorted = true
 	result.TotalCount = session.TotalCount
 	result.Warnings = append(result.Warnings, warnings...)
-	return withExecutedResourceIDs(result, session.ResourceIDs), nil
+	return withExecutedResourceIDs(result, session.RequestedResourceIDs), nil
 }
 
 func readOpenSearchCursorPage(ctx context.Context, session *interfaces.CursorSession, warnings []string) (*interfaces.ResourceDataQueryResult, error) {
@@ -463,7 +470,7 @@ func readOpenSearchCursorPage(ctx context.Context, session *interfaces.CursorSes
 		result.Paging = &interfaces.PagingResponse{}
 		rawQueryCursorSessions.Finish(session.ID)
 	}
-	return withExecutedResourceIDs(result, session.ResourceIDs), nil
+	return withExecutedResourceIDs(result, session.RequestedResourceIDs), nil
 }
 
 func (rqs *rawQueryService) executeInitialDSLQuery(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
@@ -616,7 +623,7 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 		return nil, sqlBuilderQueryForbidden(ctx)
 	}
 	resources := make(map[string]*interfaces.Resource)
-	versions := make(map[string]int64)
+	states := make(map[string]interfaces.CursorResourceState)
 	for _, table := range sqlBuilderTables(query) {
 		resource := resources[table.ResourceID]
 		if resource == nil {
@@ -641,7 +648,10 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 				return nil, sqlBuilderCursorChanged(ctx)
 			}
 			resources[table.ResourceID] = resource
-			versions[table.ResourceID] = resource.UpdateTime
+			states[table.ResourceID] = interfaces.CursorResourceState{
+				UpdateTime: resource.UpdateTime,
+				Category:   resource.Category,
+			}
 		}
 		bindSQLTableMetadata(table, resource)
 	}
@@ -650,13 +660,13 @@ func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.Sel
 	}
 
 	return &preparedSQLQuery{
-		catalogID:        catalog.ID,
-		catalog:          catalog,
-		resourceIDs:      ids,
-		warnings:         warnings,
-		builder:          query,
-		resourceVersions: versions,
-		publicColumns:    publicSQLColumns(resources),
+		catalogID:      catalog.ID,
+		catalog:        catalog,
+		resourceIDs:    ids,
+		warnings:       warnings,
+		builder:        query,
+		resourceStates: states,
+		publicColumns:  publicSQLColumns(resources),
 	}, nil
 }
 
@@ -695,8 +705,9 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 		}
 		return nil, sqlSourceReadError(ctx, err)
 	}
-	if prepared == nil || prepared.CursorValidator == nil {
+	if prepared == nil || prepared.SQLBinding == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
 	}
-	return rqs.prepareSQLWithBoundSources(ctx, query, ids, declared, prepared.Sources, warnings, prepared.CursorValidator, true)
+	return rqs.prepareSQLWithBoundSources(ctx, query, ids, declared,
+		prepared.Sources, warnings, prepared.SQLBinding, true)
 }

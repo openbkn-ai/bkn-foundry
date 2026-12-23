@@ -80,13 +80,15 @@ func (m *CursorSessionManager) configure(maxSessions, perAccount int) {
 }
 
 func (m *CursorSessionManager) register(session *interfaces.CursorSession) (int, error) {
-	if session.Owner.ID == "" {
-		return 0, errCursorSessionForbidden
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if session.ID != "" {
+		return 0, errCursorSessionAlreadyRegistered
+	}
+	if session.Owner.ID == "" {
+		return 0, errCursorSessionForbidden
+	}
 	if len(m.sessions) >= m.maxSessions {
 		m.requestReclaim()
 		return 0, errCursorSessionLimitReached
@@ -98,7 +100,9 @@ func (m *CursorSessionManager) register(session *interfaces.CursorSession) (int,
 		return 0, errCursorAccountLimitReached
 	}
 
+	session.ID = uuid.NewV7().String()
 	session.Owner = owner
+	m.markPageSuccess(session)
 	m.sessions[session.ID] = session
 	m.accountSessionCounts[owner] = accountCount + 1
 	globalThreshold := int(math.Ceil(float64(m.maxSessions) * reclaimThreshold))
@@ -120,28 +124,59 @@ func (m *CursorSessionManager) Create(ctx context.Context, catalogID string, res
 }
 
 func (m *CursorSessionManager) create(owner interfaces.AccountInfo, catalogID string, resourceIDs []string, limit, keepAliveSec, queryTimeoutSec int) (*interfaces.CursorSession, error) {
+	session := newQueryCursor(owner, catalogID, limit, keepAliveSec, queryTimeoutSec)
+	for _, id := range resourceIDs {
+		if _, exists := session.ResourceStates[id]; !exists {
+			session.RequestedResourceIDs = append(session.RequestedResourceIDs, id)
+			session.ResourceStates[id] = interfaces.CursorResourceState{}
+		}
+	}
+	if err := m.registerQueryCursor(session); err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+// NewQueryCursor 创建首屏执行状态，登记前不会分配游标或占用配额。
+func NewQueryCursor(ctx context.Context, catalogID string, paging interfaces.PagingRequest, timeoutSec int) (*interfaces.CursorSession, error) {
+	owner := cursorOwner(ctx)
+	if owner.ID == "" {
+		return nil, cursorSessionCreateError(ctx, errCursorSessionForbidden)
+	}
+	return newQueryCursor(owner, catalogID, paging.Limit, paging.KeepAliveSec, timeoutSec), nil
+}
+
+func newQueryCursor(owner interfaces.AccountInfo, catalogID string, limit, keepAliveSec, queryTimeoutSec int) *interfaces.CursorSession {
 	if keepAliveSec == 0 {
 		keepAliveSec = interfaces.DefaultCursorKeepAliveSec
 	}
-	now := time.Now().Unix()
-	session := &interfaces.CursorSession{
-		ID:              uuid.NewV7().String(),
+	return &interfaces.CursorSession{
 		Owner:           owner,
 		CatalogID:       catalogID,
-		ResourceIDs:     append([]string(nil), resourceIDs...),
+		ResourceStates:  make(map[string]interfaces.CursorResourceState),
+		EntryPoint:      interfaces.CursorEntryPointRawQuery,
 		QueryFormat:     interfaces.QueryFormatSQL,
 		PageLimit:       limit,
 		KeepAliveSec:    keepAliveSec,
 		QueryTimeoutSec: queryTimeoutSec,
-		CreatedAtSec:    now,
-		ExpiresAtSec:    now + int64(keepAliveSec),
 	}
+}
+
+// RegisterQueryCursor 申请游标配额并发布已准备好的查询会话。
+func (m *CursorSessionManager) RegisterQueryCursor(ctx context.Context, session *interfaces.CursorSession) error {
+	if err := m.registerQueryCursor(session); err != nil {
+		return cursorSessionCreateError(ctx, err)
+	}
+	return nil
+}
+
+func (m *CursorSessionManager) registerQueryCursor(session *interfaces.CursorSession) error {
 	activeSessionsLen, err := m.register(session)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	logger.Debugf("Cursor session created: catalog_id=%s, query_format=%s, active_sessions_len=%d", session.CatalogID, session.QueryFormat, activeSessionsLen)
-	return session, nil
+	return nil
 }
 
 func (m *CursorSessionManager) createResourceData(owner interfaces.AccountInfo, resource, source *interfaces.Resource,
@@ -150,21 +185,25 @@ func (m *CursorSessionManager) createResourceData(owner interfaces.AccountInfo, 
 	if keepAliveSec == 0 {
 		keepAliveSec = interfaces.DefaultCursorKeepAliveSec
 	}
-	now := time.Now().Unix()
+	states := map[string]interfaces.CursorResourceState{
+		resource.ID: {UpdateTime: resource.UpdateTime, Category: resource.Category},
+	}
+	if source != nil && source.ID != resource.ID {
+		states[source.ID] = interfaces.CursorResourceState{
+			UpdateTime: source.UpdateTime,
+			Category:   source.Category,
+		}
+	}
 	session := &interfaces.CursorSession{
-		ID:                     uuid.NewV7().String(),
-		Owner:                  owner,
-		CatalogID:              resource.CatalogID,
-		ResourceIDs:            []string{resource.ID},
-		ResourceDataResourceID: resource.ID,
-		ResourceDataUpdateTime: resource.UpdateTime,
-		ResourceDataParams:     cloneResourceDataQueryParams(params),
-		ResourceDataCategory:   resource.Category,
-		ResourceDataSource:     cursorSourceBinding(source),
-		PageLimit:              params.Paging.Limit,
-		KeepAliveSec:           keepAliveSec,
-		CreatedAtSec:           now,
-		ExpiresAtSec:           now + int64(keepAliveSec),
+		Owner:                owner,
+		EntryPoint:           interfaces.CursorEntryPointResourceData,
+		CatalogID:            resource.CatalogID,
+		RequestedResourceIDs: []string{resource.ID},
+		ResourceStates:       states,
+		QueryParams:          cloneResourceDataQueryParams(params),
+		PaginationCategory:   resource.Category,
+		PageLimit:            params.Paging.Limit,
+		KeepAliveSec:         keepAliveSec,
 	}
 	activeSessionsLen, err := m.register(session)
 	if err != nil {
@@ -225,8 +264,9 @@ func (m *CursorSessionManager) acquireResourceDataForOwner(cursor string, owner 
 	defer m.mu.Unlock()
 	session, err := m.acquireForOwnerLocked(cursor, owner)
 	// 忙状态下使用已固定的绑定，在同一把锁内登记失效，避免读取者先换发游标。
-	if errors.Is(err, errCursorSessionBusy) && session.ResourceDataResourceID == resource.ID &&
-		session.ResourceDataSource != nil && resourceDataCursorBindingChanged(session, resource, source) {
+	if errors.Is(err, errCursorSessionBusy) && matchesResourceDataResource(session, resource.ID) &&
+		hasBoundResourceDataSource(session) &&
+		(resourceDataCursorBindingChanged(session, resource, source) || resourceDataReadIndexChanged(session, resource, source)) {
 		m.pendingInvalidations[cursor] = struct{}{}
 		return nil, errCursorSessionNotFound
 	}
@@ -285,7 +325,7 @@ func (m *CursorSessionManager) lockActiveSession(session *interfaces.CursorSessi
 
 // Release unlocks a cursor after the current request finishes.
 func (m *CursorSessionManager) Release(session *interfaces.CursorSession) {
-	if session.ResourceDataSource == nil {
+	if !hasBoundResourceDataSource(session) {
 		session.Unlock()
 		return
 	}
@@ -305,8 +345,8 @@ func (m *CursorSessionManager) invalidateBoundResourceDataCursor(owner interface
 	}
 	m.mu.Lock()
 	session := m.sessions[cursor]
-	if session == nil || session.Owner != owner || session.ResourceDataParams == nil ||
-		session.ResourceDataResourceID != resourceID || session.ResourceDataSource == nil {
+	if session == nil || session.Owner != owner ||
+		!matchesResourceDataResource(session, resourceID) || !hasBoundResourceDataSource(session) {
 		m.mu.Unlock()
 		return
 	}
@@ -445,9 +485,7 @@ func (m *CursorSessionManager) CloseIdleSessions() {
 }
 
 func (m *CursorSessionManager) markPageSuccess(session *interfaces.CursorSession) {
-	now := time.Now().Unix()
-	session.LastSuccessfulPageAtSec = now
-	atomic.StoreInt64(&session.ExpiresAtSec, now+int64(session.KeepAliveSec))
+	atomic.StoreInt64(&session.ExpiresAtSec, time.Now().Unix()+int64(session.KeepAliveSec))
 }
 
 // 调用方持有会话锁。在同一把管理器锁内检查失效，再结束会话或换发游标。

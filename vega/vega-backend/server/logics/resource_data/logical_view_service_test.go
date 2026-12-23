@@ -60,6 +60,10 @@ func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.Q
 	return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented)
 }
 
+func (*queryViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
+	return errors.New("SQL cursor validation is not expected")
+}
+
 func TestResourceDataServiceQueryWithPagingUsesLogicalViewService(t *testing.T) {
 	viewService := &queryViewService{}
 	previous := resourcelogic.GetLogicalViewService()

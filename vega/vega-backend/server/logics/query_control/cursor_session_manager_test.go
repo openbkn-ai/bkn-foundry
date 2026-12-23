@@ -50,9 +50,6 @@ func TestCursorSessionManagerAcquire(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, session, got)
 		manager.Release(got)
-		assert.Positive(t, session.CreatedAtSec)
-		assert.Zero(t, session.LastSuccessfulPageAtSec)
-
 		session.ExpiresAtSec = time.Now().Add(-time.Second).Unix()
 		_, ok = manager.acquire(session.ID)
 		assert.False(t, ok)
@@ -92,6 +89,63 @@ func TestCursorSessionManagerAcquire(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, session, reacquired)
 		manager.Release(reacquired)
+	})
+}
+
+func TestCursorSessionManagerRegisterQueryCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		accountLimit int
+	}{
+		{name: "at account capacity", accountLimit: 1},
+		{name: "with account capacity remaining", accountLimit: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := NewCursorSessionManager(3, tc.accountLimit)
+			ctx := cursorTestContext(t.Context(), "account")
+			session, err := NewQueryCursor(ctx, "catalog", interfaces.PagingRequest{Limit: 1}, 0)
+			require.NoError(t, err)
+			require.NoError(t, manager.RegisterQueryCursor(ctx, session))
+			id := session.ID
+			expiresAt := atomic.LoadInt64(&session.ExpiresAtSec)
+			require.NotEmpty(t, id)
+
+			assert.ErrorIs(t, manager.RegisterQueryCursor(ctx, session), errCursorSessionAlreadyRegistered)
+			assert.Equal(t, id, session.ID)
+			assert.Equal(t, expiresAt, atomic.LoadInt64(&session.ExpiresAtSec))
+			assert.Equal(t, 1, manager.ActiveCount())
+
+			acquired, err := manager.Acquire(ctx, id)
+			require.NoError(t, err)
+			assert.Same(t, session, acquired)
+			manager.Release(acquired)
+			require.NoError(t, manager.CloseCursorSession(ctx, id))
+			assert.Zero(t, manager.ActiveCount())
+			assert.Empty(t, manager.accountSessionCounts)
+		})
+	}
+
+	t.Run("can retry a new session after quota is freed", func(t *testing.T) {
+		manager := NewCursorSessionManager(1, 1)
+		ctx := cursorTestContext(t.Context(), "account")
+		paging := interfaces.PagingRequest{Limit: 1}
+		first, err := NewQueryCursor(ctx, "catalog", paging, 0)
+		require.NoError(t, err)
+		require.NoError(t, manager.RegisterQueryCursor(ctx, first))
+		second, err := NewQueryCursor(ctx, "catalog", paging, 0)
+		require.NoError(t, err)
+
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, manager.RegisterQueryCursor(ctx, second), &failure)
+		assert.Equal(t, verrors.VegaBackend_Query_CursorSessionLimitExceeded, failure.ErrorCode)
+		assert.Empty(t, second.ID)
+		assert.Zero(t, atomic.LoadInt64(&second.ExpiresAtSec))
+
+		require.NoError(t, manager.CloseCursorSession(ctx, first.ID))
+		require.NoError(t, manager.RegisterQueryCursor(ctx, second))
+		require.NotEmpty(t, second.ID)
+		require.NoError(t, manager.CloseCursorSession(ctx, second.ID))
+		assert.Zero(t, manager.ActiveCount())
 	})
 }
 
@@ -384,15 +438,15 @@ func TestCursorSessionManagerReclaimsOnPeriodicTick(t *testing.T) {
 }
 
 func TestCursorSessionManagerMarkPageSuccess(t *testing.T) {
-	t.Run("refreshes successful page and expiry timestamps", func(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		manager := NewCursorSessionManager(2, 1)
 		session, err := manager.create(cursorTestAccount("account-1"), "catalog-1", nil, 1, 60, 30)
 		require.NoError(t, err)
 
-		before := time.Now().Unix()
+		assert.Equal(t, time.Now().Add(time.Minute).Unix(), session.ExpiresAtSec)
+		time.Sleep(20 * time.Second)
 		manager.markPageSuccess(session)
-		assert.GreaterOrEqual(t, session.LastSuccessfulPageAtSec, before)
-		assert.Equal(t, session.LastSuccessfulPageAtSec+60, session.ExpiresAtSec)
+		assert.Equal(t, time.Now().Add(time.Minute).Unix(), session.ExpiresAtSec)
 	})
 }
 

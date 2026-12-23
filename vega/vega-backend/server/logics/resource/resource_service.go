@@ -2204,18 +2204,19 @@ func IndexSourceDefinitionChanged(before, after *interfaces.Resource) (bool, err
 	if before.Category == interfaces.ResourceCategoryAPI && propertyBindingsChanged(before.SchemaDefinition, after.SchemaDefinition) {
 		return true, nil
 	}
-	previous, err := indexSourceDefinition(before)
+	previous, err := IndexSourceDefinition(before)
 	if err != nil {
 		return false, err
 	}
-	current, err := indexSourceDefinition(after)
+	current, err := IndexSourceDefinition(after)
 	if err != nil {
 		return false, err
 	}
 	return !bytes.Equal(previous, current), nil
 }
 
-func indexSourceDefinition(res *interfaces.Resource) (jsontext.Value, error) {
+// IndexSourceDefinition 返回构建数据读取使用的规范化来源定义。
+func IndexSourceDefinition(res *interfaces.Resource) (jsontext.Value, error) {
 	definition := res.LogicalViewDefinition
 	var bindings any
 	if res.Category == interfaces.ResourceCategoryAPI {
