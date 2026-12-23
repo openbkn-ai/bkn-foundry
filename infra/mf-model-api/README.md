@@ -37,6 +37,11 @@ Rules:
   is always 200 and errors can only be expressed by error frames.
 - **Retry transient errors first.** Upstream 429/502/503/504 use backoff retries through `sleep_before_retry`;
   report the error only after retries are exhausted. 4xx parameter errors are not retried.
+- **Adapt to upstreams that refuse what the gateway adds.** `OtherClient` always sends `top_k`, the two penalties,
+  and, when a caller sets the thinking mode, `thinking`. When a 400/422 names one of them as unknown, the request is
+  resent without it; a penalty other than 0 is never dropped. When Gemini reports a missing `thought_signature`,
+  tool calls without one get Google's placeholder value. What worked is remembered per upstream URL and model until
+  the process restarts.
 
 The compatibility surface also covers the framework layer. Request bodies rejected by pydantic use FastAPI's
 `RequestValidationError` handler and are converted by path into OpenAI error bodies in `_is_openai_compat` inside
