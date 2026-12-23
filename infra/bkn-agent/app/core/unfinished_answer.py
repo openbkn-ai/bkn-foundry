@@ -18,7 +18,9 @@ import logging
 import re
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
+
+from app.core.turn_messages import internal_instruction
 from langchain_core.messages.ai import add_usage
 
 logger = logging.getLogger(__name__)
@@ -193,6 +195,6 @@ class UnfinishedAnswer(AgentMiddleware):
             said = _without_markup(_without_invalid_calls(last))
             echo = [said] if _text(said.content) else []
             response = await handler(
-                request.override(messages=[*request.messages, *echo, HumanMessage(ask)])
+                request.override(messages=[*request.messages, *echo, internal_instruction(ask)])
             )
         return _counted(response, spent)

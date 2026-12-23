@@ -19,7 +19,7 @@ content.
 import math
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import HumanMessage
+from app.core.turn_messages import internal_instruction
 
 # The note starts once this share of the budget is left, and no later than at
 # LOW_MIN calls left.
@@ -89,7 +89,7 @@ class ToolBudgetNotice(AgentMiddleware):
         note = budget_note(self.max_tool_calls, used)
         if note is None:
             return request
-        return request.override(messages=[*request.messages, HumanMessage(content=note)])
+        return request.override(messages=[*request.messages, internal_instruction(note)])
 
     def wrap_model_call(self, request, handler):
         return handler(self._request(request))
