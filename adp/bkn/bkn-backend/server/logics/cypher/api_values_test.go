@@ -243,3 +243,29 @@ func TestBindJoinNamesAListAnAPIResourceDoesNotTake(t *testing.T) {
 		t.Errorf("err = %v, want the refusal as it came", err)
 	}
 }
+
+// A read refused for another reason keeps that reason, though a condition on
+// the table carries a list longer than an API takes.
+func TestBindJoinDoesNotBlameALongListForAnotherRefusal(t *testing.T) {
+	query := "MATCH (o:Order) WHERE NOT o.id IN [" + numbers(1, 11) + "] RETURN o.id AS o"
+	for name, facts := range map[string]sourceFacts{
+		"known API":         {api: map[string]apiSource{"res_order": {pageLimit: 20}}},
+		"definition hidden": {unknown: map[string]bool{"res_order": true}},
+	} {
+		for _, refusal := range []*interfaces.VegaResourceQueryParameterError{
+			{PublicDetails: "invalid date", Kind: interfaces.DependencyInvalidTemporalFormat},
+			{PublicDetails: "API field \"f_id\" is not filterable"},
+		} {
+			plan, schema := compileBindJoin(t, query, nil)
+			read := func(context.Context, string, *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+				return nil, refusal
+			}
+			_, _, err := runBindJoin(context.Background(), plan, schema.withSources(facts), read, nil,
+				defaultBindJoinLimits, interfaces.CYPHER_DEFAULT_LIMIT)
+			var tooMany *TooManyValuesError
+			if !errors.Is(err, refusal) || errors.As(err, &tooMany) {
+				t.Errorf("%s, %s: err = %v, want the refusal as it came", name, refusal.PublicDetails, err)
+			}
+		}
+	}
+}

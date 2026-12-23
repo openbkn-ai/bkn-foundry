@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 )
 
 // vega-backend takes at most apiListValues values in one list of a condition on
@@ -222,9 +225,26 @@ func (e *bindJoinExecutor) mergeParts(table int, parts [][]map[string]any) []map
 	return rows
 }
 
-// explainLongList names the list behind a refusal when a condition on the
-// table still carries one longer than an API takes.
+// Vega's refusal of a list's length. Like its refusals of a page size it has no
+// code of its own, so it is told by its text, around the field it names.
+const (
+	listRefusedStart = "API collection filter on field "
+	listRefusedEnd   = " requires one to 10 values"
+)
+
+func listLengthRefused(err error) bool {
+	var parameterErr *interfaces.VegaResourceQueryParameterError
+	return errors.As(err, &parameterErr) && strings.HasPrefix(parameterErr.PublicDetails, listRefusedStart) &&
+		strings.HasSuffix(parameterErr.PublicDetails, listRefusedEnd)
+}
+
+// explainLongList names the list behind a refusal of a list's length. A read
+// refused for anything else is reported as it came, even when a condition on
+// the table carries a long list: shortening it would not help.
 func (e *bindJoinExecutor) explainLongList(table int, err error) error {
+	if !listLengthRefused(err) {
+		return err
+	}
 	for _, filter := range e.filters[table] {
 		if filter.condition == nil || filter.condition["operation"] == "in" {
 			// An IN on its own was split.
