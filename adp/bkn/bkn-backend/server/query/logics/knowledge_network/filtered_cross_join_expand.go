@@ -78,6 +78,7 @@ func (kns *knowledgeNetworkService) expandFilteredCrossJoin(ctx context.Context,
 		KNID:         query.KNID,
 		Branch:       query.Branch,
 		ObjectTypeID: nextObjectTypeID,
+		FollowPages:  true,
 		PageQuery: interfaces.PageQuery{
 			NeedTotal: false,
 			Limit:     maxQ,

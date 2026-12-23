@@ -107,6 +107,7 @@ func (kns *knowledgeNetworkService) SearchSubgraph(ctx context.Context,
 		ActualCondition: query.ActualCondition,
 		PageQuery:       query.PageQuery,
 		PagingMode:      new(interfaces.ResourceDataPagingModeSingle),
+		FollowPages:     true,
 		KNID:            query.KNID,
 		Branch:          query.Branch,
 		ObjectTypeID:    query.SourceObjecTypeId,
@@ -256,6 +257,7 @@ func (kns *knowledgeNetworkService) buildObjectSubgraphByTypePaths(
 		ActualCondition: path.ObjectTypes[0].ActualCondition,
 		PageQuery:       path.ObjectTypes[0].PageQuery,
 		PagingMode:      new(interfaces.ResourceDataPagingModeSingle),
+		FollowPages:     true,
 		KNID:            query.KNID,
 		Branch:          query.Branch,
 		ObjectTypeID:    path.Edges[0].SourceObjectTypeId,
@@ -775,6 +777,9 @@ func (kns *knowledgeNetworkService) getNextObjectsInStep(ctx context.Context,
 		isForward = false
 	}
 
+	if step == nil {
+		step = &stepTargetFilter{}
+	}
 	result := make(map[string]interfaces.Objects)
 
 	if edge.RelationType.Type == interfaces.RELATION_TYPE_FILTERED_CROSS_JOIN {
@@ -815,7 +820,7 @@ func (kns *knowledgeNetworkService) getNextObjectsInStep(ctx context.Context,
 		return nil, nil
 	}
 
-	nextObjects, err := kns.ots.GetObjectsByObjectTypeID(ctx, nextObjectsQuery(query, nextObjectTypeID, objectType, conditions))
+	nextObjects, err := kns.readNextObjects(ctx, query, nextObjectTypeID, objectType, conditions, &step.next)
 	if err != nil {
 		return nil, err
 	}
@@ -836,6 +841,7 @@ func nextObjectsQuery(query *interfaces.SubGraphQueryBaseOnSource, nextObjectTyp
 		KNID:         query.KNID,
 		Branch:       query.Branch,
 		ObjectTypeID: nextObjectTypeID,
+		FollowPages:  true,
 		CommonQueryParameters: interfaces.CommonQueryParameters{
 			IncludeTypeInfo:    true,
 			IncludeLogicParams: query.IncludeLogicParams,
@@ -865,12 +871,15 @@ func nextObjectsQuery(query *interfaces.SubGraphQueryBaseOnSource, nextObjectTyp
 	return nextObjectQuery
 }
 
-// stepTargetFilter memoizes pushdownTargetFilter for one path step. Its inputs
-// do not depend on the batch, so the step's batches resolve it once.
+// stepTargetFilter memoizes pushdownTargetFilter for one path step, and how the
+// step reads its resources by relation keys. Neither depends on the batch, so
+// the step's batches resolve them once.
 type stepTargetFilter struct {
 	resolved  bool
 	filter    *cond.CondCfg
 	noTargets bool
+	next      keySource // the next object type
+	backing   keySource // the backing resource of an indirect relation
 }
 
 // maxPushdownTargets bounds the next-layer objects resolved up front to narrow
@@ -895,15 +904,12 @@ func (kns *knowledgeNetworkService) getNextObjectsByIndirectRelation(ctx context
 	if err := requireRelationBacking(ctx, edge, mappingRules); err != nil {
 		return nil, err
 	}
-	if step == nil {
-		step = &stepTargetFilter{}
-	}
 	if !step.resolved {
 		filter, noTargets, err := kns.pushdownTargetFilter(ctx, query, objectType, nextObjectTypeID, mappingRules, isForward)
 		if err != nil {
 			return nil, err
 		}
-		*step = stepTargetFilter{resolved: true, filter: filter, noTargets: noTargets}
+		step.resolved, step.filter, step.noTargets = true, filter, noTargets
 	}
 	if step.noTargets {
 		return nil, nil
@@ -913,7 +919,7 @@ func (kns *knowledgeNetworkService) getNextObjectsByIndirectRelation(ctx context
 	result := make(map[string]interfaces.Objects)
 	limit := nextObjectsQuery(query, nextObjectTypeID, objectType, nil).Limit
 	found := make(map[string]struct{})
-	err := kns.scanBackingRows(ctx, query, edge, batch, mappingRules, isForward, targetFilter,
+	err := kns.scanBackingRows(ctx, query, edge, batch, mappingRules, isForward, targetFilter, &step.backing,
 		func(page map[string][]map[string]any) (bool, error) {
 			conditions, viewDataMap := indirectNextObjectConditions(batch, page, farMappingRules(mappingRules, isForward), isForward)
 			if len(conditions) == 0 {
@@ -921,7 +927,7 @@ func (kns *knowledgeNetworkService) getNextObjectsByIndirectRelation(ctx context
 			}
 			// Every page asks for the full limit: objects found on earlier pages
 			// may come back first, and relations to them still count.
-			nextObjects, err := kns.ots.GetObjectsByObjectTypeID(ctx, nextObjectsQuery(query, nextObjectTypeID, objectType, conditions))
+			nextObjects, err := kns.readNextObjects(ctx, query, nextObjectTypeID, objectType, conditions, &step.next)
 			if err != nil {
 				return false, err
 			}
@@ -987,6 +993,7 @@ func (kns *knowledgeNetworkService) pushdownTargetFilter(ctx context.Context,
 		Branch:          query.Branch,
 		ObjectTypeID:    nextObjectTypeID,
 		ActualCondition: objectType.ActualCondition,
+		FollowPages:     true,
 		PageQuery:       interfaces.PageQuery{Limit: maxPushdownTargets + 1, Sort: objectType.Sort},
 		CommonQueryParameters: interfaces.CommonQueryParameters{
 			IgnoreLocalIndex: query.IgnoreLocalIndex,
@@ -1333,7 +1340,7 @@ func (kns *knowledgeNetworkService) collectBackingRows(ctx context.Context,
 	mappingRules *interfaces.InDirectMapping, isForward bool,
 	targetFilter *cond.CondCfg) (map[string][]map[string]any, error) {
 	result := make(map[string][]map[string]any)
-	err := kns.scanBackingRows(ctx, query, edge, currentLevelObjects, mappingRules, isForward, targetFilter,
+	err := kns.scanBackingRows(ctx, query, edge, currentLevelObjects, mappingRules, isForward, targetFilter, &keySource{},
 		func(page map[string][]map[string]any) (bool, error) {
 			for objectID, rows := range page {
 				result[objectID] = append(result[objectID], rows...)
@@ -1349,13 +1356,14 @@ func (kns *knowledgeNetworkService) collectBackingRows(ctx context.Context,
 // scanBackingRows reads the backing rows of currentLevelObjects page by page
 // and hands each page, grouped by current object, to visit until visit returns
 // false or the rows run out. targetFilter, when set, narrows the rows on the
-// far side of the relation.
+// far side of the relation. source carries how the backing resource is read by
+// keys from one call to the next.
 func (kns *knowledgeNetworkService) scanBackingRows(ctx context.Context,
 	query *interfaces.SubGraphQueryBaseOnSource,
 	edge *interfaces.TypeEdge,
 	currentLevelObjects []interfaces.LevelObject,
 	mappingRules *interfaces.InDirectMapping, isForward bool,
-	targetFilter *cond.CondCfg,
+	targetFilter *cond.CondCfg, source *keySource,
 	visit func(page map[string][]map[string]any) (bool, error)) error {
 
 	if mappingRules.BackingDataSource == nil ||
@@ -1455,30 +1463,78 @@ func (kns *knowledgeNetworkService) scanBackingRows(ctx context.Context,
 		} else {
 			filters = groupConditions(cond.OperationOr, batchConditions)
 		}
-		if targetFilter != nil {
-			filters = groupConditions(cond.OperationAnd, []*cond.CondCfg{filters, targetFilter})
-		}
-
-		params := interfaces.ResourceDataQueryParams{
-			IgnoreLocalIndex: &query.IgnoreLocalIndex,
-			Sort:             backingSort,
-			FilterCondition:  logics.CondCfgToFilterMap(filters),
-		}
 		stopped := false
 		var visitErr error
-		err := logics.ScanResourceData(ctx, kns.vba, mappingRules.BackingDataSource.ID, params,
-			func(rows []map[string]any) (bool, error) {
-				rowsRead += len(rows)
-				if rowsRead > maxIndirectBackingRows {
-					return false, tooManyRows
+		visitRows := func(rows []map[string]any) (bool, error) {
+			page := make(map[string][]map[string]any)
+			kns.mapViewDataToObjects(rows, batchConditions, objectMapping, mappingRules, isForward, page)
+			more, err := visit(page)
+			stopped, visitErr = !more, err
+			return more, err
+		}
+		// read hands each page of rows matching filter to consume.
+		read := func(filter *cond.CondCfg, consume func(rows []map[string]any) (bool, error)) error {
+			params := interfaces.ResourceDataQueryParams{
+				IgnoreLocalIndex: &query.IgnoreLocalIndex,
+				Sort:             backingSort,
+			}
+			if filter != nil {
+				params.FilterCondition = logics.CondCfgToFilterMap(filter)
+			}
+			return logics.ScanResourceData(ctx, kns.vba, mappingRules.BackingDataSource.ID, params,
+				func(rows []map[string]any) (bool, error) {
+					rowsRead += len(rows)
+					if rowsRead > maxIndirectBackingRows {
+						return false, tooManyRows
+					}
+					logger.Debugf("relation [%s] from resource [%s] rows [%d]", edge.RelationType.RTName, mappingRules.BackingDataSource.ID, len(rows))
+					return consume(rows)
+				})
+		}
+
+		var err error
+		if source.access == keyPushed {
+			pushed := filters
+			if targetFilter != nil {
+				pushed = groupConditions(cond.OperationAnd, []*cond.CondCfg{filters, targetFilter})
+			}
+			err = read(pushed, visitRows)
+			if visitErr == nil && rowsRead == 0 && isRefusedCondition(err) {
+				source.access = kns.resourceKeyAccess(ctx, mappingRules.BackingDataSource.ID, filters, targetFilter,
+					func(field string) string { return field })
+			}
+		}
+		// The target filter only narrows the read, so these reads leave it out.
+		switch source.access {
+		case keyChunked, keySingle:
+			readParts := func() {
+				for _, part := range splitKeys(filters, source.access) {
+					if err = read(part, visitRows); err != nil || stopped {
+						return
+					}
 				}
-				logger.Debugf("relation [%s] from resource [%s] rows [%d]", edge.RelationType.RTName, mappingRules.BackingDataSource.ID, len(rows))
-				page := make(map[string][]map[string]any)
-				kns.mapViewDataToObjects(rows, batchConditions, objectMapping, mappingRules, isForward, page)
-				more, err := visit(page)
-				stopped, visitErr = !more, err
-				return more, err
-			})
+			}
+			readParts()
+			if source.access == keyChunked && visitErr == nil && rowsRead == 0 && isRefusedCondition(err) {
+				source.access = keySingle
+				readParts()
+			}
+		case keyMatched:
+			err = nil
+			if !source.loaded {
+				var all []map[string]any
+				err = read(nil, func(rows []map[string]any) (bool, error) {
+					all = append(all, rows...)
+					return true, nil
+				})
+				if err == nil {
+					source.rows, source.loaded = all, true
+				}
+			}
+			if err == nil {
+				_, _ = visitRows(source.rows)
+			}
+		}
 		if visitErr != nil {
 			return visitErr
 		}
@@ -1511,6 +1567,12 @@ func (kns *knowledgeNetworkService) scanBackingRows(ctx context.Context,
 	}
 
 	return nil
+}
+
+// isRefusedCondition reports Vega refusing a backing read as invalid.
+func isRefusedCondition(err error) bool {
+	downstream, ok := interfaces.AsVegaDownstreamError(err)
+	return ok && downstream.StatusCode == http.StatusBadRequest
 }
 
 // backingFields returns the backing-resource fields of mapping rules. near
@@ -1730,6 +1792,7 @@ func (kns *knowledgeNetworkService) processInputObjects(ctx context.Context,
 		// Queryobject data.
 		objectQuery := &interfaces.ObjectQueryBaseOnObjectType{
 			ActualCondition: ukCond,
+			FollowPages:     true,
 			PageQuery: interfaces.PageQuery{
 				Limit:     interfaces.MAX_LIMIT,
 				NeedTotal: false,
@@ -1961,7 +2024,7 @@ func (kns *knowledgeNetworkService) matchIndirectRelations(ctx context.Context,
 			IncludeLogicParams: query.IncludeLogicParams,
 			IgnoreLocalIndex:   query.IgnoreLocalIndex,
 		},
-	}, edge, sourceObjects, mappingRules, true, targetFilter, func(page map[string][]map[string]any) (bool, error) {
+	}, edge, sourceObjects, mappingRules, true, targetFilter, &keySource{}, func(page map[string][]map[string]any) (bool, error) {
 		for objectID, rows := range page {
 			sourceIndex := sourceIndexes[objectID]
 			for key := range logics.IndexIndirectViewData(sourceObjects[sourceIndex].ObjectData, mappingRules, true, rows) {

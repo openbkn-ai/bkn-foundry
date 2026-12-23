@@ -52,6 +52,10 @@ type ObjectQueryBaseOnObjectType struct {
 	// returned to API clients.
 	EffectiveRowFilterDigest string `json:"-"`
 	RowFilterNoResults       bool   `json:"-"`
+	// FollowPages fills Limit from several pages when an HTTP API resource
+	// refuses it as one page. Internal reads, whose limit is not a page size the
+	// caller chose, set it; a public object query reports the refusal instead.
+	FollowPages bool `json:"-"`
 	CommonQueryParameters
 
 	// Compatibility fields for validating identities and property sets in property queries.
