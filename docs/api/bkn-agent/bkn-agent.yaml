@@ -1572,6 +1572,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /api/bkn-agent/v1/projects/{project_id}/conversations/{conversation_id}/threads:
+    delete:
+      tags:
+      - BknAgent
+      summary: Delete Project Conversation Threads
+      description: Delete all authorized project assistant conversation threads and checkpoints, including interrupted turns. Retain execution records; repeat deletion is safe.
+      operationId: delete_project_conversation_threads_api_bkn_agent_v1_projects__project_id__conversations__conversation_id__threads_delete
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Successful Response
+        4XX:
+          description: Platform error envelope (401 identity / 403 authorization / 404 not found / 409 busy).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/bkn-agent/v1/export:
     post:
       tags:
@@ -2490,12 +2517,21 @@ components:
             type: 'null'
         required:
         - kn_id
-      - not:
-          required:
-          - kn_id
-        properties:
+      - properties:
           project_id:
             type: string
+          kn_id:
+            type: 'null'
+          purpose:
+            type: 'null'
+          canvas:
+            type: 'null'
+          workshop_task:
+            type: 'null'
+          kn_version:
+            type: 'null'
+          draft_revision:
+            type: 'null'
         required:
         - project_id
       properties:
@@ -2515,6 +2551,18 @@ components:
             pattern: ^[0-9A-Za-z_.-]+$
           - type: 'null'
           title: Project Id
+        purpose:
+          anyOf:
+          - const: eval_root_cause
+            type: string
+          - type: 'null'
+          title: Purpose
+        workshop_task:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Workshop Task
         canvas:
           anyOf:
           - additionalProperties: true
