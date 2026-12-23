@@ -1231,6 +1231,16 @@ class BaiduClient:
                 return
 
 
+# Fields this gateway sends to every upstream although some, such as Gemini, refuse unknown ones.
+_OPTIONAL_FIELDS = ("top_k", "frequency_penalty", "presence_penalty", "thinking")
+_FIELD_REFUSAL = re.compile(r"unknown|unrecogni[sz]ed|unsupported|not support|not permitted|cannot find", re.I)
+# Google's documented value for a tool call whose real signature the client did not send back.
+_SIGNATURE_PLACEHOLDER = "skip_thought_signature_validator"
+# What each upstream (api_url, api_model) was found to need: optional fields to leave out, or
+# "thought_signature" to fill in.
+_UPSTREAM_ADAPTATIONS = {}
+
+
 # Generic model client.
 class OtherClient:
     bkn_trace_provider = "other"
@@ -1254,9 +1264,70 @@ class OtherClient:
         self.tool_choice = tool_choice
         self.thinking_mode = thinking_mode if thinking_mode in {"enabled", "disabled"} else ""
 
+    def _request_params(self, messages, stream):
+        params = {
+            "messages": messages,
+            "model": self.api_model,
+            "stream": stream,
+            "top_p": self.top_p,
+            "temperature": self.temperature,
+            "frequency_penalty": self.frequency_penalty,
+            "presence_penalty": self.presence_penalty,
+            "max_tokens": self.max_tokens,
+            "top_k": self.top_k
+        }
+        if stream:
+            params["stream_options"] = {"include_usage": True}
+        if self.response_format != {}:
+            params["response_format"] = self.response_format
+        if self.stop is not None:
+            params["stop"] = self.stop
+        if self.tools is not None:
+            params["tools"] = self.tools
+        if self.tool_choice is not None:
+            params["tool_choice"] = self.tool_choice
+        if self.thinking_mode:
+            params["thinking"] = {"type": self.thinking_mode}
+        self._adapt(params, _UPSTREAM_ADAPTATIONS.get((self.api_url, self.api_model), ()))
+        return params
+
+    @staticmethod
+    def _adapt(params, adaptations):
+        """Apply what the upstream needs; return the adaptations that changed the request."""
+        applied = set()
+        for name in adaptations:
+            if name == "thought_signature":
+                messages = params["messages"] = list(params["messages"])
+                for i, message in enumerate(messages):
+                    calls = message.get("tool_calls")
+                    # Only the first of parallel calls carries a signature.
+                    if calls and not any(call.get("extra_content") for call in calls):
+                        signed = {**calls[0], "extra_content": {"google": {name: _SIGNATURE_PLACEHOLDER}}}
+                        messages[i] = {**message, "tool_calls": [signed, *calls[1:]]}
+                        applied.add(name)
+            # A penalty other than 0 is the caller's own choice: the upstream's refusal is reported.
+            elif name in params and not (name.endswith("_penalty") and params[name]):
+                del params[name]
+                applied.add(name)
+        return applied
+
+    def _adapt_to_refusal(self, params, status, body):
+        """Adapt params to an upstream error that names a field; empty when it cannot be adapted."""
+        if status not in (400, 422):
+            return set()
+        named = {"thought_signature"} if "thought_signature" in body else set()
+        if _FIELD_REFUSAL.search(body):
+            named.update(name for name in _OPTIONAL_FIELDS if re.search(rf"\b{name}\b", body))
+        return self._adapt(params, named)
+
+    def _remember(self, adaptations):
+        if adaptations:
+            _UPSTREAM_ADAPTATIONS.setdefault((self.api_url, self.api_model), set()).update(adaptations)
+
     async def chat_completion(self, messages, user_id, func_module):
         start_time = time.perf_counter()
         retry_time = 3
+        params, adaptations = None, set()
         while retry_time > 0:
             retry_time -= 1
             try:
@@ -1265,27 +1336,7 @@ class OtherClient:
                         _platform_stream_error(
                             "ModelFactory.Stream.InvalidMessageRole", "invalid_request_error"),
                         400)
-                params = {
-                    "messages": messages,
-                    "model": self.api_model,
-                    "stream": False,
-                    "top_p": self.top_p,
-                    "temperature": self.temperature,
-                    "frequency_penalty": self.frequency_penalty,
-                    "presence_penalty": self.presence_penalty,
-                    "max_tokens": self.max_tokens,
-                    "top_k": self.top_k
-                }
-                if self.response_format != {}:
-                    params["response_format"] = self.response_format
-                if self.stop is not None:
-                    params["stop"] = self.stop
-                if self.tools is not None:
-                    params["tools"] = self.tools
-                if self.tool_choice is not None:
-                    params["tool_choice"] = self.tool_choice
-                if self.thinking_mode:
-                    params["thinking"] = {"type": self.thinking_mode}
+                params = params or self._request_params(messages, False)
 
                 headers = {
                     "Authorization": f"Bearer {self.api_key}"
@@ -1295,7 +1346,14 @@ class OtherClient:
                     async with session.post(self.api_url, json=params, headers=headers) as resp:
                         res = await resp.text()
                         result = json.loads(res)
+                        refused = self._adapt_to_refusal(params, resp.status, res)
+                        if refused:
+                            # The resend differs from the refused request, so it is not a retry.
+                            adaptations |= refused
+                            retry_time += 1
+                            continue
                         if resp.status == 200:
+                            self._remember(adaptations)
                             if self.model_type == "rlm" and not result["choices"][0]["message"].get("reasoning_content",
                                                                                                     None):
                                 # Extract the thinking tag.
@@ -1381,6 +1439,7 @@ class OtherClient:
 
     async def chat_completion_stream_openai(self, messages, user_id, return_info, model_data, func_module):
         retry_time = 3
+        params, adaptations = None, set()
         while retry_time > 0:
             retry_time -= 1
             start_time = time.perf_counter()
@@ -1392,32 +1451,10 @@ class OtherClient:
                         "ModelFactory.Stream.InvalidMessageRole", "invalid_request_error"))
                     return
                 token_len = 0
-                params = {
-                    "messages": messages,
-                    "model": self.api_model,
-                    "stream": True,
-                    "top_p": self.top_p,
-                    "temperature": self.temperature,
-                    "frequency_penalty": self.frequency_penalty,
-                    "presence_penalty": self.presence_penalty,
-                    "max_tokens": self.max_tokens,
-                    "top_k": self.top_k,
-                    "stream_options": {"include_usage": True}
-                }
-                if self.response_format != {}:
-                    params["response_format"] = self.response_format
-                if self.stop is not None:
-                    params["stop"] = self.stop
-                if self.tools is not None:
-                    params["tools"] = self.tools
-                if self.tool_choice is not None:
-                    params["tool_choice"] = self.tool_choice
-                if self.thinking_mode:
-                    params["thinking"] = {"type": self.thinking_mode}
-
                 for i in range(0, len(messages)):
                     if messages[i]["content"] == "":
                         messages[i]["content"] = " "
+                params = params or self._request_params(messages, True)
                 headers = {
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json"
@@ -1438,6 +1475,12 @@ class OtherClient:
                                 f"headers={log_redact.safe_headers(headers)},"
                                 f"api_url={log_redact.safe_url(self.api_url)},"
                                 f"request={log_redact.request_digest(params)}")
+                            refused = self._adapt_to_refusal(params, response.status, info)
+                            if refused:
+                                # The resend differs from the refused request, so it is not a retry.
+                                adaptations |= refused
+                                retry_time += 1
+                                continue
                             if openai_error.is_retryable(response.status) and retry_time > 0:
                                 StandLogger.warn(
                                     f"upstream {response.status} retryable, "
@@ -1452,6 +1495,7 @@ class OtherClient:
                             yield openai_error.error_frame(
                                 openai_error.from_upstream(info, response.status))
                             return
+                        self._remember(adaptations)
                         ans = ""
                         think_str = ""
                         rlm_type = ""

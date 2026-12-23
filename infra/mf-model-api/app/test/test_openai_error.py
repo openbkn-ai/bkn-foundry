@@ -81,6 +81,14 @@ class TestFromUpstream:
         body = openai_error.from_upstream({"detail": "boom"}, 500)
         assert body["error"]["message"] == "boom"
 
+    @pytest.mark.parametrize("decoded", [False, True])
+    def test_object_in_a_one_item_list(self, decoded):
+        """Gemini's OpenAI-compatible endpoint wraps its error object in a list."""
+        payload = [{"error": {"code": 429, "message": "Quota exceeded.", "status": "RESOURCE_EXHAUSTED"}}]
+        body = openai_error.from_upstream(payload if decoded else json.dumps(payload), 429)
+        assert body["error"]["message"] == "Quota exceeded."
+        assert body["error"]["type"] == "rate_limit_exceeded"
+
     def test_shape_is_complete(self):
         """Test test shape is complete."""
         body = openai_error.from_upstream(UPSTREAM_FLAT, 429)

@@ -1,7 +1,8 @@
 """Tests for test_llm_error_contract."""
 import asyncio
+import copy
 import json
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import DEFAULT, AsyncMock, Mock, patch
 
 import pytest
 
@@ -247,6 +248,134 @@ class TestStreamErrorFrame:
         assert session.post.call_count == 1
         assert sleeper.await_count == 0
         assert json.loads(chunks[-1])["error"]["message"] == "bad model"
+
+
+GEMINI_REFUSAL = json.dumps([{"error": {
+    "code": 400, "status": "INVALID_ARGUMENT",
+    "message": 'Invalid JSON payload received. Unknown name "top_k": Cannot find field.\n'
+               'Invalid JSON payload received. Unknown name "frequency_penalty": Cannot find field.\n'
+               'Invalid JSON payload received. Unknown name "thinking": Cannot find field.'}}])
+GEMINI_UNSIGNED_CALL = json.dumps([{"error": {
+    "code": 400, "status": "INVALID_ARGUMENT",
+    "message": "Function call is missing a thought_signature in functionCall parts. Please refer to "
+               "https://aistudio.google.com/docs/thought-signatures for more details."}}])
+OK_BODY = json.dumps({
+    "choices": [{"message": {"content": "OK"}}],
+    "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}})
+
+
+@pytest.mark.parametrize("stream", [False, True])
+class TestRefusedGatewayFields:
+    """Upstreams such as Gemini refuse fields that this gateway adds to every request."""
+
+    @pytest.fixture(autouse=True)
+    def audit(self):
+        llm_utils._UPSTREAM_ADAPTATIONS.clear()
+        with patch.object(llm_utils, 'add_llm_model_call_log', new_callable=AsyncMock) as audit:
+            yield audit
+        llm_utils._UPSTREAM_ADAPTATIONS.clear()
+
+    @staticmethod
+    async def _call(stream, replies, messages=None, **attributes):
+        """Send one request; return the request bodies, and the error message or None."""
+        client = _other_client()
+        client.top_k, client.thinking_mode = 1, "disabled"
+        for name, value in attributes.items():
+            setattr(client, name, value)
+        responses = []
+        for status, body in replies:
+            session_cm, _ = _mock_session(status, body)
+            response = session_cm.__aenter__.return_value.post.return_value.__aenter__.return_value
+            response.content = TestOtherClientStreamCompletion.chunks(
+                [TestOtherClientStreamCompletion.completion(), '[DONE]'])
+            responses.append(response)
+        session_cm, session = _mock_session(200, "")
+        session.post.return_value.__aenter__.side_effect = responses
+        sent = []
+
+        def record(*_, **kwargs):
+            sent.append(copy.deepcopy(kwargs["json"]))
+            return DEFAULT
+
+        session.post.side_effect = record
+        messages = messages or [{"role": "user", "content": "hi"}]
+        with patch.object(llm_utils.aiohttp, 'ClientSession', return_value=session_cm):
+            if stream:
+                last = (await _collect(client.chat_completion_stream_openai(
+                    messages, "user1", True, {}, "test")))[-1]
+                result = {} if last == "[DONE]" else json.loads(last)
+            else:
+                result = await client.chat_completion(messages, "user1", "test")
+        return sent, result.get("error", {}).get("message")
+
+    @pytest.mark.asyncio
+    async def test_resends_without_the_named_fields_and_remembers_them(self, stream, audit):
+        sent, error = await self._call(stream, [(400, GEMINI_REFUSAL), (200, OK_BODY)])
+
+        assert error is None
+        assert {"top_k", "frequency_penalty", "presence_penalty", "thinking"} <= sent[0].keys()
+        assert sent[0].keys() - sent[1].keys() == {"top_k", "frequency_penalty", "thinking"}
+        audit.assert_awaited_once()
+        assert audit.await_args.args[0].status == "success"
+
+        again, error = await self._call(stream, [(200, OK_BODY)])
+        assert error is None
+        assert again == sent[1:]
+        other, _ = await self._call(stream, [(200, OK_BODY)], api_model="another-model")
+        assert "top_k" in other[0]
+
+    @pytest.mark.asyncio
+    async def test_a_penalty_the_caller_set_is_never_dropped(self, stream, audit):
+        await self._call(stream, [(400, GEMINI_REFUSAL), (200, OK_BODY)])
+        sent, error = await self._call(stream, [(400, GEMINI_REFUSAL)], frequency_penalty=0.5)
+
+        assert len(sent) == 1
+        assert sent[0]["frequency_penalty"] == 0.5
+        assert 'Unknown name "frequency_penalty"' in error
+        audit.assert_awaited()
+        assert audit.await_args.args[0].status == "failed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status,message", [
+        (400, "The `reasoning_content` in the thinking mode must be passed back to the API."),
+        (400, "bad model"),
+        (401, "Unsupported key: top_k"),
+    ])
+    async def test_other_errors_are_not_resent(self, stream, status, message, audit):
+        sent, error = await self._call(stream, [(status, json.dumps({"error": {"message": message}}))])
+
+        assert len(sent) == 1
+        assert error == message
+
+    @pytest.mark.asyncio
+    async def test_a_resend_that_fails_is_reported_and_not_remembered(self, stream, audit):
+        sent, error = await self._call(
+            stream, [(400, GEMINI_REFUSAL), (400, '{"error":{"message":"bad model"}}')])
+
+        assert len(sent) == 2
+        assert error == "bad model"
+        audit.assert_awaited_once()
+        assert not llm_utils._UPSTREAM_ADAPTATIONS
+
+    @pytest.mark.asyncio
+    async def test_fills_the_signature_a_client_did_not_send_back(self, stream, audit):
+        signed = {"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"},
+                  "extra_content": {"google": {"thought_signature": "real"}}}
+        unsigned = {"id": "b", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+        messages = [{"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "", "tool_calls": [signed]},
+                    {"role": "tool", "tool_call_id": "a", "content": "1"},
+                    {"role": "assistant", "content": "", "tool_calls": [unsigned]},
+                    {"role": "tool", "tool_call_id": "b", "content": "2"}]
+        sent, error = await self._call(
+            stream, [(400, GEMINI_UNSIGNED_CALL), (200, OK_BODY)], messages)
+
+        assert error is None
+        calls = [m["tool_calls"][0] for m in sent[1]["messages"] if "tool_calls" in m]
+        assert calls[0] == signed
+        assert calls[1]["extra_content"]["google"]["thought_signature"] == \
+            "skip_thought_signature_validator"
+        assert "extra_content" not in unsigned
 
 
 class TestControllerResponses:
