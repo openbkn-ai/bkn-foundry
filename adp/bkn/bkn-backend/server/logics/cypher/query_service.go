@@ -1378,6 +1378,17 @@ func executionError(ctx context.Context, err error) error {
 		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, berrors.BknBackend_Cypher_QueryFailed).
 			WithErrorDetails(localizedText).WithMetadata(map[string]any{"reason": pagingRejectedReason})
 	}
+	var tooManyValues *TooManyValuesError
+	if errors.As(err, &tooManyValues) {
+		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx),
+			"BknBackend.Cypher.InvalidParameter.Detail.TooManyValues",
+			map[string]any{"objectType": tooManyValues.ObjectType, "property": tooManyValues.Property, "limit": tooManyValues.Limit})
+		if renderErr != nil {
+			logger.Errorf("localized message rendering failed: %v", renderErr)
+		}
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidParameter).
+			WithErrorDetails(localizedText)
+	}
 	statementErr := statementRejection(err)
 	var resourceErr *interfaces.VegaResourceQueryParameterError
 	if (statementErr != nil && statementErr.Kind == interfaces.DependencyInvalidTemporalFormat) ||

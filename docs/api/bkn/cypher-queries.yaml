@@ -387,7 +387,11 @@ components:
             conditions and matched on the key after the read. An HTTP API resource is read in
             the pages its paging rule allows, or all at once without one; as an API does not
             sort on request, ORDER BY reads every matching row and sorts them after the read,
-            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in. A resource
+            and LIMIT without ORDER BY stops reading once SKIP + LIMIT rows are in. It also takes
+            at most 10 values in one list, or a single one, so join keys and an IN that stands on
+            its own or beside AND are read in several requests, at most 100 per node; a list that
+            would need more is left out of the requests and matched after the read. A NOT IN, or
+            an IN under OR, with more than 10 values is refused with 400 naming the property. A resource
             whose data the caller may query but whose definition it may not view (view_detail)
             could be an API resource, so ORDER BY over it is applied the same way.
 
