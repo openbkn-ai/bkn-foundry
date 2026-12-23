@@ -10,11 +10,14 @@ import (
 	"encoding/json"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestEncodeBatch(t *testing.T) {
@@ -89,7 +92,34 @@ func TestValidateCursor(t *testing.T) {
 	require.NoError(t, ValidateCursor(checkpoint, []string{"signed_id", "unsigned_id", "created_at"}, schema))
 	assert.Equal(t, int64(math.MaxInt64), checkpoint.Cursor[0].Value)
 	assert.Equal(t, uint64(math.MaxUint64), checkpoint.Cursor[1].Value)
-	assert.Equal(t, "2026-08-25T08:00:00Z", checkpoint.Cursor[2].Value)
+	assert.IsType(t, time.Time{}, checkpoint.Cursor[2].Value)
+
+	t.Run("restores date and date-time values in the deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		first := time.Date(2026, time.August, 25, 8, 0, 0, 123456789, location)
+		second := first.Add(time.Nanosecond)
+		keys := []string{"day", "recorded", "observed"}
+		fields := []*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date},
+			{Name: "recorded", Type: interfaces.DataType_Datetime},
+			{Name: "observed", Type: interfaces.DataType_Timestamp},
+		}
+		cursor := []interfaces.KeyValue{
+			{Key: "day", Value: "2026-08-25"},
+			{Key: "recorded", Value: first},
+			{Key: "observed", Value: second},
+		}
+		mark, err := EncodeBatch(cursor)
+		require.NoError(t, err)
+		restored, err := DecodeBatch(mark)
+		require.NoError(t, err)
+		require.NoError(t, ValidateCursor(restored, keys, fields))
+		assert.Equal(t, cursor, restored.Cursor)
+	})
 
 	tests := []struct {
 		name      string

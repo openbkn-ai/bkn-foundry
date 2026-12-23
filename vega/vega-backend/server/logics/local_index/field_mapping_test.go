@@ -288,3 +288,19 @@ func TestBuildFieldMappings(t *testing.T) {
 		assert.ErrorContains(t, err, `generated vector field "content_vector" conflicts with declared field`)
 	})
 }
+
+func TestCursorPrimaryKeyFieldsIncludesTemporalFields(t *testing.T) {
+	keys := []string{"device", "observed"}
+	resource := &interfaces.Resource{
+		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: keys},
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "device", Type: interfaces.DataType_String},
+			{Name: "observed", Type: interfaces.DataType_Date},
+		},
+	}
+	assert.Equal(t, keys, CursorPrimaryKeyFields(resource))
+	for _, dataType := range []string{interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
+		resource.SchemaDefinition[1].Type = dataType
+		assert.Equal(t, keys, CursorPrimaryKeyFields(resource), dataType)
+	}
+}

@@ -162,12 +162,18 @@ paths:
         - `batch` 模式要求 `primary_key_fields` 非空。`incremental` 还要求 `incremental_fields` 非空。
           Table 的 `full` 可省略 `incremental_fields`。未配置时，任务依旧记录主键游标供断点续跑，
           构建期间的源端变更可能遗漏，可通过再次全量刷新补齐。
+          date、datetime 和 timestamp 可以作为单字段或联合主键。日期时间键以部署时区的值保留源精度，
+          查询输出和索引文档仍按毫秒序列化。更换主键后须先执行全量构建。
         - `incremental` 要求 `local_status=available` 的已发布本地索引。`readonly` 的旧索引仍可查询，须全量重建后才能继续增量。
           缺少可写索引、基线为空或基线无效时返回 409 `VegaBackend.BuildTask.IncrementalBaselineUnavailable`，
           应按当前配置执行全量。空表全量提交的有效空游标可以用于增量；后台不从索引恢复基线。
           游标之前的变更和源端删除可能不会反映到索引中。
         - `keys` 要求一个已发布且可写的本地索引以及非空 `keys`。每项是完整主键对象，
           最多接收 100 项，重复主键只计算一次。整数值须保持精确 JSON 整数，字符串值为 1 至 4096 字节。
+          date 使用 YYYY-MM-DD 字符串。datetime 和 timestamp 可传日期时间字符串（最多 9 位小数秒）或 Unix 毫秒整数。
+          无偏移值按部署时区解释，带偏移值按同一时刻换算到部署时区。
+          含亚毫秒精度的主键必须传源端完整的日期时间字符串。查询结果和索引文档只返回毫秒精度，
+          Unix 毫秒整数也只能表示毫秒对齐的键。
           传给其他执行类型的非空或空数组均无效。无效输入返回 400 `VegaBackend.BuildTask.InvalidKeys`。
           不可写的索引返回 409 `VegaBackend.BuildTask.KeysIndexUnavailable`。
           调用方应在源端变更已提交后创建任务。Catalog 须连接到能读到已提交变更的源库。
@@ -496,7 +502,9 @@ components:
             - full
             - keys
         keys:
-          description: 仅在按主键任务详情中返回。每项是去重后保存的完整主键，整数保持为精确的 JSON 整数。
+          description: |
+            仅在按主键任务详情中返回。每项是去重后保存的完整主键。整数字段保持为精确的 JSON 整数，
+            datetime 和 timestamp 以保留精度的 RFC 3339 字符串返回。
           $ref: "#/components/schemas/BuildTaskKeys"
         index_name:
           description: 服务端分配的目标物理索引名。Full 任务为新的 `vega-build-<uuidv7>`；Incremental 任务为创建时快照的 Resource 当前索引名；keys 任务入队时可以为空，执行时填写。

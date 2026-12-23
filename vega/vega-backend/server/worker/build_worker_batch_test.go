@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/build_task"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
@@ -48,15 +50,26 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		for _, kind := range []string{interfaces.DataType_Datetime, interfaces.DataType_Date, interfaces.DataType_Time} {
-			t.Run(kind, func(t *testing.T) {
-				field := &interfaces.Property{Name: "cursor", Type: kind, OriginalType: "timestamp without time zone"}
-				native := time.Date(2026, 10, 19, 14, 30, 0, 123456789, time.UTC)
-				original, err := buildBatchCursorFilter([]string{"cursor"}, []interfaces.KeyValue{{Key: "cursor", Value: native}})
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		instant := time.Date(2026, 10, 19, 14, 30, 0, 123456789, location)
+		for _, tc := range []struct {
+			kind  string
+			value any
+		}{
+			{interfaces.DataType_Date, "2026-10-19"},
+			{interfaces.DataType_Datetime, instant},
+			{interfaces.DataType_Timestamp, instant},
+			{interfaces.DataType_Time, "14:30:00.123456789"},
+		} {
+			t.Run(tc.kind, func(t *testing.T) {
+				field := &interfaces.Property{Name: "cursor", Type: tc.kind, OriginalType: "timestamp without time zone"}
+				keys := []interfaces.KeyValue{{Key: "cursor", Value: tc.value}}
+				original, err := buildBatchCursorFilter([]string{"cursor"}, keys)
 				require.NoError(t, err)
 				before, err := filter_condition.NewFilterCondition(context.Background(), original, map[string]*interfaces.Property{"cursor": field})
 				require.NoError(t, err)
-				mark, err := sync_checkpoint.EncodeBatch([]interfaces.KeyValue{{Key: "cursor", Value: native}})
+				mark, err := sync_checkpoint.EncodeBatch(keys)
 				require.NoError(t, err)
 				restored, err := sync_checkpoint.DecodeBatch(mark)
 				require.NoError(t, err)
@@ -68,7 +81,7 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 				beforeValue := before.(*filter_condition.OrCond).SubConds[0].(*filter_condition.AndCond).SubConds[0].(*filter_condition.GtCond).Value
 				afterValue := after.(*filter_condition.OrCond).SubConds[0].(*filter_condition.AndCond).SubConds[0].(*filter_condition.GtCond).Value
 				assert.Equal(t, beforeValue, afterValue)
-				assert.Equal(t, native, original.SubConds[0].SubConds[0].Value)
+				assert.Equal(t, tc.value, original.SubConds[0].SubConds[0].Value)
 			})
 		}
 	})
@@ -77,14 +90,16 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
 		connector := &postgresql.PostgresqlConnector{}
 		for _, tc := range []struct {
 			kind, nativeType, sqlType, want string
-			cursor                          time.Time
+			cursor                          any
 		}{
-			{interfaces.DataType_Date, "date", "DATE", "2026-08-13", time.Date(2026, 8, 13, 0, 0, 0, 0, time.UTC)},
-			{interfaces.DataType_Timestamp, "timestamp without time zone", "TIMESTAMP", "2026-08-13T09:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, time.UTC)},
-			{interfaces.DataType_Timestamp, "timestamp with time zone", "TIMESTAMP", "2026-08-13T17:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, time.UTC)},
+			{interfaces.DataType_Date, "date", "DATE", "2026-08-13", "2026-08-13"},
+			{interfaces.DataType_Timestamp, "timestamp without time zone", "TIMESTAMP", "2026-08-13T09:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, location)},
+			{interfaces.DataType_Timestamp, "timestamp with time zone", "", "2026-08-13T17:00:00.123456+08:00", time.Date(2026, 8, 13, 17, 0, 0, 123456000, location)},
 		} {
 			t.Run(tc.nativeType, func(t *testing.T) {
 				fields := []*interfaces.Property{
@@ -100,14 +115,19 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 				require.NoError(t, sync_checkpoint.ValidateCursor(checkpoint, keys, fields))
 				for _, cursor := range [][]interfaces.KeyValue{values, checkpoint.Cursor} {
 					original := cursor[0].Value
-					params, err := buildBatchReadParams(t.Context(), connector, buildKeyFilterSchema(fields, keys), 20, false, nil, nil, keys, cursor)
+					params, err := buildBatchReadParams(t.Context(), buildKeyFilterSchema(fields, keys), 20, false, nil, nil, keys, cursor)
 					require.NoError(t, err)
 					filter, err := connector.ConvertFilterCondition(params.ActualFilterCond, fields, nil)
 					require.NoError(t, err)
 					sql, args, err := postgresql.ToSql(sb.Select(&sb.Column{Name: "id"}).Where(filter))
 					require.NoError(t, err)
-					assert.Contains(t, sql, `"cursor" > CAST($1 AS `+tc.sqlType+`)`)
-					assert.Contains(t, sql, `"cursor" = CAST($2 AS `+tc.sqlType+`)`)
+					after, equal := "$1", "$2"
+					if tc.sqlType != "" {
+						after = "CAST($1 AS " + tc.sqlType + ")"
+						equal = "CAST($2 AS " + tc.sqlType + ")"
+					}
+					assert.Contains(t, sql, `"cursor" > `+after)
+					assert.Contains(t, sql, `"cursor" = `+equal)
 					require.Len(t, args, 3)
 					for _, arg := range args[:2] {
 						if value, ok := arg.(time.Time); ok {
@@ -1235,6 +1255,72 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 	}
 }
 
+func TestTemporalBuildKeysMatchSourceRowsAndCheckpoint(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	loc, err := common.ServerLocation()
+	require.NoError(t, err)
+	first := time.Date(2026, 8, 13, 9, 0, 0, 123456000, loc)
+	second := first.Add(time.Microsecond)
+	const day = "2026-08-13"
+	primary := []string{"day", "created_at"}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "day", OriginalName: "day", OriginalType: "date", Type: interfaces.DataType_Date},
+			{Name: "created_at", OriginalName: "created_at", OriginalType: "timestamp without time zone", Type: interfaces.DataType_Timestamp},
+		},
+		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: primary},
+	}
+	requested, err := build_task.ValidateKeys(resource, []map[string]any{
+		{"day": day, "created_at": "2026-08-13 09:00:00.123456"},
+		{"day": day, "created_at": "2026-08-13T01:00:00.123456Z"},
+		{"day": day, "created_at": "2026-08-13T09:00:00.123457+08:00"},
+	})
+	require.NoError(t, err)
+	require.Len(t, requested, 2)
+	payload, err := jsoncodec.Marshal(requested)
+	require.NoError(t, err)
+	var restored []map[string]any
+	require.NoError(t, jsoncodec.Unmarshal(payload, &restored))
+	requested, err = build_task.ValidateKeys(resource, restored)
+	require.NoError(t, err)
+	fields := buildKeyFilterSchema(resource.SchemaDefinition, primary)
+	params, ids, err := buildKeyReadParams(t.Context(), resource, requested, fields)
+	require.NoError(t, err)
+	require.NotNil(t, params.ActualFilterCond)
+
+	sourceIDs := make([]string, 0, 2)
+	marks := make([]string, 0, 2)
+	for _, value := range []time.Time{first, second} {
+		row := map[string]any{"day": day, "created_at": common.MillisTime{Time: value}}
+		tuple, err := extractKeyValues(primary, row)
+		require.NoError(t, err)
+		id, err := generateDocumentID(tuple)
+		require.NoError(t, err)
+		assert.Contains(t, ids, id)
+		sourceIDs = append(sourceIDs, id)
+		mark, err := sync_checkpoint.EncodeBatch(tuple)
+		require.NoError(t, err)
+		marks = append(marks, mark)
+		checkpoint, err := sync_checkpoint.DecodeBatch(mark)
+		require.NoError(t, err)
+		require.NoError(t, sync_checkpoint.ValidateCursor(checkpoint, primary, resource.SchemaDefinition))
+		resume, err := buildBatchReadParams(t.Context(), fields, 10, false, nil, nil, primary, checkpoint.Cursor)
+		require.NoError(t, err)
+		assert.Equal(t, value, resume.FilterCondCfg.SubConds[1].SubConds[1].Value)
+	}
+	assert.NotEqual(t, sourceIDs[0], sourceIDs[1])
+	assert.NotEqual(t, marks[0], marks[1])
+
+	row := map[string]any{"day": day, "created_at": common.MillisTime{Time: first}}
+	documents, missing, err := prepareKeyIndexChanges(resource, ids, []map[string]any{row})
+	require.NoError(t, err)
+	assert.Contains(t, documents, sourceIDs[0])
+	assert.Equal(t, []string{sourceIDs[1]}, missing)
+}
+
 func TestBatchBuildWorkerKeysFailsWithoutTableReadSession(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tasks := vmock.NewMockBuildTaskService(ctrl)
@@ -1345,6 +1431,8 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	const sourceTimestamp = "2026-10-19T14:31:00.123456789Z"
 	initialTime, err := time.Parse(time.RFC3339Nano, initialTimestamp)
 	require.NoError(t, err)
+	initialTime, err = common.TimeInServerLocation(initialTime)
+	require.NoError(t, err)
 	sourceTime, err := time.Parse(time.RFC3339Nano, sourceTimestamp)
 	require.NoError(t, err)
 	localTime, err := common.TimeInServerLocation(sourceTime)
@@ -1429,13 +1517,14 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 				cursorID += 1000 * step
 			}
 			assert.Equal(t, cursorID, idCondition.Value)
-			cursorTime := initialTime
+			wantTime := initialTime
 			if queryCount == 2 {
-				cursorTime = sourceValue.Time
-				assert.Equal(t, sourceValue.Time, params.FilterCondCfg.SubConds[0].SubConds[0].Value)
-			} else {
-				assert.Equal(t, initialTimestamp, params.FilterCondCfg.SubConds[0].SubConds[0].Value)
+				wantTime = sourceValue.Time
 			}
+			cursorTime, ok := params.FilterCondCfg.SubConds[0].SubConds[0].Value.(time.Time)
+			require.True(t, ok)
+			assert.Equal(t, wantTime, cursorTime)
+			assert.Equal(t, wantTime, params.FilterCondCfg.SubConds[1].SubConds[0].Value)
 			entries := make([]map[string]any, 0, params.Paging.Limit)
 			for i, row := range sourceRows {
 				rowTime := row["ingested_at"].(common.MillisTime).Time
@@ -1931,6 +2020,9 @@ func testFullResourceBuild(t *testing.T) {
 		{"unpaged API", "single", "", true},
 		{"query view", "query", "", true},
 		{"composite view", "composite", "", true},
+		{"time key API duplicate", "api", "duplicate primary key", false},
+		{"time key query duplicate", "query", "duplicate primary key", false},
+		{"time key composite preserves microseconds", "composite", "", true},
 		{"empty view", "empty", "", true},
 		{"duplicate across pages", "api", "duplicate primary key", false},
 		{"decimal notation for integer key", "api", "is not a valid integer", false},
@@ -1948,6 +2040,10 @@ func testFullResourceBuild(t *testing.T) {
 		{"definition changed", "query", "definition has changed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			temporal := strings.HasPrefix(tc.name, "time key ")
+			if temporal && !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+				return
+			}
 			ctrl := gomock.NewController(t)
 			lim, bts := vmock.NewMockLocalIndexManager(ctrl), vmock.NewMockBuildTaskService(ctrl)
 			rs, rds := vmock.NewMockResourceService(ctrl), vmock.NewMockResourceDataService(ctrl)
@@ -1957,6 +2053,9 @@ func testFullResourceBuild(t *testing.T) {
 			r.Enabled = true
 			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "line"}}
 			r.SchemaDefinition = append(r.SchemaDefinition, &interfaces.Property{Name: "line", Type: interfaces.DataType_String})
+			if temporal {
+				r.SchemaDefinition[0].Type = interfaces.DataType_Timestamp
+			}
 			if tc.name == "exponent notation for unsigned integer key" || tc.name == "unsigned integer key at max value" {
 				r.SchemaDefinition[0].Type = interfaces.DataType_UnsignedInteger
 			}
@@ -2046,6 +2145,20 @@ func testFullResourceBuild(t *testing.T) {
 				page.TotalCount = new(int64(0))
 				page.Entries = nil
 			}
+			if temporal {
+				second["line"] = first["line"]
+				secondTime := "2026-08-13T01:00:00.123456Z"
+				if tc.publish {
+					secondTime = "2026-08-13T01:00:00.123457Z"
+				}
+				rows := []map[string]any{first, second}
+				for i, value := range []string{"2026-08-13T09:00:00.123456+08:00", secondTime} {
+					parsed, recognized, err := common.ParseCalendarValue(value)
+					require.NoError(t, err)
+					require.True(t, recognized)
+					rows[i]["id"] = common.MillisTime{Time: parsed.Time}
+				}
+			}
 			var cursor string
 			if tc.kind != "single" && tc.kind != "empty" {
 				cursor = "next"
@@ -2096,10 +2209,21 @@ func testFullResourceBuild(t *testing.T) {
 				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: cursor}}).Return(last, readErr)
 			}
 			var indexed []string
+			var indexedIDs []string
 			if tc.kind != "empty" {
 				lim.EXPECT().IndexDocuments(gomock.Any(), task.IndexName, gomock.Any()).DoAndReturn(func(ctx context.Context, name string, docs []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 					for _, doc := range docs {
 						indexed = append(indexed, doc.Document["line"].(string))
+						if temporal {
+							indexedIDs = append(indexedIDs, doc.ID)
+							rendered, err := jsoncodec.Marshal(doc.Document["id"])
+							require.NoError(t, err)
+							want := `"2026-08-13T09:00:00.123+08:00"`
+							if r.Category == interfaces.ResourceCategoryAPI {
+								want = `"2026-08-13T01:00:00.123Z"`
+							}
+							assert.Equal(t, want, string(rendered))
+						}
 						if tc.name == "unsigned integer key at max value" {
 							assert.Equal(t, uint64(math.MaxUint64), doc.Document["id"])
 						}
@@ -2138,7 +2262,11 @@ func testFullResourceBuild(t *testing.T) {
 			if tc.publish {
 				assert.Equal(t, task.IndexName, r.LocalIndexName)
 				assert.Empty(t, r.SyncMark)
-				if tc.kind != "empty" {
+				if temporal {
+					assert.Equal(t, []string{"a", "a"}, indexed)
+					require.Len(t, indexedIDs, 2)
+					assert.NotEqual(t, indexedIDs[0], indexedIDs[1])
+				} else if tc.kind != "empty" {
 					assert.ElementsMatch(t, []string{"a", "b"}, indexed)
 				}
 				assert.EqualValues(t, len(indexed), total)

@@ -457,6 +457,20 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("allows temporal primary keys", func(t *testing.T) {
+		schema := []*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date},
+			{Name: "created", Type: interfaces.DataType_Datetime},
+			{Name: "updated", Type: interfaces.DataType_Timestamp},
+		}
+		for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
+			resource := &interfaces.Resource{Category: category, SchemaDefinition: schema}
+			for _, fields := range [][]string{{"day"}, {"created"}, {"updated"}, {"day", "created", "updated"}} {
+				require.NoError(t, ValidateIndexConfigKeyFields(t.Context(), resource, &interfaces.ResourceIndexConfig{PrimaryKeyFields: fields}))
+			}
+		}
+	})
+
 	t.Run("rejects primary keys absent from schema", func(t *testing.T) {
 		err := ValidateIndexConfigKeyFields(context.Background(), &interfaces.Resource{SchemaDefinition: schema}, &interfaces.ResourceIndexConfig{
 			PrimaryKeyFields: []string{"missing_id"},

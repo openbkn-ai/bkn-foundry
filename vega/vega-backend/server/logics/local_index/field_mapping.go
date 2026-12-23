@@ -241,27 +241,63 @@ func queryFieldMappings(schema []*interfaces.Property) (map[string]any, error) {
 	return buildFieldMappings(properties, false)
 }
 
-// CursorPrimaryKeyFields returns the complete primary key if its index mapping preserves sortable values.
+// CursorPrimaryKeyFields 返回可参与本地索引游标排序的主键字段。
 func CursorPrimaryKeyFields(resource *interfaces.Resource) []string {
-	if resource.IndexConfig == nil {
-		return nil
+	fields, _ := cursorPrimaryKeySort(resource)
+	return fields
+}
+
+// HasUniqueCursorSort 判断请求排序及补充的主键能否唯一定位本地索引文档。
+func HasUniqueCursorSort(resource *interfaces.Resource, sort []*interfaces.SortField) bool {
+	if cursorSortIncludesDocumentID(resource, sort) {
+		return true
+	}
+	_, unique := cursorPrimaryKeySort(resource)
+	return unique
+}
+
+func cursorSortIncludesDocumentID(resource *interfaces.Resource, sort []*interfaces.SortField) bool {
+	if !slices.ContainsFunc(sort, func(item *interfaces.SortField) bool {
+		return item != nil && item.Field == interfaces.FieldID
+	}) {
+		return false
+	}
+	// schema 声明的同名字段由连接器按业务字段解析。
+	return !slices.ContainsFunc(resource.SchemaDefinition, func(property *interfaces.Property) bool {
+		return property != nil && property.Name == interfaces.FieldID
+	})
+}
+
+func cursorPrimaryKeySort(resource *interfaces.Resource) ([]string, bool) {
+	if resource.IndexConfig == nil || len(resource.IndexConfig.PrimaryKeyFields) == 0 {
+		return nil, false
 	}
 	keys := resource.IndexConfig.PrimaryKeyFields
+	fields := make([]string, 0, len(keys))
+	unique := true
 	for _, key := range keys {
 		i := slices.IndexFunc(resource.SchemaDefinition, func(property *interfaces.Property) bool {
-			return property.Name == key
+			return property != nil && property.Name == key
 		})
 		if i < 0 || !interfaces.IndexConfig_IsPrimaryKeyType(resource.SchemaDefinition[i].Type) {
-			return nil
+			unique = false
+			continue
 		}
-		// Configured keyword features can omit or alter key values in the index.
-		if slices.ContainsFunc(resource.SchemaDefinition[i].Features, func(feature interfaces.PropertyFeature) bool {
+		property := resource.SchemaDefinition[i]
+		// 自定义 keyword 配置可能改变物理字段的排序能力。
+		if slices.ContainsFunc(property.Features, func(feature interfaces.PropertyFeature) bool {
 			return feature.FeatureType == interfaces.PropertyFeatureType_Keyword && len(feature.Config) > 0
 		}) {
-			return nil
+			unique = false
+			continue
+		}
+		fields = append(fields, key)
+		// 毫秒值可以排序，但无法区分同一毫秒内的不同日期时间主键。
+		if property.Type == interfaces.DataType_Datetime || property.Type == interfaces.DataType_Timestamp {
+			unique = false
 		}
 	}
-	return keys
+	return fields, unique
 }
 
 // indexFieldMeta 将最终物理 mapping 转为连接器使用的字段元数据。

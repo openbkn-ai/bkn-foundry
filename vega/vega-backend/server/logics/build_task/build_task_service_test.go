@@ -1320,6 +1320,24 @@ func TestBuildTaskServiceCreate(t *testing.T) {
 }
 
 func TestValidateKeys(t *testing.T) {
+	t.Run("rejects malformed temporal values", func(t *testing.T) {
+		for _, tc := range []struct {
+			dataType string
+			value    string
+		}{
+			{interfaces.DataType_Date, "2026-02-29"},
+			{interfaces.DataType_Date, "2026-08-13T09:00:00Z"},
+			{interfaces.DataType_Datetime, "2026-08-13"},
+			{interfaces.DataType_Timestamp, "2026-08-13T09:00:00.1234567890Z"},
+		} {
+			resource := &interfaces.Resource{
+				IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"temporal"}},
+				SchemaDefinition: []*interfaces.Property{{Name: "temporal", Type: tc.dataType}},
+			}
+			_, err := ValidateKeys(resource, []map[string]any{{"temporal": tc.value}})
+			require.ErrorContains(t, err, "does not match the resource schema")
+		}
+	})
 	resource := &interfaces.Resource{
 		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"tenant", "id"}},
 		SchemaDefinition: []*interfaces.Property{

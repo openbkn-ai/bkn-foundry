@@ -7,6 +7,7 @@ package opensearch
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,114 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
+
+func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		sortable   bool
+		capsStatus int
+		denyPIT    bool
+	}{
+		{name: "document ID is sortable", sortable: true, capsStatus: http.StatusOK},
+		{name: "document ID fielddata is disabled", capsStatus: http.StatusOK},
+		{name: "field caps permission is denied", capsStatus: http.StatusForbidden},
+		{name: "PIT permission is still required after field caps is denied", capsStatus: http.StatusForbidden, denyPIT: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const millis = "1798012800123"
+			var caps, pits, searches atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/events/_field_caps":
+					caps.Add(1)
+					assert.Equal(t, "_id", r.URL.Query().Get("fields"))
+					if test.capsStatus == http.StatusForbidden {
+						w.WriteHeader(test.capsStatus)
+						_, _ = io.WriteString(w, `{"error":{"type":"security_exception","reason":"field caps permission denied"},"status":403}`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"fields":{"_id":{"_id":{"aggregatable":%t}}}}`, test.sortable)
+				case "/events/_search/point_in_time":
+					pits.Add(1)
+					if test.denyPIT {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"error":{"type":"security_exception","reason":"PIT permission denied"},"status":403}`)
+						return
+					}
+					_, _ = io.WriteString(w, `{"pit_id":"snapshot","_shards":{"failed":0}}`)
+				case "/_search":
+					var query map[string]any
+					if !assert.NoError(t, jsoncodec.UnmarshalDecode(jsontext.NewDecoder(r.Body), &query)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					assert.Equal(t, []any{
+						map[string]any{"recorded": map[string]any{"order": "asc"}},
+						map[string]any{"_id": map[string]any{"order": "asc"}},
+					}, query["sort"])
+					id := "a"
+					if searches.Add(1) == 1 {
+						assert.NotContains(t, query, "search_after")
+					} else {
+						assert.Equal(t, []any{json.Number(millis), "a"}, query["search_after"])
+						id = "b"
+					}
+					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":[%s,%q]}]}}`, completeSearchMetadata, id, millis, id)
+				case "/_search/point_in_time":
+					assert.Equal(t, http.MethodDelete, r.Method)
+					_, _ = io.WriteString(w, `{"pits":[{"pit_id":"snapshot","successful":true}]}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: []*interfaces.Property{
+				{Name: "recorded", OriginalName: "recorded", Type: interfaces.DataType_Timestamp, OriginalType: "date"},
+			}}
+			params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{
+				{Field: "recorded", Direction: "asc"}, {Field: interfaces.FieldID, Direction: "asc"},
+			}}
+			session, err := connector.OpenIndexRead(t.Context(), "events", resource, params, time.Minute)
+			if test.capsStatus == http.StatusOK && !test.sortable {
+				if session != nil {
+					t.Cleanup(func() { assert.NoError(t, session.Close()) })
+				}
+				var conditionError *interfaces.ConditionBuildError
+				require.ErrorAs(t, err, &conditionError)
+				assert.ErrorContains(t, err, "document ID sorting is unavailable")
+				assert.Nil(t, session)
+				assert.Zero(t, pits.Load())
+				assert.EqualValues(t, 1, caps.Load())
+				return
+			}
+			if test.denyPIT {
+				var forbidden *interfaces.SourceReadForbiddenError
+				require.ErrorAs(t, err, &forbidden)
+				assert.Nil(t, session)
+				assert.Zero(t, searches.Load())
+				assert.EqualValues(t, 1, caps.Load())
+				assert.EqualValues(t, 1, pits.Load())
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, session.Close()) })
+			for _, id := range []string{"a", "b"} {
+				page, err := session.ReadPage(t.Context(), 1)
+				require.NoError(t, err)
+				require.Len(t, page.Entries, 1)
+				assert.Equal(t, id, page.Entries[0][interfaces.FieldID])
+				assert.Equal(t, id == "a", page.HasMore)
+			}
+			assert.EqualValues(t, 1, caps.Load())
+			assert.EqualValues(t, 1, pits.Load())
+		})
+	}
+}
 
 func TestOpenSearchIndexReadSession(t *testing.T) {
 	for _, phase := range []string{

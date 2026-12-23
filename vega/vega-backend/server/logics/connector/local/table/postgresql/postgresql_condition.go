@@ -535,6 +535,10 @@ func sqlConditionValue(field *interfaces.Property, value any) (sb.SqlNode, error
 	}
 	if interfaces.DataType_HasDatePart(field.Type) {
 		if operand, recognized, err := filter_condition.CalendarSQLValue(value); recognized || err != nil {
+			if literal, ok := operand.(*sb.TemporalLiteral); ok && !literal.DateOnly && isZonedTimeType(field.OriginalType) {
+				// 让 PostgreSQL 从源列推导出带时区参数类型，保留绑定值的偏移。
+				return &sb.Param{Value: literal.Time}, nil
+			}
 			return operand, err
 		}
 	}
