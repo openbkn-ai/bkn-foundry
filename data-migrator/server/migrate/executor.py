@@ -194,7 +194,7 @@ class MigrationExecutor:
 
         if not has_scripts:
             if last_script == f"{installed_version}/init.sql":
-                self.logger.info(f"[{service_name}] 当前断点无可选升级脚本")
+                self.logger.info(f"[{service_name}] No selectable upgrade scripts for the current checkpoint")
             else:
                 self.logger.info(f"[{service_name}] 无需升级，已是最新版本")
             return

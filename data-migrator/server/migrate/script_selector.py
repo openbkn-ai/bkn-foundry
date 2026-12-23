@@ -9,7 +9,6 @@
 """
 import os
 import re
-import sqlparse
 from logging import Logger
 from typing import List, Optional, Tuple
 
@@ -96,7 +95,7 @@ class ScriptSelector:
             scripts = self._collect_scripts_from_dir(version_path)
             if cmp == 0 and resume_after is None and not recovery:
                 if recovering_init and scripts:
-                    self.logger.warning(f"[{service_name}] {version}/init.sql 无法确认已包含的增量脚本，服务未声明历史断点兼容检查")
+                    self.logger.warning(f"[{service_name}] {version}/init.sql cannot identify included scripts; no legacy recovery checks declared")
                 continue
             if recovery:
                 names = {os.path.basename(s) for s in scripts}
@@ -120,6 +119,12 @@ class ScriptSelector:
         checks = service.legacy_init_recovery.get(version, {}) if service else {}
         if not isinstance(checks, dict):
             raise ValueError(f"[{service_name}] {version} legacy init recovery must be a script-to-check mapping")
+        if not checks:
+            return checks
+        # The selector is also imported by tools that only scan migration
+        # paths. Load the SQL parser only for configured recovery checks.
+        import sqlparse
+
         for filename, query in checks.items():
             statements = sqlparse.parse(query) if isinstance(query, str) else ()
             if len(statements) != 1 or statements[0].get_type() != "SELECT":
