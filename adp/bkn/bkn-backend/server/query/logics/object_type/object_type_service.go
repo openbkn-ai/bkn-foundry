@@ -149,6 +149,7 @@ func (ots *objectTypeService) GetObjectTypeSchema(ctx context.Context,
 			oerrors.OntologyQuery_ObjectType_InternalError_GetObjectTypesByIDFailed)
 	}
 	plan.filterResourceSchema(response)
+	response.Category = "" // Internal to reads; not part of the public schema.
 	return response, nil
 }
 
@@ -1143,13 +1144,47 @@ func (ots *objectTypeService) queryResourcePage(ctx context.Context, objectType 
 		Mode: interfaces.ResourceDataPagingModeSingle, Limit: query.Limit, Offset: query.Offset,
 	}
 	resp, err := ots.readResource(ctx, objectType, &singleParams)
-	if mode == objectReadSample && query.Offset == 0 && isAPISamplePagingRejection(err) {
-		// Let Vega use the API's own paging rule. The sample still caps the
-		// returned rows at the requested size.
-		singleParams.Paging.Limit = 0
-		resp, err = ots.readResource(ctx, objectType, &singleParams)
+	if !isAPIPagingRejection(err) {
+		return resp, false, err
 	}
+	if mode == objectReadSample {
+		if query.Offset == 0 {
+			// Let Vega use the API's own paging rule. The sample still caps the
+			// returned rows at the requested size.
+			singleParams.Paging.Limit = 0
+			resp, err = ots.readResource(ctx, objectType, &singleParams)
+		}
+		return resp, false, err
+	}
+	if !query.FollowPages {
+		return resp, false, err
+	}
+	resp, err = ots.readAPIPages(ctx, resourceID, singleParams)
 	return resp, false, err
+}
+
+// readAPIPages answers a single read whose limit an HTTP API resource refused.
+// It follows pages of the size the API's own paging rule sets until the limit
+// is filled or the rows run out.
+func (ots *objectTypeService) readAPIPages(ctx context.Context, resourceID string,
+	params interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
+	limit := params.Paging.Limit
+	var result *interfaces.DatasetQueryResponse
+	err := logics.ScanResourcePages(ctx, ots.vba, resourceID, params,
+		func(page *interfaces.DatasetQueryResponse) (bool, error) {
+			if result == nil {
+				first := *page
+				first.Entries, first.Paging = nil, nil
+				result = &first
+			}
+			result.Entries = append(result.Entries, page.Entries...)
+			return len(result.Entries) < limit, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	result.Entries = result.Entries[:min(len(result.Entries), limit)]
+	return result, nil
 }
 
 // readResource answers a read without a cursor from the result cache, or queries
@@ -1180,7 +1215,8 @@ func (ots *objectTypeService) readResource(ctx context.Context, objectType inter
 	})
 }
 
-func isAPISamplePagingRejection(err error) bool {
+// isAPIPagingRejection reports an HTTP API resource refusing the page size.
+func isAPIPagingRejection(err error) bool {
 	downstream, ok := interfaces.AsVegaDownstreamError(err)
 	if !ok || downstream.StatusCode != http.StatusBadRequest ||
 		downstream.ErrorCode != "VegaBackend.Query.InvalidParameter" || downstream.Metadata["stage"] != "request" {
@@ -1255,6 +1291,7 @@ func (ots *objectTypeService) GetObjectPropertyValue(ctx context.Context,
 	// 2. Retrieve object type instances using conditions built from unique identities.
 	objectQuery := &interfaces.ObjectQueryBaseOnObjectType{
 		ActualCondition: ukCond,
+		FollowPages:     true,
 		PageQuery: interfaces.PageQuery{
 			Limit:     interfaces.MAX_LIMIT, // Do not limit the count; fetch all matching records. The view supports up to 10k, so use 10k.
 			NeedTotal: true,
