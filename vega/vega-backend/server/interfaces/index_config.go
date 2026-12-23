@@ -14,15 +14,11 @@ import (
 )
 
 // PRIMARY_KEY_TYPES are scalar types whose values have a stable document-ID
-// representation across the supported table connectors and sort exactly in the
-// index. Dates qualify because document IDs write them as YYYY-MM-DD. Datetime
-// and timestamp keys are admitted separately for table resources: their index
-// mapping sorts at millisecond precision, so they cannot order cursor pages.
+// representation across the supported table connectors.
 var PRIMARY_KEY_TYPES = map[string]struct{}{
 	DataType_Integer:         {},
 	DataType_UnsignedInteger: {},
 	DataType_String:          {},
-	DataType_Date:            {},
 }
 
 // INCREMENTAL_FIELD_TYPES are scalar types supported by batch keyset sorting,
@@ -35,14 +31,6 @@ var INCREMENTAL_FIELD_TYPES = map[string]struct{}{
 	DataType_Time:            {},
 	DataType_Datetime:        {},
 	DataType_Timestamp:       {},
-}
-
-// ZonelessDatetimeKeyConnector is implemented by table connectors that admit
-// datetime and timestamp primary keys. Only columns the connector reports as
-// zone-less qualify: their values read the same in every session time zone, so
-// document IDs can use the wall clock. Connectors without it reject such keys.
-type ZonelessDatetimeKeyConnector interface {
-	IsZonelessDatetimeType(nativeType string) bool
 }
 
 func IndexConfig_IsPrimaryKeyType(dataType string) bool {

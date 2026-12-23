@@ -116,17 +116,6 @@ func (c *PostgresqlConnector) IsWallClockType(nativeType string) bool {
 	}
 }
 
-// IsZonelessDatetimeType admits timestamp without time zone primary keys.
-// timestamptz is an instant read in the session time zone, so its reading can change.
-func (c *PostgresqlConnector) IsZonelessDatetimeType(nativeType string) bool {
-	switch normalizedResultTimeType(nativeType) {
-	case "timestamp", "timestamp without time zone", "smalldatetime":
-		return true
-	default:
-		return false
-	}
-}
-
 // normalizeColumnType normalizes source type syntax before storing column metadata.
 func (c *PostgresqlConnector) normalizeColumnType(nativeType string) string {
 	return strings.ToLower(strings.TrimSpace(nativeType))

@@ -362,15 +362,6 @@ func ValidateKeys(resource *interfaces.Resource, keys []map[string]any) ([]map[s
 			if value, ok := value.(string); ok && (len(value) == 0 || len(value) > maxBuildTaskKeyValueBytes) {
 				return nil, fmt.Errorf("keys[%d] primary key field %q must contain 1 to %d bytes", i, field, maxBuildTaskKeyValueBytes)
 			}
-			if schemaTypes[field] == interfaces.DataType_Datetime || schemaTypes[field] == interfaces.DataType_Timestamp {
-				// 带偏移的值换到部署时区后取日历读数，与查询结果和构建写入的文档 ID 一致。
-				text, isText := value.(string)
-				canonical, ok := common.DatetimeKeyText(text)
-				if !isText || !ok {
-					return nil, fmt.Errorf("keys[%d] primary key field %q must be a date-time string such as 2006-01-02 15:04:05", i, field)
-				}
-				value = canonical
-			}
 			normalized, err := local_index.NormalizeKeyValue(field, schemaTypes[field], value)
 			if err != nil {
 				// 转换错误可能包含原始主键值，对外只返回失败字段。

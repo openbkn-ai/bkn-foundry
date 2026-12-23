@@ -123,12 +123,6 @@ func (c *MariaDBConnector) IsWallClockType(nativeType string) bool {
 	return interfaces.DataType_HasDatePart(c.MapType(nativeType))
 }
 
-// IsZonelessDatetimeType admits DATETIME primary keys. TIMESTAMP is stored as
-// an instant and read in the session time zone, so its reading can change.
-func (c *MariaDBConnector) IsZonelessDatetimeType(nativeType string) bool {
-	return c.MapType(nativeType) == interfaces.DataType_Datetime
-}
-
 // normalizeColumnType trims source type text and lowercases the name before the first parenthesis.
 // Parameters and suffixes remain intact: ENUM('Active') becomes enum('Active').
 func (c *MariaDBConnector) normalizeColumnType(nativeType string) string {
