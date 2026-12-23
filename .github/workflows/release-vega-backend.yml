@@ -48,6 +48,8 @@ jobs:
       go-mod-file: server/go.mod
       service-path: vega/vega-backend
       stack: go
+      # gomonkey patches need inlining off, as in the Makefile test targets.
+      test-flags: -gcflags=all=-l
 
   image:
     needs: [version, verify]
