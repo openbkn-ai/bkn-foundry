@@ -1577,24 +1577,31 @@ paths:
       tags:
       - BknAgent
       summary: Delete Project Conversation Threads
-      description: Delete all authorized project assistant conversation threads and checkpoints, including interrupted turns. Retain execution records; repeat deletion is safe.
+      description: Delete authorized conversation threads and checkpoints, keeping
+        execution records for safe retries.
       operationId: delete_project_conversation_threads_api_bkn_agent_v1_projects__project_id__conversations__conversation_id__threads_delete
+      security:
+      - HTTPBearer: []
       parameters:
       - name: project_id
         in: path
         required: true
         schema:
           type: string
+          title: Project Id
       - name: conversation_id
         in: path
         required: true
         schema:
           type: string
+          title: Conversation Id
       responses:
         '204':
           description: Successful Response
         4XX:
-          description: Platform error envelope (401 identity / 403 authorization / 404 not found / 409 busy).
+          description: Platform error envelope (400 parameters / 401 identity / 404
+            not found / 409 conflict). The human-readable fields follow the request
+            Accept-Language; code stays stable.
           content:
             application/json:
               schema:
@@ -2551,18 +2558,6 @@ components:
             pattern: ^[0-9A-Za-z_.-]+$
           - type: 'null'
           title: Project Id
-        purpose:
-          anyOf:
-          - const: eval_root_cause
-            type: string
-          - type: 'null'
-          title: Purpose
-        workshop_task:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Workshop Task
         canvas:
           anyOf:
           - additionalProperties: true

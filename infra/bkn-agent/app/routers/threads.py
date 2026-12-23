@@ -65,6 +65,7 @@ async def delete_project_conversation_threads(
     account: Account = Depends(get_public_account),
     session: AsyncSession = Depends(get_session),
 ):
+    """Delete authorized conversation threads and checkpoints, keeping execution records for safe retries."""
     project = project_chat_execution(PROJECT_CHAT_AGENT_ID)
     if not project or account.account_type != "user" or account.delegation is not None:
         raise not_found("conversation", conversation_id)
