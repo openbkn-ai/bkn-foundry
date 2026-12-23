@@ -3949,12 +3949,13 @@ def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
 
     class TurnContext(BaseModel):
         section: str = ""
+        conversation_id: str = "conversation-1"
 
     calls = []
     allowed = {"project-1"}
 
     async def authorize(account, project_id):
-        assert account.account_id == "user-1"
+        assert account.account_id in ("user-1", "other")
         if project_id not in allowed:
             raise HTTPException(status_code=403, detail="Forbidden")
 
@@ -3999,12 +4000,37 @@ def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
             meta = parse_sse(first.text)[0][1]
             run_id = meta["run_id"]
             assert (await client.get(f"{URL}/{run_id}", headers=AUTH)).json()["status"] == "succeeded"
-            second = {**body, "thread_id": meta["thread_id"], "client_request_id": "request-2",
+            replay = {**body, "context": {"project_id": "project-1", "kn_id": None, "canvas": None, "future": "ignored"}}
+            assert (await client.post(URL, json=replay, headers=AUTH)).status_code == 200
+            second = {**replay, "thread_id": meta["thread_id"], "client_request_id": "request-2",
                       "turn_context": {"section": "tasks"}}
             assert (await client.post(URL, json=second, headers=AUTH)).status_code == 200
+            assert (await client.post(URL, json={**second, "client_request_id": "cross-conversation",
+                "turn_context": {"section": "tasks", "conversation_id": "conversation-2"}}, headers=AUTH)).status_code == 409
             assert calls == ["sources", "tasks"]
             assert (await client.post(URL, json={**body, "context": {"kn_id": "network-1"}}, headers=AUTH)).status_code == 409
             assert (await client.post(URL, json={**body, "context": {"project_id": "project-1", "kn_id": "network-1"}}, headers=AUTH)).status_code == 400
+            for options in ({"canvas": {"id": "c"}}, {"kn_version": "draft"}, {"draft_revision": 0}, {"workshop_task": {"task_id": "t"}}):
+                assert (await client.post(URL, json={**body, "context": {"project_id": "project-1", **options}}, headers=AUTH)).status_code == 400
+            thread = meta["thread_id"]
+            dropped = []
+            async def drop_checkpoints(thread_id):
+                dropped.append(thread_id)
+            from app.routers import threads as threads_router
+            monkeypatch.setattr(threads_router, "delete_thread_checkpoints", drop_checkpoints)
+            delete_url = "/api/bkn-agent/v1/projects/project-1/conversations/conversation-1/threads"
+            allowed.add("other")
+            assert (await client.delete("/api/bkn-agent/v1/projects/other/conversations/conversation-1/threads", headers=AUTH)).status_code == 204
+            assert (await client.delete(delete_url, headers={"Authorization": "Bearer other"})).status_code == 204
+            assert dropped == []
+            executions._thread_claims.add(thread)
+            assert (await client.delete(delete_url, headers=AUTH)).status_code == 409
+            executions._thread_claims.discard(thread)
+            assert (await client.delete(f"/api/bkn-agent/v1/threads/{thread}", headers={"x-account-id": "user-1", "x-account-type": "user"})).status_code == 404
+            assert (await client.delete(delete_url, headers=AUTH)).status_code == 204
+            assert (await client.delete(delete_url, headers=AUTH)).status_code == 204
+            assert dropped == [thread]
+            assert (await client.post(URL, json={**second, "client_request_id": "request-3"}, headers=AUTH)).status_code == 404
             allowed.clear()
             assert (await client.get(f"{URL}/{run_id}", headers=AUTH)).status_code == 403
             assert (await client.post(f"{URL}/{run_id}/cancel", headers=AUTH)).status_code == 403
