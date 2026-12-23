@@ -36,6 +36,7 @@ def _load_services(cfg: dict, service_filter: Optional[List[str]]) -> Dict[str, 
         services[name] = ServiceConfig(
             path=info.get("path", ""),
             check_from=info.get("check_from"),
+            legacy_init_recovery=info.get("legacy_init_recovery", {}),
         )
     return services
 

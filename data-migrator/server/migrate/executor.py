@@ -193,7 +193,10 @@ class MigrationExecutor:
         )
 
         if not has_scripts:
-            self.logger.info(f"[{service_name}] 无需升级，已是最新版本")
+            if last_script == f"{installed_version}/init.sql":
+                self.logger.info(f"[{service_name}] 当前断点无可选升级脚本")
+            else:
+                self.logger.info(f"[{service_name}] 无需升级，已是最新版本")
             return
 
         self._execute_upgrade_files(service_name, upgrade_files, max_version, last_script)
@@ -211,6 +214,7 @@ class MigrationExecutor:
         last_script_seq = extract_number(last_script_filename) if last_script_filename and last_script_filename != "init.sql" else -1
 
         for version, version_scripts in upgrade_files_list:
+            recovery_checks = self.script_selector.get_legacy_init_recovery(service_name, version)
             for script_path in version_scripts:
                 script_name = os.path.basename(script_path)
                 relative_name = f"{version}/{script_name}"
@@ -223,8 +227,18 @@ class MigrationExecutor:
 
                 self.logger.info(f"[{service_name}] 执行: {relative_name}")
 
+                message = ""
                 try:
-                    self._run_script(script_path)
+                    query = recovery_checks.get(script_name)
+                    if query:
+                        result = self.operate_db.fetch_one(query)
+                        if not result or result.get("applied") not in (0, 1):
+                            raise ValueError(f"Invalid recovery check result for {relative_name}; expected applied=0 or 1")
+                        if result["applied"] == 1:
+                            message = "Already applied (verified)"
+                            self.logger.info(f"[{service_name}] {relative_name}: {message}")
+                    if not message:
+                        self._run_script(script_path)
                 except Exception as ex:
                     self.history_mgr.record(
                         service_name=service_name,
@@ -235,14 +249,19 @@ class MigrationExecutor:
                     )
                     raise Exception(f"执行脚本失败: {relative_name}, error: {ex}")
 
-                # 成功：更新 task 的最后成功脚本，记录历史
-                self.task_mgr.record_script_done(service_name, relative_name)
+                # For opted-in idempotent recovery, persist the receipt before
+                # advancing the checkpoint so a failed history write can retry.
+                if not query:
+                    self.task_mgr.record_script_done(service_name, relative_name)
                 self.history_mgr.record(
                     service_name=service_name,
                     version=version,
                     script_file_name=relative_name,
                     status=TaskStatus.SUCCESS,
+                    message=message,
                 )
+                if query:
+                    self.task_mgr.record_script_done(service_name, relative_name)
                 self.logger.info(f"[{service_name}] 成功: {relative_name}")
 
             # 版本内所有脚本完成

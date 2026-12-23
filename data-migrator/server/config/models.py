@@ -37,6 +37,8 @@ class ServiceConfig:
     """单个服务的配置"""
     path: str = ""  # 迁移脚本在仓库中的来源路径，仅作说明用途
     check_from: Optional[str] = None
+    # Version -> numbered script -> SELECT returning 1 when already applied.
+    legacy_init_recovery: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass

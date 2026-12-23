@@ -184,9 +184,23 @@ docker build -f data-migrator/Dockerfile -t <registry>/core-data-migrator:<tag> 
 
 **版本升级（task 表已有记录）：**
 1. 读取 `f_installed_version` 作为当前版本
-2. 收集所有 `> installed_version` 的版本目录，跳过 `init.sql`，按编号排序增量脚本。断点（`f_script_file_name`）是已装版本下带编号的脚本时，该版本中编号更大的脚本也一并收集：开发版的同一版本目录会陆续追加脚本，已升到该版本的环境靠这条才能补上。断点是 `init.sql` 或属于其他版本时，已装版本视为已完成
+2. 收集所有 `> installed_version` 的版本目录，跳过 `init.sql`，按编号排序增量脚本。断点（`f_script_file_name`）是已装版本下带编号的脚本时，该版本中编号更大的脚本也一并收集：开发版的同一版本目录会陆续追加脚本，已升到该版本的环境靠这条才能补上。断点是 `init.sql` 或属于其他版本时，默认将已装版本视为已完成；旧 `init.sql` 断点可由服务清单中的 `legacy_init_recovery` 显式恢复。
 3. 每个脚本执行成功后更新 `f_script_file_name`（断点续跑锚点）
 4. 一个版本内所有脚本完成后更新 `f_installed_version`
+
+#### 旧 init.sql 断点兼容
+
+旧账本只有 `<version>/init.sql`，不能确定快照已包含哪些增量脚本。需要兼容该断点的服务在清单 `services.<service>.legacy_init_recovery.<version>` 中为**该版本全部编号脚本**声明单条只读 SELECT，返回 `applied=1` 表示已执行效果存在，`applied=0` 表示需执行幂等脚本。例如：
+
+```yaml
+services:
+  example:
+    legacy_init_recovery:
+      "0.3.0":
+        01-seed.sql: SELECT EXISTS (SELECT 1 FROM openbkn.example WHERE id = 'default') AS applied
+```
+
+迁移器按编号校验并执行，已确认存在的结果记录为成功（`Already applied (verified)`），并推进断点；检查失败或返回非法结果时停止。补偿脚本必须保护已有业务数据和用户定制，并可安全重试。新装仍直接执行最新快照，普通跨版本和编号断点保持原有选取规则。
 
 #### 断点续跑
 
