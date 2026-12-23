@@ -670,21 +670,6 @@ func (mr *MockTableConnectorMockRecorder) Ping(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ping", reflect.TypeOf((*MockTableConnector)(nil).Ping), ctx)
 }
 
-// ScanSQLBuilderRow mocks base method.
-func (m *MockTableConnector) ScanSQLBuilderRow(arg0 *sql.Rows, arg1 []interfaces.ColumnInfo) (map[string]any, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ScanSQLBuilderRow", arg0, arg1)
-	ret0, _ := ret[0].(map[string]any)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ScanSQLBuilderRow indicates an expected call of ScanSQLBuilderRow.
-func (mr *MockTableConnectorMockRecorder) ScanSQLBuilderRow(arg0, arg1 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanSQLBuilderRow", reflect.TypeOf((*MockTableConnector)(nil).ScanSQLBuilderRow), arg0, arg1)
-}
-
 // SetEnabled mocks base method.
 func (m *MockTableConnector) SetEnabled(arg0 bool) {
 	m.ctrl.T.Helper()
@@ -862,19 +847,19 @@ func (mr *MockTableReadSessionConnectorMockRecorder) QueryRowContext(ctx, tx, qu
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryRowContext", reflect.TypeOf((*MockTableReadSessionConnector)(nil).QueryRowContext), varargs...)
 }
 
-// ScanTableReadRow mocks base method.
-func (m *MockTableReadSessionConnector) ScanTableReadRow(rows *sql.Rows, columns []interfaces.ColumnInfo, fields map[string]*interfaces.Property, binaryMode *string, binaryContentColumns map[string]bool) (map[string]any, error) {
+// ScanQueryRow mocks base method.
+func (m *MockTableReadSessionConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.ColumnInfo, options interfaces.QueryRowOptions) (map[string]any, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ScanTableReadRow", rows, columns, fields, binaryMode, binaryContentColumns)
+	ret := m.ctrl.Call(m, "ScanQueryRow", rows, columns, options)
 	ret0, _ := ret[0].(map[string]any)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// ScanTableReadRow indicates an expected call of ScanTableReadRow.
-func (mr *MockTableReadSessionConnectorMockRecorder) ScanTableReadRow(rows, columns, fields, binaryMode, binaryContentColumns any) *gomock.Call {
+// ScanQueryRow indicates an expected call of ScanQueryRow.
+func (mr *MockTableReadSessionConnectorMockRecorder) ScanQueryRow(rows, columns, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanTableReadRow", reflect.TypeOf((*MockTableReadSessionConnector)(nil).ScanTableReadRow), rows, columns, fields, binaryMode, binaryContentColumns)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanQueryRow", reflect.TypeOf((*MockTableReadSessionConnector)(nil).ScanQueryRow), rows, columns, options)
 }
 
 // SupportsReadTransaction mocks base method.

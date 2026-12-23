@@ -594,23 +594,13 @@ func (cs *ConceptSyncer) insertDatasetDataForKN(ctx context.Context, kn *interfa
 	networkDoc.RiskTypes = nil
 	networkDoc.ObjectMetrics = nil
 
-	// Convert to map for dataset
-	docBytes, err := jsoncodec.Marshal(&networkDoc)
+	document, err := vega_backend.NewDatasetDocument(docid, &networkDoc)
 	if err != nil {
-		logger.Errorf("Failed to marshal KN: %s", err.Error())
+		logger.Errorf("Failed to build KN dataset document: %s", err.Error())
 		return err
 	}
 
-	var doc map[string]any
-	if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-		logger.Errorf("Failed to unmarshal KN: %s", err.Error())
-		return err
-	}
-
-	// Set document ID
-	doc["_id"] = docid
-
-	err = cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc})
+	err = cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document)
 	if err != nil {
 		logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 		return err
@@ -662,18 +652,12 @@ func (cs *ConceptSyncer) insertDatasetDataForObjectTypes(ctx context.Context, ob
 			objectType.OTID, objectType.Branch)
 		objectType.ModuleType = interfaces.MODULE_TYPE_OBJECT_TYPE
 
-		// Convert to map for dataset
-		docBytes, err := jsoncodec.Marshal(objectType)
+		document, err := vega_backend.NewDatasetDocument(docid, objectType)
 		if err != nil {
-			logger.Errorf("Failed to marshal ObjectType: %s", err.Error())
+			logger.Errorf("Failed to build ObjectType dataset document: %s", err.Error())
 			return err
 		}
-
-		var doc map[string]any
-		if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-			logger.Errorf("Failed to unmarshal ObjectType: %s", err.Error())
-			return err
-		}
+		doc := document.Document
 
 		interfaces.IndexLifecycleStatus(doc)
 		if err := interfaces.EncodeIndexedConstraints(doc); err != nil {
@@ -696,9 +680,7 @@ func (cs *ConceptSyncer) insertDatasetDataForObjectTypes(ctx context.Context, ob
 			}
 		}
 
-		// Set document ID
-		doc["_id"] = docid
-		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -841,18 +823,12 @@ func (cs *ConceptSyncer) insertDatasetDataForActionTypes(ctx context.Context, ac
 			actionType.ATID, actionType.Branch)
 		actionType.ModuleType = interfaces.MODULE_TYPE_ACTION_TYPE
 
-		// Convert to map for dataset
-		docBytes, err := jsoncodec.Marshal(actionType)
+		document, err := vega_backend.NewDatasetDocument(docid, actionType)
 		if err != nil {
-			logger.Errorf("Failed to marshal ActionType: %s", err.Error())
+			logger.Errorf("Failed to build ActionType dataset document: %s", err.Error())
 			return err
 		}
-
-		var doc map[string]any
-		if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-			logger.Errorf("Failed to unmarshal ActionType: %s", err.Error())
-			return err
-		}
+		doc := document.Document
 		interfaces.IndexLifecycleStatus(doc)
 
 		// Serialize parameters to JSON string
@@ -875,9 +851,7 @@ func (cs *ConceptSyncer) insertDatasetDataForActionTypes(ctx context.Context, ac
 			doc["condition"] = string(condBytes)
 		}
 
-		// Set document ID
-		doc["_id"] = docid
-		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -932,27 +906,19 @@ func (cs *ConceptSyncer) insertDatasetDataForRelationTypes(ctx context.Context, 
 			relationType.RTID, relationType.Branch)
 		relationType.ModuleType = interfaces.MODULE_TYPE_RELATION_TYPE
 
-		// Convert to map for dataset
-		docBytes, err := jsoncodec.Marshal(relationType)
+		document, err := vega_backend.NewDatasetDocument(docid, relationType)
 		if err != nil {
-			logger.Errorf("Failed to marshal RelationType: %s", err.Error())
+			logger.Errorf("Failed to build RelationType dataset document: %s", err.Error())
 			return err
 		}
-
-		var doc map[string]any
-		if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-			logger.Errorf("Failed to unmarshal RelationType: %s", err.Error())
-			return err
-		}
+		doc := document.Document
 		interfaces.IndexLifecycleStatus(doc)
 		if err := interfaces.EncodeIndexedConstraints(doc); err != nil {
 			logger.Errorf("Failed to encode relation property constraints: %s", err.Error())
 			return err
 		}
 
-		// Set document ID
-		doc["_id"] = docid
-		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -1002,22 +968,13 @@ func (cs *ConceptSyncer) insertDatasetDataForConceptGroups(ctx context.Context, 
 			conceptGroup.CGID, conceptGroup.Branch)
 		conceptGroup.ModuleType = interfaces.MODULE_TYPE_CONCEPT_GROUP
 
-		// Convert to map for dataset
-		docBytes, err := jsoncodec.Marshal(conceptGroup)
+		document, err := vega_backend.NewDatasetDocument(docid, conceptGroup)
 		if err != nil {
-			logger.Errorf("Failed to marshal ConceptGroup: %s", err.Error())
+			logger.Errorf("Failed to build ConceptGroup dataset document: %s", err.Error())
 			return err
 		}
 
-		var doc map[string]any
-		if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-			logger.Errorf("Failed to unmarshal ConceptGroup: %s", err.Error())
-			return err
-		}
-
-		// Set document ID
-		doc["_id"] = docid
-		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}
@@ -1067,22 +1024,13 @@ func (cs *ConceptSyncer) insertDatasetDataForRiskTypes(ctx context.Context, risk
 			riskType.RTID, riskType.Branch)
 		riskType.ModuleType = interfaces.MODULE_TYPE_RISK_TYPE
 
-		// Convert to map for dataset
-		docBytes, err := jsoncodec.Marshal(riskType)
+		document, err := vega_backend.NewDatasetDocument(docid, riskType)
 		if err != nil {
-			logger.Errorf("Failed to marshal RiskType: %s", err.Error())
+			logger.Errorf("Failed to build RiskType dataset document: %s", err.Error())
 			return err
 		}
 
-		var doc map[string]any
-		if err := jsoncodec.Unmarshal(docBytes, &doc); err != nil {
-			logger.Errorf("Failed to unmarshal RiskType: %s", err.Error())
-			return err
-		}
-
-		// Set document ID
-		doc["_id"] = docid
-		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), interfaces.DatasetDocument{ID: docid, Document: doc}); err != nil {
+		if err := cs.vbs.WriteConceptDatasetDocument(conceptSyncVegaContext(ctx), document); err != nil {
 			logger.Errorf("WriteDatasetDocument error: %s", err.Error())
 			return err
 		}

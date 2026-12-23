@@ -53,7 +53,7 @@ type sqlCursorConnector struct {
 	db    *sql.DB
 	query *sb.SelectBuilder
 	open  func(context.Context, *sb.SelectBuilder) (*sql.Rows, error)
-	scan  func(*sql.Rows, []interfaces.ColumnInfo) (map[string]any, error)
+	scan  func(*sql.Rows, []interfaces.ColumnInfo, interfaces.QueryRowOptions) (map[string]any, error)
 }
 
 type sqlCursorCount struct {
@@ -1840,11 +1840,11 @@ func assertCursorUnavailable(t *testing.T, ctx context.Context, cursor string) {
 func (c *builderConnector) ExecuteSQLBuilder(ctx context.Context, q *sb.SelectBuilder) (*interfaces.ResourceDataQueryResult, error) {
 	return c.run(ctx, q)
 }
-func (c *sqlCursorConnector) ScanSQLBuilderRow(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
+func (c *sqlCursorConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.ColumnInfo, options interfaces.QueryRowOptions) (map[string]any, error) {
 	if c.scan != nil {
-		return c.scan(rows, columns)
+		return c.scan(rows, columns, options)
 	}
-	return table.ScanSQLRow(rows, columns)
+	return new(mysql.MariaDBConnector).ScanQueryRow(rows, columns, options)
 }
 
 func (c *sqlCursorConnector) SupportsReadTransaction() bool { return false }
@@ -1859,7 +1859,7 @@ func (c *sqlCursorConnector) OpenSQLRead(ctx context.Context, query, count *sb.S
 		}
 		countStatement = &table.SQLStatement{Text: statement, Args: args}
 	}
-	return table.OpenReadSession(ctx, c, table.SQLStatement{}, countStatement, nil, nil, nil, nil, timeout)
+	return table.OpenReadSession(ctx, c, table.SQLStatement{}, countStatement, nil, nil, nil, timeout)
 }
 
 func (c *sqlCursorConnector) QueryContext(ctx context.Context, _ *sql.Tx, _ string, _ ...any) (*sql.Rows, error) {
@@ -2799,7 +2799,9 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 				RowsWillBeClosed()
 			driver.ExpectClose()
 
-			base := vmock.NewMockTableConnector(gomock.NewController(t))
+			ctrl := gomock.NewController(t)
+			base := vmock.NewMockTableConnector(ctrl)
+			reader := vmock.NewMockTableReadSessionConnector(ctrl)
 			var sourceDone <-chan struct{}
 			connector := &sqlCursorConnector{
 				TableConnector: base,
@@ -2807,13 +2809,16 @@ func TestRawQueryServiceSQLStatementTimeout(t *testing.T) {
 					sourceDone = ctx.Done()
 					return db.QueryContext(ctx, statement)
 				},
-				scan: base.ScanSQLBuilderRow,
+				scan: reader.ScanQueryRow,
 			}
+			options := table.PrepareQueryRowOptions([]interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}},
+				nil, interfaces.QueryRowOptions{RawSQL: true}, nil)
 			gomock.InOrder(
 				cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil),
-				base.EXPECT().ScanSQLBuilderRow(gomock.Any(), gomock.Any()).DoAndReturn(table.ScanSQLRow).Times(2),
-				base.EXPECT().ScanSQLBuilderRow(gomock.Any(), gomock.Any()).DoAndReturn(
-					func(*sql.Rows, []interfaces.ColumnInfo) (map[string]any, error) {
+				reader.EXPECT().ScanQueryRow(gomock.Any(), gomock.Any(), options).
+					DoAndReturn(new(mysql.MariaDBConnector).ScanQueryRow),
+				reader.EXPECT().ScanQueryRow(gomock.Any(), gomock.Any(), options).DoAndReturn(
+					func(*sql.Rows, []interfaces.ColumnInfo, interfaces.QueryRowOptions) (map[string]any, error) {
 						select {
 						case <-sourceDone:
 							return nil, context.Canceled
@@ -2873,11 +2878,8 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		connector := &sqlCursorConnector{TableConnector: base, open: func(context.Context, *sb.SelectBuilder) (*sql.Rows, error) {
 			opened++
 			return rows, nil
-		}, scan: func(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
+		}, scan: func(rows *sql.Rows, columns []interfaces.ColumnInfo, _ interfaces.QueryRowOptions) (map[string]any, error) {
 			calls++
-			if !rows.Next() {
-				return nil, rows.Err()
-			}
 			var value any
 			if err := rows.Scan(&value); err != nil {
 				return nil, err
@@ -2899,7 +2901,7 @@ func TestRawQueryServiceSQLRowsCursorContinuation(t *testing.T) {
 		assert.Nil(t, second.Paging.NextCursor)
 		assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 		assert.Equal(t, 1, opened)
-		assert.Equal(t, 3, calls)
+		assert.Equal(t, 2, calls)
 		require.NoError(t, rows.Err())
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -2949,23 +2951,27 @@ func TestReadSourceCursorPage(t *testing.T) {
 		db, driver, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		driver.ExpectQuery("SELECT id").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2)).RowsWillBeClosed()
+		cause := errors.New("source read failed")
+		driver.ExpectQuery("SELECT id").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).RowError(1, cause)).RowsWillBeClosed()
 		rows, err := db.QueryContext(t.Context(), "SELECT id")
 		require.NoError(t, err)
 		defer func() { _ = rows.Close() }()
 
-		base := vmock.NewMockTableConnector(gomock.NewController(t))
-		cause := errors.New("source read failed")
+		ctrl := gomock.NewController(t)
+		base := vmock.NewMockTableConnector(ctrl)
+		reader := vmock.NewMockTableReadSessionConnector(ctrl)
 		query := sb.Select(&sb.Column{Name: "id"})
+		options := table.PrepareQueryRowOptions([]interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}},
+			nil, interfaces.QueryRowOptions{RawSQL: true}, nil)
 		gomock.InOrder(
-			base.EXPECT().ScanSQLBuilderRow(rows, gomock.Any()).DoAndReturn(table.ScanSQLRow),
-			base.EXPECT().ScanSQLBuilderRow(rows, gomock.Any()).Return(nil, cause),
+			reader.EXPECT().ScanQueryRow(rows, gomock.Any(), options).
+				DoAndReturn(new(mysql.MariaDBConnector).ScanQueryRow),
 			base.EXPECT().Close(gomock.Any()).Return(nil),
 		)
 		connector := &sqlCursorConnector{
 			TableConnector: base,
 			open:           func(context.Context, *sb.SelectBuilder) (*sql.Rows, error) { return rows, nil },
-			scan:           base.ScanSQLBuilderRow,
+			scan:           reader.ScanQueryRow,
 		}
 		stream, err := connector.OpenSQLRead(t.Context(), query, nil, 0)
 		require.NoError(t, err)
@@ -2977,7 +2983,7 @@ func TestReadSourceCursorPage(t *testing.T) {
 		require.ErrorIs(t, err, cause)
 		assert.Nil(t, page)
 		assertCursorUnavailable(t, cursorTestContext(t.Context(), "account"), session.ID)
-		require.NoError(t, rows.Err())
+		require.ErrorIs(t, rows.Err(), cause)
 		require.NoError(t, driver.ExpectationsWereMet())
 	})
 }
@@ -3044,7 +3050,9 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 					Paging:      paging,
 				})
 				require.NoError(t, err)
-				assert.Equal(t, []map[string]any{{"wall": "2024-02-01T05:00:00.123456789+08:00", "instant": "2024-02-01T13:00:00.123456789+08:00"}}, result.Entries)
+				raw, err := json.Marshal(result.Entries)
+				require.NoError(t, err)
+				assert.JSONEq(t, `[{"wall":"2024-02-01T05:00:00.123+08:00","instant":"2024-02-01T13:00:00.123+08:00"}]`, string(raw))
 				if mode == interfaces.PagingModeCursor {
 					require.NotNil(t, result.Paging.NextCursor)
 					mysqlRawMetadata(rs, cs, resource, true, "postgresql")
@@ -3052,7 +3060,9 @@ func TestRawQueryServicePostgreSQLSQLBuilder(t *testing.T) {
 						Paging: interfaces.PagingRequest{Cursor: *result.Paging.NextCursor},
 					})
 					require.NoError(t, err)
-					assert.Equal(t, []map[string]any{{"wall": "2024-02-01T06:00:00.123456789+08:00", "instant": "2024-02-01T14:00:00.123456789+08:00"}}, next.Entries)
+					raw, err := json.Marshal(next.Entries)
+					require.NoError(t, err)
+					assert.JSONEq(t, `[{"wall":"2024-02-01T06:00:00.123+08:00","instant":"2024-02-01T14:00:00.123+08:00"}]`, string(raw))
 				}
 			})
 		}

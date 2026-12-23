@@ -21,6 +21,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
@@ -34,37 +35,50 @@ type sqlBuffer struct {
 	err  error
 }
 
-// convertValue converts driver byte slices to strings unless binary content must be preserved.
-func convertValue(v any, preserveBinary bool) any {
-	if b, ok := v.([]byte); ok {
-		if preserveBinary {
-			return b
-		}
-		return string(b)
+// decodeColumnValue 将驱动字节值转为字符串，并保留其他驱动原值。
+func decodeColumnValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
+	if raw, ok := value.([]byte); ok && !preserveBytes {
+		return string(raw), nil
 	}
-	return v
+	return value, nil
+}
+
+func decodeBinaryValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
+	if raw, ok := value.([]byte); ok && !preserveBytes {
+		return string(raw), nil
+	}
+	return value, nil
+}
+
+// decodeTemporalValue 使用驱动按 parseTime 和 loc 配置解码的日期与时间值。
+func decodeTemporalValue(value any, column interfaces.ColumnInfo, _ *time.Location, _ bool) (any, error) {
+	if column.Type == interfaces.DataType_Date {
+		if native, ok := value.(time.Time); ok {
+			return native.Format(time.DateOnly), nil
+		}
+		return decodeColumnValue(value, column, false)
+	}
+	if value == nil || column.Type != interfaces.DataType_Datetime && column.Type != interfaces.DataType_Timestamp {
+		return decodeColumnValue(value, column, false)
+	}
+	native, ok := value.(time.Time)
+	if !ok {
+		return nil, fmt.Errorf("unable to format date-time result column %q", column.Name)
+	}
+	return common.MillisTime{Time: native}, nil
 }
 
 // scanQueryRows 保留所选 Binary 内容，其他字节值转为字符串；总数由调用方按接口契约设置。
-func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo, binaryContentColumns map[string]bool) (*interfaces.ResourceDataQueryResult, error) {
+func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo,
+	options interfaces.QueryRowOptions) (*interfaces.ResourceDataQueryResult, error) {
 	result := &interfaces.ResourceDataQueryResult{
 		Columns: columns,
 		Entries: make([]map[string]any, 0),
 	}
 	for rows.Next() {
-		values := make([]any, len(columns))
-		destinations := make([]any, len(columns))
-		for i := range values {
-			destinations[i] = &values[i]
-		}
-
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, fmt.Errorf("failed to scan result row: %w", err)
-		}
-
-		entry := make(map[string]any)
-		for i, column := range columns {
-			entry[column.Name] = convertValue(values[i], binaryContentColumns[column.Name])
+		entry, err := c.ScanQueryRow(rows, columns, options)
+		if err != nil {
+			return nil, err
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -73,6 +87,45 @@ func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.Co
 	}
 
 	return result, nil
+}
+
+// ScanQueryRow 解码已定位的一行，按查询类型保留二进制内容。
+func (*MariaDBConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.ColumnInfo,
+	options interfaces.QueryRowOptions) (map[string]any, error) {
+	values := make([]any, len(columns))
+	destinations := make([]any, len(values))
+	for i := range values {
+		destinations[i] = &values[i]
+	}
+	if err := rows.Scan(destinations...); err != nil {
+		return nil, fmt.Errorf("failed to scan result row: %w", err)
+	}
+	entry := make(map[string]any, len(columns))
+	for _, i := range options.NormalColumns {
+		column := columns[i]
+		value, err := decodeColumnValue(values[i], column, false)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MariaDB result for column %q: %w", column.Name, err)
+		}
+		entry[column.Name] = value
+	}
+	for _, i := range options.BinaryColumns {
+		column := columns[i]
+		value, err := decodeBinaryValue(values[i], column, options.PreserveBinaryContent)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MariaDB binary result for column %q: %w", column.Name, err)
+		}
+		entry[column.Name] = value
+	}
+	for _, i := range options.TemporalColumns {
+		column := columns[i]
+		value, err := decodeTemporalValue(values[i], column, nil, options.RawSQL)
+		if err != nil {
+			return nil, err
+		}
+		entry[column.Name] = value
+	}
+	return entry, nil
 }
 
 // ClassifyQueryError 按源端错误码区分查询输入错误，并保留原始驱动错误供诊断。
@@ -108,7 +161,10 @@ func (c *MariaDBConnector) ExecuteQuery(ctx context.Context, resource *interface
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result, err := c.scanQueryRows(rows, columns, table.QueryBinaryContentColumns(resource, params))
+
+	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{BinaryMode: params.BinaryMode},
+		table.QueryBinaryContentColumns(resource, params))
+	result, err := c.scanQueryRows(rows, columns, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan query rows: %w", err)
 	}
@@ -348,13 +404,8 @@ func (c *MariaDBConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.Sele
 	}
 	defer func() { _ = rows.Close() }()
 
-	binaryColumns := make(map[string]bool)
-	for _, column := range columns {
-		if column.Type == interfaces.DataType_Binary {
-			binaryColumns[column.Name] = true
-		}
-	}
-	result, err := c.scanQueryRows(rows, columns, binaryColumns)
+	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{RawSQL: true}, nil)
+	result, err := c.scanQueryRows(rows, columns, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan SQL builder query rows: %w", c.ClassifyQueryError(err))
 	}
@@ -429,7 +480,7 @@ func (c *MariaDBConnector) openReadSession(ctx context.Context, query, count *sb
 		countStatement = &rendered
 	}
 
-	session, err := table.OpenReadSession(ctx, c, statement, countStatement, resource, params, nil, nil, timeout)
+	session, err := table.OpenReadSession(ctx, c, statement, countStatement, resource, params, nil, timeout)
 	return session, c.ClassifyQueryError(err)
 }
 
@@ -917,17 +968,4 @@ func sqlBuilderArguments(args []any) ([]any, error) {
 		}
 	}
 	return values, nil
-}
-
-// ScanTableReadRow 读取结构化查询的一行，并保留投影指定的二进制列。
-func (*MariaDBConnector) ScanTableReadRow(rows *sql.Rows, columns []interfaces.ColumnInfo,
-	_ map[string]*interfaces.Property, _ *string, binaryContentColumns map[string]bool) (map[string]any, error) {
-
-	return table.ScanTableReadRow(rows, columns, binaryContentColumns)
-}
-
-// ScanSQLBuilderRow reads one retained SQL row and classifies source errors.
-func (c *MariaDBConnector) ScanSQLBuilderRow(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
-	row, err := table.ScanSQLRow(rows, columns)
-	return row, c.ClassifyQueryError(err)
 }

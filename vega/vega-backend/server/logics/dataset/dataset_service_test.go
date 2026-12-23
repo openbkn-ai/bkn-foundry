@@ -8,6 +8,7 @@ package dataset
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,7 +41,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 				if operation == "create" {
 					err = ds.Create(context.Background(), resource)
 				} else {
-					err = ds.Update(context.Background(), resource)
+					err = ds.Update(context.Background(), resource, nil)
 					wantCode = verrors.VegaBackend_Resource_InternalError_UpdateFailed
 				}
 				var httpErr *httperrors.HTTPError
@@ -103,7 +104,36 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 		resource.LocalIndexName = "vega-dataset-index-1"
 		lim.EXPECT().UpdateIndex(gomock.Any(), "vega-dataset-index-1", resource.SchemaDefinition).Return(nil)
 
-		require.NoError(t, ds.Update(ctx, resource))
+		require.NoError(t, ds.Update(ctx, resource, resource.SchemaDefinition))
+	})
+
+	t.Run("update preserves existing calendar mappings", func(t *testing.T) {
+		ds, lim := newDatasetServiceMock(t)
+		previousSchema := []*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date},
+			{Name: "created_at", Type: interfaces.DataType_Datetime},
+			{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+			{Name: "day_time", Type: interfaces.DataType_Time},
+		}
+		newDay := &interfaces.Property{Name: "closed_day", Type: interfaces.DataType_Date}
+		resource := &interfaces.Resource{
+			LocalIndexName:   "vega-dataset-index-1",
+			SchemaDefinition: append(previousSchema, newDay),
+		}
+		lim.EXPECT().UpdateIndex(gomock.Any(), resource.LocalIndexName, []*interfaces.Property{previousSchema[3], newDay}).Return(nil)
+
+		require.NoError(t, ds.Update(ctx, resource, previousSchema))
+		assert.Len(t, resource.SchemaDefinition, 5)
+	})
+
+	t.Run("update skips mapping request when all fields are existing calendar fields", func(t *testing.T) {
+		ds, _ := newDatasetServiceMock(t)
+		resource := &interfaces.Resource{
+			LocalIndexName:   "vega-dataset-index-1",
+			SchemaDefinition: []*interfaces.Property{{Name: "created_at", Type: interfaces.DataType_Datetime}},
+		}
+
+		require.NoError(t, ds.Update(ctx, resource, resource.SchemaDefinition))
 	})
 
 	t.Run("delete skips missing index", func(t *testing.T) {
@@ -786,6 +816,45 @@ func assertHTTPError(t *testing.T, err error) {
 
 func TestDatasetServiceBulkReplaceDocuments(t *testing.T) {
 	ctx := context.Background()
+	t.Run("rejects malformed dates before single or bulk writes", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		rs := vmock.NewMockResourceService(ctrl)
+		ds := &datasetService{rs: rs, lim: newDatasetLocalIndexManagerMock(ctrl)}
+		resource := &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "dataset"},
+			LocalIndexName: "index",
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "day", Type: interfaces.DataType_Date},
+				{Name: "site.metrics.at", Type: interfaces.DataType_Datetime},
+			},
+		}
+		rs.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_DATA_WRITE).Return(nil).Times(2)
+		for _, tc := range []struct {
+			field   string
+			invalid map[string]any
+		}{
+			{"day", map[string]any{"_id": "invalid", "day": "2026-02-29"}},
+			{"site.metrics.at", map[string]any{"_id": "invalid", "site.metrics": map[string]any{"at": json.Number("1760445296123.0")}}},
+		} {
+			t.Run(tc.field, func(t *testing.T) {
+				err := ds.ReplaceDocument(ctx, resource, "invalid", tc.invalid)
+				var httpErr *httperrors.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Equal(t, tc.field, httpErr.Metadata["FieldName"])
+
+				results, err := ds.BulkReplaceDocuments(ctx, resource, []map[string]any{
+					{"_id": "valid", "day": "2026-10-14", "site.metrics.at": "2026-10-14T00:00:00.12Z"},
+					tc.invalid,
+				})
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Equal(t, tc.field, httpErr.Metadata["FieldName"])
+				assert.Nil(t, results)
+			})
+		}
+	})
+
 	t.Run("forwards undeclared fields and preserves per-document mapping errors", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := newDatasetLocalIndexManagerMock(ctrl)

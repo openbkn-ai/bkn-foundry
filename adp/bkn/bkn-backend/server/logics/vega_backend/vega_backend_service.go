@@ -7,7 +7,9 @@ package vega_backend
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
@@ -68,7 +70,26 @@ func (vbs *vegaBackendService) QueryResourceData(ctx context.Context, resourceID
 
 // QueryConceptDatasetData reads the BKN concept index using its system proxy.
 func (vbs *vegaBackendService) QueryConceptDatasetData(ctx context.Context, params *interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-	return vbs.vba.QueryResourceData(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, params, true)
+	response, err := vbs.vba.QueryResourceData(interfaces.WithConceptDatasetProxy(ctx), interfaces.BKN_DATASET_ID, params, true)
+	if err != nil || response == nil {
+		return response, err
+	}
+	// Vega serializes date fields as RFC3339. BKN concept models use integer milliseconds.
+	for _, entry := range response.Entries {
+		for _, field := range conceptDatasetTimestampFields {
+			value := entry[field]
+			if value == nil {
+				continue
+			}
+			text, _ := value.(string)
+			instant, err := time.Parse(time.RFC3339Nano, text)
+			if err != nil {
+				return nil, fmt.Errorf("concept dataset field %q must be an RFC3339 string", field)
+			}
+			entry[field] = instant.UnixMilli()
+		}
+	}
+	return response, nil
 }
 
 func (vbs *vegaBackendService) WriteDatasetDocument(ctx context.Context, datasetID string, document interfaces.DatasetDocument) error {

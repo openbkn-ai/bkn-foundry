@@ -24,46 +24,59 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
-// convertRawValue converts driver byte values to strings unless binary output is requested.
-func convertRawValue(v any, preserveBinary bool) any {
-	if b, ok := v.([]byte); ok {
-		if preserveBinary {
-			return b
-		}
-		return string(b)
+// decodeColumnValue 将驱动字节值转为字符串，并保留其他驱动原值。
+func decodeColumnValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
+	if raw, ok := value.([]byte); ok && !preserveBytes {
+		return string(raw), nil
 	}
-	return v
+	return value, nil
 }
 
-// convertValue converts zoned time values to the server time zone and preserves binary output when requested.
-func convertValue(v any, colName string, origTypeMap map[string]string, location *time.Location, preserveBinary bool) any {
-	if t, ok := v.(time.Time); ok && isZonedTimeType(origTypeMap[colName]) {
-		return t.In(location)
+func decodeBinaryValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
+	if raw, ok := value.([]byte); ok && !preserveBytes {
+		return string(raw), nil
 	}
-	return convertRawValue(v, preserveBinary)
+	return value, nil
 }
 
-// preserveInfiniteTimestamp 保留 lib/pq 以文本返回的无穷时间戳。
-func preserveInfiniteTimestamp(value any, columnType string) any {
-	if columnType == interfaces.DataType_Timestamp || columnType == interfaces.DataType_Datetime {
-		if text, ok := value.(string); ok && (text == "infinity" || text == "-infinity") {
-			return table.NativeCalendarText(text)
+// decodeTemporalValue 直接解释 lib/pq 返回的时间值，保留驱动的无穷值。
+func decodeTemporalValue(value any, column interfaces.ColumnInfo, location *time.Location, rawSQL bool) (any, error) {
+	if column.Type == interfaces.DataType_Date {
+		if native, ok := value.(time.Time); ok {
+			return native.Format(time.DateOnly), nil
+		}
+		return decodeColumnValue(value, column, false)
+	}
+	if column.Type == interfaces.DataType_Time {
+		if native, ok := value.(time.Time); ok && !rawSQL && isZonedTimeType(column.NativeType) {
+			if location == nil {
+				return nil, interfaces.NewServerTimeZoneError()
+			}
+			return native.In(location), nil
+		}
+		return decodeColumnValue(value, column, false)
+	}
+	if value == nil || column.Type != interfaces.DataType_Datetime && column.Type != interfaces.DataType_Timestamp {
+		return decodeColumnValue(value, column, false)
+	}
+	if raw, ok := value.([]byte); ok {
+		value = string(raw)
+	}
+	switch native := value.(type) {
+	case time.Time:
+		instant, err := common.DateTimeInLocation(native, location, column.WallClock)
+		if err == nil {
+			return common.MillisTime{Time: instant}, nil
+		}
+		if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
+			return nil, err
+		}
+	case string:
+		if native == "infinity" || native == "-infinity" {
+			return native, nil
 		}
 	}
-	return value
-}
-
-func preserveInfiniteTimestamps(row map[string]any, columns []interfaces.ColumnInfo, fields map[string]*interfaces.Property) {
-	for _, column := range columns {
-		// 直接投影可以按资源定义返回其他类型，不参与时间戳格式化。
-		if field := fields[column.Name]; field != nil && field.Type != "" &&
-			field.Type != interfaces.DataType_Timestamp && field.Type != interfaces.DataType_Datetime {
-			continue
-		}
-		if value, ok := preserveInfiniteTimestamp(row[column.Name], column.Type).(table.NativeCalendarText); ok {
-			row[column.Name] = value
-		}
-	}
+	return nil, fmt.Errorf("unable to format date-time result column %q", column.Name)
 }
 
 func isZonedTimeType(nativeType string) bool {
@@ -96,7 +109,10 @@ func (c *PostgresqlConnector) ExecuteQuery(ctx context.Context, resource *interf
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result, err := c.scanQueryRows(rows, columns, resource, params)
+
+	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{BinaryMode: params.BinaryMode},
+		table.QueryBinaryContentColumns(resource, params))
+	result, err := c.scanQueryRows(rows, columns, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan query rows: %w", err)
 	}
@@ -332,71 +348,17 @@ func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
 	return &sb.Function{Name: "TO_CHAR", Args: []sb.SqlNode{&sb.Function{Name: "DATE_TRUNC", Args: []sb.SqlNode{&sb.Literal{Value: unit}, expr}}, &sb.Literal{Value: format}}}, nil
 }
 
-func queryColumnTypes(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) map[string]string {
-	fieldMap := make(map[string]*interfaces.Property, len(resource.SchemaDefinition))
-	for _, field := range resource.SchemaDefinition {
-		fieldMap[field.Name] = field
-	}
-	// Results are always aliased to property names, so retain original types by
-	// the same logical names instead of re-reading source metadata.
-	origTypeMap := make(map[string]string, len(resource.SchemaDefinition))
-	for _, prop := range resource.SchemaDefinition {
-		if prop.OriginalType != "" {
-			origTypeMap[prop.Name] = prop.OriginalType
-		}
-	}
-
-	metricAlias := ""
-	if params.Aggregation != nil {
-		metricAlias = params.Aggregation.Alias
-		if metricAlias == "" {
-			metricAlias = "__value"
-		}
-	} else if params.Having != nil && params.Having.Field == "count(*)" {
-		metricAlias = "__value"
-	}
-	// 聚合列仅保留 MIN/MAX 实际源字段的时间类型，不继承同名字段的类型。
-	delete(origTypeMap, metricAlias)
-
-	if agg := params.Aggregation; agg != nil && (agg.Aggr == "min" || agg.Aggr == "max") {
-		if field := fieldMap[agg.Property]; field != nil {
-			origTypeMap[metricAlias] = field.OriginalType
-		}
-	}
-	return origTypeMap
-}
-
-// scanQueryRows 复用原始字段类型和聚合别名信息，保留带时区值与二进制内容。
-func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	origTypeMap := queryColumnTypes(resource, params)
-	var location *time.Location
-	for _, column := range columns {
-		if isZonedTimeType(origTypeMap[column.Name]) {
-			var err error
-			location, err = common.ServerLocation()
-			if err != nil {
-				return nil, interfaces.NewServerTimeZoneError()
-			}
-			break
-		}
-	}
+// scanQueryRows 按列解码结果，同时保留二进制内容。
+func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo,
+	options interfaces.QueryRowOptions) (*interfaces.ResourceDataQueryResult, error) {
 	result := &interfaces.ResourceDataQueryResult{
 		Columns: columns,
 		Entries: make([]map[string]any, 0),
 	}
-	binaryColumns := table.QueryBinaryContentColumns(resource, params)
 	for rows.Next() {
-		values, destinations := make([]any, len(columns)), make([]any, len(columns))
-		for i := range values {
-			destinations[i] = &values[i]
-		}
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, fmt.Errorf("failed to scan result row: %w", err)
-		}
-		entry := make(map[string]any, len(columns))
-		for i, column := range columns {
-			value := convertValue(values[i], column.Name, origTypeMap, location, binaryColumns[column.Name])
-			entry[column.Name] = preserveInfiniteTimestamp(value, column.Type)
+		entry, err := c.ScanQueryRow(rows, columns, options)
+		if err != nil {
+			return nil, err
 		}
 		result.Entries = append(result.Entries, entry)
 	}
@@ -404,6 +366,49 @@ func (c *PostgresqlConnector) scanQueryRows(rows *sql.Rows, columns []interfaces
 		return nil, fmt.Errorf("failed to iterate result rows: %w", c.ClassifyQueryError(err))
 	}
 	return result, nil
+}
+
+// ScanQueryRow 解码已定位的一行，保留 bytea、NUMERIC 精度和 PostgreSQL 的时间语义。
+func (*PostgresqlConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.ColumnInfo,
+	options interfaces.QueryRowOptions) (map[string]any, error) {
+	values := make([]any, len(columns))
+	destinations := make([]any, len(values))
+	for i := range values {
+		destinations[i] = &values[i]
+	}
+	if err := rows.Scan(destinations...); err != nil {
+		return nil, fmt.Errorf("failed to scan result row: %w", err)
+	}
+	entry := make(map[string]any, len(columns))
+	for _, i := range options.NormalColumns {
+		column := columns[i]
+		value, err := decodeColumnValue(values[i], column, false)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PostgreSQL result for column %q: %w", column.Name, err)
+		}
+		entry[column.Name] = value
+	}
+	for _, i := range options.BinaryColumns {
+		column := columns[i]
+		value, err := decodeBinaryValue(values[i], column, options.PreserveBinaryContent)
+		if err != nil {
+			return nil, fmt.Errorf("invalid PostgreSQL binary result for column %q: %w", column.Name, err)
+		}
+		entry[column.Name] = value
+	}
+	if len(options.TemporalColumns) > 0 {
+		// 时区无法解析时，仅在实际需要转换的值上报告错误。
+		location, _ := common.ServerLocation()
+		for _, i := range options.TemporalColumns {
+			column := columns[i]
+			value, err := decodeTemporalValue(values[i], column, location, options.RawSQL)
+			if err != nil {
+				return nil, err
+			}
+			entry[column.Name] = value
+		}
+	}
+	return entry, nil
 }
 
 // ClassifyQueryError 按 SQLSTATE 归类查询错误，并保留原始驱动错误供诊断。
@@ -492,17 +497,7 @@ func (c *PostgresqlConnector) openReadSession(ctx context.Context, query, count 
 		}
 		countStatement = &rendered
 	}
-	var localTimeColumns map[string]bool
-	if params != nil {
-		localTimeColumns = make(map[string]bool)
-		for name, nativeType := range queryColumnTypes(resource, params) {
-			if isZonedTimeType(nativeType) {
-				localTimeColumns[name] = true
-			}
-		}
-	}
-
-	session, err := table.OpenReadSession(ctx, c, statement, countStatement, resource, params, nil, localTimeColumns, timeout)
+	session, err := table.OpenReadSession(ctx, c, statement, countStatement, resource, params, nil, timeout)
 	return session, c.ClassifyQueryError(err)
 }
 
@@ -528,50 +523,12 @@ func (c *PostgresqlConnector) ExecuteSQLBuilder(ctx context.Context, query *sb.S
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	result := &interfaces.ResourceDataQueryResult{
-		Columns: columns,
-		Entries: make([]map[string]any, 0),
-	}
-	for rows.Next() {
-		values, destinations := make([]any, len(columns)), make([]any, len(columns))
-		for i := range values {
-			destinations[i] = &values[i]
-		}
-		if err := rows.Scan(destinations...); err != nil {
-			return nil, fmt.Errorf("failed to scan SQL builder row: %w", err)
-		}
-		entry := make(map[string]any, len(columns))
-		for i, column := range columns {
-			value := convertRawValue(values[i], column.Type == interfaces.DataType_Binary)
-			entry[column.Name] = preserveInfiniteTimestamp(value, column.Type)
-		}
-		result.Entries = append(result.Entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate SQL builder rows: %w", c.ClassifyQueryError(err))
+	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{RawSQL: true}, nil)
+	result, err := c.scanQueryRows(rows, columns, options)
+	if err != nil {
+		return nil, err
 	}
 	total := int64(len(result.Entries))
 	result.TotalCount = &total
 	return result, nil
-}
-
-// ScanTableReadRow 读取结构化查询的一行，并保留投影指定的二进制列。
-func (*PostgresqlConnector) ScanTableReadRow(rows *sql.Rows, columns []interfaces.ColumnInfo,
-	fields map[string]*interfaces.Property, _ *string, binaryContentColumns map[string]bool) (map[string]any, error) {
-	row, err := table.ScanTableReadRow(rows, columns, binaryContentColumns)
-	if err != nil {
-		return nil, err
-	}
-	preserveInfiniteTimestamps(row, columns, fields)
-	return row, nil
-}
-
-// ScanSQLBuilderRow reads one retained SQL row and classifies source errors.
-func (c *PostgresqlConnector) ScanSQLBuilderRow(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
-	row, err := table.ScanSQLRow(rows, columns)
-	if err != nil {
-		return nil, c.ClassifyQueryError(err)
-	}
-	preserveInfiniteTimestamps(row, columns, nil)
-	return row, nil
 }

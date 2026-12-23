@@ -17,6 +17,7 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 )
 
 // ValidateResourceCreateSchema validates the schema for the requested resource category.
@@ -131,6 +132,21 @@ func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Propert
 		}
 	}
 	return nil
+}
+
+// validateNewDatasetFieldFormat accepts an omitted format or the managed format for the field type.
+func validateNewDatasetFieldFormat(ctx context.Context, property *interfaces.Property) error {
+	if property == nil {
+		return nil
+	}
+	expected := index.ManagedTemporalFormat(property.Type)
+	format, exists := property.Attributes["format"]
+	if expected == "" || !exists || format == expected {
+		return nil
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+		WithMetadata(map[string]any{"FieldName": property.Name}).
+		WithErrorDetails(fmt.Sprintf("schema_definition field %q: attributes.format must be %q when specified", property.Name, expected))
 }
 
 // ValidateSchemaProperties verifies the name, type and features of each schema field.

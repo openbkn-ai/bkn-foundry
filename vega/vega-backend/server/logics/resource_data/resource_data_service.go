@@ -29,7 +29,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
@@ -157,12 +156,6 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 	defer func() {
 		if err == nil && result != nil {
 			category := resourceDataPaginationCategory(res, params)
-			if category == interfaces.ResourceCategoryTable {
-				if err = table.FormatCalendarRows(result.Columns, result.Entries); err != nil {
-					result = nil
-					return
-				}
-			}
 			// 索引单次查询已报告实际排序状态，游标及源端读取使用生效后的排序项。
 			if cursor != nil || category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryFileset {
 				result.IsSorted = len(params.Sort) > 0

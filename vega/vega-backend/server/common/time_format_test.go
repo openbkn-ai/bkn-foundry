@@ -15,6 +15,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMillisTimeMarshalJSON(t *testing.T) {
+	location := time.FixedZone("", 20700)
+	for _, tc := range []struct {
+		name  string
+		nanos int
+		want  string
+	}{
+		{name: "whole second", nanos: 0, want: `"2026-01-02T03:04:05+05:45"`},
+		{name: "sub-millisecond", nanos: 999999, want: `"2026-01-02T03:04:05+05:45"`},
+		{name: "trailing zero", nanos: 120999999, want: `"2026-01-02T03:04:05.12+05:45"`},
+		{name: "three digits", nanos: 123456789, want: `"2026-01-02T03:04:05.123+05:45"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := MillisTime{Time: time.Date(2026, 1, 2, 3, 4, 5, tc.nanos, location)}
+			raw, err := json.Marshal(value)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(raw))
+			assert.Equal(t, tc.nanos, value.Nanosecond())
+		})
+	}
+}
+
 func TestParseCalendarValue(t *testing.T) {
 	t.Run("使用部署时区", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
@@ -55,73 +77,66 @@ func TestParseCalendarValue(t *testing.T) {
 	})
 }
 
-func TestFormatCalendarResult(t *testing.T) {
+func TestInterpretWallClock(t *testing.T) {
 	t.Run("使用部署时区", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		native := time.Date(2024, time.February, 1, 9, 30, 0, 123456789, time.FixedZone("", 0))
-
-		for _, test := range []struct {
-			name      string
-			value     any
-			wallClock bool
-			want      string
-		}{
-			{name: "literal offset", value: "2024-01-31T21:00:00.123456789Z", want: "2024-02-01T05:00:00.123456789+08:00"},
-			{name: "explicit offset in wall clock text", value: "2024-01-31T21:00:00.123456789Z", wallClock: true, want: "2024-02-01T05:00:00.123456789+08:00"},
-			{name: "wall clock text", value: []byte("2024-02-01 05:00:00.123456789"), want: "2024-02-01T05:00:00.123456789+08:00"},
-			{name: "native wall clock", value: native, wallClock: true, want: "2024-02-01T09:30:00.123456789+08:00"},
-			{name: "native absolute time", value: native, want: "2024-02-01T17:30:00.123456789+08:00"},
-			{name: "integer epoch", value: json.Number("-1"), want: "1970-01-01T07:59:59.999+08:00"},
-			{name: "eight digit epoch string", value: "20240101", want: "1970-01-01T13:37:20.101+08:00"},
-			{name: "date without time", value: "2024-02-01"},
-			{name: "fractional epoch", value: json.Number("1704067200000.5")},
-			{name: "unrepresentable epoch", value: json.Number("9223372036854775807")},
-		} {
-			t.Run(test.name, func(t *testing.T) {
-				got, err := FormatCalendarResult(test.value, test.wallClock)
-				if test.want == "" {
-					assert.ErrorIs(t, err, errInvalidCalendar)
-				} else {
-					require.NoError(t, err)
-				}
-				assert.Equal(t, test.want, got)
-			})
-		}
+		native := time.Date(2024, time.February, 1, 9, 30, 0, 123456789, time.UTC)
+		got, err := InterpretWallClock(native)
+		require.NoError(t, err)
+		assert.Equal(t, "2024-02-01T09:30:00.123456789+08:00", got.Format(time.RFC3339Nano))
 	})
 
-	t.Run("nonexistent wall clock", func(t *testing.T) {
+	t.Run("wall clock follows time.Date across an offset change", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "America/New_York") {
 			return
 		}
 		skipped := time.Date(2026, time.March, 8, 2, 30, 0, 123456000, time.UTC)
-		for _, value := range []any{skipped, "2026-03-08 02:30:00.123456", []byte("2026-03-08T02:30:00.123456")} {
-			got, err := FormatCalendarResult(value, true)
-			assert.NoError(t, err, "%T", value)
-			assert.Equal(t, "2026-03-08T02:30:00.123456", got, "%T", value)
-		}
-
-		got, err := FormatCalendarResult(skipped, false)
-		require.NoError(t, err)
-		assert.Equal(t, "2026-03-07T21:30:00.123456-05:00", got)
-
 		location, err := time.LoadLocation("America/New_York")
 		require.NoError(t, err)
-		want, err := time.ParseInLocation("2006-01-02T15:04:05", "2026-03-08T02:30:00.123456", location)
+		want := time.Date(2026, time.March, 8, 2, 30, 0, 123456000, location)
+		got, err := InterpretWallClock(skipped)
 		require.NoError(t, err)
-		parsed, recognized, err := ParseCalendarValue("2026-03-08T02:30:00.123456")
-		assert.True(t, recognized)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("a native value already in the deployment zone retains its instant", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "America/New_York") {
+			return
+		}
+		location, err := ServerLocation()
 		require.NoError(t, err)
-		assert.True(t, want.Equal(parsed.Time))
+		first := time.Date(2026, time.November, 1, 5, 30, 0, 123456789, time.UTC).In(location)
+		second := first.Add(time.Hour)
+		require.Equal(t, first.Format(DatetimeLayout), second.Format(DatetimeLayout))
+		for _, value := range []time.Time{first, second} {
+			got, err := InterpretWallClock(value)
+			require.NoError(t, err)
+			assert.Equal(t, value, got)
+		}
 	})
 
 	t.Run("无效部署时区", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
 			return
 		}
-		got, err := FormatCalendarResult("2026-08-13 09:30:00", false)
-		assert.Empty(t, got)
+		got, err := InterpretWallClock(time.Date(2026, time.August, 13, 9, 30, 0, 0, time.UTC))
+		assert.True(t, got.IsZero())
 		assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
 	})
+}
+
+func TestTimeInServerLocation(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	native := time.Date(2024, time.February, 1, 9, 30, 0, 123456789, time.UTC)
+	got, err := TimeInServerLocation(native)
+	require.NoError(t, err)
+	assert.True(t, got.Equal(native))
+	assert.Equal(t, "2024-02-01T17:30:00.123456789+08:00", got.Format(time.RFC3339Nano))
+
+	_, err = TimeInServerLocation(time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC))
+	assert.ErrorIs(t, err, errInvalidCalendar)
 }

@@ -1553,7 +1553,14 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				sqlMock.ExpectBegin()
 				rowWritten := false
 				ds.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r *interfaces.Resource) error { r.LocalIndexName = "owned-index"; return nil })
-				ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, _ *interfaces.Resource) error { rowWritten = true; return nil })
+				ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, resource *interfaces.Resource) error {
+					rowWritten = true
+					require.Len(t, resource.SchemaDefinition, 3)
+					assert.Equal(t, "strict_date", resource.SchemaDefinition[0].Attributes["format"])
+					assert.Equal(t, "strict_date_time", resource.SchemaDefinition[1].Attributes["format"])
+					assert.Equal(t, map[string]any{"label": "UTC", "format": "strict_date_time"}, resource.SchemaDefinition[2].Attributes)
+					return nil
+				})
 				ps.EXPECT().UpsertResourceParents(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, interfaces.AUTH_RESOURCE_TYPE_CATALOG, []interfaces.PermissionResourceParent{{ResourceID: "dataset-id", ParentID: catalogID}}).DoAndReturn(func(_ context.Context, _ string, _ string, _ []interfaces.PermissionResourceParent) error {
 					assert.True(t, rowWritten)
 					sqlMock.ExpectCommit()
@@ -1562,7 +1569,14 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				ra.EXPECT().DeleteByIDs(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				ps.EXPECT().DeleteResourceParents(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				ds.EXPECT().Delete(gomock.Any(), gomock.Any()).Times(0)
-				req := &interfaces.CreateResourceRequest{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-id"}, CatalogID: catalogID, Category: interfaces.ResourceCategoryDataset}
+				req := &interfaces.CreateResourceRequest{
+					EntityMetadata: interfaces.EntityMetadata{ID: "dataset-id"}, CatalogID: catalogID, Category: interfaces.ResourceCategoryDataset,
+					SchemaDefinition: []*interfaces.Property{
+						{Name: "day", Type: interfaces.DataType_Date},
+						{Name: "created_at", Type: interfaces.DataType_Datetime},
+						{Name: "recorded_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"label": "UTC"}},
+					},
+				}
 				var got *interfaces.Resource
 				if internal {
 					got, err = rs.InternalCreate(t.Context(), req)
@@ -1573,6 +1587,8 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "owned-index", got.LocalIndexName)
 				assert.Equal(t, catalogID, got.CatalogID)
+				assert.Equal(t, "strict_date_time", got.SchemaDefinition[1].Attributes["format"])
+				assert.NotContains(t, req.SchemaDefinition[2].Attributes, "format")
 			})
 		}
 	})
@@ -1734,6 +1750,59 @@ func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestResourceServiceCreateRejectsDatasetDateFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, fieldType string
+		format          any
+	}{
+		{"custom format", interfaces.DataType_Timestamp, "epoch_second"},
+		{"datetime format on date", interfaces.DataType_Date, "strict_date_time"},
+		{"date format on datetime", interfaces.DataType_Datetime, "strict_date"},
+		{"empty format", interfaces.DataType_Date, ""},
+		{"null format", interfaces.DataType_Timestamp, nil},
+		{"non-string format", interfaces.DataType_Datetime, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rs, _, _, _, _, _, _ := newTestService(t)
+			requested := &interfaces.CreateResourceRequest{
+				CatalogID: "catalog",
+				Category:  interfaces.ResourceCategoryDataset,
+				SchemaDefinition: []*interfaces.Property{{
+					Name: "recorded_at", DisplayName: "Recorded at", Type: tc.fieldType,
+					Attributes: map[string]any{"format": tc.format},
+				}},
+			}
+
+			_, err := rs.Create(t.Context(), requested)
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, "recorded_at", httpErr.Metadata["FieldName"])
+		})
+	}
+}
+
+func TestResourceServiceCreateAcceptsDatasetDefaultDateFormats(t *testing.T) {
+	rs, ra, _, ds, _, _, _ := newTestService(t)
+	expectResourceServiceTransaction(t, rs, true)
+	ds.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).Return(nil)
+	requested := &interfaces.CreateResourceRequest{
+		CatalogID: "catalog",
+		Category:  interfaces.ResourceCategoryDataset,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": "strict_date"}},
+			{Name: "created_at", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_time"}},
+			{Name: "updated_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "strict_date_time"}},
+		},
+	}
+	resource, err := rs.Create(t.Context(), requested)
+	require.NoError(t, err)
+	require.Len(t, resource.SchemaDefinition, 3)
+	assert.Equal(t, "strict_date", resource.SchemaDefinition[0].Attributes["format"])
+	assert.Equal(t, "strict_date_time", resource.SchemaDefinition[1].Attributes["format"])
+	assert.Equal(t, "strict_date_time", resource.SchemaDefinition[2].Attributes["format"])
 }
 
 func TestResourceServiceCreate(t *testing.T) {
@@ -3503,7 +3572,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 			}}}}
 		mockDS.EXPECT().ListDocuments(gomock.Any(), resource, gomock.Any()).Return(&interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(0)).Return(int64(1), nil)
-		mockDS.EXPECT().Update(gomock.Any(), resource).DoAndReturn(func(_ context.Context, updated *interfaces.Resource) error {
+		mockDS.EXPECT().Update(gomock.Any(), resource, resource.SchemaDefinition).DoAndReturn(func(_ context.Context, updated *interfaces.Resource, _ []*interfaces.Property) error {
 			assert.Equal(t, "dataset-index", updated.LocalIndexName)
 			assert.Equal(t, "", fulltextAnalyzerConfigValue(updated.SchemaDefinition[0].Features[1].Config))
 			return nil
@@ -3677,7 +3746,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 				assert.Equal(t, 1, params.Paging.Limit)
 				return &interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil
 			})
-		mockDS.EXPECT().Update(gomock.Any(), resource).Return(nil)
+		mockDS.EXPECT().Update(gomock.Any(), resource, resource.SchemaDefinition).Return(nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(0)).Return(int64(1), nil)
 
 		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
@@ -3715,7 +3784,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 			IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "embedding-1"},
 		}
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), resource, int64(0)).Return(int64(1), nil)
-		mockDS.EXPECT().Update(gomock.Any(), resource).Return(nil)
+		mockDS.EXPECT().Update(gomock.Any(), resource, resource.SchemaDefinition).Return(nil)
 
 		err := updateResourceForTest(t, rs, resource, &interfaces.UpdateResourceRequest{
 			EntityMetadata:   interfaces.EntityMetadata{Name: "dataset"},
@@ -4400,7 +4469,7 @@ func TestResourceServiceUpdate(t *testing.T) {
 		mockBTA.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
 		mockDS.EXPECT().ListDocuments(gomock.Any(), gomock.Any(), gomock.Any()).Return(&interfaces.ResourceDataQueryResult{Entries: nil, TotalCount: new(int64(0))}, nil)
 		mockCS.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
-		mockDS.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+		mockDS.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockRA.EXPECT().Update(gomock.Any(), gomock.Not(nil), gomock.Any(), int64(0)).
 			DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
 				if got.LocalIndexName != "vega-build-r1-task-1" {
@@ -5104,6 +5173,77 @@ func TestValidateMutableSchemaUpdateSourceFieldNames(t *testing.T) {
 	}
 }
 
+func TestValidateMutableSchemaUpdateDatasetDateFormat(t *testing.T) {
+	stored := &interfaces.Property{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime,
+		Attributes: map[string]any{"format": "epoch_second"}}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{stored}}
+
+	t.Run("rejects a custom format on a new field", func(t *testing.T) {
+		added := &interfaces.Property{Name: "recorded_at", OriginalName: "recorded_at", Type: interfaces.DataType_Date,
+			Attributes: map[string]any{"format": "yyyyMMdd"}}
+		changed, err := validateMutableSchemaUpdate(t.Context(), resource, []*interfaces.Property{stored, added})
+		assert.False(t, changed)
+		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+		assert.Equal(t, "recorded_at", httpErr.Metadata["FieldName"])
+	})
+
+	t.Run("allows new fields with implicit and explicit defaults", func(t *testing.T) {
+		returned := *stored
+		returned.DisplayName = "Created at"
+		added := &interfaces.Property{Name: "recorded_at", OriginalName: "recorded_at", Type: interfaces.DataType_Timestamp}
+		day := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date,
+			Attributes: map[string]any{"format": "strict_date"}}
+		legacy := &interfaces.Property{Name: "legacy_at", OriginalName: "legacy_at", Type: interfaces.DataType_Datetime}
+		current := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{stored, legacy}}
+		requested := []*interfaces.Property{&returned, legacy, added, day}
+		changed, err := validateMutableSchemaUpdate(t.Context(), current, requested)
+		require.NoError(t, err)
+		assert.True(t, changed)
+		updated := applyMutableSchemaFields(current.SchemaDefinition, requested, current.Category)
+		require.Len(t, updated, 4)
+		assert.Equal(t, "epoch_second", updated[0].Attributes["format"])
+		assert.NotContains(t, updated[1].Attributes, "format")
+		assert.Equal(t, "strict_date_time", updated[2].Attributes["format"])
+		assert.Equal(t, "strict_date", updated[3].Attributes["format"])
+		assert.NotContains(t, added.Attributes, "format")
+	})
+
+	strict := map[string]any{"format": "strict_date_time"}
+	for _, tc := range []struct {
+		name               string
+		current, requested map[string]any
+		wantError          bool
+	}{
+		{"keeps missing format", nil, nil, false},
+		{"keeps saved format", strict, strict, false},
+		{"rejects adding a format", nil, strict, true},
+		{"rejects adding a null format", nil, map[string]any{"format": nil}, true},
+		{"rejects omitting the saved format", strict, nil, true},
+		{"rejects clearing the saved format", strict, map[string]any{"format": ""}, true},
+		{"rejects replacing the saved format", strict, map[string]any{"format": "epoch_millis"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := &interfaces.Property{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime, Attributes: tc.current}
+			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{current}}
+			edited := *current
+			edited.DisplayName = "Created at"
+			edited.Attributes = tc.requested
+			requested := []*interfaces.Property{&edited}
+			changed, err := validateMutableSchemaUpdate(t.Context(), resource, requested)
+			assert.False(t, changed)
+			if tc.wantError {
+				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				return
+			}
+			require.NoError(t, err)
+			updated := applyMutableSchemaFields(resource.SchemaDefinition, requested, resource.Category)
+			assert.Equal(t, "Created at", updated[0].DisplayName)
+			assert.Equal(t, tc.current, updated[0].Attributes)
+		})
+	}
+}
+
 func TestValidateMutableSchemaUpdateJSONEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -5590,7 +5730,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		ps.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		cs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
 		cs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+		ds.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
 		read, err := rs.InternalGetByID(t.Context(), nil, "r1")
 		require.NoError(t, err)
@@ -5682,7 +5822,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 				}
 				cs.EXPECT().InternalGetByID(gomock.Any(), "cat1", false).Return(nil, failure)
 				ra.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-				ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+				ds.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 				err := rs.Update(t.Context(), req)
 				if missing {
 					httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Catalog_NotFound)
@@ -5698,7 +5838,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		cf := vmock.NewMockConnectorFactory(gomock.NewController(t))
 		rs.cf = cf
 		ra.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+		ds.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
 		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, OriginalName: "payload", OriginalType: "json", Filterable: flag(false)}}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "payload", Type: "json"}}}}
 		requested := *stored.SchemaDefinition[0]
@@ -5722,7 +5862,7 @@ func TestResourceServiceUpdateFilterabilityCapability(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 		rs.lim = lim
 		ra.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		ds.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+		ds.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
 		stored := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "payload", Type: interfaces.DataType_Json, Filterable: flag(false)}}}
 		requested := *stored.SchemaDefinition[0]

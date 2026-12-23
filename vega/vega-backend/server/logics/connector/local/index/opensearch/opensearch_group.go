@@ -24,6 +24,33 @@ const (
 	groupedTimeout    = 30 * time.Second
 )
 
+// compositeGroupSource 共用普通分组和精确去重的日历分桶规则。
+func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfaces.GroupByItem,
+	schema []*interfaces.Property) (map[string]any, error) {
+	property := findPropertyByName(group.Property, schema)
+	if property == nil {
+		return nil, interfaces.NewConditionBuildError("field %q not found in schema", group.Property)
+	}
+	field, err := c.exactMatchName(property.OriginalName, schema)
+	if err != nil {
+		return nil, err
+	}
+	definition := map[string]any{"field": field, "missing_bucket": true}
+	kind := "terms"
+	if group.CalendarInterval != "" {
+		kind = "date_histogram"
+		definition["calendar_interval"] = group.CalendarInterval
+		if isIndexCalendarField(property.Type) {
+			location, err := common.ServerLocation()
+			if err != nil {
+				return nil, interfaces.NewServerTimeZoneError()
+			}
+			definition["time_zone"] = location.String()
+		}
+	}
+	return map[string]any{strconv.Itoa(position): map[string]any{kind: definition}}, nil
+}
+
 // executeGroupedQuery 在同一快照上枚举已有分组。NULL 键由引擎直接返回，不使用替代值。
 // 聚合值排序需要所有分组；先完成扫描和 HAVING，再执行稳定排序与业务分页。
 func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName string, resource *interfaces.Resource,
@@ -56,17 +83,11 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		if alias != "" && name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		field, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
+		source, err := c.compositeGroupSource(i, group, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
-		definition := map[string]any{"field": field, "missing_bucket": true}
-		kind := "terms"
-		if group.CalendarInterval != "" {
-			kind = "date_histogram"
-			definition["calendar_interval"] = group.CalendarInterval
-		}
-		sources = append(sources, map[string]any{strconv.Itoa(i): map[string]any{kind: definition}})
+		sources = append(sources, source)
 	}
 
 	if err := validateAggregateSortFields(params.Sort, groupFields, alias); err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	mock_interfaces "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -1451,6 +1452,9 @@ func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
 	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return
 	}
+	createdTime, err := common.InterpretWallClock(time.Date(2026, 10, 19, 5, 6, 7, 123456789, time.UTC))
+	require.NoError(t, err)
+	created := common.MillisTime{Time: createdTime}
 	for _, tc := range []struct {
 		name      string
 		sort      []*interfaces.SortField
@@ -1489,13 +1493,13 @@ func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
 					assert.ElementsMatch(t, tc.effective, actual.Sort)
 					return &interfaces.ResourceDataQueryResult{
 						Columns: []interfaces.ColumnInfo{{Name: "created", Type: interfaces.DataType_Timestamp, WallClock: true}},
-						Entries: []map[string]any{{"id": 1, "created": time.Date(2026, 10, 19, 5, 6, 7, 123456789, time.UTC)}},
+						Entries: []map[string]any{{"id": 1, "created": created}},
 					}, nil
 				})
 			result, err := service.QuerySourcePage(t.Context(), resource, params, nil)
 			require.NoError(t, err)
 			assert.Equal(t, len(tc.effective) > 0, result.IsSorted)
-			assert.Equal(t, []map[string]any{{"id": 1, "created": "2026-10-19T05:06:07.123456789+08:00"}}, result.Entries)
+			assert.Equal(t, []map[string]any{{"id": 1, "created": created}}, result.Entries)
 		})
 	}
 }

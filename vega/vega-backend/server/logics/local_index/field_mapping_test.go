@@ -15,6 +15,22 @@ import (
 )
 
 func TestBuildFieldMappings(t *testing.T) {
+	t.Run("sets explicit calendar formats for managed fields", func(t *testing.T) {
+		properties, err := buildFieldMappings([]*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date},
+			{Name: "created_at", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "yyyy/MM/dd HH:mm:ss"}},
+			{Name: "updated_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_second"}},
+			{Name: "clock", Type: interfaces.DataType_Time},
+		}, true)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"day":        map[string]any{"type": "date", "format": "strict_date"},
+			"created_at": map[string]any{"type": "date", "format": "strict_date_time"},
+			"updated_at": map[string]any{"type": "date", "format": "strict_date_time"},
+			"clock":      map[string]any{"type": "keyword"},
+		}, properties)
+	})
+
 	t.Run("integer encoding cannot be overridden by features", func(t *testing.T) {
 		for _, config := range []map[string]any{{"scaling_factor": nil}, {"scaling_factor": 1}, {"type": "scaled_float"}, {"coerce": true}, {"ignore_malformed": true}, {"null_value": 0}} {
 			mapping, err := buildFieldMappings([]*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "numeric(2,-3)", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: config}}}}, true)

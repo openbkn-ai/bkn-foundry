@@ -1042,34 +1042,40 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 			case interfaces.DataType_Date, interfaces.DataType_Time:
 				document[prop.Name] = normalizeBuildTemporalValue(prop.Type, value, "")
 			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
-				millis, isMillis := common.NumberAsInt64(value)
-				if text, ok := value.(string); ok {
-					var err error
-					millis, err = strconv.ParseInt(text, 10, 64)
-					isMillis = err == nil
-				}
-				var instant time.Time
-				if isMillis {
-					instant = time.UnixMilli(millis)
-				} else {
-					parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value)
-					if err != nil {
-						return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
-					}
-					instant = parsed.(time.Time)
+				instant, err := parseAPIBuildDatetime(value)
+				if err != nil {
+					return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
 				}
 				instant = instant.UTC()
-				if instant.Year() < 0 || instant.Year() > 9999 {
-					// 超出 RFC3339 年份范围的值使用索引同样支持的毫秒时间戳。
-					document[prop.Name] = instant.UnixMilli()
-				} else {
-					document[prop.Name] = instant.Format(time.RFC3339Nano)
+				if instant.Year() < 1 || instant.Year() > 9999 {
+					return fmt.Errorf("API datetime field %q is outside the RFC3339 year range 0001 through 9999", prop.Name)
 				}
+				document[prop.Name] = common.MillisTime{Time: instant}
 			}
 		}
 		return nil
 	}
 	return normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil)
+}
+
+func parseAPIBuildDatetime(value any) (time.Time, error) {
+	if instant, ok := value.(common.MillisTime); ok {
+		return instant.Time, nil
+	}
+	millis, isMillis := common.NumberAsInt64(value)
+	if text, ok := value.(string); ok {
+		var err error
+		millis, err = strconv.ParseInt(text, 10, 64)
+		isMillis = err == nil
+	}
+	if isMillis {
+		return time.UnixMilli(millis), nil
+	}
+	parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed.(time.Time), nil
 }
 
 func formatEmbeddingFields(config map[string]*interfaces.SmallModel) string {

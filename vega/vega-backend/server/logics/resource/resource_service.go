@@ -39,6 +39,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
@@ -171,6 +172,13 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_CategoryNotCreatable).
 			WithErrorDetails("only dataset, logical_view and api resources can be created by users; other physical resources require discovery")
 	}
+	if req.Category == interfaces.ResourceCategoryDataset {
+		for _, property := range req.SchemaDefinition {
+			if err := validateNewDatasetFieldFormat(ctx, property); err != nil {
+				return nil, err
+			}
+		}
+	}
 	res, err := rs.InternalCreate(ctx, req)
 	if err != nil {
 		return nil, err
@@ -249,6 +257,10 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		}
 		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
 			return nil, err
+		}
+		res.SchemaDefinition = slices.Clone(res.SchemaDefinition)
+		for i, property := range res.SchemaDefinition {
+			res.SchemaDefinition[i] = withDefaultDatasetDateFormat(property)
 		}
 	case interfaces.ResourceCategoryAPI:
 		res.SourceIdentifier = res.ID
@@ -1153,7 +1165,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		// Claim the resource version before changing OpenSearch. The transaction
 		// keeps concurrent updates from publishing an unpersisted mapping while
 		// an OpenSearch rejection still rolls the Resource update back.
-		if err := rs.ds.Update(ctx, res); err != nil {
+		if err := rs.ds.Update(ctx, res, previousResource.SchemaDefinition); err != nil {
 			return err
 		}
 	}
@@ -2463,6 +2475,9 @@ func validateMutableSchemaUpdate(ctx context.Context, res *interfaces.Resource, 
 				}
 				return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot add, remove, or rename fields")
 			}
+			if err := validateNewDatasetFieldFormat(ctx, requestedProp); err != nil {
+				return false, err
+			}
 			schemaChanged = true
 			continue
 		}
@@ -2551,6 +2566,20 @@ func mutableFeaturesEqual(current, requested []interfaces.PropertyFeature) bool 
 	return common.JSONNumbersEqual(currentCopy, requestedCopy)
 }
 
+// withDefaultDatasetDateFormat 为新字段保存托管索引格式，保留内部已指定的格式。
+func withDefaultDatasetDateFormat(property *interfaces.Property) *interfaces.Property {
+	format := index.ManagedTemporalFormat(property.Type)
+	configured, _ := property.Attributes["format"].(string)
+	if format == "" || configured != "" {
+		return property
+	}
+	prepared := *property
+	prepared.Attributes = make(map[string]any, len(property.Attributes)+1)
+	maps.Copy(prepared.Attributes, property.Attributes)
+	prepared.Attributes["format"] = format
+	return &prepared
+}
+
 // InitializeJSONIndexAttributes 为 JSON 字段记录托管索引仅保存原值的统一策略。
 // 已有 Dataset 字段不调用此函数，避免改变不可变的 enabled 参数。
 func InitializeJSONIndexAttributes(schema []*interfaces.Property) {
@@ -2597,7 +2626,7 @@ func applyMutableSchemaFields(current, requested []*interfaces.Property, categor
 		}
 		if category == interfaces.ResourceCategoryDataset {
 			InitializeJSONIndexAttributes([]*interfaces.Property{requestedProp})
-			current = append(current, requestedProp)
+			current = append(current, withDefaultDatasetDateFormat(requestedProp))
 		}
 	}
 	return current

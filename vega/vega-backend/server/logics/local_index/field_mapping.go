@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 )
 
 // buildFieldMappings 共用物理字段构造；创建索引要求完整精度，查询能力描述兼容历史未保存的精度。
@@ -30,6 +31,9 @@ func buildFieldMappings(schemaDefinition []*interfaces.Property, requireComplete
 		fieldType := fieldMappingType(prop.Type)
 
 		fieldProps := map[string]any{"type": fieldType}
+		if format := index.ManagedTemporalFormat(prop.Type); format != "" {
+			fieldProps["format"] = format
+		}
 		var decimalConfig *interfaces.DecimalIndexConfig
 		if prop.Type == interfaces.DataType_Decimal {
 			config, err := ResolveDecimalIndexConfig(prop, interfaces.TableColumnMeta{})
