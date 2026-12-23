@@ -4005,6 +4005,8 @@ def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
             second = {**replay, "thread_id": meta["thread_id"], "client_request_id": "request-2",
                       "turn_context": {"section": "tasks"}}
             assert (await client.post(URL, json=second, headers=AUTH)).status_code == 200
+            assert (await client.post(URL, json={**second, "client_request_id": "cross-conversation",
+                "turn_context": {"section": "tasks", "conversation_id": "conversation-2"}}, headers=AUTH)).status_code == 409
             assert calls == ["sources", "tasks"]
             assert (await client.post(URL, json={**body, "context": {"kn_id": "network-1"}}, headers=AUTH)).status_code == 409
             assert (await client.post(URL, json={**body, "context": {"project_id": "project-1", "kn_id": "network-1"}}, headers=AUTH)).status_code == 400

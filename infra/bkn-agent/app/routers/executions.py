@@ -400,6 +400,8 @@ async def _execute_impl(
             raise not_found("thread", thread_id)
         if origin["request"]["context"] != request_data["context"]:
             raise err(409, "BknAgent.Execution.Conflict")
+        if project and (origin["request"].get("turn_context") or {}).get("conversation_id") != request_data["turn_context"].get("conversation_id"):
+            raise err(409, "BknAgent.Execution.Conflict")
         if structured and origin.get(structured.request_key, {}).get("scope") != design_data["scope"]:
             raise err(409, "BknAgent.Execution.Conflict")
         # The model chosen when the thread began stays for every later turn.

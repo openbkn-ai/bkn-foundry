@@ -76,9 +76,12 @@ async def delete_project_conversation_threads(
     for thread_id in thread_ids:
         origin = await dao.execution_thread_input(session, thread_id)
         if (not origin or origin.get("subject") != executions._identity(account)
-                or origin.get("request", {}).get("context", {}).get("project_id") != project_id
-                or origin.get("request", {}).get("turn_context", {}).get("conversation_id") != conversation_id):
+                or origin.get("request", {}).get("context", {}).get("project_id") != project_id):
             raise not_found("thread", thread_id)
+        # Only the originating conversation owns the thread. An old turn
+        # with a different conversation ID cannot claim or block its deletion.
+        if (origin["request"].get("turn_context") or {}).get("conversation_id") != conversation_id:
+            continue
         row = await dao.get_thread_row(session, thread_id)
         if row and (row.f_account_id != account.account_id or row.f_agent_id != PROJECT_CHAT_AGENT_ID):
             raise not_found("thread", thread_id)
