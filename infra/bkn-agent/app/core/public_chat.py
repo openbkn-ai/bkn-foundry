@@ -13,7 +13,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+
+from app.core.turn_messages import internal_instruction
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.graph.message import add_messages
 
@@ -245,7 +247,7 @@ class PublicChat:
                 name = call.get("name") or message.name or "tool"
                 args = json.dumps(call.get("args") or {}, ensure_ascii=False)
                 out.append(
-                    HumanMessage(
+                    internal_instruction(
                         content=f"[Result of the tool call {name} {args}]\n"
                         + cls.text(message.content)
                     )
@@ -307,7 +309,7 @@ class PublicChat:
             if whole:
                 break
             logger.warning("[BknAgent] closing call gave no answer (%s)", "dsml" if reply.cut else "empty")
-            request = [*request, HumanMessage(content=_ANSWER_IN_WORDS)]
+            request = [*request, internal_instruction(content=_ANSWER_IN_WORDS)]
         self.final = reply.text or None
         saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
         if saved:
@@ -376,7 +378,7 @@ class PublicChat:
                     limits.keep_tool_results,
                 )
             ),
-            HumanMessage(content=_REVIEW_INSTRUCTION.format(note=note)),
+            internal_instruction(content=_REVIEW_INSTRUCTION.format(note=note)),
         ]
         reply = None
         async for chunk in model.astream(request):

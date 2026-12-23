@@ -13,7 +13,9 @@ agent was built with (thinking off).
 """
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
+
+from app.core.turn_messages import is_user_message
 
 
 def is_first_call(messages) -> bool:
@@ -21,7 +23,7 @@ def is_first_call(messages) -> bool:
     for message in reversed(messages):
         if isinstance(message, AIMessage):
             return False
-        if isinstance(message, HumanMessage):
+        if is_user_message(message):
             return True
     return True
 

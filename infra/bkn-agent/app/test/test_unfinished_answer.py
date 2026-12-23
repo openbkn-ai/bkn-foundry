@@ -164,3 +164,47 @@ def test_a_call_that_does_not_parse_beside_one_that_does_is_dropped():
     assert len(seen) == 1
     assert [c["id"] for c in last.tool_calls] == ["good"] and not last.invalid_tool_calls
     assert last.content == "我来查一下。"
+
+
+@pytest.mark.parametrize("interrupted", [
+    _reply("", "length"),
+    _unparsed(),
+    _reply("<｜｜DSML｜｜invoke>"),
+    _reply("合计 23。"),
+])
+def test_continuation_preserves_current_tool_pages(interrupted):
+    import json
+
+    from langchain_core.messages import ToolMessage
+
+    from app.core.context_budget import ToolResultBudget, budget_messages
+    from app.core.tool_budget import ToolBudgetNotice
+
+    messages = [HumanMessage("审核全部概念")]
+    for i, count in enumerate((8, 8, 7)):
+        call_id = f"page-{i}"
+        messages.extend([
+            AIMessage(content="", tool_calls=[{"name": "get_concepts", "args": {"offset": i * 8}, "id": call_id}]),
+            ToolMessage(content=json.dumps([{"name": f"concept-{i}-{j}", "definition": "x" * 1000} for j in range(count)]), tool_call_id=call_id, name="get_concepts"),
+        ])
+    seen = []
+    budget = ToolResultBudget(10000, 200000, 3)
+    notice = ToolBudgetNotice(6, {"left": 3})
+
+    async def model(request):
+        seen.append(request.messages)
+        reply = interrupted if len(seen) == 1 else _reply("合计 23。")
+        return SimpleNamespace(result=[reply], structured_response=None)
+
+    async def budgeted(request):
+        return await budget.awrap_model_call(request, model)
+
+    async def with_notice(request):
+        return await notice.awrap_model_call(request, budgeted)
+
+    asyncio.run(UnfinishedAnswer().awrap_model_call(_Request(messages=messages), with_notice))
+    for request in seen:
+        pages = [json.loads(m.content) for m in request if isinstance(m, ToolMessage)]
+        assert [len(page) for page in pages] == [8, 8, 7]
+    later = budget_messages([*messages, HumanMessage("下一问")], 10000, 200000, 3)
+    assert all("earlier question omitted" in m.content for m in later if isinstance(m, ToolMessage))
