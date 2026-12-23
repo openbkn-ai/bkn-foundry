@@ -22,10 +22,10 @@ var (
 )
 
 // PreparedQuerySources 保存视图展开后的额外物理来源和游标复核状态。
-// Sources 中的 ID 唯一，直接引用的表由查询引擎提供。SQL 查询要求 CursorValidator 非空。
+// Sources 中的 ID 唯一，直接引用的表由查询引擎提供。
 type PreparedQuerySources struct {
-	Sources         []*Resource
-	CursorValidator SQLQueryCursorValidator
+	Sources    []*Resource
+	SQLBinding any
 }
 
 // PreparedLogicalView contains the validated definition and its generated metadata for persistence.

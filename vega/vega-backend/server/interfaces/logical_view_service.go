@@ -8,13 +8,6 @@ package interfaces
 
 import "context"
 
-// SQLQueryCursorValidator retains one query's extension-owned dependency state.
-// ValidateSQLCursor rechecks capability and dependencies using freshly authorized
-// direct resources. The query engine owns cursor invalidation and row cleanup.
-type SQLQueryCursorValidator interface {
-	ValidateSQLCursor(context.Context, []*Resource) error
-}
-
 //go:generate mockgen -source ../interfaces/logical_view_service.go -destination ../interfaces/mock/mock_logical_view_service.go
 type LogicalViewService interface {
 	// ValidateRequest checks the logic-view definition before persistence.
@@ -52,4 +45,7 @@ type LogicalViewService interface {
 	// resources 是已授权的直接引用资源。SQL 查询传入已绑定直引表元数据的
 	// *sqlbuilder.SelectBuilder，并在原查询中为每处视图引用构造独立子查询。
 	PrepareQuerySources(ctx context.Context, format QueryFormat, query any, resources []*Resource) (*PreparedQuerySources, error)
+
+	// ValidateSQLCursor 用首屏绑定和已重新鉴权的资源复核视图许可和依赖。
+	ValidateSQLCursor(ctx context.Context, resources []*Resource, binding any) error
 }

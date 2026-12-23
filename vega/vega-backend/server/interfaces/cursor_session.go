@@ -12,40 +12,51 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 )
 
+const (
+	CursorEntryPointRawQuery     CursorEntryPoint = "raw_query"
+	CursorEntryPointResourceData CursorEntryPoint = "resource_data"
+)
+
+type CursorEntryPoint string
+
 // CursorSession is the server-owned state shared by Raw Query and Resource
 // Data cursor pagination. It is intentionally not part of an HTTP payload.
 type CursorSession struct {
 	mu sync.Mutex
 
-	ID          string
-	Owner       AccountInfo
-	CatalogID   string
-	ResourceIDs []string
+	ID    string
+	Owner AccountInfo
 
-	// Builder 通道保存结构化查询；物理名称、目标类型及版本在每次续页前复核。
-	SQLQuery            *sqlbuilder.SelectBuilder
-	SQLResourceVersions map[string]int64
-	SQLSourceValidator  SQLQueryCursorValidator
-	CatalogUpdateTime   int64
-	ConnectorType       string
+	EntryPoint  CursorEntryPoint
+	QueryFormat QueryFormat
+	QueryParams *ResourceDataQueryParams
+
+	CatalogID         string
+	CatalogUpdateTime int64
+	ConnectorType     string
+
+	// RequestedResourceIDs 保存直接引用的资源 ID，去重后保留其顺序。
+	RequestedResourceIDs []string
+	ResourceStates       map[string]CursorResourceState
+
+	// SQLQuery 保存已绑定物理表的查询，续页时复核来源类型和版本。
+	SQLQuery *sqlbuilder.SelectBuilder
+
+	// ViewCursorBinding 保存逻辑视图服务为 SQL 查询创建的只读续页绑定。
+	ViewCursorBinding any
 
 	// 阅读会话保存源快照，游标只保存对会话的引用。
-	ReadSession            QueryPageSession
-	ReadConnector          Connector
-	ReadHasMore            bool
-	ReadIndexName          string
-	ReadResourceUpdateTime int64
+	ReadSession     QueryPageSession
+	ReadConnector   Connector
+	ReadIndexName   string
+	ReadIndexStatus string
 
-	QueryFormat     QueryFormat
+	// 无原生读会话的 OpenSearch 连接器使用相同查询和 search_after 续页。
 	OpenSearchQuery map[string]any
-	OpenSearchIndex string
 	SearchAfter     []any
 
-	ResourceDataResourceID string
-	ResourceDataUpdateTime int64
-	ResourceDataParams     *ResourceDataQueryParams
-	ResourceDataCategory   string
-	ResourceDataSource     *ResourceDataCursorSource
+	// PaginationCategory 决定分页策略，可与直接请求的视图类型不同。
+	PaginationCategory string
 
 	// API 页码按固定页长推进，但到达总数由实际已返回行数决定。
 	ResourceDataAPIPageMode bool
@@ -60,18 +71,13 @@ type CursorSession struct {
 	KeepAliveSec    int
 	QueryTimeoutSec int
 
-	CreatedAtSec            int64
-	LastSuccessfulPageAtSec int64
-	ExpiresAtSec            int64
+	ExpiresAtSec int64
 }
 
-// ResourceDataCursorSource records the source state used by a virtual resource cursor.
-type ResourceDataCursorSource struct {
-	ID               string
-	UpdateTime       int64
-	Category         string
-	LocalIndexName   string
-	LocalIndexStatus string
+// CursorResourceState 保存首屏绑定的资源版本和类别。
+type CursorResourceState struct {
+	UpdateTime int64
+	Category   string
 }
 
 func (s *CursorSession) Lock()         { s.mu.Lock() }

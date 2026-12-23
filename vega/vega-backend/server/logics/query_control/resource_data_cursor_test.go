@@ -52,7 +52,7 @@ func TestOpenResourceTableCursor(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, &total, page.TotalCount)
 		assert.Equal(t, []map[string]any{{"id": int64(1)}}, page.Entries)
-		assert.True(t, session.ReadHasMore)
+		assert.True(t, page.HasMore)
 	})
 
 	t.Run("a count failure reopens the stream without counting", func(t *testing.T) {
@@ -105,7 +105,8 @@ func TestIsStructuredResourceCursor(t *testing.T) {
 	sql, err := manager.create(owner, view.CatalogID, []string{view.ID}, 1, 0, 60)
 	require.NoError(t, err)
 	sql.Lock()
-	sql.ResourceDataResourceID = view.ID
+	sql.EntryPoint = interfaces.CursorEntryPointResourceData
+	sql.ResourceStates[view.ID] = interfaces.CursorResourceState{UpdateTime: view.UpdateTime}
 	sql.Unlock()
 
 	otherAccount := cursorTestContext(t.Context(), "account-2")
@@ -191,16 +192,19 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		permissionDenied bool
+		indexReplaced    bool
 		hasMore          bool
 	}{
 		{name: "permission denied on intermediate page", permissionDenied: true, hasMore: true},
 		{name: "permission denied on final page", permissionDenied: true},
 		{name: "source revision changed on intermediate page", hasMore: true},
 		{name: "source revision changed on final page"},
+		{name: "opened dataset index replaced during a read", indexReplaced: true, hasMore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &interfaces.Resource{
 				EntityMetadata: interfaces.EntityMetadata{ID: "dataset"}, Category: interfaces.ResourceCategoryDataset,
+				LocalIndexName: "dataset-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			}
 			ctrl := gomock.NewController(t)
 			stream := vmock.NewMockQueryPageSession(ctrl)
@@ -215,7 +219,11 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 						InvalidateBoundResourceDataCursor(ctx, view.ID, cursor, &httperrors.HTTPError{HTTPCode: http.StatusForbidden})
 					} else {
 						changed := *source
-						changed.UpdateTime++
+						if tc.indexReplaced {
+							changed.LocalIndexName = "replacement-index"
+						} else {
+							changed.UpdateTime++
+						}
 						page, err := ExecuteResourceDataCursorContinuation(ctx, view, &changed, cursor, nil)
 						assertHTTPError(t, err, http.StatusNotFound)
 						assert.Nil(t, page)
@@ -230,7 +238,7 @@ func TestInvalidateBoundResourceDataCursor(t *testing.T) {
 			)
 			execute := testutil.ResourceDataPageRunnerFunc(func(ctx context.Context, _ *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				if session.ReadSession == nil {
-					session.ReadSession = stream
+					BindResourceDataIndexRead(session, stream, nil, &interfaces.Catalog{}, source.LocalIndexName, source.LocalIndexStatus)
 				}
 				return ReadResourceCursorPage(ctx, session)
 			})
@@ -841,48 +849,98 @@ func TestExecuteInitialResourceDataCursorPaginationCategory(t *testing.T) {
 	})
 }
 
-func TestExecuteResourceDataCursorContinuationRejectsChangedSource(t *testing.T) {
+func TestExecuteResourceDataCursorContinuationSourceBinding(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*interfaces.Resource)
+		name       string
+		sourceRead bool
+		sourceGone bool
+		change     func(*interfaces.Resource)
+		wantStatus int
 	}{
-		{name: "source revision", change: func(source *interfaces.Resource) { source.UpdateTime++ }},
-		{name: "local index availability", change: func(source *interfaces.Resource) {
+		{name: "source revision", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+			source.UpdateTime++
+		}},
+		{name: "source identity changes", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+			source.ID = "replacement-source"
+		}},
+		{name: "source disappears", sourceGone: true, wantStatus: http.StatusNotFound},
+		{name: "opened index is replaced", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+			source.LocalIndexName = "replacement"
+		}},
+		{name: "opened index is unavailable", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
 			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusUnavailable
+		}},
+		{name: "opened index is stale", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusStale
+		}},
+		{name: "opened index status changes while readable", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusReadOnly
+		}},
+		{name: "unused local index changes", sourceRead: true, change: func(source *interfaces.Resource) {
+			source.LocalIndexName = "replacement"
+			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusStale
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			previousManager := sharedCursorSessions
-			sharedCursorSessions = NewCursorSessionManager(10, 9)
-			t.Cleanup(func() { sharedCursorSessions = previousManager })
+			manager := NewCursorSessionManager(10, 9)
+			sharedCursorSessions = manager
+			t.Cleanup(func() {
+				manager.CloseIdleSessions()
+				sharedCursorSessions = previousManager
+			})
 
+			ctx := cursorTestContext(t.Context(), "account-1")
 			view := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "view-1"}, Category: interfaces.ResourceCategoryLogicalView, UpdateTime: 10}
 			source := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "source-1"}, Category: interfaces.ResourceCategoryTable,
 				UpdateTime: 20, LocalIndexName: "source-index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable}
-			calls := 0
-			executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, params *interfaces.ResourceDataQueryParams, _ *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
-				var resultSearchAfter4 []any
+			category := interfaces.ResourceCategoryIndex
+			var reader interfaces.QueryPageSession
+			if tc.sourceRead {
+				category = interfaces.ResourceCategoryTable
+			} else {
+				stream := vmock.NewMockQueryPageSession(gomock.NewController(t))
+				stream.EXPECT().Close().Return(nil)
+				reader = stream
+			}
 
+			calls := 0
+			executor := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 				calls++
-				resultSearchAfter4 = []any{"next"}
-				return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"id": calls}}, TotalCount: new(int64(2)), SearchAfter: resultSearchAfter4}, nil
+				if calls == 1 && reader != nil {
+					BindResourceDataIndexRead(session, reader, nil, &interfaces.Catalog{}, source.LocalIndexName, source.LocalIndexStatus)
+				}
+				entries := []map[string]any{{"id": calls}}
+				if tc.sourceRead && calls < 3 {
+					entries = append(entries, map[string]any{"id": calls + 1})
+				}
+				return &interfaces.ResourceDataQueryResult{Entries: entries, HasMore: calls < 3}, nil
 			})
-			first, err := ExecuteInitialResourceDataCursor(cursorTestContext(context.Background(), "account-1"), view,
-				source, interfaces.ResourceCategoryIndex,
+			first, err := ExecuteInitialResourceDataCursor(ctx, view, source, category,
 				&interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}}, executor)
 			require.NoError(t, err)
 			require.NotNil(t, first.Paging.NextCursor)
-			second, err := ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), view,
-				source, *first.Paging.NextCursor, executor)
+			second, err := ExecuteResourceDataCursorContinuation(ctx, view, source, *first.Paging.NextCursor, executor)
 			require.NoError(t, err)
 			require.NotNil(t, second.Paging.NextCursor)
 
-			changed := *source
-			tc.change(&changed)
-			_, err = ExecuteResourceDataCursorContinuation(cursorTestContext(context.Background(), "account-1"), view,
-				&changed, *second.Paging.NextCursor, executor)
-			assertHTTPError(t, err, http.StatusNotFound)
-			assert.Equal(t, 2, calls)
+			var currentSource *interfaces.Resource
+			if !tc.sourceGone {
+				changed := *source
+				tc.change(&changed)
+				currentSource = &changed
+			}
+			final, err := ExecuteResourceDataCursorContinuation(ctx, view, currentSource, *second.Paging.NextCursor, executor)
+			if tc.wantStatus != 0 {
+				assertHTTPError(t, err, tc.wantStatus)
+				assert.Nil(t, final)
+				assert.Equal(t, 2, calls)
+			} else {
+				require.NoError(t, err)
+				assert.Nil(t, final.Paging.NextCursor)
+				assert.Equal(t, 3, calls)
+			}
+			assert.Zero(t, manager.ActiveCount())
 		})
 	}
 }

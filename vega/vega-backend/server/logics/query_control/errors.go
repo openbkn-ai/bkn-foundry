@@ -16,6 +16,7 @@ import (
 
 var errCursorSessionLimitReached = errors.New("cursor session limit reached")
 var errCursorAccountLimitReached = errors.New("account cursor session limit reached")
+var errCursorSessionAlreadyRegistered = errors.New("cursor session is already registered")
 var errCursorSessionBusy = errors.New("cursor session is busy")
 var errCursorSessionNotFound = errors.New("cursor session not found")
 var errCursorSessionForbidden = errors.New("cursor session belongs to another account")

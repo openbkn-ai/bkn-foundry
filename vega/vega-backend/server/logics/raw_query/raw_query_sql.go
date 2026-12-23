@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -34,13 +35,13 @@ import (
 const rawQueryTotalCountColumn = "_raw_query_total_count"
 
 type preparedSQLQuery struct {
-	catalogID        string
-	catalog          *interfaces.Catalog
-	resourceIDs      []string
-	builder          *sb.SelectBuilder
-	resourceVersions map[string]int64
-	warnings         []string
-	sourceValidator  interfaces.SQLQueryCursorValidator
+	catalogID      string
+	catalog        *interfaces.Catalog
+	resourceIDs    []string
+	builder        *sb.SelectBuilder
+	resourceStates map[string]interfaces.CursorResourceState
+	warnings       []string
+	viewBinding    any
 	// publicColumns maps a physical column name to its public field name; ambiguous names map to "".
 	publicColumns map[string]string
 }
@@ -135,8 +136,8 @@ func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, req *interf
 			return nil, withRawQueryErrorResources(err, ids)
 		}
 	} else {
-		if req.CursorValidator == nil {
-			return nil, sqlBuilderQueryInvalid(ctx, "resource data SQL execution requires a source validator")
+		if req.ViewBinding == nil {
+			return nil, sqlBuilderQueryInvalid(ctx, "resource data SQL execution requires a view binding")
 		}
 		ids = []string{req.ResourceDataResourceID}
 		direct, directWarnings, err := rqs.queryResources(ctx, ids)
@@ -152,14 +153,14 @@ func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, req *interf
 			return nil, sqlBuilderQueryForbidden(ctx)
 		}
 		if revisionChanged {
-			if err := req.CursorValidator.ValidateSQLCursor(ctx, direct); err != nil {
+			if err := validateSQLViewCursor(ctx, direct, req.ViewBinding); err != nil {
 				return nil, sqlSourceReadError(ctx, err)
 			}
 		}
 		warnings = directWarnings
 	}
 
-	prepared, err := rqs.prepareSQLWithBoundSources(ctx, req.Query, ids, nil, sources, warnings, req.CursorValidator, false)
+	prepared, err := rqs.prepareSQLWithBoundSources(ctx, req.Query, ids, nil, sources, warnings, req.ViewBinding, false)
 	if err != nil {
 		return nil, withRawQueryErrorResources(err, ids)
 	}
@@ -208,28 +209,30 @@ func (rqs *rawQueryService) executePreparedSQL(ctx context.Context, prepared *pr
 
 func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *interfaces.SQLExecutionRequest,
 	prepared *preparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
-	session, err := rawQueryCursorSessions.Create(
-		ctx,
-		prepared.catalogID,
-		prepared.resourceIDs,
-		req.Paging.Limit,
-		req.Paging.KeepAliveSec,
-		req.QueryTimeoutSec,
-	)
+	session, err := query_control.NewQueryCursor(ctx, prepared.catalogID, req.Paging, req.QueryTimeoutSec)
 	if err != nil {
 		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
 	}
 	session.Lock()
 	defer session.Unlock()
 	session.SQLQuery = prepared.builder
-	session.SQLResourceVersions = prepared.resourceVersions
-	session.SQLSourceValidator = prepared.sourceValidator
+	session.RequestedResourceIDs = slices.Clone(prepared.resourceIDs)
+	session.ResourceStates = prepared.resourceStates
+	if id := req.ResourceDataResourceID; id != "" {
+		session.EntryPoint = interfaces.CursorEntryPointResourceData
+		session.ResourceStates[id] = interfaces.CursorResourceState{
+			UpdateTime: req.ResourceDataUpdateTime,
+			Category:   interfaces.ResourceCategoryLogicalView,
+		}
+	}
+	session.ViewCursorBinding = prepared.viewBinding
 	session.CatalogUpdateTime = prepared.catalog.UpdateTime
 	session.ConnectorType = prepared.catalog.ConnectorType
 	session.PageOffset = req.Paging.Offset
 	session.NeedTotal = req.NeedTotal
-	session.ResourceDataResourceID = req.ResourceDataResourceID
-	session.ResourceDataUpdateTime = req.ResourceDataUpdateTime
+	if err := rawQueryCursorSessions.RegisterQueryCursor(ctx, session); err != nil {
+		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
+	}
 
 	if err := rqs.openSQLBuilderCursor(ctx, session, prepared.catalog); err != nil {
 		rawQueryCursorSessions.Remove(session.ID)
@@ -247,7 +250,7 @@ func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *i
 func (rqs *rawQueryService) continueResourceSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
 	if req.ResourceDataResourceID == "" || req.Paging != (interfaces.PagingRequest{Cursor: req.Paging.Cursor}) ||
 		req.Query != nil || len(req.Sources) != 0 || req.QueryTimeoutSec != 0 || req.NeedTotal || req.FullIndexBuild ||
-		req.CursorValidator != nil {
+		req.ViewBinding != nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL continuation requires only the resource binding and cursor")
 	}
 	session, err := rawQueryCursorSessions.Acquire(ctx, req.Paging.Cursor)
@@ -258,13 +261,13 @@ func (rqs *rawQueryService) continueResourceSQL(ctx context.Context, req *interf
 		return nil, err
 	}
 	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, req.ResourceDataResourceID, req.ResourceDataUpdateTime); err != nil {
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
-	if session.ResourceDataParams != nil {
+	if session.QueryParams != nil {
 		return nil, query_control.CursorNotFoundError(ctx)
 	}
 	if session.QueryFormat != interfaces.QueryFormatSQL {
-		return nil, withRawQueryErrorResources(sqlBuilderQueryInvalid(ctx, "cursor does not contain a SQL query"), session.ResourceIDs)
+		return nil, withRawQueryErrorResources(sqlBuilderQueryInvalid(ctx, "cursor does not contain a SQL query"), session.RequestedResourceIDs)
 	}
 	return rqs.continueSQL(ctx, session)
 }
@@ -273,43 +276,52 @@ func (rqs *rawQueryService) continueSQL(ctx context.Context, session *interfaces
 	queryCtx, cancel := queryExecutionContext(ctx, session.QueryTimeoutSec)
 	defer cancel()
 
+	resourceIDs := session.RequestedResourceIDs
 	var catalog *interfaces.Catalog
 	var warnings []string
 	var err error
-	if session.SQLSourceValidator != nil {
-		catalog, warnings, err = rqs.prepareSQLCursorSources(queryCtx, session)
+	if session.ViewCursorBinding != nil {
+		catalog, warnings, err = rqs.prepareSQLCursorSources(queryCtx, session, resourceIDs)
 	} else {
-		catalog, warnings, err = rqs.checkSameDataSource(queryCtx, session.ResourceIDs)
+		catalog, warnings, err = rqs.checkSameDataSource(queryCtx, resourceIDs)
 	}
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
 	if catalog.ID != session.CatalogID {
 		rawQueryCursorSessions.Remove(session.ID)
-		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), session.ResourceIDs)
+		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), resourceIDs)
 	}
 	if err := rqs.validateSQLBuilderCursor(queryCtx, session, catalog); err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
-		return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
-	if session.ResourceDataResourceID != "" && rqs.cl != nil {
+	if session.EntryPoint == interfaces.CursorEntryPointResourceData && rqs.cl != nil {
 		release, err := rqs.acquireResourceSQLPermit(ctx, catalog)
 		if err != nil {
-			return nil, withRawQueryErrorResources(err, session.ResourceIDs)
+			return nil, withRawQueryErrorResources(err, resourceIDs)
 		}
 		defer release()
 	}
 	result, err := rqs.executeSQLCursorPage(queryCtx, session, warnings)
-	return result, withRawQueryErrorResources(err, session.ResourceIDs)
+	return result, withRawQueryErrorResources(err, resourceIDs)
 }
 
-func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session *interfaces.CursorSession) (*interfaces.Catalog, []string, error) {
-	direct, warnings, err := rqs.queryResources(ctx, session.ResourceIDs)
+func validateSQLViewCursor(ctx context.Context, direct []*interfaces.Resource, binding any) error {
+	service := resourcelogic.GetLogicalViewService()
+	if service == nil {
+		return sqlBuilderCursorChanged(ctx)
+	}
+	return service.ValidateSQLCursor(ctx, direct, binding)
+}
+
+func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session *interfaces.CursorSession, resourceIDs []string) (*interfaces.Catalog, []string, error) {
+	direct, warnings, err := rqs.queryResources(ctx, resourceIDs)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := session.SQLSourceValidator.ValidateSQLCursor(ctx, direct); err != nil {
+	if err := validateSQLViewCursor(ctx, direct, session.ViewCursorBinding); err != nil {
 		return nil, nil, sqlSourceReadError(ctx, err)
 	}
 	catalog, err := rqs.cs.InternalGetByID(ctx, session.CatalogID, true)
@@ -366,7 +378,7 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 		rawQueryCursorSessions.Finish(session.ID)
 	}
 	result.TotalCount = session.TotalCount
-	return withExecutedResourceIDs(result, session.ResourceIDs), nil
+	return withExecutedResourceIDs(result, session.RequestedResourceIDs), nil
 }
 
 func hasExplicitSQLOrder(query *sb.SelectBuilder) bool {
@@ -516,8 +528,8 @@ func ensureCatalogEnabled(ctx context.Context, catalog *interfaces.Catalog) erro
 
 func (rqs *rawQueryService) prepareSQLWithBoundSources(ctx context.Context, query *sb.SelectBuilder, ids []string,
 	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string,
-	validator interfaces.SQLQueryCursorValidator, viewSQL bool) (*preparedSQLQuery, error) {
-	prepared, err := prepareBoundSQL(ctx, query, ids, declared, sources, warnings, validator)
+	viewBinding any, viewSQL bool) (*preparedSQLQuery, error) {
+	prepared, err := prepareBoundSQL(ctx, query, ids, declared, sources, warnings)
 	if err != nil {
 		return nil, boundSQLPreparationHTTPError(ctx, err, viewSQL)
 	}
@@ -529,13 +541,13 @@ func (rqs *rawQueryService) prepareSQLWithBoundSources(ctx context.Context, quer
 		return nil, sqlBuilderQueryForbidden(ctx)
 	}
 	prepared.catalog = catalog
+	prepared.viewBinding = viewBinding
 	return prepared, nil
 }
 
 // prepareBoundSQL validates and binds the declared physical sources before looking up their catalog.
 func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
-	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string,
-	validator interfaces.SQLQueryCursorValidator) (*preparedSQLQuery, error) {
+	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string) (*preparedSQLQuery, error) {
 	if declared == nil {
 		declared = make(map[string]*interfaces.Resource, len(sources))
 	}
@@ -559,15 +571,18 @@ func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
 		declared[resource.ID] = resource
 	}
 	physical := make([]*interfaces.Resource, 0, len(declared))
-	versions := make(map[string]int64, len(declared))
+	states := make(map[string]interfaces.CursorResourceState, len(declared))
 	for _, table := range sqlBuilderTables(query) {
 		resource := declared[table.ResourceID]
 		if resource == nil || resource.Category != interfaces.ResourceCategoryTable {
 			return nil, invalidBoundSQLSourceError("SQL query contains an undeclared physical source")
 		}
-		if _, exists := versions[resource.ID]; !exists {
+		if _, exists := states[resource.ID]; !exists {
 			physical = append(physical, resource)
-			versions[resource.ID] = resource.UpdateTime
+			states[resource.ID] = interfaces.CursorResourceState{
+				UpdateTime: resource.UpdateTime,
+				Category:   resource.Category,
+			}
 		}
 		bindSQLTableMetadata(table, resource)
 	}
@@ -580,12 +595,11 @@ func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
 	}
 
 	return &preparedSQLQuery{
-		catalogID:        catalogID,
-		resourceIDs:      ids,
-		builder:          query,
-		resourceVersions: versions,
-		warnings:         warnings,
-		sourceValidator:  validator,
+		catalogID:      catalogID,
+		resourceIDs:    ids,
+		builder:        query,
+		resourceStates: states,
+		warnings:       warnings,
 	}, nil
 }
 
@@ -713,9 +727,10 @@ func (rqs *rawQueryService) openSQLBuilderCursor(ctx context.Context,
 	}
 
 	session.ReadConnector = connector
+	isResourceData := session.EntryPoint == interfaces.CursorEntryPointResourceData
 	var count *sb.SelectBuilder
 	if session.NeedTotal {
-		count = rawSQLCountQuery(query, session.ResourceDataResourceID != "")
+		count = rawSQLCountQuery(query, isResourceData)
 	}
 	readCtx := context.WithoutCancel(ctx)
 	timeout := time.Duration(session.QueryTimeoutSec) * time.Second
@@ -726,7 +741,7 @@ func (rqs *rawQueryService) openSQLBuilderCursor(ctx context.Context,
 	session.ReadSession = stream
 	if session.NeedTotal {
 		if _, countErr := stream.ReadTotal(readCtx); countErr != nil {
-			if session.ResourceDataResourceID == "" {
+			if !isResourceData {
 				return sqlBuilderExecutionError(ctx, countErr)
 			}
 			// A failed count can leave the transaction unusable. Open a data-only session.
@@ -775,20 +790,22 @@ func (rqs *rawQueryService) validateSQLBuilderCursor(ctx context.Context, sessio
 		return sqlBuilderCursorChanged(ctx)
 	}
 	for _, table := range sqlBuilderTables(session.SQLQuery) {
+		state, exists := session.ResourceStates[table.ResourceID]
 		resource, err := rqs.rs.InternalGetByID(ctx, nil, table.ResourceID)
 		if err != nil {
-			if session.SQLSourceValidator != nil {
+			if session.ViewCursorBinding != nil {
 				return sqlSourceReadError(ctx, err)
 			}
 			return err
 		}
-		if resource == nil || resource.CatalogID != catalog.ID || resource.Category != interfaces.ResourceCategoryTable || resource.UpdateTime != session.SQLResourceVersions[table.ResourceID] || resource.SourceIdentifier != table.SourceIdentifier {
+		if !exists || resource == nil || resource.CatalogID != catalog.ID || resource.Category != state.Category ||
+			resource.UpdateTime != state.UpdateTime || resource.SourceIdentifier != table.SourceIdentifier {
 			return sqlBuilderCursorChanged(ctx)
 		}
 		if resource.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
 			return sqlBuilderQueryForbidden(ctx)
 		}
-		if session.SQLSourceValidator != nil {
+		if session.ViewCursorBinding != nil {
 			if _, err := resourcelogic.EnsureResourceQueryable(ctx, resource); err != nil {
 				return sqlSourceReadError(ctx, err)
 			}

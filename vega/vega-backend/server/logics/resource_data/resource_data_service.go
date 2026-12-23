@@ -63,12 +63,12 @@ type resourceDataPageRunner struct {
 func (runner *resourceDataPageRunner) ExecutePage(ctx context.Context,
 	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	// 续页保持首屏的执行通道。索引撤销后不能换到源端继续读取。
-	if session != nil && session.ResourceDataCategory != interfaces.ResourceCategoryIndex &&
+	if session != nil && session.PaginationCategory != interfaces.ResourceCategoryIndex &&
 		resourceQuerySource(runner.res, params) == interfaces.ResourceQueryFromLocalIndex {
 		params.IgnoreLocalIndex = new(true)
 	}
 	runner.querySource = resourceQuerySource(runner.res, params)
-	if session != nil && session.ResourceDataCategory != resourceDataPaginationCategory(runner.res, params) {
+	if session != nil && session.PaginationCategory != resourceDataPaginationCategory(runner.res, params) {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
 	}
 	var page *interfaces.ResourceDataQueryResult
@@ -843,10 +843,7 @@ func (rds *resourceDataService) readLocalDocumentPage(ctx context.Context,
 		if err != nil {
 			return nil, err
 		}
-		cursor.ReadSession = stream
-		cursor.ReadIndexName = res.LocalIndexName
-		cursor.CatalogUpdateTime = catalog.UpdateTime
-		cursor.ConnectorType = catalog.ConnectorType
+		query_control.BindResourceDataIndexRead(cursor, stream, nil, catalog, res.LocalIndexName, res.LocalIndexStatus)
 	}
 	return query_control.ReadResourceCursorPage(ctx, cursor)
 }
@@ -932,11 +929,7 @@ func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context
 				return nil, err
 			}
 			retained = true
-			cursor.ReadSession = stream
-			cursor.ReadConnector = connector
-			cursor.ReadIndexName = res.SourceIdentifier
-			cursor.CatalogUpdateTime = catalog.UpdateTime
-			cursor.ConnectorType = catalog.ConnectorType
+			query_control.BindResourceDataIndexRead(cursor, stream, connector, catalog, res.SourceIdentifier, "")
 			return query_control.ReadResourceCursorPage(ctx, cursor)
 		}
 

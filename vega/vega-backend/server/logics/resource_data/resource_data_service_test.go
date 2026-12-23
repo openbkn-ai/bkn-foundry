@@ -3348,7 +3348,7 @@ func TestResourceDataServiceQuerySourcePage(t *testing.T) {
 	assert.Equal(t, firstRows, first.Entries)
 	assert.Equal(t, new(int64(2)), first.TotalCount)
 	assert.Same(t, stream, session.ReadSession)
-	assert.True(t, session.ReadHasMore)
+	assert.True(t, first.HasMore)
 
 	// 续页即使收到原始文本条件，也复用首屏解析后的快照。
 	resume := prepareParams()
@@ -3357,7 +3357,7 @@ func TestResourceDataServiceQuerySourcePage(t *testing.T) {
 	assert.Equal(t, secondRows, second.Entries)
 	assert.Equal(t, "query text", resume.FilterCondCfg.SubConds[1].Value)
 	assert.Equal(t, 2, session.PageOffset)
-	assert.False(t, session.ReadHasMore)
+	assert.False(t, second.HasMore)
 
 	catalog.UpdateTime++
 	page, err := service.QuerySourcePage(t.Context(), dataset, prepareParams(), session)
@@ -4540,7 +4540,7 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 							DoAndReturn(service.QueryLocalIndexWithPaging).Times(pages)
 					}
 					reads := pages
-					if scenario == "index withdrawn" {
+					if scenario == "index withdrawn" || scenario == "index replaced" {
 						reads = 1
 					}
 					catalogs.EXPECT().InternalGetByID(gomock.Any(), res.CatalogID, false).

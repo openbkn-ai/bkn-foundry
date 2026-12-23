@@ -66,14 +66,13 @@ type openedSQLCursor struct {
 	rows *sql.Rows
 }
 
-type sqlTestPreparer struct {
+type sqlTestViewService struct {
 	interfaces.LogicalViewService
-	prepare func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)
-}
-
-type sqlTestCursorValidator struct {
+	prepare  func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)
 	validate func(context.Context, []*interfaces.Resource) error
 }
+
+const sqlTestViewBinding = "test SQL view binding"
 
 type sqlExtensionCursorTest struct {
 	svc               *rawQueryService
@@ -708,7 +707,10 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"orders", "archive"}, prepared.resourceIDs)
-		assert.Equal(t, map[string]int64{"orders": 11, "archive": 19}, prepared.resourceVersions)
+		assert.Equal(t, map[string]interfaces.CursorResourceState{
+			"orders":  {UpdateTime: 11, Category: interfaces.ResourceCategoryTable},
+			"archive": {UpdateTime: 19, Category: interfaces.ResourceCategoryTable},
+		}, prepared.resourceStates)
 		tables := sqlBuilderTables(prepared.builder)
 		require.Len(t, tables, 3)
 		assert.Equal(t, []string{"orders", "archive", "orders"}, []string{tables[0].ResourceID, tables[1].ResourceID, tables[2].ResourceID})
@@ -844,7 +846,7 @@ func TestRawQueryServicePrepareSQLQuery(t *testing.T) {
 			assert.Equal(t, resources[i].SourceIdentifier, table.SourceIdentifier)
 			assert.NotNil(t, table.ColumnNames)
 		}
-		assert.Len(t, prepared.resourceVersions, 3)
+		assert.Len(t, prepared.resourceStates, 3)
 	})
 	t.Run("joined group permission denial stops before metadata", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
@@ -1070,7 +1072,7 @@ func TestValidateCursorResourceBinding(t *testing.T) {
 			rawQueryCursorSessions.CloseIdleSessions()
 			rawQueryCursorSessions = previousManager
 		})
-		rawSession, err := rawQueryCursorSessions.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", nil, 1, 60, 60)
+		rawSession, err := rawQueryCursorSessions.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"logic-1"}, 1, 60, 60)
 		require.NoError(t, err)
 		err = rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), rawSession, "logic-1", 0)
 		var httpErr *httperrors.HTTPError
@@ -1078,10 +1080,14 @@ func TestValidateCursorResourceBinding(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, httpErr.HTTPCode)
 		require.NoError(t, rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), rawSession, "", 0))
 
-		session, err := rawQueryCursorSessions.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", nil, 1, 60, 60)
+		session, err := rawQueryCursorSessions.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"logic-1"}, 1, 60, 60)
 		require.NoError(t, err)
-		session.ResourceDataResourceID = "logic-1"
-		session.ResourceDataUpdateTime = 10
+		session.EntryPoint = interfaces.CursorEntryPointResourceData
+		session.ResourceStates["logic-1"] = interfaces.CursorResourceState{UpdateTime: 10}
+		session.ResourceStates["source-1"] = interfaces.CursorResourceState{UpdateTime: 10}
+		require.NoError(t, rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), session, "logic-1", 10))
+		assertHTTPError(t, rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), session, "source-1", 10), http.StatusConflict)
+		assertHTTPError(t, rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), session, "", 0), http.StatusConflict)
 
 		err = rawQueryCursorSessions.ValidateCursorResourceBinding(context.Background(), session, "logic-2", 10)
 		require.ErrorAs(t, err, &httpErr)
@@ -1464,7 +1470,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		session, err := manager.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"resource-1"}, 2, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
-		session.OpenSearchIndex = "events"
+		session.ReadIndexName = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "from": 10, "size": 2, "track_total_hits": true}
 		session.NeedTotal = true
 
@@ -1531,7 +1537,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 		session, err := manager.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"resource-1"}, 2, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
-		session.OpenSearchIndex = "events"
+		session.ReadIndexName = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 2}
 		session.NeedTotal = true
 
@@ -1570,7 +1576,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 
 		session, err := manager.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
-		session.OpenSearchIndex = "events"
+		session.ReadIndexName = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 1}
 		expiresAt := time.Now().Add(30 * time.Second).Unix()
 		atomic.StoreInt64(&session.ExpiresAtSec, expiresAt)
@@ -1601,7 +1607,7 @@ func TestRawQueryServiceExecuteOpenSearchCursorPage(t *testing.T) {
 
 		session, err := manager.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
-		session.OpenSearchIndex = "events"
+		session.ReadIndexName = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 1}
 		connectorFactory := vmock.NewMockConnectorFactory(ctrl)
 		connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
@@ -1634,7 +1640,7 @@ func TestRawQueryServiceExecuteCursorContinuation(t *testing.T) {
 		session, err := manager.Create(cursorTestContext(t.Context(), "account-1"), "catalog-1", []string{"resource-1"}, 1, 60, 0)
 		require.NoError(t, err)
 		session.QueryFormat = interfaces.QueryFormatDSL
-		session.OpenSearchIndex = "events"
+		session.ReadIndexName = "events"
 		session.OpenSearchQuery = map[string]any{"sort": []any{"timestamp"}, "size": 1}
 		session.NeedTotal = true
 
@@ -2224,7 +2230,11 @@ func TestRawQueryServiceMySQLSQLBuilder(t *testing.T) {
 		require.NotNil(t, first.Paging.NextCursor)
 		token := *first.Paging.NextCursor
 		session := retainedCursor(t, compileTestContext(), token)
-		assert.Equal(t, map[string]int64{"orders": 11, "archive": 19}, session.SQLResourceVersions)
+		assert.Equal(t, map[string]interfaces.CursorResourceState{
+			"orders":  {UpdateTime: 11, Category: interfaces.ResourceCategoryTable},
+			"archive": {UpdateTime: 19, Category: interfaces.ResourceCategoryTable},
+		}, session.ResourceStates)
+		assert.Equal(t, []string{"orders", "archive"}, session.RequestedResourceIDs)
 		retainedReadSession := session.ReadSession
 		require.NotNil(t, retainedReadSession)
 		unionRawMetadata(rs, cs, orders, archive)
@@ -3369,7 +3379,8 @@ func TestRawQueryServiceCursorRetainsRowsAndMetadata(t *testing.T) {
 	}
 }
 
-func (p *sqlTestPreparer) PrepareQuerySources(ctx context.Context, format interfaces.QueryFormat, query any, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+func (p *sqlTestViewService) PrepareQuerySources(ctx context.Context, format interfaces.QueryFormat, query any,
+	direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	if format != interfaces.QueryFormatSQL {
 		return nil, fmt.Errorf("unexpected query format %q", format)
 	}
@@ -3377,21 +3388,29 @@ func (p *sqlTestPreparer) PrepareQuerySources(ctx context.Context, format interf
 	if !ok || sqlQuery == nil {
 		return nil, fmt.Errorf("expected a SQL select builder, got %T", query)
 	}
+	if p.prepare == nil {
+		return nil, errors.New("unexpected SQL view preparation")
+	}
 	return p.prepare(ctx, sqlQuery, direct)
 }
 
-func (v *sqlTestCursorValidator) ValidateSQLCursor(ctx context.Context, direct []*interfaces.Resource) error {
-	if v.validate != nil {
-		return v.validate(ctx, direct)
+func (p *sqlTestViewService) ValidateSQLCursor(ctx context.Context, direct []*interfaces.Resource, binding any) error {
+	if binding != sqlTestViewBinding {
+		return fmt.Errorf("unexpected SQL view binding: %v", binding)
+	}
+	if p.validate != nil {
+		return p.validate(ctx, direct)
 	}
 	return nil
 }
 
-func registerSQLTestPreparer(t *testing.T, prepare func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)) {
+func registerSQLTestViewService(t *testing.T, prepare func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error)) *sqlTestViewService {
 	t.Helper()
 	previous := resourcelogic.GetLogicalViewService()
-	resourcelogic.SetLogicalViewService(&sqlTestPreparer{prepare: prepare})
+	service := &sqlTestViewService{prepare: prepare}
+	resourcelogic.SetLogicalViewService(service)
 	t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
+	return service
 }
 
 func sqlExtensionTestResources() (*interfaces.Resource, *interfaces.Resource) {
@@ -3404,14 +3423,14 @@ func sqlExtensionTestResources() (*interfaces.Resource, *interfaces.Resource) {
 }
 
 // sqlTestPrepare 仅模拟来源改写；业务定义及字段策略由扩展自己的测试验证。
-func sqlTestPrepare(source *interfaces.Resource, validator interfaces.SQLQueryCursorValidator) func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+func sqlTestPrepare(source *interfaces.Resource) func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 	return func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 		for _, table := range sqlBuilderTables(query) {
 			if table.ResourceID == "virtual" {
 				table.ResourceID = source.ID
 			}
 		}
-		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{source}, CursorValidator: validator}, nil
+		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{source}, SQLBinding: sqlTestViewBinding}, nil
 	}
 }
 
@@ -3424,7 +3443,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		failure := httperrors.NewHTTPError(compileTestContext(), http.StatusBadRequest, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType).
 			WithMetadata(metadata).
 			WithErrorDetails(map[string]any{"fields": []string{"customer_id"}, "reason": "source_field_mismatch"})
-		registerSQLTestPreparer(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 			return nil, failure
 		})
 		result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
@@ -3454,7 +3473,6 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			virtual, hidden := sqlExtensionTestResources()
 			physical := builderTestResource()
 			physical.SourceMetadata = map[string]any{"name": "orders"}
-			validator := &sqlTestCursorValidator{}
 			ids, resources := []string{virtual.ID}, []*interfaces.Resource{virtual}
 			if tc.directTable {
 				ids, resources = append(ids, physical.ID), append(resources, physical)
@@ -3463,7 +3481,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 			cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
 				EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql",
 			}, nil)
-			registerSQLTestPreparer(t, func(ctx context.Context, query *sb.SelectBuilder, got []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, got []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 				assert.Equal(t, resources, got)
 				if tc.directTable {
 					for _, table := range sqlBuilderTables(query) {
@@ -3474,16 +3492,21 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 						}
 					}
 				}
-				return sqlTestPrepare(hidden, validator)(ctx, query, got)
+				return sqlTestPrepare(hidden)(ctx, query, got)
 			})
 			prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL, Query: tc.input})
 			require.NoError(t, err)
 			assert.Equal(t, ids, prepared.resourceIDs)
 			assert.Equal(t, hidden.CatalogID, prepared.catalogID)
 			assert.Equal(t, hidden.CatalogID, prepared.catalog.ID)
-			assert.Same(t, validator, prepared.sourceValidator)
-			assert.NotContains(t, prepared.resourceVersions, virtual.ID)
-			assert.EqualValues(t, hidden.UpdateTime, prepared.resourceVersions[hidden.ID])
+			assert.Equal(t, sqlTestViewBinding, prepared.viewBinding)
+			states := map[string]interfaces.CursorResourceState{
+				hidden.ID: {UpdateTime: hidden.UpdateTime, Category: hidden.Category},
+			}
+			if tc.directTable {
+				states[physical.ID] = interfaces.CursorResourceState{UpdateTime: physical.UpdateTime, Category: physical.Category}
+			}
+			assert.Equal(t, states, prepared.resourceStates)
 			tables := sqlBuilderTables(prepared.builder)
 			require.Len(t, tables, tc.count)
 			for _, table := range tables {
@@ -3500,10 +3523,9 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		svc, rs, cs, _ := mysqlRawServices(t)
 		virtual, _ := sqlExtensionTestResources()
 		physical := builderTestResource()
-		validator := &sqlTestCursorValidator{}
 		expectRawQueryResources(rs, []string{virtual.ID, physical.ID}, virtual, physical)
-		registerSQLTestPreparer(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
-			prepared, err := sqlTestPrepare(physical, validator)(ctx, query, direct)
+		registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+			prepared, err := sqlTestPrepare(physical)(ctx, query, direct)
 			prepared.Sources = nil
 			return prepared, err
 		})
@@ -3511,14 +3533,16 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		prepared, err := svc.prepareSQLQuery(compileTestContext(), &interfaces.RawQueryRequest{QueryFormat: interfaces.QueryFormatSQL,
 			Query: "SELECT a.id,b.id FROM {{virtual}} a JOIN {{orders}} b ON a.id=b.id"})
 		require.NoError(t, err)
-		assert.Equal(t, map[string]int64{physical.ID: physical.UpdateTime}, prepared.resourceVersions)
-		assert.Same(t, validator, prepared.sourceValidator)
+		assert.Equal(t, map[string]interfaces.CursorResourceState{
+			physical.ID: {UpdateTime: physical.UpdateTime, Category: physical.Category},
+		}, prepared.resourceStates)
+		assert.Equal(t, sqlTestViewBinding, prepared.viewBinding)
 		assert.Len(t, sqlBuilderTables(prepared.builder), 2)
 	})
 
 	t.Run("all direct permissions precede metadata and extension invocation", func(t *testing.T) {
 		svc, rs, _, _ := mysqlRawServices(t)
-		registerSQLTestPreparer(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+		registerSQLTestViewService(t, func(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 			t.Fatal("permission denial must stop before the extension")
 			return nil, errors.New("unexpected extension invocation")
 		})
@@ -3545,7 +3569,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 		assert.Equal(t, "unsupported_view_sql_source", failure.Metadata["reason"])
 	})
-	for _, invalid := range []string{"nil result", "nil validator", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog"} {
+	for _, invalid := range []string{"nil result", "nil binding", "duplicate source", "undeclared source", "non Table", "disabled source", "built in source", "cross Catalog"} {
 		t.Run("reject extension "+invalid, func(t *testing.T) {
 			svc, rs, _, _ := mysqlRawServices(t)
 			virtual, hidden := sqlExtensionTestResources()
@@ -3559,13 +3583,13 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 				ids, resources, status = append(ids, physical.ID), append(resources, physical), http.StatusNotImplemented
 			}
 			expectRawQueryResources(rs, ids, resources...)
-			registerSQLTestPreparer(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
-				prepared, err := sqlTestPrepare(hidden, &sqlTestCursorValidator{})(ctx, query, direct)
+			registerSQLTestViewService(t, func(ctx context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+				prepared, err := sqlTestPrepare(hidden)(ctx, query, direct)
 				switch invalid {
 				case "nil result":
 					return nil, nil //nolint:nilnil // 模拟扩展违反非空结果契约，验证执行器拒绝。
-				case "nil validator":
-					prepared.CursorValidator = nil
+				case "nil binding":
+					prepared.SQLBinding = nil
 				case "duplicate source":
 					prepared.Sources = append(prepared.Sources, hidden)
 				case "undeclared source":
@@ -3595,7 +3619,7 @@ func TestRawQueryServicePrepareExtendedSQLBuilder(t *testing.T) {
 		svc, rs, cs, cf := mysqlRawServices(t)
 		virtual, hidden := sqlExtensionTestResources()
 		hidden.Name, hidden.Status = "private physical source", interfaces.ResourceStatusDeprecated
-		registerSQLTestPreparer(t, sqlTestPrepare(hidden, &sqlTestCursorValidator{}))
+		registerSQLTestViewService(t, sqlTestPrepare(hidden))
 		expectRawQueryResources(rs, []string{virtual.ID}, virtual)
 		cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, Enabled: true, ConnectorType: "mysql"}, nil)
 		base := vmock.NewMockTableConnector(gomock.NewController(t))
@@ -3619,13 +3643,13 @@ func newSQLExtensionCursorTest(t *testing.T) *sqlExtensionCursorTest {
 	state.svc, state.rs, state.cs, state.cf = mysqlRawServices(t)
 	state.virtual, state.physical = sqlExtensionTestResources()
 	state.catalog = &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: state.physical.CatalogID}, Enabled: true, ConnectorType: "mysql", UpdateTime: 7}
-	validator := &sqlTestCursorValidator{validate: func(_ context.Context, direct []*interfaces.Resource) error {
+	service := registerSQLTestViewService(t, sqlTestPrepare(state.physical))
+	service.validate = func(_ context.Context, direct []*interfaces.Resource) error {
 		state.validatorCalls++
 		require.Len(t, direct, 1)
 		assert.Equal(t, state.virtual.ID, direct[0].ID)
 		return state.validatorErr
-	}}
-	registerSQLTestPreparer(t, sqlTestPrepare(state.physical, validator))
+	}
 	expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
 	state.cs.EXPECT().InternalGetByID(gomock.Any(), state.catalog.ID, true).Return(state.catalog, nil)
 	opened := mysqlRawCursorRows(t, state.cf, "SELECT `id` FROM `hidden`", sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2).AddRow(3), nil, nil)
@@ -3637,6 +3661,7 @@ func newSQLExtensionCursorTest(t *testing.T) *sqlExtensionCursorTest {
 	assert.Equal(t, 0, state.validatorCalls)
 	state.token = *first.Paging.NextCursor
 	state.session = retainedCursor(t, compileTestContext(), state.token)
+	assert.Equal(t, sqlTestViewBinding, state.session.ViewCursorBinding)
 	state.opened = <-opened
 	return state
 }
@@ -3656,7 +3681,7 @@ func expectSQLExtensionRetry(state *sqlExtensionCursorTest) {
 	state.rs.EXPECT().InternalGetByID(gomock.Any(), nil, state.physical.ID).Return(state.physical, nil)
 }
 
-func TestRawQueryServiceSQLSourceCursorValidator(t *testing.T) {
+func TestRawQueryServiceSQLViewCursorBinding(t *testing.T) {
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			state := newSQLExtensionCursorTest(t)
@@ -3692,6 +3717,16 @@ func TestRawQueryServiceSQLSourceCursorValidator(t *testing.T) {
 		assert.Nil(t, result)
 		assert.ErrorIs(t, err, denial)
 		assert.Equal(t, []string{state.virtual.ID}, RawQueryErrorResourceIDs(err))
+		assert.Equal(t, 0, state.validatorCalls)
+		assertSQLExtensionCursorReleased(t, state)
+	})
+	t.Run("requires the view service on continuation", func(t *testing.T) {
+		state := newSQLExtensionCursorTest(t)
+		withoutLogicalViewService(t)
+		expectRawQueryResources(state.rs, []string{state.virtual.ID}, state.virtual)
+		result, err := state.svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: state.token}})
+		assert.Nil(t, result)
+		assertHTTPError(t, err, http.StatusConflict)
 		assert.Equal(t, 0, state.validatorCalls)
 		assertSQLExtensionCursorReleased(t, state)
 	})
@@ -3779,14 +3814,14 @@ func TestRawQueryServiceSQLSourceCountAndLogicalLimits(t *testing.T) {
 	cs.EXPECT().InternalGetByID(gomock.Any(), hidden.CatalogID, true).Return(&interfaces.Catalog{
 		EntityMetadata: interfaces.EntityMetadata{ID: hidden.CatalogID}, ConnectorType: "mysql", Enabled: true,
 	}, nil)
-	registerSQLTestPreparer(t, func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+	registerSQLTestViewService(t, func(_ context.Context, query *sb.SelectBuilder, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 		union := query.FromPart.(*sb.Union)
 		union.Left.FromPart = &sb.Subquery{Alias: "prepared", Query: sb.Select(
 			&sb.Alias{Expr: &sb.Column{Name: "order.id"}, Name: "id"},
 		).From(&sb.Table{ResourceID: hidden.ID}).Where(
 			&sb.Eq{Left: &sb.Column{Name: "tenant"}, Right: &sb.Param{Value: "bound"}},
 		)}
-		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{hidden}, CursorValidator: &sqlTestCursorValidator{}}, nil
+		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{hidden}, SQLBinding: sqlTestViewBinding}, nil
 	})
 	for _, count := range []bool{true, false} {
 		base := vmock.NewMockTableConnector(gomock.NewController(t))

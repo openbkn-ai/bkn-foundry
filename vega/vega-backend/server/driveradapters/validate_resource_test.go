@@ -56,6 +56,10 @@ func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.Qu
 	return nil, errors.New("SQL preparation is not expected")
 }
 
+func (*validatingViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
+	return errors.New("SQL cursor validation is not expected")
+}
+
 func TestValidateResourceCreateSchemaLogicalViewService(t *testing.T) {
 	previous := resourcelogic.GetLogicalViewService()
 	t.Cleanup(func() { resourcelogic.SetLogicalViewService(previous) })
