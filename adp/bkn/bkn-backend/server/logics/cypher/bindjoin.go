@@ -227,6 +227,7 @@ func (e *bindJoinExecutor) prepare() error {
 		}
 		if len(tables) == 1 && !e.plan.Tables[tables[0]].Optional {
 			if pushed, ok := pushFilter(term, e.dates); ok {
+				pushed.term = term
 				e.filters[tables[0]] = append(e.filters[tables[0]], pushed)
 				continue
 			}
@@ -260,6 +261,7 @@ func (e *bindJoinExecutor) prepare() error {
 				// can attach, which is exactly what reading it filtered does.
 				if len(tables) == 1 && tables[0] == join.OptionalTable {
 					if pushed, ok := pushFilter(term, e.dates); ok {
+						pushed.term = term
 						e.filters[join.OptionalTable] = append(e.filters[join.OptionalTable], pushed)
 						continue
 					}
@@ -335,7 +337,7 @@ func (e *bindJoinExecutor) run(ctx context.Context) ([]binding, error) {
 	if start < 0 {
 		return nil, fmt.Errorf("the plan has no table to start from")
 	}
-	rows, err := e.readTable(ctx, start, nil)
+	rows, err := e.readRows(ctx, start, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -481,22 +483,10 @@ func (e *bindJoinExecutor) unboundRequiredTable(bound []bool) int {
 	return -1
 }
 
-// readTable reads every row of a table that passes its pushed conditions and,
-// when extra is set, that condition as well.
-func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[string]any) ([]map[string]any, error) {
-	pushed, possible := andFilters(e.filters[table])
-	if !possible {
-		return nil, nil
-	}
-	condition := pushed
-	if extra != nil {
-		if condition == nil {
-			condition = extra
-		} else {
-			condition = junction("and", []map[string]any{condition, extra})
-		}
-	}
-
+// readTable reads every row of a table that passes condition, or as many as
+// window takes when it is set.
+func (e *bindJoinExecutor) readTable(ctx context.Context, table int, condition map[string]any,
+	window *readWindow) ([]map[string]any, error) {
 	// vega-backend pages a table by re-running it with an offset, so the sort
 	// has to be total or a page boundary can repeat or skip rows. A primary key
 	// is; without one, every column read is the closest there is. An HTTP API
@@ -515,9 +505,9 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 	paging := interfaces.ResourceDataPagingRequest{
 		Mode: "cursor", Limit: e.pageLimit(table), KeepAliveSec: cursorKeepAliveSec,
 	}
-	if e.window != nil && !e.window.follow {
-		sortParams = e.window.sort
-		paging = interfaces.ResourceDataPagingRequest{Mode: interfaces.VEGA_PAGING_MODE_SINGLE, Limit: e.window.limit}
+	if window != nil && !window.follow {
+		sortParams = window.sort
+		paging = interfaces.ResourceDataPagingRequest{Mode: interfaces.VEGA_PAGING_MODE_SINGLE, Limit: window.limit}
 	}
 	// The SQL path reads the data source itself, so this does too: a local
 	// index may lag it, and may compare and match strings differently.
@@ -533,10 +523,10 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 	// The statement reaches the data source as a condition, or as the sort
 	// of a window's one page; a refused read that carries neither is the
 	// read's own, not the statement's.
-	statementSorted := e.window != nil && len(e.plan.OrderBy) > 0
+	statementSorted := window != nil && len(e.plan.OrderBy) > 0
 	// follow reads the cursor's pages, all of them or a window's worth; a
 	// window read as one page stops after it.
-	follow := e.window == nil || e.window.follow
+	follow := window == nil || window.follow
 	first := true
 
 	var rows []map[string]any
@@ -588,7 +578,7 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 		if !follow || len(response.Entries) == 0 || open == "" {
 			return rows, nil
 		}
-		if e.window != nil && len(rows) >= e.window.limit {
+		if window != nil && len(rows) >= window.limit {
 			return rows, nil
 		}
 		// A continuation carries the cursor alone; vega-backend refuses
@@ -769,18 +759,14 @@ func matchingRows(row map[string]any, sides []joinSide, indexes []map[string][]i
 }
 
 // readKeyed reads the rows of table next whose join keys appear among the
-// bindings, in batches of batchSize keys run workers at a time. A row read by
+// bindings, in batches of keys run workers at a time. A row read by
 // more than one batch -- possible with a composite key or an undirected
 // relationship -- is kept once, by primary key. A table whose resource cannot
 // filter on a key column is read whole instead, but for its own conditions;
 // hop matches its rows to the bindings either way.
 func (e *bindJoinExecutor) readKeyed(ctx context.Context, bindings []binding, boundTable, next int,
 	sides []joinSide) ([]map[string]any, error) {
-	type batch struct {
-		columns []string
-		tuples  [][]any
-	}
-	var batches []batch
+	var keys []joinKeys
 	for _, side := range sides {
 		seen := map[string]bool{}
 		var tuples [][]any
@@ -799,62 +785,87 @@ func (e *bindJoinExecutor) readKeyed(ctx context.Context, bindings []binding, bo
 				tuples = append(tuples, values)
 			}
 		}
-		for from := 0; from < len(tuples); from += e.limits.batchSize {
-			to := min(from+e.limits.batchSize, len(tuples))
-			batches = append(batches, batch{columns: side.next, tuples: tuples[from:to]})
+		if len(tuples) > 0 {
+			keys = append(keys, joinKeys{columns: side.next, tuples: tuples})
 		}
 	}
-	if len(batches) == 0 {
+	if len(keys) == 0 {
 		return nil, nil
 	}
 	if e.keyUnfilterable(next, sides) {
-		return e.readTable(ctx, next, nil)
+		return e.readRows(ctx, next, nil)
 	}
+	return e.readRows(ctx, next, keys)
+}
 
-	// The first failure stops the other batches; it is the one reported, not
-	// the cancellations it caused.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make([][]map[string]any, len(batches))
-	var (
-		failure     error
-		failureOnce sync.Once
-		wg          sync.WaitGroup
-	)
-	slots := make(chan struct{}, max(e.limits.workers, 1))
-	for i, bt := range batches {
-		wg.Add(1)
-		go func(i int, bt batch) {
-			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			condition, err := keyInCondition(bt.columns, bt.tuples)
-			if err == nil {
-				results[i], err = e.readTable(ctx, next, condition)
-			}
-			if err != nil {
-				failureOnce.Do(func() {
-					failure = err
-					cancel()
-				})
-			}
-		}(i, bt)
-	}
-	wg.Wait()
-	if failure != nil {
-		return nil, failure
-	}
+// joinKeys are the values one reading of a join looks a table up by.
+type joinKeys struct {
+	columns []string
+	tuples  [][]any
+}
 
-	if len(batches) == 1 {
+// conditions restricts reads to the keys, size of them to a read.
+func (k joinKeys) conditions(size int) ([]map[string]any, error) {
+	var conditions []map[string]any
+	for tuples := range slices.Chunk(k.tuples, size) {
+		condition, err := keyInCondition(k.columns, tuples)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, condition)
+	}
+	return conditions, nil
+}
+
+// readRows reads the rows of a table that pass its pushed conditions and, when
+// keys are given, carry one of them. An HTTP API resource takes far fewer
+// values in one condition than a database, so it is read in smaller parts; so
+// is a resource that may be one and refused the read.
+func (e *bindJoinExecutor) readRows(ctx context.Context, table int, keys []joinKeys) ([]map[string]any, error) {
+	pushed, possible := andFilters(e.filters[table])
+	if !possible {
+		return nil, nil
+	}
+	if _, isAPI := e.apiSource(table); isAPI {
+		return e.readInParts(ctx, table, keys)
+	}
+	rows, err := e.readBatches(ctx, table, pushed, keys)
+	if err != nil && e.sourceUnknown(table) && filterRefused(err) {
+		return e.readInParts(ctx, table, keys)
+	}
+	return rows, err
+}
+
+// readBatches reads a table with batchSize keys to a read.
+func (e *bindJoinExecutor) readBatches(ctx context.Context, table int, pushed map[string]any,
+	keys []joinKeys) ([]map[string]any, error) {
+	if len(keys) == 0 {
+		return e.readTable(ctx, table, pushed, e.window)
+	}
+	var conditions []map[string]any
+	for _, k := range keys {
+		batches, err := k.conditions(e.limits.batchSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, batch := range batches {
+			conditions = append(conditions, bothConditions(pushed, batch))
+		}
+	}
+	results, err := e.readAll(ctx, table, conditions, e.window)
+	if err != nil {
+		return nil, err
+	}
+	if len(results) == 1 {
 		return results[0], nil
 	}
 	var rows []map[string]any
-	keys := e.primaryKeys[next]
+	primaryKeys := e.primaryKeys[table]
 	seen := map[string]bool{}
 	for _, part := range results {
 		for _, row := range part {
-			if len(keys) > 0 {
-				identity, ok := tupleKey(row, keys)
+			if len(primaryKeys) > 0 {
+				identity, ok := tupleKey(row, primaryKeys)
 				if ok {
 					if seen[identity] {
 						continue
@@ -868,9 +879,46 @@ func (e *bindJoinExecutor) readKeyed(ctx context.Context, bindings []binding, bo
 	return rows, nil
 }
 
+// readAll reads a table once per condition, workers reads at a time, and
+// returns the rows of each.
+func (e *bindJoinExecutor) readAll(ctx context.Context, table int, conditions []map[string]any,
+	window *readWindow) ([][]map[string]any, error) {
+	// The first failure stops the other batches; it is the one reported, not
+	// the cancellations it caused.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make([][]map[string]any, len(conditions))
+	var (
+		failure     error
+		failureOnce sync.Once
+		wg          sync.WaitGroup
+	)
+	slots := make(chan struct{}, max(e.limits.workers, 1))
+	for i, condition := range conditions {
+		wg.Add(1)
+		go func(i int, condition map[string]any) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			var err error
+			if results[i], err = e.readTable(ctx, table, condition, window); err != nil {
+				failureOnce.Do(func() {
+					failure = err
+					cancel()
+				})
+			}
+		}(i, condition)
+	}
+	wg.Wait()
+	if failure != nil {
+		return nil, failure
+	}
+	return results, nil
+}
+
 // crossJoin pairs every binding with every row of a table nothing joins to.
 func (e *bindJoinExecutor) crossJoin(ctx context.Context, bindings []binding, next int) ([]binding, error) {
-	rows, err := e.readTable(ctx, next, nil)
+	rows, err := e.readRows(ctx, next, nil)
 	if err != nil {
 		return nil, err
 	}

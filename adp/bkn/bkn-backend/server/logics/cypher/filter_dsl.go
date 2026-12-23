@@ -33,6 +33,9 @@ type pushedFilter struct {
 	// constant is set when the condition is the same for every row: true
 	// drops it, false means the table contributes no row.
 	constant *bool
+	// term is the condition as planned, for a read that has to leave it out
+	// and evaluate it here.
+	term PlanPredicate
 }
 
 var (
@@ -340,6 +343,17 @@ func andFilters(filters []pushedFilter) (map[string]any, bool) {
 		return nil, true
 	}
 	return junction("and", subConditions), true
+}
+
+// bothConditions joins two conditions, either of which may be absent.
+func bothConditions(a, b map[string]any) map[string]any {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return junction("and", []map[string]any{a, b})
 }
 
 // literalFilterValue is the JSON value a literal is sent as. ok is false for a
