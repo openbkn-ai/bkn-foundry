@@ -258,6 +258,15 @@ func NewFilterCondition(ctx context.Context, cfg *interfaces.FilterCondCfg,
 		return nil, err
 	}
 	if runtimeCfg != cfg {
+		// 等值和游标边界比较同时保留原始配置和解析值，供源连接器区分原生读数与公开字面量。
+		switch comparison := cond.(type) {
+		case *EqualCond:
+			comparison.Value = runtimeCfg.Value
+			return comparison, nil
+		case *GtCond:
+			comparison.Value = runtimeCfg.Value
+			return comparison, nil
+		}
 		return condFactory.New(ctx, runtimeCfg, fieldsMap)
 	}
 	return cond, nil

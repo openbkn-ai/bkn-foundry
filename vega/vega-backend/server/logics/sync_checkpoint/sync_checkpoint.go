@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 )
@@ -84,10 +86,9 @@ func DecodeBatch(mark string) (*SyncCheckpoint, error) {
 	return &checkpoint, nil
 }
 
-// ValidateCursor checks a non-empty cursor against the ordered Resource build
-// keys and converts JSON numbers to the exact integer types required by the
-// schema. An empty cursor is a valid established baseline and starts from the
-// first source row without a cursor filter.
+// ValidateCursor checks a non-empty cursor against the ordered Resource build keys
+// and restores the Go types used by source reads. An empty cursor is a valid
+// established baseline and starts from the first source row without a cursor filter.
 func ValidateCursor(checkpoint *SyncCheckpoint, incrementalFields []string, schema []*interfaces.Property) error {
 	if checkpoint == nil {
 		return fmt.Errorf("validate batch checkpoint: checkpoint is required")
@@ -119,13 +120,33 @@ func ValidateCursor(checkpoint *SyncCheckpoint, incrementalFields []string, sche
 		if !exists {
 			return fmt.Errorf("validate batch checkpoint: build key %q is absent from the resource schema", field)
 		}
-		value, err := local_index.NormalizeKeyValue(field, dataType, cursorValue.Value)
+		value, err := restoreCursorValue(field, dataType, cursorValue.Value)
 		if err != nil {
 			return fmt.Errorf("validate batch checkpoint key %q: %w", field, err)
 		}
 		cursorValue.Value = value
 	}
 	return nil
+}
+
+func restoreCursorValue(field, dataType string, value any) (any, error) {
+	value, err := local_index.NormalizeKeyValue(field, dataType, value)
+	if err != nil || !interfaces.DataType_IsDate(dataType) {
+		return value, err
+	}
+	text := value.(string)
+	if instant, parseErr := time.Parse(time.RFC3339Nano, text); parseErr == nil {
+		switch dataType {
+		case interfaces.DataType_Date:
+			return instant.Format(time.DateOnly), nil
+		case interfaces.DataType_Time:
+			return instant, nil
+		default:
+			// 扫描已按部署时区解释源值。checkpoint 只需恢复原时刻和时间精度。
+			return common.TimeInServerLocation(instant)
+		}
+	}
+	return text, nil
 }
 
 func decodeStrictJSON(reader io.Reader, target any) error {

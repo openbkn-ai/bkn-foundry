@@ -316,7 +316,8 @@ func (lim *localIndexManager) OpenDocumentRead(ctx context.Context, indexName st
 		return nil, fmt.Errorf("local index connector does not support snapshot pagination")
 	}
 	request := params
-	if resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView {
+	if (resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView) &&
+		!cursorSortIncludesDocumentID(resource, params.Sort) {
 		copy := *params
 		copy.Sort = slices.Clone(params.Sort)
 		for _, field := range CursorPrimaryKeyFields(resource) {

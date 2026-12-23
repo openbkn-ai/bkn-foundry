@@ -86,7 +86,7 @@ func ShouldIgnoreLocalIndex(res *interfaces.Resource, params *interfaces.Resourc
 	}
 	if (res.Category == interfaces.ResourceCategoryAPI || sqlView) &&
 		params.Paging.Mode == interfaces.PagingModeCursor && params.Paging.Cursor == "" &&
-		(len(params.Sort) == 0 || len(local_index.CursorPrimaryKeyFields(res)) == 0) {
+		(len(params.Sort) == 0 || !local_index.HasUniqueCursorSort(res, params.Sort)) {
 		return true
 	}
 	return res.Category == interfaces.ResourceCategoryTable &&

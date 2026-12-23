@@ -317,36 +317,8 @@ func buildBatchCursorFilter(keys []string, keyValues []interfaces.KeyValue) (*in
 	return &interfaces.FilterCondCfg{Operation: "or", SubConds: branches}, nil
 }
 
-// normalizeBatchCursorValues 保留纯日期和无时区源列的日历读数，兼容从旧 checkpoint 恢复的 RFC3339 载体。
-func normalizeBatchCursorValues(values []interfaces.KeyValue, fields map[string]*interfaces.Property,
-	connector interfaces.TableConnector) []interfaces.KeyValue {
-	cursor := slices.Clone(values)
-	for i, key := range cursor {
-		field := fields[key.Key]
-		if field == nil || !interfaces.DataType_HasDatePart(field.Type) {
-			continue
-		}
-		layout := time.DateOnly
-		if field.Type != interfaces.DataType_Date {
-			if field.OriginalType == "" || !connector.IsWallClockType(field.OriginalType) {
-				continue
-			}
-			layout = common.ISO8601DatetimeLayout
-		}
-		switch value := key.Value.(type) {
-		case time.Time:
-			cursor[i].Value = value.Format(layout)
-		case string:
-			if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
-				cursor[i].Value = parsed.Format(layout)
-			}
-		}
-	}
-	return cursor
-}
-
-// buildBatchReadParams converts the checkpoint into the filter for a new source query.
-func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnector, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
+// buildBatchReadParams builds a source query using keys from the previous batch or restored checkpoint.
+func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
 	sortFields []*interfaces.SortField, outputFields, effectiveCursorFields []string,
 	lastBatchKeyValues []interfaces.KeyValue) (*interfaces.ResourceDataQueryParams, error) {
 
@@ -358,8 +330,7 @@ func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnect
 	}
 	// Add filter condition for batch fields if we have last values
 	if len(lastBatchKeyValues) > 0 {
-		cursor := normalizeBatchCursorValues(lastBatchKeyValues, fieldMap, connector)
-		filter, err := buildBatchCursorFilter(effectiveCursorFields, cursor)
+		filter, err := buildBatchCursorFilter(effectiveCursorFields, lastBatchKeyValues)
 		if err != nil {
 			return nil, err
 		}
@@ -636,7 +607,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			if streamConnector != nil {
 				limit = 0 // 会话只执行一次数据查询，批大小由读取循环控制。
 			}
-			params, paramsErr := buildBatchReadParams(ctx, tableConnector, fieldMap, limit, firstQuery,
+			params, paramsErr := buildBatchReadParams(ctx, fieldMap, limit, firstQuery,
 				sortFields, outputFields, effectiveCursorFields, lastBatchKeyValues)
 			if paramsErr != nil {
 				return paramsErr
@@ -1020,7 +991,12 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 
 func normalizeAPIPrimaryKeys(keys []interfaces.KeyValue, document map[string]any, fields map[string]*interfaces.Property) error {
 	for i, key := range keys {
-		value, err := interfaces.NormalizeIndexKeyValue(key.Value, fields[key.Key].Type)
+		dataType := fields[key.Key].Type
+		if interfaces.DataType_HasDatePart(dataType) {
+			// HTTP 已解码日期和时间。extractKeyValues 已从 MillisTime 取出原始精度。
+			continue
+		}
+		value, err := interfaces.NormalizeIndexKeyValue(key.Value, dataType)
 		if err != nil {
 			return fmt.Errorf("normalize build key field %q: %w", key.Key, err)
 		}

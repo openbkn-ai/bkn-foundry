@@ -362,7 +362,7 @@ func ValidateKeys(resource *interfaces.Resource, keys []map[string]any) ([]map[s
 			if value, ok := value.(string); ok && (len(value) == 0 || len(value) > maxBuildTaskKeyValueBytes) {
 				return nil, fmt.Errorf("keys[%d] primary key field %q must contain 1 to %d bytes", i, field, maxBuildTaskKeyValueBytes)
 			}
-			normalized, err := local_index.NormalizeKeyValue(field, schemaTypes[field], value)
+			normalized, err := normalizeKeyRequestValue(field, schemaTypes[field], value)
 			if err != nil {
 				// 转换错误可能包含原始主键值，对外只返回失败字段。
 				return nil, fmt.Errorf("keys[%d] primary key field %q does not match the resource schema", i, field)
@@ -384,6 +384,32 @@ func ValidateKeys(resource *interfaces.Resource, keys []map[string]any) ([]map[s
 		validated = append(validated, canonicalKey)
 	}
 	return validated, nil
+}
+
+// normalizeKeyRequestValue 将按键请求转换成读源产生的键值类型。
+func normalizeKeyRequestValue(field, dataType string, value any) (any, error) {
+	switch dataType {
+	case interfaces.DataType_Date:
+		text, ok := value.(string)
+		if ok {
+			date, err := time.Parse(time.DateOnly, text)
+			if err == nil && date.Year() > 0 {
+				return text, nil
+			}
+		}
+		return nil, errors.New("date key must use YYYY-MM-DD")
+	case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+		parsed, recognized, err := common.ParseCalendarValue(value)
+		if err != nil {
+			return nil, err
+		}
+		if !recognized || parsed.DateOnly {
+			return nil, errors.New("invalid date-time key")
+		}
+		return parsed.Time, nil
+	default:
+		return local_index.NormalizeKeyValue(field, dataType, value)
+	}
 }
 
 func keysIndexUnavailable(ctx context.Context) error {

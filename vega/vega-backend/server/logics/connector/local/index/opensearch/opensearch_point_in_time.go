@@ -94,6 +94,17 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 	if err := s.conn.Connect(ctx); err != nil {
 		return nil, err
 	}
+	if s.res != nil && (s.res.Category == interfaces.ResourceCategoryAPI || s.res.Category == interfaces.ResourceCategoryLogicalView) {
+		sorts, _ := s.query["sort"].([]map[string]any)
+		if slices.ContainsFunc(sorts, func(sort map[string]any) bool {
+			_, sorted := sort[interfaces.FieldID]
+			return sorted
+		}) {
+			if err := s.requireDocumentIDSort(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	lease := strconv.FormatInt(keepAlive.Milliseconds(), 10) + "ms"
 	opened, err := s.conn.client.PIT.Create(ctx, &opensearchapi.CreatePITReq{
 		Indices: []string{s.indexName},
@@ -122,6 +133,30 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 	offset, _ := openSearchInt64(s.query["from"])
 	checkPageSize := s.rawFieldTypes == nil
 	return index.NewIndexReadSession(s, offset, s.query["track_total_hits"] == true, checkPageSize), nil
+}
+
+func (s *openSearchPointInTime) requireDocumentIDSort(ctx context.Context) error {
+	caps, err := s.conn.client.FieldCaps(ctx, &opensearchapi.FieldCapsReq{
+		Indices: []string{s.indexName},
+		Params:  &opensearchapi.FieldCapsParams{Fields: []string{interfaces.FieldID}},
+	})
+	if err != nil {
+		if resp := caps.Inspect().Response; resp != nil {
+			switch resp.StatusCode {
+			case http.StatusForbidden:
+				// Field capabilities requires a separate permission from PIT search.
+				return nil
+			case http.StatusUnauthorized:
+				return interfaces.NewSourceReadForbiddenError(err)
+			}
+		}
+		return fmt.Errorf("read index document ID capabilities: %w", err)
+	}
+	// OpenSearch reports _id as aggregatable when its fielddata can serve both sorting and aggregation.
+	if !caps.Fields[interfaces.FieldID][interfaces.FieldID].Aggregatable {
+		return interfaces.NewConditionBuildError("document ID sorting is unavailable; use a different unique sort key")
+	}
+	return nil
 }
 
 func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after []any, trackTotal bool) (*interfaces.QueryPage, []any, error) {

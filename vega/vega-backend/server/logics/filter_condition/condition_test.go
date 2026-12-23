@@ -27,6 +27,26 @@ func TestNewFilterConditionUsesAbsoluteCalendarValues(t *testing.T) {
 	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return
 	}
+	t.Run("key comparisons keep the original operand", func(t *testing.T) {
+		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, OriginalType: "datetime"}
+		fields := map[string]*interfaces.Property{field.Name: field}
+		for _, input := range []any{"2026-10-19T08:00:00.003+08:00", json.Number("1792368000003")} {
+			equalCfg := constCfg(field.Name, OperationEqual, input)
+			equal, err := NewFilterCondition(t.Context(), equalCfg, fields)
+			require.NoError(t, err)
+			assert.Same(t, equalCfg, equal.(*EqualCond).Cfg)
+			gtCfg := constCfg(field.Name, OperationGt, input)
+			gt, err := NewFilterCondition(t.Context(), gtCfg, fields)
+			require.NoError(t, err)
+			assert.Same(t, gtCfg, gt.(*GtCond).Cfg)
+			for _, normalized := range []any{equal.(*EqualCond).Value, gt.(*GtCond).Value} {
+				literal, recognized, err := CalendarSQLValue(normalized)
+				require.NoError(t, err)
+				require.True(t, recognized)
+				assert.Equal(t, int(3*time.Millisecond), literal.(*sb.TemporalLiteral).Time.Nanosecond())
+			}
+		}
+	})
 	for _, fieldType := range []string{interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
 		t.Run(fieldType, func(t *testing.T) {
 			fields := map[string]*interfaces.Property{"created": {Name: "created", Type: fieldType}}

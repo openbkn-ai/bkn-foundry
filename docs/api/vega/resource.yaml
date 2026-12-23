@@ -1687,6 +1687,8 @@ components:
         primary_key_fields:
           description: |
             Required for full and incremental builds. The fields must identify a unique source row. For tables, fields absent from incremental_fields are appended to the internal batch cursor.
+            Vega date, datetime, and timestamp fields can be used as single or composite primary keys for table, API, query view, and composite view builds.
+            Local-index cursor sorting can include millisecond date-time values. A unique sort key is required to break ties.
             Decimal table fields with a positive precision and a nonpositive scale are eligible. Their key values use the signed 64-bit integer representation.
           type: array
           items:

@@ -4500,7 +4500,7 @@ func TestResourceDataManagedIndexCatalogMissing(t *testing.T) {
 
 func TestResourceDataOwnIndexExecution(t *testing.T) {
 	for _, kind := range []string{"api", "query", "composite"} {
-		for _, scenario := range []string{"single", "cursor", "index failure", "source", "no readable index", "index withdrawn", "index replaced"} {
+		for _, scenario := range []string{"single", "cursor", "temporal cursor with document ID", "index failure", "source", "no readable index", "index withdrawn", "index replaced"} {
 			t.Run(kind+"/"+scenario, func(t *testing.T) {
 				ctrl := gomock.NewController(t)
 				ctx := resourceDataCursorTestContext(t.Context())
@@ -4524,8 +4524,16 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 					Sort:         []*interfaces.SortField{{Field: "_score", Direction: interfaces.DESC_DIRECTION}},
 					OutputFields: []string{"id", "_score"},
 				}
+				temporalCursor := scenario == "temporal cursor with document ID"
+				if temporalCursor {
+					res.SchemaDefinition[0].Type = interfaces.DataType_Timestamp
+					params.Sort = []*interfaces.SortField{
+						{Field: "id", Direction: interfaces.ASC_DIRECTION},
+						{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION},
+					}
+				}
 				pages := 1
-				if scenario == "cursor" || scenario == "index withdrawn" || scenario == "index replaced" {
+				if scenario == "cursor" || temporalCursor || scenario == "index withdrawn" || scenario == "index replaced" {
 					params.Paging = interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1}
 					pages = 2
 				}
@@ -4549,11 +4557,11 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 				switch scenario {
 				case "index failure":
 					manager.EXPECT().ListDocuments(gomock.Any(), res.LocalIndexName, res, params).Return(nil, errors.New("index unavailable"))
-				case "cursor", "index withdrawn", "index replaced":
+				case "cursor", "temporal cursor with document ID", "index withdrawn", "index replaced":
 					stream := mock_interfaces.NewMockQueryPageSession(ctrl)
 					manager.EXPECT().OpenDocumentRead(gomock.Any(), res.LocalIndexName, res, gomock.Any(), gomock.Any()).Return(stream, nil)
 					first := stream.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{Entries: rows, HasMore: true}, nil)
-					if scenario == "cursor" {
+					if scenario == "cursor" || temporalCursor {
 						stream.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{Entries: []map[string]any{{"id": 2, "_score": 0.5}}}, nil).After(first)
 					}
 					stream.EXPECT().Close().Return(nil)
@@ -4587,7 +4595,7 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 				assert.Equal(t, interfaces.ResourceQueryFromLocalIndex, page.QuerySource)
 				assert.True(t, page.IsSorted)
 				assert.Equal(t, rows, page.Entries)
-				if scenario == "cursor" || scenario == "index withdrawn" || scenario == "index replaced" {
+				if scenario == "cursor" || temporalCursor || scenario == "index withdrawn" || scenario == "index replaced" {
 					require.NotNil(t, page.Paging.NextCursor)
 					switch scenario {
 					case "index withdrawn":
@@ -4596,7 +4604,7 @@ func TestResourceDataOwnIndexExecution(t *testing.T) {
 						res.LocalIndexName = "new-index"
 					}
 					page, err = service.QueryWithPaging(ctx, res, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: *page.Paging.NextCursor}})
-					if scenario != "cursor" {
+					if scenario != "cursor" && !temporalCursor {
 						var failure *httperrors.HTTPError
 						require.ErrorAs(t, err, &failure)
 						assert.Equal(t, http.StatusConflict, failure.HTTPCode)

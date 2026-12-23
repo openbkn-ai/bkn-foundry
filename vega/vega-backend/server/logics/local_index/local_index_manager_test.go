@@ -522,6 +522,20 @@ func TestLocalIndexManagerOpenDocumentRead(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, session)
 			require.Len(t, params.Sort, 2)
+
+			t.Run("preserves time and explicit document ID order", func(t *testing.T) {
+				resource.SchemaDefinition[1].Type = interfaces.DataType_Timestamp
+				params := &interfaces.ResourceDataQueryParams{
+					Sort: []*interfaces.SortField{
+						{Field: "id", Direction: interfaces.DESC_DIRECTION},
+						{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION},
+					},
+				}
+				connector.MockIndexReadSessionConnector.EXPECT().
+					OpenIndexRead(t.Context(), "published", gomock.Any(), params, time.Minute).Return(reader, nil)
+				_, err := manager.OpenDocumentRead(t.Context(), "published", resource, params, time.Minute)
+				require.NoError(t, err)
+			})
 		})
 	}
 }
