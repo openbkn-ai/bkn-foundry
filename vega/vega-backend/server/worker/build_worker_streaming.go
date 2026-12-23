@@ -343,7 +343,7 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 					}
 				case "d":
 					// Delete operation
-					if err := sbw.handleDeleteOperation(ctx, keyMap, indexName, buildTaskInfo, schema, valueMap["schema"]); err != nil {
+					if err := sbw.handleDeleteOperation(ctx, keyMap, indexName, buildTaskInfo, schema); err != nil {
 						logger.Errorf("Failed to handle delete operation: %v", err)
 						time.Sleep(retryInterval)
 						continue
@@ -547,12 +547,11 @@ func streamingDatabase(catalog *interfaces.Catalog) (string, error) {
 }
 
 func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyMap, after map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema []*interfaces.Property, messageSchema any) error {
-	sourceTypes := debeziumAfterLogicalTypes(messageSchema)
 	document := projectStreamingFields(after, schema)
-	if err := normalizeBuildDocumentFields(document, schema, sourceTypes); err != nil {
+	if err := normalizeBuildDocumentFields(document, schema, debeziumAfterLogicalTypes(messageSchema)); err != nil {
 		return fmt.Errorf("normalize streaming document: %w", err)
 	}
-	kafkaKeyValues, err := getKafkaKeyValues(buildTaskInfo.IndexConfig.PrimaryKeyFields, keyMap, schema, sourceTypes)
+	kafkaKeyValues, err := getKafkaKeyValues(buildTaskInfo.IndexConfig.PrimaryKeyFields, keyMap, schema)
 	if err != nil {
 		return fmt.Errorf("extract Kafka key values: %w", err)
 	}
@@ -574,8 +573,7 @@ func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyM
 // handleUpdateOperation handles update operations.
 func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyMap, after map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema []*interfaces.Property, messageSchema any) error {
 	documentIDFields := buildTaskInfo.IndexConfig.PrimaryKeyFields
-	sourceTypes := debeziumAfterLogicalTypes(messageSchema)
-	kafkaKeyValues, err := getKafkaKeyValues(documentIDFields, keyMap, schema, sourceTypes)
+	kafkaKeyValues, err := getKafkaKeyValues(documentIDFields, keyMap, schema)
 	if err != nil {
 		return fmt.Errorf("extract Kafka key values: %w", err)
 	}
@@ -591,12 +589,11 @@ func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyM
 	if err != nil {
 		return fmt.Errorf("generate new document key values: %w", err)
 	}
-	canonicalizeTemporalKeys(newKeyValues, schema, sourceTypes)
 	newDocID, err := generateDocumentID(newKeyValues)
 	if err != nil {
 		return fmt.Errorf("generate new document ID: %w", err)
 	}
-	if err := normalizeBuildDocumentFields(document, schema, sourceTypes); err != nil {
+	if err := normalizeBuildDocumentFields(document, schema, debeziumAfterLogicalTypes(messageSchema)); err != nil {
 		return fmt.Errorf("normalize streaming document: %w", err)
 	}
 	if buildTaskHasEmbedding(buildTaskInfo) {
@@ -632,8 +629,8 @@ func projectStreamingFields(document map[string]any, schema []*interfaces.Proper
 }
 
 // handleDeleteOperation handles deletion operations.
-func (sbw *streamingBuildWorker) handleDeleteOperation(ctx context.Context, keyMap map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, schema []*interfaces.Property, messageSchema any) error {
-	kafkaKeyValues, err := getKafkaKeyValues(buildTaskInfo.IndexConfig.PrimaryKeyFields, keyMap, schema, debeziumAfterLogicalTypes(messageSchema))
+func (sbw *streamingBuildWorker) handleDeleteOperation(ctx context.Context, keyMap map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, schema []*interfaces.Property) error {
+	kafkaKeyValues, err := getKafkaKeyValues(buildTaskInfo.IndexConfig.PrimaryKeyFields, keyMap, schema)
 	if err != nil {
 		return fmt.Errorf("extract Kafka key values: %w", err)
 	}
@@ -665,14 +662,8 @@ func (sbw *streamingBuildWorker) checkConnectorNeedToStop(ctx context.Context, c
 }
 
 // getKafkaKeyValues 按任务主键的公开名和顺序生成与批量构建一致的主键元组。
-// sourceTypes 来自消息 schema 的 after 字段，删除消息同样带有该定义。
-func getKafkaKeyValues(documentIDFields []string, keyMap map[string]any, schema []*interfaces.Property, sourceTypes map[string]string) ([]interfaces.KeyValue, error) {
-	keys, err := extractKeyValues(documentIDFields, projectStreamingFields(keyMap, schema))
-	if err != nil {
-		return nil, err
-	}
-	canonicalizeTemporalKeys(keys, schema, sourceTypes)
-	return keys, nil
+func getKafkaKeyValues(documentIDFields []string, keyMap map[string]any, schema []*interfaces.Property) ([]interfaces.KeyValue, error) {
+	return extractKeyValues(documentIDFields, projectStreamingFields(keyMap, schema))
 }
 
 // buildTableName 由连接器根据原始表元数据生成 CDC 名称，不连接源数据库。

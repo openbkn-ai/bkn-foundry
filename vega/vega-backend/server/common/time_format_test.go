@@ -125,34 +125,3 @@ func TestFormatCalendarResult(t *testing.T) {
 		assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
 	})
 }
-
-func TestDatetimeKeyText(t *testing.T) {
-	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-		return
-	}
-	for _, test := range []struct {
-		name  string
-		value any
-		want  string
-		ok    bool
-	}{
-		// 驱动以 UTC 承载 PostgreSQL timestamp 的墙上时间，不能换到部署时区。
-		{name: "native wall clock carried as UTC", value: time.Date(2024, 1, 2, 3, 4, 5, 120000000, time.UTC), want: "2024-01-02 03:04:05.12", ok: true},
-		{name: "native wall clock in server zone", value: time.Date(2024, 1, 2, 3, 4, 5, 0, time.FixedZone("CST", 8*3600)), want: "2024-01-02 03:04:05", ok: true},
-		{name: "space separated text", value: "2024-01-02 03:04:05.000", want: "2024-01-02 03:04:05", ok: true},
-		{name: "T separated text", value: []byte("2024-01-02T03:04:05.123456"), want: "2024-01-02 03:04:05.123456", ok: true},
-		{name: "server zone offset", value: "2024-01-02T03:04:05+08:00", want: "2024-01-02 03:04:05", ok: true},
-		{name: "UTC offset converts to server zone", value: "2024-01-01T19:04:05Z", want: "2024-01-02 03:04:05", ok: true},
-		{name: "date only", value: "2024-01-02"},
-		{name: "comma fraction", value: "2024-01-02 03:04:05,5"},
-		{name: "beyond nanoseconds", value: "2024-01-02 03:04:05.1234567891"},
-		{name: "invalid month", value: "2024-13-02 03:04:05"},
-		{name: "number", value: int64(1704164645000)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := DatetimeKeyText(test.value)
-			assert.Equal(t, test.ok, ok)
-			assert.Equal(t, test.want, got)
-		})
-	}
-}

@@ -40,7 +40,15 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 		}
 		return value
 	}
-	number, ok := temporalInt64(value)
+	var number int64
+	var ok bool
+	if precise, preciseNumber := value.(json.Number); preciseNumber {
+		var err error
+		number, err = precise.Int64()
+		ok = err == nil
+	} else {
+		number, ok = common.NumberAsInt64(value)
+	}
 	if !ok {
 		return value
 	}
@@ -66,42 +74,4 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 		return time.Unix(0, number*int64(unit)).UTC().Format(common.TimeLayout)
 	}
 	return value
-}
-
-// debeziumTimestampUnits 列出无时区日期时间的 CDC 逻辑类型及数值单位；数值是按 UTC 读出的墙上时间。
-var debeziumTimestampUnits = map[string]time.Duration{
-	"io.debezium.time.Timestamp":              time.Millisecond,
-	"org.apache.kafka.connect.data.Timestamp": time.Millisecond,
-	"io.debezium.time.MicroTimestamp":         time.Microsecond,
-	"io.debezium.time.NanoTimestamp":          time.Nanosecond,
-}
-
-// debeziumWallClock 把 CDC 无时区日期时间数值还原为以 UTC 承载的墙上时间；
-// 其他逻辑类型或非整数值返回 false，不猜测数字的时间单位。
-func debeziumWallClock(value any, logicalType string) (time.Time, bool) {
-	unit, known := debeziumTimestampUnits[logicalType]
-	if !known {
-		return time.Time{}, false
-	}
-	number, ok := temporalInt64(value)
-	if !ok {
-		return time.Time{}, false
-	}
-	switch unit {
-	case time.Millisecond:
-		return time.UnixMilli(number).UTC(), true
-	case time.Microsecond:
-		return time.UnixMicro(number).UTC(), true
-	default:
-		return time.Unix(0, number).UTC(), true
-	}
-}
-
-// temporalInt64 读取 CDC 消息中的整数，json.Number 不经过浮点数以免丢失精度。
-func temporalInt64(value any) (int64, bool) {
-	if precise, ok := value.(json.Number); ok {
-		number, err := precise.Int64()
-		return number, err == nil
-	}
-	return common.NumberAsInt64(value)
 }

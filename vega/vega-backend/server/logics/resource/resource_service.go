@@ -2266,8 +2266,7 @@ func ValidateIndexConfigKeyFields(ctx context.Context, res *interfaces.Resource,
 		if _, duplicate := primaryKeys[field]; duplicate {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields contains duplicate field %q", field))
 		}
-		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) &&
-			!isTableDatetimeKey(res.Category, prop) {
+		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q has unsupported type %q", field, prop.Type))
 		}
 		primaryKeys[field] = struct{}{}
@@ -2297,13 +2296,6 @@ func isIntegerDecimalKey(category string, property *interfaces.Property) bool {
 	precision, hasPrecision := property.Attributes["precision"].(int)
 	scale, hasScale := property.Attributes["scale"].(int)
 	return hasPrecision && precision > 0 && hasScale && scale <= 0
-}
-
-// isTableDatetimeKey 允许表资源以日期时间字段作主键；源列是否无时区由连接器在创建构建任务时校验。
-// 这类字段不进入 PRIMARY_KEY_TYPES：索引按毫秒排序，不能作为游标分页的唯一排序键。
-func isTableDatetimeKey(category string, property *interfaces.Property) bool {
-	return category == interfaces.ResourceCategoryTable &&
-		(property.Type == interfaces.DataType_Datetime || property.Type == interfaces.DataType_Timestamp)
 }
 
 func unsupportedResourceUpdateError(ctx context.Context, details string) error {
