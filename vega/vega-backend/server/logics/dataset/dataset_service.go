@@ -94,7 +94,7 @@ func (ds *datasetService) Create(ctx context.Context, res *interfaces.Resource) 
 }
 
 // Update a Dataset.
-func (ds *datasetService) Update(ctx context.Context, res *interfaces.Resource) error {
+func (ds *datasetService) Update(ctx context.Context, res *interfaces.Resource, previousSchema []*interfaces.Property) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update dataset")
 	defer span.End()
 	columns, err := table.ColumnMetadata(res)
@@ -107,7 +107,25 @@ func (ds *datasetService) Update(ctx context.Context, res *interfaces.Resource) 
 		return query_error.DecimalIndexHTTPError(ctx, err)
 	}
 
-	if err := ds.lim.UpdateIndex(ctx, res.LocalIndexName, schema); err != nil {
+	// OpenSearch 不允许修改已建字段的日期格式。只为新增日期字段提交 mapping。
+	existingDateFields := make(map[string]struct{})
+	for _, property := range previousSchema {
+		if interfaces.DataType_HasDatePart(property.Type) {
+			existingDateFields[property.Name] = struct{}{}
+		}
+	}
+	mappingSchema := make([]*interfaces.Property, 0, len(schema))
+	for _, property := range schema {
+		if _, exists := existingDateFields[property.Name]; !exists {
+			mappingSchema = append(mappingSchema, property)
+		}
+	}
+	if len(mappingSchema) == 0 {
+		span.SetStatus(codes.Ok, "")
+		return nil
+	}
+
+	if err := ds.lim.UpdateIndex(ctx, res.LocalIndexName, mappingSchema); err != nil {
 		if httpErr := query_error.DecimalIndexHTTPError(ctx, err); httpErr != nil {
 			return httpErr
 		}

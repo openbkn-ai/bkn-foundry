@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
@@ -738,20 +739,32 @@ func TestBuildSelectBuilderQuotesIdentifiers(t *testing.T) {
 	})
 }
 
-func TestMariaDBConvertValue(t *testing.T) {
+func TestDecodeColumnValue(t *testing.T) {
 	t.Run("JSON text is opaque", func(t *testing.T) {
+		column := interfaces.ColumnInfo{Type: interfaces.DataType_Json}
 		for _, text := range []string{`{"n":9007199254740993}`, `[1,true]`, `"scalar"`, "", "true", "null", `{"incomplete":`, "引号\"反斜杠\\\n"} {
 			for _, raw := range []any{text, []byte(text)} {
-				assert.Equal(t, text, convertValue(raw, false))
+				value, err := decodeColumnValue(raw, column, false)
+				require.NoError(t, err)
+				assert.Equal(t, text, value)
 			}
 		}
 	})
 
-	t.Run("maria dbconvert value", func(t *testing.T) {
-		assert.Equal(t, "hello", convertValue([]byte("hello"), false))
-		assert.Equal(t, []byte("hello"), convertValue([]byte("hello"), true))
-		assert.Equal(t, int64(1), convertValue(int64(1), false))
-		assert.Nil(t, convertValue(nil, false))
+	t.Run("preserves bytes when requested", func(t *testing.T) {
+		raw := []byte("hello")
+		value, err := decodeColumnValue(raw, interfaces.ColumnInfo{Type: interfaces.DataType_String}, true)
+		require.NoError(t, err)
+		assert.Equal(t, raw, value)
+	})
+
+	t.Run("preserves TINYINT(1) and SQL NULL", func(t *testing.T) {
+		column := interfaces.ColumnInfo{Type: interfaces.DataType_Integer, NativeType: "TINYINT(1)"}
+		for _, raw := range []any{int64(0), int64(1), int64(2), nil} {
+			value, err := decodeColumnValue(raw, column, false)
+			require.NoError(t, err)
+			assert.Equal(t, raw, value)
+		}
 	})
 }
 
@@ -1218,6 +1231,44 @@ func TestOrderToSql(t *testing.T) {
 }
 
 func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
+	t.Run("decodes native dates and rejects unexpected date text", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		connector := &MariaDBConnector{db: db, connected: true}
+		stamp := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.FixedZone("driver", 20700))
+		query := sb.Select(&sb.Column{Name: "created"}, &sb.Column{Name: "clock"}, &sb.Column{Name: "day"}).From(&sb.Table{SourceIdentifier: "events"})
+		columns := []*sqlmock.Column{
+			sqlmock.NewColumn("created").OfType("DATETIME", time.Time{}),
+			sqlmock.NewColumn("clock").OfType("TIME", ""),
+			sqlmock.NewColumn("day").OfType("DATE", time.Time{}),
+		}
+		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
+			AddRow(stamp, []byte("03:04:05.123456"), stamp).
+			AddRow(nil, nil, []byte("2026-01-03")).AddRow(nil, nil, nil)).RowsWillBeClosed()
+		result, err := connector.ExecuteSQLBuilder(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, result.Entries, 3)
+		instant, ok := result.Entries[0]["created"].(common.MillisTime)
+		require.True(t, ok)
+		assert.Equal(t, "2026-01-02T03:04:05.123456+05:45", instant.Format(time.RFC3339Nano))
+		wire, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"created":"2026-01-02T03:04:05.123+05:45","clock":"03:04:05.123456","day":"2026-01-02"},
+			{"created":null,"clock":null,"day":"2026-01-03"},{"created":null,"clock":null,"day":null}]`, string(wire))
+
+		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
+			AddRow("2026-01-02 03:04:05", nil, nil)).RowsWillBeClosed()
+		result, err = connector.ExecuteSQLBuilder(t.Context(), query)
+		assert.Nil(t, result)
+		require.ErrorContains(t, err, `unable to format date-time result column "created"`)
+		assert.NotContains(t, err.Error(), "2026-01-02 03:04:05")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("result values and error classification", func(t *testing.T) {
 		for _, native := range []string{"BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB"} {
 			t.Run(native+" preserves binary content alongside text", func(t *testing.T) {
@@ -1455,6 +1506,9 @@ func TestSQLBuilderArguments(t *testing.T) {
 }
 
 func TestMariaDBConnectorOpenTableRead(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+		return
+	}
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -1466,11 +1520,13 @@ func TestMariaDBConnectorOpenTableRead(t *testing.T) {
 		SourceIdentifier: "events",
 		SchemaDefinition: []*interfaces.Property{
 			{Name: "data", Type: interfaces.DataType_Json},
+			{Name: "created", Type: interfaces.DataType_Datetime},
 			{Name: "payload", Type: interfaces.DataType_Binary},
 		},
 	}
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.FixedZone("driver", 20700))
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"data", "payload"}).AddRow([]byte("null"), nil)).
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"data", "created", "payload"}).AddRow([]byte("null"), stamp, nil)).
 		RowsWillBeClosed()
 	mock.ExpectRollback()
 
@@ -1480,7 +1536,8 @@ func TestMariaDBConnectorOpenTableRead(t *testing.T) {
 	page, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
 	assert.Equal(t, []map[string]any{{
-		"data": nil,
+		"data":    nil,
+		"created": common.MillisTime{Time: stamp},
 		"payload": interfaces.ResourceValue{
 			Mode:   interfaces.ResourceValueModeUnavailable,
 			Reason: interfaces.ResourceValueReasonNotRequested,

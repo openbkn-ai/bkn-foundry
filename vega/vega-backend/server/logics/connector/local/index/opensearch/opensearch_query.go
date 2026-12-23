@@ -16,7 +16,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -193,6 +192,7 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, res *inte
 	}
 	fieldTypes := rawQueryFieldTypes(res)
 	dateFormats := indexCalendarFormats(res, nil)
+	dateLocation, _ := common.ServerLocation()
 	documents := make([]map[string]any, 0, len(response.Hits.Hits))
 	for _, hit := range response.Hits.Hits {
 		source := make(map[string]any)
@@ -201,7 +201,7 @@ func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, res *inte
 				return nil, err
 			}
 		}
-		if err := formatIndexCalendarSource(source, dateFormats); err != nil {
+		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
 			return nil, err
 		}
 		populateHitMetadata(source, hit)
@@ -270,6 +270,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		}, nil
 	}
 
+	dateLocation, _ := common.ServerLocation()
 	var columns []interfaces.ColumnInfo
 	entries := make([]map[string]any, 0, len(searchResp.Hits.Hits))
 	for i, hit := range searchResp.Hits.Hits {
@@ -282,7 +283,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		if i == 0 {
 			columns = rawHitColumns(source, fieldTypes)
 		}
-		if err := formatIndexCalendarSource(source, dateFormats); err != nil {
+		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
 			return nil, err
 		}
 		if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
@@ -707,6 +708,7 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 	}
 
 	dateFormats := indexCalendarFormats(res, outputFields)
+	dateLocation, _ := common.ServerLocation()
 	// Extract documents from hits
 	documents := make([]map[string]any, 0, len(hitsArray))
 	for _, hit := range hitsArray {
@@ -716,10 +718,10 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		} else if jsoncodec.Unmarshal(hit.Source, &source) != nil || source == nil {
 			return nil, errors.New("index search hit has no _source object")
 		}
-		if err := formatIndexCalendarSource(source, dateFormats); err != nil {
+		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
 			return nil, err
 		}
-		source, err = applyPublicPropertyNames(source, hit.Fields, projections, retainedPaths, dateFormats)
+		source, err = applyPublicPropertyNames(source, hit.Fields, projections, retainedPaths, dateFormats, dateLocation)
 		if err != nil {
 			return nil, err
 		}
@@ -869,7 +871,7 @@ func addDocumentProjection(query map[string]any, schemaDefinition []*interfaces.
 }
 
 func applyPublicPropertyNames(source map[string]any, mappedFields map[string]json.RawMessage,
-	projections []documentPropertyProjection, retainedNames []string, dateFormats map[string]string,
+	projections []documentPropertyProjection, retainedNames []string, dateFormats map[string]string, dateLocation *time.Location,
 ) (map[string]any, error) {
 	publicValues := make(map[string]any)
 	var removedPaths []string
@@ -881,16 +883,14 @@ func applyPublicPropertyNames(source map[string]any, mappedFields map[string]jso
 				if err := jsoncodec.Unmarshal(raw, &values); err != nil {
 					return nil, fmt.Errorf("decode mapped field %q: %w", path, err)
 				}
+				if format, isDate := dateFormats[path]; isDate {
+					if _, err := index.FormatResultDatetime(values, format, dateLocation); err != nil {
+						return nil, fmt.Errorf("format mapped date-time field %q: %w", path, err)
+					}
+				}
 				switch len(values) {
 				case 0:
 				case 1:
-					if format, isDate := dateFormats[path]; isDate {
-						if text, err := formatIndexCalendarField(values[0], format); err != nil {
-							return nil, fmt.Errorf("format mapped date-time field %q: %w", path, err)
-						} else if text != "" {
-							values[0] = text
-						}
-					}
 					publicValues[name] = values[0]
 				default:
 					publicValues[name] = values
@@ -1266,9 +1266,6 @@ func rewriteQueryField(node any, path string, convert func(any) (any, error)) er
 }
 
 func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams, rows []map[string]any) error {
-	if res.Category == interfaces.ResourceCategoryDataset {
-		return nil
-	}
 	dates := make(map[string]bool)
 	for _, property := range res.SchemaDefinition {
 		if property != nil && isIndexCalendarField(property.Type) {
@@ -1277,13 +1274,17 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	}
 	outputs := make(map[string]bool, len(params.GroupBy)+1)
 	for _, group := range params.GroupBy {
-		if group != nil && group.CalendarInterval == "" && dates[group.Property] {
+		if group != nil && dates[group.Property] {
 			outputs[group.OutputName()] = true
 		}
 	}
 	if metric := params.Aggregation; metric != nil && (metric.Aggr == "min" || metric.Aggr == "max") && dates[metric.Property] {
 		outputs[params.AggregateOutputAlias()] = true
 	}
+	if len(outputs) == 0 {
+		return nil
+	}
+	dateLocation, _ := common.ServerLocation()
 	for _, row := range rows {
 		for name := range outputs {
 			value := row[name]
@@ -1294,11 +1295,11 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 			if !ok {
 				return fmt.Errorf("date-time result field %q is not an epoch value", name)
 			}
-			text, err := common.FormatCalendarResult(instant, false)
+			result, err := common.DateTimeInLocation(instant, dateLocation, false)
 			if err != nil {
 				return fmt.Errorf("format date-time result field %q: %w", name, err)
 			}
-			row[name] = text
+			row[name] = common.MillisTime{Time: result}
 		}
 	}
 	return nil
@@ -1307,7 +1308,7 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 // indexCalendarFormats 从已加载的资源确定可格式化的物理日期字段。
 func indexCalendarFormats(res *interfaces.Resource, output []string) map[string]string {
 	if res.Category == interfaces.ResourceCategoryDataset {
-		return nil
+		return index.DatasetDatetimeFormats(res.SchemaDefinition, output)
 	}
 	var formats map[string]string
 	var mapping map[string]interfaces.IndexFieldMeta
@@ -1335,6 +1336,10 @@ func indexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 		if name == "" {
 			name = property.Name
 		}
+		if res.Category != interfaces.ResourceCategoryIndex {
+			formats[name] = ""
+			continue
+		}
 		targetName := name
 		target := property
 		if property.OriginalType == "alias" {
@@ -1350,7 +1355,7 @@ func indexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 			nativeType, attributes = field.Type, field.Attributes
 		}
 		// 别名目标缺失时，无法用默认格式解释结果中的数字。
-		if nativeType == "alias" || res.Category == interfaces.ResourceCategoryIndex && nativeType != "" &&
+		if nativeType == "alias" || nativeType != "" &&
 			nativeType != "date" && nativeType != "date_nanos" {
 			continue
 		}
@@ -1363,164 +1368,6 @@ func indexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 
 func isIndexCalendarField(fieldType string) bool {
 	return fieldType == interfaces.DataType_Datetime || fieldType == interfaces.DataType_Timestamp
-}
-
-func formatIndexCalendarSource(source map[string]any, formats map[string]string) error {
-	for name, format := range formats {
-		object, key := indexCalendarSourceField(source, name)
-		formatted, err := formatIndexCalendarField(object[key], format)
-		if err != nil {
-			return fmt.Errorf("format date-time result field %q: %w", name, err)
-		}
-		if formatted != "" {
-			object[key] = formatted
-		}
-	}
-	return nil
-}
-
-// indexCalendarSourceField 定位明确的源字段，避开数组和歧义路径。
-func indexCalendarSourceField(source map[string]any, path string) (map[string]any, string) {
-	_, direct := source[path]
-	var parent map[string]any
-	var remainder string
-	for split := strings.LastIndexByte(path, '.'); split > 0; split = strings.LastIndexByte(path[:split], '.') {
-		child, exists := source[path[:split]]
-		if !exists {
-			continue
-		}
-		if direct || parent != nil {
-			return nil, ""
-		}
-		parent, _ = child.(map[string]any)
-		if parent == nil {
-			return nil, ""
-		}
-		remainder = path[split+1:]
-	}
-	if parent != nil {
-		return indexCalendarSourceField(parent, remainder)
-	}
-	return source, path
-}
-
-var (
-	indexOptionalDate = regexp.MustCompile(`^[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2})?)?(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?$`)
-	indexCustomDate   = regexp.MustCompile(`^(?:yyyy|uuuu)(?:-MM-dd|/MM/dd|MMdd)(?:(?: |'T')HH:mm:ss(?:\.S{1,9})?(?:XXX|XX|Z)?)?$`)
-	indexDateLayout   = strings.NewReplacer("yyyy", "2006", "uuuu", "2006", "MM", "01", "dd", "02", "'T'", "T",
-		"HH", "15", "mm", "04", "ss", "05", "S", "0", "XXX", "Z07:00", "XX", "Z0700", "Z", "-0700")
-)
-
-func formatIndexCalendarField(value any, formats string) (string, error) {
-	var text string
-	switch item := value.(type) {
-	case string:
-		text = item
-	case json.Number:
-		text = item.String()
-	default:
-		return "", nil
-	}
-	if formats == "" {
-		formats = "strict_date_optional_time||epoch_millis"
-	}
-	for format := range strings.SplitSeq(formats, "||") {
-		instant, valid, supported := parseIndexSourceDate(text, format)
-		if !supported {
-			// 不跨过未知格式猜测后续格式，避免把数字日期当成 epoch。
-			return "", nil
-		}
-		if !valid {
-			continue
-		}
-		formatted, err := common.FormatCalendarResult(instant, false)
-		if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
-			return "", err
-		}
-		return formatted, nil
-	}
-	return "", nil
-}
-
-func parseIndexSourceDate(text, format string) (time.Time, bool, bool) {
-	var layout string
-	switch strings.TrimPrefix(format, "strict_") {
-	case "epoch_millis", "epoch_second":
-		value, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			return time.Time{}, false, true
-		}
-		if format == "epoch_second" {
-			return time.Unix(value, 0), true, true
-		}
-		return time.UnixMilli(value), true, true
-	case "date_optional_time", "date_optional_time_nanos":
-		if !indexOptionalDate.MatchString(text) {
-			return time.Time{}, false, true
-		}
-		return parseIndexOptionalDate(text)
-	case "date", "year_month_day":
-		layout = time.DateOnly
-	case "basic_date":
-		layout = "20060102"
-	case "date_time":
-		layout = "2006-01-02T15:04:05.000Z07:00"
-	case "date_time_no_millis":
-		layout = time.RFC3339
-	default:
-		if !indexCustomDate.MatchString(format) {
-			return time.Time{}, false, false
-		}
-		layout = indexDateLayout.Replace(format)
-	}
-	instant, err := time.Parse(layout, text)
-	if err != nil {
-		return time.Time{}, false, true
-	}
-	rendered := instant.Format(layout)
-	if rendered == text {
-		return instant, true, true
-	}
-	// Go 会把零偏移写成 Z 或正零，其他部分仍按映射格式校验。
-	_, offset := instant.Zone()
-	return instant, offset == 0 && trimIndexZeroOffset(rendered) == trimIndexZeroOffset(text), true
-}
-
-func trimIndexZeroOffset(text string) string {
-	for _, suffix := range []string{"Z", "+00:00", "-00:00", "+0000", "-0000"} {
-		if clock, ok := strings.CutSuffix(text, suffix); ok {
-			return clock
-		}
-	}
-	return text
-}
-
-func parseIndexOptionalDate(text string) (time.Time, bool, bool) {
-	var layout string
-	switch len(text) {
-	case 4:
-		layout = "2006"
-	case 7:
-		layout = "2006-01"
-	case len(time.DateOnly):
-		layout = time.DateOnly
-	default:
-		const minuteLayout = "2006-01-02T15:04"
-		layout = minuteLayout
-		clockEnd := len(text)
-		if zone := strings.IndexAny(text[len(time.DateOnly):], "Z+-"); zone >= 0 {
-			clockEnd = len(time.DateOnly) + zone
-		}
-		if clockEnd > len(minuteLayout) {
-			layout += ":05"
-		}
-		if clockEnd < len(text) {
-			layout += "Z07:00"
-		}
-	}
-	// 索引使用 UTC 解释没有偏移的日期值。
-	instant, err := time.Parse(layout, text)
-	return instant, err == nil, true
 }
 
 func parseIndexResultEpoch(text string) (time.Time, bool) {

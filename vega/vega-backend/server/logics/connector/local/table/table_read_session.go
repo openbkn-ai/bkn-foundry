@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -21,9 +22,6 @@ type SQLStatement struct {
 	Text string
 	Args []any
 }
-
-// NativeCalendarText 表示由连接器识别且应按原文返回的日历特殊值。
-type NativeCalendarText string
 
 type tableSessionConnector interface {
 	interfaces.TableConnector
@@ -40,18 +38,15 @@ type tableReadSession struct {
 	cancelRows           context.CancelFunc
 	rows                 *sql.Rows
 	columns              []interfaces.ColumnInfo
-	scanColumns          []interfaces.ColumnInfo
 	total                *int64
-	pending              map[string]any
+	rowReady             bool
 	eof                  bool
 	closed               bool
-	structured           bool
 	detailQuery          bool
 	declaredProjection   bool
+	scanOptions          interfaces.QueryRowOptions
+	normalizeColumns     []int
 	binaryContentColumns map[string]bool
-	localTimeColumns     map[string]bool
-	fields               map[string]*interfaces.Property
-	binaryMode           *string
 }
 
 // OpenReadSession 保存查询并开启可选读事务。结构化查询可以提供方言确定的完整投影。
@@ -59,7 +54,7 @@ type tableReadSession struct {
 // 调用方提供事务和查询的执行上下文，并负责让其在需要跨页时保持有效。
 func OpenReadSession(ctx context.Context, connector tableSessionConnector, query SQLStatement,
 	count *SQLStatement, resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams,
-	resultFields map[string]*interfaces.Property, localTimeColumns map[string]bool, timeout time.Duration) (interfaces.QueryPageSession, error) {
+	resultFields map[string]*interfaces.Property, timeout time.Duration) (interfaces.QueryPageSession, error) {
 
 	if timeout <= 0 && params != nil {
 		timeout = params.Timeout
@@ -69,6 +64,9 @@ func OpenReadSession(ctx context.Context, connector tableSessionConnector, query
 		query:     query,
 		count:     count,
 		timeout:   timeout,
+		scanOptions: interfaces.QueryRowOptions{
+			RawSQL: params == nil,
+		},
 	}
 
 	if connector.SupportsReadTransaction() {
@@ -78,18 +76,16 @@ func OpenReadSession(ctx context.Context, connector tableSessionConnector, query
 	}
 
 	if params != nil {
-		session.structured = true
 		session.detailQuery = isDetailQuery(params)
 		session.declaredProjection = resultFields != nil
-		session.fields = resultFields
+		session.scanOptions.Fields = resultFields
 		if resultFields == nil {
-			session.fields = StructuredResultFields(resource, params)
+			session.scanOptions.Fields = StructuredResultFields(resource, params)
 		}
-		session.binaryContentColumns = QueryBinaryContentColumns(resource, params)
-		session.localTimeColumns = localTimeColumns
 		if params.BinaryMode != nil {
 			mode := *params.BinaryMode
-			session.binaryMode = &mode
+			session.scanOptions.BinaryMode = &mode
+			session.binaryContentColumns = QueryBinaryContentColumns(resource, params)
 		}
 	}
 	return session, nil
@@ -205,29 +201,33 @@ func (s *tableReadSession) readPage(ctx context.Context, limit int) (*interfaces
 		TotalCount: s.total,
 		Entries:    make([]map[string]any, 0, limit),
 	}
-	if s.pending != nil {
-		page.Entries = append(page.Entries, s.pending)
-		s.pending = nil
+	if s.eof {
+		return page, nil
 	}
-	for !s.eof {
-		row, err := s.scanRow()
-		if err != nil {
-			return nil, err
-		}
-		if row == nil {
-			if err := s.rows.Err(); err != nil {
-				return nil, err
-			}
-			s.eof = true
-			break
-		}
+	for s.rowReady || s.rows.Next() {
 		if len(page.Entries) == limit {
-			s.pending = row
+			// 下一页再扫描已定位的行，本页只确认还有数据。
+			s.rowReady = true
 			page.HasMore = true
-			break
+			return page, nil
+		}
+		s.rowReady = false
+		row, err := s.connector.ScanQueryRow(s.rows, s.columns, s.scanOptions)
+		if err != nil {
+			return nil, s.connector.ClassifyQueryError(err)
+		}
+		for _, i := range s.normalizeColumns {
+			column := s.columns[i]
+			if value, ok := row[column.Name]; ok {
+				row[column.Name] = normalizeTableValue(value, column.Type, s.scanOptions.BinaryMode != nil)
+			}
 		}
 		page.Entries = append(page.Entries, row)
 	}
+	if err := s.rows.Err(); err != nil {
+		return nil, s.connector.ClassifyQueryError(err)
+	}
+	s.eof = true
 	return page, nil
 }
 
@@ -237,46 +237,30 @@ func (s *tableReadSession) openRows(ctx context.Context) error {
 		return fmt.Errorf("failed to execute SQL builder query: %w", s.connector.ClassifyQueryError(err))
 	}
 	s.rows = rows
-	s.scanColumns, err = DescribeSQLRows(s.rows, s.connector)
+	sourceColumns, err := DescribeSQLRows(s.rows, s.connector)
 	if err != nil {
 		return err
 	}
-	s.columns = make([]interfaces.ColumnInfo, len(s.scanColumns))
-	for i, column := range s.scanColumns {
-		field := s.fields[column.Name]
+	s.columns = sourceColumns
+	if len(s.scanOptions.Fields) > 0 {
+		s.columns = slices.Clone(sourceColumns)
+	}
+	for i, column := range sourceColumns {
+		field := s.scanOptions.Fields[column.Name]
 		if field == nil && s.declaredProjection {
 			return errors.New("unexpected structured projection column")
 		}
 		if field != nil && field.Type != "" {
-			column.Type = field.Type
+			s.columns[i].Type = field.Type
+			if s.detailQuery && (field.Type == interfaces.DataType_Json ||
+				field.Type == interfaces.DataType_Binary && s.scanOptions.BinaryMode == nil) {
+				s.normalizeColumns = append(s.normalizeColumns, i)
+			}
 		}
-		s.columns[i] = column
 	}
+	s.scanOptions = PrepareQueryRowOptions(s.columns, sourceColumns, s.scanOptions, s.binaryContentColumns)
+	s.binaryContentColumns = nil
 	return nil
-}
-
-func (s *tableReadSession) scanRow() (map[string]any, error) {
-	if !s.structured {
-		return s.connector.ScanSQLBuilderRow(s.rows, s.scanColumns)
-	}
-	row, err := s.connector.ScanTableReadRow(s.rows, s.scanColumns, s.fields, s.binaryMode, s.binaryContentColumns)
-	if err != nil {
-		return nil, s.connector.ClassifyQueryError(err)
-	}
-	location, err := common.ServerLocation()
-	if err != nil {
-		return nil, interfaces.NewServerTimeZoneError()
-	}
-	for name, value := range row {
-		if timestamp, ok := value.(time.Time); ok && s.localTimeColumns[name] {
-			value = timestamp.In(location)
-		}
-		if field := s.fields[name]; s.detailQuery && field != nil {
-			value = normalizeTableValue(value, field.Type, s.binaryMode != nil)
-		}
-		row[name] = value
-	}
-	return row, nil
 }
 
 func (s *tableReadSession) Close() error {
@@ -339,34 +323,6 @@ func DescribeSQLRows(rows *sql.Rows, connector interfaces.TableConnector) ([]int
 		}
 	}
 	return columns, nil
-}
-
-// FormatCalendarRows 只转换 SQL 对外结果集已声明的日期时间列。
-func FormatCalendarRows(columns []interfaces.ColumnInfo, entries []map[string]any) error {
-	for _, column := range columns {
-		if column.Type != interfaces.DataType_Datetime && column.Type != interfaces.DataType_Timestamp {
-			continue
-		}
-		for _, entry := range entries {
-			value := entry[column.Name]
-			if value == nil {
-				continue
-			}
-			if native, ok := value.(NativeCalendarText); ok {
-				entry[column.Name] = string(native)
-				continue
-			}
-			text, err := common.FormatCalendarResult(value, column.WallClock)
-			if err != nil {
-				if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
-					return err
-				}
-				return fmt.Errorf("unable to format date-time result column %q", column.Name)
-			}
-			entry[column.Name] = text
-		}
-	}
-	return nil
 }
 
 // StructuredResultFields 返回实际投影中可直接沿用资源定义的字段。

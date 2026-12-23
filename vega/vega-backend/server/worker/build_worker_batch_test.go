@@ -20,6 +20,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
@@ -1337,8 +1338,18 @@ func decimalWorkerTestResource(nativeType string, scale int) *interfaces.Resourc
 
 func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDecimalType string, scale int, initialID, step int64) {
 	t.Helper()
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	const initialTimestamp = "2026-10-19T14:30:00Z"
-	const sourceTimestamp = "2026-10-19T14:31:00Z"
+	const sourceTimestamp = "2026-10-19T14:31:00.123456789Z"
+	initialTime, err := time.Parse(time.RFC3339Nano, initialTimestamp)
+	require.NoError(t, err)
+	sourceTime, err := time.Parse(time.RFC3339Nano, sourceTimestamp)
+	require.NoError(t, err)
+	localTime, err := common.TimeInServerLocation(sourceTime)
+	require.NoError(t, err)
+	sourceValue := common.MillisTime{Time: localTime}
 	ctrl := gomock.NewController(t)
 	lim := vmock.NewMockLocalIndexManager(ctrl)
 	bts := vmock.NewMockBuildTaskService(ctrl)
@@ -1393,7 +1404,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 				sourceID = []byte(text)
 			}
 		}
-		sourceRows[i] = map[string]any{"id": sourceID, "ingested_at": sourceTimestamp}
+		sourceRows[i] = map[string]any{"id": sourceID, "ingested_at": sourceValue}
 	}
 	queryCount := 0
 	connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Times(2).DoAndReturn(
@@ -1418,12 +1429,18 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 				cursorID += 1000 * step
 			}
 			assert.Equal(t, cursorID, idCondition.Value)
-			cursorTime := params.FilterCondCfg.SubConds[0].SubConds[0].Value.(string)
+			cursorTime := initialTime
+			if queryCount == 2 {
+				cursorTime = sourceValue.Time
+				assert.Equal(t, sourceValue.Time, params.FilterCondCfg.SubConds[0].SubConds[0].Value)
+			} else {
+				assert.Equal(t, initialTimestamp, params.FilterCondCfg.SubConds[0].SubConds[0].Value)
+			}
 			entries := make([]map[string]any, 0, params.Paging.Limit)
 			for i, row := range sourceRows {
-				rowTime := row["ingested_at"].(string)
+				rowTime := row["ingested_at"].(common.MillisTime).Time
 				rowID := initialID + (int64(i)+1)*step
-				if rowTime > cursorTime || rowTime == cursorTime && rowID > cursorID {
+				if rowTime.After(cursorTime) || rowTime.Equal(cursorTime) && rowID > cursorID {
 					entries = append(entries, row)
 					if len(entries) == params.Paging.Limit {
 						break
@@ -1448,6 +1465,9 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	lim.EXPECT().IndexDocuments(gomock.Any(), "current-index", gomock.Any()).Times(2).DoAndReturn(
 		func(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 			batchSizes = append(batchSizes, len(documents))
+			encoded, err := jsoncodec.Marshal(documents[0].Document["ingested_at"])
+			require.NoError(t, err)
+			assert.Equal(t, `"2026-10-19T22:31:00.123+08:00"`, string(encoded))
 			if nativeDecimalType != "" {
 				for _, document := range documents {
 					id, ok := document.Document["id"].(int64)
@@ -1492,7 +1512,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	require.NotNil(t, finalProgress.SyncedCount)
 	assert.EqualValues(t, 1500, *finalProgress.SyncedCount)
 	require.NotNil(t, finalProgress.SyncedMark)
-	assert.Equal(t, fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":%q},{"key":"id","value":%d}]}`, sourceTimestamp, initialID+1500*step), *finalProgress.SyncedMark)
+	assert.Equal(t, fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":%q},{"key":"id","value":%d}]}`, "2026-10-19T22:31:00.123456789+08:00", initialID+1500*step), *finalProgress.SyncedMark)
 	require.NoError(t, mockDB.ExpectationsWereMet())
 }
 
@@ -2155,24 +2175,48 @@ func TestNormalizeBatchBuildDocument(t *testing.T) {
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "created_at", Type: interfaces.DataType_Datetime},
 				{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+				{Name: "typed_timestamp", Type: interfaces.DataType_Timestamp},
 				{Name: "epoch_text", Type: interfaces.DataType_Datetime},
-				{Name: "epoch_max", Type: interfaces.DataType_Timestamp},
-				{Name: "epoch_max_text", Type: interfaces.DataType_Datetime},
 			},
 		}
 		doc := map[string]any{
-			"created_at":     "2026-11-04 13:14:15.123456789",
-			"updated_at":     "2026-11-04T13:14:15-04:00",
-			"epoch_text":     "2026",
-			"epoch_max":      json.Number("9223372036854775807"),
-			"epoch_max_text": "9223372036854775807",
+			"created_at":      "2026-11-04 13:14:15.123456789",
+			"updated_at":      "2026-11-04T13:14:15-04:00",
+			"typed_timestamp": common.MillisTime{Time: time.Date(2026, 11, 4, 13, 14, 15, 987654321, time.FixedZone("test", -4*60*60))},
+			"epoch_text":      "2026",
 		}
 		require.NoError(t, normalizeBatchBuildDocument(doc, resource))
-		assert.Equal(t, "2026-11-04T05:14:15.123456789Z", doc["created_at"])
-		assert.Equal(t, "2026-11-04T17:14:15Z", doc["updated_at"])
-		assert.Equal(t, "1970-01-01T00:00:02.026Z", doc["epoch_text"])
-		assert.Equal(t, int64(math.MaxInt64), doc["epoch_max"])
-		assert.Equal(t, int64(math.MaxInt64), doc["epoch_max_text"])
+		encoded, err := jsoncodec.Marshal(doc)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"created_at":"2026-11-04T05:14:15.123Z",
+			"updated_at":"2026-11-04T17:14:15Z",
+			"typed_timestamp":"2026-11-04T17:14:15.987Z",
+			"epoch_text":"1970-01-01T00:00:02.026Z"
+		}`, string(encoded))
+	})
+
+	t.Run("API date-time writes reject years outside RFC3339 range", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			kind  string
+			value any
+		}{
+			{name: "timestamp epoch number", kind: interfaces.DataType_Timestamp, value: json.Number("9223372036854775807")},
+			{name: "datetime epoch string", kind: interfaces.DataType_Datetime, value: "-9223372036854775808"},
+			{name: "offset crosses the lower UTC boundary", kind: interfaces.DataType_Datetime,
+				value: common.MillisTime{Time: time.Date(1, time.January, 1, 0, 0, 0, 0, time.FixedZone("test", 8*60*60))}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resource := &interfaces.Resource{
+					Category:         interfaces.ResourceCategoryAPI,
+					SchemaDefinition: []*interfaces.Property{{Name: "recorded_at", Type: tc.kind}},
+				}
+				doc := map[string]any{"recorded_at": tc.value}
+				require.ErrorContains(t, normalizeBatchBuildDocument(doc, resource), `API datetime field "recorded_at" is outside the RFC3339 year range`)
+				assert.Equal(t, tc.value, doc["recorded_at"])
+			})
+		}
 	})
 }
 

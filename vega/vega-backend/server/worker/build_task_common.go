@@ -17,6 +17,7 @@ import (
 	"github.com/mohae/deepcopy"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
@@ -75,27 +76,38 @@ func extractKeyValues(fields []string, document map[string]any) ([]interfaces.Ke
 		if !exists {
 			return nil, fmt.Errorf("build document ID: build key field %q is missing", field)
 		}
+		// 游标键保留原始精度，文档中的 MillisTime 继续按毫秒序列化。
+		if timestamp, ok := value.(common.MillisTime); ok {
+			value = timestamp.Time
+		}
 		values = append(values, interfaces.KeyValue{Key: field, Value: value})
 	}
 	return values, nil
 }
 
-// normalizeBuildDocumentFields 规范源端 JSON、日历日期与日内时间，不套用 HTTP 过滤输入的接受集。
-// sourceTypes 来自 CDC 消息 schema；缺失逻辑类型时不猜测数字的时间单位。
+// normalizeBuildDocumentFields 规范写入索引的 JSON 和时间字段。
+// sourceTypes 来自 CDC 消息 schema，批量读源时为 nil。
 func normalizeBuildDocumentFields(document map[string]any, properties []*interfaces.Property, sourceTypes map[string]string) error {
 	for _, property := range properties {
-		if property == nil || (property.Type != interfaces.DataType_Json && property.Type != interfaces.DataType_Time && property.Type != interfaces.DataType_Date) {
+		if property == nil {
+			continue
+		}
+		if property.Type == interfaces.DataType_Datetime || property.Type == interfaces.DataType_Timestamp {
+			if sourceTypes == nil {
+				format, _ := property.Attributes["format"].(string)
+				local_index.NormalizeDocumentDatetimeField(document, property.Name, format)
+			}
 			continue
 		}
 		value, exists := document[property.Name]
 		if !exists || value == nil {
 			continue
 		}
-
-		if property.Type == interfaces.DataType_Time || property.Type == interfaces.DataType_Date {
+		switch property.Type {
+		case interfaces.DataType_Time, interfaces.DataType_Date:
 			logicalType := sourceTypes[property.OriginalName]
 			document[property.Name] = normalizeBuildTemporalValue(property.Type, value, logicalType)
-		} else {
+		case interfaces.DataType_Json:
 			normalized, err := normalizeJSONValue(value)
 			if err != nil {
 				return fmt.Errorf("JSON field %q: %w", property.Name, err)

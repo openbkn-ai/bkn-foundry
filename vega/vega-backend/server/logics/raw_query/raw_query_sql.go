@@ -348,10 +348,6 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 	if err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
-	if err := table.FormatCalendarRows(page.Columns, page.Entries); err != nil {
-		rawQueryCursorSessions.Remove(session.ID)
-		return nil, sqlBuilderExecutionError(ctx, err)
-	}
 
 	result := &interfaces.ResourceDataQueryResult{
 		IsSorted: hasExplicitSQLOrder(session.SQLQuery),
@@ -677,9 +673,6 @@ func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *inte
 		if options != nil {
 			nameUnknownColumn(err, options.publicColumns)
 		}
-		return nil, sqlBuilderExecutionError(ctx, err)
-	}
-	if err := table.FormatCalendarRows(result.Columns, result.Entries); err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 	return result, nil

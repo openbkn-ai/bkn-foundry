@@ -26,6 +26,123 @@ import (
 )
 
 func TestPrepareDocument(t *testing.T) {
+	t.Run("validates declared dates without changing the document", func(t *testing.T) {
+		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+			{Name: "day", Type: interfaces.DataType_Date},
+			{Name: "site.metrics.day", Type: interfaces.DataType_Date},
+		}}
+		valid := map[string]any{
+			"day":          []any{"2024-02-29", nil},
+			"site.metrics": []any{nil, map[string]any{"day": "2026-10-14"}, map[string]any{"label": "missing date"}},
+			"extra":        "not a declared date",
+		}
+		document, _, err := prepareDocument(t.Context(), resource, valid)
+		require.NoError(t, err)
+		assert.Equal(t, valid, document)
+
+		for _, tc := range []struct {
+			name  string
+			input map[string]any
+			field string
+		}{
+			{"invalid calendar day", map[string]any{"day": "2025-02-29"}, "day"},
+			{"short month", map[string]any{"day": "2026-1-14"}, "day"},
+			{"year zero", map[string]any{"day": "0000-01-01"}, "day"},
+			{"datetime string", map[string]any{"day": "2026-10-14T00:00:00Z"}, "day"},
+			{"epoch milliseconds", map[string]any{"day": json.Number("1791936000000")}, "day"},
+			{"dotted key", map[string]any{"site.metrics.day": false}, "site.metrics.day"},
+			{"dotted object inside array", map[string]any{"site.metrics": []any{map[string]any{"day": "2026-10-14"}, map[string]any{"day": []any{nil, "2026-10-32"}}}}, "site.metrics.day"},
+			{"nested date alongside literal dotted key", map[string]any{"site.metrics.day": "2026-10-14", "site": map[string]any{"metrics": map[string]any{"day": 123}}}, "site.metrics.day"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				doc, _, err := prepareDocument(t.Context(), resource, tc.input)
+				var httpErr *httperrors.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Equal(t, tc.field, httpErr.Metadata["FieldName"])
+				assert.Contains(t, httpErr.ErrorDetails, "YYYY-MM-DD")
+				assert.Nil(t, doc)
+			})
+		}
+	})
+
+	t.Run("datetime fields use milliseconds without mutating input", func(t *testing.T) {
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "created_at", Type: interfaces.DataType_Datetime},
+			{Name: "recorded_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_second"}},
+			{Name: "observed_at", Type: interfaces.DataType_Timestamp},
+			{Name: "site.metrics.at", Type: interfaces.DataType_Datetime},
+			{Name: "label", Type: interfaces.DataType_String},
+		}}
+		measurements := []any{map[string]any{"at": "2024-01-01T00:00:00.987654Z", "label": "2024-01-01T00:00:01Z"}, map[string]any{"value": 42}}
+		observed := []any{"2024-01-01T00:00:00.120000Z", "2024-01-01T00:00:00.456789-05:00", nil, "2024-01-01T00:00:00Z"}
+		original := map[string]any{
+			"created_at":      "2026-11-04T13:14:15.123456+08:00",
+			"recorded_at":     json.Number("1704067200"),
+			"observed_at":     observed,
+			"site.metrics.at": "2024-01-01T00:00:00.123456Z",
+			"site.metrics":    measurements,
+			"site":            map[string]any{"metrics": map[string]any{"at": "2024-01-01T00:00:00.456789Z"}},
+			"label":           "2024-01-01T00:00:00Z",
+		}
+		document, _, err := prepareDocument(t.Context(), resource, original)
+		require.NoError(t, err)
+		encoded, err := jsoncodec.Marshal(document)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"created_at":"2026-11-04T13:14:15.123+08:00",
+			"recorded_at":"2024-01-01T00:00:00Z",
+			"observed_at":["2024-01-01T00:00:00.12Z","2024-01-01T00:00:00.456-05:00",null,"2024-01-01T00:00:00Z"],
+			"site.metrics.at":"2024-01-01T00:00:00.123Z",
+			"site.metrics":[{"at":"2024-01-01T00:00:00.987Z","label":"2024-01-01T00:00:01Z"},{"value":42}],
+			"site":{"metrics":{"at":"2024-01-01T00:00:00.456Z"}},
+			"label":"2024-01-01T00:00:00Z"
+		}`, string(encoded))
+		assert.Equal(t, "2026-11-04T13:14:15.123456+08:00", original["created_at"])
+		assert.Equal(t, json.Number("1704067200"), original["recorded_at"])
+		assert.Equal(t, "2024-01-01T00:00:00.120000Z", observed[0])
+		assert.Equal(t, "2024-01-01T00:00:00.987654Z", measurements[0].(map[string]any)["at"])
+	})
+
+	t.Run("rejects invalid datetime values before indexing", func(t *testing.T) {
+		const valid = "2026-11-04T13:14:15.123456+08:00"
+		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+			{Name: "site.metrics.at", Type: interfaces.DataType_Timestamp},
+		}}
+		for _, tc := range []struct {
+			name  string
+			value any
+		}{
+			{"short numeric year", json.Number("2026")},
+			{"fractional epoch", json.Number("1760445296123.0")},
+			{"numeric string", "1704067200456"},
+			{"calendar date", "2026-11-04"},
+			{"no time zone", "2026-11-04T13:14:15"},
+			{"space separator", "2026-11-04 13:14:15Z"},
+			{"single-digit hour", "2026-11-04T3:14:15Z"},
+			{"invalid offset", "2026-11-04T13:14:15+00:60"},
+			{"invalid fraction", "2026-11-04T13:14:15.1234567890Z"},
+			{"out of range UTC year", "0001-01-01T00:00:00+08:00"},
+			{"object", map[string]any{"value": valid}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				document, _, err := prepareDocument(t.Context(), resource, map[string]any{
+					"site.metrics.at": valid,
+					"site.metrics":    map[string]any{"other": valid},
+					"site": map[string]any{"metrics": []any{nil, map[string]any{
+						"at": []any{valid, tc.value},
+					}}},
+				})
+				var httpErr *httperrors.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Equal(t, "site.metrics.at", httpErr.Metadata["FieldName"])
+				assert.Contains(t, httpErr.ErrorDetails, "RFC3339")
+				assert.Nil(t, document)
+			})
+		}
+	})
+
 	t.Run("scale may exceed precision without accepting out of range values", func(t *testing.T) {
 		resource := &interfaces.Resource{LocalIndexName: "index", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 3, "scale": 5}}}}
 		for _, value := range []string{"0.00123", "0.01234", "0.001234"} {

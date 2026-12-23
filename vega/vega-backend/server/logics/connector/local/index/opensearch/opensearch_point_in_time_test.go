@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
@@ -133,11 +134,19 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events","_id":"5","_source":{},"sort":[9007199254740993]}]}}`)
 							return
 						}
+						if phase == "fixed date pages" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_id":"5","_source":{"created":"2026-10-18T20:00:00.123456789Z"},"sort":[9007199254740993]}]}}`)
+							return
+						}
 						_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_index":"events","_id":"5","_source":{},"sort":[9007199254740993]}]}}`)
 					default:
 						assert.Equal(t, false, body["track_total_hits"])
 						assert.NotContains(t, body, "from")
 						assert.Equal(t, []any{json.Number("9007199254740993")}, body["search_after"])
+						if phase == "fixed date pages" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_id":"6","_source":{"created":"2026-10-18T20:00:00.123456789Z"},"sort":[9007199254740994]}]}}`)
+							return
+						}
 						_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events","_id":"6","_source":{"id":6},"sort":[9007199254740994]}]}}`)
 					}
 				case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
@@ -254,7 +263,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				require.NotNil(t, first.TotalCount)
 				assert.EqualValues(t, 6, *first.TotalCount)
 				switch phase {
-				case "pages", "fixed date pages":
+				case "pages":
 					assert.Equal(t, []map[string]any{{"_id": "5"}}, first.Entries)
 				case "mapped alias pages":
 					assert.Equal(t, []map[string]any{{"_id": "5", "title_exact": "first"}}, first.Entries)
@@ -264,6 +273,14 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				second, err := session.ReadPage(t.Context(), 1)
 				require.NoError(t, err)
 				assert.False(t, second.HasMore)
+				if phase == "fixed date pages" {
+					for _, page := range []*interfaces.QueryPage{first, second} {
+						require.Len(t, page.Entries, 1)
+						value, ok := page.Entries[0]["created"].(common.MillisTime)
+						require.True(t, ok)
+						assert.Equal(t, 123456789, value.Nanosecond())
+					}
+				}
 				if phase == "raw pages" || countFirst {
 					assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}}, second.Columns)
 					assert.Equal(t, json.Number("6"), second.Entries[0]["id"])
@@ -341,15 +358,19 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		{Name: "public_payload", Type: interfaces.DataType_String},
 		{Name: "created", Type: interfaces.DataType_Datetime},
 	}, first.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":1}`, "archived": `{"n":10}`, "public_payload": map[string]any{"n": json.Number("100")},
-		"created": "2026-08-13T17:30:00+08:00"}}, first.Entries)
+	encoded, err := json.Marshal(first.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"payload":"{\"n\":1}","archived":"{\"n\":10}","public_payload":{"n":100},
+		"created":"2026-08-13T17:30:00+08:00"}]`, string(encoded))
 
 	second, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
 	assert.False(t, second.HasMore)
 	assert.ElementsMatch(t, first.Columns, second.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":2}`, "archived": `{"n":20}`, "public_payload": map[string]any{"n": json.Number("200")},
-		"created": "2026-08-13T17:31:00+08:00"}}, second.Entries)
+	encoded, err = json.Marshal(second.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"payload":"{\"n\":2}","archived":"{\"n\":20}","public_payload":{"n":200},
+		"created":"2026-08-13T17:31:00+08:00"}]`, string(encoded))
 	require.NoError(t, session.Close())
 	assert.True(t, closed.Load())
 }

@@ -8,11 +8,9 @@ package table
 
 import (
 	"encoding/json"
-	"errors"
 	"reflect"
 	"testing"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/stretchr/testify/assert"
@@ -20,65 +18,58 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestScanRows(t *testing.T) {
-	t.Run("scan rows", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() {
-			mock.ExpectClose()
-			require.NoError(t, db.Close())
-		}()
+func TestPrepareQueryRowOptions(t *testing.T) {
+	columns := []interfaces.ColumnInfo{
+		{Name: "label", Type: interfaces.DataType_String},
+		{Name: "size", Type: interfaces.DataType_Binary},
+		{Name: "created", Type: interfaces.DataType_Datetime},
+		{Name: "opening", Type: interfaces.DataType_Time},
+		{Name: "rendered", Type: interfaces.DataType_String},
+		{Name: "count", Type: interfaces.DataType_Integer},
+		{Name: "clock", Type: interfaces.DataType_String},
+		{Name: "day", Type: interfaces.DataType_Date},
+	}
+	sourceColumns := []interfaces.ColumnInfo{
+		{Name: "label", Type: interfaces.DataType_Binary},
+		{Name: "size", Type: interfaces.DataType_Integer},
+		{Name: "created", Type: interfaces.DataType_Timestamp},
+		{Name: "opening", Type: interfaces.DataType_Time},
+		{Name: "rendered", Type: interfaces.DataType_String},
+		{Name: "count", Type: interfaces.DataType_Integer},
+		{Name: "clock", Type: interfaces.DataType_Time},
+		{Name: "day", Type: interfaces.DataType_Date},
+	}
+	content := interfaces.BinaryModeContent
+	options := interfaces.QueryRowOptions{BinaryMode: &content}
+	binaryContentColumns := map[string]bool{"rendered": true}
 
-		mock.ExpectQuery("SELECT id, name FROM users").
-			WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).
-				AddRow(1, []byte("alice")).
-				AddRow(2, "bob"))
+	prepared := PrepareQueryRowOptions(columns, sourceColumns, options, binaryContentColumns)
 
-		rows, err := db.Query("SELECT id, name FROM users")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
+	assert.Equal(t, []int{4}, prepared.BinaryColumns)
+	assert.Equal(t, []int{0, 1, 5, 6}, prepared.NormalColumns)
+	assert.True(t, prepared.PreserveBinaryContent)
+	assert.Equal(t, []int{2, 3, 7}, prepared.TemporalColumns)
+	assert.Equal(t, []string{interfaces.DataType_Binary, interfaces.DataType_Integer, interfaces.DataType_Timestamp,
+		interfaces.DataType_Time, interfaces.DataType_String, interfaces.DataType_Integer, interfaces.DataType_Time, interfaces.DataType_Date}, prepared.SourceColumnTypes)
+	assert.Nil(t, options.QueryRowColumnIndexes)
 
-		got, err := ScanRows(rows)
-
-		require.NoError(t, err)
-		assert.Equal(t, []interfaces.ColumnInfo{{Name: "id"}, {Name: "name"}}, got.Columns)
-		assert.Equal(t, new(int64(2)), got.TotalCount)
-		assert.Equal(t, []map[string]any{
-			{"id": int64(1), "name": "alice"},
-			{"id": int64(2), "name": "bob"},
-		}, got.Entries)
-		require.NoError(t, mock.ExpectationsWereMet())
+	metadata := interfaces.BinaryModeMetadata
+	t.Run("structured metadata leaves all binary content unread", func(t *testing.T) {
+		options := interfaces.QueryRowOptions{BinaryMode: &metadata}
+		prepared := PrepareQueryRowOptions(columns, sourceColumns, options, binaryContentColumns)
+		assert.Equal(t, []int{1}, prepared.BinaryColumns)
+		assert.False(t, prepared.PreserveBinaryContent)
 	})
-	t.Run("scan rows returns rows error", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() {
-			mock.ExpectClose()
-			require.NoError(t, db.Close())
-		}()
-
-		mock.ExpectQuery("SELECT id FROM users").
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).
-				AddRow(1).
-				RowError(0, errors.New("row failed")))
-
-		rows, err := db.Query("SELECT id FROM users")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-
-		got, err := ScanRows(rows)
-
-		require.Error(t, err)
-		assert.Nil(t, got)
-		assert.Contains(t, err.Error(), "row failed")
+	t.Run("raw SQL preserves only columns declared binary in its result", func(t *testing.T) {
+		options := interfaces.QueryRowOptions{RawSQL: true, BinaryMode: &metadata}
+		prepared := PrepareQueryRowOptions(columns, sourceColumns, options, binaryContentColumns)
+		assert.Equal(t, []int{1}, prepared.BinaryColumns)
+		assert.True(t, prepared.PreserveBinaryContent)
 	})
-}
-
-func TestConvertValue(t *testing.T) {
-	t.Run("convert value", func(t *testing.T) {
-		assert.Equal(t, "hello", convertValue([]byte("hello")))
-		assert.Equal(t, 42, convertValue(42))
-		assert.Nil(t, convertValue(nil))
+	t.Run("structured content uses the effective types when no projection set is provided", func(t *testing.T) {
+		prepared := PrepareQueryRowOptions(columns, sourceColumns, options, nil)
+		assert.Equal(t, []int{1}, prepared.BinaryColumns)
+		assert.True(t, prepared.PreserveBinaryContent)
 	})
 }
 
@@ -225,46 +216,6 @@ func TestQueryBinaryContentColumns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, QueryBinaryContentColumns(resource, &tc.params)) })
 	}
-}
-
-func TestScanSQLRow(t *testing.T) {
-	t.Run("preserves binary and decimal text across retained reads", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-		mock.ExpectQuery("SELECT payload,amount,note").WillReturnRows(sqlmock.NewRows([]string{"payload", "amount", "note"}).
-			AddRow([]byte{0, 255}, []byte("12345678901234567890.123400"), []byte("text")).AddRow([]byte{}, nil, nil)).RowsWillBeClosed()
-		rows, err := db.Query("SELECT payload,amount,note")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		columns := []interfaces.ColumnInfo{{Name: "payload", Type: interfaces.DataType_Binary}, {Name: "amount", Type: interfaces.DataType_Decimal}, {Name: "note", Type: interfaces.DataType_String}}
-		first, err := ScanSQLRow(rows, columns)
-		require.NoError(t, err)
-		assert.Equal(t, map[string]any{"payload": []byte{0, 255}, "amount": "12345678901234567890.123400", "note": "text"}, first)
-		second, err := ScanSQLRow(rows, columns)
-		require.NoError(t, err)
-		assert.Equal(t, map[string]any{"payload": []byte{}, "amount": nil, "note": nil}, second)
-		end, err := ScanSQLRow(rows, columns)
-		require.NoError(t, err)
-		assert.Nil(t, end)
-		require.NoError(t, rows.Err())
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-	t.Run("propagates source iteration errors", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-		cause := errors.New("source result interrupted")
-		mock.ExpectQuery("SELECT id").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).RowError(0, cause)).RowsWillBeClosed()
-		rows, err := db.Query("SELECT id")
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		row, err := ScanSQLRow(rows, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}})
-		require.ErrorIs(t, err, cause)
-		assert.Nil(t, row)
-		require.ErrorIs(t, rows.Err(), cause)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
 }
 
 func TestQuerySortFields(t *testing.T) {

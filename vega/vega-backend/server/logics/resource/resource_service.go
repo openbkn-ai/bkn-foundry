@@ -171,6 +171,13 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_CategoryNotCreatable).
 			WithErrorDetails("only dataset, logical_view and api resources can be created by users; other physical resources require discovery")
 	}
+	if req.Category == interfaces.ResourceCategoryDataset {
+		for _, property := range req.SchemaDefinition {
+			if err := validateNewDatasetFieldFormat(ctx, property); err != nil {
+				return nil, err
+			}
+		}
+	}
 	res, err := rs.InternalCreate(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1153,7 +1160,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		// Claim the resource version before changing OpenSearch. The transaction
 		// keeps concurrent updates from publishing an unpersisted mapping while
 		// an OpenSearch rejection still rolls the Resource update back.
-		if err := rs.ds.Update(ctx, res); err != nil {
+		if err := rs.ds.Update(ctx, res, previousResource.SchemaDefinition); err != nil {
 			return err
 		}
 	}
@@ -2462,6 +2469,9 @@ func validateMutableSchemaUpdate(ctx context.Context, res *interfaces.Resource, 
 					return false, invalidPropertyNameError(ctx, requestedProp.Name, "source binding is not in the current schema")
 				}
 				return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot add, remove, or rename fields")
+			}
+			if err := validateNewDatasetFieldFormat(ctx, requestedProp); err != nil {
+				return false, err
 			}
 			schemaChanged = true
 			continue

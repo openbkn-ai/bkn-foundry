@@ -33,6 +33,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func setupResourceDataHandlerTest(
@@ -688,10 +689,21 @@ func Test_ResourceDataRestHandler_GetResourceDataDoc(t *testing.T) {
 	defer restoreGinMode()
 
 	t.Run("gets requested documents in request order", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		engine, rs, ds, _ := setupResourceDataHandlerTest(t)
-		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(sampleDatasetResource(), nil)
+		resource := sampleDatasetResource()
+		resource.SchemaDefinition = append(resource.SchemaDefinition,
+			&interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime},
+			&interfaces.Property{Name: "day", Type: interfaces.DataType_Date},
+		)
+		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
 		ds.EXPECT().GetDocuments(gomock.Any(), gomock.Any(), []string{"doc-1", "doc-2"}, false).
-			Return([]map[string]any{{"id": "doc-1"}, {"id": "doc-2"}}, nil)
+			Return([]map[string]any{
+				{"id": "doc-1", "created": "2024-01-01T00:00:00.12Z", "day": "2024-01-01"},
+				{"id": "doc-2", "created": "2024-01-01T00:00:00.123456Z", "day": "2024-01-02"},
+			}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/resources/res-1/data/doc-1,doc-2", nil)
 		w := httptest.NewRecorder()
@@ -699,7 +711,10 @@ func Test_ResourceDataRestHandler_GetResourceDataDoc(t *testing.T) {
 		engine.ServeHTTP(w, req)
 
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
-		assert.JSONEq(t, `{"entries":[{"id":"doc-1"},{"id":"doc-2"}]}`, w.Body.String())
+		assert.JSONEq(t, `{"entries":[
+			{"id":"doc-1","created":"2024-01-01T08:00:00.12+08:00","day":"2024-01-01"},
+			{"id":"doc-2","created":"2024-01-01T08:00:00.123+08:00","day":"2024-01-02"}
+		]}`, w.Body.String())
 	})
 
 	t.Run("rejects document read without query_data", func(t *testing.T) {

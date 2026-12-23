@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +16,10 @@ import (
 )
 
 const (
+	// RFC3339MillisLayout 输出最多三位小数秒并保留时区偏移。
+	RFC3339MillisLayout = "2006-01-02T15:04:05.999Z07:00"
+	// RFC3339FixedMillisLayout 固定输出 3 位小数秒并保留时区偏移。
+	RFC3339FixedMillisLayout = "2006-01-02T15:04:05.000Z07:00"
 	// RFC3339FixedNanosLayout 固定输出 9 位小数秒，避免日期范围解析补齐缺失精度。
 	RFC3339FixedNanosLayout = "2006-01-02T15:04:05.000000000Z07:00"
 	// TimeLayout 保留最多 9 位小数秒，省略尾部零。
@@ -43,6 +46,15 @@ var (
 	numericCalendarTextPattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 	errInvalidCalendar         = errors.New("invalid calendar value")
 )
+
+// MillisTime 保留时间值，序列化时截断到毫秒并省略小数秒尾零。
+type MillisTime struct {
+	time.Time
+}
+
+func (t MillisTime) MarshalJSON() ([]byte, error) {
+	return []byte("\"" + t.Format(RFC3339MillisLayout) + "\""), nil
+}
 
 // CalendarValue 保留部署时区的日历读数及输入的小数秒位数。
 type CalendarValue struct {
@@ -153,59 +165,47 @@ func ValidateTemporalLiteralYear(literal *sb.TemporalLiteral) error {
 	return nil
 }
 
-// FormatCalendarResult 把日期时间结果转换为部署时区的 RFC3339。
-// wallClock 表示无时区 SQL 列。如果部署时区的夏令时跳变跳过了该时刻，
-// 保留无偏移的日历时间。
-func FormatCalendarResult(value any, wallClock bool) (string, error) {
+// InterpretWallClock 在部署时区解释驱动承载的无时区日历读数。
+func InterpretWallClock(value time.Time) (time.Time, error) {
 	location, err := ServerLocation()
 	if err != nil {
-		return "", interfaces.NewServerTimeZoneError()
+		return time.Time{}, interfaces.NewServerTimeZoneError()
 	}
-	if bytes, ok := value.([]byte); ok {
-		value = string(bytes)
+	return DateTimeInLocation(value, location, true)
+}
+
+// TimeInServerLocation 将绝对时刻换到部署时区并检查 RFC3339 年份范围。
+func TimeInServerLocation(value time.Time) (time.Time, error) {
+	location, err := ServerLocation()
+	if err != nil {
+		return time.Time{}, interfaces.NewServerTimeZoneError()
 	}
-	if text, ok := value.(string); ok {
-		// 响应兼容以数字字符串表示的毫秒时间戳，包括恰好八位的值。
-		if millis, err := strconv.ParseInt(text, 10, 64); err == nil {
-			value = millis
-		} else if wallClock {
-			// 先用 UTC 承载无偏移文本，保留源库的日历读数。
-			parsed, recognized, err := parseCalendarValue(text, time.UTC)
-			if !recognized || err != nil || parsed.DateOnly {
-				return "", errInvalidCalendar
-			}
-			value, wallClock = parsed.Time, !parsed.Absolute
+	return DateTimeInLocation(value, location, false)
+}
+
+// DateTimeInLocation 按指定时区解释日历读数或转换绝对时刻，并检查年份范围。
+func DateTimeInLocation(value time.Time, location *time.Location, wallClock bool) (time.Time, error) {
+	if location == nil {
+		return time.Time{}, interfaces.NewServerTimeZoneError()
+	}
+	if wallClock {
+		year, month, day := value.Date()
+		if year < 1 || year > 9999 {
+			return time.Time{}, errInvalidCalendar
 		}
-	}
-	var instant time.Time
-	if native, ok := value.(time.Time); ok {
-		if wallClock {
-			year, month, day := native.Date()
-			if year < 1 || year > 9999 {
-				return "", errInvalidCalendar
-			}
-			hour, minute, second := native.Clock()
-			instant = time.Date(year, month, day, hour, minute, second, native.Nanosecond(), location)
-			localYear, localMonth, localDay := instant.Date()
-			localHour, localMinute, localSecond := instant.Clock()
-			if localYear != year || localMonth != month || localDay != day ||
-				localHour != hour || localMinute != minute || localSecond != second {
-				return native.Format(ISO8601DatetimeLayout), nil
-			}
-		} else {
-			instant = native.In(location)
-			if !validCalendarInstantYears(instant) {
-				return "", errInvalidCalendar
-			}
+		if value.Location() == location {
+			return value, nil
 		}
-	} else {
-		parsed, recognized, err := parseCalendarValue(value, location)
-		if !recognized || err != nil || parsed.DateOnly {
-			return "", errInvalidCalendar
-		}
-		instant = parsed.Time
+		hour, minute, second := value.Clock()
+		return time.Date(year, month, day, hour, minute, second, value.Nanosecond(), location), nil
 	}
-	return instant.Format(time.RFC3339Nano), nil
+	if value.Location() != location {
+		value = value.In(location)
+	}
+	if !validCalendarInstantYears(value) {
+		return time.Time{}, errInvalidCalendar
+	}
+	return value, nil
 }
 
 // WallClockText 用服务时区的日历读数表示日期或时间。

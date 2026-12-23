@@ -7,10 +7,13 @@ package dataset
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
@@ -18,6 +21,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_error"
 )
@@ -28,6 +32,8 @@ type pendingEmbedding struct {
 	text      string
 	dimension int
 }
+
+var errInvalidDocumentTemporalValue = errors.New("invalid document temporal value")
 
 func (ds *datasetService) materializeDocument(ctx context.Context, res *interfaces.Resource, document map[string]any) (map[string]any, error) {
 	documents, err := ds.materializeDocuments(ctx, res, []map[string]any{document})
@@ -52,6 +58,12 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 		// internal callers that construct Resource values directly.
 		if prop == nil {
 			continue
+		}
+		switch prop.Type {
+		case interfaces.DataType_Date, interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+			if err := prepareDocumentTemporalField(ctx, result, prop); err != nil {
+				return nil, nil, err
+			}
 		}
 		for _, feature := range prop.Features {
 			if feature.FeatureType != interfaces.PropertyFeatureType_Vector {
@@ -91,6 +103,105 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 	}
 
 	return result, pending, nil
+}
+
+func prepareDocumentTemporalField(ctx context.Context, document map[string]any, prop *interfaces.Property) error {
+	defaultFormat := index.ManagedTemporalFormat(prop.Type)
+	dateOnly := prop.Type == interfaces.DataType_Date
+	expected := "an RFC3339 datetime with a time zone"
+	var inputFormat string
+	if dateOnly {
+		expected = "a valid YYYY-MM-DD date"
+	} else if format, _ := prop.Attributes["format"].(string); format != "" {
+		inputFormat = format
+		expected = fmt.Sprintf("a datetime matching format %q", format)
+	}
+	if _, _, err := prepareDocumentTemporalPath(document, prop.Name, defaultFormat, inputFormat, false); err != nil {
+		return invalidDocumentError(ctx, fmt.Sprintf("field %q must be %s", prop.Name, expected)).
+			WithMetadata(map[string]any{"FieldName": prop.Name})
+	}
+	return nil
+}
+
+// prepareDocumentTemporalPath 校验路径下的每个日期值，写入前按需复制嵌套容器。
+func prepareDocumentTemporalPath(value any, path, defaultFormat, inputFormat string, copyObject bool) (any, bool, error) {
+	if items, ok := value.([]any); ok {
+		var result []any
+		for i, item := range items {
+			prepared, found, err := prepareDocumentTemporalPath(item, path, defaultFormat, inputFormat, true)
+			if err != nil {
+				return nil, false, err
+			}
+			if found {
+				if result == nil {
+					result = slices.Clone(items)
+				}
+				result[i] = prepared
+			}
+		}
+		return result, result != nil, nil
+	}
+	if path == "" {
+		if value == nil {
+			return nil, true, nil
+		}
+		prepared, err := prepareDocumentTemporalValue(value, defaultFormat, inputFormat)
+		return prepared, true, err
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, false, nil
+	}
+	var result map[string]any
+	for split := len(path); split > 0; split = strings.LastIndexByte(path[:split], '.') {
+		key := path[:split]
+		child, exists := object[key]
+		if !exists {
+			continue
+		}
+		remainder := ""
+		if split < len(path) {
+			remainder = path[split+1:]
+		}
+		prepared, found, err := prepareDocumentTemporalPath(child, remainder, defaultFormat, inputFormat, true)
+		if err != nil {
+			return nil, false, err
+		}
+		if !found {
+			continue
+		}
+		if result == nil {
+			result = object
+			if copyObject {
+				result = maps.Clone(object)
+			}
+		}
+		result[key] = prepared
+	}
+	return result, result != nil, nil
+}
+
+func prepareDocumentTemporalValue(value any, defaultFormat, inputFormat string) (any, error) {
+	var instant time.Time
+	var parsed bool
+	if inputFormat != "" {
+		instant, parsed = index.ParseDateValue(value, inputFormat)
+	} else if text, ok := value.(string); ok {
+		instant, parsed = index.ParseDateText(text, defaultFormat)
+	}
+	if !parsed {
+		return nil, errInvalidDocumentTemporalValue
+	}
+	if defaultFormat == index.StrictDateFormat {
+		if instant.Year() >= 1 {
+			return value, nil
+		}
+		return nil, errInvalidDocumentTemporalValue
+	}
+	if _, err := common.DateTimeInLocation(instant, instant.Location(), false); err != nil {
+		return nil, err
+	}
+	return common.MillisTime{Time: instant}, nil
 }
 
 // materializeDocuments 按模型聚合推理，任一文档失败即整体返回错误。

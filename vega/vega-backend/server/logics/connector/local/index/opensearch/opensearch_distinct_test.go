@@ -12,12 +12,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestOpenSearchConnectorDistinctAccuracy(t *testing.T) {
@@ -176,6 +179,9 @@ func TestExactDistinctSearchErrorsRemainExecutionFailures(t *testing.T) {
 }
 
 func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
 	const complete = `"timed_out":false,"_shards":{"total":2,"successful":2,"failed":0}`
 	emptyPage := `{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`
 	sortPages := []string{
@@ -222,8 +228,8 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 				emptyPage,
 			},
 			want: []map[string]any{
-				{"created_day": json.Number("1767398400000"), "created_month": json.Number("1767225600000"), "__value": int64(1)},
-				{"created_day": json.Number("1767225600000"), "created_month": json.Number("1767225600000"), "__value": int64(1)},
+				{"created_day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "created_month": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
+				{"created_day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "created_month": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
 			},
 		},
 		{name: "sort by the aggregate alias", groups: []*interfaces.GroupByItem{{Property: "status"}}, alias: "total",
@@ -247,11 +253,11 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 		{name: "calendar all-null group matches zero-count having", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			having: &interfaces.HavingClause{Field: "__value", Operation: "==", Value: 0}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"value":"a"},"doc_count":1},{"key":{"0":1767398400000,"value":null},"doc_count":2}],"after_key":{"0":1767398400000,"value":null}}}}`,
-				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": json.Number("1767398400000"), "__value": int64(0)}}},
+				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "__value": int64(0)}}},
 		{name: "calendar pagination uses existing groups", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			sort: []*interfaces.SortField{{Field: "day", Direction: "desc"}}, paging: interfaces.PagingRequest{Offset: 1, Limit: 1}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"value":1},"doc_count":1},{"key":{"0":1767398400000,"value":2},"doc_count":1}],"after_key":{"0":1767398400000,"value":2}}}}`,
-				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": json.Number("1767225600000"), "__value": int64(1)}}},
+				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)}}},
 		{name: "calendar gap does not match zero document having", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			having: &interfaces.HavingClause{Field: "count(*)", Operation: "==", Value: 0}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000},"doc_count":1},{"key":{"0":1767398400000},"doc_count":1}],"after_key":{"0":1767398400000}}}}`,
@@ -261,9 +267,9 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 		{name: "calendar parents contain only existing dates", groups: []*interfaces.GroupByItem{{Property: "status"}, {Property: "day", CalendarInterval: "day"}}, pages: []string{
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":"a","1":1767225600000,"value":1},"doc_count":1},{"key":{"0":"a","1":1767398400000,"value":2},"doc_count":1},{"key":{"0":"b","1":1767484800000,"value":3},"doc_count":1}],"after_key":{"0":"b","1":1767484800000,"value":3}}}}`,
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{
-			{"status": "a", "day": json.Number("1767225600000"), "__value": int64(1)},
-			{"status": "a", "day": json.Number("1767398400000"), "__value": int64(1)},
-			{"status": "b", "day": json.Number("1767484800000"), "__value": int64(1)}}},
+			{"status": "a", "day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
+			{"status": "a", "day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "__value": int64(1)},
+			{"status": "b", "day": common.MillisTime{Time: time.UnixMilli(1767484800000).UTC()}, "__value": int64(1)}}},
 		{name: "having uses complete count", having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: 1}, pages: []string{
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":"a"},"doc_count":3}],"after_key":{"value":"a"}}}}`,
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":"b"},"doc_count":5}],"after_key":{"value":"b"}}}}`,
@@ -531,6 +537,9 @@ func TestValidateExactDistinctQuery(t *testing.T) {
 }
 
 func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	const complete = `"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0}`
 	for _, tc := range []struct {
 		name, measure, group, interval string
@@ -566,9 +575,9 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 							composite := body["aggs"].(map[string]any)["__distinct"].(map[string]any)["composite"].(map[string]any)
 							group := composite["sources"].([]any)[0].(map[string]any)["0"].(map[string]any)
 							if tc.interval != "" {
-								assert.Equal(t, map[string]any{"field": "created", "calendar_interval": tc.interval, "missing_bucket": true}, group["date_histogram"])
+								assert.Equal(t, map[string]any{"field": "created", "calendar_interval": tc.interval, "missing_bucket": true, "time_zone": "Asia/Shanghai"}, group["date_histogram"])
 							}
-							response = `{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"value":1},"doc_count":1}],"after_key":{"0":1767225600000,"value":1}}}}`
+							response = `{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767196800000,"value":1},"doc_count":1}],"after_key":{"0":1767196800000,"value":1}}}}`
 						}
 					case request.URL.Path == "/orders/_search":
 						var body map[string]any
@@ -604,7 +613,9 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 					assert.Equal(t, 1, requests)
 					assert.Zero(t, closes)
 				} else {
-					assert.Equal(t, []map[string]any{{tc.group: json.Number("1767225600000"), "__value": int64(1)}}, result.Entries)
+					raw, err := json.Marshal(result.Entries)
+					require.NoError(t, err)
+					assert.JSONEq(t, `[{"`+tc.group+`":"2026-01-01T00:00:00+08:00","__value":1}]`, string(raw))
 					assert.False(t, result.IsApproximate)
 					assert.Equal(t, 4, requests)
 					assert.Equal(t, 1, closes)

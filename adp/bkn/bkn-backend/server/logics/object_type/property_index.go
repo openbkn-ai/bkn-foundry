@@ -11,6 +11,7 @@ import (
 
 	cond "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/common/condition"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/vega_backend"
 )
 
 // The concept index holds one document per data property besides the one per object type, so a
@@ -75,12 +76,11 @@ func propertyIndexDetail(property *interfaces.DataProperty) string {
 // propertyDocuments builds the property documents of one object type. vectors is nil or holds
 // one vector per data property, in order.
 func propertyDocuments(objectType *interfaces.ObjectType, properties []*interfaces.DataProperty,
-	vectors [][]float32) []interfaces.DatasetDocument {
+	vectors [][]float32) ([]interfaces.DatasetDocument, error) {
 	documents := make([]interfaces.DatasetDocument, 0, len(properties))
 	for i, property := range properties {
 		docID := PropertyDocumentID(objectType.KNID, objectType.Branch, objectType.OTID, property.Name)
-		document := map[string]any{
-			"_id":            docID,
+		document, err := vega_backend.NewDatasetDocument(docID, map[string]any{
 			"module_type":    interfaces.MODULE_TYPE_DATA_PROPERTY,
 			"id":             propertyConceptID(objectType.OTID, property.Name),
 			"object_type_id": objectType.OTID,
@@ -90,13 +90,16 @@ func propertyDocuments(objectType *interfaces.ObjectType, properties []*interfac
 			"detail":         propertyIndexDetail(property),
 			"comment":        property.Comment,
 			"update_time":    objectType.UpdateTime,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build property document %q: %w", docID, err)
 		}
 		if vectors != nil {
-			document["_vector"] = vectors[i]
+			document.Document["_vector"] = vectors[i]
 		}
-		documents = append(documents, interfaces.DatasetDocument{ID: docID, Document: document})
+		documents = append(documents, document)
 	}
-	return documents
+	return documents, nil
 }
 
 // indexedProperties lists the data properties of an object type that get a document.
@@ -142,10 +145,9 @@ func groupByBranch(objectTypes []*interfaces.ObjectType) ([]knBranch, map[knBran
 	return order, groups
 }
 
-// WritePropertyIndex replaces the property documents of the given object types with documents for
-// their current data properties. It deletes the old ones first, so a property removed or renamed
-// leaves nothing behind. Between the delete and the write an object type has no property
-// documents, which a search treats as no match and answers with every property.
+// WritePropertyIndex prepares the property documents before replacing them for each branch.
+// Deleting the old documents before writing the new ones removes renamed or deleted properties.
+// A search between the delete and the write returns every property of an object type without documents.
 func WritePropertyIndex(ctx context.Context, vbs interfaces.VegaBackendService, embed EmbedFunc,
 	objectTypes []*interfaces.ObjectType) error {
 	order, groups := groupByBranch(objectTypes)
@@ -155,10 +157,6 @@ func WritePropertyIndex(ctx context.Context, vbs interfaces.VegaBackendService, 
 		for _, objectType := range group {
 			otIDs = append(otIDs, objectType.OTID)
 		}
-		if err := vbs.DeleteConceptDatasetDocumentsByQuery(ctx, propertyDocumentsFilter(key.knID, key.branch, otIDs)); err != nil {
-			return fmt.Errorf("delete property documents: %w", err)
-		}
-
 		documents := []interfaces.DatasetDocument{}
 		for _, objectType := range group {
 			properties := indexedProperties(objectType)
@@ -184,7 +182,14 @@ func WritePropertyIndex(ctx context.Context, vbs interfaces.VegaBackendService, 
 					vectors[i] = vector.Vector
 				}
 			}
-			documents = append(documents, propertyDocuments(objectType, properties, vectors)...)
+			prepared, err := propertyDocuments(objectType, properties, vectors)
+			if err != nil {
+				return err
+			}
+			documents = append(documents, prepared...)
+		}
+		if err := vbs.DeleteConceptDatasetDocumentsByQuery(ctx, propertyDocumentsFilter(key.knID, key.branch, otIDs)); err != nil {
+			return fmt.Errorf("delete property documents: %w", err)
 		}
 		if len(documents) == 0 {
 			continue

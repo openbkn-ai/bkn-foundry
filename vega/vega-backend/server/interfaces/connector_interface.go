@@ -112,13 +112,27 @@ type TableConnector interface {
 
 	// ConvertFilterCondition 使用统一字段定义和源列元数据转换完整条件树，不连接源端。
 	ConvertFilterCondition(filter FilterCondition, properties []*Property, columns map[string]TableColumnMeta) (sqlbuilder.SqlNode, error)
+}
 
-	// ScanSQLBuilderRow advances Rows.Next and reads one row using the metadata
-	// returned by OpenSQLBuilder. It normalizes driver values for Raw Query,
-	// preserves binary bytes, and classifies source errors. It returns (nil, nil)
-	// at EOF and leaves connector cleanup to the caller. Structured-query
-	// binary_mode does not apply to this SQL result path.
-	ScanSQLBuilderRow(*sql.Rows, []ColumnInfo) (map[string]any, error)
+// QueryRowOptions describes the result projection and how its driver values are decoded.
+// Raw SQL uses driver metadata and preserves binary bytes independently of BinaryMode.
+type QueryRowOptions struct {
+	RawSQL     bool
+	Fields     map[string]*Property
+	BinaryMode *string
+	*QueryRowColumnIndexes
+}
+
+// QueryRowColumnIndexes partitions result columns into binary, temporal, and other columns.
+// Each group is in scan order.
+type QueryRowColumnIndexes struct {
+	// NormalColumns holds the columns decoded through the regular scan path.
+	NormalColumns []int
+	// BinaryColumns describes the output projection. Scan destinations use SourceColumnTypes.
+	BinaryColumns         []int
+	TemporalColumns       []int
+	SourceColumnTypes     []string
+	PreserveBinaryContent bool
 }
 
 // TableReadSessionConnector opens a source read session, using a read transaction when supported.
@@ -138,10 +152,10 @@ type TableReadSessionConnector interface {
 	QueryContext(ctx context.Context, tx *sql.Tx, query string, args ...any) (*sql.Rows, error)
 	// QueryRowContext follows the same routing and returns connection failures before scanning.
 	QueryRowContext(ctx context.Context, tx *sql.Tx, query string, args ...any) (*sql.Row, error)
-	// ScanTableReadRow 按会话投影推进并解码一行，结束时返回 (nil, nil)。
-	// 扫描错误由会话统一归类。
-	ScanTableReadRow(rows *sql.Rows, columns []ColumnInfo, fields map[string]*Property,
-		binaryMode *string, binaryContentColumns map[string]bool) (map[string]any, error)
+	// ScanQueryRow scans and decodes the current row. The caller prepares the
+	// column indexes once per result set, advances Rows.Next, checks Rows.Err
+	// and classifies source errors.
+	ScanQueryRow(rows *sql.Rows, columns []ColumnInfo, options QueryRowOptions) (map[string]any, error)
 	// ClassifyQueryError 将可识别的驱动错误转换为查询错误，并保留原始错误链。
 	ClassifyQueryError(err error) error
 }

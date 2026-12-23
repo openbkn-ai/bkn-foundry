@@ -25,6 +25,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
 )
 
 func TestCursorSessionManagerAcquire(t *testing.T) {
@@ -538,7 +539,10 @@ func TestCursorSessionManagerSQLRowsLifecycle(t *testing.T) {
 			reader.EXPECT().QueryContext(gomock.Any(), (*sql.Tx)(nil), "SELECT id").Return(rows, nil)
 			base.EXPECT().MapType(gomock.Any()).Return(interfaces.DataType_Integer)
 			base.EXPECT().IsWallClockType(gomock.Any()).Return(false)
-			base.EXPECT().ScanSQLBuilderRow(rows, gomock.Any()).DoAndReturn(table.ScanSQLRow).Times(2)
+			options := table.PrepareQueryRowOptions([]interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}},
+				nil, interfaces.QueryRowOptions{RawSQL: true}, nil)
+			reader.EXPECT().ScanQueryRow(rows, gomock.Any(), options).
+				DoAndReturn(new(mariadb.MariaDBConnector).ScanQueryRow)
 			connectorClosed := false
 			base.EXPECT().Close(gomock.Any()).DoAndReturn(func(context.Context) error {
 				connectorClosed = true
@@ -554,7 +558,7 @@ func TestCursorSessionManagerSQLRowsLifecycle(t *testing.T) {
 				interfaces.TableConnector
 				interfaces.TableReadSessionConnector
 			}{base, reader}
-			stream, err := table.OpenReadSession(t.Context(), connector, table.SQLStatement{Text: "SELECT id"}, nil, nil, nil, nil, nil, 0)
+			stream, err := table.OpenReadSession(t.Context(), connector, table.SQLStatement{Text: "SELECT id"}, nil, nil, nil, nil, 0)
 			require.NoError(t, err)
 			session.ReadConnector = connector
 			session.ReadSession = stream

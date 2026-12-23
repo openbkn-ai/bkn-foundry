@@ -451,10 +451,11 @@ components:
         entries:
           description: |
             查询结果（每条为一行/一个文档；支持的 OpenSearch 聚合也展开为逐行结果）。
-            类型已知的 `datetime` 和 `timestamp` 字段按部署时区 `TZ` 输出 RFC3339 字符串，默认 UTC。
-            无时区日期时间按部署时区解释，带偏移的值和整数毫秒先按绝对时刻换算。
-            对于驱动原样返回的日历读数，无法附加部署时区偏移时保留无偏移的 ISO 8601 日期时间。
-            PostgreSQL 的无限时间戳保留为字符串 `infinity` 或 `-infinity`。
+            Raw SQL 返回的 `date` 字段使用 `YYYY-MM-DD` 字符串，沿用源端日历日期。
+            类型已知的 `datetime` 和 `timestamp` 字段按部署时区 `TZ` 输出最多三位小数秒的 RFC3339 字符串，默认 UTC。
+            超出毫秒的部分截断，小数秒尾零省略。
+            无时区日期时间由 Go 标准库按部署时区解释。带偏移的值和整数毫秒先按绝对时刻换算。
+            PostgreSQL 的无限日期和时间戳保留为字符串 `infinity` 或 `-infinity`。
             所有数据源的 json 字段以普通字符串返回，内容不作 JSON 解析或校验；
             类型元数据仍为 json，SQL NULL 返回 null。原先消费对象或数组的调用方需自行解析字符串。
             OpenSearch 按 Resource 的 schema 确定字段类型，schema 中未声明的字段保留源端返回值。

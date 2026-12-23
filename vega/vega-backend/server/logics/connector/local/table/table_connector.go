@@ -8,7 +8,6 @@
 package table
 
 import (
-	"database/sql"
 	"fmt"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
@@ -16,53 +15,37 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// convertValue converts []byte to string for MariaDB driver compatibility
-func convertValue(v any) any {
-	if b, ok := v.([]byte); ok {
-		return string(b)
+// PrepareQueryRowOptions 按最终投影准备列下标。sourceColumns 为投影覆盖前的驱动列，省略时沿用 columns。
+func PrepareQueryRowOptions(columns, sourceColumns []interfaces.ColumnInfo, options interfaces.QueryRowOptions,
+	binaryContentColumns map[string]bool) interfaces.QueryRowOptions {
+	if sourceColumns == nil {
+		sourceColumns = columns
 	}
-	return v
-}
-
-// ScanRows scans SQL rows into ResourceDataQueryResult.
-func ScanRows(rows *sql.Rows) (*interfaces.ResourceDataQueryResult, error) {
-	columns, err := rows.Columns()
-	if err != nil {
-		return nil, err
+	contentMode := options.BinaryMode != nil && *options.BinaryMode == interfaces.BinaryModeContent
+	useContentProjection := !options.RawSQL && contentMode && binaryContentColumns != nil
+	indexes := &interfaces.QueryRowColumnIndexes{
+		NormalColumns:         make([]int, 0, len(columns)),
+		SourceColumnTypes:     make([]string, len(columns)),
+		PreserveBinaryContent: options.RawSQL || contentMode,
 	}
-
-	result := &interfaces.ResourceDataQueryResult{
-		Columns: make([]interfaces.ColumnInfo, len(columns)),
-		Entries: make([]map[string]any, 0),
-	}
-
-	for i, name := range columns {
-		result.Columns[i].Name = name
-	}
-
-	for rows.Next() {
-		values := make([]any, len(columns))
-		valuePtrs := make([]any, len(columns))
-		for i := range values {
-			valuePtrs[i] = &values[i]
+	for i, column := range columns {
+		indexes.SourceColumnTypes[i] = sourceColumns[i].Type
+		if interfaces.DataType_IsDate(column.Type) {
+			indexes.TemporalColumns = append(indexes.TemporalColumns, i)
+			continue
 		}
-
-		if err := rows.Scan(valuePtrs...); err != nil {
-			return nil, err
+		isBinary := column.Type == interfaces.DataType_Binary
+		if useContentProjection {
+			isBinary = binaryContentColumns[column.Name]
 		}
-
-		row := make(map[string]any)
-		for i, col := range columns {
-			row[col] = convertValue(values[i])
+		if isBinary {
+			indexes.BinaryColumns = append(indexes.BinaryColumns, i)
+		} else {
+			indexes.NormalColumns = append(indexes.NormalColumns, i)
 		}
-		result.Entries = append(result.Entries, row)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	result.TotalCount = new(int64(len(result.Entries)))
-	return result, nil
+	options.QueryRowColumnIndexes = indexes
+	return options
 }
 
 // NormalizeQueryResult 补充 JSON 列类型，处理明细 JSON 空值和未请求读取的 Binary。
@@ -166,49 +149,6 @@ func QueryBinaryContentColumns(resource *interfaces.Resource, params *interfaces
 		columns[alias] = true
 	}
 	return columns
-}
-
-// ScanSQLRow reads one SQL result row using standard database/sql driver values.
-// Binary bytes stay intact; other byte values retain their exact text representation.
-func ScanSQLRow(rows *sql.Rows, columns []interfaces.ColumnInfo) (map[string]any, error) {
-	return scanSQLRow(rows, columns, nil)
-}
-
-// ScanTableReadRow 按结构化查询的投影保留请求的二进制列。
-func ScanTableReadRow(rows *sql.Rows, columns []interfaces.ColumnInfo, binaryContentColumns map[string]bool) (map[string]any, error) {
-	if binaryContentColumns == nil {
-		binaryContentColumns = map[string]bool{}
-	}
-	return scanSQLRow(rows, columns, binaryContentColumns)
-}
-
-func scanSQLRow(rows *sql.Rows, columns []interfaces.ColumnInfo, binaryContentColumns map[string]bool) (map[string]any, error) {
-	if !rows.Next() {
-		return nil, rows.Err()
-	}
-	values := make([]any, len(columns))
-	destinations := make([]any, len(values))
-	for i := range values {
-		destinations[i] = &values[i]
-	}
-	if err := rows.Scan(destinations...); err != nil {
-		return nil, err
-	}
-	row := make(map[string]any, len(values))
-	for i, column := range columns {
-		value := values[i]
-		if data, ok := value.([]byte); ok {
-			preserveBinary := column.Type == interfaces.DataType_Binary
-			if binaryContentColumns != nil {
-				preserveBinary = binaryContentColumns[column.Name]
-			}
-			if !preserveBinary {
-				value = string(data)
-			}
-		}
-		row[column.Name] = value
-	}
-	return row, nil
 }
 
 // ValidateFilterability 使用外部解析的真实源列校验显式开启字段，缺列时返回错误。

@@ -133,6 +133,19 @@ func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Propert
 	return nil
 }
 
+// validateNewDatasetFieldFormat reserves date formats for server-managed schema.
+func validateNewDatasetFieldFormat(ctx context.Context, property *interfaces.Property) error {
+	if property == nil || !interfaces.DataType_HasDatePart(property.Type) {
+		return nil
+	}
+	if _, exists := property.Attributes["format"]; exists {
+		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+			WithMetadata(map[string]any{"FieldName": property.Name}).
+			WithErrorDetails(fmt.Sprintf("schema_definition field %q: attributes.format is managed by the service", property.Name))
+	}
+	return nil
+}
+
 // ValidateSchemaProperties verifies the name, type and features of each schema field.
 func ValidateSchemaProperties(ctx context.Context, props []*interfaces.Property, category string) error {
 	allowFeatureRefProperty := category != interfaces.ResourceCategoryDataset && category != interfaces.ResourceCategoryAPI

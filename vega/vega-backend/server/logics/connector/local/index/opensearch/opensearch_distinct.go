@@ -73,21 +73,12 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		groupField, err := c.exactMatchPublicName(group.Property, resource.SchemaDefinition)
+		source, err := c.compositeGroupSource(i, group, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
 		groupFields[name] = true
-		definition := map[string]any{
-			"field":          groupField,
-			"missing_bucket": true,
-		}
-		kind := "terms"
-		if group.CalendarInterval != "" {
-			kind = "date_histogram"
-			definition["calendar_interval"] = group.CalendarInterval
-		}
-		sources = append(sources, map[string]any{strconv.Itoa(i): map[string]any{kind: definition}})
+		sources = append(sources, source)
 	}
 
 	// missing_bucket 保留只有空值的组；空值桶自身不增加 DISTINCT 计数。

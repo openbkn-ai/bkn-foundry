@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
@@ -42,6 +43,8 @@ func TestPostgresqlInfiniteTimestampResults(t *testing.T) {
 				sqlmock.NewColumn("starts").OfType("TIMESTAMPTZ", time.Time{}),
 				sqlmock.NewColumn("known").OfType("TIMESTAMP", time.Time{}),
 				sqlmock.NewColumn("day").OfType("DATE", time.Time{}),
+				sqlmock.NewColumn("known_day").OfType("DATE", time.Time{}),
+				sqlmock.NewColumn("clock").OfType("TIME", ""),
 				sqlmock.NewColumn("label").OfType("TEXT", ""),
 				sqlmock.NewColumn("description").OfType("TIMESTAMP", time.Time{}),
 			}
@@ -51,7 +54,8 @@ func TestPostgresqlInfiniteTimestampResults(t *testing.T) {
 				mock.ExpectBegin()
 			}
 			rows := sqlmock.NewRowsWithColumnDefinition(columns...).
-				AddRow([]byte("infinity"), []byte("-infinity"), stamp, []byte("infinity"), []byte("infinity"), "infinity")
+				AddRow([]byte("infinity"), []byte("-infinity"), stamp, []byte("infinity"),
+					stamp.In(time.FixedZone("driver", -5*60*60)), []byte("01:00:00.123456"), []byte("infinity"), "infinity")
 			mock.ExpectQuery("SELECT").WillReturnRows(rows).RowsWillBeClosed()
 			if wantsCursor {
 				mock.ExpectRollback()
@@ -64,6 +68,8 @@ func TestPostgresqlInfiniteTimestampResults(t *testing.T) {
 					{Name: "starts", Type: interfaces.DataType_Datetime, OriginalType: "timestamptz"},
 					{Name: "known", Type: interfaces.DataType_Timestamp, OriginalType: "timestamp"},
 					{Name: "day", Type: interfaces.DataType_Date, OriginalType: "date"},
+					{Name: "known_day", Type: interfaces.DataType_Date, OriginalType: "date"},
+					{Name: "clock", Type: interfaces.DataType_Time, OriginalType: "time"},
 					{Name: "label", Type: interfaces.DataType_Text, OriginalType: "text"},
 					{Name: "description", Type: interfaces.DataType_Text, OriginalType: "timestamp"},
 				},
@@ -97,11 +103,15 @@ func TestPostgresqlInfiniteTimestampResults(t *testing.T) {
 			if path == "resource cursor" {
 				assert.IsType(t, "", result.Entries[0]["description"])
 			}
-			require.NoError(t, table.FormatCalendarRows(result.Columns, result.Entries))
-			assert.Equal(t, []map[string]any{{
-				"expires": "infinity", "starts": "-infinity", "known": "2025-01-01T01:00:00.123456Z",
-				"day": "infinity", "label": "infinity", "description": "infinity",
-			}}, result.Entries)
+			instant, ok := result.Entries[0]["known"].(common.MillisTime)
+			require.True(t, ok)
+			assert.Equal(t, "2025-01-01T01:00:00.123456Z", instant.Format(time.RFC3339Nano))
+			raw, err := json.Marshal(result.Entries)
+			require.NoError(t, err)
+			assert.JSONEq(t, `[{
+				"expires": "infinity", "starts": "-infinity", "known": "2025-01-01T01:00:00.123Z",
+				"day": "infinity", "known_day": "2024-12-31", "clock": "01:00:00.123456", "label": "infinity", "description": "infinity"
+			}]`, string(raw))
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
@@ -285,10 +295,12 @@ func TestPostgresqlConnectorExecuteQuery(t *testing.T) {
 			{Name: "payload", OriginalType: "bytea", Type: interfaces.DataType_Binary},
 		}}
 		value := time.Date(2026, 9, 9, 8, 0, 0, 0, time.FixedZone("source", 2*60*60))
-		mock.ExpectQuery("SELECT MAX").WillReturnRows(sqlmock.NewRows([]string{"payload"}).AddRow(value))
+		mock.ExpectQuery("SELECT MAX").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("payload").OfType("TIMESTAMPTZ", time.Time{}),
+		).AddRow(value))
 		result, err := connector.ExecuteQuery(context.Background(), resource, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "created_at", Aggr: "max", Alias: "payload"}})
 		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{{"payload": value.UTC()}}, result.Entries)
+		assert.Equal(t, []map[string]any{{"payload": common.MillisTime{Time: value.UTC()}}}, result.Entries)
 	})
 
 	t.Run("aggregate alias conflicts reject duplicate result columns", func(t *testing.T) {
@@ -678,18 +690,22 @@ func TestPostgresqlConnectorExecuteQueryConvertsAliasedTimezoneField(t *testing.
 	resource := &interfaces.Resource{
 		SourceIdentifier: "\"public\".\"events\"",
 		SchemaDefinition: []*interfaces.Property{
-			{Name: "createdAt", OriginalName: "created_at", OriginalType: "timestamptz"},
+			{Name: "createdAt", OriginalName: "created_at", Type: interfaces.DataType_Timestamp, OriginalType: "timestamptz"},
 		},
 	}
 	params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Limit: 1}}
 	utc := time.Date(2026, 9, 9, 8, 0, 0, 0, time.UTC)
 	mock.ExpectQuery("SELECT \"created_at\" AS \"createdAt\" FROM \"public\".\"events\" LIMIT 1").
-		WillReturnRows(sqlmock.NewRows([]string{"createdAt"}).AddRow(utc))
+		WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			sqlmock.NewColumn("createdAt").OfType("TIMESTAMPTZ", time.Time{}),
+		).AddRow(utc))
 
 	result, err := connector.ExecuteQuery(context.Background(), resource, params)
 	require.NoError(t, err)
 	require.Len(t, result.Entries, 1)
-	assert.Equal(t, "2026-09-09T16:00:00+08:00", result.Entries[0]["createdAt"].(time.Time).Format(time.RFC3339))
+	stamp, ok := result.Entries[0]["createdAt"].(common.MillisTime)
+	require.True(t, ok)
+	assert.Equal(t, "2026-09-09T16:00:00+08:00", stamp.Format(time.RFC3339))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -739,27 +755,204 @@ func TestSQLHavingCondition(t *testing.T) {
 	}
 }
 
-func TestPostgresqlConvertValue(t *testing.T) {
+func TestPostgresqlTimeWithZoneAggregateResults(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	resource := &interfaces.Resource{SourceIdentifier: "events", SchemaDefinition: []*interfaces.Property{
+		{Name: "opening_time", Type: interfaces.DataType_Time, OriginalType: "timetz"},
+	}}
+	stamp := time.Date(2026, time.January, 8, 9, 30, 0, 0, time.UTC)
+	for _, aggregate := range []string{"min", "max"} {
+		t.Run(aggregate, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			connector := &PostgresqlConnector{db: db, connected: true}
+			params := &interfaces.ResourceDataQueryParams{
+				Aggregation: &interfaces.Aggregation{Aggr: aggregate, Property: "opening_time", Alias: "edge_time"},
+			}
+			params.Paging.Limit = 5
+			query := fmt.Sprintf(`SELECT %s("opening_time") AS "edge_time" FROM events`, strings.ToUpper(aggregate))
+			typedColumn := sqlmock.NewColumn("edge_time").OfType("TIMETZ", time.Time{})
+			mock.ExpectQuery(query + " LIMIT 5").
+				WillReturnRows(sqlmock.NewRowsWithColumnDefinition(typedColumn).AddRow(stamp)).RowsWillBeClosed()
+
+			result, err := connector.ExecuteQuery(t.Context(), resource, params)
+			require.NoError(t, err)
+			require.Len(t, result.Entries, 1)
+			value, ok := result.Entries[0]["edge_time"].(time.Time)
+			require.True(t, ok)
+			assert.Equal(t, "2026-01-08T17:30:00+08:00", value.Format(time.RFC3339))
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(query).
+				WillReturnRows(sqlmock.NewRowsWithColumnDefinition(typedColumn).AddRow(stamp)).RowsWillBeClosed()
+			mock.ExpectRollback()
+			session, err := connector.OpenTableRead(t.Context(), resource, params)
+			require.NoError(t, err)
+			defer func() { _ = session.Close() }()
+			page, err := session.ReadPage(t.Context(), 1)
+			require.NoError(t, err)
+			assert.Equal(t, result.Entries, page.Entries)
+			assert.False(t, page.HasMore)
+			require.NoError(t, session.Close())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestPostgresqlConnectorScanQueryRow(t *testing.T) {
+	t.Run("date uses the driver calendar day without a deployment zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		stamp := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.FixedZone("driver", 20700))
+		mock.ExpectQuery("SELECT day").WillReturnRows(sqlmock.NewRows([]string{"day"}).
+			AddRow(stamp).AddRow([]byte("-infinity")).AddRow(nil)).RowsWillBeClosed()
+		rows, err := db.QueryContext(t.Context(), "SELECT day")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		columns := []interfaces.ColumnInfo{{Name: "day", Type: interfaces.DataType_Date, NativeType: "DATE"}}
+		options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{}, nil)
+		connector := new(PostgresqlConnector)
+
+		for _, want := range []any{"2026-01-02", "-infinity", nil} {
+			require.True(t, rows.Next())
+			row, err := connector.ScanQueryRow(rows, columns, options)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"day": want}, row)
+		}
+		assert.False(t, rows.Next())
+		require.NoError(t, rows.Err())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	for _, tc := range []struct {
+		name       string
+		zone       string
+		nativeType string
+		rawSQL     bool
+		nullValue  bool
+		want       string
+	}{
+		{name: "zoned time", zone: "Asia/Shanghai", nativeType: "TIME WITH TIME ZONE", want: "2026-09-09T16:00:00+08:00"},
+		{name: "zoned time needs a valid deployment zone", zone: "Invalid/Zone", nativeType: "TIMETZ"},
+		{name: "null zoned time does not require a deployment zone", zone: "Invalid/Zone", nativeType: "TIMETZ", nullValue: true},
+		{name: "ordinary time does not require a deployment zone", zone: "Invalid/Zone", nativeType: "TIME", want: "2026-09-09T08:00:00Z"},
+		{name: "raw SQL preserves the driver time", zone: "Invalid/Zone", nativeType: "TIMETZ", rawSQL: true, want: "2026-09-09T08:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !testutil.RunInTimeZone(t, tc.zone) {
+				return
+			}
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			var value driver.Value = time.Date(2026, time.September, 9, 8, 0, 0, 0, time.UTC)
+			if tc.nullValue {
+				value = nil
+			}
+			mock.ExpectQuery("SELECT at").WillReturnRows(sqlmock.NewRows([]string{"at"}).AddRow(value)).RowsWillBeClosed()
+			rows, err := db.QueryContext(t.Context(), "SELECT at")
+			require.NoError(t, err)
+			defer func() { _ = rows.Close() }()
+			require.True(t, rows.Next())
+
+			columns := []interfaces.ColumnInfo{{Name: "at", Type: interfaces.DataType_Time, NativeType: tc.nativeType}}
+			options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{RawSQL: tc.rawSQL}, nil)
+			row, err := new(PostgresqlConnector).ScanQueryRow(rows, columns, options)
+			switch {
+			case tc.nullValue:
+				require.NoError(t, err)
+				assert.Equal(t, map[string]any{"at": nil}, row)
+			case tc.want == "":
+				assert.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
+				assert.Nil(t, row)
+			default:
+				require.NoError(t, err)
+				converted, ok := row["at"].(time.Time)
+				require.True(t, ok)
+				assert.Equal(t, tc.want, converted.Format(time.RFC3339))
+			}
+			assert.False(t, rows.Next())
+			require.NoError(t, rows.Err())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestDecodeTemporalValue(t *testing.T) {
+	t.Run("uses the supplied location for both timestamp types", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		stamp := time.Date(2026, time.January, 2, 3, 4, 5, 123456789, time.UTC)
+		location := time.FixedZone("query", 8*60*60)
+		for _, tc := range []struct {
+			wallClock bool
+			want      string
+		}{
+			{wallClock: true, want: "2026-01-02T03:04:05.123456789+08:00"},
+			{want: "2026-01-02T11:04:05.123456789+08:00"},
+		} {
+			column := interfaces.ColumnInfo{Name: "value", Type: interfaces.DataType_Timestamp, WallClock: tc.wallClock}
+			value, err := decodeTemporalValue(stamp, column, location, false)
+			require.NoError(t, err)
+			instant, ok := value.(common.MillisTime)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, instant.Format(time.RFC3339Nano))
+		}
+	})
+
+	t.Run("preserves the server time zone error", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		stamp := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+		location, err := common.ServerLocation()
+		require.Error(t, err)
+		for _, column := range []interfaces.ColumnInfo{
+			{Name: "local_time", Type: interfaces.DataType_Timestamp, WallClock: true},
+			{Name: "zoned_time", Type: interfaces.DataType_Timestamp},
+		} {
+			value, err := decodeTemporalValue(stamp, column, location, false)
+			require.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError), column.Name)
+			assert.Nil(t, value)
+		}
+	})
+}
+
+func TestDecodeColumnValue(t *testing.T) {
 	t.Run("JSON text is opaque", func(t *testing.T) {
+		column := interfaces.ColumnInfo{Type: interfaces.DataType_Json}
 		for _, text := range []string{`{"n":9007199254740993}`, `[1,true]`, `"scalar"`, "", "true", "null", `{"incomplete":`, "引号\"反斜杠\\\n"} {
 			for _, raw := range []any{text, []byte(text)} {
-				assert.Equal(t, text, convertValue(raw, "payload", map[string]string{"payload": "jsonb"}, nil, false))
+				value, err := decodeColumnValue(raw, column, false)
+				require.NoError(t, err)
+				assert.Equal(t, text, value)
 			}
 		}
 	})
 
-	t.Run("postgresql convert value", func(t *testing.T) {
-		utc := time.Date(2026, 7, 9, 8, 0, 0, 0, time.UTC)
-		converted := convertValue(utc, "created_at", map[string]string{
-			"created_at": "timestamptz",
-		}, time.UTC, false)
+	t.Run("preserves bytes when requested", func(t *testing.T) {
+		raw := []byte("hello")
+		value, err := decodeColumnValue(raw, interfaces.ColumnInfo{Type: interfaces.DataType_String}, true)
+		require.NoError(t, err)
+		assert.Equal(t, raw, value)
+	})
 
-		require.IsType(t, time.Time{}, converted)
-		assert.Equal(t, utc, converted)
-		assert.Equal(t, "hello", convertValue([]byte("hello"), "name", map[string]string{"name": "varchar"}, nil, false))
-		assert.Equal(t, []byte("hello"), convertValue([]byte("hello"), "name", map[string]string{"name": "bytea"}, nil, true))
-		assert.Equal(t, int64(1), convertValue(int64(1), "count", map[string]string{"count": "int8"}, nil, false))
-		assert.Nil(t, convertValue(nil, "name", map[string]string{"name": "varchar"}, nil, false))
+	t.Run("preserves other driver values and SQL NULL", func(t *testing.T) {
+		stamp := time.Date(2026, 7, 9, 8, 0, 0, 0, time.UTC)
+		for _, raw := range []any{stamp, int64(1), nil} {
+			value, err := decodeColumnValue(raw, interfaces.ColumnInfo{}, false)
+			require.NoError(t, err)
+			assert.Equal(t, raw, value)
+		}
 	})
 }
 
@@ -814,6 +1007,9 @@ func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
 	})
 
 	t.Run("computed timestamps retain their native types", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
@@ -835,7 +1031,23 @@ func TestPostgresqlConnectorExecuteSQLBuilder(t *testing.T) {
 			{Name: "local_value", Type: interfaces.DataType_Timestamp, NativeType: "TIMESTAMP", WallClock: true},
 			{Name: "zoned_value", Type: interfaces.DataType_Timestamp, NativeType: "TIMESTAMPTZ"},
 		}, result.Columns)
-		assert.Equal(t, []map[string]any{{"local_value": stamp, "zoned_value": stamp}}, result.Entries)
+		assert.Equal(t, []map[string]any{{"local_value": common.MillisTime{Time: stamp}, "zoned_value": common.MillisTime{Time: stamp}}}, result.Entries)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("rejects unexpected timestamps without reparsing text", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		connector := &PostgresqlConnector{db: db, connected: true}
+		rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("created").OfType("TIMESTAMPTZ", time.Time{})).
+			AddRow("2026-01-02T03:04:05.123456Z")
+		mock.ExpectQuery("SELECT").WillReturnRows(rows).RowsWillBeClosed()
+
+		result, err := connector.ExecuteSQLBuilder(t.Context(), sb.Select(&sb.Star{}).From(&sb.Table{SourceIdentifier: "events"}))
+		assert.Nil(t, result)
+		require.ErrorContains(t, err, `unable to format date-time result column "created"`)
+		assert.NotContains(t, err.Error(), "2026-01-02T03:04:05.123456Z")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -951,7 +1163,7 @@ func TestPostgresqlConnectorOpenTableRead(t *testing.T) {
 	defer func() { _ = session.Close() }()
 	page, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
-	want := []map[string]any{{"created": timestamp.UTC(), "payload": payload}}
+	want := []map[string]any{{"created": common.MillisTime{Time: timestamp.UTC()}, "payload": payload}}
 	assert.Equal(t, want, page.Entries)
 	assert.True(t, page.HasMore)
 

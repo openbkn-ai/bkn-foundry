@@ -27,7 +27,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
@@ -310,6 +312,13 @@ func TestOpenSearchDocumentProjection(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 1)
 			for name, expected := range tc.entry {
+				if value, ok := result.Entries[0][name].(common.MillisTime); ok {
+					encoded, err := json.Marshal(value)
+					require.NoError(t, err)
+					var formatted string
+					require.NoError(t, json.Unmarshal(encoded, &formatted))
+					result.Entries[0][name] = formatted
+				}
 				if wantJSON, ok := expected.(json.RawMessage); ok {
 					actual, ok := result.Entries[0][name].(string)
 					require.True(t, ok, "expected JSON text in %q", name)
@@ -761,7 +770,7 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 			"identifier",
 			map[string]any{"field": "custom", "format": "epoch_second"},
 		}, query["fields"])
-		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"identifier":110101199001152345,"created":"2024-02-01T05:00:00.123456789","batch":[{"at":1706749200000}],"day":"2024-02-01","custom":1706749200,"label":"2024-02-01T05:00:00Z"},"fields":{"custom":["1706749200"]},"sort":[110101199001152345]}]}}`
+		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"identifier":110101199001152345,"created":"2024-02-01T05:00:00.123456789","batch":[{"at":[1706749200000,null]},null],"day":"2024-02-01","custom":1706749200,"unsupported":"2024-02-01T05:00:00.123456789Z","label":"2024-02-01T05:00:00Z"},"fields":{"custom":["1706749200"]},"sort":[110101199001152345]}]}}`
 		_, err := io.WriteString(w, response)
 		require.NoError(t, err)
 	}))
@@ -794,17 +803,51 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 	assert.Equal(t, fields, query["fields"])
 	require.Len(t, result.Entries, 1)
 	assert.Equal(t, json.Number("110101199001152345"), result.Entries[0]["identifier"])
-	assert.Equal(t, "2024-02-01T13:00:00.123456789+08:00", result.Entries[0]["created"])
-	assert.Equal(t, []any{map[string]any{"at": json.Number("1706749200000")}}, result.Entries[0]["batch"])
-	assert.Equal(t, "2024-02-01T08:00:00+08:00", result.Entries[0]["day"])
-	assert.Equal(t, "2024-02-01T09:00:00+08:00", result.Entries[0]["custom"])
-	assert.Equal(t, "2024-02-01T05:00:00Z", result.Entries[0]["label"])
+	raw, err := json.Marshal(result.Entries[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"identifier":110101199001152345,"created":"2024-02-01T13:00:00.123+08:00",
+		"batch":[{"at":["2024-02-01T09:00:00+08:00",null]},null],"day":"2024-02-01T08:00:00+08:00",
+		"custom":"2024-02-01T09:00:00+08:00","unsupported":"2024-02-01T05:00:00.123456789Z","label":"2024-02-01T05:00:00Z"}`, string(raw))
 	assert.Equal(t, []any{json.Number("110101199001152345")}, result.SearchAfter)
 	assert.Equal(t, int64(1), *result.TotalCount)
 }
 
+func TestExecuteQueryDatasetDatetime(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			assert.Equal(t, "/dataset/_search", request.URL.Path)
+			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-1","_source":{
+				"created":"2024-01-01T00:00:00.123Z","nested":[{"at":"2024-01-01T01:00:00.123456+05:45"},null],
+				"nested.at":"2024-01-01T01:00:00Z","day":"2024-01-01","malformed":2026,
+				"payload":{"created":"2024-01-01T01:00:00Z"}}}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client, enabled: true}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+		{Name: "created", Type: interfaces.DataType_Datetime},
+		{Name: "nested.at", Type: interfaces.DataType_Timestamp},
+		{Name: "day", Type: interfaces.DataType_Date},
+		{Name: "malformed", Type: interfaces.DataType_Datetime},
+	}}
+	result, err := connector.ExecuteQuery(t.Context(), "dataset", resource, &interfaces.ResourceDataQueryParams{})
+	require.NoError(t, err)
+	require.Len(t, result.Entries, 1)
+	raw, err := json.Marshal(result.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"_id":"doc-1","created":"2024-01-01T08:00:00.123+08:00",
+		"nested":[{"at":"2024-01-01T03:15:00.123+08:00"},null],"nested.at":"2024-01-01T09:00:00+08:00","day":"2024-01-01","malformed":2026,
+		"payload":{"created":"2024-01-01T01:00:00Z"}}]`, string(raw))
+}
+
 func TestFormatIndexCalendarSource(t *testing.T) {
-	t.Run("only mapped source scalars are formatted", func(t *testing.T) {
+	t.Run("mapped source dates are typed in scalars, objects and arrays", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
@@ -826,19 +869,24 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			"compact": "yyyyMMdd||epoch_millis", "custom": "yyyy/MM/dd HH:mm:ss", "unknown": "ddMMyyyy||epoch_millis",
 			"fractional": "", "too_precise": "",
 		}
-		require.NoError(t, formatIndexCalendarSource(row, formats))
-		assert.Equal(t, "2026-08-13T17:30:00.123456789+08:00", row["created"])
-		assert.Equal(t, map[string]any{"created": "2019-01-01T08:00:00+08:00"}, row["nested"])
-		assert.Equal(t, []any{map[string]any{"created": "2019"}}, row["batch"])
-		assert.Equal(t, []any{"2019"}, row["dates"])
-		assert.Nil(t, row["empty"])
-		assert.NotContains(t, row, "missing")
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["compact"])
-		assert.Equal(t, "2026-08-13T17:30:00+08:00", row["custom"])
-		assert.Equal(t, "13082026", row["unknown"])
-		assert.Equal(t, json.Number("1704067200000.5"), row["fractional"])
-		assert.Equal(t, "2026-08-13T09:30:00.1234567890Z", row["too_precise"])
-		assert.Equal(t, "2026-08-13T09:30", row["other"])
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		require.NoError(t, index.FormatResultDatetimeFields(row, formats, location))
+		value, ok := row["created"].(common.MillisTime)
+		require.True(t, ok)
+		assert.Equal(t, "2026-08-13T17:30:00.123456789+08:00", value.Format(time.RFC3339Nano))
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"created":"2026-08-13T17:30:00.123+08:00",
+			"nested":{"created":"2019-01-01T08:00:00+08:00"},
+			"batch":[{"created":"2019-01-01T08:00:00+08:00"}],
+			"dates":["2019-01-01T08:00:00+08:00"],"empty":null,
+			"compact":"2026-08-13T08:00:00+08:00","custom":"2026-08-13T17:30:00+08:00",
+			"unknown":"13082026","fractional":"2024-01-01T08:00:00+08:00",
+			"too_precise":"2026-08-13T09:30:00.1234567890Z","other":"2026-08-13T09:30"}`, string(raw))
+		fractional, ok := row["fractional"].(common.MillisTime)
+		require.True(t, ok)
+		assert.Equal(t, 500_000, fractional.Nanosecond())
 	})
 
 	t.Run("invalid deployment time zone retains its error type", func(t *testing.T) {
@@ -846,7 +894,7 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			return
 		}
 		row := map[string]any{"created": "2026-08-13T09:30"}
-		require.ErrorAs(t, formatIndexCalendarSource(row, map[string]string{"created": ""}), new(*interfaces.ServerTimeZoneError))
+		require.ErrorAs(t, index.FormatResultDatetimeFields(row, map[string]string{"created": ""}, nil), new(*interfaces.ServerTimeZoneError))
 	})
 
 	t.Run("equivalent zero offsets in mapped formats", func(t *testing.T) {
@@ -854,20 +902,22 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			return
 		}
 		row := map[string]any{
-			"named":         "2026-08-13T00:00:00.123+00:00",
-			"negative_zero": "2026-08-13T00:00:00-00:00",
-			"custom":        "2026-08-13T00:00:00+0000",
-			"wrong_digits":  "2026-08-13T00:00:00.1234+00:00",
+			"named":           "2026-08-13T00:00:00.123+00:00",
+			"negative_zero":   "2026-08-13T00:00:00-00:00",
+			"custom":          "2026-08-13T00:00:00+0000",
+			"variable_digits": "2026-08-13T00:00:00.1234+00:00",
 		}
 		formats := map[string]string{
 			"named": "strict_date_time", "negative_zero": "strict_date_time_no_millis",
-			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "wrong_digits": "strict_date_time",
+			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "variable_digits": "strict_date_time",
 		}
-		require.NoError(t, formatIndexCalendarSource(row, formats))
-		assert.Equal(t, "2026-08-13T08:00:00.123+08:00", row["named"])
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["negative_zero"])
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["custom"])
-		assert.Equal(t, "2026-08-13T00:00:00.1234+00:00", row["wrong_digits"])
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		require.NoError(t, index.FormatResultDatetimeFields(row, formats, location))
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"named":"2026-08-13T08:00:00.123+08:00","negative_zero":"2026-08-13T08:00:00+08:00",
+			"custom":"2026-08-13T08:00:00+08:00","variable_digits":"2026-08-13T08:00:00.123+08:00"}`, string(raw))
 	})
 }
 
@@ -1572,7 +1622,9 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 				if countOnly {
 					assert.Equal(t, json.Number("3"), result.Entries[0]["__value"])
 				} else {
-					assert.Equal(t, "2026-10-18T16:00:00Z", result.Entries[0]["min_created"])
+					value, ok := result.Entries[0]["min_created"].(common.MillisTime)
+					require.True(t, ok)
+					assert.Equal(t, "2026-10-18T16:00:00Z", value.Format(time.RFC3339Nano))
 				}
 			} else {
 				assert.Empty(t, result.Entries)

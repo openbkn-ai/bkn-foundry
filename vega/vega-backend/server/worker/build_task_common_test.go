@@ -24,6 +24,7 @@ import (
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestParseBuildIndexName(t *testing.T) {
@@ -116,6 +117,36 @@ func TestGenerateDocumentID(t *testing.T) {
 
 	_, err = extractKeyValues([]string{"customer_id", "id"}, map[string]any{"customer_id": "customer-2"})
 	require.ErrorContains(t, err, `build key field "id" is missing`)
+}
+
+func TestDatetimeDocumentValuesMatchSourceReads(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	schema := []*interfaces.Property{
+		{Name: "booked_at", OriginalName: "booked_src", OriginalType: "timestamp", Type: interfaces.DataType_Timestamp},
+		{Name: "paid_at", OriginalName: "paid_at", OriginalType: "timestamptz", Type: interfaces.DataType_Timestamp},
+	}
+
+	t.Run("batch rows keep decoded date-time instants", func(t *testing.T) {
+		paid := time.Date(2024, 1, 1, 19, 4, 5, 0, time.UTC)
+		booked, err := common.InterpretWallClock(time.Date(2024, 1, 2, 3, 4, 5, 120123456, time.UTC))
+		require.NoError(t, err)
+		doc := map[string]any{"booked_at": common.MillisTime{Time: booked}, "paid_at": paid}
+		require.NoError(t, normalizeBuildDocumentFields(doc, schema, nil))
+		assert.Equal(t, 120123456, doc["booked_at"].(common.MillisTime).Nanosecond())
+		assert.Equal(t, common.MillisTime{Time: paid}, doc["paid_at"], "zoned instants keep their value")
+		encoded, err := jsoncodec.Marshal(doc)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"booked_at":"2024-01-02T03:04:05.12+08:00","paid_at":"2024-01-01T19:04:05Z"}`, string(encoded))
+	})
+
+	t.Run("without a connector a typed value keeps its instant", func(t *testing.T) {
+		native := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+		doc := map[string]any{"booked_at": native}
+		require.NoError(t, normalizeBuildDocumentFields(doc, schema, nil))
+		assert.Equal(t, common.MillisTime{Time: native}, doc["booked_at"])
+	})
 }
 
 func TestNormalizeBuildDocumentFields(t *testing.T) {

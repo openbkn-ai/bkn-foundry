@@ -944,7 +944,9 @@ components:
             $ref: "#/components/schemas/PropertyFeature"
         attributes:
           description: |
-            connector-specific 扩展属性。Dataset 的 decimal 字段必须通过 precision 和 scale
+            connector-specific 扩展属性。Dataset 日期字段的 format 由服务端维护。
+            创建 Dataset 或新增日期字段时，客户端不得设置 format，已有字段只允许原样回传。
+            Dataset 的 decimal 字段必须通过 precision 和 scale
             声明小数定义，或提供完整的 original_type（如 decimal(12,2)）。
             要求 precision >= 1，允许 scale > precision。scale <= 0 时映射为 long（coerce=false），
             按源声明检查整数性、定标与 int64 范围后精确编码，不经过浮点数；
