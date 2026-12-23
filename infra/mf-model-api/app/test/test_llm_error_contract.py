@@ -338,6 +338,7 @@ class TestRefusedGatewayFields:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status,message", [
         (400, "The `reasoning_content` in the thinking mode must be passed back to the API."),
+        (400, "The tool_choice parameter does not support being set to required or object in thinking mode"),
         (400, "bad model"),
         (401, "Unsupported key: top_k"),
     ])

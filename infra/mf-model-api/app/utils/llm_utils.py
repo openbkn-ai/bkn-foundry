@@ -1232,7 +1232,8 @@ class BaiduClient:
 
 
 # Fields this gateway sends to every upstream although some, such as Gemini, refuse unknown ones.
-_OPTIONAL_FIELDS = ("top_k", "frequency_penalty", "presence_penalty", "thinking")
+# "thinking" is also an ordinary word, as in "not supported in thinking mode": only a quoted one names the field.
+_OPTIONAL_FIELD = re.compile(r"""\b(top_k|frequency_penalty|presence_penalty)\b|["'`](thinking)\\?["'`]""")
 _FIELD_REFUSAL = re.compile(r"unknown|unrecogni[sz]ed|unsupported|not support|not permitted|cannot find", re.I)
 # Google's documented value for a tool call whose real signature the client did not send back.
 _SIGNATURE_PLACEHOLDER = "skip_thought_signature_validator"
@@ -1317,7 +1318,7 @@ class OtherClient:
             return set()
         named = {"thought_signature"} if "thought_signature" in body else set()
         if _FIELD_REFUSAL.search(body):
-            named.update(name for name in _OPTIONAL_FIELDS if re.search(rf"\b{name}\b", body))
+            named.update(match[match.lastindex] for match in _OPTIONAL_FIELD.finditer(body))
         return self._adapt(params, named)
 
     def _remember(self, adaptations):
