@@ -107,7 +107,7 @@ func TestPrepareDocument(t *testing.T) {
 	t.Run("rejects invalid datetime values before indexing", func(t *testing.T) {
 		const valid = "2026-11-04T13:14:15.123456+08:00"
 		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
-			{Name: "site.metrics.at", Type: interfaces.DataType_Timestamp},
+			{Name: "site.metrics.at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "strict_date_time"}},
 		}}
 		for _, tc := range []struct {
 			name  string

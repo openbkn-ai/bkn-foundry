@@ -812,6 +812,7 @@ components:
             超出毫秒的部分截断，小数秒尾零省略。
             外部数据源和 Dataset 的列表、按 ID 读取及聚合都使用部署时区 `TZ`，默认 UTC。
             无时区日期时间由 Go 标准库按部署时区解释。带偏移的值和整数毫秒先按绝对时刻换算。
+            Dataset 旧索引中以整数毫秒保存的日期时间，在列表和按 ID 读取时同样转换为 RFC3339 字符串。
             PostgreSQL 的无限日期和时间戳保留为字符串 `infinity` 或 `-infinity`。
             HTTP API Resource 上游的日期时间可为数字或文本，查询结果中的这两种字段均为字符串。
             Vega 根据 Resource 已保存的字段类型和日期格式转换 OpenSearch 源值。索引日期没有偏移时按 UTC 解释。

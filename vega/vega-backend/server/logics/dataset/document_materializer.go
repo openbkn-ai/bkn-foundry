@@ -112,7 +112,7 @@ func prepareDocumentTemporalField(ctx context.Context, document map[string]any, 
 	var inputFormat string
 	if dateOnly {
 		expected = "a valid YYYY-MM-DD date"
-	} else if format, _ := prop.Attributes["format"].(string); format != "" {
+	} else if format, _ := prop.Attributes["format"].(string); format != "" && format != defaultFormat {
 		inputFormat = format
 		expected = fmt.Sprintf("a datetime matching format %q", format)
 	}

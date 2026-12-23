@@ -17,15 +17,11 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// DatasetDatetimeFormats 返回 Dataset 明细中需要转换为 MillisTime 的字段格式。
+// DatasetDatetimeFormats 返回 Dataset 明细对应的托管索引格式。
 func DatasetDatetimeFormats(schema []*interfaces.Property, output []string) map[string]string {
 	var formats map[string]string
 	for _, property := range schema {
-		if property == nil {
-			continue
-		}
-		format := ManagedTemporalFormat(property.Type)
-		if format != StrictDateTimeFormat {
+		if property == nil || ManagedTemporalFormat(property.Type) != StrictDateTimeFormat {
 			continue
 		}
 		if len(output) > 0 && !slices.ContainsFunc(output, func(name string) bool {
@@ -35,6 +31,11 @@ func DatasetDatetimeFormats(schema []*interfaces.Property, output []string) map[
 		}
 		if formats == nil {
 			formats = make(map[string]string)
+		}
+		// 新字段保存严格的托管格式。内部写入格式可以不同，旧索引沿用支持整数毫秒的缺省格式。
+		format := defaultDateFormat
+		if configured, _ := property.Attributes["format"].(string); configured == StrictDateTimeFormat {
+			format = StrictDateTimeFormat
 		}
 		formats[property.Name] = format
 	}

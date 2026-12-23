@@ -701,7 +701,7 @@ func Test_ResourceDataRestHandler_GetResourceDataDoc(t *testing.T) {
 		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
 		ds.EXPECT().GetDocuments(gomock.Any(), gomock.Any(), []string{"doc-1", "doc-2"}, false).
 			Return([]map[string]any{
-				{"id": "doc-1", "created": "2024-01-01T00:00:00.12Z", "day": "2024-01-01"},
+				{"id": "doc-1", "created": json.Number("1704067200120"), "day": "2024-01-01"},
 				{"id": "doc-2", "created": "2024-01-01T00:00:00.123456Z", "day": "2024-01-02"},
 			}, nil)
 

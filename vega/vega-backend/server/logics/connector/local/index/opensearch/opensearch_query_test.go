@@ -822,7 +822,7 @@ func TestExecuteQueryDatasetDatetime(t *testing.T) {
 			assert.Equal(t, "/dataset/_search", request.URL.Path)
 			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-1","_source":{
 				"created":"2024-01-01T00:00:00.123Z","nested":[{"at":"2024-01-01T01:00:00.123456+05:45"},null],
-				"nested.at":"2024-01-01T01:00:00Z","day":"2024-01-01","malformed":2026,
+				"nested.at":"2024-01-01T01:00:00Z","day":"2024-01-01","legacy_updated_at":1757583140948,"malformed":1757583140948,
 				"payload":{"created":"2024-01-01T01:00:00Z"}}}]}}`
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 				Body: io.NopCloser(strings.NewReader(response))}, nil
@@ -831,10 +831,11 @@ func TestExecuteQueryDatasetDatetime(t *testing.T) {
 	require.NoError(t, err)
 	connector := &OpenSearchConnector{client: client, enabled: true}
 	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
-		{Name: "created", Type: interfaces.DataType_Datetime},
-		{Name: "nested.at", Type: interfaces.DataType_Timestamp},
-		{Name: "day", Type: interfaces.DataType_Date},
-		{Name: "malformed", Type: interfaces.DataType_Datetime},
+		{Name: "created", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_time"}},
+		{Name: "nested.at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_second"}},
+		{Name: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": "strict_date"}},
+		{Name: "legacy_updated_at", Type: interfaces.DataType_Timestamp},
+		{Name: "malformed", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_time"}},
 	}}
 	result, err := connector.ExecuteQuery(t.Context(), "dataset", resource, &interfaces.ResourceDataQueryParams{})
 	require.NoError(t, err)
@@ -842,7 +843,8 @@ func TestExecuteQueryDatasetDatetime(t *testing.T) {
 	raw, err := json.Marshal(result.Entries)
 	require.NoError(t, err)
 	assert.JSONEq(t, `[{"_id":"doc-1","created":"2024-01-01T08:00:00.123+08:00",
-		"nested":[{"at":"2024-01-01T03:15:00.123+08:00"},null],"nested.at":"2024-01-01T09:00:00+08:00","day":"2024-01-01","malformed":2026,
+		"nested":[{"at":"2024-01-01T03:15:00.123+08:00"},null],"nested.at":"2024-01-01T09:00:00+08:00","day":"2024-01-01",
+		"legacy_updated_at":"2025-09-11T17:32:20.948+08:00","malformed":1757583140948,
 		"payload":{"created":"2024-01-01T01:00:00Z"}}]`, string(raw))
 }
 
