@@ -796,6 +796,8 @@ func predicateAggregates(predicate Predicate) bool {
 	switch node := predicate.(type) {
 	case ExpressionComparison:
 		return containsAggregate(node.Left) || containsAggregate(node.Right)
+	case ExpressionStringMatch:
+		return containsAggregate(node.Left)
 	case Negation:
 		return predicateAggregates(node.Operand)
 	case LogicalOperator:

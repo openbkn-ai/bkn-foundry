@@ -83,6 +83,36 @@ func analyzeScalarFunction(invocation parsing.IOC_FunctionInvocationContext, rea
 	return value, nil
 }
 
+// stringFunctions are the scalar functions that always give a string.
+var stringFunctions = map[string]bool{"toupper": true, "tolower": true, "tostring": true}
+
+// analyzeStringFunction reads the left side of a string match when it is a
+// call to toUpper, toLower or toString over a property, and gives nil for
+// anything else. A CASE or coalesce is left out because it need not give a
+// string; toString around one does.
+func analyzeStringFunction(sum parsing.IOC_AddOrSubtractExpressionContext) (Expression, error) {
+	if !computedSum(sum) {
+		return nil, nil
+	}
+	value, err := analyzeSum(sum)
+	if err != nil {
+		return nil, err
+	}
+	function, ok := value.(ScalarFunction)
+	if !ok || !stringFunctions[function.Name] {
+		return nil, nil
+	}
+	if containsAggregate(function) {
+		return nil, unsupportedf(sum, "an aggregate in a condition",
+			"a condition is tested on each row before anything is aggregated; aggregates belong in RETURN")
+	}
+	if len(expressionProperties(function)) == 0 {
+		return nil, unsupportedf(sum, "a condition over constants",
+			"a condition has to read a property to say anything about the rows")
+	}
+	return function, nil
+}
+
 // planScalarFunction plans a call and says what kind of value it gives. A
 // function over numbers refuses a string and one over strings a number, rather
 // than letting the database convert one into the other as MySQL would.

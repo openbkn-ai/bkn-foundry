@@ -843,7 +843,10 @@ func (g *generator) writePredicate(predicate PlanPredicate, nested bool) error {
 		return g.writeMembership(node)
 
 	case PlanStringMatch:
-		return g.writeStringMatch(node)
+		return g.writeStringMatch(g.column(node.Table, node.Column), node.Operator, node.Value)
+
+	case PlanExpressionStringMatch:
+		return g.writeStringMatch(g.expression(node.Left), node.Operator, node.Value)
 
 	case PlanNegation:
 		g.out.WriteString("NOT ")
@@ -943,21 +946,21 @@ func likePattern(operator StringMatchOperator, value string) string {
 // pattern is escaped for SQL first and then written as any other string, so
 // the quoting rules of the dialect apply to it unchanged. Whether the match
 // ignores case is up to the column's collation, as it is for =.
-func (g *generator) writeStringMatch(node PlanStringMatch) error {
-	switch node.Operator {
+func (g *generator) writeStringMatch(subject string, operator StringMatchOperator, text string) error {
+	switch operator {
 	case StartsWith, EndsWith, Contains, LikePattern:
 	default:
-		return fmt.Errorf("cannot generate a %q string predicate", node.Operator)
+		return fmt.Errorf("cannot generate a %q string predicate", operator)
 	}
-	value := likePattern(node.Operator, node.Value)
-	if node.Operator == LikePattern {
-		value = cond.SQLLikeToBangPattern(node.Value)
+	value := likePattern(operator, text)
+	if operator == LikePattern {
+		value = cond.SQLLikeToBangPattern(text)
 	}
 	pattern, err := g.stringLiteral(value)
 	if err != nil {
 		return err
 	}
-	g.out.WriteString(g.column(node.Table, node.Column))
+	g.out.WriteString(subject)
 	g.out.WriteString(" LIKE ")
 	g.out.WriteString(pattern)
 	g.out.WriteString(" ESCAPE '" + likeEscape + "'")

@@ -209,6 +209,8 @@ func planPredicateAggregates(predicate PlanPredicate) bool {
 	switch node := predicate.(type) {
 	case PlanExpressionComparison:
 		return planContainsAggregate(node.Left) || planContainsAggregate(node.Right)
+	case PlanExpressionStringMatch:
+		return planContainsAggregate(node.Left)
 	case PlanNegation:
 		return planPredicateAggregates(node.Operand)
 	case PlanLogical:

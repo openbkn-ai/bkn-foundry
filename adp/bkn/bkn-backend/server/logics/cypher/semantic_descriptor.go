@@ -433,6 +433,18 @@ func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, p
 			Operator: value.Operator, Expression: semanticExpression, PropertyRefs: dedupe(refs),
 			InputPointer: pointer, ValueHashes: hashes, LogicalPath: path,
 		})
+	case PlanExpressionStringMatch:
+		operator, ok := semanticStringMatchOperators[value.Operator]
+		if !ok {
+			return fmt.Errorf("unsupported semantic string predicate %q", value.Operator)
+		}
+		hashes, _ := semanticExpressionValues(value.Left)
+		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
+			Operator: operator, Expression: semanticExpression, PropertyRefs: semanticExpressionRefs(plan, value.Left),
+			InputPointer: value.InputPointer,
+			ValueHashes:  append(hashes, semanticLiteralHash(Literal{Kind: LiteralString, String: value.Value})),
+			LogicalPath:  path,
+		})
 	case PlanStringMatch:
 		operator, ok := semanticStringMatchOperators[value.Operator]
 		if !ok {
@@ -488,6 +500,8 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 			add(semanticPropertyRef(plan, node.Table, node.Property))
 		case PlanStringMatch:
 			add(semanticPropertyRef(plan, node.Table, node.Property))
+		case PlanExpressionStringMatch:
+			walk(node.Left)
 		case PlanExpressionComparison:
 			walk(node.Left)
 			walk(node.Right)

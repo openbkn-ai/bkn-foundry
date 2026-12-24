@@ -261,7 +261,7 @@ func TestAnalyzeRejections(t *testing.T) {
 		{"MATCH (a:Order) WHERE a.x ENDS WITH true RETURN a.id", "ENDS WITH against a non-string value"},
 		{"MATCH (a:Order) WHERE a.x CONTAINS null RETURN a.id", "matching against null"},
 		{"MATCH (a:Order) WHERE a.x CONTAINS a.y RETURN a.id", "CONTAINS against a property"},
-		{"MATCH (a:Order) WHERE 'abc' CONTAINS a.x RETURN a.id", "CONTAINS applies to variable.property"},
+		{"MATCH (a:Order) WHERE 'abc' CONTAINS a.x RETURN a.id", "CONTAINS applies to variable.property, or to toUpper, toLower or toString of one"},
 		{"MATCH (a:Order) WHERE a.x CONTAINS 'a' + 'b' RETURN a.id", "arithmetic"},
 		{"MATCH (a:Order) WHERE a.x CONTAINS 'a' IS NULL RETURN a.id", "combining string predicates"},
 		{"MATCH (a:Order) RETURN a.x CONTAINS a.y", "CONTAINS against a property"},
