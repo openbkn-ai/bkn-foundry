@@ -193,6 +193,9 @@ async def cancel_execution(
             "A built-in provider may check that message against what the run found; when a "
             "figure disagrees it is rewritten once without tools, and the rewrite, which is "
             "not streamed as tokens, is the answer. "
+            "result.content.incomplete_reason is present only when the answer is incomplete: length "
+            "means the model's output limit still cut it short after it was asked to write it shorter. "
+            "The execution still succeeds; show the answer as possibly incomplete. "
             "result.content.interaction_id is present only when Context Loader opened "
             "a lifecycle-issued Interaction; GET and replay retain the same reference. "
             "result.content.citations lists the source-text blocks (instances of an object type "
@@ -559,6 +562,8 @@ async def _execute_impl(
                 output = json.dumps(
                     {
                         "answer": answer,
+                        # A structured summary is written here, not by the model.
+                        **({"incomplete_reason": "length"} if public.cut_short and not structured else {}),
                         "context": request_data["context"],
                         **({"interaction_id": public.interaction_id} if public.interaction_id else {}),
                         "prompt_version": public.prompt_version,
