@@ -124,6 +124,8 @@ When nothing matches, the row stays and the optional side's columns are null, so
 - One OPTIONAL MATCH writes one relationship and introduces one new node, attached to a node an earlier clause found.
 - What it introduces may not be required again by a later MATCH or by the query's WHERE, which would drop the rows it kept.
 
+Its WHERE decides what it matches, not which rows stay. A condition may also read a node found earlier, as in `OPTIONAL MATCH (t)<-[:rel_goals_team]-(g:goals) WHERE t.region_name = 'Europe'`: a `t` that fails it still stays, with `g` null. To drop those rows, put the condition in the WHERE of the MATCH before.
+
 With several relation types on its relationship (`OPTIONAL MATCH (t)<-[:rel_matches_home_team|rel_matches_away_team]-(m:matches)`), a row gains no null row while any of them matches; only when none does is the row kept with the optional side null. The new node's object type then needs a primary key.
 
 ---
@@ -330,7 +332,7 @@ RETURN size([x IN codes1 WHERE x IN codes2]) AS common, size(codes1) AS n1, size
 - When the second MATCH finds nothing there is no row; when the first finds nothing there is one row, with the first list's size and the shared count at 0.
 - The lists themselves cannot be returned. To list the shared values, share a node in one MATCH, as under MATCH above ("To compare two sets").
 
-### 4. Passing nodes on to the next MATCH
+### 4. Passing nodes or values on to the next MATCH
 
 A WITH passes nodes on, with values computed for them, and the next MATCH carries on from those nodes, so it can aggregate a second time:
 
@@ -344,11 +346,26 @@ ORDER BY total DESC, name, team
 
 - In the next MATCH a node passed on may be written without its label (`(p)`) and is matched up by its primary key. Each row the WITH passes on meets the rows the next MATCH finds for its nodes; a node the next MATCH finds nothing for drops out.
 - The values the WITH named (`total` here) may be returned, sorted by and computed with in RETURN and ORDER BY, as in `count(g2) * 1.0 / total AS share`. When the query aggregates, a value used in an expression or in ORDER BY must also be returned as a column of its own (`RETURN ..., total, count(g2) * 1.0 / total AS share`), so it is a grouping key.
-- They cannot stand in the next MATCH's WHERE; put conditions on them in the WITH's own WHERE.
+- The next MATCH's WHERE may compare a property with them, as in `g2.minute_regulation > total`, under OR and NOT too. The value stands alone on its side of the comparison: no arithmetic over it there and no `IN total`; compute what you need in the WITH and pass that on. A condition on these values alone belongs in the WITH's own WHERE.
 - Every node passed on must be used in the next MATCH; a node cannot be renamed (`WITH p AS q`) or passed on beside a `collect` list.
-- The next MATCH cannot be OPTIONAL MATCH, and no WITH may follow it; the WITH that passes nodes on takes no DISTINCT, ORDER BY, SKIP or LIMIT.
+- The next MATCH may be OPTIONAL MATCH, which keeps the nodes it finds nothing for. A node that itself came from an OPTIONAL MATCH, and so may be null, cannot be passed on to another one.
+- No WITH may follow the second MATCH; the WITH that passes nodes on takes no DISTINCT, ORDER BY, SKIP or LIMIT.
 - A WITH that does not aggregate (`WITH p`) passes each node on once per row the first stage matched, which multiplies what the next MATCH counts; to pass each node on once, aggregate in the WITH, as in `WITH p, count(*) AS n`.
 - RETURN may return the next MATCH's nodes and those passed on, which draws a derived relationship carrying values: `RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, count(g2) AS n, total`.
+
+A WITH may also pass on values without any node, to compare with an overall average for example:
+
+```cypher
+MATCH (o:Order)
+WITH avg(o.amount) AS mean
+MATCH (o2:Order) WHERE o2.amount > mean
+RETURN o2.order_no AS order_no, o2.amount AS amount, mean
+```
+
+- When only aggregates are passed on, the first stage is one row, and every row of the next MATCH carries it.
+- With a grouping key beside them (`WITH o.region AS region, avg(o.amount) AS mean`) the first stage has several rows, so tie the next MATCH to them by equality (`WHERE o2.region = region AND o2.amount > mean`). When neither side has a condition and nothing ties them, the query is refused, since every row would be paired with every other.
+- After a WITH that passes on values only, the next clause must be MATCH, not OPTIONAL MATCH.
+- A single property or a single `collect` list is the second use above and follows its rules.
 
 ### Naming constants up front
 
@@ -360,7 +377,7 @@ Each use may open with a WITH that names literals, lists or parameters, which th
 - a WITH after the second MATCH, except to compare two lists;
 - `WITH DISTINCT` (outside the semi-join) and `WITH *`;
 - ORDER BY, SKIP or LIMIT on a WITH;
-- IN or string matching in a WITH's WHERE;
+- OPTIONAL MATCH right after a WITH that passes on values only, or after a second WITH;
 - aggregating in a WITH after the first.
 
 ---
@@ -439,14 +456,15 @@ Only the basic forms are available there:
 | WHERE conditions (comparisons, IN, string matching, IS NULL, arithmetic) | Yes |
 | Returning properties, aggregates (count, sum, avg, min, max), ORDER BY / SKIP / LIMIT | Yes |
 | WITH to filter after aggregating or by an earlier stage's values (semi-join) | Yes |
-| CASE, coalesce, scalar functions such as round | No |
-| Totals over groups, comparing two lists, passing nodes on to the next MATCH | No |
+| `toUpper`, `toLower` and `toString` over a string property (`toString` over an integer too) | Yes |
+| CASE, coalesce, the other scalar functions such as round | No |
+| Totals over groups, comparing two lists, passing nodes or several values on to the next MATCH | No |
 | Returning nodes, relationships and derived relationships | Yes, drawn as on SQL sources |
 | `collect` | No |
 
 - A form that is not available returns 400, naming what cannot be used. explain only compiles and cannot see where an object type's data lives, so this refusal comes when the query runs.
 - A data source can keep a field readable but not filterable, such as a JSON field in a knowledge base, marked `filterable: false` in the object type detail and in search_schema. A WHERE, inline or OPTIONAL MATCH condition on it that reads that node alone returns 400 `Unsupported` naming the property, before any data is read, whatever it is written with: `=`, `IN`, `STARTS WITH`, `ENDS WITH`, a date, arithmetic, or another property of the same node alike. A condition that also reads another node, such as `a.amount < b.amount`, is evaluated here once both are read and is not refused. Returning it and filtering on other properties are unaffected, so to compare its values, return them and compare. A relation type whose key fields cannot be filtered on, common on API resources, is not refused: the object type at the other end is read whole, under its own conditions, and the rows are matched on the key here, which reads more data.
-- Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`, so narrow it with conditions.
+- Reading table by table and joining is slower than SQL; a query that reads more than the limit or runs out of time returns 400 `ReadBudgetExceeded`. Past the limit, the error names the object type to narrow with conditions.
 - An HTTP API resource is read in the pages its paging rule allows, none larger than its page maximum, or all at once when it has no paging rule. An API does not sort on request, so a query with ORDER BY reads every matching row, within the same limit, and sorts them here; with LIMIT and no ORDER BY, reading stops once SKIP + LIMIT rows are in. A resource whose data you may query but whose definition you may not view (`view_detail`) could be an API resource, so ORDER BY over it is applied the same way.
 - Only relation types join by key here. Two nodes connected only by an equality such as `a.code = b.code` are read in full, combined pairwise and then filtered, which easily exceeds the limit; use a relation type where there is one. explain gives no warning for this.
 

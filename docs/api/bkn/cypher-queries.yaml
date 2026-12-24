@@ -276,9 +276,9 @@ components:
             MATCH ... WHERE b.property = v | b.property IN s [AND ...]
             RETURN ...
 
-            or, to pass nodes on to the next MATCH:
-            MATCH ... [WHERE ...] WITH a, ..., aggregate(...) AS name, ... [WHERE ...]
-            MATCH (a)-[...]-(b...) [WHERE <condition on the new MATCH>]
+            or, to pass nodes or values on to the next MATCH:
+            MATCH ... [WHERE ...] WITH [a, ...,] a.property AS name | aggregate(...) AS name, ... [WHERE ...]
+            [OPTIONAL] MATCH (a)-[...]-(b...) [WHERE <condition on the new MATCH, which may compare b.property with name>]
             RETURN a | b | b.property | name | aggregate(...) | <value computed from those> [AS alias], ...
 
             or, to compare two collected lists:
@@ -326,7 +326,9 @@ components:
             another type is refused with 400. Numeric columns, including DECIMAL and sum() over
             DECIMAL, return JSON numbers with their exact decimal digits (without a float64
             conversion). Text columns remain strings. Clients must use an exact numeric decoder
-            for values outside IEEE 754 precision. Queries using these functions always run on the SQL path.
+            for values outside IEEE 754 precision. Outside SQL data
+            sources only toUpper, toLower and toString work, over string properties (toString over
+            an integer too).
 
             CASE and coalesce compute a value wherever arithmetic may stand: in RETURN, WITH,
             ORDER BY, either side of a comparison and the argument of an aggregate, as in
@@ -361,8 +363,8 @@ components:
             may follow. After a WITH that aggregates, RETURN may instead aggregate its groups,
             as in RETURN count(*) AS groups: then it holds only such aggregates and returns one
             row. Refused: MATCH after a second WITH, a WITH after the second MATCH other than to compare two lists, WITH DISTINCT, WITH *, ORDER BY / SKIP /
-            LIMIT on WITH, IN / string predicates in its WHERE, and aggregating in a WITH after
-            the first.
+            LIMIT on WITH, OPTIONAL MATCH right after a second WITH or after a WITH that passes on
+            values only, and aggregating in a WITH after the first.
 
             Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog.
             On the SQL execution path, Cypher reads the SQL source without a local index.
@@ -371,8 +373,9 @@ components:
             an HTTP API resource),
             or read from more than one data source, are read through the resource data API and
             joined instead of as one SQL statement. There only the basic forms run: CASE,
-            coalesce, the scalar functions, totals over groups, comparing two lists, passing nodes on and collect are
-            refused with 400, and a read too large or too slow is refused too. Nodes,
+            coalesce, the scalar functions other than toUpper, toLower and toString, totals over groups,
+            comparing two lists, passing nodes or several values on and collect are refused with 400, and
+            a read too large (the error names the object type) or too slow is refused too. Nodes,
             relationships and derived relationships are returned as on a SQL data source,
             and UNION works, each part read on its own. A relation that links its ends
             through a link table, as networks built from a knowledge base have, works in
@@ -407,10 +410,16 @@ components:
             for its nodes, matched up by primary key; the nodes may be written there without
             their labels. The WITH's named values may be returned, sorted by and computed with;
             when the query aggregates, those read in an expression or ORDER BY must also be
-            returned on their own, as grouping keys. They cannot be tested in the next MATCH's WHERE (test them in the WITH's
-            WHERE). Every node passed on must be used in the next MATCH, nodes cannot be renamed
-            or passed beside a collected list, the next MATCH cannot be OPTIONAL, and that
-            WITH takes no DISTINCT, ORDER BY, SKIP or LIMIT. After any
+            returned on their own, as grouping keys. The next MATCH's WHERE may compare a
+            property with one of them (b.property > name), under OR and NOT too, but not with
+            arithmetic over it or IN it. Every node passed on must be used in the next MATCH, nodes
+            cannot be renamed or passed beside a collected list, and that WITH takes no DISTINCT,
+            ORDER BY, SKIP or LIMIT. The next MATCH may be OPTIONAL, which keeps the nodes it finds
+            nothing for, unless a node passed on itself came from an OPTIONAL MATCH. A WITH may also
+            pass on values without a node, as in WITH avg(o.amount) AS mean MATCH (p:Order) WHERE
+            p.amount > mean: aggregates alone are one row, joined to every row of the next MATCH;
+            with grouping keys beside them, tie the next MATCH to the rows by equality
+            (p.region = region), or a query with no condition on either side is refused. After any
             WITH, RETURN may return the nodes it passed on. Such a query always runs on the SQL
             path.
 
