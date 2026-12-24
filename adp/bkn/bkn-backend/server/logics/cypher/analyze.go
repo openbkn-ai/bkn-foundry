@@ -1821,46 +1821,60 @@ func analyzeStringMatch(ctx parsing.IOC_StringListNullPredicateExpressionContext
 			return nil, operand{}, err
 		}
 	}
-	predicate := predicates[0]
-	operator := Contains
-	switch {
-	case predicate.STARTS() != nil:
-		operator = StartsWith
-	case predicate.ENDS() != nil:
-		operator = EndsWith
-	}
+	operator := stringMatchOperator(predicates[0])
 	if computed == nil && subject.property == nil {
 		return nil, operand{}, unsupportedf(ctx, "this predicate",
 			"%s applies to variable.property, or to toUpper, toLower or toString of one", operator)
 	}
-	value, err := analyzeAddOrSubtractOperand(predicate.OC_AddOrSubtractExpression())
+	value, err := analyzeMatchedString(predicates[0], operator)
 	if err != nil {
 		return nil, operand{}, err
 	}
-	switch {
-	case value.parameter != nil:
-	case value.literal != nil && value.literal.Kind == LiteralString:
-	case value.literal != nil && value.literal.Kind == LiteralNull:
-		return nil, operand{}, unsupportedf(predicate, "matching against null",
-			"%s takes a string; write IS NULL or IS NOT NULL to test for null", operator)
-	case value.literal != nil:
-		return nil, operand{}, unsupportedf(predicate, string(operator)+" against a non-string value",
-			"%s takes a string literal or a parameter, got %s", operator, value.literal.describe())
-	default:
-		return nil, operand{}, unsupportedf(predicate, string(operator)+" against a property",
-			"%s takes a string literal or a parameter", operator)
-	}
 	if computed != nil {
 		return ExpressionStringMatch{
-			Left: computed, Operator: operator, Value: *value.operand(), Pos: positionOf(ctx),
+			Left: computed, Operator: operator, Value: value, Pos: positionOf(ctx),
 		}, operand{}, nil
 	}
 	return StringMatch{
 		Property: *subject.property,
 		Operator: operator,
-		Value:    *value.operand(),
+		Value:    value,
 		Pos:      positionOf(ctx),
 	}, operand{}, nil
+}
+
+func stringMatchOperator(predicate parsing.IOC_StringPredicateExpressionContext) StringMatchOperator {
+	switch {
+	case predicate.STARTS() != nil:
+		return StartsWith
+	case predicate.ENDS() != nil:
+		return EndsWith
+	default:
+		return Contains
+	}
+}
+
+// analyzeMatchedString reads the right side of a string predicate: a string
+// written in the query or a parameter.
+func analyzeMatchedString(predicate parsing.IOC_StringPredicateExpressionContext, operator StringMatchOperator) (Operand, error) {
+	value, err := analyzeAddOrSubtractOperand(predicate.OC_AddOrSubtractExpression())
+	if err != nil {
+		return Operand{}, err
+	}
+	switch {
+	case value.parameter != nil:
+	case value.literal != nil && value.literal.Kind == LiteralString:
+	case value.literal != nil && value.literal.Kind == LiteralNull:
+		return Operand{}, unsupportedf(predicate, "matching against null",
+			"%s takes a string; write IS NULL or IS NOT NULL to test for null", operator)
+	case value.literal != nil:
+		return Operand{}, unsupportedf(predicate, string(operator)+" against a non-string value",
+			"%s takes a string literal or a parameter, got %s", operator, value.literal.describe())
+	default:
+		return Operand{}, unsupportedf(predicate, string(operator)+" against a property",
+			"%s takes a string literal or a parameter", operator)
+	}
+	return *value.operand(), nil
 }
 
 // analyzeListOperands reads the right side of IN, which has to be a list
