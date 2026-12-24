@@ -532,6 +532,11 @@ func (g *generator) writeCarried() {
 		g.fail(err)
 		return
 	}
+	if len(carried.Keys) == 0 {
+		// Only values were passed on: what ties them to a row is in WHERE.
+		g.out.WriteString(" CROSS JOIN (" + sub + ") " + carriedAlias)
+		return
+	}
 	g.out.WriteString(" JOIN (" + sub + ") " + carriedAlias + " ON ")
 	for i, key := range carried.Keys {
 		if i > 0 {

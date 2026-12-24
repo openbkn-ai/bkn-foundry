@@ -32,8 +32,7 @@ func TestSemiJoinEvaluates(t *testing.T) {
 			want: [][]any{{"Alice"}, {"Alicia"}},
 		},
 		{
-			// What the hint for totals in a WITH before MATCH suggests: both
-			// object types in one MATCH, joined on their shared values.
+			// Both object types in one MATCH, joined on their shared values.
 			name: "totals beside another object type's name in one MATCH",
 			query: "MATCH (o:Order), (c:Customer) WHERE o.customer_code = c.code AND o.region = c.region " +
 				"RETURN c.name AS name, sum(o.amount) AS total ORDER BY name",
@@ -163,13 +162,6 @@ func TestSemiJoinRefuses(t *testing.T) {
 			"whose value the next MATCH does not use"},
 		{"MATCH (o:Order) WITH DISTINCT o.id AS oid WHERE oid > 1 MATCH (i:Item) WHERE i.order_id = oid RETURN i.id",
 			"WHERE, ORDER BY, SKIP or LIMIT on a WITH before MATCH"},
-		{"MATCH (o:Order) WITH o.id AS oid, o.region AS r MATCH (i:Item) WHERE i.order_id = oid RETURN i.id",
-			"pass one property to the next MATCH"},
-		// Totals beside another object type's name are one MATCH over both.
-		{"MATCH (o:Order) WITH o.customer_code AS code, sum(o.amount) AS total MATCH (c:Customer) " +
-			"WHERE c.code = code RETURN c.name, total", "match both in one MATCH and aggregate in RETURN"},
-		{"MATCH (o:Order) WITH o.customer_code AS code, count(*) AS n MATCH (c:Customer) " +
-			"WHERE c.code = code RETURN c.name, n", "an aggregate in a WITH before MATCH"},
 		{"MATCH (o:Order) WITH DISTINCT o.region AS r MATCH (i:Item) WHERE i.id = r RETURN i.id",
 			"never equal"},
 		{"MATCH (o:Order) WHERE o.id = oid RETURN o.id", "referring to a node as a value"},

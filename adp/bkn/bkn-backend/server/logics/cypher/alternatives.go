@@ -449,7 +449,7 @@ func renameExpression(value Expression, variable, to string) (Expression, error)
 			node.Variable = to
 		}
 		return node, nil
-	case Literal, ParameterRef:
+	case Literal, ParameterRef, CarriedValue:
 		return node, nil
 	case Arithmetic:
 		left, err := renameExpression(node.Left, variable, to)

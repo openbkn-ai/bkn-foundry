@@ -500,6 +500,8 @@ type planner struct {
 	snapshotUsed       map[string]bool
 	// carriedKinds are the kinds of the values a carried stage named.
 	carriedKinds map[string]numberKind
+	// carriedTypes are the declared types of those that are a property's value.
+	carriedTypes map[string]string
 }
 
 // CompileOptions carries what the query itself does not: the values its
@@ -564,16 +566,11 @@ func compilePattern(query *Query, schema *Schema, options CompileOptions) (*Plan
 		snapshotProperties: options.ObjectProperties,
 		snapshotUsed:       map[string]bool{},
 	}
-	if err := p.planPattern(query.Pattern); err != nil {
+	if err := p.planPattern(query.Pattern, query.Carried); err != nil {
 		return nil, err
 	}
 	if err := p.aliasedSnapshots(query.Return); err != nil {
 		return nil, err
-	}
-	if query.Carried != nil {
-		if err := p.planCarried(query.Carried); err != nil {
-			return nil, err
-		}
 	}
 	if err := p.planWhere(query.Where); err != nil {
 		return nil, err
@@ -621,9 +618,17 @@ func compilePattern(query *Query, schema *Schema, options CompileOptions) (*Plan
 	return p.plan, nil
 }
 
-func (p *planner) planPattern(pattern Pattern) error {
+// planPattern plans the tables and joins of a pattern. The carried stage is
+// planned between them: it joins on the tables, and the condition of an
+// OPTIONAL MATCH may read a value it named.
+func (p *planner) planPattern(pattern Pattern, carried *CarriedStage) error {
 	for _, node := range pattern.Nodes {
 		if err := p.addTable(node); err != nil {
+			return err
+		}
+	}
+	if carried != nil {
+		if err := p.planCarried(carried); err != nil {
 			return err
 		}
 	}
@@ -1177,6 +1182,9 @@ func (p *planner) matchedString(operator StringMatchOperator, operand Operand, p
 func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredicate, error) {
 	if isDateArithmetic(node.Left) || isDateArithmetic(node.Right) {
 		return p.planDateComparison(node)
+	}
+	if err := p.refuseUnlikeCarried(node); err != nil {
+		return nil, err
 	}
 	sides := [2]Expression{node.Left, node.Right}
 	planned := [2]PlanExpression{}
