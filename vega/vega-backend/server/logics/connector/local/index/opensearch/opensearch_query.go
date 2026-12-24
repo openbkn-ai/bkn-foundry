@@ -42,14 +42,28 @@ func searchShardsComplete(shards opensearchapi.ShardStatistics) bool {
 	return shards.Failed == 0 && shards.Total > 0 && shards.Successful == shards.Total
 }
 
-func validateSearchResponse(response *opensearchapi.SearchResp, rejectEarlyTermination bool) error {
+func validateSearchResponse(response *opensearchapi.SearchResp, query map[string]any, documentSnapshot bool) error {
 	if response.TimedOut {
 		return errSearchTimedOut
 	}
 	if !searchShardsComplete(response.Shards) {
 		return errors.New("incomplete index search result")
 	}
-	if rejectEarlyTermination && response.TerminatedEarly != nil && *response.TerminatedEarly {
+	if response.TerminatedEarly == nil || !*response.TerminatedEarly {
+		return nil
+	}
+	hasAggregations := query["aggs"] != nil || query["aggregations"] != nil
+	if !documentSnapshot && hasAggregations && len(response.Aggregations) > 0 {
+		size, validSize := common.NumberAsInt64(query["size"])
+		terminateAfter, explicitLimit := query["terminate_after"]
+		limit, validLimit := common.NumberAsInt64(terminateAfter)
+		// OpenSearch 的 size=0 查询可以提前结束 hits 计数，同时完整收集聚合结果。
+		// 请求未限制文档收集时，聚合页无需依赖 hits.total 判断完整性。
+		if validSize && size == 0 && (!explicitLimit || (validLimit && limit == 0)) {
+			return nil
+		}
+	}
+	if documentSnapshot || query["track_total_hits"] == true || hasAggregations {
 		return errors.New("index search terminated before completion")
 	}
 	return nil
@@ -74,8 +88,7 @@ func (c *OpenSearchConnector) searchDocuments(ctx context.Context, indexName str
 		}
 		return apiResponse, fmt.Errorf("failed to execute search: %w", err)
 	}
-	rejectEarlyTermination := snapshot || query["track_total_hits"] == true || query["aggs"] != nil || query["aggregations"] != nil
-	if err := validateSearchResponse(apiResponse, rejectEarlyTermination); err != nil {
+	if err := validateSearchResponse(apiResponse, query, snapshot); err != nil {
 		return nil, err
 	}
 	return apiResponse, nil

@@ -248,6 +248,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
    {"key":{"0":2,"value":null},"doc_count":1}
   ]`, `{"0":2,"value":null}`), "__vega_groups", "__distinct")
 		empty := strings.ReplaceAll(groupedPage(`[]`, ""), "__vega_groups", "__distinct")
+		empty = strings.Replace(empty, `"hits":{"total":{"value":6,"relation":"eq"}}`, `"terminated_early":true,"hits":{"hits":[]}`, 1)
 		conn, _, closed := groupedQueryConnector(t, []string{first, empty}, func(body map[string]any) {
 			sources := body["aggs"].(map[string]any)["__distinct"].(map[string]any)["composite"].(map[string]any)["sources"].([]any)
 			assert.Equal(t, map[string]any{"terms": map[string]any{"field": "group_key", "missing_bucket": true}}, sources[0].(map[string]any)["0"])
@@ -275,14 +276,20 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 	})
 	t.Run("HAVING precedes global metric sorting and offset limit", func(t *testing.T) {
 		for _, sortAlias := range []string{"total", "__value"} {
-			conn, searches, _ := groupedQueryConnector(t, []string{
-				groupedPage(`[{"key":{"0":null},"doc_count":3,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":1,"__vega_metric":{"value":10},"__vega_nonnull":{"value":1}}]`, `{"0":1}`),
-				groupedPage(`[{"key":{"0":2},"doc_count":1,"__vega_metric":{"value":30},"__vega_nonnull":{"value":1}},{"key":{"0":3},"doc_count":1,"__vega_metric":{"value":20},"__vega_nonnull":{"value":1}}]`, `{"0":3}`), groupedPage(`[]`, "")}, nil)
-			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}, Having: &interfaces.HavingClause{Field: "total", Operation: ">", Value: 5}, Sort: []*interfaces.SortField{{Field: sortAlias, Direction: "desc"}}, Paging: interfaces.PagingRequest{Offset: 1, Limit: 1}}
+			first := groupedPage(`[{"key":{"0":null},"doc_count":3,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":1,"__vega_metric":{"value":10},"__vega_nonnull":{"value":1}}]`, `{"0":1}`)
+			next := `{"timed_out":false,"terminated_early":true,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[]},"aggregations":{"__vega_groups":{"buckets":[{"key":{"0":2},"doc_count":1,"__vega_metric":{"value":30},"__vega_nonnull":{"value":1}},{"key":{"0":3},"doc_count":1,"__vega_metric":{"value":20},"__vega_nonnull":{"value":1}}],"after_key":{"0":3}}}}`
+			counts := make([]any, 0, 3)
+			conn, searches, closed := groupedQueryConnector(t, []string{first, next, groupedPage(`[]`, "")}, func(body map[string]any) {
+				counts = append(counts, body["track_total_hits"])
+			})
+			params := &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: 5}, Sort: []*interfaces.SortField{{Field: sortAlias, Direction: "desc"}}, Paging: interfaces.PagingRequest{Offset: 1, Limit: 1}}
 			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}, params)
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"key": json.Number("3"), "total": json.Number("20")}}, result.Entries)
+			assert.Equal(t, new(int64(6)), result.TotalCount)
+			assert.Equal(t, []any{true, false, false}, counts)
 			assert.Equal(t, 3, *searches)
+			assert.True(t, *closed)
 		}
 	})
 	t.Run("all NULL key remains a group and count-star HAVING uses documents", func(t *testing.T) {

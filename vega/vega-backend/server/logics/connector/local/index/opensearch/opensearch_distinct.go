@@ -365,7 +365,7 @@ func (c *OpenSearchConnector) aggregationSearch(ctx context.Context, query map[s
 	if err := jsoncodec.Unmarshal(body, &result); err != nil {
 		return nil, errors.New("decode aggregation response failed")
 	}
-	err = validateSearchResponse(&result, true)
+	err = validateSearchResponse(&result, query, false)
 	if errors.Is(err, errSearchTimedOut) {
 		err = interfaces.NewQueryExecutionBudgetError("aggregation_time", nil)
 	}

@@ -139,7 +139,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 	for _, phase := range []string{
 		"pages", "fixed date pages", "mapped alias pages", "literal source name pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
 		"missing total", "inexact raw total", "missing source", "invalid source", "missing final sort",
-		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total",
+		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total", "terminated continuation",
 	} {
 		t.Run(phase, func(t *testing.T) {
 			countFirst := phase == "raw count before first page"
@@ -252,6 +252,10 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 						assert.Equal(t, false, body["track_total_hits"])
 						assert.NotContains(t, body, "from")
 						assert.Equal(t, []any{json.Number("9007199254740993")}, body["search_after"])
+						if phase == "terminated continuation" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"terminated_early":true,"hits":{"hits":[{"_id":"6","_source":{},"sort":[9007199254740994]}]}}`)
+							return
+						}
 						if phase == "fixed date pages" {
 							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_id":"6","_source":{"created":"2026-10-18T20:00:00.123456789Z"},"sort":[9007199254740994]}]}}`)
 							return
@@ -380,6 +384,11 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 					assert.Equal(t, []map[string]any{{"_id": "5", "price_label": "first"}}, first.Entries)
 				}
 				second, err := session.ReadPage(t.Context(), 1)
+				if phase == "terminated continuation" {
+					require.ErrorContains(t, err, "terminated before completion")
+					assert.Nil(t, second)
+					break
+				}
 				require.NoError(t, err)
 				assert.False(t, second.HasMore)
 				if phase == "fixed date pages" {

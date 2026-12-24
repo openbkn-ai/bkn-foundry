@@ -728,6 +728,52 @@ func TestExecuteRawQueryFlattensAggregationsIntoEntries(t *testing.T) {
 	assert.Equal(t, int64(4), *result.TotalCount)
 }
 
+func TestExecuteRawQueryValidatesEarlyTerminationForAggregations(t *testing.T) {
+	const aggregation = `{"by_status":{"terms":{"field":"status"}}}`
+	const results = `"aggregations":{"by_status":{"buckets":[{"key":"open","doc_count":3}]}}`
+	const response = `{` + completeSearchMetadata + `,"terminated_early":true,"hits":{"total":{"value":4,"relation":"eq"},"hits":[]},` + results + `}`
+	for _, tc := range []struct {
+		name    string
+		options string
+		body    string
+		wantErr string
+	}{
+		{name: "explicitly disabled limit", options: `"size":0,"terminate_after":0`, body: response},
+		{name: "explicit termination limit", options: `"size":0,"terminate_after":1`, body: response, wantErr: "terminated before completion"},
+		{name: "hits requested", options: `"size":1`, body: response, wantErr: "terminated before completion"},
+		{name: "missing aggregation payload", options: `"size":0`, body: strings.Replace(response, ","+results, "", 1), wantErr: "terminated before completion"},
+		{name: "inexact requested total", options: `"size":0,"track_total_hits":true`, body: strings.Replace(response, `"relation":"eq"`, `"relation":"gte"`, 1), wantErr: "no exact total"},
+		{name: "timed out", options: `"size":0`, body: strings.Replace(response, `"timed_out":false`, `"timed_out":true`, 1), wantErr: "search timed out"},
+		{name: "failed shard", options: `"size":0`, body: strings.Replace(response, `"successful":1,"failed":0`, `"successful":0,"failed":1`, 1), wantErr: "incomplete index search"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestBody := `{` + tc.options + `,"aggregations":` + aggregation + `}`
+			var query map[string]any
+			require.NoError(t, jsoncodec.Unmarshal([]byte(requestBody), &query))
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, requestBody, string(body))
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			result, err := connector.ExecuteRawQuery(t.Context(), &interfaces.Resource{SourceIdentifier: "events"}, query, nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{{"status": "open", "__value": json.Number("3")}}, result.Entries)
+			assert.Equal(t, new(int64(4)), result.TotalCount)
+		})
+	}
+}
+
 func TestExecuteRawQueryClassifiesSearchPermissionFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -803,7 +849,7 @@ func TestExecuteRawQueryUsesIndependentOutputKeys(t *testing.T) {
 						StatusCode: http.StatusOK,
 						Header:     http.Header{"Content-Type": []string{"application/json"}},
 						Body: io.NopCloser(strings.NewReader(`{` + completeSearchMetadata +
-							`,"hits":{"total":{"value":4,"relation":"eq"},"hits":[]},"aggregations":` + tc.response + `}`)),
+							`,"terminated_early":true,"hits":{"total":{"value":4,"relation":"eq"},"hits":[]},"aggregations":` + tc.response + `}`)),
 					}, nil
 				}),
 			})
@@ -1536,6 +1582,28 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestOpenSearchConnectorExecuteQuerySumWithHitCountShortcut(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"size":0,"query":{"match_all":{}},"aggs":{"total":{"sum":{"field":"amount"}}}}`, string(body))
+			response := `{"timed_out":false,"terminated_early":true,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":6,"relation":"eq"},"hits":[]},"aggregations":{"total":{"value":1151.49}}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+		{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Float},
+	}}
+	params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}}
+	result, err := connector.ExecuteQuery(t.Context(), "orders", resource, params)
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"total": json.Number("1151.49")}}, result.Entries)
 }
 
 func TestOpenSearchConnectorSingleAggregateSort(t *testing.T) {
