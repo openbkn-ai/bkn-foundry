@@ -74,7 +74,7 @@ func (c *PostgresqlConnector) convertFilterConditionOr(condition interfaces.Filt
 func (c *PostgresqlConnector) convertFilterConditionWithOpr(condition interfaces.FilterCondition) (sb.SqlNode, error) {
 	switch condition.GetOperation() {
 	case filter_condition.OperationEqual, filter_condition.OperationEqual2:
-		return c.ConvertFilterConditionEqual(condition)
+		return c.convertFilterConditionEqual(condition)
 	case filter_condition.OperationNotEqual, filter_condition.OperationNotEqual2:
 		return c.convertFilterConditionNotEqual(condition)
 	case filter_condition.OperationGt, filter_condition.OperationGt2:
@@ -141,8 +141,8 @@ func (c *PostgresqlConnector) convertFilterConditionWithOpr(condition interfaces
 	}
 }
 
-// ConvertFilterConditionEqual builds an equality predicate for a constant or another field.
-func (c *PostgresqlConnector) ConvertFilterConditionEqual(condition interfaces.FilterCondition) (sb.SqlNode, error) {
+// convertFilterConditionEqual builds an equality predicate for a constant or another field.
+func (c *PostgresqlConnector) convertFilterConditionEqual(condition interfaces.FilterCondition) (sb.SqlNode, error) {
 	cond, ok := condition.(*filter_condition.EqualCond)
 	if !ok {
 		return nil, fmt.Errorf("condition is not *filter_condition.EqualCond")
@@ -209,7 +209,7 @@ func (c *PostgresqlConnector) convertFilterConditionIn(condition interfaces.Filt
 	}
 
 	if equal := cond.EqualIfSingleton(); equal != nil {
-		return c.ConvertFilterConditionEqual(equal)
+		return c.convertFilterConditionEqual(equal)
 	}
 	return sqlSetCondition(sqlResourceColumn(cond.Lfield), cond.Lfield, cond.Value, false)
 }
