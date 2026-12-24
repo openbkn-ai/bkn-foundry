@@ -220,13 +220,13 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 		span.SetAttributes(attribute.String(spanAttrExecutor, common.CypherExecutorSQL), attribute.Bool(spanAttrGraph, true))
 		return s.queryGraph(ctx, query, compiled)
 	}
-	// The bind-join executor takes no new capabilities; what only the SQL
-	// path answers, such as totals over groups or CASE, goes there.
-	if s.executor() == common.CypherExecutorBindJoin && !compiled.plan.SQLOnly {
+	// What only the SQL path answers, such as totals over groups or CASE, goes
+	// there, and so does what it answers with fewer rows read.
+	if s.executor() == common.CypherExecutorBindJoin && !compiled.plan.SQLOnly && !compiled.plan.SQLPreferred {
 		return s.queryBindJoin(ctx, query, compiled)
 	}
 	span.SetAttributes(attribute.String(spanAttrExecutor, common.CypherExecutorSQL))
-	return s.querySQL(ctx, query, compiled, false)
+	return s.querySQL(ctx, query, compiled, false, "")
 }
 
 // querySQL runs the compiled MySQL statement through vega-backend's raw query
@@ -237,7 +237,7 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 // left to fall back to: running the same bind-join again would only double the
 // wait and the reads.
 func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.CypherQuery,
-	compiled *compiledQuery, afterBindJoin bool) (*interfaces.CypherQueryResult, error) {
+	compiled *compiledQuery, afterBindJoin bool, exceeded string) (*interfaces.CypherQueryResult, error) {
 	// The paging limit repeats the statement's own LIMIT rather than leaving
 	// it unset. vega-backend wraps the statement and applies a page of its
 	// own, defaulting to 20 rows, so a query asking for more would come back
@@ -256,7 +256,7 @@ func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.Cyph
 		QueryTimeoutSec: timeoutSec,
 	})
 	if unsupportedSource(err) && afterBindJoin {
-		return nil, outsideSQLTooLarge(ctx)
+		return nil, outsideSQLTooLarge(ctx, exceeded)
 	}
 	if unsupportedSource(err) {
 		return s.queryOutsideSQL(ctx, query, compiled)
@@ -827,12 +827,12 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 	if errors.As(err, &budget) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLReadBudget))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %s", query.KNID, budget.Error())
-		return s.querySQL(ctx, query, compiled, true)
+		return s.querySQL(ctx, query, compiled, true, budget.ObjectType)
 	}
 	if errors.Is(err, errBindJoinTimeout) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLTimeout))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %v", query.KNID, err)
-		return s.querySQL(ctx, query, compiled, true)
+		return s.querySQL(ctx, query, compiled, true, "")
 	}
 	if err != nil {
 		return nil, failExecution(ctx, "Cypher bind-join execution failed", err)
@@ -1235,9 +1235,14 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 
 // outsideSQLTooLarge refuses a query the data API path could not finish in
 // its read budget or its time. It is the read budget's code, so a caller can
-// tell "narrow the query" from "rewrite it".
-func outsideSQLTooLarge(ctx context.Context) error {
-	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge", nil)
+// tell "narrow the query" from "rewrite it". objectType names the one whose
+// rows passed the budget, when one did.
+func outsideSQLTooLarge(ctx context.Context, objectType string) error {
+	message, values := "BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge", map[string]any(nil)
+	if objectType != "" {
+		message, values = message+"At", map[string]any{"object_type": objectType, "limit": defaultBindJoinLimits.maxRows}
+	}
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), message, values)
 	if renderErr != nil {
 		logger.Errorf("localized message rendering failed: %v", renderErr)
 	}
@@ -1257,7 +1262,7 @@ func unsupportedSource(err error) bool {
 // SQL through the resource data API the bind-join executor reads, which
 // serves datasets and indexes and joins across data sources. That executor
 // takes no new capabilities, so what only the SQL path answers -- CASE,
-// coalesce, scalar functions, totals over groups, comparing two lists, passing nodes on and
+// coalesce, numeric functions, totals over groups, comparing two lists, passing nodes on and
 // graph values -- is refused, saying why.
 func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfaces.CypherQuery,
 	compiled *compiledQuery) (*interfaces.CypherQueryResult, error) {
@@ -1299,8 +1304,11 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		return nil, queryTimeoutError(ctx)
 	}
 	var budget *ReadBudgetError
-	if errors.As(err, &budget) || errors.Is(err, errBindJoinTimeout) {
-		return nil, outsideSQLTooLarge(ctx)
+	if errors.As(err, &budget) {
+		return nil, outsideSQLTooLarge(ctx, budget.ObjectType)
+	}
+	if errors.Is(err, errBindJoinTimeout) {
+		return nil, outsideSQLTooLarge(ctx, "")
 	}
 	if err != nil {
 		return nil, failExecution(ctx, "Cypher query outside SQL failed", err)

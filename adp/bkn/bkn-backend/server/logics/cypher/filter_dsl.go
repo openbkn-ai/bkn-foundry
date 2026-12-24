@@ -143,6 +143,10 @@ func walkExpressionColumns(value PlanExpression, visit func(table int, column st
 		for _, argument := range node.Arguments {
 			walkExpressionColumns(argument, visit)
 		}
+	case PlanScalarFunction:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
 	case PlanConditionValue:
 		walkPredicateColumns(node.Predicate, visit)
 	}
@@ -223,7 +227,8 @@ func pushFilterNegated(predicate PlanPredicate, negated bool, dates *dateEvaluat
 		case LikePattern:
 			operation = "like"
 		default:
-			// ENDS WITH has no filter operation that writes LIKE '%v'.
+			// ENDS WITH is left to the executor: a source that cannot match a
+			// pattern on the field would refuse a read it answers today.
 			return pushedFilter{}, false
 		}
 		value := node.Value

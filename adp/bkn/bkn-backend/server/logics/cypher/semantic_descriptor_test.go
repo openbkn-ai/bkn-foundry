@@ -121,8 +121,8 @@ func TestSemanticQueryDescriptorRecordsAStringMatchOverAFunction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plan.SQLOnly {
-		t.Fatal("a string match over a function must stay on the SQL path")
+	if !plan.SQLPreferred {
+		t.Fatal("a string match over a function must keep the SQL path where SQL reads the resource")
 	}
 	descriptor, err := BuildSemanticQueryDescriptor(plan, tree.GetText())
 	if err != nil {

@@ -55,9 +55,17 @@ const cursorKeepAliveSec = 60
 // ReadBudgetError is a query that would read more rows than one execution may.
 type ReadBudgetError struct {
 	Limit int
+	// ObjectType names the table whose rows went past the limit, or is empty
+	// when the matched combinations did, or the backing resource of an
+	// indirect relation.
+	ObjectType string
 }
 
 func (e *ReadBudgetError) Error() string {
+	if e.ObjectType != "" {
+		return fmt.Sprintf("the query reads more than %d rows, passing it while reading %q; narrow it with conditions on that object type",
+			e.Limit, e.ObjectType)
+	}
 	return fmt.Sprintf("the query reads more than %d rows; narrow it with conditions on the nodes it matches", e.Limit)
 }
 
@@ -572,7 +580,7 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, condition m
 			open = *response.Paging.NextCursor
 		}
 		if e.rowsRead.Add(int64(len(response.Entries))) > int64(e.limits.maxRows) {
-			return nil, &ReadBudgetError{Limit: e.limits.maxRows}
+			return nil, &ReadBudgetError{Limit: e.limits.maxRows, ObjectType: e.objectTypeName(table)}
 		}
 		rows = append(rows, response.Entries...)
 		if !follow || len(response.Entries) == 0 || open == "" {
@@ -1427,6 +1435,11 @@ func expressionType(plan *Plan, schema *Schema, value PlanExpression) string {
 		return node.Result
 	case PlanDateDiff:
 		return "integer"
+	case PlanScalarFunction:
+		if stringFunctions[node.Name] {
+			return "string"
+		}
+		return "float"
 	case PlanCarriedValue:
 		// The value is a column the carried stage selects, typed as that
 		// stage types it.

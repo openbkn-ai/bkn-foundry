@@ -501,6 +501,7 @@ func joinBranches(plan *Plan, branches []*Plan, nodes int) error {
 		plan.Branches[i] = PlanBranch{Plan: branch, Tables: tables}
 		plan.Properties = append(plan.Properties, branch.Properties...)
 		plan.SQLOnly = plan.SQLOnly || branch.SQLOnly
+		plan.SQLPreferred = plan.SQLPreferred || branch.SQLPreferred
 	}
 	choose := func(columns []PlanColumn, ofBranch func(*Plan) []PlanColumn) {
 		for j := range columns {

@@ -239,3 +239,54 @@ func TestBindJoinOnADatasetRunsOnce(t *testing.T) {
 		t.Errorf("span attrs = %v", spans.attrs)
 	}
 }
+
+// The string functions are computed over the rows a dataset returns.
+func TestQueryOutsideSQLComputesStringFunctions(t *testing.T) {
+	vega := &datasetVega{accountDataAPI: accountDataAPI{api: newFakeDataAPI(relationServiceData())}}
+	result, err := datasetService(vega).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WHERE toUpper(c.name) CONTAINS 'AN' RETURN toLower(c.name) AS name",
+	})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if want := []map[string]any{{"name": "ann"}}; !reflect.DeepEqual(result.Entries, want) {
+		t.Fatalf("entries = %v, want %v", result.Entries, want)
+	}
+}
+
+// Where SQL reads the resource, a string function is filtered there even with
+// the bind-join executor configured, which would read every row to test it.
+func TestStringFunctionsKeepTheSQLPath(t *testing.T) {
+	vega := &accountDataAPI{api: newFakeDataAPI(relationServiceData())}
+	service := bindJoinService(nil, nil)
+	service.vba = vega
+	if _, err := service.Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH,
+		Query: "MATCH (c:Customer) WHERE toUpper(c.name) CONTAINS 'AN' RETURN c.name AS name",
+	}); err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if vega.sqlRequest == nil || len(vega.readers) != 0 {
+		t.Errorf("sql = %v, data API readers = %v", vega.sqlRequest, vega.readers)
+	}
+}
+
+// Going past the read budget names the object type being read when it did.
+func TestReadBudgetNamesTheObjectType(t *testing.T) {
+	rows := make([]map[string]any, defaultBindJoinLimits.maxRows+1)
+	for i := range rows {
+		rows[i] = map[string]any{"f_id": i}
+	}
+	vega := &datasetVega{accountDataAPI: accountDataAPI{api: newFakeDataAPI(map[string][]map[string]any{"res_order": rows})}}
+	_, err := datasetService(vega).Query(callerContext(), interfaces.CypherQuery{
+		KNID: "kn_1", Branch: interfaces.MAIN_BRANCH, Query: "MATCH (o:Order) RETURN count(*) AS n",
+	})
+	var httpErr *httperrors.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.ErrorCode != "BknBackend.Cypher.ReadBudgetExceeded" {
+		t.Fatalf("err = %v", err)
+	}
+	if details, _ := httpErr.ErrorDetails.(string); !strings.Contains(details, "Order") || !strings.Contains(details, "100000") {
+		t.Errorf("details = %q, want the object type and the limit", details)
+	}
+}

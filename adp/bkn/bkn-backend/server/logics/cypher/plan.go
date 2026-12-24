@@ -67,8 +67,12 @@ type Plan struct {
 	Branches []PlanBranch
 
 	// SQLOnly marks a plan only the SQL path answers: totals over groups,
-	// CASE and coalesce. The bind-join executor takes no new capabilities.
+	// CASE and coalesce.
 	SQLOnly bool
+	// SQLPreferred marks a plan the bind-join executor answers too, but by
+	// reading rows the SQL path would filter where they are stored: it goes to
+	// SQL wherever SQL can read its resources.
+	SQLPreferred bool
 
 	// Properties lists, in the model's own terms, every property the query
 	// names: what it returns, filters on, sorts by or aggregates over. Join
@@ -2360,6 +2364,7 @@ func (p *planner) planSemiJoin(node SemiJoin) (PlanPredicate, error) {
 	p.plan.Properties = append(p.plan.Properties, sub.Properties...)
 	// Only SQL answers the earlier stage, then only SQL answers the query.
 	p.plan.SQLOnly = p.plan.SQLOnly || sub.SQLOnly
+	p.plan.SQLPreferred = p.plan.SQLPreferred || sub.SQLPreferred
 	value := sub.Select[0]
 	if outerType, known := p.dataPropertyType(table, node.Outer.Property); known {
 		if objectType := p.schema.objectTypesByID[sub.Tables[value.Table].ObjectTypeID]; objectType != nil {
