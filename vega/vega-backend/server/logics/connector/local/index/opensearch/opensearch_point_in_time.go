@@ -94,16 +94,8 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 	if err := s.conn.Connect(ctx); err != nil {
 		return nil, err
 	}
-	if s.res != nil && (s.res.Category == interfaces.ResourceCategoryAPI || s.res.Category == interfaces.ResourceCategoryLogicalView) {
-		sorts, _ := s.query["sort"].([]map[string]any)
-		if slices.ContainsFunc(sorts, func(sort map[string]any) bool {
-			_, sorted := sort[interfaces.FieldID]
-			return sorted
-		}) {
-			if err := s.requireDocumentIDSort(ctx); err != nil {
-				return nil, err
-			}
-		}
+	if err := s.prepareDocumentSort(ctx); err != nil {
+		return nil, err
 	}
 	lease := strconv.FormatInt(keepAlive.Milliseconds(), 10) + "ms"
 	opened, err := s.conn.client.PIT.Create(ctx, &opensearchapi.CreatePITReq{
@@ -133,6 +125,42 @@ func (s *openSearchPointInTime) open(ctx context.Context, keepAlive time.Duratio
 	offset, _ := openSearchInt64(s.query["from"])
 	checkPageSize := s.rawFieldTypes == nil
 	return index.NewIndexReadSession(s, offset, s.query["track_total_hits"] == true, checkPageSize), nil
+}
+
+func (s *openSearchPointInTime) prepareDocumentSort(ctx context.Context) error {
+	if s.res == nil {
+		return nil
+	}
+	sorts, _ := s.query["sort"].([]map[string]any)
+	switch s.res.Category {
+	case interfaces.ResourceCategoryTable:
+		if len(sorts) != 1 {
+			return nil
+		}
+		for field := range sorts[0] {
+			property := findPropertyByName(field, s.res.SchemaDefinition)
+			if property == nil || index.ManagedTemporalFormat(property.Type) == "" {
+				continue
+			}
+			if err := s.requireDocumentIDSort(ctx); err != nil {
+				return err
+			}
+			// A unique tiebreaker preserves equal timestamps and avoids the single-sort
+			// approximation that reparses numeric search_after values as date strings.
+			s.query["sort"] = append(sorts, map[string]any{
+				interfaces.FieldID: map[string]any{"order": interfaces.ASC_DIRECTION},
+			})
+			break
+		}
+	case interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView:
+		if slices.ContainsFunc(sorts, func(sort map[string]any) bool {
+			_, sorted := sort[interfaces.FieldID]
+			return sorted
+		}) {
+			return s.requireDocumentIDSort(ctx)
+		}
+	}
+	return nil
 }
 
 func (s *openSearchPointInTime) requireDocumentIDSort(ctx context.Context) error {
