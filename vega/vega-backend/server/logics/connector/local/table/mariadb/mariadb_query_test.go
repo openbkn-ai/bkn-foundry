@@ -30,6 +30,34 @@ import (
 type unknownNode struct{ *sb.Column }
 
 func TestMariaDBConnectorExecuteQuery(t *testing.T) {
+	t.Run("discovered XMLTYPE supports text filtering and projection", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			assert.NoError(t, db.Close())
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+		connector := &MariaDBConnector{db: db, connected: true}
+		field := &interfaces.Property{Name: "document", OriginalName: "source_document", OriginalType: "xmltype", Type: connector.MapType("xmltype")}
+		resource := &interfaces.Resource{SourceIdentifier: "documents", SchemaDefinition: []*interfaces.Property{field}}
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: "document", Operation: filter_condition.OperationLike, ValueFrom: interfaces.ValueFrom_Const, Value: "%first%",
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+
+		const document = "<item>first</item>"
+		rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("document").OfType("LONGTEXT", "")).AddRow([]byte(document))
+		mock.ExpectQuery("SELECT `source_document` AS `document` FROM documents WHERE (`source_document` LIKE ? ESCAPE CONCAT('', CHAR(92 USING ascii))) LIMIT 10").
+			WithArgs("%first%").WillReturnRows(rows).RowsWillBeClosed()
+		result, err := connector.ExecuteQuery(t.Context(), resource, &interfaces.ResourceDataQueryParams{
+			OutputFields: []string{field.Name}, ActualFilterCond: condition, Paging: interfaces.PagingRequest{Limit: 10},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: field.Name, Type: interfaces.DataType_Text, NativeType: "LONGTEXT"}}, result.Columns)
+		assert.Equal(t, []map[string]any{{field.Name: document}}, result.Entries)
+	})
+
 	t.Run("corrupt source columns stop before querying", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
