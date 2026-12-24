@@ -449,7 +449,7 @@ func renameExpression(value Expression, variable, to string) (Expression, error)
 			node.Variable = to
 		}
 		return node, nil
-	case Literal, ParameterRef:
+	case Literal, ParameterRef, CarriedValue:
 		return node, nil
 	case Arithmetic:
 		left, err := renameExpression(node.Left, variable, to)
@@ -501,6 +501,7 @@ func joinBranches(plan *Plan, branches []*Plan, nodes int) error {
 		plan.Branches[i] = PlanBranch{Plan: branch, Tables: tables}
 		plan.Properties = append(plan.Properties, branch.Properties...)
 		plan.SQLOnly = plan.SQLOnly || branch.SQLOnly
+		plan.SQLPreferred = plan.SQLPreferred || branch.SQLPreferred
 	}
 	choose := func(columns []PlanColumn, ofBranch func(*Plan) []PlanColumn) {
 		for j := range columns {

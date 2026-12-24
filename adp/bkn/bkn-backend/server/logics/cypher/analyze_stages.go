@@ -28,8 +28,8 @@ import (
 // the first stage's. In the first shape, more WITHs may follow the first one
 // (see analyzeWiths); a MATCH may follow only the first WITH. The third shape
 // collects a list in each of two stages and returns sizes of them and of what
-// they share (see analyzeIntersection). The fourth passes nodes on to the
-// MATCH after the WITH, with values computed for them (see analyzeCarried).
+// they share (see analyzeIntersection). The fourth passes nodes, aggregates or
+// several values on to the MATCH after the WITH (see analyzeCarried).
 //
 // Each shape may open with a WITH that names values written in the query,
 // as in WITH ['a', 'b'] AS codes MATCH ... WHERE n.code IN codes: each name
@@ -71,9 +71,6 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 			return nil, unwindError(clause)
 		}
 	}
-	if err := refuseOptionalAfterWith(segments, after); err != nil {
-		return nil, err
-	}
 	constants := nameScope{}
 	if len(segments[0].reading) == 0 {
 		if constants, err = analyzeConstants(segments[0].with); err != nil {
@@ -94,6 +91,11 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 	segment := segments[0]
 	if len(segment.reading) == 0 {
 		return nil, unsupportedf(segment.with, "a WITH before any MATCH", "start the query with MATCH")
+	}
+	if len(segments) > 1 {
+		if err := refuseOptionalAfterWith(segments, after); err != nil {
+			return nil, err
+		}
 	}
 	if len(segments) == 2 && len(segments[1].reading) > 0 && len(after) == 0 {
 		if query, ok, err := analyzeIntersection(segments[0], segments[1], returning, constants); ok {
@@ -142,6 +144,12 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 	if carriesNodes(segment.with, first) {
 		return analyzeCarried(first, segment.with, after, final, returning, constants)
 	}
+	if err := refuseOptionalAfterWith(segments, after); err != nil {
+		return nil, err
+	}
+	if carriesValues(segment.with) {
+		return analyzeCarried(first, segment.with, after, final, returning, constants)
+	}
 	name, binding, err := analyzeStageWith(segment.with, first)
 	if err != nil {
 		return nil, err
@@ -179,7 +187,8 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 }
 
 // refuseOptionalAfterWith refuses an OPTIONAL MATCH that comes right after a
-// WITH that follows a MATCH. Each stage is read on its own, so without this
+// WITH that follows a MATCH, unless that is the first WITH and it passes nodes
+// on (see analyzeCarried). Each stage is read on its own, so without this
 // the clause would be reported as the start of the query, which it is not.
 func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_ReadingClauseContext) error {
 	stages := make([][]parsing.IOC_ReadingClauseContext, 0, len(segments)+1)
@@ -193,9 +202,8 @@ func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_Readin
 		}
 		if match := stage[0].OC_Match(); matched && match != nil && match.OPTIONAL() != nil {
 			return unsupportedf(match, "an OPTIONAL MATCH right after a WITH",
-				"write MATCH if rows without a match may be dropped; to keep them, write the OPTIONAL MATCH "+
-					"before the WITH and count distinct nodes there, as in MATCH (a)-[:R]->(b) "+
-					"OPTIONAL MATCH (a)-[:S]->(c) WITH a, count(DISTINCT b) AS bs, count(DISTINCT c) AS cs")
+				"it may follow only the first WITH, which has to pass on the node it attaches to, as in "+
+					"MATCH (a)-[:R]->(b) WITH a, count(b) AS bs OPTIONAL MATCH (a)-[:S]->(c)")
 		}
 		matched = true
 	}
@@ -264,16 +272,6 @@ func analyzeStageWith(with parsing.IOC_WithContext, stage *Query) (string, *name
 	items := body.OC_ProjectionItems()
 	all := items.AllOC_ProjectionItem()
 	shape := func(at parsing.IOC_ProjectionItemsContext) error {
-		if returnsAggregate(at) {
-			// Totals with another object type's values beside them, such as
-			// each material's rejected quantity with its name, are one MATCH
-			// over both joined on their shared value, not a WITH and a MATCH.
-			return unsupportedf(at, "an aggregate in a WITH before MATCH",
-				"to show another object type's values beside totals, match both in one MATCH and "+
-					"aggregate in RETURN, as in MATCH (i:Inspection), (m:Material) WHERE i.material_code = m.code "+
-					"RETURN m.name AS name, sum(i.qty) AS total; to aggregate further from a node, pass the node on, "+
-					"as in WITH n, count(*) AS total MATCH (n)-[:R]->(x)")
-		}
 		return unsupportedf(at, "this WITH before MATCH",
 			"pass one property to the next MATCH, as in WITH DISTINCT n.code AS code, "+
 				"or a collected list, as in WITH collect(n.code) AS codes")
@@ -331,8 +329,10 @@ type nameBinding struct {
 	used     bool
 	// label is set for a node a carried stage passed on, which the next
 	// MATCH may write without its label; carried for a value it named.
-	label   string
-	carried bool
+	// nullable says an OPTIONAL MATCH found that node, so it may be missing.
+	label    string
+	nullable bool
+	carried  bool
 	// equal is the property the name was compared equal to, which RETURN
 	// reads when it names the WITH's value.
 	equal *PropertyRef
@@ -383,13 +383,22 @@ func (s nameScope) resolveTerm(predicate Predicate, top bool) (Predicate, error)
 		if node.Right.Name == nil {
 			return node, nil
 		}
-		if binding, known := s[node.Right.Name.Name]; known && binding.constant != nil {
+		binding, known := s[node.Right.Name.Name]
+		if known && binding.constant != nil {
 			if binding.constant.list {
 				return nil, unsupportedAt(node.Right.Name.Pos, "comparing with a list",
 					"test membership instead, as in n.property IN %s", node.Right.Name.Name)
 			}
 			node.Right = binding.constant.value
 			return node, nil
+		}
+		if known && binding.carried {
+			// The stage's row is joined before WHERE and every ON are tested,
+			// so its values can be compared with anywhere.
+			return ExpressionComparison{
+				Left: node.Left, Operator: node.Operator,
+				Right: CarriedValue{Name: node.Right.Name.Name, Pos: node.Right.Name.Pos}, Pos: node.Pos,
+			}, nil
 		}
 		return s.semiJoin(*node.Right.Name, node.Left, node.Operator == "=", false, top, node.Pos)
 	case Membership:
@@ -453,8 +462,8 @@ func (s nameScope) semiJoin(name NameRef, outer PropertyRef, equality, membershi
 	case !known || binding.label != "":
 		return nil, unsupportedAt(name.Pos, "referring to a node as a value", "use %s.property", name.Name)
 	case binding.carried:
-		return nil, unsupportedAt(name.Pos, "a carried value in the next MATCH's conditions",
-			"test %s in the WHERE of the WITH that named it, or compute with it in RETURN", name.Name)
+		return nil, unsupportedAt(name.Pos, "IN over a single value",
+			"compare with it instead, as in n.property = %s", name.Name)
 	case !top:
 		return nil, unsupportedAt(name.Pos, "using a WITH's value under OR or NOT",
 			"compare with %s as a condition of its own, joined by AND", name.Name)

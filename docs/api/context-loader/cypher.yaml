@@ -62,7 +62,8 @@ paths:
         - **OPTIONAL MATCH**：写一条关系，把一个新节点挂到前面子句已经找到的节点上。
           匹配不到时该行保留，新节点的列为 NULL，所以 `count(可选侧的属性)` 得 0 而不是整行
           消失（`count(*)` 仍然算 1 行）——按邻居数排序又不丢零度邻居，用的就是这一点。
-          它自带的 `WHERE` 与内联属性决定这条关系匹配到什么，不决定哪些行留下。
+          它自带的 `WHERE` 与内联属性决定这条关系匹配到什么，不决定哪些行留下；条件也可以写前面已找到的节点，
+          不满足时该行仍保留、新节点为 null。
           限制：首个子句必须是 `MATCH`；一条 `OPTIONAL MATCH` 只能写一条关系、只能引入一个
           新节点（两端都已匹配或两端都是新节点都会被拒）；它引入的节点不能被后面的 `MATCH`
           或查询的 `WHERE` 再要求，否则留下来的行会被重新删掉，这类查询一律拒绝而不是照做。
@@ -113,7 +114,7 @@ paths:
           `toInteger(x)`（向零截断）、`toFloat(x)`、`toUpper(s)`、`toLower(s)`、`toString(x)`，能写在 CASE 能写的地方。
           `round` / `abs` / `toInteger` / `toFloat` 只接受数字，`toUpper` / `toLower` 只接受字符串，类型不对返回 400。
           数值列（含 DECIMAL 及对它的 `sum()`）以 JSON 数字返回并保留精确十进制位，文本列保持字符串。客户端应使用精确数值解码，避免 IEEE 754 舍入。
-          这类查询总走 SQL 路径。
+          数据集和索引上只能用 `toUpper` / `toLower` / `toString`，用在字符串属性上（`toString` 也可用在整数上）。
         - **ORDER BY / SKIP / LIMIT**：ORDER BY 可用属性、返回列名或聚合。结果被聚合
           或 DISTINCT 折叠后，只能按返回的值排序。SKIP、LIMIT 可写整数或参数（`SKIP $from LIMIT $size`），
           参数值须为非负整数，LIMIT 同样不能超过 10000。
@@ -132,7 +133,7 @@ paths:
           `size(s)`，即收集到的个数（如 `WHERE size(s) = 3`）。RETURN 取 WITH 的名字、传下来节点的属性或由它们算出的值；
           不聚合的 WITH 之后可以再写 `count(*)`；聚合的 WITH 之后，RETURN 也可以只写聚合（如 `RETURN count(*) AS n`、
           `max(n)`），对分组再统计，返回一行。以下仍拒绝：第二个 WITH 之后再写 MATCH、第二段 MATCH 之后再接 WITH（比较两个列表除外）、`WITH DISTINCT`、`WITH *`、WITH 上的
-          ORDER BY / SKIP / LIMIT、WITH 的 WHERE 里写 IN / 字符串谓词、第一个之后的 WITH 再聚合。
+          ORDER BY / SKIP / LIMIT、第二个 WITH 或只传值的 WITH 之后直接写 OPTIONAL MATCH、第一个之后的 WITH 再聚合。
         - **开头定义常量**：查询可以用只含字面量、字面量列表或参数的 WITH 开头，如
           `WITH ['382-000005', 'P61-000351'] AS products MATCH (p:产品) WHERE p.material_number IN products …`，
           后面 MATCH 的条件按名字使用这些值。
@@ -144,14 +145,17 @@ paths:
         - **把节点传给下一个 MATCH**：`WITH p, count(g) AS total WHERE total >= 10
           MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total`。WITH 传下来的每一行按主键和下一段
           匹配到的行连接，下一段里节点可不写标签；`total` 可在 RETURN / ORDER BY 中使用和计算，用在含聚合的表达式里
-          时要同时单独返回；不能写在下一段的 WHERE 里。每个传下来的节点都要在下一段用到，下一段不能是 OPTIONAL MATCH，
-          之后不能再接 WITH。任何 WITH 之后，RETURN 都可以直接返回传下来的节点。这类查询总走 SQL 路径。
+          时要同时单独返回；下一段的 WHERE 里可以拿属性和它比较（`g2.x > total`，不能对它做算术或写 `IN`）。
+          每个传下来的节点都要在下一段用到；下一段可以是 OPTIONAL MATCH，没匹配到的节点也保留（传下来的节点本身来自
+          OPTIONAL MATCH 时除外）；之后不能再接 WITH。也可以只传值：`MATCH (o:订单) WITH avg(o.amount) AS mean
+          MATCH (p:订单) WHERE p.amount > mean RETURN p.id`；同时传分组键时，下一段要用相等条件对应（`p.region = region`）。
+         任何 WITH 之后，RETURN 都可以直接返回传下来的节点。这类查询总走 SQL 路径。
 
         对象类和关系类可以绑定基于同一 Catalog 内物理 SQL 表的已保存 query 或 composite 逻辑视图。SQL 执行路径直接读取源库，无需本地索引。
 
         **数据集和索引**：对象类绑定数据集或索引（不是 SQL 数据源），或一条查询跨多个数据源时，改为通过资源数据接口
-        逐表读取再关联，只支持基础写法；CASE、coalesce、标量函数、对分组再统计、比较两个列表、把节点传给下一个 MATCH、
-        collect 会返回 400，读取量过大或超时也返回 400；返回节点、关系和虚拟边与 SQL 数据源上相同；UNION 也可用，每段各自读取。
+        逐表读取再关联，只支持基础写法；CASE、coalesce、`toUpper` / `toLower` / `toString` 以外的标量函数、对分组再统计、比较两个列表、把节点或多个值传给下一个 MATCH、
+        collect 会返回 400，读取量过大（报错写出对象类）或超时也返回 400；返回节点、关系和虚拟边与 SQL 数据源上相同；UNION 也可用，每段各自读取。
         经关联表连接两端的关系（知识库构建的网络里常见）可以写在 MATCH 里，写在 OPTIONAL MATCH 里返回 400 并点名该关系类。
         数据源可以让字段只能返回、不能过滤（`search_schema` / `get_object_types` 里标 `filterable: false`，
         JSON 字段默认如此）：可以返回它，但在 WHERE 或内联属性里按它过滤会在读数据前返回 400 `Unsupported` 并点名该属性。

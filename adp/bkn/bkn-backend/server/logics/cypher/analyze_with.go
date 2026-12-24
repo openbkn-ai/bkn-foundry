@@ -619,8 +619,10 @@ func (w withScope) comparison(ctx parsing.IOC_ComparisonExpressionContext) (Pred
 	partials := ctx.AllOC_PartialComparisonExpression()
 	left := ctx.OC_StringListNullPredicateExpression()
 	if len(left.AllOC_StringPredicateExpression())+len(left.AllOC_ListPredicateExpression()) > 0 {
-		return nil, unsupportedf(ctx, "IN, STARTS WITH, ENDS WITH and CONTAINS in the WHERE of a WITH",
-			"write such conditions on the MATCH")
+		if len(partials) > 0 {
+			return nil, unsupportedf(ctx, "comparing a condition", "compare values")
+		}
+		return w.stringOrListPredicate(left)
 	}
 	nulls := left.AllOC_NullPredicateExpression()
 	switch {
@@ -685,6 +687,70 @@ func (w withScope) comparison(ctx parsing.IOC_ComparisonExpressionContext) (Pred
 			"a condition has to read a property or an aggregate to say anything about the rows")
 	}
 	return ExpressionComparison{Left: leftValue, Operator: operator, Right: rightValue, Pos: positionOf(ctx)}, nil
+}
+
+// stringOrListPredicate reads STARTS WITH, ENDS WITH, CONTAINS or IN over what
+// the WITH passed on.
+func (w withScope) stringOrListPredicate(ctx parsing.IOC_StringListNullPredicateExpressionContext) (Predicate, error) {
+	matches, lists := ctx.AllOC_StringPredicateExpression(), ctx.AllOC_ListPredicateExpression()
+	if len(matches)+len(lists)+len(ctx.AllOC_NullPredicateExpression()) > 1 {
+		return nil, unsupportedf(ctx, "combining string predicates, IN and IS NULL in one term",
+			"write them as separate terms joined by AND")
+	}
+	subject, err := w.value(ctx.OC_AddOrSubtractExpression())
+	if err != nil {
+		return nil, err
+	}
+	property, isProperty := subject.(PropertyRef)
+	if !isProperty && len(expressionProperties(subject)) == 0 && !containsAggregate(subject) {
+		return nil, unsupportedf(ctx, "a condition over constants",
+			"a condition has to read a property or an aggregate to say anything about the rows")
+	}
+
+	if len(matches) == 1 {
+		operator := stringMatchOperator(matches[0])
+		function, isFunction := subject.(ScalarFunction)
+		if !isProperty && (!isFunction || !stringFunctions[function.Name]) {
+			return nil, unsupportedf(ctx, "this predicate",
+				"%s applies to a property the WITH passed on, or to toUpper, toLower or toString of a value", operator)
+		}
+		value, err := analyzeMatchedString(matches[0], operator)
+		if err != nil {
+			return nil, err
+		}
+		if isProperty {
+			return StringMatch{Property: property, Operator: operator, Value: value, Pos: positionOf(ctx)}, nil
+		}
+		return ExpressionStringMatch{Left: function, Operator: operator, Value: value, Pos: positionOf(ctx)}, nil
+	}
+
+	values, listParameter, err := analyzeListOperands(lists[0].OC_AddOrSubtractExpression())
+	if err != nil {
+		return nil, err
+	}
+	if isProperty {
+		return Membership{Property: property, Values: values, ListParameter: listParameter, Pos: positionOf(ctx)}, nil
+	}
+	if listParameter != nil {
+		return nil, unsupportedf(lists[0], "a list parameter against a computed value",
+			"write the values as a list, as in n IN [1, 2] or n IN [$a, $b]")
+	}
+	if len(values) == 0 {
+		return NeverMatches{Pos: positionOf(ctx)}, nil
+	}
+	// An aggregate or a computed value has no column to test a list against,
+	// so it is compared with each value.
+	equals := make([]Predicate, 0, len(values))
+	for _, value := range values {
+		var right Expression
+		if value.Parameter != nil {
+			right = *value.Parameter
+		} else {
+			right = *value.Literal
+		}
+		equals = append(equals, ExpressionComparison{Left: subject, Operator: "=", Right: right, Pos: positionOf(ctx)})
+	}
+	return combine("OR", equals, positionOf(ctx)), nil
 }
 
 // value reads one side of a comparison in a WITH's WHERE.

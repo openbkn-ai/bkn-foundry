@@ -74,15 +74,15 @@ type Query struct {
 	// fields are then empty; see analyzeIntersection.
 	Intersection *Intersection
 
-	// Carried, when set, is a first stage whose WITH passes nodes on to the
-	// MATCH that follows; see analyzeCarried.
+	// Carried, when set, is a first stage whose WITH passes nodes or values on
+	// to the MATCH that follows; see analyzeCarried.
 	Carried *CarriedStage
 	// Union, when set, is the whole query: queries of their own whose rows
 	// are put together. Every other field is then empty; see Analyze.
 	Union *Union
 }
 
-// CarriedStage is the stage before a WITH that passes nodes on, as in
+// CarriedStage is the stage before a WITH that passes nodes or values on, as in
 //
 //	MATCH (p)<-[:R]-(g) WITH p, count(g) AS total
 //	MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total
@@ -90,7 +90,7 @@ type Query struct {
 // Stage is that stage with its WITH folded in: grouped as the WITH grouped,
 // filtered by its WHERE, and returning the values it named (Values, in
 // order). Nodes are the nodes it passes on, which the outer pattern reuses
-// and joins on by primary key.
+// and joins on by primary key; there may be none.
 type CarriedStage struct {
 	Stage  *Query
 	Nodes  []string

@@ -6,6 +6,8 @@
 package cypher
 
 import (
+	"strings"
+
 	"github.com/antlr4-go/antlr/v4"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/cypher/parsing"
@@ -24,8 +26,24 @@ func carriesNodes(with parsing.IOC_WithContext, stage *Query) bool {
 	return false
 }
 
-// analyzeCarried reads a stage whose WITH passes nodes on, and the MATCH and
-// RETURN after it:
+// carriesValues reports whether a WITH that passes no node on names more than
+// one property's values, which only a carried stage can hold. One property, or
+// a list collected from one, is the source of a semi-join instead.
+func carriesValues(with parsing.IOC_WithContext) bool {
+	items := with.OC_ProjectionBody().OC_ProjectionItems()
+	all := items.AllOC_ProjectionItem()
+	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") {
+		return false
+	}
+	if len(all) > 1 {
+		return true
+	}
+	_, collects, _ := analyzeCollectedCount(all[0].OC_Expression())
+	return !collects && returnsAggregate(items)
+}
+
+// analyzeCarried reads a stage whose WITH passes nodes or values on, and the
+// MATCH and RETURN after it:
 //
 //	MATCH (p:players)<-[:R]-(g:goals) WITH p, count(g) AS total
 //	MATCH (p)<-[:R]-(g2:goals)-[:S]->(t:teams)
@@ -34,8 +52,11 @@ func carriesNodes(with parsing.IOC_WithContext, stage *Query) bool {
 // The stage folds its WITH in as a query of its own does, and each of its rows
 // joins the rows of the next MATCH that share its nodes, which is what Cypher
 // does with the rows a WITH passes on. The nodes keep their labels in the next
-// MATCH, and the values the WITH named may be returned, sorted by and computed
-// with there.
+// MATCH, and the values the WITH named may be returned, sorted by, computed
+// and compared with there. A WITH that passes only values on joins each of its
+// rows to every row of the next MATCH, and the conditions there choose which
+// belong together. An OPTIONAL MATCH after the WITH keeps each of its rows, as it
+// does after a MATCH.
 func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.IOC_ReadingClauseContext,
 	at antlr.ParserRuleContext, returning parsing.IOC_ReturnContext, constants nameScope) (*Query, error) {
 	// DISTINCT, ORDER BY and LIMIT change which rows the next MATCH meets,
@@ -45,23 +66,23 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 	if body.DISTINCT() != nil {
 		// Dropping DISTINCT alone would pass each node on once per row it
 		// matched, and multiply what the next MATCH counts.
-		return nil, unsupportedf(body, "WITH DISTINCT before a MATCH that a node is passed on to",
-			"aggregate in the WITH instead, as in WITH p, count(*) AS n, which passes each node on once")
+		return nil, unsupportedf(body, "WITH DISTINCT before a MATCH that several values or a node are passed on to",
+			"aggregate in the WITH instead, as in WITH p, count(*) AS n, which passes each p on once")
 	}
 	if body.OC_Skip() != nil || body.OC_Limit() != nil {
-		return nil, unsupportedf(body, "SKIP or LIMIT on a WITH that passes nodes on",
+		return nil, unsupportedf(body, "SKIP or LIMIT on a WITH before MATCH",
 			"the next MATCH would meet only some of the rows; filter them with the WITH's WHERE instead")
 	}
 	if body.OC_Order() != nil {
-		return nil, unsupportedf(body, "ORDER BY on a WITH that passes nodes on", "sort in RETURN instead")
+		return nil, unsupportedf(body, "ORDER BY on a WITH before MATCH", "sort in RETURN instead")
 	}
 	scope, err := analyzeWith(stage, with)
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{}
+	passed := map[string]NodeRef{}
 	for _, node := range stage.Pattern.Nodes {
-		labels[node.Variable] = node.Label
+		passed[node.Variable] = node
 	}
 	carried := &CarriedStage{Stage: stage}
 	next := nameScope{}
@@ -86,9 +107,9 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 					"pass it on under its own name, as in WITH %s", entry.node)
 			}
 			carried.Nodes = append(carried.Nodes, entry.node)
-			next[alias] = &nameBinding{label: labels[entry.node]}
+			next[alias] = &nameBinding{label: passed[entry.node].Label, nullable: passed[entry.node].Optional}
 		case entry.collected != nil:
-			return nil, unsupportedf(item, "a collected list passed on with nodes",
+			return nil, unsupportedf(item, "a collected list passed on beside other values",
 				"count in the WITH instead, as in count(DISTINCT x.p) AS %s", alias)
 		default:
 			projection := *entry.projection
@@ -105,12 +126,6 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 		return nil, err
 	}
 	used := patternVariables(query)
-	for _, node := range query.Pattern.Nodes {
-		if node.Optional {
-			return nil, unsupportedAt(node.Pos, "OPTIONAL MATCH after a WITH that passes nodes on",
-				"write MATCH; a node the next MATCH does not find drops its row")
-		}
-	}
 	for _, node := range carried.Nodes {
 		if !used[node] {
 			return nil, unsupportedf(with, "a node a WITH passes on and the next MATCH leaves out",

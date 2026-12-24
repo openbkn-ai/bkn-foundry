@@ -124,6 +124,8 @@ ORDER BY goals, team LIMIT 5
 - 一个 OPTIONAL MATCH 只写一条关系，只引入一个新节点，挂在前面已经找到的节点上；
 - 它引入的节点，不能再被后面的 MATCH 或查询的 WHERE 要求，否则保留下来的行又会被删掉。
 
+它的 WHERE 决定匹配到什么，不决定哪些行留下。条件也可以写前面已经找到的节点，例如 `OPTIONAL MATCH (t)<-[:rel_goals_team]-(g:goals) WHERE t.region_name = 'Europe'`：不满足条件的 `t` 仍然保留，只是 `g` 为 null。要去掉这些行，把条件写在前面 MATCH 的 WHERE 里。
+
 关系写多个关系类时（`OPTIONAL MATCH (t)<-[:rel_matches_home_team|rel_matches_away_team]-(m:matches)`），只要有一个关系类匹配上，就不会多出空值行；一个都没匹配上，才保留一行、可选侧为 null。这时新节点的对象类要有主键。
 
 ---
@@ -330,7 +332,7 @@ RETURN size([x IN codes1 WHERE x IN codes2]) AS common, size(codes1) AS n1, size
 - 第二段 MATCH 什么都没匹配到时，结果没有行；第一段没匹配到时，返回一行，第一个列表的大小和共有元素个数都是 0。
 - 不能直接返回列表本身。要列出共有的值，用上面「比较两组对象」的共享节点写法。
 
-### 4. 把节点传给下一段 MATCH
+### 4. 把节点或值传给下一段 MATCH
 
 WITH 把节点和为它算出的值传下去，下一段 MATCH 从这些节点接着走，可以在第二层再聚合：
 
@@ -344,11 +346,26 @@ ORDER BY total DESC, name, team
 
 - 下一段 MATCH 里，传下来的节点可以不写标签（`(p)`），按主键和上一段对应起来。WITH 传下来的每一行都会和下一段匹配到的行连接，下一段没匹配到的节点不出现在结果里。
 - WITH 里命名的值（如 `total`）可以在 RETURN 和 ORDER BY 里使用和计算，例如 `count(g2) * 1.0 / total AS share`。查询含聚合时，在表达式或 ORDER BY 里用到它，都要把它也作为单独一列返回（`RETURN …, total, count(g2) * 1.0 / total AS share`），这样它才是分组键。
-- 这些值不能写在下一段 MATCH 的 WHERE 里；对它们的条件写在 WITH 自己的 WHERE 里。
+- 下一段 MATCH 的 WHERE 里可以拿属性和这些值比较，如 `g2.minute_regulation > total`，也可以放在 OR、NOT 下面。值要单独写在比较的一侧，不能参与算术，也不能写 `IN total`；要用算出来的值，先在 WITH 里算好再传。只涉及这些值本身的条件写在 WITH 自己的 WHERE 里。
 - 传下来的每个节点都必须在下一段 MATCH 里用到；节点不能改名（`WITH p AS q`），也不能和 `collect` 列表一起传。
-- 下一段不能是 OPTIONAL MATCH，之后也不能再接 WITH；传节点的 WITH 不能写 DISTINCT、ORDER BY、SKIP 或 LIMIT。
+- 下一段可以是 OPTIONAL MATCH，没匹配到的节点也保留。传下来的节点如果本身来自 OPTIONAL MATCH（可能为 null），后面不能再接 OPTIONAL MATCH。
+- 第二段 MATCH 之后不能再接 WITH；传节点的 WITH 不能写 DISTINCT、ORDER BY、SKIP 或 LIMIT。
 - WITH 不聚合时（`WITH p`），每个节点按第一段匹配到的行数重复传下去，下一段的计数会跟着成倍增加；要每个节点只传一次，就在 WITH 里聚合，例如 `WITH p, count(*) AS n`。
 - RETURN 可以返回下一段的节点和传下来的节点，画成带数值的虚拟边：`RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, count(g2) AS n, total`。
+
+WITH 也可以只传值、不传节点，例如和总体平均比较：
+
+```cypher
+MATCH (o:Order)
+WITH avg(o.amount) AS mean
+MATCH (o2:Order) WHERE o2.amount > mean
+RETURN o2.order_no AS order_no, o2.amount AS amount, mean
+```
+
+- 只传聚合时，前一段是一行，下一段的每一行都带上它。
+- 同时传分组键时（`WITH o.region AS region, avg(o.amount) AS mean`），前一段有多行，下一段要用相等条件对应起来（`WHERE o2.region = region AND o2.amount > mean`）。两边都没有条件、又没有对应起来时，查询会被拒，因为结果是两两组合。
+- 只传值时，下一段必须是 MATCH，不能直接是 OPTIONAL MATCH。
+- 只传一个属性或一个 `collect` 列表时，是上面第 2 种用法，按那里的规则。
 
 ### 开头定义常量
 
@@ -360,7 +377,7 @@ ORDER BY total DESC, name, team
 - 第二段 MATCH 之后再接 WITH（比较两个列表除外）；
 - `WITH DISTINCT`（半连接除外）、`WITH *`；
 - WITH 上的 ORDER BY、SKIP、LIMIT；
-- WITH 的 WHERE 里写 IN 或字符串匹配；
+- 只传值的 WITH 之后，或第二个 WITH 之后，直接写 OPTIONAL MATCH；
 - 第一个之后的 WITH 再聚合。
 
 ---
@@ -439,14 +456,15 @@ RETURN h AS source, '主场结果' AS relationType,
 | WHERE 条件（比较、IN、字符串匹配、IS NULL、算术） | 支持 |
 | RETURN 属性、聚合（count、sum、avg、min、max）、ORDER BY / SKIP / LIMIT | 支持 |
 | WITH 先聚合再过滤、按上一段的值过滤（半连接） | 支持 |
-| CASE、coalesce、round 等标量函数 | 不支持 |
-| 对分组再统计、比较两个列表、把节点传给下一个 MATCH | 不支持 |
+| `toUpper`、`toLower`、`toString`，用在字符串属性上（`toString` 也可用在整数上） | 支持 |
+| CASE、coalesce、round 等其他标量函数 | 不支持 |
+| 对分组再统计、比较两个列表、把节点或多个值传给下一个 MATCH | 不支持 |
 | 返回节点、关系和虚拟边 | 支持，和 SQL 数据源上一样画图 |
 | `collect` | 不支持 |
 
 - 用到不支持的写法时返回 400，说明哪些写法不能用。explain 只做编译，看不出对象类存放在哪里，所以这类拒绝要到执行时才会出现。
 - 数据源可以让一个字段只能返回、不能过滤，比如知识库里的 JSON 字段，对象类详情和 search_schema 里标为 `filterable: false`。在 WHERE、内联属性或 OPTIONAL MATCH 的条件里按它过滤，只要条件只涉及这一个节点，不论怎么写（`=`、`IN`、`STARTS WITH`、`ENDS WITH`、日期、算术，或与同一节点的另一属性比较），都会返回 400 `Unsupported` 并指出属性名，查询不会读数据；同时涉及另一个节点的条件（如 `a.amount < b.amount`）在两边读出后于本地判断，不会报错。返回它、按其他属性过滤都不受影响，需要比对它的值时先取回再比对。关系类的关联键不能过滤时（API 资源上常见），不会报错：关系另一端的数据按它自己的条件整表读出，再在本地按键关联，读的数据会更多。
-- 数据要逐表读出再关联，比 SQL 慢；要读的数据超过上限或超时会返回 400 `ReadBudgetExceeded`，请加条件缩小范围。
+- 数据要逐表读出再关联，比 SQL 慢；要读的数据超过上限或超时会返回 400 `ReadBudgetExceeded`。超过上限时，报错会写出是哪个对象类，给它加条件缩小范围。
 - HTTP API 资源按它的分页规则分页读取，每页不超过单页上限，没有分页规则的一次读完。API 不按要求排序，所以带 ORDER BY 时会先读出全部符合条件的数据（同样受上面的上限约束）再在本地排序；只写 LIMIT、不写 ORDER BY 时，读够 SKIP + LIMIT 行就停。能查询某个资源的数据、但没有查看其定义的权限（`view_detail`）时，无法判断它是不是 API 资源，带 ORDER BY 也按同样方式读全后在本地排序。
 - 这里只有关系类能按键关联。两个节点只靠 `a.code = b.code` 这类相等条件连起来时，两边会先全部读出、两两组合，再按条件过滤，很容易超过上限；能用关系类就用关系类。explain 不会对这种情况给出提醒。
 

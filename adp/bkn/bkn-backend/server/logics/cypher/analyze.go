@@ -9,6 +9,7 @@ package cypher
 import (
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -143,7 +144,7 @@ func analyzeReading(reading []parsing.IOC_ReadingClauseContext, at antlr.ParserR
 	builder := newPatternBuilder()
 	for name, binding := range scope {
 		if binding.label != "" {
-			builder.carried[name] = binding.label
+			builder.carried[name] = binding
 		}
 	}
 	var inline []Predicate
@@ -161,6 +162,9 @@ func analyzeReading(reading []parsing.IOC_ReadingClauseContext, at antlr.ParserR
 			return nil, unsupported(clause, "procedure calls")
 		}
 		if match.OPTIONAL() != nil {
+			if err := builder.addCarriedNodes(match); err != nil {
+				return nil, err
+			}
 			if err := builder.addOptionalMatch(match); err != nil {
 				return nil, err
 			}
@@ -291,13 +295,13 @@ type patternBuilder struct {
 	// variable is one node wherever it is written, which is what makes several
 	// MATCH clauses one shape.
 	clause int
-	// carried labels the nodes a carried stage passed on, which a MATCH may
+	// carried holds the nodes a carried stage passed on, which a MATCH may
 	// name without writing their label again.
-	carried map[string]string
+	carried map[string]*nameBinding
 }
 
 func newPatternBuilder() *patternBuilder {
-	return &patternBuilder{nodeOf: map[string]int{}, carried: map[string]string{}}
+	return &patternBuilder{nodeOf: map[string]int{}, carried: map[string]*nameBinding{}}
 }
 
 // addPattern reads one MATCH's worth of comma-separated paths. Everything it
@@ -316,6 +320,34 @@ func (b *patternBuilder) addPattern(ctx parsing.IOC_PatternContext) error {
 		if err := b.addPath(element); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// addCarriedNodes puts the nodes a WITH passed on into the pattern before an
+// OPTIONAL MATCH reads it, as if a MATCH had named them again: they are found
+// already, and the clause may only attach something to them. One the stage may
+// have left null is refused, since matching it again would drop the row that
+// the OPTIONAL MATCH has to keep.
+func (b *patternBuilder) addCarriedNodes(match parsing.IOC_MatchContext) error {
+	names := make([]string, 0, len(b.carried))
+	for name := range b.carried {
+		if _, named := b.nodeOf[name]; !named {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if b.carried[name].nullable {
+			return unsupportedf(match, "an OPTIONAL MATCH after a WITH that passes on a node that may be missing",
+				"%s comes from an OPTIONAL MATCH itself; name it in a MATCH after the WITH to drop the rows without one, "+
+					"or write both OPTIONAL MATCH clauses before the WITH", name)
+		}
+		b.nodeOf[name] = len(b.pattern.Nodes)
+		b.pattern.Nodes = append(b.pattern.Nodes, NodeRef{Variable: name, Label: b.carried[name].label, Pos: positionOf(match)})
+	}
+	if len(names) > 0 {
+		b.clause++
 	}
 	return nil
 }
@@ -385,40 +417,25 @@ func (b *patternBuilder) addOptionalMatch(match parsing.IOC_MatchContext) error 
 		}
 		edge.Conditions = append(edge.Conditions, written)
 	}
-	return b.refuseConditionsThatFilterNothing(match, edge, b.pattern.Nodes[node])
+	return refuseConstantConditions(edge)
 }
 
-// refuseConditionsThatFilterNothing turns away a condition written inside an
-// OPTIONAL MATCH that names nothing the clause introduces.
+// refuseConstantConditions turns away a condition written inside an OPTIONAL
+// MATCH that reads no property at all.
 //
 // openCypher scopes a WHERE to the clause it is written on, so one written
 // here decides what the optional match looks for and never which rows come
-// back. An author who writes `MATCH (s)-->(t) OPTIONAL MATCH (t)<--(x) WHERE
-// s.id = $doc` reads it as a filter on s and gets every s instead -- the
-// statement runs, returns far too much, and says nothing about it. That is a
-// wrong answer rather than a slow one, and the shape is common enough that it
-// is refused with the fix in the message rather than compiled faithfully.
-func (b *patternBuilder) refuseConditionsThatFilterNothing(match parsing.IOC_MatchContext,
-	edge *EdgeRef, node NodeRef) error {
+// back. That holds for a condition on an earlier node too: in `MATCH (s)
+// OPTIONAL MATCH (s)<--(x) WHERE s.kind = 'a'` every s comes back, and x is
+// looked for beside those of kind a only.
+func refuseConstantConditions(edge *EdgeRef) error {
 	for _, condition := range edge.Conditions {
-		named := false
-		for _, ref := range predicateProperties(condition) {
-			if node.Variable != "" && ref.Variable == node.Variable {
-				named = true
-				break
-			}
-		}
-		if named {
+		if len(predicateProperties(condition)) > 0 {
 			continue
 		}
-		subject := "the node it introduces"
-		if node.Variable != "" && !node.Anonymous {
-			subject = fmt.Sprintf("%q", node.Variable)
-		}
 		return unsupportedAt(condition.predicatePosition(),
-			"a condition in an OPTIONAL MATCH that names nothing it introduces",
-			"a condition written here decides whether %s is looked for, never which rows come back; "+
-				"write it on the MATCH it is meant to filter", subject)
+			"a condition in an OPTIONAL MATCH that reads no property",
+			"compare a property of a node, as in WHERE n.property = 1")
 	}
 	return nil
 }
@@ -490,12 +507,12 @@ func (b *patternBuilder) addNode(ctx parsing.IOC_NodePatternContext, untypedNeig
 			return existing, nil
 		}
 	}
-	if label, carried := b.carried[node.Variable]; carried && node.Variable != "" && !node.Anonymous {
-		if node.Label != "" && node.Label != label {
+	if passed, carried := b.carried[node.Variable]; carried && node.Variable != "" && !node.Anonymous {
+		if node.Label != "" && node.Label != passed.label {
 			return 0, unsupportedf(ctx, "one variable with two labels",
-				"%q is already %q here", node.Variable, label)
+				"%q is already %q here", node.Variable, passed.label)
 		}
-		node.Label = label
+		node.Label = passed.label
 	}
 	if node.Label == "" && !untypedNeighbour {
 		// A first mention has to say what it is: without a label there is no
@@ -1821,46 +1838,60 @@ func analyzeStringMatch(ctx parsing.IOC_StringListNullPredicateExpressionContext
 			return nil, operand{}, err
 		}
 	}
-	predicate := predicates[0]
-	operator := Contains
-	switch {
-	case predicate.STARTS() != nil:
-		operator = StartsWith
-	case predicate.ENDS() != nil:
-		operator = EndsWith
-	}
+	operator := stringMatchOperator(predicates[0])
 	if computed == nil && subject.property == nil {
 		return nil, operand{}, unsupportedf(ctx, "this predicate",
 			"%s applies to variable.property, or to toUpper, toLower or toString of one", operator)
 	}
-	value, err := analyzeAddOrSubtractOperand(predicate.OC_AddOrSubtractExpression())
+	value, err := analyzeMatchedString(predicates[0], operator)
 	if err != nil {
 		return nil, operand{}, err
 	}
-	switch {
-	case value.parameter != nil:
-	case value.literal != nil && value.literal.Kind == LiteralString:
-	case value.literal != nil && value.literal.Kind == LiteralNull:
-		return nil, operand{}, unsupportedf(predicate, "matching against null",
-			"%s takes a string; write IS NULL or IS NOT NULL to test for null", operator)
-	case value.literal != nil:
-		return nil, operand{}, unsupportedf(predicate, string(operator)+" against a non-string value",
-			"%s takes a string literal or a parameter, got %s", operator, value.literal.describe())
-	default:
-		return nil, operand{}, unsupportedf(predicate, string(operator)+" against a property",
-			"%s takes a string literal or a parameter", operator)
-	}
 	if computed != nil {
 		return ExpressionStringMatch{
-			Left: computed, Operator: operator, Value: *value.operand(), Pos: positionOf(ctx),
+			Left: computed, Operator: operator, Value: value, Pos: positionOf(ctx),
 		}, operand{}, nil
 	}
 	return StringMatch{
 		Property: *subject.property,
 		Operator: operator,
-		Value:    *value.operand(),
+		Value:    value,
 		Pos:      positionOf(ctx),
 	}, operand{}, nil
+}
+
+func stringMatchOperator(predicate parsing.IOC_StringPredicateExpressionContext) StringMatchOperator {
+	switch {
+	case predicate.STARTS() != nil:
+		return StartsWith
+	case predicate.ENDS() != nil:
+		return EndsWith
+	default:
+		return Contains
+	}
+}
+
+// analyzeMatchedString reads the right side of a string predicate: a string
+// written in the query or a parameter.
+func analyzeMatchedString(predicate parsing.IOC_StringPredicateExpressionContext, operator StringMatchOperator) (Operand, error) {
+	value, err := analyzeAddOrSubtractOperand(predicate.OC_AddOrSubtractExpression())
+	if err != nil {
+		return Operand{}, err
+	}
+	switch {
+	case value.parameter != nil:
+	case value.literal != nil && value.literal.Kind == LiteralString:
+	case value.literal != nil && value.literal.Kind == LiteralNull:
+		return Operand{}, unsupportedf(predicate, "matching against null",
+			"%s takes a string; write IS NULL or IS NOT NULL to test for null", operator)
+	case value.literal != nil:
+		return Operand{}, unsupportedf(predicate, string(operator)+" against a non-string value",
+			"%s takes a string literal or a parameter, got %s", operator, value.literal.describe())
+	default:
+		return Operand{}, unsupportedf(predicate, string(operator)+" against a property",
+			"%s takes a string literal or a parameter", operator)
+	}
+	return *value.operand(), nil
 }
 
 // analyzeListOperands reads the right side of IN, which has to be a list

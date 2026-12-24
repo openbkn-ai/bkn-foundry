@@ -509,6 +509,9 @@ func TestAlternativesComposeWithOtherStages(t *testing.T) {
 			"RETURN t.code AS code, n, count(h) AS hosted",
 		"MATCH (t:teams)<-[:hosted_by]-(h:matches) WITH t, count(h) AS hosted MATCH (t)<-[:" + both + "]-(m:matches) " +
 			"RETURN t.code AS code, hosted, count(m) AS n",
+		// An aggregate passed on to a branched stage, compared with in each branch.
+		"MATCH (m:matches) WITH avg(m.goals) AS mean MATCH (x:matches)-[:" + both + "]->(t:teams) WHERE x.goals > mean " +
+			"RETURN x.id AS id, t.code AS code, mean",
 		// Values a branched stage collects, filtering the next MATCH.
 		"MATCH (m:matches)-[:" + both + "]->(t:teams {code: 'A'}) WITH DISTINCT m.year AS year " +
 			"MATCH (o:matches) WHERE o.year = year RETURN o.id AS id",

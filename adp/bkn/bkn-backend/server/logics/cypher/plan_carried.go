@@ -12,7 +12,8 @@ import (
 
 // PlanCarried is a carried stage: Stage selects, per row the WITH passed on,
 // the primary key of each node it passed on and the values it named. The
-// statement joins it to the tables of the outer pattern on Keys.
+// statement joins it to the tables of the outer pattern on Keys, or to every
+// row when only values were passed on and there are none.
 type PlanCarried struct {
 	Stage *Plan
 	Keys  []PlanCarriedKey
@@ -73,8 +74,9 @@ func (p *planner) planCarried(node *CarriedStage) error {
 	p.plan.Properties = append(p.plan.Properties, sub.Properties...)
 	p.plan.Carried = &PlanCarried{Stage: sub, Keys: keys}
 	p.plan.SQLOnly = true
-	p.carriedKinds = map[string]numberKind{}
+	p.carriedKinds, p.carriedTypes = map[string]numberKind{}, map[string]string{}
 	for _, column := range sub.Select {
+		p.carriedTypes[column.Alias] = p.carriedType(sub, column)
 		p.carriedKinds[column.Alias] = p.carriedKind(sub, column)
 	}
 	return nil
@@ -84,25 +86,17 @@ func (p *planner) planCarried(node *CarriedStage) error {
 // arithmetic after it needs to know.
 func (p *planner) carriedKind(sub *Plan, column PlanColumn) numberKind {
 	propertyKind := func(table int, property string) numberKind {
-		objectType := p.schema.objectTypesByID[sub.Tables[table].ObjectTypeID]
-		if objectType == nil {
+		lowered := strings.ToLower(p.stagePropertyType(sub, table, property))
+		switch {
+		case lowered == "":
 			return kindUnknown
+		case isIn(integerTypes, lowered):
+			return kindInteger
+		case isIn(floatTypes, lowered):
+			return kindFloat
+		default:
+			return kindNotNumber
 		}
-		for _, dp := range objectType.DataProperties {
-			if dp == nil || dp.Name != property || dp.Type == "" {
-				continue
-			}
-			lowered := strings.ToLower(dp.Type)
-			switch {
-			case isIn(integerTypes, lowered):
-				return kindInteger
-			case isIn(floatTypes, lowered):
-				return kindFloat
-			default:
-				return kindNotNumber
-			}
-		}
-		return kindUnknown
 	}
 	switch {
 	case column.Aggregate != nil && column.Aggregate.Function == "COUNT":
@@ -116,6 +110,56 @@ func (p *planner) carriedKind(sub *Plan, column PlanColumn) numberKind {
 	default:
 		return kindUnknown
 	}
+}
+
+// stagePropertyType is the declared type of a property a stage reads, or empty
+// when the model does not say.
+func (p *planner) stagePropertyType(sub *Plan, table int, property string) string {
+	objectType := p.schema.objectTypesByID[sub.Tables[table].ObjectTypeID]
+	if objectType == nil {
+		return ""
+	}
+	for _, dp := range objectType.DataProperties {
+		if dp != nil && dp.Name == property && dp.Type != "" {
+			return dp.Type
+		}
+	}
+	return ""
+}
+
+// carriedType is the declared type of a value the stage passed on unchanged: a
+// property, or the least or greatest of one. It is empty for a computed value.
+func (p *planner) carriedType(sub *Plan, column PlanColumn) string {
+	switch aggregate := column.Aggregate; {
+	case aggregate != nil && aggregate.Argument == nil && !aggregate.Star && aggregate.Property != "" &&
+		(aggregate.Function == "MIN" || aggregate.Function == "MAX"):
+		return p.stagePropertyType(sub, aggregate.Table, aggregate.Property)
+	case aggregate == nil && column.Expression == nil && column.Graph == nil && column.Property != "":
+		return p.stagePropertyType(sub, column.Table, column.Property)
+	default:
+		return ""
+	}
+}
+
+// refuseUnlikeCarried refuses comparing a property with a carried value of
+// another kind, as comparing two such properties is.
+func (p *planner) refuseUnlikeCarried(node ExpressionComparison) error {
+	property, isProperty := node.Left.(PropertyRef)
+	carried, isCarried := node.Right.(CarriedValue)
+	if !isProperty || !isCarried {
+		return nil
+	}
+	table, _, err := p.resolveProperty(property)
+	if err != nil {
+		return err
+	}
+	left, _ := p.dataPropertyType(table, property.Property)
+	right := p.carriedTypes[carried.Name]
+	if a, b := valueFamily(left), valueFamily(right); a != "" && b != "" && a != b {
+		return planErrorf(node.Pos, "comparing %s (%s) with %s (%s): the two are never equal or ordered",
+			property, left, carried.Name, right)
+	}
+	return nil
 }
 
 // ungroupedCarried lists the carried values a computed value reads outside

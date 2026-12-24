@@ -322,22 +322,14 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 		if value == nil {
 			return truthUnknown, nil
 		}
-		text, ok := value.(string)
-		if !ok {
-			text = fmt.Sprint(value)
+		return matchString(value, node.Operator, node.Value)
+
+	case PlanExpressionStringMatch:
+		value, err := evaluateExpression(node.Left, s)
+		if err != nil || value == nil {
+			return truthUnknown, err
 		}
-		switch node.Operator {
-		case StartsWith:
-			return truthOf(strings.HasPrefix(text, node.Value)), nil
-		case EndsWith:
-			return truthOf(strings.HasSuffix(text, node.Value)), nil
-		case Contains:
-			return truthOf(strings.Contains(text, node.Value)), nil
-		case LikePattern:
-			return truthOf(matchesLikePattern(text, node.Value)), nil
-		default:
-			return truthUnknown, fmt.Errorf("cannot evaluate a %q string predicate", node.Operator)
-		}
+		return matchString(value, node.Operator, node.Value)
 
 	case PlanColumnComparison:
 		leftKind := s.dates.column(node.LeftTable, node.LeftColumn)
@@ -383,6 +375,26 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 
 	default:
 		return truthUnknown, fmt.Errorf("cannot evaluate a %T condition", predicate)
+	}
+}
+
+// matchString tests a value that is not null against one string predicate.
+func matchString(value any, operator StringMatchOperator, wanted string) (truth, error) {
+	text, ok := value.(string)
+	if !ok {
+		text = fmt.Sprint(value)
+	}
+	switch operator {
+	case StartsWith:
+		return truthOf(strings.HasPrefix(text, wanted)), nil
+	case EndsWith:
+		return truthOf(strings.HasSuffix(text, wanted)), nil
+	case Contains:
+		return truthOf(strings.Contains(text, wanted)), nil
+	case LikePattern:
+		return truthOf(matchesLikePattern(text, wanted)), nil
+	default:
+		return truthUnknown, fmt.Errorf("cannot evaluate a %q string predicate", operator)
 	}
 }
 
@@ -539,6 +551,8 @@ func evaluateExpression(value PlanExpression, s scope) (any, error) {
 		return evaluateDateShift(node, s)
 	case PlanDateDiff:
 		return evaluateDateDiff(node, s)
+	case PlanScalarFunction:
+		return evaluateStringFunction(node, s)
 	case PlanConditionValue:
 		t, err := evaluatePredicate(node.Predicate, s)
 		if err != nil {

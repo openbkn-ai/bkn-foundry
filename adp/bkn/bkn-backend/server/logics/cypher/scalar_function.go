@@ -24,8 +24,9 @@ type ScalarFunction struct {
 
 func (f ScalarFunction) expressionPosition() Position { return f.Pos }
 
-// PlanScalarFunction is a ScalarFunction once its arguments are planned. It is
-// generated as SQL only, as CASE and coalesce are.
+// PlanScalarFunction is a ScalarFunction once its arguments are planned. The
+// string functions over a string property are evaluated in memory too; any
+// other is generated as SQL only, as CASE and coalesce are.
 type PlanScalarFunction struct {
 	Name      string
 	Arguments []PlanExpression
@@ -117,13 +118,17 @@ func analyzeStringFunction(sum parsing.IOC_AddOrSubtractExpressionContext) (Expr
 // function over numbers refuses a string and one over strings a number, rather
 // than letting the database convert one into the other as MySQL would.
 func (p *planner) planScalarFunction(node ScalarFunction) (PlanExpression, numberKind, error) {
-	p.plan.SQLOnly = true
 	written := scalarFunctions[node.Name].written
 	argument, kind, err := p.planResult(node.Arguments[0])
 	if err != nil {
 		return nil, kindUnknown, err
 	}
 	planned := PlanScalarFunction{Name: node.Name, Arguments: []PlanExpression{argument}}
+	if p.evaluatesString(planned, kind) {
+		p.plan.SQLPreferred = true
+	} else {
+		p.plan.SQLOnly = true
+	}
 	numeric := kind == kindInteger || kind == kindFloat || kind == kindNull
 	switch node.Name {
 	case "round", "abs", "tointeger", "tofloat":
@@ -161,6 +166,55 @@ func (p *planner) planScalarFunction(node ScalarFunction) (PlanExpression, numbe
 		return planned, kindFloat, nil
 	default:
 		return planned, kindNotNumber, nil
+	}
+}
+
+// evaluatesString reports whether the bind-join executor can compute a call and
+// give what the database would: one that gives a string, over a string property
+// or another such call. toString takes a whole number as well; how a fraction,
+// a date or a boolean is written differs between data sources.
+func (p *planner) evaluatesString(call PlanScalarFunction, over numberKind) bool {
+	if !stringFunctions[call.Name] {
+		return false
+	}
+	switch argument := call.Arguments[0].(type) {
+	case PlanValueColumn:
+		if call.Name == "tostring" && over == kindInteger {
+			return true
+		}
+		declared, known := p.dataPropertyType(argument.Table, argument.Property)
+		return known && valueFamily(declared) == "string"
+	case PlanScalarFunction:
+		return stringFunctions[argument.Name]
+	default:
+		return false
+	}
+}
+
+// evaluateStringFunction computes one of the string functions. Null gives null.
+func evaluateStringFunction(call PlanScalarFunction, s scope) (any, error) {
+	if !stringFunctions[call.Name] || len(call.Arguments) != 1 {
+		return nil, fmt.Errorf("cannot evaluate %s()", call.Name)
+	}
+	value, err := evaluateExpression(call.Arguments[0], s)
+	if err != nil || value == nil {
+		return nil, err
+	}
+	text, ok := value.(string)
+	if !ok {
+		if n, isNumber := asNumber(value); isNumber {
+			text = n.value().String()
+		} else {
+			text = fmt.Sprint(value)
+		}
+	}
+	switch call.Name {
+	case "toupper":
+		return strings.ToUpper(text), nil
+	case "tolower":
+		return strings.ToLower(text), nil
+	default:
+		return text, nil
 	}
 }
 
