@@ -238,8 +238,8 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
 		}
 	}
-	// 已打开的本地索引快照保存了首屏解析后的查询。
-	if !readsFromLocalIndex || cursor == nil || cursor.ReadSession == nil {
+	// 已打开的索引快照保存了首屏解析后的查询。
+	if cursor == nil || cursor.ReadSession == nil || (!readsFromLocalIndex && res.Category != interfaces.ResourceCategoryIndex) {
 		params, err = rds.prepareQueryParams(ctx, res, params, ignoreLocalIndex)
 		if err != nil {
 			return nil, err
@@ -473,6 +473,9 @@ func (rds *resourceDataService) prepareQueryParams(ctx context.Context, res *int
 	if params.FixedFilterCondCfg != nil {
 		if err := rds.resolveVectorConditions(ctx, res, params.FixedFilterCondCfg, ignoreLocalIndex); err != nil {
 			otellog.LogError(ctx, "Resolve stored view vector condition failed", err)
+			if _, invalid := interfaces.RequestSideQueryError(err); invalid {
+				return nil, interfaces.NewStoredConditionBuildError(err)
+			}
 			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails("stored view filter_condition cannot be resolved")
 		}
 	}
@@ -859,7 +862,16 @@ func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context
 		return resourcelogic.QueryAPIResource(ctx, res, params)
 	}
 	if cursor != nil && cursor.ReadSession != nil {
-		if res.Category == interfaces.ResourceCategoryTable {
+		switch res.Category {
+		case interfaces.ResourceCategoryIndex:
+			availability := rds.cf.GetConnectorAvailability(catalog.ConnectorType)
+			if !availability.Available {
+				return nil, connectorCreationError(ctx, factory.ErrConnectorEntitlementDenied)
+			}
+			if !availability.Enabled {
+				return nil, connectorCreationError(ctx, factory.ErrConnectorDisabled)
+			}
+		case interfaces.ResourceCategoryTable:
 			ctx = context.WithoutCancel(ctx)
 		}
 		return query_control.ReadResourceCursorPage(ctx, cursor)

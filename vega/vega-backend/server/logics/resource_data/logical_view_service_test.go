@@ -56,12 +56,20 @@ func (*queryViewService) ValidateIndexSource(context.Context, *interfaces.Resour
 	return errors.New("index source validation is not expected")
 }
 
-func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.QueryFormat, _ any, _ []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+func (*queryViewService) PrepareQuerySources(ctx context.Context, _ interfaces.QueryFormat, _ any, _ []*interfaces.Resource, _ interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
 	return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented)
 }
 
 func (*queryViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
 	return errors.New("SQL cursor validation is not expected")
+}
+
+func (*queryViewService) ValidateRawDSLCursor(context.Context, *interfaces.Resource, any) error {
+	return errors.New("DSL cursor validation is not expected")
+}
+
+func (*queryViewService) ProjectRawDSLResult(context.Context, any, *interfaces.ResourceDataQueryResult) (*interfaces.ResourceDataQueryResult, error) {
+	return nil, errors.New("DSL result projection is not expected")
 }
 
 func TestResourceDataServiceQueryWithPagingUsesLogicalViewService(t *testing.T) {

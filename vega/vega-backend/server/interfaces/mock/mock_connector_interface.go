@@ -2182,34 +2182,19 @@ func (mr *MockIndexConnectorMockRecorder) ExecuteQuery(ctx, indexName, res, para
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQuery), ctx, indexName, res, params)
 }
 
-// ExecuteQueryWithDsl mocks base method.
-func (m *MockIndexConnector) ExecuteQueryWithDsl(ctx context.Context, res *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteQueryWithDsl", ctx, res, dsl)
-	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ExecuteQueryWithDsl indicates an expected call of ExecuteQueryWithDsl.
-func (mr *MockIndexConnectorMockRecorder) ExecuteQueryWithDsl(ctx, res, dsl any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteQueryWithDsl", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteQueryWithDsl), ctx, res, dsl)
-}
-
 // ExecuteRawQuery mocks base method.
-func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockIndexConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource, query map[string]any, aggregationOutputKeys []string) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ExecuteRawQuery", ctx, res, query)
+	ret := m.ctrl.Call(m, "ExecuteRawQuery", ctx, res, query, aggregationOutputKeys)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ExecuteRawQuery indicates an expected call of ExecuteRawQuery.
-func (mr *MockIndexConnectorMockRecorder) ExecuteRawQuery(ctx, res, query any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ExecuteRawQuery(ctx, res, query, aggregationOutputKeys any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteRawQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteRawQuery), ctx, res, query)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteRawQuery", reflect.TypeOf((*MockIndexConnector)(nil).ExecuteRawQuery), ctx, res, query, aggregationOutputKeys)
 }
 
 // GetCategory mocks base method.

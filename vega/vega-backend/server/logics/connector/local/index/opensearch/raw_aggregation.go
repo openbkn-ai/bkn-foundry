@@ -28,33 +28,36 @@ var rawMetricAggregationTypes = map[string]struct{}{
 }
 
 type rawAggregationNode struct {
-	name     string
-	field    string
-	operator string
-	bucket   bool
-	child    *rawAggregationNode
+	name      string
+	outputKey string
+	countKey  string
+	bucket    bool
+	child     *rawAggregationNode
 }
 
 type rawAggregationPlan struct {
 	root *rawAggregationNode
 }
 
-func compileRawAggregationPlan(query map[string]any) (*rawAggregationPlan, error) {
+func compileRawAggregationPlan(query map[string]any, outputKeys []string) (*rawAggregationPlan, error) {
 	aggregations, key, present, err := rawAggregationContainer(query, "query")
 	if err != nil {
 		return nil, err
 	}
 	if !present {
+		if outputKeys != nil {
+			return nil, fmt.Errorf("aggregation is required for explicit output keys")
+		}
 		return nil, nil //nolint:nilnil // Nil result represents an expected absence condition.
 	}
-	root, err := compileRawAggregationNode(aggregations, key, make(map[string]struct{}))
+	root, err := compileRawAggregationNode(aggregations, key, outputKeys, make(map[string]struct{}))
 	if err != nil {
 		return nil, err
 	}
 	return &rawAggregationPlan{root: root}, nil
 }
 
-func compileRawAggregationNode(container map[string]any, path string, outputNames map[string]struct{}) (*rawAggregationNode, error) {
+func compileRawAggregationNode(container map[string]any, path string, outputKeys []string, usedOutputKeys map[string]struct{}) (*rawAggregationNode, error) {
 	if len(container) != 1 {
 		return nil, interfaces.NewRawAggregationValidationError(path, "exactly one aggregation is required")
 	}
@@ -111,15 +114,25 @@ func compileRawAggregationNode(container map[string]any, path string, outputName
 		}
 	}
 
-	node := &rawAggregationNode{name: name, field: field, operator: operator, bucket: bucket}
-	outputName := name
+	node := &rawAggregationNode{name: name, outputKey: name, bucket: bucket}
 	if bucket {
-		outputName = field
+		node.outputKey = field
 	}
-	if _, exists := outputNames[outputName]; exists {
-		return nil, interfaces.NewRawAggregationValidationError(nodePath, fmt.Sprintf("duplicate output field %q", outputName))
+	if outputKeys != nil {
+		if len(outputKeys) == 0 {
+			return nil, fmt.Errorf("missing aggregation output key")
+		}
+		node.outputKey = outputKeys[0]
+		outputKeys = outputKeys[1:]
+		if err := recordExplicitAggregationOutputKey(node.outputKey, usedOutputKeys); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, exists := usedOutputKeys[node.outputKey]; exists {
+			return nil, interfaces.NewRawAggregationValidationError(nodePath, fmt.Sprintf("duplicate output field %q", node.outputKey))
+		}
+		usedOutputKeys[node.outputKey] = struct{}{}
 	}
-	outputNames[outputName] = struct{}{}
 
 	children, childKey, hasChildren, err := rawAggregationContainer(definition, nodePath)
 	if err != nil {
@@ -129,18 +142,39 @@ func compileRawAggregationNode(container map[string]any, path string, outputName
 		if !bucket {
 			return nil, interfaces.NewRawAggregationValidationError(nodePath, "metric aggregations cannot contain child aggregations")
 		}
-		node.child, err = compileRawAggregationNode(children, nodePath+"."+childKey, outputNames)
+		node.child, err = compileRawAggregationNode(children, nodePath+"."+childKey, outputKeys, usedOutputKeys)
 		if err != nil {
 			return nil, err
 		}
 	} else if bucket {
-		if _, exists := outputNames["__value"]; exists {
+		node.countKey = "__value"
+		if outputKeys != nil {
+			if len(outputKeys) != 1 {
+				return nil, fmt.Errorf("exactly one bucket count output key is required")
+			}
+			node.countKey = outputKeys[0]
+			if err := recordExplicitAggregationOutputKey(node.countKey, usedOutputKeys); err != nil {
+				return nil, err
+			}
+		} else if _, exists := usedOutputKeys[node.countKey]; exists {
 			return nil, interfaces.NewRawAggregationValidationError(nodePath, "output field __value conflicts with a group field")
 		}
-		outputNames["__value"] = struct{}{}
+	} else if len(outputKeys) != 0 {
+		return nil, fmt.Errorf("unexpected extra aggregation output keys")
 	}
 
 	return node, nil
+}
+
+func recordExplicitAggregationOutputKey(key string, usedOutputKeys map[string]struct{}) error {
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("aggregation output key cannot be empty")
+	}
+	if _, exists := usedOutputKeys[key]; exists {
+		return fmt.Errorf("duplicate aggregation output key")
+	}
+	usedOutputKeys[key] = struct{}{}
+	return nil
 }
 
 func rawAggregationContainer(source map[string]any, path string) (map[string]any, string, bool, error) {
@@ -183,7 +217,7 @@ func (n *rawAggregationNode) flatten(result map[string]any, prefix map[string]an
 			return nil, fmt.Errorf("OpenSearch metric aggregation response %s is missing value", n.name)
 		}
 		row := cloneRawAggregationRow(prefix)
-		row[n.name] = value
+		row[n.outputKey] = value
 		return []map[string]any{row}, nil
 	}
 
@@ -205,13 +239,13 @@ func (n *rawAggregationNode) flatten(result map[string]any, prefix map[string]an
 			return nil, fmt.Errorf("OpenSearch bucket aggregation response %s is missing a key", n.name)
 		}
 		row := cloneRawAggregationRow(prefix)
-		row[n.field] = key
+		row[n.outputKey] = key
 		if n.child == nil {
 			docCount, ok := bucket["doc_count"]
 			if !ok {
 				return nil, fmt.Errorf("OpenSearch bucket aggregation response %s is missing doc_count", n.name)
 			}
-			row["__value"] = docCount
+			row[n.countKey] = docCount
 			rows = append(rows, row)
 			continue
 		}

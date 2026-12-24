@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,21 +216,24 @@ func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
 			schema := []*interfaces.Property{
 				{Name: documentKey, OriginalName: "id", Type: interfaces.DataType_Integer},
 				{Name: "order_time", OriginalName: "source_time", Type: interfaces.DataType_Time},
+				{Name: "event_at", OriginalName: "source_event_at", Type: interfaces.DataType_Datetime},
 				{Name: "order_label", OriginalName: "source_label", Type: interfaces.DataType_String},
 				{Name: "order_payload", OriginalName: "source_payload", Type: interfaces.DataType_Json},
 			}
 			var eventSchema map[string]any
 			require.NoError(t, jsoncodec.Unmarshal([]byte(`{"fields":[{"field":"after","fields":[
 				{"field":"source_time","name":"io.debezium.time.MicroTime"},
+				{"field":"source_event_at","name":"io.debezium.time.MicroTimestamp"},
 				{"field":"order_time","name":"io.debezium.time.NanoTime"}
 			]}]}`), &eventSchema))
 			docID, err := generateDocumentID([]interfaces.KeyValue{{Key: documentKey, Value: 2}})
 			require.NoError(t, err)
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: docID, Document: map[string]any{
 				documentKey: 2, "order_time": "12:00:00.123456", "order_label": "first",
+				"event_at":      common.MillisTime{Time: time.UnixMicro(1704067200123456).UTC()},
 				"order_payload": map[string]any{"enabled": true},
 			}}}).DoAndReturn(successfulIndexDocuments)
-			after := map[string]any{"id": 2, "source_time": json.Number("43200123456"), "source_label": "first", "source_payload": `{"enabled":true}`}
+			after := map[string]any{"id": 2, "source_time": json.Number("43200123456"), "source_event_at": json.Number("1704067200123456"), "source_label": "first", "source_payload": `{"enabled":true}`}
 			require.NoError(t, worker.handleCreateOperation(t.Context(), map[string]any{"id": 2}, after,
 				"index", task, &embeddingPipeline{}, schema, eventSchema))
 			assert.Equal(t, json.Number("43200123456"), after["source_time"])
@@ -239,11 +243,12 @@ func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
 			gomock.InOrder(
 				lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: updatedID, Document: map[string]any{
 					documentKey: 3, "order_time": "12:00:00.123456", "order_label": "updated",
+					"event_at": common.MillisTime{Time: time.UnixMicro(1704067200123457).UTC()},
 				}}}).DoAndReturn(successfulIndexDocuments),
 				lim.EXPECT().DeleteDocument(gomock.Any(), "index", docID).Return(nil),
 				lim.EXPECT().DeleteDocument(gomock.Any(), "index", updatedID).Return(nil),
 			)
-			updated := map[string]any{"id": 3, "source_time": json.Number("43200123456"), "source_label": "updated"}
+			updated := map[string]any{"id": 3, "source_time": json.Number("43200123456"), "source_event_at": json.Number("1704067200123457"), "source_label": "updated"}
 			require.NoError(t, worker.handleUpdateOperation(t.Context(), map[string]any{"id": 2}, updated,
 				"index", task, &embeddingPipeline{}, schema, eventSchema))
 			require.NoError(t, worker.handleDeleteOperation(t.Context(), map[string]any{"id": 3}, "index", task, schema))
@@ -551,6 +556,18 @@ func TestStreamingBuildWorkerBuildTableName(t *testing.T) {
 		require.ErrorContains(t, err, "decode table metadata")
 		assert.Empty(t, got)
 	})
+}
+
+func TestNormalizeCDCDocumentFields(t *testing.T) {
+	fields := []*interfaces.Property{{
+		Name: "recorded_at", OriginalName: "source_timestamp", Type: interfaces.DataType_Timestamp,
+		Attributes: map[string]any{"format": "epoch_millis"},
+	}}
+	value := json.Number("1704067200123")
+	document := map[string]any{"recorded_at": value}
+
+	require.NoError(t, normalizeCDCDocumentFields(document, fields, nil))
+	assert.Equal(t, value, document["recorded_at"])
 }
 
 func TestDebeziumAfterLogicalTypes(t *testing.T) {

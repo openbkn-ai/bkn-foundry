@@ -166,11 +166,11 @@ func resourceDataReadIndexChanged(session *interfaces.CursorSession, resource, s
 	case interfaces.ResourceCategoryIndex:
 		return source.SourceIdentifier != session.ReadIndexName
 	case interfaces.ResourceCategoryDataset:
-		// Dataset 查询始终读取自身索引，续页校验已打开的索引名称。
-		return source.LocalIndexName != session.ReadIndexName || source.LocalIndexStatus != session.ReadIndexStatus
-	default:
+		// Dataset 始终读自身索引，可读状态之间的切换不影响已打开的快照。
 		return source.LocalIndexName != session.ReadIndexName ||
-			source.LocalIndexStatus != session.ReadIndexStatus || !resourcelogic.HasAvailableLocalIndex(source)
+			(source.LocalIndexStatus != session.ReadIndexStatus && !resourcelogic.IsReadableLocalIndexStatus(source.LocalIndexStatus))
+	default:
+		return source.LocalIndexName != session.ReadIndexName || !resourcelogic.HasAvailableLocalIndex(source)
 	}
 }
 

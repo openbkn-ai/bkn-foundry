@@ -475,7 +475,7 @@ components:
         新建索引或新增字段时，`date` 使用 `strict_date`，`datetime` 和 `timestamp` 使用
         `strict_date_time`。已有字段沿用索引中的 mapping 格式。
         服务端为日期时间字段保存了输入格式时，文档写入按该格式解析。创建 Dataset 或新增日期字段时，
-        客户端不得设置 `attributes.format`。
+        可省略 `attributes.format` 或显式传入该字段类型的默认格式。
         - `POST /resources/{id}/data`（Override=POST）创建一条文档；不得携带 `_id`。
         - `PUT /resources/{id}/data/{docid}` 如携带 `_id`，以 path 为准。
         - `PUT /resources/{id}/data` 的 entries 直接包含文档，每条必须通过 `_id` 指定文档 ID。

@@ -223,10 +223,9 @@ type IndexConnector interface {
 
 	// ExecuteQuery queries indexName using the resource field definitions and query parameters.
 	ExecuteQuery(ctx context.Context, indexName string, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
-	// ExecuteQueryWithDsl runs source-native DSL using the Resource's index and schema.
-	ExecuteQueryWithDsl(ctx context.Context, res *Resource, dsl string) (*ResourceDataQueryResult, error)
 	// ExecuteRawQuery runs a native query using the Resource's index and schema.
-	ExecuteRawQuery(ctx context.Context, res *Resource, query map[string]any) (*ResourceDataQueryResult, error)
+	// Nil aggregationOutputKeys uses the native aggregation result keys.
+	ExecuteRawQuery(ctx context.Context, res *Resource, query map[string]any, aggregationOutputKeys []string) (*ResourceDataQueryResult, error)
 
 	// ConvertFilterCondition 使用索引字段定义转换完整条件树，不连接源端。
 	ConvertFilterCondition(filter FilterCondition, properties []*Property) (map[string]any, error)

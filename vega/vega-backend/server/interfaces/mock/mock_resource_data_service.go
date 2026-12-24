@@ -101,3 +101,17 @@ func (mr *MockResourceDataServiceMockRecorder) QueryWithPaging(ctx, resource, pa
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QueryWithPaging", reflect.TypeOf((*MockResourceDataService)(nil).QueryWithPaging), ctx, resource, params)
 }
+
+// ResolveNativeIndexVectorConditions mocks base method.
+func (m *MockResourceDataService) ResolveNativeIndexVectorConditions(ctx context.Context, source *interfaces.Resource, cfg *interfaces.FilterCondCfg) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResolveNativeIndexVectorConditions", ctx, source, cfg)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ResolveNativeIndexVectorConditions indicates an expected call of ResolveNativeIndexVectorConditions.
+func (mr *MockResourceDataServiceMockRecorder) ResolveNativeIndexVectorConditions(ctx, source, cfg any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveNativeIndexVectorConditions", reflect.TypeOf((*MockResourceDataService)(nil).ResolveNativeIndexVectorConditions), ctx, source, cfg)
+}

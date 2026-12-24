@@ -91,6 +91,9 @@ func ValidateKnnValue(field *interfaces.Property, value any) error {
 		return nil
 	}
 	actual := vector.Len()
+	if expected, known := common.NumberAsInt64(field.Attributes["dimension"]); known && expected > 0 && int64(actual) != expected {
+		return interfaces.NewConditionBuildError("condition [knn_vector] field '%s': query vector has dimension %d; index requires dimension %d", field.Name, actual, expected)
+	}
 	for _, feature := range field.Features {
 		if feature.FeatureType != interfaces.PropertyFeatureType_Vector {
 			continue

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
+	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 	"github.com/shopspring/decimal"
 
@@ -71,7 +72,7 @@ func (c *OpenSearchConnector) searchDocuments(ctx context.Context, indexName str
 		if resp := apiResponse.Inspect().Response; snapshot && resp != nil && resp.StatusCode == http.StatusNotFound {
 			return nil, interfaces.ErrQueryPageSessionExpired
 		}
-		return nil, fmt.Errorf("failed to execute search: %w", err)
+		return apiResponse, fmt.Errorf("failed to execute search: %w", err)
 	}
 	rejectEarlyTermination := snapshot || query["track_total_hits"] == true || query["aggs"] != nil || query["aggregations"] != nil
 	if err := validateSearchResponse(apiResponse, rejectEarlyTermination); err != nil {
@@ -157,77 +158,19 @@ func searchAggregations(response *opensearchapi.SearchResp) (map[string]any, err
 	return values, nil
 }
 
-func (c *OpenSearchConnector) ExecuteQueryWithDsl(ctx context.Context, res *interfaces.Resource, dsl string) (*interfaces.ResourceDataQueryResult, error) {
-	if res == nil || strings.TrimSpace(res.SourceIdentifier) == "" {
-		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
-	}
-	// Ensure the connector is enabled
-	if !c.enabled {
-		return nil, fmt.Errorf("OpenSearch connector is not enabled")
-	}
-	// Ensure we have a connection
-	if err := c.Connect(ctx); err != nil {
-		return nil, fmt.Errorf("failed to connect to OpenSearch: %w", err)
-	}
-	// Validate DSL
-	if dsl == "" {
-		return nil, fmt.Errorf("DSL query is empty")
-	}
-	// Parse the DSL to ensure it's valid JSON
-	var dslMap map[string]any
-	if err := jsoncodec.Unmarshal([]byte(dsl), &dslMap); err != nil {
-		return nil, fmt.Errorf("invalid DSL JSON: %w", err)
-	}
-
-	response, err := c.searchDocuments(ctx, res.SourceIdentifier, dslMap, false)
-	if err != nil {
-		return nil, err
-	}
-	if response.Hits.Hits == nil {
-		return nil, errors.New("index search response has no document list")
-	}
-	total := exactHitTotal(response.Hits)
-	if total == nil && dslMap["track_total_hits"] == true {
-		return nil, errors.New("index search has no exact total")
-	}
-	fieldTypes := rawQueryFieldTypes(res)
-	dateFormats := indexCalendarFormats(res, nil)
-	dateLocation, _ := common.ServerLocation()
-	documents := make([]map[string]any, 0, len(response.Hits.Hits))
-	for _, hit := range response.Hits.Hits {
-		source := make(map[string]any)
-		if len(hit.Source) > 0 && hit.Source[0] == '{' {
-			if err := jsoncodec.Unmarshal(hit.Source, &source); err != nil {
-				return nil, err
-			}
-		}
-		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
-			return nil, err
-		}
-		populateHitMetadata(source, hit)
-		if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
-			return nil, err
-		}
-		documents = append(documents, source)
-	}
-
-	return &interfaces.ResourceDataQueryResult{
-		Entries:    documents,
-		TotalCount: total,
-	}, nil
-}
-
 // ExecuteRawQuery executes a raw OpenSearch DSL query on the specified index.
-func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource, query map[string]any) (*interfaces.ResourceDataQueryResult, error) {
+func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, res *interfaces.Resource,
+	query map[string]any, aggregationOutputKeys []string) (*interfaces.ResourceDataQueryResult, error) {
 	if res == nil || strings.TrimSpace(res.SourceIdentifier) == "" {
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
-	return c.executeRawQuery(ctx, res.SourceIdentifier, query, rawQueryFieldTypes(res), indexCalendarFormats(res, nil), false)
+	return c.executeRawQuery(ctx, res.SourceIdentifier, query, rawQueryFieldTypes(res),
+		IndexCalendarFormats(res, nil), false, aggregationOutputKeys)
 }
 
 func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName string, query map[string]any,
-	fieldTypes, dateFormats map[string]string, snapshot bool) (*interfaces.ResourceDataQueryResult, error) {
-	aggregationPlan, err := compileRawAggregationPlan(query)
+	fieldTypes, dateFormats map[string]string, snapshot bool, outputKeys []string) (*interfaces.ResourceDataQueryResult, error) {
+	aggregationPlan, err := compileRawAggregationPlan(query, outputKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +180,18 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 
 	searchResp, err := c.searchDocuments(ctx, indexName, query, snapshot)
 	if err != nil {
+		if searchResp != nil {
+			if response := searchResp.Inspect().Response; response != nil {
+				switch response.StatusCode {
+				case http.StatusUnauthorized, http.StatusForbidden:
+					return nil, interfaces.NewSourceReadForbiddenError(err)
+				case http.StatusBadRequest:
+					if invalid, ok := errors.AsType[*osclient.StructError](err); ok && invalid.Status == http.StatusBadRequest && invalid.Err.Type != "" {
+						return nil, interfaces.NewSourceQueryInvalidParameterError(interfaces.SourceQueryInvalidParameterInvalidQuery, err)
+					}
+				}
+			}
+		}
 		return nil, err
 	}
 	totalCount, exact := typedSearchTotal(searchResp.Hits.Total)
@@ -707,7 +662,7 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		}
 	}
 
-	dateFormats := indexCalendarFormats(res, outputFields)
+	dateFormats := IndexCalendarFormats(res, outputFields)
 	dateLocation, _ := common.ServerLocation()
 	// Extract documents from hits
 	documents := make([]map[string]any, 0, len(hitsArray))
@@ -1305,8 +1260,8 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	return nil
 }
 
-// indexCalendarFormats 从已加载的资源确定可格式化的物理日期字段。
-func indexCalendarFormats(res *interfaces.Resource, output []string) map[string]string {
+// IndexCalendarFormats 从已加载的资源确定各物理日期字段的源格式，供查询和视图投影复用。
+func IndexCalendarFormats(res *interfaces.Resource, output []string) map[string]string {
 	if res.Category == interfaces.ResourceCategoryDataset {
 		return index.DatasetDatetimeFormats(res.SchemaDefinition, output)
 	}

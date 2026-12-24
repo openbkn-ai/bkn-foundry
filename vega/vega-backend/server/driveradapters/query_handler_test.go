@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/gin-gonic/gin"
@@ -56,9 +57,14 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 
 				assert.Equal(t, 60, req.QueryTimeoutSec)
 				assert.True(t, req.NeedTotal)
+				created, err := time.Parse(time.RFC3339Nano, "2026-01-02T03:04:05.123456789+05:45")
+				require.NoError(t, err)
 				return &interfaces.ResourceDataQueryResult{
-					Columns:       []interfaces.ColumnInfo{{Name: "id", Type: "string", NativeType: "varchar"}},
-					Entries:       []map[string]any{{"id": "1"}},
+					Columns: []interfaces.ColumnInfo{
+						{Name: "id", Type: "string", NativeType: "varchar"},
+						{Name: "created", Type: interfaces.DataType_Timestamp},
+					},
+					Entries:       []map[string]any{{"id": "1", "created": []any{common.MillisTime{Time: created}, nil}}},
 					TotalCount:    &totalCount,
 					IsSorted:      true,
 					IsApproximate: true,
@@ -83,8 +89,8 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
 		assert.JSONEq(t, `{
-			"columns":[{"name":"id","type":"string"}],
-			"entries":[{"id":"1"}],
+			"columns":[{"name":"id","type":"string"},{"name":"created","type":"timestamp"}],
+			"entries":[{"id":"1","created":["2026-01-02T03:04:05.123+05:45",null]}],
 			"total_count":0,
 			"warnings":["deprecated resource"],
 			"paging":{"next_cursor":"cursor-1","expires_at_sec":10}

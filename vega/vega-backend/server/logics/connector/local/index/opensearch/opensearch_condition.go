@@ -1162,26 +1162,23 @@ func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfac
 		return nil, fmt.Errorf("condition is not *filter_condition.KnnVectorCond")
 	}
 
-	value := cond.Cfg.Value
-
-	// Build a knn query
-	knnQuery := map[string]any{
-		cond.FilterFieldName: map[string]any{
-			"vector": value,
-		},
+	fieldName := cond.FilterFieldName
+	if field := findPropertyByName(fieldName, schemaDefinition); field != nil && field.OriginalName != "" {
+		fieldName = field.OriginalName
 	}
+	options := map[string]any{"vector": cond.Cfg.Value}
 
 	// Add limit_key and limit_value. A direct k is also accepted for compatibility
 	// with the OpenSearch DSL and takes effect only when the generic limit config is absent.
 	if limitKey, ok := cond.Cfg.RemainCfg["limit_key"].(string); ok && limitKey != "" {
 		if limitValue, ok := cond.Cfg.RemainCfg["limit_value"]; ok {
-			knnQuery[cond.FilterFieldName].(map[string]any)[limitKey] = limitValue
+			options[limitKey] = limitValue
 		}
 	} else if k, ok := cond.Cfg.RemainCfg["k"]; ok {
-		knnQuery[cond.FilterFieldName].(map[string]any)["k"] = k
+		options["k"] = k
 	} else {
 		// Use the default value
-		knnQuery[cond.FilterFieldName].(map[string]any)["k"] = 10
+		options["k"] = 10
 	}
 
 	// Add sub-conditions
@@ -1195,7 +1192,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfac
 			filterQueries = append(filterQueries, subQuery)
 		}
 
-		knnQuery[cond.FilterFieldName].(map[string]any)["filter"] = map[string]any{
+		options["filter"] = map[string]any{
 			"bool": map[string]any{
 				"must": filterQueries,
 			},
@@ -1203,7 +1200,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfac
 	}
 
 	return map[string]any{
-		"knn": knnQuery,
+		"knn": map[string]any{fieldName: options},
 	}, nil
 }
 

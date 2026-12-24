@@ -22,10 +22,34 @@ func TestExecuteRawQueryRejectsInvalidAggregationBeforeConnect(t *testing.T) {
 			"by_status": map[string]any{"terms": map[string]any{"field": "status"}},
 			"by_type":   map[string]any{"terms": map[string]any{"field": "type"}},
 		},
-	})
+	}, nil)
 
 	var validationErr *interfaces.RawAggregationValidationError
 	require.ErrorAs(t, err, &validationErr)
+}
+
+func TestExecuteRawQueryRejectsInvalidOutputKeysBeforeConnect(t *testing.T) {
+	query := map[string]any{"aggs": map[string]any{
+		"groups": map[string]any{"terms": map[string]any{"field": "status"}},
+	}}
+	for _, tc := range []struct {
+		name string
+		keys []string
+	}{
+		{name: "explicit empty output keys", keys: []string{}},
+		{name: "missing count key", keys: []string{"group"}},
+		{name: "extra key", keys: []string{"group", "count", "extra"}},
+		{name: "blank key", keys: []string{"group", " "}},
+		{name: "duplicate key", keys: []string{"group", "group"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := &OpenSearchConnector{}
+			_, err := connector.ExecuteRawQuery(t.Context(), &interfaces.Resource{SourceIdentifier: "events"}, query, tc.keys)
+			require.Error(t, err)
+			var validationErr *interfaces.RawAggregationValidationError
+			assert.NotErrorAs(t, err, &validationErr)
+		})
+	}
 }
 
 func TestCompileRawAggregationPlanRejectsNonTabularDSL(t *testing.T) {
@@ -91,7 +115,7 @@ func TestCompileRawAggregationPlanRejectsNonTabularDSL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := compileRawAggregationPlan(map[string]any{"aggs": tt.aggs})
+			_, err := compileRawAggregationPlan(map[string]any{"aggs": tt.aggs}, nil)
 			require.Error(t, err)
 			var validationErr *interfaces.RawAggregationValidationError
 			require.ErrorAs(t, err, &validationErr)
@@ -116,7 +140,7 @@ func TestRawAggregationPlanFlattensRows(t *testing.T) {
 					},
 				},
 			},
-		})
+		}, nil)
 		require.NoError(t, err)
 
 		rows, err := plan.flatten(map[string]any{
@@ -150,7 +174,7 @@ func TestRawAggregationPlanFlattensRows(t *testing.T) {
 			"aggregations": map[string]any{
 				"by_status": map[string]any{"terms": map[string]any{"field": "status"}},
 			},
-		})
+		}, nil)
 		require.NoError(t, err)
 
 		rows, err := plan.flatten(map[string]any{
@@ -171,7 +195,7 @@ func TestRawAggregationPlanFlattensRows(t *testing.T) {
 			"aggs": map[string]any{
 				"avg_price": map[string]any{"avg": map[string]any{"field": "price"}},
 			},
-		})
+		}, nil)
 		require.NoError(t, err)
 
 		rows, err := plan.flatten(map[string]any{

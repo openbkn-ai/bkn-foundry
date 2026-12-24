@@ -66,7 +66,7 @@ func (c *OpenSearchConnector) OpenRawIndexRead(ctx context.Context, resource *in
 			return nil, interfaces.NewConditionBuildError("%s is managed by cursor paging", option)
 		}
 	}
-	if plan, err := compileRawAggregationPlan(query); err != nil {
+	if plan, err := compileRawAggregationPlan(query, nil); err != nil {
 		return nil, err
 	} else if plan != nil {
 		return nil, interfaces.NewConditionBuildError("cursor paging does not support index aggregation queries")
@@ -79,7 +79,7 @@ func (c *OpenSearchConnector) OpenRawIndexRead(ctx context.Context, resource *in
 		indexName:      resource.SourceIdentifier,
 		query:          query,
 		rawFieldTypes:  rawQueryFieldTypes(resource),
-		rawDateFormats: indexCalendarFormats(resource, nil),
+		rawDateFormats: IndexCalendarFormats(resource, nil),
 	}
 	return snapshot.open(ctx, keepAlive)
 }
@@ -171,7 +171,7 @@ func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after
 		query["search_after"] = after
 	}
 	if s.rawFieldTypes != nil {
-		result, err := s.conn.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, s.rawDateFormats, true)
+		result, err := s.conn.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, s.rawDateFormats, true, nil)
 		if err != nil {
 			return nil, nil, err
 		}

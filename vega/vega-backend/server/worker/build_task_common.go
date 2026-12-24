@@ -85,18 +85,15 @@ func extractKeyValues(fields []string, document map[string]any) ([]interfaces.Ke
 	return values, nil
 }
 
-// normalizeBuildDocumentFields 规范写入索引的 JSON 和时间字段。
-// sourceTypes 来自 CDC 消息 schema，批量读源时为 nil。
-func normalizeBuildDocumentFields(document map[string]any, properties []*interfaces.Property, sourceTypes map[string]string) error {
+// normalizeBatchDocumentFields 根据字段定义规范化批量读取的索引文档。
+func normalizeBatchDocumentFields(document map[string]any, properties []*interfaces.Property) error {
 	for _, property := range properties {
 		if property == nil {
 			continue
 		}
 		if property.Type == interfaces.DataType_Datetime || property.Type == interfaces.DataType_Timestamp {
-			if sourceTypes == nil {
-				format, _ := property.Attributes["format"].(string)
-				local_index.NormalizeDocumentDatetimeField(document, property.Name, format)
-			}
+			format, _ := property.Attributes["format"].(string)
+			local_index.NormalizeDocumentDatetimeField(document, property.Name, format)
 			continue
 		}
 		value, exists := document[property.Name]
@@ -105,8 +102,7 @@ func normalizeBuildDocumentFields(document map[string]any, properties []*interfa
 		}
 		switch property.Type {
 		case interfaces.DataType_Time, interfaces.DataType_Date:
-			logicalType := sourceTypes[property.OriginalName]
-			document[property.Name] = normalizeBuildTemporalValue(property.Type, value, logicalType)
+			document[property.Name] = normalizeDateOrTime(property.Type, value)
 		case interfaces.DataType_Json:
 			normalized, err := normalizeJSONValue(value)
 			if err != nil {

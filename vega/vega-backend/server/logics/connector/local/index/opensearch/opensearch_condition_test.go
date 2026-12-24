@@ -109,7 +109,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		date := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
 		datetime := &interfaces.Property{Name: "event", OriginalName: "event", Type: interfaces.DataType_Datetime}
 		text := &interfaces.Property{Name: "name", OriginalName: "name", Type: interfaces.DataType_String}
-		vector := &interfaces.Property{Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector}
+		vector := &interfaces.Property{Name: "embedding", OriginalName: "body_embedding", Type: interfaces.DataType_Vector}
 		cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationAnd, SubConds: []*interfaces.FilterCondCfg{
 			{Field: "day", Operation: filter_condition.OperationEqual, Value: instantText},
 			{Field: "event", Operation: filter_condition.OperationRange, Value: []any{instantText, instantText}},
@@ -132,7 +132,9 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		excluded := must[2]["bool"].(map[string]any)["must_not"].(map[string]any)["bool"].(map[string]any)["should"]
 		assert.Equal(t, []map[string]any{must[1]}, excluded)
 		assert.Equal(t, map[string]any{"name": "now"}, must[3]["term"])
-		knn := must[4]["knn"].(map[string]any)[vector.OriginalName].(map[string]any)
+		knnFields := must[4]["knn"].(map[string]any)
+		require.Contains(t, knnFields, vector.OriginalName)
+		knn := knnFields[vector.OriginalName].(map[string]any)
 		filtered := knn["filter"].(map[string]any)["bool"].(map[string]any)["must"].([]map[string]any)
 		assert.Equal(t, []map[string]any{{"range": map[string]any{"event": map[string]any{"gt": instantText, "format": indexDateQueryFormat}}}}, filtered)
 	})

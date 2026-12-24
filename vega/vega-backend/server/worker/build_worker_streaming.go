@@ -548,7 +548,7 @@ func streamingDatabase(catalog *interfaces.Catalog) (string, error) {
 
 func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyMap, after map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema []*interfaces.Property, messageSchema any) error {
 	document := projectStreamingFields(after, schema)
-	if err := normalizeBuildDocumentFields(document, schema, debeziumAfterLogicalTypes(messageSchema)); err != nil {
+	if err := normalizeCDCDocumentFields(document, schema, messageSchema); err != nil {
 		return fmt.Errorf("normalize streaming document: %w", err)
 	}
 	kafkaKeyValues, err := getKafkaKeyValues(buildTaskInfo.IndexConfig.PrimaryKeyFields, keyMap, schema)
@@ -593,7 +593,7 @@ func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyM
 	if err != nil {
 		return fmt.Errorf("generate new document ID: %w", err)
 	}
-	if err := normalizeBuildDocumentFields(document, schema, debeziumAfterLogicalTypes(messageSchema)); err != nil {
+	if err := normalizeCDCDocumentFields(document, schema, messageSchema); err != nil {
 		return fmt.Errorf("normalize streaming document: %w", err)
 	}
 	if buildTaskHasEmbedding(buildTaskInfo) {
@@ -681,6 +681,33 @@ func (sbw *streamingBuildWorker) buildTableName(ctx context.Context, catalog *in
 		return "", err
 	}
 	return tableConnector.BuildOriginalName(meta), nil
+}
+
+// normalizeCDCDocumentFields 根据 CDC 消息声明的逻辑类型规范化索引文档。
+func normalizeCDCDocumentFields(document map[string]any, properties []*interfaces.Property, messageSchema any) error {
+	logicalTypes := debeziumAfterLogicalTypes(messageSchema)
+	for _, property := range properties {
+		if property == nil {
+			continue
+		}
+		value := document[property.Name]
+		if value == nil {
+			continue
+		}
+		switch property.Type {
+		case interfaces.DataType_Date, interfaces.DataType_Time:
+			document[property.Name] = normalizeCDCDateOrTime(property.Type, value, logicalTypes[property.OriginalName])
+		case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+			document[property.Name] = normalizeCDCTimestamp(value, logicalTypes[property.OriginalName])
+		case interfaces.DataType_Json:
+			normalized, err := normalizeJSONValue(value)
+			if err != nil {
+				return fmt.Errorf("JSON field %q: %w", property.Name, err)
+			}
+			document[property.Name] = normalized
+		}
+	}
+	return nil
 }
 
 // debeziumAfterLogicalTypes 读取 after 字段的逻辑类型，避免从数字大小推断 CDC 时间单位。

@@ -2283,6 +2283,38 @@ func testFullResourceBuild(t *testing.T) {
 	}
 }
 
+func TestPrepareKeyIndexChanges(t *testing.T) {
+	resource := workerTestResource()
+	resource.IndexConfig.PrimaryKeyFields = []string{"id"}
+	resource.SchemaDefinition = []*interfaces.Property{
+		{Name: "id", Type: interfaces.DataType_Integer},
+		{Name: "occurred", Type: interfaces.DataType_Timestamp},
+	}
+	first := time.Date(2026, time.January, 2, 3, 4, 5, 123_100_000, time.UTC)
+	second := first.Add(100 * time.Microsecond)
+	firstID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: int64(1)}})
+	require.NoError(t, err)
+	secondID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: int64(2)}})
+	require.NoError(t, err)
+	require.NotEqual(t, firstID, secondID)
+	rows := []map[string]any{{"id": int64(1), "occurred": first}, {"id": int64(2), "occurred": second}}
+
+	documents, missing, err := prepareKeyIndexChanges(resource, map[string]struct{}{firstID: {}, secondID: {}}, rows)
+
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, map[string]map[string]any{
+		firstID:  {"id": int64(1), "occurred": common.MillisTime{Time: first}},
+		secondID: {"id": int64(2), "occurred": common.MillisTime{Time: second}},
+	}, documents)
+	for _, document := range documents {
+		encoded, err := jsoncodec.Marshal(document["occurred"])
+		require.NoError(t, err)
+		assert.Equal(t, `"2026-01-02T03:04:05.123Z"`, string(encoded))
+	}
+	assert.Equal(t, []map[string]any{{"id": int64(1), "occurred": first}, {"id": int64(2), "occurred": second}}, rows)
+}
+
 func TestNormalizeBatchBuildDocument(t *testing.T) {
 	schema := []*interfaces.Property{{Name: "json", Type: interfaces.DataType_Json}, {Name: "day", Type: interfaces.DataType_Date}}
 	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: schema}

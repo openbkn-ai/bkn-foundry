@@ -873,7 +873,7 @@ func TestExecuteResourceDataCursorContinuationSourceBinding(t *testing.T) {
 		{name: "opened index is stale", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
 			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusStale
 		}},
-		{name: "opened index status changes while readable", wantStatus: http.StatusNotFound, change: func(source *interfaces.Resource) {
+		{name: "opened index status changes while readable", change: func(source *interfaces.Resource) {
 			source.LocalIndexStatus = interfaces.ResourceLocalIndexStatusReadOnly
 		}},
 		{name: "unused local index changes", sourceRead: true, change: func(source *interfaces.Resource) {
