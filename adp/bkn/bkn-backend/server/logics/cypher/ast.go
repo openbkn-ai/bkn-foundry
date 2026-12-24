@@ -319,6 +319,17 @@ type StringMatch struct {
 
 func (s StringMatch) predicatePosition() Position { return s.Pos }
 
+// ExpressionStringMatch is a StringMatch over toUpper, toLower or toString
+// instead of a bare property, as in toLower(o.region) CONTAINS 'east'.
+type ExpressionStringMatch struct {
+	Left     Expression
+	Operator StringMatchOperator
+	Value    Operand
+	Pos      Position
+}
+
+func (s ExpressionStringMatch) predicatePosition() Position { return s.Pos }
+
 // StringMatchOperator names one of the three string predicates.
 type StringMatchOperator string
 

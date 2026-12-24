@@ -101,6 +101,8 @@ func walkPredicateColumns(predicate PlanPredicate, visit func(table int, column 
 		visit(node.RightTable, node.RightColumn)
 	case PlanSemiJoin:
 		visit(node.Table, node.Column)
+	case PlanExpressionStringMatch:
+		walkExpressionColumns(node.Left, visit)
 	case PlanExpressionComparison:
 		walkExpressionColumns(node.Left, visit)
 		walkExpressionColumns(node.Right, visit)

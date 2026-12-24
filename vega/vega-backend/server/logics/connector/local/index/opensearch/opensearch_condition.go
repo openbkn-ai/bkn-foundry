@@ -8,6 +8,7 @@ package opensearch
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -26,9 +27,26 @@ const (
 	maxIndexTimeTerms            = 65536
 )
 
-// ConvertFilterCondition converts a FilterCondition to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterCondition(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
-	query, err := c.convertFilterCondition(condition, schemaDefinition)
+// ConvertFilterCondition converts a FilterCondition to OpenSearch DSL using the source mapping for native alias keyword limits.
+func (c *OpenSearchConnector) ConvertFilterCondition(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
+	mapping := maps.Clone(fields)
+	addIndexSubFields(mapping)
+	return c.convertFilterCondition(condition, schemaDefinition, mapping)
+}
+
+func (c *OpenSearchConnector) convertFilterCondition(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
+	var query map[string]any
+	var err error
+	switch condition.GetOperation() {
+	case filter_condition.OperationAnd:
+		query, err = c.convertFilterConditionAnd(condition, schemaDefinition, fields)
+	case filter_condition.OperationOr:
+		query, err = c.convertFilterConditionOr(condition, schemaDefinition, fields)
+	default:
+		query, err = c.convertFilterConditionWithOperator(condition, schemaDefinition, fields)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -38,22 +56,8 @@ func (c *OpenSearchConnector) ConvertFilterCondition(condition interfaces.Filter
 	return query, nil
 }
 
-func (c *OpenSearchConnector) convertFilterCondition(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
-
-	switch condition.GetOperation() {
-	case filter_condition.OperationAnd:
-		return c.ConvertFilterConditionAnd(condition, schemaDefinition)
-
-	case filter_condition.OperationOr:
-		return c.ConvertFilterConditionOr(condition, schemaDefinition)
-
-	default:
-		return c.ConvertFilterConditionWithOpr(condition, schemaDefinition)
-	}
-}
-
-// ConvertFilterConditionAnd converts an AndCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionAnd(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionAnd(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	condAnd, ok := condition.(*filter_condition.AndCond)
 	if !ok {
@@ -62,7 +66,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionAnd(condition interfaces.Fil
 
 	must := make([]map[string]any, 0, len(condAnd.SubConds))
 	for _, subCond := range condAnd.SubConds {
-		convertedCond, err := c.ConvertFilterCondition(subCond, schemaDefinition)
+		convertedCond, err := c.convertFilterCondition(subCond, schemaDefinition, fields)
 		if err != nil {
 			return nil, err
 		}
@@ -76,8 +80,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionAnd(condition interfaces.Fil
 	}, nil
 }
 
-// ConvertFilterConditionOr converts an OrCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionOr(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionOr(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	condOr, ok := condition.(*filter_condition.OrCond)
 	if !ok {
@@ -86,7 +90,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionOr(condition interfaces.Filt
 
 	should := make([]map[string]any, 0, len(condOr.SubConds))
 	for _, subCond := range condOr.SubConds {
-		convertedCond, err := c.ConvertFilterCondition(subCond, schemaDefinition)
+		convertedCond, err := c.convertFilterCondition(subCond, schemaDefinition, fields)
 		if err != nil {
 			return nil, err
 		}
@@ -101,74 +105,74 @@ func (c *OpenSearchConnector) ConvertFilterConditionOr(condition interfaces.Filt
 	}, nil
 }
 
-// ConvertFilterConditionWithOpr converts a FilterCondition with operation to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionWithOpr(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionWithOperator(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	switch condition.GetOperation() {
 	case filter_condition.OperationEqual, filter_condition.OperationEqual2:
-		return c.ConvertFilterConditionEqual(condition, schemaDefinition)
+		return c.convertFilterConditionEqual(condition, schemaDefinition, fields)
 	case filter_condition.OperationNotEqual, filter_condition.OperationNotEqual2:
-		return c.ConvertFilterConditionNotEqual(condition, schemaDefinition)
+		return c.convertFilterConditionNotEqual(condition, schemaDefinition, fields)
 	case filter_condition.OperationGt, filter_condition.OperationGt2:
-		return c.ConvertFilterConditionGt(condition)
+		return c.convertFilterConditionGt(condition)
 	case filter_condition.OperationGte, filter_condition.OperationGte2:
-		return c.ConvertFilterConditionGte(condition)
+		return c.convertFilterConditionGte(condition)
 	case filter_condition.OperationLt, filter_condition.OperationLt2:
-		return c.ConvertFilterConditionLt(condition)
+		return c.convertFilterConditionLt(condition)
 	case filter_condition.OperationLte, filter_condition.OperationLte2:
-		return c.ConvertFilterConditionLte(condition)
+		return c.convertFilterConditionLte(condition)
 	case filter_condition.OperationIn:
-		return c.ConvertFilterConditionIn(condition, schemaDefinition)
+		return c.convertFilterConditionIn(condition, schemaDefinition, fields)
 	case filter_condition.OperationNotIn:
-		return c.ConvertFilterConditionNotIn(condition, schemaDefinition)
+		return c.convertFilterConditionNotIn(condition, schemaDefinition, fields)
 	case filter_condition.OperationLike:
-		return c.ConvertFilterConditionLike(condition, schemaDefinition)
+		return c.convertFilterConditionLike(condition, schemaDefinition)
 	case filter_condition.OperationNotLike:
-		return c.ConvertFilterConditionNotLike(condition, schemaDefinition)
+		return c.convertFilterConditionNotLike(condition, schemaDefinition)
 	case filter_condition.OperationContain:
-		return c.ConvertFilterConditionContain(condition, schemaDefinition)
+		return c.convertFilterConditionContain(condition, schemaDefinition, fields)
 	case filter_condition.OperationNotContain:
-		return c.ConvertFilterConditionNotContain(condition, schemaDefinition)
+		return c.convertFilterConditionNotContain(condition, schemaDefinition, fields)
 	case filter_condition.OperationRange:
-		return c.ConvertFilterConditionRange(condition)
+		return c.convertFilterConditionRange(condition)
 	case filter_condition.OperationOutRange:
-		return c.ConvertFilterConditionOutRange(condition)
+		return c.convertFilterConditionOutRange(condition)
 	case filter_condition.OperationNull:
-		return c.ConvertFilterConditionNull(condition)
+		return c.convertFilterConditionNull(condition)
 	case filter_condition.OperationNotNull:
-		return c.ConvertFilterConditionNotNull(condition)
+		return c.convertFilterConditionNotNull(condition)
 	case filter_condition.OperationEmpty:
-		return c.ConvertFilterConditionEmpty(condition)
+		return c.convertFilterConditionEmpty(condition)
 	case filter_condition.OperationNotEmpty:
-		return c.ConvertFilterConditionNotEmpty(condition)
+		return c.convertFilterConditionNotEmpty(condition)
 	case filter_condition.OperationPrefix:
-		return c.ConvertFilterConditionPrefix(condition, schemaDefinition)
+		return c.convertFilterConditionPrefix(condition, schemaDefinition)
 	case filter_condition.OperationNotPrefix:
-		return c.ConvertFilterConditionNotPrefix(condition, schemaDefinition)
+		return c.convertFilterConditionNotPrefix(condition, schemaDefinition)
 	case filter_condition.OperationBetween:
-		return c.ConvertFilterConditionBetween(condition)
+		return c.convertFilterConditionBetween(condition)
 	case filter_condition.OperationExist:
-		return c.ConvertFilterConditionExist(condition)
+		return c.convertFilterConditionExist(condition)
 	case filter_condition.OperationNotExist:
-		return c.ConvertFilterConditionNotExist(condition)
+		return c.convertFilterConditionNotExist(condition)
 	case filter_condition.OperationRegex:
-		return c.ConvertFilterConditionRegex(condition, schemaDefinition)
+		return c.convertFilterConditionRegex(condition, schemaDefinition)
 	case filter_condition.OperationMatch:
-		return c.ConvertFilterConditionMatch(condition)
+		return c.convertFilterConditionMatch(condition)
 	case filter_condition.OperationMatchPhrase:
-		return c.ConvertFilterConditionMatchPhrase(condition)
+		return c.convertFilterConditionMatchPhrase(condition)
 	case filter_condition.OperationTrue:
-		return c.ConvertFilterConditionTrue(condition)
+		return c.convertFilterConditionTrue(condition)
 	case filter_condition.OperationFalse:
-		return c.ConvertFilterConditionFalse(condition)
+		return c.convertFilterConditionFalse(condition)
 	case filter_condition.OperationBefore:
-		return c.ConvertFilterConditionBefore(condition)
+		return c.convertFilterConditionBefore(condition)
 	case filter_condition.OperationCurrent:
-		return c.ConvertFilterConditionCurrent(condition)
+		return c.convertFilterConditionCurrent(condition)
 	case filter_condition.OperationMultiMatch:
-		return c.ConvertFilterConditionMultiMatch(condition)
+		return c.convertFilterConditionMultiMatch(condition)
 	case filter_condition.OperationKnnVector:
-		return c.ConvertFilterConditionKnnVector(condition, schemaDefinition)
+		return c.convertFilterConditionKnnVector(condition, schemaDefinition, fields)
 	default:
 		return nil, interfaces.NewUnsupportedOperationError(condition.GetOperation(), fmt.Errorf("the opensearch query channel does not support this operation"))
 	}
@@ -203,8 +207,8 @@ func featurePhysicalFieldName(fieldName string, configuredName string, defaultNa
 	return fieldName + "." + featureName
 }
 
-// ConvertFilterConditionMultiMatch converts a MultiMatchCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionMultiMatch(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionMultiMatch converts a MultiMatchCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionMultiMatch(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.MultiMatchCond)
 	if !ok {
@@ -239,8 +243,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionMultiMatch(condition interfa
 	}, nil
 }
 
-// ConvertFilterConditionEqual converts an EqualCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionEqual(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.EqualCond)
 	if !ok {
@@ -254,7 +258,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.F
 	}
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+		if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 			return nil, err
 		}
 		return indexEqualityQuery(exactField, cond.Lfield.Type, cond.Value)
@@ -270,8 +274,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionEqual(condition interfaces.F
 	}
 }
 
-// ConvertFilterConditionNotEqual converts a NotEqualCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionNotEqual(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotEqualCond)
 	if !ok {
@@ -285,7 +289,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEqual(condition interface
 	}
 	switch cond.Cfg.ValueFrom {
 	case interfaces.ValueFrom_Const:
-		if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+		if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 			return nil, err
 		}
 		query, err := indexEqualityQuery(exactField, cond.Lfield.Type, cond.Value)
@@ -326,8 +330,8 @@ func indexEqualityQuery(field, fieldType string, value any) (map[string]any, err
 	return map[string]any{"term": map[string]any{field: indexConditionValue(fieldType, value)}}, nil
 }
 
-// ConvertFilterConditionGt converts a GtCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionGt(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionGt converts a GtCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionGt(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.GtCond)
 	if !ok {
@@ -347,8 +351,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionGt(condition interfaces.Filt
 	}
 }
 
-// ConvertFilterConditionGte converts a GteCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionGte(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionGte converts a GteCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionGte(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.GteCond)
 	if !ok {
@@ -368,8 +372,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionGte(condition interfaces.Fil
 	}
 }
 
-// ConvertFilterConditionLt converts a LtCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionLt(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionLt converts a LtCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionLt(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.LtCond)
 	if !ok {
@@ -389,8 +393,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionLt(condition interfaces.Filt
 	}
 }
 
-// ConvertFilterConditionLte converts a LteCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionLte(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionLte converts a LteCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionLte(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.LteCond)
 	if !ok {
@@ -444,8 +448,8 @@ func fieldComparisonScript(leftField string, operator string, rightField string,
 	}, nil
 }
 
-// ConvertFilterConditionIn converts an InCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionIn(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionIn(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.InCond)
 	if !ok {
@@ -457,15 +461,15 @@ func (c *OpenSearchConnector) ConvertFilterConditionIn(condition interfaces.Filt
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 		return nil, err
 	}
 
 	return indexSetQuery(exactField, cond.Lfield.Type, cond.Value)
 }
 
-// ConvertFilterConditionNotIn converts a NotInCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotIn(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionNotIn(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotInCond)
 	if !ok {
@@ -477,7 +481,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotIn(condition interfaces.F
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 		return nil, err
 	}
 
@@ -507,8 +511,8 @@ func indexSetQuery(field, fieldType string, values []any) (map[string]any, error
 	return map[string]any{"terms": map[string]any{field: indexConditionValue(fieldType, values)}}, nil
 }
 
-// ConvertFilterConditionLike 使用完整 SQL LIKE 模式，不自动补充前后通配符。
-func (c *OpenSearchConnector) ConvertFilterConditionLike(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+// convertFilterConditionLike 使用完整 SQL LIKE 模式，不自动补充前后通配符。
+func (c *OpenSearchConnector) convertFilterConditionLike(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
 	cond, ok := condition.(*filter_condition.LikeCond)
 	if !ok {
 		return nil, fmt.Errorf("condition is not *filter_condition.LikeCond")
@@ -524,8 +528,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionLike(condition interfaces.Fi
 	return map[string]any{"wildcard": map[string]any{exactField: pattern}}, nil
 }
 
-// ConvertFilterConditionNotLike 排除 NULL/缺失的精确字段，保持 SQL NOT LIKE 的三值语义。
-func (c *OpenSearchConnector) ConvertFilterConditionNotLike(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+// convertFilterConditionNotLike 排除 NULL/缺失的精确字段，保持 SQL NOT LIKE 的三值语义。
+func (c *OpenSearchConnector) convertFilterConditionNotLike(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
 	cond, ok := condition.(*filter_condition.NotLikeCond)
 	if !ok {
 		return nil, fmt.Errorf("condition is not *filter_condition.NotLikeCond")
@@ -546,8 +550,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotLike(condition interfaces
 	}, nil
 }
 
-// ConvertFilterConditionContain converts a ContainCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionContain(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionContain(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.ContainCond)
 	if !ok {
@@ -559,7 +563,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionContain(condition interfaces
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 		return nil, err
 	}
 
@@ -582,8 +586,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionContain(condition interfaces
 	}, nil
 }
 
-// ConvertFilterConditionNotContain converts a NotContainCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotContain(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionNotContain(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotContainCond)
 	if !ok {
@@ -595,7 +599,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotContain(condition interfa
 	if err != nil {
 		return nil, err
 	}
-	if err := validateKeywordValues(originalName, cond.Cfg.Field, cond.Value, schemaDefinition); err != nil {
+	if err := validateKeywordValues(originalName, exactField, cond.Cfg.Field, cond.Value, schemaDefinition, fields); err != nil {
 		return nil, err
 	}
 
@@ -616,8 +620,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotContain(condition interfa
 	}, nil
 }
 
-// ConvertFilterConditionRange converts a RangeCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionRange(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionRange converts a RangeCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionRange(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.RangeCond)
 	if !ok {
@@ -635,8 +639,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionRange(condition interfaces.F
 	}), nil
 }
 
-// ConvertFilterConditionOutRange converts an OutRangeCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionOutRange(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionOutRange converts an OutRangeCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionOutRange(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.OutRangeCond)
 	if !ok {
@@ -663,8 +667,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionOutRange(condition interface
 	}, nil
 }
 
-// ConvertFilterConditionNull converts a NullCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNull(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionNull converts a NullCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionNull(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NullCond)
 	if !ok {
@@ -682,8 +686,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNull(condition interfaces.Fi
 	}, nil
 }
 
-// ConvertFilterConditionMatch converts a MatchCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionMatch(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionMatch converts a MatchCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionMatch(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.MatchCond)
 	if !ok {
@@ -721,8 +725,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionMatch(condition interfaces.F
 	return nil, fmt.Errorf("match condition has no fields")
 }
 
-// ConvertFilterConditionMatchPhrase converts a MatchPhraseCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionMatchPhrase(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionMatchPhrase converts a MatchPhraseCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionMatchPhrase(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.MatchPhraseCond)
 	if !ok {
@@ -760,8 +764,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionMatchPhrase(condition interf
 	return nil, fmt.Errorf("match_phrase condition has no fields")
 }
 
-// ConvertFilterConditionNotNull converts a NotNullCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotNull(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionNotNull converts a NotNullCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionNotNull(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotNullCond)
 	if !ok {
@@ -775,8 +779,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotNull(condition interfaces
 	}, nil
 }
 
-// ConvertFilterConditionEmpty converts an EmptyCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionEmpty(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionEmpty converts an EmptyCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionEmpty(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.EmptyCond)
 	if !ok {
@@ -806,8 +810,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionEmpty(condition interfaces.F
 	}, nil
 }
 
-// ConvertFilterConditionNotEmpty converts a NotEmptyCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotEmpty(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionNotEmpty converts a NotEmptyCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionNotEmpty(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotEmptyCond)
 	if !ok {
@@ -836,8 +840,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotEmpty(condition interface
 	}, nil
 }
 
-// ConvertFilterConditionPrefix converts a PrefixCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionPrefix(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+// convertFilterConditionPrefix converts a PrefixCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionPrefix(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.PrefixCond)
 	if !ok {
@@ -858,8 +862,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionPrefix(condition interfaces.
 	}, nil
 }
 
-// ConvertFilterConditionNotPrefix converts a NotPrefixCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotPrefix(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+// convertFilterConditionNotPrefix converts a NotPrefixCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionNotPrefix(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotPrefixCond)
 	if !ok {
@@ -884,8 +888,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotPrefix(condition interfac
 	}, nil
 }
 
-// ConvertFilterConditionBetween converts a BetweenCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionBetween(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionBetween converts a BetweenCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionBetween(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.BetweenCond)
 	if !ok {
@@ -903,8 +907,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionBetween(condition interfaces
 	}), nil
 }
 
-// ConvertFilterConditionExist converts an ExistCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionExist(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionExist converts an ExistCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionExist(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.ExistCond)
 	if !ok {
@@ -918,8 +922,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionExist(condition interfaces.F
 	}, nil
 }
 
-// ConvertFilterConditionNotExist converts a NotExistCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionNotExist(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionNotExist converts a NotExistCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionNotExist(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.NotExistCond)
 	if !ok {
@@ -937,8 +941,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionNotExist(condition interface
 	}, nil
 }
 
-// ConvertFilterConditionRegex converts a RegexCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionRegex(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+// convertFilterConditionRegex converts a RegexCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionRegex(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.RegexCond)
 	if !ok {
@@ -958,8 +962,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionRegex(condition interfaces.F
 	}, nil
 }
 
-// ConvertFilterConditionTrue converts a TrueCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionTrue(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionTrue converts a TrueCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionTrue(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.TrueCond)
 	if !ok {
@@ -976,8 +980,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionTrue(condition interfaces.Fi
 	}, nil
 }
 
-// ConvertFilterConditionFalse converts a FalseCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionFalse(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionFalse converts a FalseCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionFalse(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.FalseCond)
 	if !ok {
@@ -994,8 +998,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionFalse(condition interfaces.F
 	}, nil
 }
 
-// ConvertFilterConditionBefore converts a BeforeCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionBefore(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionBefore converts a BeforeCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionBefore(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.BeforeCond)
 	if !ok {
@@ -1103,8 +1107,8 @@ func indexBeforeCutoff(anchor time.Time, interval int64, unit string, location *
 	return local
 }
 
-// ConvertFilterConditionCurrent converts a CurrentCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionCurrent(condition interfaces.FilterCondition) (map[string]any, error) {
+// convertFilterConditionCurrent converts a CurrentCond to OpenSearch DSL.
+func (c *OpenSearchConnector) convertFilterConditionCurrent(condition interfaces.FilterCondition) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.CurrentCond)
 	if !ok {
@@ -1154,8 +1158,8 @@ func (c *OpenSearchConnector) ConvertFilterConditionCurrent(condition interfaces
 	}, nil
 }
 
-// ConvertFilterConditionKnnVector converts a KnnVectorCond to OpenSearch DSL.
-func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionKnnVector(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.KnnVectorCond)
 	if !ok {
@@ -1185,7 +1189,7 @@ func (c *OpenSearchConnector) ConvertFilterConditionKnnVector(condition interfac
 	if len(cond.SubConds) > 0 {
 		filterQueries := make([]map[string]any, 0, len(cond.SubConds))
 		for _, subCond := range cond.SubConds {
-			subQuery, err := c.ConvertFilterCondition(subCond, schemaDefinition)
+			subQuery, err := c.convertFilterCondition(subCond, schemaDefinition, fields)
 			if err != nil {
 				return nil, err
 			}
@@ -1242,43 +1246,67 @@ func (c *OpenSearchConnector) exactMatchName(originalName string, schemaDefiniti
 }
 
 // validateKeywordValues 使用物理字段配置校验，超限错误保留调用方请求的字段名。
-func validateKeywordValues(originalName, requestName string, value any, schemaDefinition []*interfaces.Property) error {
+func validateKeywordValues(originalName, exactField, requestName string, value any, schemaDefinition []*interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) error {
 	prop := exactMatchProperty(originalName, schemaDefinition)
 	if prop == nil || (prop.Type != interfaces.DataType_String && prop.Type != interfaces.DataType_Text) {
 		return nil
 	}
-	for _, feature := range prop.Features {
-		if feature.FeatureType != interfaces.PropertyFeatureType_Keyword {
-			continue
-		}
-		limit, ok := positiveInt(feature.Config["ignore_above"])
-		if !ok {
-			return nil
-		}
-		values, ok := value.([]any)
-		if !ok {
-			values = []any{value}
-		}
-		for _, candidate := range values {
-			text, ok := candidate.(string)
-			// OpenSearch compares ignore_above with Java String.length(), whose
-			// unit is UTF-16 code units rather than Unicode code points.
-			if ok && len(utf16.Encode([]rune(text))) > limit {
-				return interfaces.NewKeywordLimitError(requestName, limit)
-			}
-		}
+	// exactMatchProperty returns the target when an alias resolves to another schema field.
+	if (prop.OriginalType == "alias" || prop.OriginalName != originalName) && fields[originalName].Type != "alias" {
+		return fmt.Errorf("missing stored source index alias mapping")
+	}
+	limit, ok := keywordValueLimit(originalName, exactField, prop, fields)
+	if !ok {
 		return nil
+	}
+	values, ok := value.([]any)
+	if !ok {
+		values = []any{value}
+	}
+	for _, candidate := range values {
+		text, ok := candidate.(string)
+		// OpenSearch compares ignore_above with Java String.length(), whose
+		// unit is UTF-16 code units rather than Unicode code points.
+		if ok && len(utf16.Encode([]rune(text))) > limit {
+			return interfaces.NewKeywordLimitError(requestName, limit)
+		}
 	}
 	return nil
 }
 
-func positiveInt(value any) (int, bool) {
-	typed, ok := common.NumberAsInt64(value)
-	converted := int(typed)
-	if !ok || typed != int64(converted) || converted <= 0 {
+func keywordValueLimit(originalName, exactField string, prop *interfaces.Property,
+	fields map[string]interfaces.IndexFieldMeta) (int, bool) {
+	if alias, found := fields[originalName]; found && alias.Type == "alias" {
+		// 子字段别名会保留别名作为 DSL 字段，其他别名可能已解析为目标的 keyword 子字段。
+		if exactField == originalName {
+			exactField, _ = alias.Attributes["path"].(string)
+		}
+		target := fields[exactField]
+		if target.Type != "keyword" {
+			return 0, false
+		}
+		return keywordIgnoreAbove(target.Attributes["ignore_above"])
+	}
+	if prop.OriginalType == "keyword" {
+		// 精确匹配查询物理 keyword 字段本身，其子字段的长度配置不适用。
+		return keywordIgnoreAbove(prop.Attributes["ignore_above"])
+	}
+	for _, feature := range prop.Features {
+		if feature.FeatureType == interfaces.PropertyFeatureType_Keyword {
+			return keywordIgnoreAbove(feature.Config["ignore_above"])
+		}
+	}
+	return 0, false
+}
+
+func keywordIgnoreAbove(value any) (int, bool) {
+	number, ok := common.NumberAsInt64(value)
+	limit := int(number)
+	if !ok || int64(limit) != number || limit < 0 {
 		return 0, false
 	}
-	return converted, true
+	return limit, true
 }
 
 // indexConditionValue 将公共层的 datetime 时刻编码为明确的 UTC RFC3339 文本，

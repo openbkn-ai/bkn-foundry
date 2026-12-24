@@ -331,7 +331,11 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 	if indexName == "" {
 		return nil, fmt.Errorf("index name is empty in resource")
 	}
-	if err := c.validateStoredFilterCondition(res, params); err != nil {
+	fields, err := filterFieldMetadata(res, params)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.validateStoredFilterCondition(res, params, fields); err != nil {
 		return nil, err
 	}
 	// Aggregation query: Executed when any of the parameters Aggregation, GroupBy, or Having exists
@@ -345,7 +349,7 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		}()
 		if params.Aggregation != nil && params.Aggregation.Aggr == "count_distinct" &&
 			params.Aggregation.AllowApproximate != nil && !*params.Aggregation.AllowApproximate {
-			return c.executeExactDistinct(ctx, indexName, res, params)
+			return c.executeExactDistinct(ctx, indexName, res, params, fields)
 		}
 		// Build OpenSearch aggregated queries
 		query := map[string]any{
@@ -357,7 +361,7 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 
 		// Handle the filtration conditions
 		if params.ActualFilterCond != nil {
-			filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition)
+			filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition, fields)
 			if err != nil {
 				return nil, fmt.Errorf("failed to build filter query: %w", err)
 			}
@@ -534,14 +538,15 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		}, nil
 	}
 
-	query, err := c.buildDocumentQuery(res, params)
+	query, err := c.buildDocumentQuery(res, params, fields)
 	if err != nil {
 		return nil, err
 	}
 	return c.executeDocumentQuery(ctx, indexName, res, query, params.OutputFields, false)
 }
 
-func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (map[string]any, error) {
+func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams,
+	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 	// Build the OpenSearch query
 	query := map[string]any{
 		"query": map[string]any{
@@ -602,7 +607,7 @@ func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, param
 	// Handle filter conditions
 	if params != nil && params.ActualFilterCond != nil {
 		// Build filter condition query
-		filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition)
+		filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, res.SchemaDefinition, fields)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build filter query: %w", err)
 		}
@@ -982,14 +987,22 @@ func takeSourceField(node any, path string) (value any, remainder any, found boo
 	return nil, node, false
 }
 
+func filterFieldMetadata(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (map[string]interfaces.IndexFieldMeta, error) {
+	if res.Category != interfaces.ResourceCategoryIndex || params == nil ||
+		(params.ActualFilterCond == nil && params.FixedActualFilterCond == nil) {
+		return nil, nil //nolint:nilnil // 托管索引或无过滤条件的查询不需要源字段元数据。
+	}
+	return index.FieldMetadata(res)
+}
+
 // Compile the saved condition independently before building the merged query.
 // This preserves error provenance when both saved and caller conditions exist.
 func (c *OpenSearchConnector) validateStoredFilterCondition(res *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams) error {
+	params *interfaces.ResourceDataQueryParams, fields map[string]interfaces.IndexFieldMeta) error {
 	if params == nil || params.FixedActualFilterCond == nil {
 		return nil
 	}
-	if _, err := c.ConvertFilterCondition(params.FixedActualFilterCond, res.SchemaDefinition); err != nil {
+	if _, err := c.ConvertFilterCondition(params.FixedActualFilterCond, res.SchemaDefinition, fields); err != nil {
 		return interfaces.NewStoredConditionBuildError(err)
 	}
 	return nil

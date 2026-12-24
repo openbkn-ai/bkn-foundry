@@ -400,7 +400,7 @@ func TestOpenSearchConnectorExactDistinctBudgets(t *testing.T) {
 		}()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		result, err := (&OpenSearchConnector{}).executeExactDistinct(ctx, "orders", &interfaces.Resource{}, &interfaces.ResourceDataQueryParams{})
+		result, err := (&OpenSearchConnector{}).executeExactDistinct(ctx, "orders", &interfaces.Resource{}, &interfaces.ResourceDataQueryParams{}, nil)
 		assert.Nil(t, result)
 		assert.True(t, errors.Is(err, context.Canceled))
 	})

@@ -377,6 +377,16 @@ type PlanStringMatch struct {
 
 func (PlanStringMatch) planPredicate() {}
 
+// PlanExpressionStringMatch is a Cypher string match over a computed string.
+type PlanExpressionStringMatch struct {
+	Left         PlanExpression
+	Operator     StringMatchOperator
+	Value        string
+	InputPointer string
+}
+
+func (PlanExpressionStringMatch) planPredicate() {}
+
 // PlanExpressionComparison compares two values when at least one of them is
 // computed.
 type PlanExpressionComparison struct {
@@ -1118,23 +1128,45 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 			return nil, planErrorf(node.Pos, "%s applies to string properties; %q is %s",
 				node.Operator, node.Property.Property, propertyType)
 		}
-		value, err := p.resolveValue(node.Value, node.Pos)
+		value, err := p.matchedString(node.Operator, node.Value, node.Pos)
 		if err != nil {
 			return nil, err
 		}
-		if value.Kind != LiteralString {
-			// Only a parameter gets here with another type: a literal was
-			// checked while the query was read.
-			return nil, planErrorf(value.Pos, "%s takes a string, got %s", node.Operator, value.describe())
-		}
 		return PlanStringMatch{
 			Table: table, Column: column, Property: node.Property.Property,
-			Operator: node.Operator, Value: value.String, InputPointer: operandInputPointer(node.Value),
+			Operator: node.Operator, Value: value, InputPointer: operandInputPointer(node.Value),
+		}, nil
+
+	case ExpressionStringMatch:
+		left, _, err := p.planResult(node.Left)
+		if err != nil {
+			return nil, err
+		}
+		value, err := p.matchedString(node.Operator, node.Value, node.Pos)
+		if err != nil {
+			return nil, err
+		}
+		return PlanExpressionStringMatch{
+			Left: left, Operator: node.Operator, Value: value, InputPointer: operandInputPointer(node.Value),
 		}, nil
 
 	default:
 		return nil, planErrorf(predicate.predicatePosition(), "unsupported predicate %T", predicate)
 	}
+}
+
+// matchedString resolves the right side of a string match.
+func (p *planner) matchedString(operator StringMatchOperator, operand Operand, pos Position) (string, error) {
+	value, err := p.resolveValue(operand, pos)
+	if err != nil {
+		return "", err
+	}
+	if value.Kind != LiteralString {
+		// Only a parameter gets here with another type: a literal was
+		// checked while the query was read.
+		return "", planErrorf(value.Pos, "%s takes a string, got %s", operator, value.describe())
+	}
+	return value.String, nil
 }
 
 // planExpressionComparison plans a comparison with a computed value on a side.
@@ -2285,6 +2317,10 @@ func havingColumns(predicate PlanPredicate) []PlanColumn {
 		case PlanColumnComparison:
 			add(node.LeftTable, node.LeftColumn, node.LeftProperty)
 			add(node.RightTable, node.RightColumn, node.RightProperty)
+		case PlanExpressionStringMatch:
+			for _, bare := range ungroupedColumns(node.Left) {
+				add(bare.Table, bare.Column, bare.Property)
+			}
 		case PlanExpressionComparison:
 			for _, bare := range append(ungroupedColumns(node.Left), ungroupedColumns(node.Right)...) {
 				add(bare.Table, bare.Column, bare.Property)

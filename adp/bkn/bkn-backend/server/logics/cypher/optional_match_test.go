@@ -150,6 +150,20 @@ func TestCompileOptionalMatchRejections(t *testing.T) {
 			want:  "a query that starts with OPTIONAL MATCH",
 		},
 		{
+			// The clause does follow a MATCH: the WITH before it is what
+			// the subset cannot attach it to.
+			name: "right after a WITH that passes a node on",
+			query: "MATCH (o:Order)<-[:BELONGS_TO]-(i:Item) WITH o, count(i) AS n " +
+				"OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) RETURN o.id, n, c.id",
+			want: "an OPTIONAL MATCH right after a WITH",
+		},
+		{
+			name: "right after a WITH that passes a value on",
+			query: "MATCH (o:Order) WITH DISTINCT o.region AS r " +
+				"OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c:Customer) WHERE o2.region = r RETURN o2.id",
+			want: "an OPTIONAL MATCH right after a WITH",
+		},
+		{
 			// The error names the rewrite, so a model that wrote the query
 			// can fix it in one step: TestCompileChainedOptionalMatches
 			// compiles the shape it suggests.

@@ -71,6 +71,9 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 			return nil, unwindError(clause)
 		}
 	}
+	if err := refuseOptionalAfterWith(segments, after); err != nil {
+		return nil, err
+	}
 	constants := nameScope{}
 	if len(segments[0].reading) == 0 {
 		if constants, err = analyzeConstants(segments[0].with); err != nil {
@@ -173,6 +176,30 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 		}
 	}
 	return query, nil
+}
+
+// refuseOptionalAfterWith refuses an OPTIONAL MATCH that comes right after a
+// WITH that follows a MATCH. Each stage is read on its own, so without this
+// the clause would be reported as the start of the query, which it is not.
+func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_ReadingClauseContext) error {
+	stages := make([][]parsing.IOC_ReadingClauseContext, 0, len(segments)+1)
+	for _, segment := range segments {
+		stages = append(stages, segment.reading)
+	}
+	matched := false
+	for _, stage := range append(stages, after) {
+		if len(stage) == 0 {
+			continue
+		}
+		if match := stage[0].OC_Match(); matched && match != nil && match.OPTIONAL() != nil {
+			return unsupportedf(match, "an OPTIONAL MATCH right after a WITH",
+				"write MATCH if rows without a match may be dropped; to keep them, write the OPTIONAL MATCH "+
+					"before the WITH and count distinct nodes there, as in MATCH (a)-[:R]->(b) "+
+					"OPTIONAL MATCH (a)-[:S]->(c) WITH a, count(DISTINCT b) AS bs, count(DISTINCT c) AS cs")
+		}
+		matched = true
+	}
+	return nil
 }
 
 // analyzeConstants reads a WITH that opens the query, before any MATCH. It may
