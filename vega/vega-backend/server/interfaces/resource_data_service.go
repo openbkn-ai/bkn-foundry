@@ -21,4 +21,6 @@ type ResourceDataService interface {
 	// QuerySourcePage 为已授权的视图执行一页物理资源查询。session 为 nil 时读取单页。
 	// 调用方负责授权、游标生命周期管理及执行错误的 HTTP 映射。
 	QuerySourcePage(ctx context.Context, resource *Resource, params *ResourceDataQueryParams, session *CursorSession) (*ResourceDataQueryResult, error)
+	// ResolveNativeIndexVectorConditions 将已授权原生索引的文本向量条件原地转换为数值向量。
+	ResolveNativeIndexVectorConditions(ctx context.Context, source *Resource, cfg *FilterCondCfg) error
 }

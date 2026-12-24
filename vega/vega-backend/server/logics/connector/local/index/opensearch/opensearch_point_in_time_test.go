@@ -425,12 +425,16 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 			_, _ = io.WriteString(w, `{"pit_id":"snapshot","_shards":{"failed":0}}`)
 		case r.URL.Path == "/_search":
 			var query map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&query))
+			decoder := json.NewDecoder(r.Body)
+			decoder.UseNumber()
+			require.NoError(t, decoder.Decode(&query))
 			assert.NotContains(t, query, "fields")
 			if searches.Add(1) == 1 {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30"},"sort":[1]}]}}`)
+				assert.NotContains(t, query, "search_after")
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30"},"sort":[110101199001152345]}]}}`)
 			} else {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00"},"sort":[2]}]}}`)
+				assert.Equal(t, []any{json.Number("110101199001152345")}, query["search_after"])
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00"},"sort":[110101199001152346]}]}}`)
 			}
 		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
 			closed.Store(true)

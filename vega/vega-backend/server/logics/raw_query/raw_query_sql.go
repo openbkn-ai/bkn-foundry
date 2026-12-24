@@ -335,18 +335,25 @@ func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session
 	if err := ensureCatalogEnabled(ctx, catalog); err != nil {
 		return nil, nil, sqlSourceReadError(ctx, err)
 	}
+	if err := rqs.ensureQueryConnectorAvailable(ctx, catalog.ConnectorType); err != nil {
+		return nil, nil, err
+	}
+	return catalog, warnings, nil
+}
+
+func (rqs *rawQueryService) ensureQueryConnectorAvailable(ctx context.Context, connectorType string) error {
 	availability := interfaces.ConnectorAvailability{}
 	if rqs.cf != nil {
-		availability = rqs.cf.GetConnectorAvailability(catalog.ConnectorType)
+		availability = rqs.cf.GetConnectorAvailability(connectorType)
 	}
 	if !availability.Available {
-		return nil, nil, httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied).
+		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied).
 			WithErrorDetails("source connector is unavailable for the current edition")
 	}
 	if !availability.Enabled {
-		return nil, nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Connector_Disabled)
+		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Connector_Disabled)
 	}
-	return catalog, warnings, nil
+	return nil
 }
 
 func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *interfaces.CursorSession,

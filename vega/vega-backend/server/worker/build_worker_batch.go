@@ -973,7 +973,7 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if _, duplicate := documents[id]; duplicate {
 			return nil, nil, errors.New("source returned multiple rows with the same primary key")
 		}
-		if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
+		if err := normalizeBatchDocumentFields(document, resource.SchemaDefinition); err != nil {
 			return nil, nil, errors.New("could not encode a source row for the local index")
 		}
 		documents[id] = document
@@ -1016,7 +1016,7 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 			}
 			switch prop.Type {
 			case interfaces.DataType_Date, interfaces.DataType_Time:
-				document[prop.Name] = normalizeBuildTemporalValue(prop.Type, value, "")
+				document[prop.Name] = normalizeDateOrTime(prop.Type, value)
 			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
 				instant, err := parseAPIBuildDatetime(value)
 				if err != nil {
@@ -1031,7 +1031,7 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 		}
 		return nil
 	}
-	return normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil)
+	return normalizeBatchDocumentFields(document, resource.SchemaDefinition)
 }
 
 func parseAPIBuildDatetime(value any) (time.Time, error) {

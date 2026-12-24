@@ -96,12 +96,20 @@ func (*prepareViewService) PreviewLogicalView(context.Context, *interfaces.Creat
 	return nil, errors.New("preview is not expected")
 }
 
-func (*prepareViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+func (*prepareViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource, interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
 	return nil, errors.New("SQL preparation is not expected")
 }
 
 func (*prepareViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
 	return errors.New("SQL cursor validation is not expected")
+}
+
+func (*prepareViewService) ValidateRawDSLCursor(context.Context, *interfaces.Resource, any) error {
+	return errors.New("DSL cursor validation is not expected")
+}
+
+func (*prepareViewService) ProjectRawDSLResult(context.Context, any, *interfaces.ResourceDataQueryResult) (*interfaces.ResourceDataQueryResult, error) {
+	return nil, errors.New("DSL result projection is not expected")
 }
 
 func TestLogicalViewServiceEntryPoints(t *testing.T) {

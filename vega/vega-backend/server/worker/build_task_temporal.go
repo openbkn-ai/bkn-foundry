@@ -5,18 +5,18 @@
 package worker
 
 import (
-	"encoding/json"
 	"math"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
-// normalizeBuildTemporalValue 只规范可识别的源端日期/日内时间。
+// normalizeDateOrTime 规范原生或文本形式的日期和日内时间。
 // MySQL 的有符号时长、超 24 小时 TIME 以及未知表示保留源值，不能当作非法 HTTP 常量拒绝构建。
-func normalizeBuildTemporalValue(fieldType string, value any, logicalType string) any {
+func normalizeDateOrTime(fieldType string, value any) any {
 	layout := time.DateOnly
 	if fieldType == interfaces.DataType_Time {
 		layout = common.TimeLayout
@@ -38,19 +38,15 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 		if native, err := time.Parse(time.RFC3339Nano, text); err == nil {
 			return native.Format(layout)
 		}
-		return value
 	}
-	var number int64
-	var ok bool
-	if precise, preciseNumber := value.(json.Number); preciseNumber {
-		var err error
-		number, err = precise.Int64()
-		ok = err == nil
-	} else {
-		number, ok = common.NumberAsInt64(value)
-	}
+	return value
+}
+
+// normalizeCDCDateOrTime 按消息声明解读 CDC 的日序数和日内时间。
+func normalizeCDCDateOrTime(fieldType string, value any, logicalType string) any {
+	number, ok := common.NumberAsInt64(value)
 	if !ok {
-		return value
+		return normalizeDateOrTime(fieldType, value)
 	}
 	if fieldType == interfaces.DataType_Date {
 		if (logicalType == "io.debezium.time.Date" || logicalType == "org.apache.kafka.connect.data.Date") && number >= math.MinInt64/86400 && number <= math.MaxInt64/86400 {
@@ -74,4 +70,29 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 		return time.Unix(0, number*int64(unit)).UTC().Format(common.TimeLayout)
 	}
 	return value
+}
+
+// normalizeCDCTimestamp 按消息声明的时间单位还原 CDC 时间戳。
+func normalizeCDCTimestamp(value any, logicalType string) any {
+	epoch, ok := common.NumberAsInt64(value)
+	if !ok {
+		return index.FormatManagedDatetimeMillis(value, "")
+	}
+
+	var instant time.Time
+	switch logicalType {
+	case "io.debezium.time.Timestamp", "org.apache.kafka.connect.data.Timestamp":
+		instant = time.UnixMilli(epoch)
+	case "io.debezium.time.MicroTimestamp":
+		instant = time.UnixMicro(epoch)
+	case "io.debezium.time.NanoTimestamp":
+		instant = time.Unix(0, epoch)
+	default:
+		return value
+	}
+	instant = instant.UTC()
+	if instant.Year() < 1 || instant.Year() > 9999 {
+		return value
+	}
+	return common.MillisTime{Time: instant}
 }

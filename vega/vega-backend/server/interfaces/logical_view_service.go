@@ -44,8 +44,15 @@ type LogicalViewService interface {
 	// PrepareQuerySources 根据查询格式展开视图并检查视图策略和字段可见性。
 	// resources 是已授权的直接引用资源。SQL 查询传入已绑定直引表元数据的
 	// *sqlbuilder.SelectBuilder，并在原查询中为每处视图引用构造独立子查询。
-	PrepareQuerySources(ctx context.Context, format QueryFormat, query any, resources []*Resource) (*PreparedQuerySources, error)
+	// DSL 查询传入 map[string]any，pagingMode 用于绑定游标首屏的相对日期。
+	PrepareQuerySources(ctx context.Context, format QueryFormat, query any, resources []*Resource, pagingMode PagingMode) (*PreparedQuerySources, error)
 
 	// ValidateSQLCursor 用首屏绑定和已重新鉴权的资源复核视图许可和依赖。
 	ValidateSQLCursor(ctx context.Context, resources []*Resource, binding any) error
+
+	// ValidateRawDSLCursor rechecks an authorized view and its source using the first-page binding.
+	ValidateRawDSLCursor(ctx context.Context, view *Resource, binding any) error
+
+	// ProjectRawDSLResult returns the published rows and columns without changing the source result.
+	ProjectRawDSLResult(ctx context.Context, binding any, result *ResourceDataQueryResult) (*ResourceDataQueryResult, error)
 }

@@ -52,12 +52,20 @@ func (*validatingViewService) ValidateIndexSource(context.Context, *interfaces.R
 	return errors.New("index source validation is not expected")
 }
 
-func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource, interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
 	return nil, errors.New("SQL preparation is not expected")
 }
 
 func (*validatingViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
 	return errors.New("SQL cursor validation is not expected")
+}
+
+func (*validatingViewService) ValidateRawDSLCursor(context.Context, *interfaces.Resource, any) error {
+	return errors.New("DSL cursor validation is not expected")
+}
+
+func (*validatingViewService) ProjectRawDSLResult(context.Context, any, *interfaces.ResourceDataQueryResult) (*interfaces.ResourceDataQueryResult, error) {
+	return nil, errors.New("DSL result projection is not expected")
 }
 
 func TestValidateResourceCreateSchemaLogicalViewService(t *testing.T) {

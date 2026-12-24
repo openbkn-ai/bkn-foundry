@@ -42,7 +42,7 @@ type CursorSession struct {
 	// SQLQuery 保存已绑定物理表的查询，续页时复核来源类型和版本。
 	SQLQuery *sqlbuilder.SelectBuilder
 
-	// ViewCursorBinding 保存逻辑视图服务为 SQL 查询创建的只读续页绑定。
+	// ViewCursorBinding 保存逻辑视图服务为 SQL 或 DSL 查询创建的只读续页绑定。
 	ViewCursorBinding any
 
 	// 阅读会话保存源快照，游标只保存对会话的引用。
@@ -51,9 +51,8 @@ type CursorSession struct {
 	ReadIndexName   string
 	ReadIndexStatus string
 
-	// 无原生读会话的 OpenSearch 连接器使用相同查询和 search_after 续页。
-	OpenSearchQuery map[string]any
-	SearchAfter     []any
+	// 结构化资源查询使用 search_after 续页。
+	SearchAfter []any
 
 	// PaginationCategory 决定分页策略，可与直接请求的视图类型不同。
 	PaginationCategory string

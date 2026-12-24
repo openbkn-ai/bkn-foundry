@@ -160,8 +160,54 @@ paths:
         服务端为查询指定的索引开启 PIT，并在后续页复用该快照。此模式要求 OpenSearch
         2.4 或更高版本及源端账号的 PIT 创建、搜索、删除权限。`pit` 和 `terminate_after`
         由服务端管理，cursor 请求不得传入。PIT 失效时返回 404，需重新发起查询。
+        cursor 首屏在开启 PIT 前检查会话配额，超额时返回 HTTP 429。首屏读完且无后续页时释放额度。
         单页与 cursor 均使用 Resource 的源标识定位索引，并按 Resource 的 schema 解码字段。
         cursor 续页使用打开会话时的 schema。
+
+        `query.resource_id` 也可引用同一 Catalog 内以原生 OpenSearch Index 为来源的已启用 `derived` 视图。
+        查询、排序、聚合输入和响应字段选择仅接受视图 `schema_definition[].name` 中发布的字段名。
+        视图 DSL 支持 `query`、`sort`、`_source` 和 `aggs` / `aggregations`。
+        查询算子包括 `match_all`、`bool`、`term`、`terms`、`range`、`exists`、`match` 和 `match_phrase`。
+        调用方的过滤条件仅能使用允许过滤的发布字段，关闭字段过滤后仍可从 `_source` 选择该字段。
+        视图 cursor 查询的日期 `range` 支持 `now` 及其日期运算，例如 `now-1h` 和 `now/d`。
+        后续页沿用首屏的时间基准，日期格式、时区和舍入仍遵循 OpenSearch 规则。
+        cursor 中日期字段的 `term`、`terms`、`match` 和 `match_phrase` 使用相对日期时返回 HTTP 400，
+        可改用 `range` 表达相对日期条件。日期字段的 `match` 和 `match_phrase` 使用字段默认分析器，
+        显式传入 `analyzer` 时返回 HTTP 400。
+        日期字段的映射同时自定义了日期格式和语言区域时，混用相对与绝对边界须提供显式的 `range.format`，
+        绝对边界也须符合该格式。
+        `_source` 支持布尔值、精确的发布字段名、字段列表及 `includes` / `excludes`。
+        原生 `nested` 字段及其子字段（包括指向它们的原生字段别名）仅支持 `_source` 投影，
+        调用方用这些字段过滤、排序或聚合时返回 HTTP 400。
+        排序模式支持 `min`、`max`、`avg`、`sum` 和 `median`，大小写不敏感。
+        `avg`、`sum` 和 `median` 只适用于 OpenSearch 按数值排序的字段，例如数值、日期和布尔字段。
+        对 `text` 字段排序或执行 `terms` 聚合时，需要已发布且启用 `doc_values` 的 `keyword` 子字段，
+        或实际绑定的 `text` 字段启用了 `fielddata`。不满足此条件或排序模式无效时，在视图绑定阶段返回 HTTP 400。
+        需要 `doc_values` 的排序和字段聚合会检查实际绑定的原生字段，包括别名指向的原生字段和子字段。
+        该字段显式设置 `doc_values: false` 时，服务端在访问连接器前返回 HTTP 400，错误详情仅引用发布字段名。
+        实际绑定的原生字段类型为 `rank_feature` 或 `rank_features` 时，排序或字段聚合在视图绑定阶段返回 HTTP 400，
+        包括通过原生字段别名引用该字段的请求。
+        聚合输入字段类型须与运算符兼容，不兼容时在视图绑定阶段返回 HTTP 400。
+        未公开字段和不支持的 DSL 子句在访问连接器前返回 400。只存在于索引映射的原生别名目标须从投影中排除。
+        视图固定过滤按 AND 约束查询、总数和聚合。命中字段和 bucket 字段使用视图发布名，
+        metric 保留请求中的聚合别名。调用方持有视图的查询权限即可读取允许的结果。
+        视图中每层 `terms` 聚合的 `min_doc_count` 可省略，显式提供时须为正整数。
+        视图中的 `date_histogram` 必须指定 `calendar_interval` 或 `fixed_interval`，且只能指定其中一个。
+        `date_histogram` 的 `min_doc_count` 可省略，显式提供时须为非负整数，`0` 允许返回空桶。
+        原生类型为 `date`、`date_nanos` 或 `date_range` 时，`date_histogram` 支持 `time_zone`。
+        已知原生类型为数值或布尔的字段也可用于分桶，对这类字段传入 `time_zone` 时，服务端在视图绑定阶段返回 HTTP 400。
+        日历间隔只接受单个日历单位，例如 `day` 或 `1d`。固定间隔使用正整数和时间单位，例如 `2d`，
+        持续时间至少为一毫秒。无效的间隔在视图绑定阶段返回 HTTP 400。
+        已保存的固定过滤引用需要 `nested` 上下文的字段，或在视图绑定阶段被判定与来源定义不兼容时，
+        返回 HTTP 400 `VegaBackend.LogicalView.DefinitionInvalid`。
+        固定过滤通过视图绑定后，若在转换为 OpenSearch DSL 时发现条件与来源不兼容，
+        返回 HTTP 400 `VegaBackend.Query.InvalidParameter`。两类错误的详情均省略来源字段和固定过滤值。
+        续页复核视图权限、版本授权和原生索引绑定，发现不兼容变化时关闭 PIT 并结束游标。
+        视图的源端搜索明确返回请求参数错误时，返回 HTTP 400 `VegaBackend.Query.InvalidParameter`，
+        `error_details` 固定为 `invalid source query parameter`。
+        视图的源端搜索遇到认证或读取权限错误时，返回 HTTP 403 `VegaBackend.Resource.SourceReadForbidden`。
+        续页遇到上述错误时终止游标并关闭 PIT。
+        直接引用原生 Index 时沿用该资源自己的查询授权和 DSL 契约。
 
         OpenSearch 聚合 DSL 仅支持 `paging.mode: single`，服务端强制 `size: 0`，并将
         metric、terms/date_histogram 及其单链嵌套 bucket 展开为逐行 `entries`；
@@ -458,7 +504,10 @@ components:
             PostgreSQL 的无限日期和时间戳保留为字符串 `infinity` 或 `-infinity`。
             所有数据源的 json 字段以普通字符串返回，内容不作 JSON 解析或校验；
             类型元数据仍为 json，SQL NULL 返回 null。原先消费对象或数组的调用方需自行解析字符串。
-            OpenSearch 按 Resource 的 schema 确定字段类型，schema 中未声明的字段保留源端返回值。
+            直接查询原生 OpenSearch Index 时按其 Resource schema 确定字段类型，schema 中未声明的字段保留源端返回值。
+            查询 Index 来源的 `derived` 视图时，文档字段限于视图已发布并被选中的名称。
+            投影对象数组的已发布子字段时保留元素位置。只要数组中有元素包含该字段，缺失该字段的元素对应位置返回 null。
+            数组中的日期子字段逐值应用来源日期格式和部署时区，每个非 null 的已发布 JSON 子字段值作为一个 JSON 字符串返回。
             Vega 根据 Resource 已保存的字段类型和日期格式转换 OpenSearch 源值。索引日期没有偏移时按 UTC 解释。
             无法明确识别或解析的日期值和缺少列类型信息的任意 DSL 聚合值沿用源端表示。
           type: array
