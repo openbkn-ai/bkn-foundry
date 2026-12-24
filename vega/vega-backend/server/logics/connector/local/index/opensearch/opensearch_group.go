@@ -26,7 +26,8 @@ const (
 
 // compositeGroupSource 共用普通分组和精确去重的日历分桶规则。
 func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfaces.GroupByItem,
-	schema []*interfaces.Property) (map[string]any, error) {
+	resource *interfaces.Resource) (map[string]any, error) {
+	schema := resource.SchemaDefinition
 	property := findPropertyByName(group.Property, schema)
 	if property == nil {
 		return nil, interfaces.NewConditionBuildError("field %q not found in schema", group.Property)
@@ -40,7 +41,7 @@ func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfac
 	if group.CalendarInterval != "" {
 		kind = "date_histogram"
 		definition["calendar_interval"] = group.CalendarInterval
-		if isIndexCalendarField(property.Type) {
+		if isIndexCalendarField(property.Type) || isManagedCalendarDate(resource, property.Type) {
 			location, err := common.ServerLocation()
 			if err != nil {
 				return nil, interfaces.NewServerTimeZoneError()
@@ -83,7 +84,7 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		if alias != "" && name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		source, err := c.compositeGroupSource(i, group, resource.SchemaDefinition)
+		source, err := c.compositeGroupSource(i, group, resource)
 		if err != nil {
 			return nil, err
 		}

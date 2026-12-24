@@ -482,10 +482,10 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 			assert.NotContains(t, query, "fields")
 			if searches.Add(1) == 1 {
 				assert.NotContains(t, query, "search_after")
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30"},"sort":[110101199001152345]}]}}`)
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30:00Z","day":2026,"default_day":2026},"sort":[110101199001152345]}]}}`)
 			} else {
 				assert.Equal(t, []any{json.Number("110101199001152345")}, query["search_after"])
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00"},"sort":[110101199001152346]}]}}`)
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00Z","day":"2026-08-13","default_day":"2026-08-14"},"sort":[110101199001152346]}]}}`)
 			}
 		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
 			closed.Store(true)
@@ -501,9 +501,12 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	connector := &OpenSearchConnector{client: client}
 	property := &interfaces.Property{Name: "public_payload", OriginalName: "payload", Type: interfaces.DataType_Json}
 	created := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_optional_time"}}
+	day := &interfaces.Property{Name: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": "epoch_millis"}}
+	defaultDay := &interfaces.Property{Name: "default_day", Type: interfaces.DataType_Date}
 	resource := &interfaces.Resource{
+		Category:         interfaces.ResourceCategoryDataset,
 		SourceIdentifier: "events-alias",
-		SchemaDefinition: []*interfaces.Property{property, created},
+		SchemaDefinition: []*interfaces.Property{property, created, day, defaultDay},
 		SourceMetadata:   map[string]any{"object_fields": []any{"archived"}},
 	}
 	session, err := connector.OpenRawIndexRead(t.Context(), resource,
@@ -512,6 +515,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	// 每页都使用打开会话时得到的类型。
 	property.Type = interfaces.DataType_String
 	created.Type = interfaces.DataType_String
+	day.Type = interfaces.DataType_String
 	delete(resource.SourceMetadata, "object_fields")
 	first, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
@@ -521,11 +525,13 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		{Name: "archived", Type: interfaces.DataType_Json},
 		{Name: "public_payload", Type: interfaces.DataType_String},
 		{Name: "created", Type: interfaces.DataType_Datetime},
+		{Name: "day", Type: interfaces.DataType_Date},
+		{Name: "default_day", Type: interfaces.DataType_Date},
 	}, first.Columns)
 	encoded, err := json.Marshal(first.Entries)
 	require.NoError(t, err)
 	assert.JSONEq(t, `[{"payload":"{\"n\":1}","archived":"{\"n\":10}","public_payload":{"n":100},
-		"created":"2026-08-13T17:30:00+08:00"}]`, string(encoded))
+		"created":"2026-08-13T17:30:00+08:00","day":"1970-01-01","default_day":"1970-01-01"}]`, string(encoded))
 
 	second, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
@@ -534,7 +540,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	encoded, err = json.Marshal(second.Entries)
 	require.NoError(t, err)
 	assert.JSONEq(t, `[{"payload":"{\"n\":2}","archived":"{\"n\":20}","public_payload":{"n":200},
-		"created":"2026-08-13T17:31:00+08:00"}]`, string(encoded))
+		"created":"2026-08-13T17:31:00+08:00","day":"2026-08-13","default_day":"2026-08-14"}]`, string(encoded))
 	require.NoError(t, session.Close())
 	assert.True(t, closed.Load())
 }

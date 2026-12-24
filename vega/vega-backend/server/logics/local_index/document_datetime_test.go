@@ -5,12 +5,17 @@
 package local_index
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestNormalizeDocumentDatetimeField(t *testing.T) {
@@ -46,5 +51,28 @@ func TestNormalizeDocumentDatetimeField(t *testing.T) {
 		document := map[string]any{"details": details}
 		NormalizeDocumentDatetimeField(document, "details.at", "")
 		assert.Equal(t, map[string]any{"details": details}, document)
+	})
+}
+
+func TestEncodeDocumentTemporalField(t *testing.T) {
+	t.Run("encodes dates and instants in nested and literal paths", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "America/Los_Angeles") {
+			return
+		}
+		instant := common.MillisTime{Time: time.Unix(0, -1).UTC()}
+		buckets := []any{map[string]any{"day": "2026-03-08", "at": []any{instant, nil}}, nil}
+		document := map[string]any{"details": buckets, "details.day": "2026-03-09"}
+		require.NoError(t, EncodeDocumentTemporalField(document, "details.day", interfaces.DataType_Date))
+		require.NoError(t, EncodeDocumentTemporalField(document, "details.at", interfaces.DataType_Timestamp))
+		encoded, err := jsoncodec.Marshal(document)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"details":[{"day":1772956800000,"at":[-1,null]},null],"details.day":1773039600000}`, string(encoded))
+		assert.Equal(t, []any{map[string]any{"day": "2026-03-08", "at": []any{instant, nil}}, nil}, buckets)
+	})
+
+	t.Run("rejects a numeric source value with an unknown timestamp unit", func(t *testing.T) {
+		document := map[string]any{"at": json.Number("1704067200123456")}
+		require.Error(t, EncodeDocumentTemporalField(document, "at", interfaces.DataType_Datetime))
+		assert.Equal(t, json.Number("1704067200123456"), document["at"])
 	})
 }

@@ -135,6 +135,9 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 // QuerySourcePage 执行一页物理资源查询，使用视图服务传入的可选游标会话。
 func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
+		return nil, err
+	}
 	readsFromSource := resourceQuerySource(res, params) == interfaces.ResourceQueryFromSource
 	if readsFromSource {
 		prepared, err := prepareSourceSort(res, params)
@@ -574,6 +577,9 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, res *interf
 	if err := rds.rs.CheckResourcePermission(ctx, res.ID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
 		invalidateResourceDataContinuation(ctx, res.ID, params, err)
 		return nil, mapResourceDataQueryError(ctx, err)
+	}
+	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
+		return nil, err
 	}
 	return rds.executeQueryWithPaging(ctx, res, params)
 }

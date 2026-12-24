@@ -1554,9 +1554,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	lim.EXPECT().IndexDocuments(gomock.Any(), "current-index", gomock.Any()).Times(2).DoAndReturn(
 		func(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 			batchSizes = append(batchSizes, len(documents))
-			encoded, err := jsoncodec.Marshal(documents[0].Document["ingested_at"])
-			require.NoError(t, err)
-			assert.Equal(t, `"2026-10-19T22:31:00.123+08:00"`, string(encoded))
+			assert.Equal(t, sourceTime.UnixMilli(), documents[0].Document["ingested_at"])
 			if nativeDecimalType != "" {
 				for _, document := range documents {
 					id, ok := document.Document["id"].(int64)
@@ -2216,13 +2214,7 @@ func testFullResourceBuild(t *testing.T) {
 						indexed = append(indexed, doc.Document["line"].(string))
 						if temporal {
 							indexedIDs = append(indexedIDs, doc.ID)
-							rendered, err := jsoncodec.Marshal(doc.Document["id"])
-							require.NoError(t, err)
-							want := `"2026-08-13T09:00:00.123+08:00"`
-							if r.Category == interfaces.ResourceCategoryAPI {
-								want = `"2026-08-13T01:00:00.123Z"`
-							}
-							assert.Equal(t, want, string(rendered))
+							assert.Equal(t, int64(1786582800123), doc.Document["id"])
 						}
 						if tc.name == "unsigned integer key at max value" {
 							assert.Equal(t, uint64(math.MaxUint64), doc.Document["id"])

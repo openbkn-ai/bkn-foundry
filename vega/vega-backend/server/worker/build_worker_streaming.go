@@ -196,6 +196,7 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 
 	pipeline := &embeddingPipeline{mfs: sbw.mfs}
 	schema := buildIndexableSchema(resource.SchemaDefinition)
+	temporalFields := buildTemporalFields(schema)
 
 	err = sbw.createKafkaConnector(ctx, catalog, resource, database, tableName)
 	if err != nil {
@@ -326,7 +327,7 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 				// Determine operation type
 				switch op {
 				case "r", "c":
-					if err := sbw.handleCreateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, valueMap["schema"]); err != nil {
+					if err := sbw.handleCreateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, temporalFields, valueMap["schema"]); err != nil {
 						if !errors.Is(err, errStreamingDocumentWrite) {
 							return err
 						}
@@ -336,7 +337,7 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 					}
 				case "u":
 					// Update operation
-					if err := sbw.handleUpdateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, valueMap["schema"]); err != nil {
+					if err := sbw.handleUpdateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, temporalFields, valueMap["schema"]); err != nil {
 						logger.Errorf("Failed to handle update operation: %v", err)
 						time.Sleep(retryInterval)
 						continue
@@ -546,7 +547,8 @@ func streamingDatabase(catalog *interfaces.Catalog) (string, error) {
 	}
 }
 
-func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyMap, after map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema []*interfaces.Property, messageSchema any) error {
+func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyMap, after map[string]any, indexName string,
+	buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema, temporalFields []*interfaces.Property, messageSchema any) error {
 	document := projectStreamingFields(after, schema)
 	if err := normalizeCDCDocumentFields(document, schema, messageSchema); err != nil {
 		return fmt.Errorf("normalize streaming document: %w", err)
@@ -564,14 +566,15 @@ func (sbw *streamingBuildWorker) handleCreateOperation(ctx context.Context, keyM
 			return fmt.Errorf("vectorize streaming document: %w", err)
 		}
 	}
-	if err := indexBuildDocuments(ctx, sbw.lim, indexName, map[string]map[string]any{docID: document}); err != nil {
+	if err := indexBuildDocuments(ctx, sbw.lim, indexName, map[string]map[string]any{docID: document}, temporalFields); err != nil {
 		return fmt.Errorf("%w: %w", errStreamingDocumentWrite, err)
 	}
 	return nil
 }
 
 // handleUpdateOperation handles update operations.
-func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyMap, after map[string]any, indexName string, buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema []*interfaces.Property, messageSchema any) error {
+func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyMap, after map[string]any, indexName string,
+	buildTaskInfo *interfaces.BuildTask, pipeline *embeddingPipeline, schema, temporalFields []*interfaces.Property, messageSchema any) error {
 	documentIDFields := buildTaskInfo.IndexConfig.PrimaryKeyFields
 	kafkaKeyValues, err := getKafkaKeyValues(documentIDFields, keyMap, schema)
 	if err != nil {
@@ -601,7 +604,7 @@ func (sbw *streamingBuildWorker) handleUpdateOperation(ctx context.Context, keyM
 			return fmt.Errorf("vectorize updated document: %w", err)
 		}
 	}
-	err = indexBuildDocuments(ctx, sbw.lim, indexName, map[string]map[string]any{newDocID: document})
+	err = indexBuildDocuments(ctx, sbw.lim, indexName, map[string]map[string]any{newDocID: document}, temporalFields)
 	if err != nil {
 		return fmt.Errorf("failed to update document in local index: %w", err)
 	}

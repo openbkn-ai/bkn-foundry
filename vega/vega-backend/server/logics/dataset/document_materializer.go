@@ -106,17 +106,14 @@ func prepareDocument(ctx context.Context, res *interfaces.Resource, document map
 }
 
 func prepareDocumentTemporalField(ctx context.Context, document map[string]any, prop *interfaces.Property) error {
-	defaultFormat := index.ManagedTemporalFormat(prop.Type)
-	dateOnly := prop.Type == interfaces.DataType_Date
 	expected := "an RFC3339 datetime with a time zone"
-	var inputFormat string
-	if dateOnly {
+	if prop.Type == interfaces.DataType_Date {
 		expected = "a valid YYYY-MM-DD date"
-	} else if format, _ := prop.Attributes["format"].(string); format != "" && format != defaultFormat {
-		inputFormat = format
-		expected = fmt.Sprintf("a datetime matching format %q", format)
 	}
-	if _, _, err := prepareDocumentTemporalPath(document, prop.Name, defaultFormat, inputFormat, false); err != nil {
+	if _, _, err := prepareDocumentTemporalPath(document, prop.Name, prop.Type, false); err != nil {
+		if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
+			return err
+		}
 		return invalidDocumentError(ctx, fmt.Sprintf("field %q must be %s", prop.Name, expected)).
 			WithMetadata(map[string]any{"FieldName": prop.Name})
 	}
@@ -124,11 +121,11 @@ func prepareDocumentTemporalField(ctx context.Context, document map[string]any, 
 }
 
 // prepareDocumentTemporalPath 校验路径下的每个日期值，写入前按需复制嵌套容器。
-func prepareDocumentTemporalPath(value any, path, defaultFormat, inputFormat string, copyObject bool) (any, bool, error) {
+func prepareDocumentTemporalPath(value any, path, fieldType string, copyObject bool) (any, bool, error) {
 	if items, ok := value.([]any); ok {
 		var result []any
 		for i, item := range items {
-			prepared, found, err := prepareDocumentTemporalPath(item, path, defaultFormat, inputFormat, true)
+			prepared, found, err := prepareDocumentTemporalPath(item, path, fieldType, true)
 			if err != nil {
 				return nil, false, err
 			}
@@ -145,7 +142,7 @@ func prepareDocumentTemporalPath(value any, path, defaultFormat, inputFormat str
 		if value == nil {
 			return nil, true, nil
 		}
-		prepared, err := prepareDocumentTemporalValue(value, defaultFormat, inputFormat)
+		prepared, err := prepareDocumentTemporalValue(value, fieldType)
 		return prepared, true, err
 	}
 	object, ok := value.(map[string]any)
@@ -163,7 +160,7 @@ func prepareDocumentTemporalPath(value any, path, defaultFormat, inputFormat str
 		if split < len(path) {
 			remainder = path[split+1:]
 		}
-		prepared, found, err := prepareDocumentTemporalPath(child, remainder, defaultFormat, inputFormat, true)
+		prepared, found, err := prepareDocumentTemporalPath(child, remainder, fieldType, true)
 		if err != nil {
 			return nil, false, err
 		}
@@ -181,27 +178,23 @@ func prepareDocumentTemporalPath(value any, path, defaultFormat, inputFormat str
 	return result, result != nil, nil
 }
 
-func prepareDocumentTemporalValue(value any, defaultFormat, inputFormat string) (any, error) {
-	var instant time.Time
-	var parsed bool
-	if inputFormat != "" {
-		instant, parsed = index.ParseDateValue(value, inputFormat)
-	} else if text, ok := value.(string); ok {
-		instant, parsed = index.ParseDateText(text, defaultFormat)
-	}
-	if !parsed {
+func prepareDocumentTemporalValue(value any, fieldType string) (any, error) {
+	text, ok := value.(string)
+	if !ok {
 		return nil, errInvalidDocumentTemporalValue
 	}
-	if defaultFormat == index.StrictDateFormat {
-		if instant.Year() >= 1 {
-			return value, nil
+	if fieldType == interfaces.DataType_Date {
+		day, err := time.Parse(time.DateOnly, text)
+		if err != nil {
+			return nil, errInvalidDocumentTemporalValue
 		}
+		return index.ManagedTemporalDocumentValue(fieldType, day)
+	}
+	instant, ok := index.ParseRFC3339DateTime(text)
+	if !ok {
 		return nil, errInvalidDocumentTemporalValue
 	}
-	if _, err := common.DateTimeInLocation(instant, instant.Location(), false); err != nil {
-		return nil, err
-	}
-	return common.MillisTime{Time: instant}, nil
+	return index.ManagedTemporalDocumentValue(fieldType, instant)
 }
 
 // materializeDocuments 按模型聚合推理，任一文档失败即整体返回错误。

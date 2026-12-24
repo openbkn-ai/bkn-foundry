@@ -349,14 +349,15 @@ func (r *restHandler) getResourceDataDoc(c *gin.Context, caller hydra.Visitor) {
 		rest.ReplyError(c, httpErr)
 		return
 	}
-	dateFormats := index.DatasetDatetimeFormats(resource.SchemaDefinition, nil)
+	fieldTypes := index.TemporalResultFieldTypes(resource.SchemaDefinition)
+	dateFormats := index.TemporalResultFormats(resource.SchemaDefinition, nil)
 	dateLocation, _ := common.ServerLocation()
 	entries := make([]map[string]any, 0, len(documents))
 	for _, document := range documents {
 		if document == nil {
 			continue
 		}
-		if err := index.FormatResultDatetimeFields(document, dateFormats, dateLocation); err != nil {
+		if err := index.FormatTemporalResultFields(document, fieldTypes, dateFormats, dateLocation); err != nil {
 			httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
 			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 			rest.ReplyError(c, httpErr)

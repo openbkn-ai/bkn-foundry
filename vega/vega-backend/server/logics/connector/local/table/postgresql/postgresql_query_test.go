@@ -589,7 +589,7 @@ func TestSQLCalendarGroup(t *testing.T) {
 		{name: "minute", interval: interfaces.CALENDAR_UNIT_MINUTE, want: "YYYY-MM-DD HH24:MI"},
 		{name: "hour", interval: interfaces.CALENDAR_UNIT_HOUR, want: "YYYY-MM-DD HH24"},
 		{name: "day", interval: interfaces.CALENDAR_UNIT_DAY, want: "YYYY-MM-DD"},
-		{name: "week", interval: interfaces.CALENDAR_UNIT_WEEK, want: "IYYY-IW"},
+		{name: "week", interval: interfaces.CALENDAR_UNIT_WEEK, want: "YYYY-MM-DD"},
 		{name: "month", interval: interfaces.CALENDAR_UNIT_MONTH, want: "YYYY-MM"},
 		{name: "quarter", interval: interfaces.CALENDAR_UNIT_QUARTER, want: "YYYY-\"Q\"Q"},
 		{name: "year", interval: interfaces.CALENDAR_UNIT_YEAR, want: "YYYY"},
@@ -598,7 +598,7 @@ func TestSQLCalendarGroup(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			expr, err := sqlCalendarGroup(&sb.Column{Name: "created_at"}, tt.interval)
+			expr, err := sqlCalendarGroup(&sb.Column{Name: "created_at"}, tt.interval, nil)
 			if tt.interval == "unknown" {
 				require.Error(t, err)
 				assert.Nil(t, expr)
@@ -609,6 +609,42 @@ func TestSQLCalendarGroup(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, `TO_CHAR(DATE_TRUNC('`+tt.name+`', "created_at"), '`+tt.want+`')`, text)
 			assert.Equal(t, []any(nil), args)
+		})
+	}
+}
+
+func TestBuildSelectBuilderCalendarGroups(t *testing.T) {
+	connector := &PostgresqlConnector{}
+	resource := &interfaces.Resource{SourceIdentifier: `"public"."events"`, SchemaDefinition: []*interfaces.Property{
+		{Name: "delivery", OriginalName: "DeliveryDate", Type: interfaces.DataType_Date},
+		{Name: "created", OriginalName: "CreatedAt", Type: interfaces.DataType_Datetime},
+		{Name: "updated", OriginalName: "UpdatedAt", Type: interfaces.DataType_Timestamp},
+	}}
+	for _, tc := range []struct{ unit, dateFormat, datetimeFormat string }{
+		{interfaces.CALENDAR_UNIT_DAY, "YYYY-MM-DD", "YYYY-MM-DD"},
+		{interfaces.CALENDAR_UNIT_WEEK, "YYYY-MM-DD", "YYYY-MM-DD"},
+		{interfaces.CALENDAR_UNIT_MONTH, "YYYY-MM", "YYYY-MM"},
+		{interfaces.CALENDAR_UNIT_QUARTER, `YYYY-"Q"Q`, `YYYY-"Q"Q`},
+		{interfaces.CALENDAR_UNIT_YEAR, "YYYY", "YYYY"},
+	} {
+		t.Run(tc.unit, func(t *testing.T) {
+			query, err := connector.buildSelectBuilder(resource, &interfaces.ResourceDataQueryParams{
+				GroupBy: []*interfaces.GroupByItem{
+					{Property: "delivery", CalendarInterval: tc.unit},
+					{Property: "created", CalendarInterval: tc.unit},
+					{Property: "updated", CalendarInterval: tc.unit},
+				},
+			})
+			require.NoError(t, err)
+			text, args, err := ToSql(query)
+			require.NoError(t, err)
+			date := `TO_CHAR(DATE_TRUNC('` + tc.unit + `', CAST("DeliveryDate" AS TIMESTAMP)), '` + tc.dateFormat + `')`
+			datetime := `TO_CHAR(DATE_TRUNC('` + tc.unit + `', "CreatedAt"), '` + tc.datetimeFormat + `')`
+			timestamp := `TO_CHAR(DATE_TRUNC('` + tc.unit + `', "UpdatedAt"), '` + tc.datetimeFormat + `')`
+			assert.Contains(t, text, `SELECT `+date+` AS "delivery", `+datetime+` AS "created", `+timestamp+` AS "updated"`)
+			assert.Contains(t, text, ` GROUP BY `+date+`, `+datetime+`, `+timestamp)
+			assert.Contains(t, text, ` ORDER BY "delivery" ASC NULLS FIRST, "created" ASC NULLS FIRST, "updated" ASC NULLS FIRST`)
+			assert.Empty(t, args)
 		})
 	}
 }

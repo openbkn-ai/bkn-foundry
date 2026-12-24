@@ -24,9 +24,9 @@ func TestBuildFieldMappings(t *testing.T) {
 		}, true)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
-			"day":        map[string]any{"type": "date", "format": "strict_date"},
-			"created_at": map[string]any{"type": "date", "format": "strict_date_time"},
-			"updated_at": map[string]any{"type": "date", "format": "strict_date_time"},
+			"day":        map[string]any{"type": "date", "format": "epoch_millis"},
+			"created_at": map[string]any{"type": "date", "format": "epoch_millis"},
+			"updated_at": map[string]any{"type": "date", "format": "epoch_millis"},
 			"clock":      map[string]any{"type": "keyword"},
 		}, properties)
 	})

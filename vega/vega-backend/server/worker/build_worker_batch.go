@@ -562,6 +562,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	hasEmbedding := len(embeddingConfig) > 0
 	pipeline := &embeddingPipeline{mfs: bbw.mfs}
 	outputFields := buildIndexableFieldNames(resource.SchemaDefinition)
+	temporalFields := buildTemporalFields(resource.SchemaDefinition)
 
 	syncedCount := buildTaskInfo.SyncedCount
 	for {
@@ -710,7 +711,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			}
 			logger.Infof("Indexing batch task %s: source rows=%d, vector fields=%s", buildTaskInfo.ID,
 				readRows, formatEmbeddingFields(embeddingConfig))
-			err = indexBuildDocuments(ctx, bbw.lim, indexName, indexDocuments)
+			err = indexBuildDocuments(ctx, bbw.lim, indexName, indexDocuments, temporalFields)
 			if err != nil {
 				return fmt.Errorf("index documents failed: %w", err)
 			}
@@ -852,7 +853,8 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 	}
 
 	if len(documents) > 0 {
-		if err := indexBuildDocuments(ctx, bbw.lim, indexName, documents); err != nil {
+		temporalFields := buildTemporalFields(resource.SchemaDefinition)
+		if err := indexBuildDocuments(ctx, bbw.lim, indexName, documents, temporalFields); err != nil {
 			return errors.New("could not write all found keys to the published index")
 		}
 	}

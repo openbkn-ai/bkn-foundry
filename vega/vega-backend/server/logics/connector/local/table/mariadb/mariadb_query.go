@@ -381,7 +381,9 @@ func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
 	case interfaces.CALENDAR_UNIT_DAY:
 		format = "%Y-%m-%d"
 	case interfaces.CALENDAR_UNIT_WEEK:
-		format = "%x-%v"
+		weekday := &sb.Function{Name: "WEEKDAY", Args: []sb.SqlNode{expr}}
+		monday := &sb.Function{Name: "SUBDATE", Args: []sb.SqlNode{expr, weekday}}
+		return sqlDateFormat(monday, "%Y-%m-%d"), nil
 	case interfaces.CALENDAR_UNIT_MONTH:
 		format = "%Y-%m"
 	case interfaces.CALENDAR_UNIT_YEAR:

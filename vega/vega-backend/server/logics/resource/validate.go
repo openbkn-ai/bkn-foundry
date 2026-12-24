@@ -139,14 +139,13 @@ func validateNewDatasetFieldFormat(ctx context.Context, property *interfaces.Pro
 	if property == nil {
 		return nil
 	}
-	expected := index.ManagedTemporalFormat(property.Type)
 	format, exists := property.Attributes["format"]
-	if expected == "" || !exists || format == expected {
+	if !interfaces.DataType_HasDatePart(property.Type) || !exists || format == index.EpochMillisFormat {
 		return nil
 	}
 	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 		WithMetadata(map[string]any{"FieldName": property.Name}).
-		WithErrorDetails(fmt.Sprintf("schema_definition field %q: attributes.format must be %q when specified", property.Name, expected))
+		WithErrorDetails(fmt.Sprintf("schema_definition field %q: attributes.format must be %q when specified", property.Name, index.EpochMillisFormat))
 }
 
 // ValidateSchemaProperties verifies the name, type and features of each schema field.

@@ -2567,17 +2567,15 @@ func mutableFeaturesEqual(current, requested []interfaces.PropertyFeature) bool 
 	return common.JSONNumbersEqual(currentCopy, requestedCopy)
 }
 
-// withDefaultDatasetDateFormat 为新字段保存托管索引格式，保留内部已指定的格式。
+// withDefaultDatasetDateFormat 为新字段保存托管索引的物理格式。
 func withDefaultDatasetDateFormat(property *interfaces.Property) *interfaces.Property {
-	format := index.ManagedTemporalFormat(property.Type)
-	configured, _ := property.Attributes["format"].(string)
-	if format == "" || configured != "" {
+	if !interfaces.DataType_HasDatePart(property.Type) || property.Attributes["format"] == index.EpochMillisFormat {
 		return property
 	}
 	prepared := *property
 	prepared.Attributes = make(map[string]any, len(property.Attributes)+1)
 	maps.Copy(prepared.Attributes, property.Attributes)
-	prepared.Attributes["format"] = format
+	prepared.Attributes["format"] = index.EpochMillisFormat
 	return &prepared
 }
 

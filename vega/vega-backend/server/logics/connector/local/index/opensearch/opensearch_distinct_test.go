@@ -12,13 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
@@ -228,8 +226,8 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 				emptyPage,
 			},
 			want: []map[string]any{
-				{"created_day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "created_month": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
-				{"created_day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "created_month": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
+				{"created_day": "2026-01-03", "created_month": "2026-01", "__value": int64(1)},
+				{"created_day": "2026-01-01", "created_month": "2026-01", "__value": int64(1)},
 			},
 		},
 		{name: "sort by the aggregate alias", groups: []*interfaces.GroupByItem{{Property: "status"}}, alias: "total",
@@ -253,11 +251,11 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 		{name: "calendar all-null group matches zero-count having", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			having: &interfaces.HavingClause{Field: "__value", Operation: "==", Value: 0}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"value":"a"},"doc_count":1},{"key":{"0":1767398400000,"value":null},"doc_count":2}],"after_key":{"0":1767398400000,"value":null}}}}`,
-				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "__value": int64(0)}}},
+				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": "2026-01-03", "__value": int64(0)}}},
 		{name: "calendar pagination uses existing groups", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			sort: []*interfaces.SortField{{Field: "day", Direction: "desc"}}, paging: interfaces.PagingRequest{Offset: 1, Limit: 1}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000,"value":1},"doc_count":1},{"key":{"0":1767398400000,"value":2},"doc_count":1}],"after_key":{"0":1767398400000,"value":2}}}}`,
-				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)}}},
+				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{{"day": "2026-01-01", "__value": int64(1)}}},
 		{name: "calendar gap does not match zero document having", groups: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}},
 			having: &interfaces.HavingClause{Field: "count(*)", Operation: "==", Value: 0}, pages: []string{
 				`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":1767225600000},"doc_count":1},{"key":{"0":1767398400000},"doc_count":1}],"after_key":{"0":1767398400000}}}}`,
@@ -267,9 +265,9 @@ func TestOpenSearchConnectorExecuteExactDistinct(t *testing.T) {
 		{name: "calendar parents contain only existing dates", groups: []*interfaces.GroupByItem{{Property: "status"}, {Property: "day", CalendarInterval: "day"}}, pages: []string{
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"0":"a","1":1767225600000,"value":1},"doc_count":1},{"key":{"0":"a","1":1767398400000,"value":2},"doc_count":1},{"key":{"0":"b","1":1767484800000,"value":3},"doc_count":1}],"after_key":{"0":"b","1":1767484800000,"value":3}}}}`,
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[]}}}`}, want: []map[string]any{
-			{"status": "a", "day": common.MillisTime{Time: time.UnixMilli(1767225600000).UTC()}, "__value": int64(1)},
-			{"status": "a", "day": common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, "__value": int64(1)},
-			{"status": "b", "day": common.MillisTime{Time: time.UnixMilli(1767484800000).UTC()}, "__value": int64(1)}}},
+			{"status": "a", "day": "2026-01-01", "__value": int64(1)},
+			{"status": "a", "day": "2026-01-03", "__value": int64(1)},
+			{"status": "b", "day": "2026-01-04", "__value": int64(1)}}},
 		{name: "having uses complete count", having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: 1}, pages: []string{
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":"a"},"doc_count":3}],"after_key":{"value":"a"}}}}`,
 			`{` + complete + `,"aggregations":{"__distinct":{"buckets":[{"key":{"value":"b"},"doc_count":5}],"after_key":{"value":"b"}}}}`,
@@ -543,6 +541,7 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 	const complete = `"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0}`
 	for _, tc := range []struct {
 		name, measure, group, interval string
+		bucketLabel                    string
 		allow                          *bool
 		wantError                      bool
 	}{
@@ -550,8 +549,8 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 		{name: "exact nanos measure alias", measure: "created_alias", allow: new(false), wantError: true},
 		{name: "exact nanos terms group", measure: "id", group: "created", allow: new(false), wantError: true},
 		{name: "exact nanos terms group alias", measure: "id", group: "created_alias", allow: new(false), wantError: true},
-		{name: "exact day group", measure: "id", group: "created", interval: "day", allow: new(false)},
-		{name: "exact month group alias", measure: "id", group: "created_alias", interval: "month", allow: new(false)},
+		{name: "exact day group", measure: "id", group: "created", interval: "day", bucketLabel: "2026-01-01", allow: new(false)},
+		{name: "exact month group alias", measure: "id", group: "created_alias", interval: "month", bucketLabel: "2026-01", allow: new(false)},
 		{name: "calendar group does not exempt the nanos measure", measure: "created", group: "created", interval: "day", allow: new(false), wantError: true},
 		{name: "default approximation permits nanos measure", measure: "created"},
 		{name: "explicit approximation permits nanos measure alias", measure: "created_alias", allow: new(true)},
@@ -615,7 +614,7 @@ func TestOpenSearchConnectorExactDistinctDateNanos(t *testing.T) {
 				} else {
 					raw, err := json.Marshal(result.Entries)
 					require.NoError(t, err)
-					assert.JSONEq(t, `[{"`+tc.group+`":"2026-01-01T00:00:00+08:00","__value":1}]`, string(raw))
+					assert.JSONEq(t, `[{"`+tc.group+`":"`+tc.bucketLabel+`","__value":1}]`, string(raw))
 					assert.False(t, result.IsApproximate)
 					assert.Equal(t, 4, requests)
 					assert.Equal(t, 1, closes)
