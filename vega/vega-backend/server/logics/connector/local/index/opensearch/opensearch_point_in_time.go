@@ -40,10 +40,14 @@ func (c *OpenSearchConnector) OpenIndexRead(ctx context.Context, indexName strin
 	if params.Aggregation != nil || len(params.GroupBy) > 0 || params.Having != nil {
 		return nil, interfaces.NewConditionBuildError("cursor paging does not support index aggregation queries")
 	}
-	if err := c.validateStoredFilterCondition(resource, params); err != nil {
+	fields, err := filterFieldMetadata(resource, params)
+	if err != nil {
 		return nil, err
 	}
-	query, err := c.buildDocumentQuery(resource, params)
+	if err := c.validateStoredFilterCondition(resource, params, fields); err != nil {
+		return nil, err
+	}
+	query, err := c.buildDocumentQuery(resource, params, fields)
 	if err != nil {
 		return nil, err
 	}

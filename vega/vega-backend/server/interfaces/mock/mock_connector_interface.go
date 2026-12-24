@@ -2052,18 +2052,18 @@ func (mr *MockIndexConnectorMockRecorder) Connect(ctx any) *gomock.Call {
 }
 
 // ConvertFilterCondition mocks base method.
-func (m *MockIndexConnector) ConvertFilterCondition(filter interfaces.FilterCondition, properties []*interfaces.Property) (map[string]any, error) {
+func (m *MockIndexConnector) ConvertFilterCondition(filter interfaces.FilterCondition, properties []*interfaces.Property, fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ConvertFilterCondition", filter, properties)
+	ret := m.ctrl.Call(m, "ConvertFilterCondition", filter, properties, fields)
 	ret0, _ := ret[0].(map[string]any)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ConvertFilterCondition indicates an expected call of ConvertFilterCondition.
-func (mr *MockIndexConnectorMockRecorder) ConvertFilterCondition(filter, properties any) *gomock.Call {
+func (mr *MockIndexConnectorMockRecorder) ConvertFilterCondition(filter, properties, fields any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConvertFilterCondition", reflect.TypeOf((*MockIndexConnector)(nil).ConvertFilterCondition), filter, properties)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConvertFilterCondition", reflect.TypeOf((*MockIndexConnector)(nil).ConvertFilterCondition), filter, properties, fields)
 }
 
 // CountRows mocks base method.

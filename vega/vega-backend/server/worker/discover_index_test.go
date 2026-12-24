@@ -370,7 +370,7 @@ func TestEnrichIndexMetadataSynchronizesFieldDescriptions(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
+func TestEnrichIndexMetadataPreservesNativeKeywordConfigAndAliases(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)
 	connector := vmock.NewMockIndexConnector(ctrl)
@@ -380,19 +380,53 @@ func TestEnrichIndexMetadataResolvesAliasWithoutLosingSourceType(t *testing.T) {
 			index.Mapping = map[string]interfaces.IndexFieldMeta{
 				"age_alias": {Type: "alias", ResolvedType: "long",
 					Attributes: map[string]any{"type": "alias", "path": "profile.age"}},
+				"code": {
+					Type:       "keyword",
+					Attributes: map[string]any{"type": "keyword", "ignore_above": 256},
+					SubFields: []interfaces.IndexSubFieldMeta{
+						{Name: "search", Type: "match_only_text", Attributes: map[string]any{"analyzer": "standard"}},
+						{Name: "short", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}},
+					},
+				},
+				"code_alias": {Type: "alias", ResolvedType: "keyword",
+					Attributes: map[string]any{"type": "alias", "path": "code"}},
 			}
 			return nil
 		})
 	connector.EXPECT().MapType("long").Return(interfaces.DataType_Integer)
+	connector.EXPECT().MapType("keyword").Return(interfaces.DataType_String).Times(2)
 	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ *sql.Tx, updated *interfaces.Resource, _ int64) error {
-			require.Len(t, updated.SchemaDefinition, 1)
-			field := updated.SchemaDefinition[0]
-			assert.Equal(t, interfaces.DataType_Integer, field.Type)
-			assert.Equal(t, "alias", field.OriginalType)
-			assert.Equal(t, "age_alias", field.Name)
-			assert.Equal(t, "age_alias", field.OriginalName)
-			assert.Equal(t, map[string]any{"path": "profile.age"}, field.Attributes)
+			require.Len(t, updated.SchemaDefinition, 3)
+			ageAlias := updated.SchemaDefinition[0]
+			assert.Equal(t, interfaces.DataType_Integer, ageAlias.Type)
+			assert.Equal(t, "alias", ageAlias.OriginalType)
+			assert.Equal(t, "age_alias", ageAlias.Name)
+			assert.Equal(t, "age_alias", ageAlias.OriginalName)
+			assert.Equal(t, map[string]any{"path": "profile.age"}, ageAlias.Attributes)
+
+			code := updated.SchemaDefinition[1]
+			assert.Equal(t, "code", code.Name)
+			assert.Equal(t, interfaces.DataType_String, code.Type)
+			assert.Equal(t, "keyword", code.OriginalType)
+			assert.Equal(t, map[string]any{"ignore_above": 256}, code.Attributes)
+			assert.Equal(t, []interfaces.PropertyFeature{
+				{
+					FeatureName: "search", DisplayName: "search", FeatureType: interfaces.PropertyFeatureType_Fulltext,
+					IsNative: true, Config: map[string]any{"analyzer": "standard"},
+				},
+				{
+					FeatureName: "short", DisplayName: "short", FeatureType: interfaces.PropertyFeatureType_Keyword,
+					IsNative: true, Config: map[string]any{"ignore_above": 8},
+				},
+			}, code.Features)
+
+			codeAlias := updated.SchemaDefinition[2]
+			assert.Equal(t, "code_alias", codeAlias.Name)
+			assert.Equal(t, interfaces.DataType_String, codeAlias.Type)
+			assert.Equal(t, "alias", codeAlias.OriginalType)
+			assert.Equal(t, map[string]any{"path": "code"}, codeAlias.Attributes)
+			assert.Empty(t, codeAlias.Features)
 			return nil
 		})
 	worker := &DiscoverTaskWorker{rs: rs}

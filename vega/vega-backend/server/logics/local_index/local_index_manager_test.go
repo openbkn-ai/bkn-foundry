@@ -31,8 +31,8 @@ func TestLocalIndexManagerValidateFilterCondition(t *testing.T) {
 	want := errors.New("conversion failed")
 	for _, failure := range []error{nil, want} {
 		connector := newLocalIndexTestConnector(gomock.NewController(t))
-		connector.EXPECT().ConvertFilterCondition(condition, gomock.Any()).DoAndReturn(
-			func(got interfaces.FilterCondition, schema []*interfaces.Property) (map[string]any, error) {
+		connector.EXPECT().ConvertFilterCondition(condition, gomock.Any(), nil).DoAndReturn(
+			func(got interfaces.FilterCondition, schema []*interfaces.Property, _ map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 				assert.Same(t, condition, got)
 				require.Len(t, schema, 1)
 				assert.Equal(t, "created", schema[0].OriginalName)
@@ -723,7 +723,7 @@ func TestLocalIndexManagerSchemaForQuery(t *testing.T) {
 				cfg := &interfaces.FilterCondCfg{Field: tc.name, Operation: tc.operation, Value: "value"}
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
-				dsl, err := manager.lic.ConvertFilterCondition(condition, projected)
+				dsl, err := manager.lic.ConvertFilterCondition(condition, projected, nil)
 				require.NoError(t, err)
 				assert.Contains(t, dsl[tc.dslKey], tc.target)
 				assert.Equal(t, tc.name, cfg.Field)

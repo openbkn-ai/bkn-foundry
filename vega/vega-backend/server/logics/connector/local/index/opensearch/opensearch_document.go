@@ -357,7 +357,7 @@ func (c *OpenSearchConnector) DeleteDocumentsByQuery(ctx context.Context, indexN
 		return nil, err
 	}
 
-	filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, schemaDefinition)
+	filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, schemaDefinition, nil)
 	if err != nil {
 		return nil, err
 	}

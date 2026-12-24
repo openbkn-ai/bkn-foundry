@@ -112,6 +112,108 @@ func TestOpenSearchQueryRejectsUnpublishedOriginalName(t *testing.T) {
 	assert.Zero(t, requests)
 }
 
+func TestOpenSearchQueryUsesScannedAliasKeywordLimit(t *testing.T) {
+	requests := 0
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			requests++
+			if request.Body == nil {
+				return nil, fmt.Errorf("unexpected %s request to %s", request.Method, request.URL.Path)
+			}
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+			assert.Equal(t, map[string]any{"term": map[string]any{"title_alias": "abc"}}, body["query"])
+			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	title := &interfaces.Property{
+		Name: "title", OriginalName: "title", OriginalType: "text", Type: interfaces.DataType_Text,
+		Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword}},
+	}
+	alias := &interfaces.Property{
+		Name: "label", OriginalName: "title_alias", OriginalType: "alias", Type: interfaces.DataType_String,
+		Attributes: map[string]any{"path": "title.keyword"},
+	}
+	textAlias := &interfaces.Property{
+		Name: "text_label", OriginalName: "title_text_alias", OriginalType: "alias", Type: interfaces.DataType_Text,
+		Attributes: map[string]any{"path": "title"},
+	}
+	id := &interfaces.Property{Name: "id", OriginalName: "id", OriginalType: "keyword", Type: interfaces.DataType_String}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{title, alias, textAlias, id},
+		SourceMetadata: map[string]any{"mapping": map[string]any{
+			"title": map[string]any{"type": "text", "sub_fields": []map[string]any{
+				{"name": "keyword", "type": "keyword", "attributes": map[string]any{"ignore_above": json.Number("3")}},
+			}},
+			"title_alias":      map[string]any{"type": "alias", "attributes": map[string]any{"path": "title.keyword"}},
+			"title_text_alias": map[string]any{"type": "alias", "attributes": map[string]any{"path": "title"}},
+		}},
+	}
+	newCondition := func(t *testing.T, field *interfaces.Property, value string) interfaces.FilterCondition {
+		t.Helper()
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: field.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: value,
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		return condition
+	}
+	longValue := newCondition(t, alias, "abcd")
+	for _, tc := range []struct {
+		name        string
+		aggregation *interfaces.Aggregation
+	}{
+		{name: "documents"},
+		{name: "aggregate", aggregation: &interfaces.Aggregation{Aggr: "count", Property: alias.Name}},
+		{name: "exact distinct", aggregation: &interfaces.Aggregation{Aggr: "count_distinct", Property: id.Name, AllowApproximate: new(false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{ActualFilterCond: longValue, Aggregation: tc.aggregation})
+			var limit *interfaces.KeywordLimitError
+			require.ErrorAs(t, err, &limit)
+			assert.Equal(t, alias.Name, limit.Field)
+			assert.Equal(t, 3, limit.Limit)
+			assert.Nil(t, result)
+		})
+	}
+	t.Run("alias to text uses its selected keyword subfield", func(t *testing.T) {
+		_, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			ActualFilterCond: newCondition(t, textAlias, "abcd"),
+		})
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &limit)
+		assert.Equal(t, textAlias.Name, limit.Field)
+		assert.Equal(t, 3, limit.Limit)
+	})
+	t.Run("cursor", func(t *testing.T) {
+		session, err := connector.OpenIndexRead(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			ActualFilterCond: longValue, Sort: []*interfaces.SortField{{Field: alias.Name, Direction: "asc"}},
+		}, time.Minute)
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &limit)
+		assert.Nil(t, session)
+	})
+	t.Run("stored filter", func(t *testing.T) {
+		_, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			FixedActualFilterCond: &filter_condition.AndCond{SubConds: []interfaces.FilterCondition{longValue}},
+		})
+		var stored *interfaces.StoredConditionBuildError
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &stored)
+		require.ErrorAs(t, err, &limit)
+	})
+	assert.Zero(t, requests)
+
+	title.Features[0].Config = map[string]any{"ignore_above": 1}
+	title.Features[0].IsNative = true
+	_, err = connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{ActualFilterCond: newCondition(t, alias, "abc")})
+	require.NoError(t, err)
+	assert.Equal(t, 1, requests)
+}
+
 func TestOpenSearchDocumentProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -467,7 +569,7 @@ func TestValidateStoredFilterConditionPreservesErrorSource(t *testing.T) {
 	actual, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"body": field})
 	require.NoError(t, err)
 	params := &interfaces.ResourceDataQueryParams{FixedFilterCondCfg: cfg, FixedActualFilterCond: actual}
-	err = (&OpenSearchConnector{}).validateStoredFilterCondition(resource, params)
+	err = (&OpenSearchConnector{}).validateStoredFilterCondition(resource, params, nil)
 	var stored *interfaces.StoredConditionBuildError
 	require.ErrorAs(t, err, &stored)
 	assert.Contains(t, stored.Error(), "no keyword feature")

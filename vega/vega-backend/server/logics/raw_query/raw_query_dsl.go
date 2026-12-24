@@ -18,6 +18,7 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -431,12 +432,16 @@ func projectRawDSLViewResult(ctx context.Context, binding any, result *interface
 	return projected, nil
 }
 
-func applyRawDSLViewFilter(ctx context.Context, view *interfaces.PreparedRawDSLView, connector interfaces.IndexConnector,
-	query map[string]any) error {
+func applyRawDSLViewFilter(ctx context.Context, view *interfaces.PreparedRawDSLView,
+	connector interfaces.IndexConnector, query map[string]any) error {
 	if view == nil || view.FixedFilter == nil {
 		return nil
 	}
-	fixed, err := connector.ConvertFilterCondition(view.FixedFilter, view.Source.SchemaDefinition)
+	fields, err := index.FieldMetadata(view.Source)
+	if err != nil {
+		return rawDSLViewFixedFilterError(ctx, err)
+	}
+	fixed, err := connector.ConvertFilterCondition(view.FixedFilter, view.Source.SchemaDefinition, fields)
 	if err != nil || len(fixed) == 0 {
 		return rawDSLViewFixedFilterError(ctx, err)
 	}

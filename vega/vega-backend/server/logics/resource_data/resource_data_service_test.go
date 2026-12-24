@@ -1891,7 +1891,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				assert.Equal(t, []float32{0.1, 0.2}, knn.Cfg.Value)
 				assert.Equal(t, []*interfaces.Property{content}, knn.SubConds[0].(*filter_condition.MatchCond).Fields)
 				assert.Contains(t, fixedActual.(*filter_condition.MatchPhraseCond).Fields, hidden)
-				dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(knn, []*interfaces.Property{content, hidden, vector})
+				dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(knn, []*interfaces.Property{content, hidden, vector}, nil)
 				require.NoError(t, err)
 				encoded, err := json.Marshal(dsl)
 				require.NoError(t, err)
@@ -1939,7 +1939,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				indexes.EXPECT().ListDocuments(gomock.Any(), "index", resource, params).DoAndReturn(
 					func(ctx context.Context, _ string, _ *interfaces.Resource, query *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 						assert.Same(t, prepared, query.ActualFilterCond)
-						dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, resource.SchemaDefinition)
+						dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, resource.SchemaDefinition, nil)
 						require.NoError(t, err)
 						encoded, err := json.Marshal(dsl)
 						require.NoError(t, err)
@@ -2030,7 +2030,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 							func(_ context.Context, _ string, _ *interfaces.Resource, query *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
 								assert.Same(t, prepared, query.ActualFilterCond)
 								assert.NotNil(t, query.ActualFilterCond)
-								dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, []*interfaces.Property{&projected})
+								dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, []*interfaces.Property{&projected}, nil)
 								require.NoError(t, err)
 								assert.Contains(t, dsl, operation)
 								return &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"title": "result"}}}, nil
@@ -3452,7 +3452,7 @@ func TestResourceDataServiceQuerySourcePageNativeFixedVector(t *testing.T) {
 		connector.EXPECT().Connect(gomock.Any()).Return(nil),
 		connector.EXPECT().ExecuteQuery(gomock.Any(), source.SourceIdentifier, source, gomock.Any()).
 			DoAndReturn(func(_ context.Context, _ string, _ *interfaces.Resource, query *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-				dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, source.SchemaDefinition)
+				dsl, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(query.ActualFilterCond, source.SchemaDefinition, nil)
 				require.NoError(t, err)
 				assert.Equal(t, map[string]any{"knn": map[string]any{
 					"embedding": map[string]any{"vector": vector, "k": 10},
