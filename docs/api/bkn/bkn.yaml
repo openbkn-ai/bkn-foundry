@@ -122,7 +122,9 @@ paths:
 
             replace is overwrite that also deletes whatever the archive leaves out, so the target
             branch ends up holding exactly the archive, in one transaction. Only archive uploads accept it. overwrite never deletes definitions the archive
-            lacks.
+            lacks, but it does reset the concept groups of the object types the archive holds: one
+            leaves every group the archive does not list it in, so an archive without concept groups
+            takes its object types out of all of them.
           schema:
             type: string
             enum: [normal, overwrite, ignore, replace]
