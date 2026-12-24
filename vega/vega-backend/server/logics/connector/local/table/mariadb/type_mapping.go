@@ -66,6 +66,7 @@ var TypeMapping = map[string]string{
 	"text":       interfaces.DataType_Text,
 	"mediumtext": interfaces.DataType_Text,
 	"longtext":   interfaces.DataType_Text,
+	"xmltype":    interfaces.DataType_Text,
 
 	// Date and time types.
 	"date":      interfaces.DataType_Date,
