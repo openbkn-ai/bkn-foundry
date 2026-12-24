@@ -992,11 +992,7 @@ func filterFieldMetadata(res *interfaces.Resource, params *interfaces.ResourceDa
 		(params.ActualFilterCond == nil && params.FixedActualFilterCond == nil) {
 		return nil, nil //nolint:nilnil // 托管索引或无过滤条件的查询不需要源字段元数据。
 	}
-	fields, err := index.FieldMetadata(res)
-	if err != nil && params.FixedActualFilterCond != nil {
-		return nil, interfaces.NewStoredConditionBuildError(err)
-	}
-	return fields, err
+	return index.FieldMetadata(res)
 }
 
 // Compile the saved condition independently before building the merged query.

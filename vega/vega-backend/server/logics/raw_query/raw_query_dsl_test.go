@@ -649,6 +649,22 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 	require.NoError(t, err)
 	view := &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}
 
+	t.Run("corrupt mapping fails before fixed filter conversion", func(t *testing.T) {
+		source := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata: map[string]any{"mapping": "corrupt"},
+		}
+		connector := vmock.NewMockIndexConnector(gomock.NewController(t))
+		query := map[string]any{}
+		err := applyRawDSLViewFilter(t.Context(), &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}, connector, query)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_ExecuteFailed, failure.ErrorCode)
+		assert.Equal(t, "query execution failed", failure.ErrorDetails)
+		assert.Empty(t, query)
+	})
+
 	t.Run("text field lost the keyword feature", func(t *testing.T) {
 		query := map[string]any{}
 		err := applyRawDSLViewFilter(t.Context(), view, &opensearch.OpenSearchConnector{}, query)

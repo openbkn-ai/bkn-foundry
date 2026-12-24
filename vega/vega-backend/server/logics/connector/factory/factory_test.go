@@ -721,6 +721,21 @@ func TestConnectorFactoryValidateFilterCondition(t *testing.T) {
 		require.NoError(t, err)
 		assert.JSONEq(t, string(before), string(after))
 	})
+	t.Run("ordinary OpenSearch filter rejects corrupt mapping", func(t *testing.T) {
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{}, connectorRequiredEditions: map[string]licverify.Edition{}}
+		cf.RegisterCoreLocalConnectors()
+		cf.SetConnectorEnabled("opensearch", true)
+		field := &interfaces.Property{Name: "status", OriginalName: "physical_status", OriginalType: "keyword", Type: interfaces.DataType_String}
+		source := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata: map[string]any{"mapping": "corrupt"},
+		}
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: field.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "open",
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		require.ErrorContains(t, cf.ValidateFilterCondition("opensearch", condition, source), "invalid stored source index metadata")
+	})
 	t.Run("concurrent registry updates", func(t *testing.T) {
 		entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionCommunity))
 		t.Cleanup(entitlement.ResetForTest)

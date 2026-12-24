@@ -27,7 +27,7 @@ const (
 	maxIndexTimeTerms            = 65536
 )
 
-// ConvertFilterCondition converts a FilterCondition to OpenSearch DSL using the source mapping when available.
+// ConvertFilterCondition converts a FilterCondition to OpenSearch DSL using the source mapping for native alias keyword limits.
 func (c *OpenSearchConnector) ConvertFilterCondition(condition interfaces.FilterCondition, schemaDefinition []*interfaces.Property,
 	fields map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 	mapping := maps.Clone(fields)
@@ -1252,7 +1252,11 @@ func validateKeywordValues(originalName, exactField, requestName string, value a
 	if prop == nil || (prop.Type != interfaces.DataType_String && prop.Type != interfaces.DataType_Text) {
 		return nil
 	}
-	limit, ok := keywordValueLimit(originalName, exactField, prop, schemaDefinition, fields)
+	// exactMatchProperty returns the target when an alias resolves to another schema field.
+	if (prop.OriginalType == "alias" || prop.OriginalName != originalName) && fields[originalName].Type != "alias" {
+		return fmt.Errorf("missing stored source index alias mapping")
+	}
+	limit, ok := keywordValueLimit(originalName, exactField, prop, fields)
 	if !ok {
 		return nil
 	}
@@ -1271,7 +1275,7 @@ func validateKeywordValues(originalName, exactField, requestName string, value a
 	return nil
 }
 
-func keywordValueLimit(originalName, exactField string, prop *interfaces.Property, schemaDefinition []*interfaces.Property,
+func keywordValueLimit(originalName, exactField string, prop *interfaces.Property,
 	fields map[string]interfaces.IndexFieldMeta) (int, bool) {
 	if alias, found := fields[originalName]; found && alias.Type == "alias" {
 		// 子字段别名会保留别名作为 DSL 字段，其他别名可能已解析为目标的 keyword 子字段。
@@ -1287,25 +1291,6 @@ func keywordValueLimit(originalName, exactField string, prop *interfaces.Propert
 	if prop.OriginalType == "keyword" {
 		// 精确匹配查询物理 keyword 字段本身，其子字段的长度配置不适用。
 		return keywordIgnoreAbove(prop.Attributes["ignore_above"])
-	}
-	if prop.OriginalType == "alias" {
-		// 扫描将 multi-field 记录为父属性的 feature，而不是独立属性。
-		targetPath, _ := prop.Attributes["path"].(string)
-		for _, parent := range schemaDefinition {
-			if parent == nil || parent.OriginalType == "alias" || !strings.HasPrefix(targetPath, parent.OriginalName+".") {
-				continue
-			}
-			for _, feature := range parent.Features {
-				// 重扫会同时保留业务特征，物理字段配置只取自原生特征。
-				if !feature.IsNative || feature.FeatureType != interfaces.PropertyFeatureType_Keyword {
-					continue
-				}
-				physicalName := featurePhysicalFieldName(parent.OriginalName, feature.FeatureName, interfaces.LocalIndexKeywordSubfieldName)
-				if physicalName == targetPath {
-					return keywordIgnoreAbove(feature.Config["ignore_above"])
-				}
-			}
-		}
 	}
 	for _, feature := range prop.Features {
 		if feature.FeatureType == interfaces.PropertyFeatureType_Keyword {

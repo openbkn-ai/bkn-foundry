@@ -584,6 +584,15 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			Type: interfaces.DataType_Text, Attributes: map[string]any{"path": "physical.title"}}
 		schema := []*interfaces.Property{target, alias}
 		fields := map[string]*interfaces.Property{target.Name: target, alias.Name: alias}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
+			target.OriginalName: {
+				Type: "text",
+				SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "raw", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}},
+				},
+			},
+		}
 		for _, operation := range []string{
 			filter_condition.OperationEqual, filter_condition.OperationNotEqual,
 			filter_condition.OperationIn, filter_condition.OperationNotIn,
@@ -601,7 +610,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					ValueFrom: interfaces.ValueFrom_Const, Value: value}
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
-				dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
+				dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 				require.NoError(t, err)
 				encoded, err := jsoncodec.Marshal(dsl)
 				require.NoError(t, err)
@@ -622,7 +631,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 						ValueFrom: interfaces.ValueFrom_Const, Value: value}
 					condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 					require.NoError(t, err)
-					dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
+					dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 					var limitErr *interfaces.KeywordLimitError
 					require.ErrorAs(t, err, &limitErr)
 					assert.Nil(t, dsl)
@@ -650,7 +659,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				ValueFrom: interfaces.ValueFrom_Const, Value: "hello"}
 			condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 			require.NoError(t, err)
-			dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
+			dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 			require.ErrorContains(t, err, "no keyword feature")
 			assert.Nil(t, dsl)
 		})
@@ -671,6 +680,16 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		}
 		schema := []*interfaces.Property{target, alias}
 		fields := map[string]*interfaces.Property{target.Name: target, alias.Name: alias}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
+			target.OriginalName: {
+				Type: "text",
+				SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "short", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}},
+					{Name: "exact", Type: "keyword", Attributes: map[string]any{"ignore_above": 256}},
+				},
+			},
+		}
 		atLimit := strings.Repeat("😀", 128)
 		aboveLimit := atLimit + "x"
 		for _, tc := range []struct {
@@ -690,7 +709,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
 
-				dsl, err := conn.ConvertFilterCondition(cond, schema, nil)
+				dsl, err := conn.ConvertFilterCondition(cond, schema, mapping)
 
 				if tc.want != nil {
 					require.NoError(t, err)
@@ -704,6 +723,15 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				assert.Nil(t, dsl)
 			})
 		}
+		t.Run("missing alias mapping fails validation", func(t *testing.T) {
+			condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+				Field: alias.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "abc",
+			}, fields)
+			require.NoError(t, err)
+			dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
+			require.ErrorContains(t, err, "missing stored source index alias mapping")
+			assert.Nil(t, dsl)
+		})
 		t.Run("uses the supplied mapping without modifying it", func(t *testing.T) {
 			mapping := map[string]interfaces.IndexFieldMeta{
 				alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
@@ -776,6 +804,12 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			zeroLimitAlias.Name: zeroLimitAlias,
 			withChild.Name:      withChild,
 		}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName:          {Type: "alias", Attributes: alias.Attributes},
+			limited.OriginalName:        {Type: "keyword", Attributes: limited.Attributes},
+			zeroLimitAlias.OriginalName: {Type: "alias", Attributes: zeroLimitAlias.Attributes},
+			zeroLimit.OriginalName:      {Type: "keyword", Attributes: zeroLimit.Attributes},
+		}
 		connector := &OpenSearchConnector{}
 		for _, tc := range []struct {
 			name      string
@@ -799,7 +833,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
 
-				dsl, err := connector.ConvertFilterCondition(condition, schema, nil)
+				dsl, err := connector.ConvertFilterCondition(condition, schema, mapping)
 				if tc.wantLimit != nil {
 					var limitErr *interfaces.KeywordLimitError
 					require.ErrorAs(t, err, &limitErr)

@@ -214,6 +214,40 @@ func TestOpenSearchQueryUsesScannedAliasKeywordLimit(t *testing.T) {
 	assert.Equal(t, 1, requests)
 }
 
+func TestOpenSearchFilteredQueryRejectsCorruptMapping(t *testing.T) {
+	requests := 0
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			requests++
+			return nil, fmt.Errorf("unexpected %s request to %s", request.Method, request.URL.Path)
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	status := &interfaces.Property{Name: "status", OriginalName: "physical_status", OriginalType: "keyword", Type: interfaces.DataType_String}
+	condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+		Field: status.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "open",
+	}, map[string]*interfaces.Property{status.Name: status})
+	require.NoError(t, err)
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{status},
+		SourceMetadata: map[string]any{"mapping": "corrupt"},
+	}
+
+	for _, params := range []*interfaces.ResourceDataQueryParams{
+		{ActualFilterCond: condition},
+		{FixedActualFilterCond: condition},
+	} {
+		result, err := connector.ExecuteQuery(t.Context(), "events", resource, params)
+		assert.ErrorContains(t, err, "invalid stored source index metadata")
+		var stored *interfaces.StoredConditionBuildError
+		assert.NotErrorAs(t, err, &stored)
+		assert.Nil(t, result)
+	}
+	assert.Zero(t, requests)
+}
+
 func TestOpenSearchDocumentProjection(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

@@ -439,7 +439,7 @@ func applyRawDSLViewFilter(ctx context.Context, view *interfaces.PreparedRawDSLV
 	}
 	fields, err := index.FieldMetadata(view.Source)
 	if err != nil {
-		return rawDSLViewFixedFilterError(ctx, err)
+		return rawDSLViewExecutionError(ctx, err)
 	}
 	fixed, err := connector.ConvertFilterCondition(view.FixedFilter, view.Source.SchemaDefinition, fields)
 	if err != nil || len(fixed) == 0 {
