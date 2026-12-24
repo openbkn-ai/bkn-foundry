@@ -111,6 +111,17 @@ func TestScanResourceDataFollowsACursorPastTheFirstPage(t *testing.T) {
 	}
 }
 
+func TestScanResourcePagesKeepsTheRequestedPageSize(t *testing.T) {
+	vega := &scriptedVega{responses: []*interfaces.DatasetQueryResponse{rowsPage(30, "next"), rowsPage(10, "")}}
+	params := scanQuery()
+	params.Paging = interfaces.ResourceDataPagingRequest{Limit: 30, Offset: 90}
+	err := ScanResourcePages(context.Background(), vega, "resource", params,
+		func(*interfaces.DatasetQueryResponse) (bool, error) { return true, nil })
+	if err != nil || len(vega.history) != 2 || vega.history[0].Limit != 30 || vega.history[0].Offset != 90 {
+		t.Fatalf("err=%v requests=%+v", err, vega.history)
+	}
+}
+
 func TestScanResourceDataReportsUnsupportedCursorPaging(t *testing.T) {
 	unsupported := interfaces.NewVegaDownstreamError(http.StatusNotImplemented, `{"error_code":"VegaBackend.Query.InvalidParameter"}`)
 	vega := &scriptedVega{
