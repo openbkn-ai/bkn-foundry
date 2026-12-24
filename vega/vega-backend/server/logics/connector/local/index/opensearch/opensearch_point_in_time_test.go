@@ -30,6 +30,8 @@ import (
 func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 	for _, test := range []struct {
 		name       string
+		fieldType  string
+		category   string
 		sortable   bool
 		capsStatus int
 		denyPIT    bool
@@ -38,15 +40,41 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 		{name: "document ID fielddata is disabled", capsStatus: http.StatusOK},
 		{name: "field caps permission is denied", capsStatus: http.StatusForbidden},
 		{name: "PIT permission is still required after field caps is denied", capsStatus: http.StatusForbidden, denyPIT: true},
+		{name: "Table date cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Date, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table datetime cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Datetime, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table timestamp cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Timestamp, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table timestamp cursor without document ID fielddata", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Timestamp, capsStatus: http.StatusOK},
+		{name: "Table keyword cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_String},
+		{name: "Table long cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Integer},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const millis = "1798012800123"
+			category := test.category
+			fieldType := test.fieldType
+			if category == "" {
+				category = interfaces.ResourceCategoryAPI
+				fieldType = interfaces.DataType_Timestamp
+			}
+			firstValue, secondValue := any(json.Number(millis)), any(json.Number(millis))
+			switch fieldType {
+			case interfaces.DataType_String:
+				firstValue, secondValue = "beta", "alpha"
+			case interfaces.DataType_Integer:
+				firstValue, secondValue = json.Number("2"), json.Number("1")
+			}
+			wantSort := []any{map[string]any{"recorded": map[string]any{"order": interfaces.DESC_DIRECTION}}}
+			firstAfter, lastAfter := []any{firstValue}, []any{secondValue}
+			if test.capsStatus != 0 {
+				wantSort = append(wantSort, map[string]any{"_id": map[string]any{"order": interfaces.ASC_DIRECTION}})
+				firstAfter, lastAfter = append(firstAfter, "a"), append(lastAfter, "b")
+			}
 			var caps, pits, searches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/events/_field_caps":
 					caps.Add(1)
+					assert.NotZero(t, test.capsStatus)
 					assert.Equal(t, "_id", r.URL.Query().Get("fields"))
 					if test.capsStatus == http.StatusForbidden {
 						w.WriteHeader(test.capsStatus)
@@ -68,18 +96,22 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					assert.Equal(t, []any{
-						map[string]any{"recorded": map[string]any{"order": "asc"}},
-						map[string]any{"_id": map[string]any{"order": "asc"}},
-					}, query["sort"])
-					id := "a"
+					assert.Equal(t, wantSort, query["sort"])
+					id, after := "a", firstAfter
 					if searches.Add(1) == 1 {
+						assert.Equal(t, true, query["track_total_hits"])
 						assert.NotContains(t, query, "search_after")
 					} else {
-						assert.Equal(t, []any{json.Number(millis), "a"}, query["search_after"])
-						id = "b"
+						assert.Equal(t, false, query["track_total_hits"])
+						assert.Equal(t, firstAfter, query["search_after"])
+						id, after = "b", lastAfter
 					}
-					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":[%s,%q]}]}}`, completeSearchMetadata, id, millis, id)
+					sortJSON, err := json.Marshal(after)
+					if !assert.NoError(t, err) {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":%s}]}}`, completeSearchMetadata, id, sortJSON)
 				case "/_search/point_in_time":
 					assert.Equal(t, http.MethodDelete, r.Method)
 					_, _ = io.WriteString(w, `{"pits":[{"pit_id":"snapshot","successful":true}]}`)
@@ -92,13 +124,18 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 			client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
 			require.NoError(t, err)
 			connector := &OpenSearchConnector{client: client}
-			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: []*interfaces.Property{
-				{Name: "recorded", OriginalName: "recorded", Type: interfaces.DataType_Timestamp, OriginalType: "date"},
+			resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
+				{Name: "recorded", OriginalName: "recorded", Type: fieldType},
 			}}
-			params := &interfaces.ResourceDataQueryParams{Sort: []*interfaces.SortField{
-				{Field: "recorded", Direction: "asc"}, {Field: interfaces.FieldID, Direction: "asc"},
-			}}
+			sort := []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}
+			if category == interfaces.ResourceCategoryAPI {
+				sort = append(sort, &interfaces.SortField{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION})
+			}
+			params := &interfaces.ResourceDataQueryParams{Sort: sort, NeedTotal: fieldType == interfaces.DataType_Datetime}
 			session, err := connector.OpenIndexRead(t.Context(), "events", resource, params, time.Minute)
+			if category == interfaces.ResourceCategoryTable {
+				assert.Equal(t, []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}, params.Sort)
+			}
 			if test.capsStatus == http.StatusOK && !test.sortable {
 				if session != nil {
 					t.Cleanup(func() { assert.NoError(t, session.Close()) })
@@ -128,8 +165,13 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 				require.Len(t, page.Entries, 1)
 				assert.Equal(t, id, page.Entries[0][interfaces.FieldID])
 				assert.Equal(t, id == "a", page.HasMore)
+				if params.NeedTotal {
+					assert.Equal(t, new(int64(2)), page.TotalCount)
+				} else {
+					assert.Nil(t, page.TotalCount)
+				}
 			}
-			assert.EqualValues(t, 1, caps.Load())
+			assert.EqualValues(t, len(wantSort)-1, caps.Load())
 			assert.EqualValues(t, 1, pits.Load())
 		})
 	}
