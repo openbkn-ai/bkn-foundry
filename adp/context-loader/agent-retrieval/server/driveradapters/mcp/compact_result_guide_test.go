@@ -105,6 +105,12 @@ func TestResultGuideCoverageAndNextCall(t *testing.T) {
 			output:    outputCoverageFull, data: dataCoveragePartial,
 		},
 		{
+			// The notice of a complete compact answer says that nothing is missing.
+			name: "complete compact network detail", tool: toolKeyGetKnDetail,
+			payload: map[string]any{"object_types": []any{map[string]any{}}, "relation_types": []any{"a-[r]->b"}, "schema_complete": true, "notice": "complete"},
+			output:  outputCoverageFull, data: dataCoverageAll,
+		},
+		{
 			name: "narrowed network detail", tool: toolKeyGetKnDetail,
 			arguments: map[string]any{"kn_id": "kn"},
 			payload:   map[string]any{"object_types": nil, "object_type_count": 400, "relation_type_count": 300, "notice": "too large"},

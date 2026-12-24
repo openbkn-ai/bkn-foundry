@@ -44,12 +44,16 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 		}
 	}
 
-	// A name stands for a type only where Cypher can tell which type it means; the id does
-	// otherwise, and for an end that is not listed.
+	// A name stands for a type only where Cypher can tell which type it means: not when
+	// another type has it as its name or its id. The id does otherwise, and for an end that
+	// is not listed.
 	named := map[string]int{}
 	for _, o := range d.ObjectTypes {
 		if o != nil {
 			named[o.Name]++
+			if o.ID != o.Name {
+				named[o.ID]++
+			}
 		}
 	}
 	objectLabels := map[string]string{}
@@ -71,16 +75,18 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 	}
 
 	type ends struct{ name, source, target string }
-	joined := map[ends]int{}
+	joined, relationIDs := map[ends]int{}, map[string]bool{}
 	for _, r := range d.RelationTypes {
 		if r != nil {
 			joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}]++
+			relationIDs[r.ID] = true
 		}
 	}
 	relationLabels := map[string]string{}
 	for _, r := range d.RelationTypes {
 		if r != nil {
-			relationLabels[r.ID] = compactLabel(r.ID, r.Name, joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}] == 1)
+			relationLabels[r.ID] = compactLabel(r.ID, r.Name, joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}] == 1 &&
+				(r.Name == r.ID || !relationIDs[r.Name]))
 		}
 	}
 	label := func(labels map[string]string, id string) string {
@@ -95,7 +101,9 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 		}
 		var notes []string
 		if l := r.Lifecycle.Inactive(); l != nil {
-			notes = append(notes, l.Status)
+			if l.Status != "" && l.Status != LifecycleActive {
+				notes = append(notes, l.Status)
+			}
 			if l.ReplacedBy != "" {
 				notes = append(notes, "replaced by "+label(relationLabels, l.ReplacedBy))
 			}

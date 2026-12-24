@@ -171,3 +171,33 @@ func TestCypherName(t *testing.T) {
 		t.Errorf("an empty name has nothing to quote")
 	}
 }
+
+// Cypher refuses a label that is one type's name and another's id, so such a type is
+// written by its id.
+func TestCompactWritesTheIDWhereANameIsAnotherTypesID(t *testing.T) {
+	d := &KnowledgeNetworkDetail{
+		ObjectTypes: []*ObjectType{{ID: "order", Name: "Sales Order"}, {ID: "ot_2", Name: "order"}, {ID: "same", Name: "same"}},
+		RelationTypes: []*RelationType{
+			{ID: "has", Name: "contains", SourceObjectTypeID: "order", TargetObjectTypeID: "ot_2"},
+			{ID: "rt_2", Name: "has", SourceObjectTypeID: "ot_2", TargetObjectTypeID: "same"},
+		},
+	}
+	d.Slim(DetailLevelCompact)
+	want := []any{"`Sales Order`-[contains]->ot_2", "ot_2-[rt_2]->same"}
+	if got := marshalled(t, d)["relation_types"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("relation types = %v, want %v", got, want)
+	}
+}
+
+// A relation may name its successor before it is deprecated.
+func TestCompactNotesAnActiveRelationsSuccessorWithoutAStatus(t *testing.T) {
+	for _, status := range []string{"", LifecycleActive} {
+		d := &KnowledgeNetworkDetail{RelationTypes: []*RelationType{{
+			ID: "rt_1", Name: "r", SourceObjectTypeID: "a", TargetObjectTypeID: "b", Lifecycle: &Lifecycle{Status: status, ReplacedBy: "rt_2"},
+		}}}
+		d.Slim(DetailLevelCompact)
+		if got := marshalled(t, d)["relation_types"]; !reflect.DeepEqual(got, []any{"a-[r]->b (replaced by rt_2)"}) {
+			t.Errorf("status %q: relation types = %v", status, got)
+		}
+	}
+}
