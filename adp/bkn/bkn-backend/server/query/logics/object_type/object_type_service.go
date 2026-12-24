@@ -1163,23 +1163,47 @@ func (ots *objectTypeService) queryResourcePage(ctx context.Context, objectType 
 	return resp, false, err
 }
 
-// readAPIPages answers a single read whose limit an HTTP API resource refused.
-// It follows pages of the size the API's own paging rule sets until the limit
-// is filled or the rows run out.
+// readAPIPages answers a single read whose limit or offset an HTTP API resource
+// refused. It follows pages of the size the API's own paging rule sets until the
+// limit is filled or the rows run out.
 func (ots *objectTypeService) readAPIPages(ctx context.Context, resourceID string,
 	params interfaces.ResourceDataQueryParams) (*interfaces.DatasetQueryResponse, error) {
-	limit := params.Paging.Limit
+	limit, offset := params.Paging.Limit, params.Paging.Offset
 	var result *interfaces.DatasetQueryResponse
-	err := logics.ScanResourcePages(ctx, ots.vba, resourceID, params,
-		func(page *interfaces.DatasetQueryResponse) (bool, error) {
-			if result == nil {
-				first := *page
-				first.Entries, first.Paging = nil, nil
-				result = &first
-			}
-			result.Entries = append(result.Entries, page.Entries...)
-			return len(result.Entries) < limit, nil
-		})
+	// pageSize is set when a scan stops at its first page because offset lies
+	// beyond it.
+	pageSize := 0
+	scan := func(start, size int) error {
+		skip := offset - start
+		params.Paging = interfaces.ResourceDataPagingRequest{Offset: start, Limit: size}
+		return logics.ScanResourcePages(ctx, ots.vba, resourceID, params,
+			func(page *interfaces.DatasetQueryResponse) (bool, error) {
+				if result == nil {
+					first := *page
+					first.Entries, first.Paging = nil, nil
+					result = &first
+				}
+				rows := len(page.Entries)
+				if size == 0 && rows > 0 && skip >= rows && page.Paging.NextCursor != nil {
+					pageSize = rows
+					return false, nil
+				}
+				skipped := min(skip, rows)
+				skip -= skipped
+				result.Entries = append(result.Entries, page.Entries[skipped:]...)
+				return len(result.Entries) < limit, nil
+			})
+	}
+	err := scan(offset, 0)
+	if offset > 0 && isAPIPagingRejection(err) {
+		// The API numbers its pages by their size, so it takes no offset inside
+		// a page, or it has no pages. Its first page shows a size it accepts;
+		// read on from the page of that size that holds offset.
+		err = scan(0, 0)
+		if err == nil && pageSize > 0 {
+			err = scan(offset-offset%pageSize, pageSize)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1215,7 +1239,8 @@ func (ots *objectTypeService) readResource(ctx context.Context, objectType inter
 	})
 }
 
-// isAPIPagingRejection reports an HTTP API resource refusing the page size.
+// isAPIPagingRejection reports an HTTP API resource refusing the page size or
+// an offset that is not a multiple of it.
 func isAPIPagingRejection(err error) bool {
 	downstream, ok := interfaces.AsVegaDownstreamError(err)
 	if !ok || downstream.StatusCode != http.StatusBadRequest ||
@@ -1223,7 +1248,8 @@ func isAPIPagingRejection(err error) bool {
 		return false
 	}
 	switch downstream.Details {
-	case "this API Resource does not support paging", "API paging limit exceeds the Resource maximum":
+	case "this API Resource does not support paging", "API paging limit exceeds the Resource maximum",
+		"API offset must align with the effective page size":
 		return true
 	default:
 		return false

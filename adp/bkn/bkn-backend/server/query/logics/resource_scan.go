@@ -36,8 +36,7 @@ func CloseResourceDataCursor(ctx context.Context, vba interfaces.VegaBackendAcce
 }
 
 // ScanResourceData reads a resource query page by page and hands each page to
-// visit, until visit returns false or Vega sends no continuation. Vega chooses
-// the batch size for the resource.
+// visit, until visit returns false or Vega sends no continuation.
 func ScanResourceData(ctx context.Context, vba interfaces.VegaBackendAccess, resourceID string,
 	params interfaces.ResourceDataQueryParams,
 	visit func(rows []map[string]any) (bool, error)) error {
@@ -47,14 +46,15 @@ func ScanResourceData(ctx context.Context, vba interfaces.VegaBackendAccess, res
 }
 
 // ScanResourcePages is ScanResourceData for a visitor that needs each page's
-// metadata too. The first page starts at params.Paging.Offset.
+// metadata too. The first page starts at params.Paging.Offset. Pages hold
+// params.Paging.Limit rows; zero lets Vega choose the size for the resource.
 func ScanResourcePages(ctx context.Context, vba interfaces.VegaBackendAccess, resourceID string,
 	params interfaces.ResourceDataQueryParams,
 	visit func(page *interfaces.DatasetQueryResponse) (bool, error)) error {
 	var nextCursor string
 	defer func() { CloseResourceDataCursor(ctx, vba, nextCursor) }()
 	params.Paging = interfaces.ResourceDataPagingRequest{
-		Mode: interfaces.ResourceDataPagingModeCursor, Offset: params.Paging.Offset,
+		Mode: interfaces.ResourceDataPagingModeCursor, Limit: params.Paging.Limit, Offset: params.Paging.Offset,
 		KeepAliveSec: int(resourceScanCursorTTL / time.Second),
 	}
 	request := &params
