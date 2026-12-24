@@ -43,7 +43,7 @@ type exactDistinctGroup struct {
 
 // executeExactDistinct 在同一个 PIT 上枚举唯一组合。只保存每组计数，不累积全部唯一值。
 func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexName string, resource *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	params *interfaces.ResourceDataQueryParams, fields map[string]interfaces.IndexFieldMeta) (*interfaces.ResourceDataQueryResult, error) {
 	timeout := exactDistinctTimeout
 	if params.Timeout > 0 && params.Timeout < timeout {
 		timeout = params.Timeout
@@ -100,7 +100,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	}
 	filter := any(map[string]any{"match_all": map[string]any{}})
 	if params.ActualFilterCond != nil {
-		filter, err = c.ConvertFilterCondition(params.ActualFilterCond, resource.SchemaDefinition)
+		filter, err = c.ConvertFilterCondition(params.ActualFilterCond, resource.SchemaDefinition, fields)
 		if err != nil {
 			return nil, err
 		}

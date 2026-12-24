@@ -89,6 +89,8 @@ func TestRawQueryServiceExecuteInitialDSLView(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			preparer := mockRawDSLViewPreparer(t, ctrl)
 			view, source, catalog := rawDSLViewResources()
+			mapping := map[string]interfaces.IndexFieldMeta{"source_status": {Name: "source_status", Type: "keyword"}}
+			source.SourceMetadata = map[string]any{"mapping": mapping}
 			expectRawQueryResource(rs, view.ID, view)
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 			userQuery := map[string]any{"bool": map[string]any{"should": []any{
@@ -141,7 +143,7 @@ func TestRawQueryServiceExecuteInitialDSLView(t *testing.T) {
 						Source: source, Query: rewritten, AggregationOutputKeys: outputKeys, FixedFilter: fixedFilter, Binding: binding,
 					}}, nil),
 				cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil),
-				connector.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition).Return(fixed, nil),
+				connector.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition, mapping).Return(fixed, nil),
 				connector.EXPECT().Connect(gomock.Any()).Return(nil),
 				connector.EXPECT().ExecuteRawQuery(gomock.Any(), source, gomock.Any(), outputKeys).DoAndReturn(execute),
 				preparer.EXPECT().ProjectRawDSLResult(gomock.Any(), binding, gomock.Any()).DoAndReturn(
@@ -363,7 +365,7 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 			}}, nil),
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
 			Return(&cursorIndexConnector{base, opener}, nil),
-		base.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition).Return(fixed, nil),
+		base.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition, nil).Return(fixed, nil),
 		base.EXPECT().Connect(gomock.Any()).Return(nil),
 		opener.EXPECT().OpenRawIndexRead(gomock.Any(), source, expectedOpenQuery, 60*time.Second).Return(session, nil),
 		session.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{
@@ -647,6 +649,22 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 	require.NoError(t, err)
 	view := &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}
 
+	t.Run("corrupt mapping fails before fixed filter conversion", func(t *testing.T) {
+		source := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata: map[string]any{"mapping": "corrupt"},
+		}
+		connector := vmock.NewMockIndexConnector(gomock.NewController(t))
+		query := map[string]any{}
+		err := applyRawDSLViewFilter(t.Context(), &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}, connector, query)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
+		assert.Equal(t, verrors.VegaBackend_Query_ExecuteFailed, failure.ErrorCode)
+		assert.Equal(t, "query execution failed", failure.ErrorDetails)
+		assert.Empty(t, query)
+	})
+
 	t.Run("text field lost the keyword feature", func(t *testing.T) {
 		query := map[string]any{}
 		err := applyRawDSLViewFilter(t.Context(), view, &opensearch.OpenSearchConnector{}, query)
@@ -655,6 +673,32 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
 		assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, failure.ErrorCode)
 		assert.NotContains(t, failure.Error(), field.OriginalName)
+		assert.Empty(t, query)
+	})
+
+	t.Run("checks a fixed filter against the saved alias target", func(t *testing.T) {
+		alias := &interfaces.Property{
+			Name: "category", OriginalName: "category_alias", OriginalType: "alias", Type: interfaces.DataType_String,
+			Attributes: map[string]any{"path": "physical_category.keyword"},
+		}
+		source := &interfaces.Resource{
+			Category:         interfaces.ResourceCategoryIndex,
+			SchemaDefinition: []*interfaces.Property{alias},
+			SourceMetadata: map[string]any{"mapping": map[string]interfaces.IndexFieldMeta{
+				"category_alias": {Type: "alias", Attributes: alias.Attributes},
+				"physical_category": {Type: "text", SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "keyword", Type: "keyword", Attributes: map[string]any{"ignore_above": 4}},
+				}},
+			}},
+		}
+		fixed, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: alias.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "travel",
+		}, map[string]*interfaces.Property{alias.Name: alias})
+		require.NoError(t, err)
+		query := map[string]any{}
+		err = applyRawDSLViewFilter(t.Context(), &interfaces.PreparedRawDSLView{Source: source, FixedFilter: fixed},
+			&opensearch.OpenSearchConnector{}, query)
+		assertHTTPError(t, err, http.StatusBadRequest)
 		assert.Empty(t, query)
 	})
 
@@ -676,7 +720,7 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			connector := vmock.NewMockIndexConnector(gomock.NewController(t))
-			connector.EXPECT().ConvertFilterCondition(condition, source.SchemaDefinition).Return(nil, tc.cause)
+			connector.EXPECT().ConvertFilterCondition(condition, source.SchemaDefinition, nil).Return(nil, tc.cause)
 			query := map[string]any{}
 			err := applyRawDSLViewFilter(t.Context(), view, connector, query)
 			var failure *httperrors.HTTPError

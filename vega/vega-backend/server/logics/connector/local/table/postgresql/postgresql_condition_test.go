@@ -284,7 +284,7 @@ func TestPostgresqlConnectorConvertFilterConditionPrefix(t *testing.T) {
 			Cfg:    &interfaces.FilterCondCfg{ValueFrom: interfaces.ValueFrom_Const},
 			Lfield: field, Value: "ali",
 		}
-		expr, err := (&PostgresqlConnector{}).ConvertFilterConditionPrefix(cond)
+		expr, err := (&PostgresqlConnector{}).convertFilterConditionPrefix(cond)
 		require.NoError(t, err)
 		sql, args, err := renderFilterSQL(expr)
 		require.NoError(t, err)

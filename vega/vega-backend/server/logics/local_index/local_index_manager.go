@@ -107,7 +107,7 @@ func (lim *localIndexManager) ValidateFilterCondition(condition interfaces.Filte
 	if err != nil {
 		return err
 	}
-	_, err = lim.lic.ConvertFilterCondition(condition, schema)
+	_, err = lim.lic.ConvertFilterCondition(condition, schema, nil)
 	return err
 }
 

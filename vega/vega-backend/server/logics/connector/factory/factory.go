@@ -21,6 +21,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/remote"
 )
@@ -287,7 +288,11 @@ func (cf *connectorFactory) ValidateFilterCondition(tp string, condition interfa
 		_, err = converter.ConvertFilterCondition(condition, resource.SchemaDefinition, columns)
 		return err
 	case interfaces.IndexConnector:
-		_, err := converter.ConvertFilterCondition(condition, resource.SchemaDefinition)
+		fields, err := index.FieldMetadata(resource)
+		if err != nil {
+			return err
+		}
+		_, err = converter.ConvertFilterCondition(condition, resource.SchemaDefinition, fields)
 		return err
 	default:
 		return interfaces.NewConditionBuildError("connector %s does not support filter condition conversion", tp)

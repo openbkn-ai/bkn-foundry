@@ -227,8 +227,9 @@ type IndexConnector interface {
 	// Nil aggregationOutputKeys uses the native aggregation result keys.
 	ExecuteRawQuery(ctx context.Context, res *Resource, query map[string]any, aggregationOutputKeys []string) (*ResourceDataQueryResult, error)
 
-	// ConvertFilterCondition 使用索引字段定义转换完整条件树，不连接源端。
-	ConvertFilterCondition(filter FilterCondition, properties []*Property) (map[string]any, error)
+	// ConvertFilterCondition 使用索引字段定义和已扫描的源字段元数据转换完整条件树，不连接源端。
+	// 托管索引和没有源字段元数据的历史资源传入 nil fields。
+	ConvertFilterCondition(filter FilterCondition, properties []*Property, fields map[string]IndexFieldMeta) (map[string]any, error)
 
 	// CreateIndex creates indexName with field mappings from properties and mapping metadata from mappingMeta.
 	CreateIndex(ctx context.Context, indexName string, properties map[string]any, mappingMeta map[string]string, strictMapping bool) error
