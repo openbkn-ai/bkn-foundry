@@ -666,6 +666,27 @@ func successfulIndexDocuments(_ context.Context, _ string, documents []interface
 }
 
 func TestIndexBuildDocuments(t *testing.T) {
+	t.Run("encodes date fields in place before writing", func(t *testing.T) {
+		t.Setenv("TZ", "UTC")
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		document := map[string]any{"day": "2026-12-24"}
+		temporalFields := []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}
+		millis := time.Date(2026, time.December, 24, 0, 0, 0, 0, time.UTC).UnixMilli()
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+			{ID: "doc", Document: map[string]any{"day": millis}},
+		}).DoAndReturn(successfulIndexDocuments)
+
+		require.NoError(t, indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": document}, temporalFields))
+		assert.Equal(t, millis, document["day"])
+	})
+
+	t.Run("a date conversion failure prevents the entire index write", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		documents := map[string]map[string]any{"valid": {"day": "2026-12-24"}, "invalid": {"day": "not a date"}}
+		temporalFields := []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}
+		require.ErrorContains(t, indexBuildDocuments(t.Context(), lim, "index", documents, temporalFields), `document "invalid" field "day"`)
+	})
+
 	for _, tc := range []struct {
 		name    string
 		results []interfaces.DocumentWriteResult
@@ -682,7 +703,7 @@ func TestIndexBuildDocuments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: "doc", Document: map[string]any{"content": "hello"}}}).Return(tc.results, tc.err)
-			err := indexBuildDocuments(context.Background(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}})
+			err := indexBuildDocuments(context.Background(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}}, nil)
 			if tc.ok {
 				require.NoError(t, err)
 			} else {

@@ -469,13 +469,13 @@ components:
         Dataset Schema 中 string 或 text 字段的 vector Feature 允许显式写入对应的 `<field>_vector`。
         `_vector` 仅允许写入声明该字段的内置 Dataset。JSON 类型字段保留写入值。
         已声明的 `datetime` 和 `timestamp` 字段默认接受带时区的 RFC3339 字符串。
-        写入索引和查询输出时截断到毫秒，省略小数秒尾零。
+        写入索引和查询输出时截断到毫秒。RFC3339 输出省略小数秒尾零。
         已声明的 `date` 字段接受 `YYYY-MM-DD` 日期字符串，年份范围为 0001 至 9999。
         单条和批量写入均在索引前校验日期和日期时间，非法值返回带 `FieldName` 的 400 错误。
-        新建索引或新增字段时，`date` 使用 `strict_date`，`datetime` 和 `timestamp` 使用
-        `strict_date_time`。已有字段沿用索引中的 mapping 格式。
-        服务端为日期时间字段保存了输入格式时，文档写入按该格式解析。创建 Dataset 或新增日期字段时，
-        可省略 `attributes.format` 或显式传入该字段类型的默认格式。
+        Dataset 写入及 Vega 构建的托管本地索引统一保存整数毫秒（`epoch_millis`）。
+        `date` 保存部署时区 `TZ` 下的当天零点，默认 UTC。
+        暂不支持时区跳变导致的零点缺失、零点重复或整天跳过。
+        创建 Dataset 或新增日期字段时，可省略 `attributes.format` 或显式传入 `epoch_millis`。
         - `POST /resources/{id}/data`（Override=POST）创建一条文档；不得携带 `_id`。
         - `PUT /resources/{id}/data/{docid}` 如携带 `_id`，以 path 为准。
         - `PUT /resources/{id}/data` 的 entries 直接包含文档，每条必须通过 `_id` 指定文档 ID。
@@ -528,7 +528,8 @@ components:
             时间常量：date 为 YYYY-MM-DD；time 为 HH:mm:ss[.fraction]；
             datetime 支持 RFC3339、空格或 T 分隔的 YYYY-MM-DD[ T]HH:mm:ss[.fraction] 或 int64 整数毫秒时间戳
             （JSON 整数或数字字符串）。小数秒支持 1–9 位。date/datetime/timestamp 谓词按服务器 TZ 的日历时间比较，
-            默认 UTC。带偏移时间和毫秒时间戳先换算到该时区，无偏移值按该时区解析，夏令时切换遵循 Go 标准库的解析结果。
+            默认 UTC。带偏移时间和毫秒时间戳先换算到该时区，无偏移值按该时区解析。
+            暂不支持夏令时等时区跳变造成的本地时间缺失、重复或整日跳过。
             SQL 物理表的 date/datetime/timestamp 过滤和 min/max 的时间阈值保留输入的小数秒精度，由源库按自身精度比较。
             date/datetime 的 before 使用 `[正整数间隔, 单位]`，单位为
             year/quarter/month/week/day/hour/minute/second/microsecond 中实际连接器支持的子集，
@@ -542,6 +543,7 @@ components:
             不将条件截断或改写为空结果。索引 before 在服务器时区计算截止时刻，
             年/月截断到目标月末，日/周使用 Go 标准库日历运算，小时/分钟按经过时间计算；
             时区转换由标准库处理。值域校验和查询使用同一纳秒精度的绝对截止时刻。
+            OpenSearch 的 `current` 按部署时区确定日、周、月、年的起止边界。
 
             可用操作取决于字段类型和查询通道。索引字段比较的日期族两侧均须为 date/datetime/timestamp。
             索引 TEXT 的精确及模式匹配要求 keyword Feature。
@@ -767,8 +769,11 @@ components:
           type: string
           enum: [minute, hour, day, week, month, quarter, year]
           description: |
-            OpenSearch 对 `datetime` 和 `timestamp` 按部署时区 `TZ` 划分日历桶，默认 UTC。
-            桶键以带时区的 RFC3339 字符串返回，表示桶的起点。
+            仅 `date`、`datetime` 和 `timestamp` 字段支持 `calendar_interval`，其他字段类型返回 HTTP 400。
+            `date`、`datetime` 和 `timestamp` 的日历桶键均为字符串，适用于 OpenSearch、PostgreSQL 和 MariaDB。
+            `minute` 返回 `YYYY-MM-DD HH:mm`，`hour` 返回 `YYYY-MM-DD HH`，`day` 返回 `YYYY-MM-DD`，
+            `week` 返回周一的 `YYYY-MM-DD`。`month`、`quarter`、`year` 分别返回 `YYYY-MM`、`YYYY-Qn`、`YYYY`，
+            例如 `2026-12`、`2026-Q4`、`2026`。默认按部署时区 `TZ` 划分日历桶，`TZ` 默认 UTC。
             普通分组和精确 `count_distinct` 使用相同的日历边界。
     HavingClause:
       type: object
@@ -813,15 +818,18 @@ components:
           description: |
             文档条目。表、原生 Index、自定义 SQL 查询视图、复合视图及以表或原生 Index 为来源的衍生视图，
             其 `json` 字段以普通字符串返回，包括本地索引查询。字段类型元数据仍为 `json`。
-            源表或源端 SQL 返回的 `date` 字段使用 `YYYY-MM-DD` 字符串，沿用源端日历日期。
+            源表或源端 SQL 返回的 `date` 字段使用 `YYYY-MM-DD` 字符串。时区跳变导致的零点缺失或重复暂不支持。
+            Vega 托管本地索引的 `date` 明细、普通分组以及 `min`、`max` 使用部署时区的
+            `YYYY-MM-DD` 字符串。日历分组的日期桶键见 `GroupByItem.calendar_interval`。
             类型已知的 `datetime` 和 `timestamp` 字段输出最多三位小数秒的 RFC3339 字符串，
             超出毫秒的部分截断，小数秒尾零省略。
             外部数据源和 Dataset 的列表、按 ID 读取及聚合都使用部署时区 `TZ`，默认 UTC。
             无时区日期时间由 Go 标准库按部署时区解释。带偏移的值和整数毫秒先按绝对时刻换算。
-            Dataset 旧索引中以整数毫秒保存的日期时间，在列表和按 ID 读取时同样转换为 RFC3339 字符串。
+            Vega 按字段声明的格式解析 OpenSearch 日期源值。`epoch_millis` 解析失败时，日期时间字符串再按 RFC3339 解析。
+            Dataset 和 Vega 托管本地索引缺省使用 `epoch_millis`，历史 `date` 字符串保留原始日历日期。
             PostgreSQL 的无限日期和时间戳保留为字符串 `infinity` 或 `-infinity`。
             HTTP API Resource 上游的日期时间可为数字或文本，查询结果中的这两种字段均为字符串。
-            Vega 根据 Resource 已保存的字段类型和日期格式转换 OpenSearch 源值。索引日期没有偏移时按 UTC 解释。
+            原生 Index 中没有偏移的日期时间按 UTC 解释。
             无法明确识别或解析的日期值沿用源端表示。
             表源、自定义 SQL 查询视图和复合视图的 JSON 列在明细、分组和聚合结果中统一将顶层 JSON null
             与 SQL NULL 返回为 null。带引号的 JSON 字符串 "null" 和空字符串保留原有内容。

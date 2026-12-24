@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/mitchellh/mapstructure"
@@ -27,7 +28,10 @@ func ValidateResourceDataRequest(ctx context.Context,
 	if err := ValidateResourceDataQueryParams(ctx, params, category); err != nil {
 		return err
 	}
-	return validateResourceDataQueryGroupByFields(ctx, params, res.SchemaDefinition)
+	if err := validateResourceDataQueryGroupByFields(ctx, params, res.SchemaDefinition); err != nil {
+		return err
+	}
+	return validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition)
 }
 
 // Parameter verification for resource data query
@@ -321,6 +325,26 @@ func validateCalendarInterval(ctx context.Context, calendarInterval string) erro
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_CalendarInterval).
 			WithErrorDetails(fmt.Sprintf("Invalid calendar_interval value: %s, must be one of: minute, hour, day, week, month, quarter, year", calendarInterval))
 	}
+}
+
+func validateCalendarGroupByFields(ctx context.Context, groups []*interfaces.GroupByItem, schema []*interfaces.Property) error {
+	for _, group := range groups {
+		if group == nil || group.CalendarInterval == "" {
+			continue
+		}
+		fieldIndex := slices.IndexFunc(schema, func(field *interfaces.Property) bool {
+			return field != nil && field.Name == group.Property
+		})
+		if fieldIndex < 0 {
+			continue
+		}
+		field := schema[fieldIndex]
+		if !interfaces.DataType_HasDatePart(field.Type) {
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_CalendarInterval).
+				WithErrorDetails(fmt.Sprintf("calendar_interval requires a date, datetime, or timestamp field (got %q with type %q)", field.Name, field.Type))
+		}
+	}
+	return nil
 }
 
 // validateAggregateParams verifies the aggregation query parameters

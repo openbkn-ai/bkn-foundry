@@ -23,10 +23,14 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestPrepareDocument(t *testing.T) {
-	t.Run("validates declared dates without changing the document", func(t *testing.T) {
+	t.Run("writes dates in the deployment timezone even without a saved format", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
 			{Name: "day", Type: interfaces.DataType_Date},
 			{Name: "site.metrics.day", Type: interfaces.DataType_Date},
@@ -38,7 +42,14 @@ func TestPrepareDocument(t *testing.T) {
 		}
 		document, _, err := prepareDocument(t.Context(), resource, valid)
 		require.NoError(t, err)
-		assert.Equal(t, valid, document)
+		encoded, err := jsoncodec.Marshal(document)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"day":[1709136000000,null],
+			"site.metrics":[null,{"day":1791907200000},{"label":"missing date"}],
+			"extra":"not a declared date"
+		}`, string(encoded))
+		assert.Equal(t, []any{"2024-02-29", nil}, valid["day"])
 
 		for _, tc := range []struct {
 			name  string
@@ -69,7 +80,7 @@ func TestPrepareDocument(t *testing.T) {
 	t.Run("datetime fields use milliseconds without mutating input", func(t *testing.T) {
 		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
 			{Name: "created_at", Type: interfaces.DataType_Datetime},
-			{Name: "recorded_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_second"}},
+			{Name: "recorded_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_millis"}},
 			{Name: "observed_at", Type: interfaces.DataType_Timestamp},
 			{Name: "site.metrics.at", Type: interfaces.DataType_Datetime},
 			{Name: "label", Type: interfaces.DataType_String},
@@ -78,7 +89,7 @@ func TestPrepareDocument(t *testing.T) {
 		observed := []any{"2024-01-01T00:00:00.120000Z", "2024-01-01T00:00:00.456789-05:00", nil, "2024-01-01T00:00:00Z"}
 		original := map[string]any{
 			"created_at":      "2026-11-04T13:14:15.123456+08:00",
-			"recorded_at":     json.Number("1704067200"),
+			"recorded_at":     "2024-01-01T00:00:00Z",
 			"observed_at":     observed,
 			"site.metrics.at": "2024-01-01T00:00:00.123456Z",
 			"site.metrics":    measurements,
@@ -90,16 +101,16 @@ func TestPrepareDocument(t *testing.T) {
 		encoded, err := jsoncodec.Marshal(document)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{
-			"created_at":"2026-11-04T13:14:15.123+08:00",
-			"recorded_at":"2024-01-01T00:00:00Z",
-			"observed_at":["2024-01-01T00:00:00.12Z","2024-01-01T00:00:00.456-05:00",null,"2024-01-01T00:00:00Z"],
-			"site.metrics.at":"2024-01-01T00:00:00.123Z",
-			"site.metrics":[{"at":"2024-01-01T00:00:00.987Z","label":"2024-01-01T00:00:01Z"},{"value":42}],
-			"site":{"metrics":{"at":"2024-01-01T00:00:00.456Z"}},
+			"created_at":1793769255123,
+			"recorded_at":1704067200000,
+			"observed_at":[1704067200120,1704085200456,null,1704067200000],
+			"site.metrics.at":1704067200123,
+			"site.metrics":[{"at":1704067200987,"label":"2024-01-01T00:00:01Z"},{"value":42}],
+			"site":{"metrics":{"at":1704067200456}},
 			"label":"2024-01-01T00:00:00Z"
 		}`, string(encoded))
 		assert.Equal(t, "2026-11-04T13:14:15.123456+08:00", original["created_at"])
-		assert.Equal(t, json.Number("1704067200"), original["recorded_at"])
+		assert.Equal(t, "2024-01-01T00:00:00Z", original["recorded_at"])
 		assert.Equal(t, "2024-01-01T00:00:00.120000Z", observed[0])
 		assert.Equal(t, "2024-01-01T00:00:00.987654Z", measurements[0].(map[string]any)["at"])
 	})
@@ -107,7 +118,7 @@ func TestPrepareDocument(t *testing.T) {
 	t.Run("rejects invalid datetime values before indexing", func(t *testing.T) {
 		const valid = "2026-11-04T13:14:15.123456+08:00"
 		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
-			{Name: "site.metrics.at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "strict_date_time"}},
+			{Name: "site.metrics.at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_millis"}},
 		}}
 		for _, tc := range []struct {
 			name  string

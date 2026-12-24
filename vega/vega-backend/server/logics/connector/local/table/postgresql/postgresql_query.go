@@ -160,7 +160,7 @@ func (c *PostgresqlConnector) buildSelectBuilder(resource *interfaces.Resource, 
 		expr := sourceColumn(group.Property)
 		if group.CalendarInterval != "" {
 			var err error
-			expr, err = sqlCalendarGroup(expr, group.CalendarInterval)
+			expr, err = sqlCalendarGroup(expr, group.CalendarInterval, fields[group.Property])
 			if err != nil {
 				return nil, err
 			}
@@ -324,8 +324,8 @@ func sqlHavingCondition(having *interfaces.HavingClause, expr sb.SqlNode, field 
 	}
 }
 
-// sqlCalendarGroup 构造 PG 日历分桶，按源时间类型保留会话时区语义。
-func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
+// sqlCalendarGroup 构造 PG 日历分桶。DATE 按源日历日期计算，周标签使用周一的日期。
+func sqlCalendarGroup(expr sb.SqlNode, unit string, field *interfaces.Property) (sb.SqlNode, error) {
 	format := ""
 	switch unit {
 	case interfaces.CALENDAR_UNIT_MINUTE:
@@ -335,7 +335,7 @@ func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
 	case interfaces.CALENDAR_UNIT_DAY:
 		format = "YYYY-MM-DD"
 	case interfaces.CALENDAR_UNIT_WEEK:
-		format = "IYYY-IW"
+		format = "YYYY-MM-DD"
 	case interfaces.CALENDAR_UNIT_MONTH:
 		format = "YYYY-MM"
 	case interfaces.CALENDAR_UNIT_QUARTER:
@@ -344,6 +344,9 @@ func sqlCalendarGroup(expr sb.SqlNode, unit string) (sb.SqlNode, error) {
 		format = "YYYY"
 	default:
 		return nil, interfaces.NewConditionBuildError("unsupported calendar interval")
+	}
+	if field != nil && field.Type == interfaces.DataType_Date && unit != interfaces.CALENDAR_UNIT_MINUTE && unit != interfaces.CALENDAR_UNIT_HOUR {
+		expr = &sb.Cast{Expr: expr, Type: sb.CastTimestamp}
 	}
 	return &sb.Function{Name: "TO_CHAR", Args: []sb.SqlNode{&sb.Function{Name: "DATE_TRUNC", Args: []sb.SqlNode{&sb.Literal{Value: unit}, expr}}, &sb.Literal{Value: format}}}, nil
 }

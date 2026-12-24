@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,32 +106,150 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		raw, err := json.Marshal(result.Entries)
 		require.NoError(t, err)
 		assert.JSONEq(t, `[
-			{"created_day":"2026-01-03T00:00:00+08:00","created_month":"2026-01-01T00:00:00+08:00"},
-			{"created_day":"2026-01-01T00:00:00+08:00","created_month":"2026-01-01T00:00:00+08:00"}
+			{"created_day":"2026-01-03","created_month":"2026-01"},
+			{"created_day":"2026-01-01","created_month":"2026-01"}
 		]`, string(raw))
 		assert.True(t, result.IsSorted)
 	})
 
-	t.Run("date-only calendar groups retain their civil date", func(t *testing.T) {
+	t.Run("all temporal types return the Monday date across the year boundary", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "America/Los_Angeles") {
 			return
 		}
+		const key = `{"0":1766995200000,"1":1766995200000,"2":1766995200000}`
 		conn, _, _ := groupedQueryConnector(t, []string{
-			groupedPage(`[{"key":{"0":1767225600000},"doc_count":1}]`, `{"0":1767225600000}`),
+			groupedPage(`[{"key":`+key+`,"doc_count":1}]`, key),
 			groupedPage(`[]`, ""),
-		}, func(body map[string]any) {
-			group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
-			composite := group["composite"].(map[string]any)
-			source := composite["sources"].([]any)[0].(map[string]any)["0"].(map[string]any)
-			assert.Equal(t, map[string]any{"field": "day", "calendar_interval": "day", "missing_bucket": true}, source["date_histogram"])
-		})
-		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+		}, nil)
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
 			{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+			{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime},
+			{Name: "updated_at", OriginalName: "updated_at", Type: interfaces.DataType_Timestamp},
 		}}
-		params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "day", CalendarInterval: "day"}}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy: []*interfaces.GroupByItem{
+				{Property: "day", CalendarInterval: "week"},
+				{Property: "created_at", CalendarInterval: "week"},
+				{Property: "updated_at", CalendarInterval: "week"},
+			},
+		}
 		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
 		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{{"day": json.Number("1767225600000")}}, result.Entries)
+		assert.Equal(t, []map[string]any{{"day": "2025-12-29", "created_at": "2025-12-29", "updated_at": "2025-12-29"}}, result.Entries)
+	})
+
+	t.Run("datetime and timestamp return calendar bucket labels", func(t *testing.T) {
+		const zone = "Asia/Shanghai"
+		if !testutil.RunInTimeZone(t, zone) {
+			return
+		}
+		location, err := time.LoadLocation(zone)
+		require.NoError(t, err)
+		buckets := []struct {
+			interval string
+			start    string
+			label    string
+		}{
+			{"minute", "2026-12-24 09:30:00", "2026-12-24 09:30"},
+			{"hour", "2026-12-24 09:00:00", "2026-12-24 09"},
+			{"day", "2026-12-24 00:00:00", "2026-12-24"},
+			{"week", "2026-12-21 00:00:00", "2026-12-21"},
+			{"month", "2026-12-01 00:00:00", "2026-12"},
+			{"quarter", "2026-10-01 00:00:00", "2026-Q4"},
+			{"year", "2026-01-01 00:00:00", "2026"},
+		}
+		keyValues := make(map[string]int64, len(buckets))
+		want := make(map[string]any, len(buckets))
+		groups := make([]*interfaces.GroupByItem, 0, len(buckets))
+		for i, bucket := range buckets {
+			start, err := time.ParseInLocation(time.DateTime, bucket.start, location)
+			require.NoError(t, err)
+			keyValues[strconv.Itoa(i)] = start.UnixMilli()
+			want[bucket.interval] = bucket.label
+			groups = append(groups, &interfaces.GroupByItem{
+				Property: "created_at", ResultAlias: bucket.interval, CalendarInterval: bucket.interval,
+			})
+		}
+		key, err := json.Marshal(keyValues)
+		require.NoError(t, err)
+		for _, fieldType := range []string{interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
+			t.Run(fieldType, func(t *testing.T) {
+				conn, _, _ := groupedQueryConnector(t, []string{
+					groupedPage(`[{"key":`+string(key)+`,"doc_count":1}]`, string(key)), groupedPage(`[]`, ""),
+				}, nil)
+				resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
+					{Name: "created_at", OriginalName: "created_at", Type: fieldType},
+				}}
+				params := &interfaces.ResourceDataQueryParams{GroupBy: groups}
+				result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+				require.NoError(t, err)
+				assert.Equal(t, []map[string]any{want}, result.Entries)
+			})
+		}
+	})
+
+	t.Run("managed dates return calendar bucket labels", func(t *testing.T) {
+		const zone = "America/Los_Angeles"
+		if !testutil.RunInTimeZone(t, zone) {
+			return
+		}
+		location, err := time.LoadLocation(zone)
+		require.NoError(t, err)
+		for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryTable} {
+			for _, tc := range []struct {
+				interval string
+				start    string
+				label    string
+			}{
+				{"", "2026-01-01", "2026-01-01"},
+				{"minute", "2026-01-01", "2026-01-01 00:00"},
+				{"hour", "2026-01-01", "2026-01-01 00"},
+				{"day", "2026-01-01", "2026-01-01"},
+				{"week", "2025-12-29", "2025-12-29"},
+				{"month", "2026-12-01", "2026-12"},
+				{"quarter", "2026-10-01", "2026-Q4"},
+				{"year", "2026-01-01", "2026"},
+			} {
+				t.Run(category+" "+tc.interval, func(t *testing.T) {
+					bucket, err := time.ParseInLocation(time.DateOnly, tc.start, location)
+					require.NoError(t, err)
+					key := fmt.Sprintf(`{"0":%d}`, bucket.UnixMilli())
+					buckets := fmt.Sprintf(`[{"key":%s,"doc_count":1,"__vega_metric":{"value":1767254400000}}]`, key)
+					conn, _, _ := groupedQueryConnector(t, []string{groupedPage(buckets, key), groupedPage(`[]`, "")}, func(body map[string]any) {
+						group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
+						composite := group["composite"].(map[string]any)
+						if after, ok := composite["after"].(map[string]any); ok {
+							assert.Equal(t, json.Number(strconv.FormatInt(bucket.UnixMilli(), 10)), after["0"])
+						}
+						source := composite["sources"].([]any)[0].(map[string]any)["0"].(map[string]any)
+						if tc.interval == "" {
+							assert.Equal(t, map[string]any{"field": "day", "missing_bucket": true}, source["terms"])
+							return
+						}
+						assert.Equal(t, map[string]any{"field": "day", "calendar_interval": tc.interval, "missing_bucket": true, "time_zone": zone}, source["date_histogram"])
+					})
+					resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
+						{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+					}}
+					params := &interfaces.ResourceDataQueryParams{
+						GroupBy:     []*interfaces.GroupByItem{{Property: "day", CalendarInterval: tc.interval, ResultAlias: "bucket"}},
+						Aggregation: &interfaces.Aggregation{Property: "day", Aggr: "min", Alias: "first"},
+					}
+					result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+					require.NoError(t, err)
+					require.Len(t, result.Entries, 1)
+					assert.IsType(t, common.OnlyDate{}, result.Entries[0]["first"])
+					if tc.interval == "" {
+						assert.IsType(t, common.OnlyDate{}, result.Entries[0]["bucket"])
+					} else {
+						assert.Equal(t, tc.label, result.Entries[0]["bucket"])
+					}
+					raw, err := json.Marshal(result.Entries)
+					require.NoError(t, err)
+					assert.JSONEq(t, fmt.Sprintf(`[{"bucket":%q,"first":"2026-01-01"}]`, tc.label), string(raw))
+				})
+			}
+		}
 	})
 
 	t.Run("implicit count sorts NULL groups before applying offset and limit", func(t *testing.T) {
@@ -403,7 +522,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 2)
 			assert.Nil(t, result.Entries[0]["day"])
-			assert.Equal(t, common.MillisTime{Time: time.UnixMilli(1767398400000).UTC()}, result.Entries[1]["day"])
+			assert.Equal(t, "2026-01-03", result.Entries[1]["day"])
 			if operation != "" {
 				assert.Equal(t, json.Number("0"), result.Entries[1]["__value"])
 			}

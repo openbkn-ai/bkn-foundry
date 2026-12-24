@@ -28,6 +28,10 @@ const (
 	TimeFixedNanosLayout = time.TimeOnly + ".000000000"
 	// DatetimeLayout 表示无时区日期时间，保留最多 9 位小数秒。
 	DatetimeLayout = time.DateTime + ".999999999"
+	// CalendarBucketHourLayout 输出日历小时桶的 YYYY-MM-DD HH 标签。
+	CalendarBucketHourLayout = time.DateOnly + " 15"
+	// CalendarBucketMinuteLayout 输出日历分钟桶的 YYYY-MM-DD HH:mm 标签。
+	CalendarBucketMinuteLayout = CalendarBucketHourLayout + ":04"
 	// ISO8601DatetimeLayout 表示 T 分隔的无时区日期时间，保留最多 9 位小数秒。
 	ISO8601DatetimeLayout = "2006-01-02T15:04:05.999999999"
 	// ISO8601OffsetDatetimeLayout 固定以数值偏移表示带时区日期时间。
@@ -52,8 +56,17 @@ type MillisTime struct {
 	time.Time
 }
 
+// OnlyDate 保留日历日期，序列化时只输出年月日。
+type OnlyDate struct {
+	time.Time
+}
+
 func (t MillisTime) MarshalJSON() ([]byte, error) {
 	return []byte("\"" + t.Format(RFC3339MillisLayout) + "\""), nil
+}
+
+func (d OnlyDate) MarshalJSON() ([]byte, error) {
+	return []byte("\"" + d.Format(time.DateOnly) + "\""), nil
 }
 
 // CalendarValue 保留部署时区的日历读数及输入的小数秒位数。

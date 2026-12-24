@@ -177,8 +177,9 @@ func (c *OpenSearchConnector) ExecuteRawQuery(ctx context.Context, res *interfac
 	if res == nil || strings.TrimSpace(res.SourceIdentifier) == "" {
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
-	return c.executeRawQuery(ctx, res.SourceIdentifier, query, rawQueryFieldTypes(res),
-		IndexCalendarFormats(res, nil), false, aggregationOutputKeys)
+	fieldTypes := rawQueryFieldTypes(res)
+	dateFormats := IndexCalendarFormats(res, nil)
+	return c.executeRawQuery(ctx, res.SourceIdentifier, query, fieldTypes, dateFormats, false, aggregationOutputKeys)
 }
 
 func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName string, query map[string]any,
@@ -251,7 +252,7 @@ func (c *OpenSearchConnector) executeRawQuery(ctx context.Context, indexName str
 		if i == 0 {
 			columns = rawHitColumns(source, fieldTypes)
 		}
-		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
+		if err := index.FormatTemporalResultFields(source, fieldTypes, dateFormats, dateLocation); err != nil {
 			return nil, err
 		}
 		if err := stringifyJSONQueryFields(source, fieldTypes); err != nil {
@@ -542,7 +543,8 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 	if err != nil {
 		return nil, err
 	}
-	return c.executeDocumentQuery(ctx, indexName, res, query, params.OutputFields, false)
+	dateFormats := IndexCalendarFormats(res, params.OutputFields)
+	return c.executeDocumentQuery(ctx, indexName, res, query, params.OutputFields, dateFormats, false)
 }
 
 func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams,
@@ -620,7 +622,7 @@ func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, param
 }
 
 func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexName string, res *interfaces.Resource,
-	query map[string]any, outputFields []string, snapshot bool) (*interfaces.ResourceDataQueryResult, error) {
+	query map[string]any, outputFields []string, dateFormats map[string]string, snapshot bool) (*interfaces.ResourceDataQueryResult, error) {
 	response, err := c.searchDocuments(ctx, indexName, query, snapshot)
 	if err != nil {
 		return nil, err
@@ -680,8 +682,8 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		}
 	}
 
-	dateFormats := IndexCalendarFormats(res, outputFields)
 	dateLocation, _ := common.ServerLocation()
+	dateFieldTypes := index.TemporalResultFieldTypes(res.SchemaDefinition)
 	// Extract documents from hits
 	documents := make([]map[string]any, 0, len(hitsArray))
 	for _, hit := range hitsArray {
@@ -691,7 +693,7 @@ func (c *OpenSearchConnector) executeDocumentQuery(ctx context.Context, indexNam
 		} else if jsoncodec.Unmarshal(hit.Source, &source) != nil || source == nil {
 			return nil, errors.New("index search hit has no _source object")
 		}
-		if err := index.FormatResultDatetimeFields(source, dateFormats, dateLocation); err != nil {
+		if err := index.FormatTemporalResultFields(source, dateFieldTypes, dateFormats, dateLocation); err != nil {
 			return nil, err
 		}
 		source, err = applyPublicPropertyNames(source, hit.Fields, projections, retainedPaths, dateFormats, dateLocation)
@@ -1158,15 +1160,12 @@ func indexHavingValue(prop *interfaces.Property, value any) (any, error) {
 			return nil, err
 		}
 		if instant, ok := parsed.(time.Time); ok {
-			return indexHavingMillis(indexTemporalClock(prop.Type, instant)), nil
+			return indexHavingMillis(instant), nil
 		}
 		switch prop.Type {
 		case interfaces.DataType_Date:
-			instant, err := time.Parse(time.DateOnly, parsed.(string))
-			if err != nil {
-				return nil, err
-			}
-			return indexHavingMillis(instant), nil
+			epoch, err := indexDateLiteralMillis(parsed.(string))
+			return float64(epoch), err
 		case interfaces.DataType_Timestamp:
 			value = parsed
 		default:
@@ -1247,27 +1246,35 @@ func rewriteQueryField(node any, path string, convert func(any) (any, error)) er
 }
 
 func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfaces.ResourceDataQueryParams, rows []map[string]any) error {
-	dates := make(map[string]bool)
+	type calendarOutput struct {
+		fieldType string
+		interval  string
+	}
+	dates := make(map[string]string)
 	for _, property := range res.SchemaDefinition {
-		if property != nil && isIndexCalendarField(property.Type) {
-			dates[property.Name] = true
+		if property != nil && (isIndexCalendarField(property.Type) || isManagedCalendarDate(res, property.Type)) {
+			dates[property.Name] = property.Type
 		}
 	}
-	outputs := make(map[string]bool, len(params.GroupBy)+1)
+	outputs := make(map[string]calendarOutput, len(params.GroupBy)+1)
 	for _, group := range params.GroupBy {
-		if group != nil && dates[group.Property] {
-			outputs[group.OutputName()] = true
+		if group == nil {
+			continue
+		}
+		fieldType := dates[group.Property]
+		if fieldType != "" {
+			outputs[group.OutputName()] = calendarOutput{fieldType: fieldType, interval: group.CalendarInterval}
 		}
 	}
-	if metric := params.Aggregation; metric != nil && (metric.Aggr == "min" || metric.Aggr == "max") && dates[metric.Property] {
-		outputs[params.AggregateOutputAlias()] = true
+	if metric := params.Aggregation; metric != nil && (metric.Aggr == "min" || metric.Aggr == "max") && dates[metric.Property] != "" {
+		outputs[params.AggregateOutputAlias()] = calendarOutput{fieldType: dates[metric.Property]}
 	}
 	if len(outputs) == 0 {
 		return nil
 	}
 	dateLocation, _ := common.ServerLocation()
 	for _, row := range rows {
-		for name := range outputs {
+		for name, output := range outputs {
 			value := row[name]
 			if value == nil {
 				continue
@@ -1275,6 +1282,14 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 			instant, ok := parseIndexResultEpoch(fmt.Sprint(value))
 			if !ok {
 				return fmt.Errorf("date-time result field %q is not an epoch value", name)
+			}
+			if output.interval != "" || output.fieldType == interfaces.DataType_Date {
+				result, err := formatIndexDateBucket(instant, dateLocation, output.interval)
+				if err != nil {
+					return fmt.Errorf("format date result field %q: %w", name, err)
+				}
+				row[name] = result
+				continue
 			}
 			result, err := common.DateTimeInLocation(instant, dateLocation, false)
 			if err != nil {
@@ -1286,10 +1301,34 @@ func formatIndexAggregateCalendarRows(res *interfaces.Resource, params *interfac
 	return nil
 }
 
+func formatIndexDateBucket(instant time.Time, location *time.Location, interval string) (any, error) {
+	date, err := index.DateInLocation(instant, location)
+	if err != nil {
+		return nil, err
+	}
+	switch interval {
+	case interfaces.CALENDAR_UNIT_MINUTE:
+		return date.Format(common.CalendarBucketMinuteLayout), nil
+	case interfaces.CALENDAR_UNIT_HOUR:
+		return date.Format(common.CalendarBucketHourLayout), nil
+	case interfaces.CALENDAR_UNIT_DAY, interfaces.CALENDAR_UNIT_WEEK:
+		return date.Format(time.DateOnly), nil
+	case interfaces.CALENDAR_UNIT_MONTH:
+		return fmt.Sprintf("%04d-%02d", date.Year(), date.Month()), nil
+	case interfaces.CALENDAR_UNIT_QUARTER:
+		quarter := (int(date.Month())-1)/3 + 1
+		return fmt.Sprintf("%04d-Q%d", date.Year(), quarter), nil
+	case interfaces.CALENDAR_UNIT_YEAR:
+		return fmt.Sprintf("%04d", date.Year()), nil
+	default:
+		return date, nil
+	}
+}
+
 // IndexCalendarFormats 从已加载的资源确定各物理日期字段的源格式，供查询和视图投影复用。
 func IndexCalendarFormats(res *interfaces.Resource, output []string) map[string]string {
-	if res.Category == interfaces.ResourceCategoryDataset {
-		return index.DatasetDatetimeFormats(res.SchemaDefinition, output)
+	if res.Category != interfaces.ResourceCategoryIndex {
+		return index.TemporalResultFormats(res.SchemaDefinition, output)
 	}
 	var formats map[string]string
 	var mapping map[string]interfaces.IndexFieldMeta
@@ -1304,22 +1343,16 @@ func IndexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 		}
 		if formats == nil {
 			formats = make(map[string]string)
-			if res.Category == interfaces.ResourceCategoryIndex {
-				var err error
-				mapping, err = index.FieldMetadata(res)
-				if err != nil {
-					return nil
-				}
-				addIndexSubFields(mapping)
+			var err error
+			mapping, err = index.FieldMetadata(res)
+			if err != nil {
+				return nil
 			}
+			addIndexSubFields(mapping)
 		}
 		name := property.OriginalName
 		if name == "" {
 			name = property.Name
-		}
-		if res.Category != interfaces.ResourceCategoryIndex {
-			formats[name] = ""
-			continue
 		}
 		targetName := name
 		target := property
@@ -1333,7 +1366,11 @@ func IndexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 		}
 		nativeType, attributes := target.OriginalType, target.Attributes
 		if field, exists := mapping[targetName]; exists {
-			nativeType, attributes = field.Type, field.Attributes
+			if nativeType == "alias" {
+				// 未发布的别名目标只有 mapping 元数据。
+				attributes = field.Attributes
+			}
+			nativeType = field.Type
 		}
 		// 别名目标缺失时，无法用默认格式解释结果中的数字。
 		if nativeType == "alias" || nativeType != "" &&
@@ -1349,6 +1386,10 @@ func IndexCalendarFormats(res *interfaces.Resource, output []string) map[string]
 
 func isIndexCalendarField(fieldType string) bool {
 	return fieldType == interfaces.DataType_Datetime || fieldType == interfaces.DataType_Timestamp
+}
+
+func isManagedCalendarDate(resource *interfaces.Resource, fieldType string) bool {
+	return resource.Category != interfaces.ResourceCategoryIndex && fieldType == interfaces.DataType_Date
 }
 
 func parseIndexResultEpoch(text string) (time.Time, bool) {

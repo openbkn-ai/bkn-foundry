@@ -531,6 +531,36 @@ func TestQuerySourcePagePreservesUnavailableIndexOutput(t *testing.T) {
 	}
 }
 
+func TestQuerySourcePageRejectsNonCalendarGroupFields(t *testing.T) {
+	for _, approximate := range []*bool{nil, new(false)} {
+		name := "grouping"
+		if approximate != nil {
+			name = "exact count_distinct"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+			service := &resourceDataService{cs: catalogs}
+			resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+				{Name: "label", Type: interfaces.DataType_String},
+			}}
+			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{
+				{Property: "label", CalendarInterval: interfaces.CALENDAR_UNIT_WEEK},
+			}}
+			if approximate != nil {
+				params.Aggregation = &interfaces.Aggregation{Property: "label", Aggr: "count_distinct", AllowApproximate: approximate}
+			}
+			result, err := service.QuerySourcePage(t.Context(), resource, params, nil)
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Nil(t, result)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_InvalidParameter_CalendarInterval, httpErr.ErrorCode)
+		})
+	}
+}
+
 func TestQuerySourcePageProjectsAggregateOutput(t *testing.T) {
 	for _, channel := range []string{"source", "local_index"} {
 		t.Run(channel, func(t *testing.T) {

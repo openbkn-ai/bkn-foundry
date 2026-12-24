@@ -26,8 +26,50 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
+
+func TestWriteDocumentsChecksMappingForAmbiguousEpochMillis(t *testing.T) {
+	for _, tc := range []struct {
+		name, format string
+		wantWrite    bool
+	}{
+		{"legacy default", "", false},
+		{"explicit epoch", `, "format":"epoch_millis"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrote := false
+			client, err := newTestOpenSearchClient(t, opensearch.Config{
+				Addresses: []string{"http://opensearch.test"},
+				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+					if request.URL.Path == "/dates/_mapping" {
+						body := `{"dates":{"mappings":{"properties":{"site":{"properties":{"stamp":{"type":"date"` + tc.format + `}}}}}}}`
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+					}
+					require.Equal(t, "/_bulk", request.URL.Path)
+					wrote = true
+					raw, err := io.ReadAll(request.Body)
+					require.NoError(t, err)
+					assert.Contains(t, string(raw), `"stamp":2026`)
+					writer := httptest.NewRecorder()
+					writeBulkSuccess(t, writer, raw)
+					return writer.Result(), nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			rows := []map[string]any{{"site": []any{map[string]any{"stamp": index.YearLikeEpochMillis(2026)}}}}
+			_, err = connector.CreateDocuments(t.Context(), "dates", rows)
+			if tc.wantWrite {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, `"site.stamp" requires an explicit epoch_millis mapping`)
+			}
+			assert.Equal(t, tc.wantWrite, wrote)
+		})
+	}
+}
 
 func TestDeleteDocumentsByQueryRejectsEmptyFilter(t *testing.T) {
 	connector := &OpenSearchConnector{}

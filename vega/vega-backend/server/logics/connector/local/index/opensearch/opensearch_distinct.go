@@ -73,7 +73,7 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		source, err := c.compositeGroupSource(i, group, resource.SchemaDefinition)
+		source, err := c.compositeGroupSource(i, group, resource)
 		if err != nil {
 			return nil, err
 		}

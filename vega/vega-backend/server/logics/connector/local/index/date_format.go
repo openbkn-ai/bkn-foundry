@@ -15,25 +15,50 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-const defaultDateFormat = "strict_date_optional_time||epoch_millis"
+const defaultDateFormat = "strict_date_optional_time||" + EpochMillisFormat
 
-const (
-	// StrictDateFormat 是托管索引的日期 mapping 格式。
-	StrictDateFormat = "strict_date"
-	// StrictDateTimeFormat 是托管索引的日期时间 mapping 格式。
-	StrictDateTimeFormat = "strict_date_time"
-)
+// EpochMillisFormat 是 Vega 托管索引时间字段的物理格式。
+const EpochMillisFormat = "epoch_millis"
 
-// ManagedTemporalFormat 返回托管索引的日期或日期时间格式。
-func ManagedTemporalFormat(fieldType string) string {
-	switch fieldType {
-	case interfaces.DataType_Date:
-		return StrictDateFormat
-	case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
-		return StrictDateTimeFormat
-	default:
-		return ""
+// YearLikeEpochMillis marks integers that OpenSearch's default mapping can parse as a year.
+type YearLikeEpochMillis int64
+
+// ManagedTemporalDocumentValue marks dates that require an explicit epoch format on write.
+func ManagedTemporalDocumentValue(fieldType string, instant time.Time) (any, error) {
+	millis, err := ManagedTemporalMillis(fieldType, instant)
+	if err != nil {
+		return nil, err
 	}
+	if millis >= 1000 && millis <= 9999 || millis >= -999999999 && millis <= -1000 {
+		return YearLikeEpochMillis(millis), nil
+	}
+	return millis, nil
+}
+
+// ManagedTemporalMillis converts a logical date or instant to a managed index value.
+func ManagedTemporalMillis(fieldType string, instant time.Time) (int64, error) {
+	if fieldType == interfaces.DataType_Date {
+		year, month, day := instant.Date()
+		calendarDate := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+		local, err := common.InterpretWallClock(calendarDate)
+		if err != nil {
+			return 0, err
+		}
+		return local.UnixMilli(), nil
+	}
+	if _, err := common.DateTimeInLocation(instant, instant.Location(), false); err != nil {
+		return 0, err
+	}
+	return instant.UnixMilli(), nil
+}
+
+// ParseRFC3339DateTime parses a full date-time with an explicit time zone.
+func ParseRFC3339DateTime(text string) (time.Time, bool) {
+	if !indexRFC3339Date.MatchString(text) {
+		return time.Time{}, false
+	}
+	instant, err := time.Parse(time.RFC3339Nano, text)
+	return instant, err == nil
 }
 
 // FormatManagedDatetimeMillis 按声明的输入格式解析时间，并准备托管索引的毫秒精度值。
@@ -110,7 +135,7 @@ func ParseDateText(text, formats string) (time.Time, bool) {
 func parseIndexSourceDate(text, format string) (time.Time, bool, bool) {
 	var layout string
 	switch strings.TrimPrefix(format, "strict_") {
-	case "epoch_millis":
+	case EpochMillisFormat:
 		instant, valid := parseIndexEpochMillis(text)
 		return instant, valid, true
 	case "epoch_second":
@@ -129,12 +154,9 @@ func parseIndexSourceDate(text, format string) (time.Time, bool, bool) {
 	case "basic_date":
 		layout = "20060102"
 	case "date_time":
-		if format == StrictDateTimeFormat {
-			if !indexRFC3339Date.MatchString(text) {
-				return time.Time{}, false, true
-			}
-			instant, err := time.Parse(time.RFC3339Nano, text)
-			return instant, err == nil, true
+		if format == "strict_date_time" {
+			instant, valid := ParseRFC3339DateTime(text)
+			return instant, valid, true
 		}
 		layout = common.RFC3339FixedMillisLayout
 	case "date_time_no_millis":

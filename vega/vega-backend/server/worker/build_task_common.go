@@ -76,7 +76,7 @@ func extractKeyValues(fields []string, document map[string]any) ([]interfaces.Ke
 		if !exists {
 			return nil, fmt.Errorf("build document ID: build key field %q is missing", field)
 		}
-		// 游标键保留原始精度，文档中的 MillisTime 继续按毫秒序列化。
+		// 读取索引文档原始时刻的精度，用于构建键及游标。
 		if timestamp, ok := value.(common.MillisTime); ok {
 			value = timestamp.Time
 		}
@@ -443,10 +443,27 @@ func indexFeatureFieldName(prop *interfaces.Property, feature *interfaces.Proper
 	return prop.Name
 }
 
-// indexBuildDocuments 适配构建流水线的 ID 映射；全部写入成功后调用方才可推进 checkpoint。
-func indexBuildDocuments(ctx context.Context, lim interfaces.LocalIndexManager, indexName string, documents map[string]map[string]any) error {
+func buildTemporalFields(schema []*interfaces.Property) []*interfaces.Property {
+	var fields []*interfaces.Property
+	for _, prop := range schema {
+		if prop != nil && interfaces.DataType_HasDatePart(prop.Type) {
+			fields = append(fields, prop)
+		}
+	}
+	return fields
+}
+
+// indexBuildDocuments 原地编码传入文档的指定时间字段，整批编码成功后才提交写入。
+// 调用方须先提取文档 ID 和游标值，并在全部写入成功后推进 checkpoint。
+func indexBuildDocuments(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
+	documents map[string]map[string]any, temporalFields []*interfaces.Property) error {
 	writes := make([]interfaces.DocumentWrite, 0, len(documents))
 	for id, document := range documents {
+		for _, field := range temporalFields {
+			if err := local_index.EncodeDocumentTemporalField(document, field.Name, field.Type); err != nil {
+				return fmt.Errorf("encode index document %q field %q: %w", id, field.Name, err)
+			}
+		}
 		writes = append(writes, interfaces.DocumentWrite{ID: id, Document: document})
 	}
 	results, err := lim.IndexDocuments(ctx, indexName, writes)

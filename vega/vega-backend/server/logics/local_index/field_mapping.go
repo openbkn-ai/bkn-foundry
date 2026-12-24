@@ -31,8 +31,8 @@ func buildFieldMappings(schemaDefinition []*interfaces.Property, requireComplete
 		fieldType := fieldMappingType(prop.Type)
 
 		fieldProps := map[string]any{"type": fieldType}
-		if format := index.ManagedTemporalFormat(prop.Type); format != "" {
-			fieldProps["format"] = format
+		if interfaces.DataType_HasDatePart(prop.Type) {
+			fieldProps["format"] = index.EpochMillisFormat
 		}
 		var decimalConfig *interfaces.DecimalIndexConfig
 		if prop.Type == interfaces.DataType_Decimal {
