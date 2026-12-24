@@ -35,7 +35,8 @@ func carriesNodes(with parsing.IOC_WithContext, stage *Query) bool {
 // joins the rows of the next MATCH that share its nodes, which is what Cypher
 // does with the rows a WITH passes on. The nodes keep their labels in the next
 // MATCH, and the values the WITH named may be returned, sorted by and computed
-// with there.
+// with there. An OPTIONAL MATCH after the WITH keeps each of its rows, as it
+// does after a MATCH.
 func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.IOC_ReadingClauseContext,
 	at antlr.ParserRuleContext, returning parsing.IOC_ReturnContext, constants nameScope) (*Query, error) {
 	// DISTINCT, ORDER BY and LIMIT change which rows the next MATCH meets,
@@ -59,9 +60,9 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{}
+	passed := map[string]NodeRef{}
 	for _, node := range stage.Pattern.Nodes {
-		labels[node.Variable] = node.Label
+		passed[node.Variable] = node
 	}
 	carried := &CarriedStage{Stage: stage}
 	next := nameScope{}
@@ -86,7 +87,7 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 					"pass it on under its own name, as in WITH %s", entry.node)
 			}
 			carried.Nodes = append(carried.Nodes, entry.node)
-			next[alias] = &nameBinding{label: labels[entry.node]}
+			next[alias] = &nameBinding{label: passed[entry.node].Label, nullable: passed[entry.node].Optional}
 		case entry.collected != nil:
 			return nil, unsupportedf(item, "a collected list passed on with nodes",
 				"count in the WITH instead, as in count(DISTINCT x.p) AS %s", alias)
@@ -105,12 +106,6 @@ func analyzeCarried(stage *Query, with parsing.IOC_WithContext, after []parsing.
 		return nil, err
 	}
 	used := patternVariables(query)
-	for _, node := range query.Pattern.Nodes {
-		if node.Optional {
-			return nil, unsupportedAt(node.Pos, "OPTIONAL MATCH after a WITH that passes nodes on",
-				"write MATCH; a node the next MATCH does not find drops its row")
-		}
-	}
 	for _, node := range carried.Nodes {
 		if !used[node] {
 			return nil, unsupportedf(with, "a node a WITH passes on and the next MATCH leaves out",

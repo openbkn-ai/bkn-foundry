@@ -47,6 +47,16 @@ func TestCarriedStageGenerates(t *testing.T) {
 				"JOIN (" + stage + " HAVING COUNT(t0.`f_id`) > 2) w ON t1.`f_code` = w.`_key_0_0` AND t1.`f_region` = w.`_key_0_1` " +
 				"WHERE t0.`f_amount` > 10 LIMIT 1000",
 		},
+		{
+			name: "an OPTIONAL MATCH keeps every row the WITH passed on",
+			query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total " +
+				"OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount > 10 " +
+				"RETURN c.name AS name, total, count(o2) AS large",
+			want: "SELECT t0.`f_name` AS `name`, w.`total` AS `total`, COUNT(t1.`f_id`) AS `large` FROM {{res_customer}} t0 " +
+				"JOIN (" + stage + ") w ON t0.`f_code` = w.`_key_0_0` AND t0.`f_region` = w.`_key_0_1` " +
+				"LEFT JOIN {{res_order}} t1 ON t1.`f_cust` = t0.`f_code` AND t1.`f_region` = t0.`f_region` AND t1.`f_amount` > 10 " +
+				"GROUP BY t0.`f_name`, w.`total` LIMIT 1000",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree, err := Parse(tc.query)
@@ -82,7 +92,11 @@ func TestCarriedStageRefuses(t *testing.T) {
 		want  string
 	}{
 		{stage + "MATCH (i:Item) RETURN count(i) AS n", "a node a WITH passes on and the next MATCH leaves out"},
-		{stage + "OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "OPTIONAL MATCH"},
+		{"MATCH (c:Customer) OPTIONAL MATCH (o:Order)-[:PLACED_BY]->(c) WITH o, count(*) AS n " +
+			"OPTIONAL MATCH (i:Item)-[:BELONGS_TO]->(o) RETURN n, i.id AS id", "passes on a node that may be missing"},
+		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH o, c, count(*) AS n " +
+			"MATCH (i:Item)-[:BELONGS_TO]->(o) OPTIONAL MATCH (o)-[:PLACED_BY]->(c) RETURN n", "an OPTIONAL MATCH that introduces no node"},
+		{stage + "WITH c, total OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN total", "an OPTIONAL MATCH right after a WITH"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount = total RETURN count(*) AS n",
 			"a carried value in the next MATCH's conditions"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c:Order) RETURN count(*) AS n", "one variable with two labels"},

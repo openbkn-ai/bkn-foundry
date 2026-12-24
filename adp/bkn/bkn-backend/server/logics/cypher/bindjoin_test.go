@@ -466,6 +466,12 @@ func TestBindJoinResults(t *testing.T) {
 			want:  [][]any{{1, 12}, {2, nil}, {3, nil}, {4, nil}},
 		},
 		{
+			name: "optional match condition on the earlier node narrows what attaches, not the result",
+			query: "MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WHERE o.region = 'west' " +
+				"RETURN o.id AS ord, i.id AS item ORDER BY ord",
+			want: [][]any{{1, nil}, {2, 13}, {3, nil}, {4, nil}},
+		},
+		{
 			name:  "undirected relationship matches both readings once",
 			query: "MATCH (a:Order)-[:FOLLOWS]-(b:Order) WHERE a.id = 2 RETURN b.id AS id ORDER BY id",
 			want:  [][]any{{1}, {3}},

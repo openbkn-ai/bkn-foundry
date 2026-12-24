@@ -71,9 +71,6 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 			return nil, unwindError(clause)
 		}
 	}
-	if err := refuseOptionalAfterWith(segments, after); err != nil {
-		return nil, err
-	}
 	constants := nameScope{}
 	if len(segments[0].reading) == 0 {
 		if constants, err = analyzeConstants(segments[0].with); err != nil {
@@ -94,6 +91,11 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 	segment := segments[0]
 	if len(segment.reading) == 0 {
 		return nil, unsupportedf(segment.with, "a WITH before any MATCH", "start the query with MATCH")
+	}
+	if len(segments) > 1 {
+		if err := refuseOptionalAfterWith(segments, after); err != nil {
+			return nil, err
+		}
 	}
 	if len(segments) == 2 && len(segments[1].reading) > 0 && len(after) == 0 {
 		if query, ok, err := analyzeIntersection(segments[0], segments[1], returning, constants); ok {
@@ -142,6 +144,9 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 	if carriesNodes(segment.with, first) {
 		return analyzeCarried(first, segment.with, after, final, returning, constants)
 	}
+	if err := refuseOptionalAfterWith(segments, after); err != nil {
+		return nil, err
+	}
 	name, binding, err := analyzeStageWith(segment.with, first)
 	if err != nil {
 		return nil, err
@@ -179,7 +184,8 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 }
 
 // refuseOptionalAfterWith refuses an OPTIONAL MATCH that comes right after a
-// WITH that follows a MATCH. Each stage is read on its own, so without this
+// WITH that follows a MATCH, unless that is the first WITH and it passes nodes
+// on (see analyzeCarried). Each stage is read on its own, so without this
 // the clause would be reported as the start of the query, which it is not.
 func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_ReadingClauseContext) error {
 	stages := make([][]parsing.IOC_ReadingClauseContext, 0, len(segments)+1)
@@ -193,9 +199,8 @@ func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_Readin
 		}
 		if match := stage[0].OC_Match(); matched && match != nil && match.OPTIONAL() != nil {
 			return unsupportedf(match, "an OPTIONAL MATCH right after a WITH",
-				"write MATCH if rows without a match may be dropped; to keep them, write the OPTIONAL MATCH "+
-					"before the WITH and count distinct nodes there, as in MATCH (a)-[:R]->(b) "+
-					"OPTIONAL MATCH (a)-[:S]->(c) WITH a, count(DISTINCT b) AS bs, count(DISTINCT c) AS cs")
+				"it may follow only the first WITH, which has to pass on the node it attaches to, as in "+
+					"MATCH (a)-[:R]->(b) WITH a, count(b) AS bs OPTIONAL MATCH (a)-[:S]->(c)")
 		}
 		matched = true
 	}
@@ -331,8 +336,10 @@ type nameBinding struct {
 	used     bool
 	// label is set for a node a carried stage passed on, which the next
 	// MATCH may write without its label; carried for a value it named.
-	label   string
-	carried bool
+	// nullable says an OPTIONAL MATCH found that node, so it may be missing.
+	label    string
+	nullable bool
+	carried  bool
 	// equal is the property the name was compared equal to, which RETURN
 	// reads when it names the WITH's value.
 	equal *PropertyRef

@@ -61,6 +61,21 @@ func TestCompileOptionalMatchConditionsStayInTheJoin(t *testing.T) {
 	}
 }
 
+// A condition on an earlier node decides for which of them the optional node
+// is looked for. Every one of them still comes back.
+func TestCompileOptionalMatchConditionOnAnEarlierNode(t *testing.T) {
+	want := "SELECT t0.`f_id` AS `id` FROM {{res_order}} t0 " +
+		"LEFT JOIN {{res_item}} t1 ON t0.`f_id` = t1.`f_order` AND t0.`f_region` = 'eu'"
+	for _, query := range []string{
+		"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WHERE o.region = 'eu' RETURN o.id AS id",
+		"MATCH (o:Order) OPTIONAL MATCH (o {region: 'eu'})<-[:BELONGS_TO]-(i:Item) RETURN o.id AS id",
+	} {
+		if got := mustCompile(t, query); got != want {
+			t.Errorf("%s:\ngot  %s\nwant %s", query, got, want)
+		}
+	}
+}
+
 // A condition the query required is still required beside an optional one, and
 // the two end up in different places.
 func TestCompileOptionalMatchBesideARequiredWhere(t *testing.T) {
@@ -150,14 +165,6 @@ func TestCompileOptionalMatchRejections(t *testing.T) {
 			want:  "a query that starts with OPTIONAL MATCH",
 		},
 		{
-			// The clause does follow a MATCH: the WITH before it is what
-			// the subset cannot attach it to.
-			name: "right after a WITH that passes a node on",
-			query: "MATCH (o:Order)<-[:BELONGS_TO]-(i:Item) WITH o, count(i) AS n " +
-				"OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) RETURN o.id, n, c.id",
-			want: "an OPTIONAL MATCH right after a WITH",
-		},
-		{
 			name: "right after a WITH that passes a value on",
 			query: "MATCH (o:Order) WITH DISTINCT o.region AS r " +
 				"OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c:Customer) WHERE o2.region = r RETURN o2.id",
@@ -201,23 +208,6 @@ func TestCompileOptionalMatchRejections(t *testing.T) {
 			query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) " +
 				"OPTIONAL MATCH (o)-[:PLACED_BY]->(c), (i:Item) RETURN o.id",
 			want: "an OPTIONAL MATCH whose new node is not on its relationship",
-		},
-		{
-			// The shape that reads as a filter and is not one. Written after
-			// the optional clause, the condition scopes to it, so it would
-			// decide whether to look for an item rather than which orders come
-			// back -- every order would, which is a wrong answer and a silent
-			// one.
-			name: "a condition that names nothing the clause introduces",
-			query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) " +
-				"OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WHERE c.name = 'x' RETURN o.id",
-			want: "a condition in an OPTIONAL MATCH that names nothing it introduces",
-		},
-		{
-			name: "an inline map on the node it attaches to",
-			query: "MATCH (o:Order) OPTIONAL MATCH (o {region: 'eu'})<-[:BELONGS_TO]-(i:Item) " +
-				"RETURN o.id",
-			want: "a condition in an OPTIONAL MATCH that names nothing it introduces",
 		},
 		{
 			name: "a later MATCH walking through what it introduced",
