@@ -60,7 +60,7 @@ info:
     | `bkn_start_interaction` | lifecycle | 为当前用户问题开始一次受管 Interaction，返回业务工具所需的 `bkn_context` | 直接公布 | 本文开头 |
     | `bkn_finish_interaction` | lifecycle | 回复用户前结束当前 Interaction；Conversation 可继续使用 | 直接公布 | 本文开头 |
     | `list_knowledge_networks` | discovery | 列出当前账号可见的知识网络，取得其余工具所需的 `kn_id` | 直接公布 | 知识网络浏览 API |
-    | `get_kn_detail` | discovery | 取知识网络 Schema：概念组、对象类与关系类；规模过大的网络只返回导航壳 | 直接公布 | 知识网络浏览 API |
+    | `get_kn_detail` | discovery | 取知识网络 Schema：概念组、对象类与关系类；`detail_level=compact` 一次给出完整结构；规模过大的网络只返回导航壳 | 直接公布 | 知识网络浏览 API |
     | `search_schema` | discovery | 按自然语言检索相关的对象类与关系类 | 直接公布 | Schema 检索 API |
     | `get_object_types` | discovery | 按 id 取对象类完整定义；不传 id 时分页列举对象类索引 | 经网关 | 知识网络浏览 API |
     | `get_relation_types` | discovery | 按 id 取关系类完整定义（含 `mapping_rules`）；不传 id 时分页列举 | 经网关 | 知识网络浏览 API |

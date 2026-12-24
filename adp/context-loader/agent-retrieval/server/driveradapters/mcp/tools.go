@@ -423,7 +423,8 @@ func permissionGuidancesForObjectImpacts(ctx context.Context, guide *permissiong
 
 // handleGetKnDetail handles get_kn_detail tool calls.
 // Pack the knowledge network details (concept group/object type/relation type/action class) of bkn-backend and press.
-// detail_level does progressive cropping: summary (default) returns the skeleton + attribute name, full returns the full amount.
+// detail_level does progressive cropping: summary (default) returns the skeleton + attribute name, full returns the full amount,
+// compact returns every concept in the fewest characters a query can be written from.
 func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.ObjectSchemaAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		format, err := GetResponseFormatFromRequest(req)

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `get_kn_detail` 新增 `detail_level=compact`：用最少的字符给出写查询所需的全部对象类（属性名、类型、显示名、主键、受限标记）与关系类，并带 `schema_complete: true` 和说明用的 `notice`。每个对象类的属性写成一个字符串，每条关系写成一个字符串（`订单-[包含]->明细`，名称按 Cypher 写法给出）。一张 31 个对象类、91 个关系类的网约 1.7 万字符；它的 summary 超过 30000 上限，去掉全部属性后仍有约 2.6 万字符。放不下的网络返回导航壳。MCP 使用指南改为从 `compact` 开始，`search_schema`、`get_object_types`、`get_relation_types`、`run_cypher` 的说明开头写明什么时候不要再调用：Agent 每次模型调用都会重发已取得的 Schema，反复查 Schema 占了一个问题的大部分 token。默认级别仍是 `summary`，返回不变。
+  - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `search_instance` / `kn_search` 的写法查询返回 503 时，只记该写法失败，不再让整个请求报错；401、403 仍然报错，问题本身的查询返回 503 也照旧报错。`expansion` 新增 `failed_spellings`，列出有查询失败的写法。(#3011)
   - 发布注意：`search_instance` 的输出 schema 又有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `search_instance` 与 `kn_search` 支持按问题中术语的其他写法扩展检索。同义组由已注册的写法来源提供；每个写法、每个可搜的对象类多发一条 `match_phrase` 查询（过滤条件被拒时退回 `match`），结果与问题本身的结果融合，问题本身的结果至少占每类名额的一半。响应新增 `expansion`，靠写法找到的节点带 `matched_spellings`。社区版不注册来源，发出的查询不变。新增配置 `instance_search_config.spelling_lookup_timeout_ms`（默认 1000）与 `spelling_query_budget_ms`（默认 3000），Helm values 里同名。(#3011)
