@@ -226,7 +226,7 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 		return s.queryBindJoin(ctx, query, compiled)
 	}
 	span.SetAttributes(attribute.String(spanAttrExecutor, common.CypherExecutorSQL))
-	return s.querySQL(ctx, query, compiled, false, "")
+	return s.querySQL(ctx, query, compiled, false, nil)
 }
 
 // querySQL runs the compiled MySQL statement through vega-backend's raw query
@@ -237,7 +237,7 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 // left to fall back to: running the same bind-join again would only double the
 // wait and the reads.
 func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.CypherQuery,
-	compiled *compiledQuery, afterBindJoin bool, exceeded string) (*interfaces.CypherQueryResult, error) {
+	compiled *compiledQuery, afterBindJoin bool, exceeded *ReadBudgetError) (*interfaces.CypherQueryResult, error) {
 	// The paging limit repeats the statement's own LIMIT rather than leaving
 	// it unset. vega-backend wraps the statement and applies a page of its
 	// own, defaulting to 20 rows, so a query asking for more would come back
@@ -827,12 +827,12 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 	if errors.As(err, &budget) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLReadBudget))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %s", query.KNID, budget.Error())
-		return s.querySQL(ctx, query, compiled, true, budget.ObjectType)
+		return s.querySQL(ctx, query, compiled, true, budget)
 	}
 	if errors.Is(err, errBindJoinTimeout) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLTimeout))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %v", query.KNID, err)
-		return s.querySQL(ctx, query, compiled, true, "")
+		return s.querySQL(ctx, query, compiled, true, nil)
 	}
 	if err != nil {
 		return nil, failExecution(ctx, "Cypher bind-join execution failed", err)
@@ -1235,12 +1235,12 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 
 // outsideSQLTooLarge refuses a query the data API path could not finish in
 // its read budget or its time. It is the read budget's code, so a caller can
-// tell "narrow the query" from "rewrite it". objectType names the one whose
-// rows passed the budget, when one did.
-func outsideSQLTooLarge(ctx context.Context, objectType string) error {
+// tell "narrow the query" from "rewrite it". exceeded is the budget the
+// query passed, nil when it ran out of time.
+func outsideSQLTooLarge(ctx context.Context, exceeded *ReadBudgetError) error {
 	message, values := "BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge", map[string]any(nil)
-	if objectType != "" {
-		message, values = message+"At", map[string]any{"object_type": objectType, "limit": defaultBindJoinLimits.maxRows}
+	if exceeded != nil && exceeded.ObjectType != "" {
+		message, values = message+"At", map[string]any{"object_type": exceeded.ObjectType, "limit": exceeded.Limit}
 	}
 	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), message, values)
 	if renderErr != nil {
@@ -1305,10 +1305,10 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 	}
 	var budget *ReadBudgetError
 	if errors.As(err, &budget) {
-		return nil, outsideSQLTooLarge(ctx, budget.ObjectType)
+		return nil, outsideSQLTooLarge(ctx, budget)
 	}
 	if errors.Is(err, errBindJoinTimeout) {
-		return nil, outsideSQLTooLarge(ctx, "")
+		return nil, outsideSQLTooLarge(ctx, nil)
 	}
 	if err != nil {
 		return nil, failExecution(ctx, "Cypher query outside SQL failed", err)
