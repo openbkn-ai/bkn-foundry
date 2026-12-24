@@ -399,6 +399,13 @@ func renamePredicate(predicate Predicate, variable, to string) (Predicate, error
 		}
 		node.Left, node.Right = left, right
 		return node, nil
+	case ExpressionStringMatch:
+		left, err := renameExpression(node.Left, variable, to)
+		if err != nil {
+			return nil, err
+		}
+		node.Left = left
+		return node, nil
 	case NullCheck:
 		node.Property = ref(node.Property)
 		return node, nil

@@ -297,7 +297,8 @@ components:
             ENDS WITH or CONTAINS against a string literal or parameter: the match is a literal
             substring match (% and _ are not wildcards), a null property never matches, case
             sensitivity follows the column collation, and using them on a non-string property
-            is refused with 400. Conditions combine with AND, OR and NOT, and parentheses group
+            is refused with 400. The left side may also be toUpper, toLower or toString of a
+            property, as in toLower(n.name) CONTAINS 'abc', which ignores case. Conditions combine with AND, OR and NOT, and parentheses group
             them. XOR is not supported. Not-equal is written <>; != is read as <> too. A date or
             time property can be compared
             with date('2026-08-13'), datetime(...) or localdatetime(...) over a string literal or

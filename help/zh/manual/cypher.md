@@ -137,7 +137,7 @@ ORDER BY goals, team LIMIT 5
 | 列表 | `t.team_name IN ['Brazil', 'Germany']`，或 `IN $names` |
 | 空值 | `g.match_period IS NULL`、`IS NOT NULL` |
 | 可选条件 | `($team IS NULL OR t.team_name = $team)` |
-| 字符串 | `STARTS WITH`、`ENDS WITH`、`CONTAINS` |
+| 字符串 | `STARTS WITH`、`ENDS WITH`、`CONTAINS`；不区分大小写写 `toLower(t.team_name) CONTAINS 'bra'` |
 | 组合 | `AND`、`OR`、`NOT`，可以加括号 |
 | 日期 | `o.placed_at >= date('2026-08-13')`（属性为日期或时间类型时） |
 | 算术 | `o.amount * o.rate > $floor` |
@@ -223,7 +223,7 @@ RETURN toUpper(s.supplier_name) AS supplier,
 | `toUpper(s)`、`toLower(s)` | 大写、小写 |
 | `toString(x)` | 转成字符串 |
 
-- 和 CASE、coalesce 一样，能写在 RETURN、WITH、ORDER BY、比较的两侧和聚合的参数里，参数可以是属性、聚合或算出来的值，也可以互相嵌套。
+- 和 CASE、coalesce 一样，能写在 RETURN、WITH、ORDER BY、比较的两侧和聚合的参数里；`toUpper`、`toLower`、`toString` 还能写在 `STARTS WITH`、`ENDS WITH`、`CONTAINS` 的左侧；都不能写在 `IN`、`IS NULL` 的左侧。参数可以是属性、聚合或算出来的值，也可以互相嵌套。
 - `round`、`abs`、`toInteger`、`toFloat` 只接受数字，`toUpper`、`toLower` 只接受字符串，类型不对返回 400；数字要先 `toString(x)` 再转大小写。
 - 数值列（包括 DECIMAL 及对它的 `sum()`）以 JSON 数字返回，保留精确十进制位；文本列保持字符串。超出 IEEE 754 精度范围时，客户端应使用精确数值解码，避免转成二进制浮点数后丢失精度。
 - `toInteger` 的结果是整数，再做除法时仍要按「两个整数相除」的规则乘 1.0。

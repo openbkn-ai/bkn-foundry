@@ -255,6 +255,8 @@ func predicateProperties(predicate Predicate) []PropertyRef {
 		return []PropertyRef{node.Property}
 	case StringMatch:
 		return []PropertyRef{node.Property}
+	case ExpressionStringMatch:
+		return expressionProperties(node.Left)
 	case ExpressionComparison:
 		return append(expressionProperties(node.Left), expressionProperties(node.Right)...)
 	case PropertyComparison:
@@ -1800,17 +1802,24 @@ func analyzeStringListNullPredicate(ctx parsing.IOC_StringListNullPredicateExpre
 }
 
 // analyzeStringMatch reads STARTS WITH, ENDS WITH or CONTAINS. The left side
-// has to be a property and the right side a string written in the query or a
-// parameter; a parameter's type is checked when it is resolved.
+// has to be a property, or a function that gives a string, and the right side a
+// string written in the query or a parameter; a parameter's type is checked
+// when it is resolved.
 func analyzeStringMatch(ctx parsing.IOC_StringListNullPredicateExpressionContext) (Predicate, operand, error) {
 	predicates := ctx.AllOC_StringPredicateExpression()
 	if len(predicates)+len(ctx.AllOC_ListPredicateExpression())+len(ctx.AllOC_NullPredicateExpression()) > 1 {
 		return nil, operand{}, unsupportedf(ctx, "combining string predicates, IN and IS NULL in one term",
 			"write them as separate terms joined by AND")
 	}
-	subject, err := analyzeAddOrSubtractOperand(ctx.OC_AddOrSubtractExpression())
+	computed, err := analyzeStringFunction(ctx.OC_AddOrSubtractExpression())
 	if err != nil {
 		return nil, operand{}, err
+	}
+	var subject operand
+	if computed == nil {
+		if subject, err = analyzeAddOrSubtractOperand(ctx.OC_AddOrSubtractExpression()); err != nil {
+			return nil, operand{}, err
+		}
 	}
 	predicate := predicates[0]
 	operator := Contains
@@ -1820,9 +1829,9 @@ func analyzeStringMatch(ctx parsing.IOC_StringListNullPredicateExpressionContext
 	case predicate.ENDS() != nil:
 		operator = EndsWith
 	}
-	if subject.property == nil {
+	if computed == nil && subject.property == nil {
 		return nil, operand{}, unsupportedf(ctx, "this predicate",
-			"%s applies to variable.property", operator)
+			"%s applies to variable.property, or to toUpper, toLower or toString of one", operator)
 	}
 	value, err := analyzeAddOrSubtractOperand(predicate.OC_AddOrSubtractExpression())
 	if err != nil {
@@ -1840,6 +1849,11 @@ func analyzeStringMatch(ctx parsing.IOC_StringListNullPredicateExpressionContext
 	default:
 		return nil, operand{}, unsupportedf(predicate, string(operator)+" against a property",
 			"%s takes a string literal or a parameter", operator)
+	}
+	if computed != nil {
+		return ExpressionStringMatch{
+			Left: computed, Operator: operator, Value: *value.operand(), Pos: positionOf(ctx),
+		}, operand{}, nil
 	}
 	return StringMatch{
 		Property: *subject.property,
@@ -2259,6 +2273,12 @@ func unsupportedFunction(invocation parsing.IOC_FunctionInvocationContext) error
 		return unsupportedf(invocation, name+"() here",
 			"aggregate in a WITH and test the name it gives in that WITH's WHERE, as in "+
 				"WITH o, %s(...) AS v WHERE v > o.property", name)
+	}
+	if lower := strings.ToLower(name); isScalarFunction(invocation) || lower == "coalesce" || lower == "duration" {
+		return unsupportedf(invocation, name+"() here",
+			"in a condition a function may be compared with =, <>, <, >, <= or >=, and toUpper, toLower and "+
+				"toString may be matched with STARTS WITH, ENDS WITH or CONTAINS; in place of an IN, write "+
+				"toLower(n.property) = 'a' OR toLower(n.property) = 'b'")
 	}
 	return unsupportedf(invocation, "the function "+name+"()", "a query may call %s", supportedFunctions)
 }
