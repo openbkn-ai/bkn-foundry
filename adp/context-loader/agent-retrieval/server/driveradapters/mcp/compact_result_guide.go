@@ -209,8 +209,10 @@ func knDetailFacts(_, payload map[string]any) resultFacts {
 		countArgs: map[string]any{"Objects": objects, "Relations": relations},
 		output:    outputCoverageFull, data: dataCoverageAll,
 	}
-	// The notice says the answer was narrowed, and how to read the rest.
-	if notice, _ := payload["notice"].(string); notice != "" {
+	// The notice says the answer was narrowed, and how to read the rest. A complete compact
+	// answer carries one too, which says that nothing is missing.
+	complete, _ := payload["schema_complete"].(bool)
+	if notice, _ := payload["notice"].(string); notice != "" && !complete {
 		facts.output = outputCoveragePreview
 	}
 	return facts

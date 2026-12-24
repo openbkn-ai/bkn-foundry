@@ -186,6 +186,58 @@ func TestKnDetailBriefAnswersWithTheShellOutright(t *testing.T) {
 	}
 }
 
+// compact is what an agent writes its queries from: the whole model in both formats, and
+// a notice that sends it to the query instead of another schema lookup.
+func TestKnDetailCompactCarriesTheWholeModelInLessThanASummary(t *testing.T) {
+	setAsideKnDetailBudget(t)
+	for _, format := range []string{"json", "toon"} {
+		args := map[string]any{"kn_id": "kn-001", "response_format": format, "detail_level": interfaces.DetailLevelCompact}
+		result, reads := callKnDetail(t, propertyHeavyNetwork(), args)
+		if reads != 60 {
+			t.Fatalf("%s: read %d object type schemas, want 60", format, reads)
+		}
+		text := resultText(result)
+		for _, want := range []string{"property_00:string, property_01:string", "`对象类-0001`-[属于]->`对象类-0000`", "schema_complete", "run_cypher"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%s: answer lacks %q", format, want)
+			}
+		}
+		summary, _ := callKnDetail(t, propertyHeavyNetwork(), map[string]any{"kn_id": "kn-001", "response_format": format})
+		if compact, whole := utf8.RuneCountInString(text), utf8.RuneCountInString(resultText(summary)); compact >= whole {
+			t.Fatalf("%s: compact is %d characters, a summary %d", format, compact, whole)
+		}
+	}
+}
+
+// Past either cap compact is the navigation shell, and past the count caps it costs no
+// read per object type.
+func TestKnDetailCompactPastTheCapsAnswersWithTheShell(t *testing.T) {
+	for name, tt := range map[string]struct {
+		detail    *interfaces.KnowledgeNetworkDetail
+		wantReads int64
+	}{
+		"characters": {detail: propertyHeavyNetwork(), wantReads: 60},
+		"counts":     {detail: networkOfSize(interfaces.MaxSummaryObjectTypes + 1)},
+	} {
+		result, reads := callKnDetail(t, tt.detail, map[string]any{
+			"kn_id": "kn-001", "response_format": "json", "detail_level": interfaces.DetailLevelCompact,
+		})
+		if reads != tt.wantReads {
+			t.Fatalf("%s: read %d object type schemas, want %d", name, reads, tt.wantReads)
+		}
+		m := resultToMap(t, result)
+		if m["object_types"] != nil || m["relation_types"] != nil || m["schema_complete"] != nil {
+			t.Fatalf("%s: want the navigation shell, got keys of %v", name, m)
+		}
+		if m["object_type_count"] != float64(len(tt.detail.ObjectTypes)) || m["relation_type_count"] != float64(len(tt.detail.RelationTypes)) {
+			t.Fatalf("%s: counts = %v / %v", name, m["object_type_count"], m["relation_type_count"])
+		}
+		if notice, _ := m["notice"].(string); !strings.Contains(notice, "search_schema") || strings.Contains(notice, "schema_complete") {
+			t.Fatalf("%s: notice must send the caller on, got %q", name, notice)
+		}
+	}
+}
+
 // Networks that fit are answered exactly as before.
 func TestKnDetailUnderTheCharacterLimitIsUnchanged(t *testing.T) {
 	result, _ := callKnDetail(t, networkOfSize(10), map[string]any{"kn_id": "kn-001", "response_format": "json"})

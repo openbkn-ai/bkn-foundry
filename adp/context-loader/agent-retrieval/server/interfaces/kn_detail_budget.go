@@ -83,20 +83,28 @@ func (d *KnowledgeNetworkDetail) IsNavigationShell() bool {
 // The shell is the last step and is returned even when it is still larger than the
 // limit, but before that it drops each concept group's object type ids, the one part
 // of the shell that grows with the network.
+//
+// A compact answer past the limit goes to the shell at once. An outline would cost its
+// caller nearly the limit on every later step and still not hold a property to query by.
 func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduction) string,
 	size func(*KnowledgeNetworkDetail) (int, error)) (KnDetailReduction, error) {
 	if d == nil {
 		return KnDetailReductionNone, nil
+	}
+	if d.compact != nil {
+		d.Notice = notice(KnDetailReductionNone)
 	}
 	n, err := size(d)
 	if err != nil || n <= limit {
 		return KnDetailReductionNone, err
 	}
 	if !d.navigationShell {
-		d.ReduceToOutline()
-		d.Notice = notice(KnDetailReductionOutline)
-		if n, err = size(d); err != nil || n <= limit {
-			return KnDetailReductionOutline, err
+		if d.compact == nil {
+			d.ReduceToOutline()
+			d.Notice = notice(KnDetailReductionOutline)
+			if n, err = size(d); err != nil || n <= limit {
+				return KnDetailReductionOutline, err
+			}
 		}
 		d.ReduceToNavigationShell()
 		d.Notice = notice(KnDetailReductionShell)
@@ -114,7 +122,7 @@ func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduct
 
 // KnDetailNotice names the localized notice for an answer narrowed by reduction, or
 // for a shell built because the caller asked for brief or the network passed a count
-// cap, and the arguments it renders with.
+// cap, or for a complete compact answer, and the arguments it renders with.
 func (d *KnowledgeNetworkDetail) KnDetailNotice(reduction KnDetailReduction, detailLevel, branch string) (key string, args map[string]any) {
 	args = map[string]any{
 		"Arg1": d.ObjectTypeCount,
@@ -128,6 +136,8 @@ func (d *KnowledgeNetworkDetail) KnDetailNotice(reduction KnDetailReduction, det
 		return "KnDetailOutline", args
 	case detailLevel == DetailLevelBrief:
 		return "KnDetailBrief", args
+	case detailLevel == DetailLevelCompact && reduction == KnDetailReductionNone:
+		return "KnDetailCompact", args
 	}
 	if selected := strings.TrimSpace(branch); selected != "" && selected != "main" {
 		return "KnDetailNavigationShellBranch", args

@@ -118,11 +118,12 @@ func (h *knQueryToolsHandler) ListKnowledgeNetworks(c *gin.Context) {
 type getKnDetailReq struct {
 	KnID        string `json:"kn_id" form:"kn_id"`
 	Branch      string `json:"branch" form:"branch"`
-	DetailLevel string `json:"detail_level" form:"detail_level"` // Summary (default)| full.
+	DetailLevel string `json:"detail_level" form:"detail_level"` // brief | compact | summary (default) | full.
 }
 
 // GetKnDetail Gets knowledge network details (concept group/object type/relation type/action class).
-// detail_level=summary (default) returns the skeleton + attribute name, full returns the full amount.
+// detail_level=summary (default) returns the skeleton + attribute name, full returns the full amount,
+// compact returns every concept in the fewest characters a query can be written from.
 func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 	ctx := c.Request.Context()
 	req := &getKnDetailReq{}

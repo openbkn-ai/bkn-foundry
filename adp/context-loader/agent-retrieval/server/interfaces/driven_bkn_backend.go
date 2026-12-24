@@ -369,18 +369,31 @@ type KnowledgeNetworkDetail struct {
 	ObjectTypeCount   int `json:"object_type_count,omitzero"`
 	RelationTypeCount int `json:"relation_type_count,omitzero"`
 	// Notice appears whenever the answer carries less than the level asked for: on the
-	// navigation shell, and on an outline (see FitWithin).
+	// navigation shell, and on an outline (see FitWithin). On a compact answer it says the
+	// model is complete and how to read it.
 	Notice string `json:"notice,omitempty"`
 	// DanglingObjectTypeIDs lists the object types answered with Status "dangling", in
 	// listing order: their bound resource no longer exists.
 	DanglingObjectTypeIDs []string `json:"dangling_object_type_ids,omitempty"`
 
 	navigationShell bool
+	// compact is the concept model as detail_level=compact answers it, in place of the arrays.
+	compact *compactModel
 }
 
-// MarshalJSON marks concept lists omitted by the navigation shell as null.
+// MarshalJSON marks concept lists omitted by the navigation shell as null, and writes the
+// compact model in their place when there is one.
 func (d KnowledgeNetworkDetail) MarshalJSON() ([]byte, error) {
 	type detail KnowledgeNetworkDetail
+	if d.compact != nil {
+		return jsoncodec.Marshal(struct {
+			detail
+			SchemaComplete bool                `json:"schema_complete"`
+			ConceptGroups  []*ConceptGroup     `json:"concept_groups"`
+			ObjectTypes    []compactObjectType `json:"object_types"`
+			RelationTypes  []string            `json:"relation_types"`
+		}{detail(d), true, d.compact.conceptGroups, d.compact.objectTypes, d.compact.relationTypes})
+	}
 	if !d.navigationShell {
 		return jsoncodec.Marshal(detail(d))
 	}
@@ -441,6 +454,7 @@ func (d *KnowledgeNetworkDetail) ReduceToNavigationShell() {
 	d.RelationTypeCount = len(d.RelationTypes)
 	d.ObjectTypes = nil
 	d.RelationTypes = nil
+	d.compact = nil
 	d.navigationShell = true
 }
 
@@ -490,6 +504,9 @@ const (
 //     few concepts a caller actually drills into. The tool schema has described comment as
 //     full-only since the progressive disclosure work; this is the behaviour catching up.
 //
+// Compact is written from the same trimmed model, before the display names go (see
+// newCompactModel); a network answered with its navigation shell has nothing to write.
+//
 // Concept group comments stay: choosing 1-3 relevant groups is what the summary is for,
 // and their names alone do not carry enough to choose by. Tags stay everywhere, because a
 // tag such as requires_confirmation changes how a caller may use the concept.
@@ -521,6 +538,9 @@ func (d *KnowledgeNetworkDetail) Slim(level string) {
 	OmitRelationDeclarations(d.RelationTypes)
 	if level == DetailLevelFull {
 		return
+	}
+	if level == DetailLevelCompact && !d.navigationShell {
+		d.compact = newCompactModel(d)
 	}
 	for _, o := range d.ObjectTypes {
 		if o == nil {
