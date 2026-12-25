@@ -944,17 +944,20 @@ components:
             $ref: "#/components/schemas/PropertyFeature"
         attributes:
           description: |
-            connector-specific 扩展属性。创建 Dataset 或新增日期字段时，可省略 `format` 或传入
-            `epoch_millis`。服务端为新增的 `date`、`datetime` 和 `timestamp` 字段保存
-            `epoch_millis`。空字符串、null 或其他格式会被拒绝。
-            更新已有字段时，已保存的 `format` 必须原样回传，原来没有 `format` 的字段
-            必须继续省略。
-            Dataset 的 decimal 字段必须通过 precision 和 scale
-            声明小数定义，或提供完整的 original_type（如 decimal(12,2)）。
+            connector-specific 扩展属性。创建 Dataset 或新增 `datetime`、`timestamp` 字段时，
+            `datetime_precision` 表示小数秒位数，取值为 0–9 的整数，省略时按 3 处理。
+            0–3 位使用 `date` 和 `strict_date_optional_time`，4–9 位使用 `date_nanos`
+            和 `strict_date_optional_time_nanos`。纯 `date` 使用 `strict_date`。
+            可省略 `format` 由服务端补齐，也可显式提供与字段精度相符的格式。
+            更新已有字段时，`datetime_precision` 和 `format` 沿用已保存的声明，
+            原来省略的属性继续省略。
+            源表的 `datetime_precision` 来自探查结果。刷新探查会更新字段的源端精度，并保留已有的 `format`。
+            历史源表字段缺少精度属性时，构建和查询本地索引可从已保存的源列元数据补齐。
+            Dataset 的 decimal 字段必须通过 precision 和 scale 声明小数定义。
             要求 precision >= 1，允许 scale > precision。scale <= 0 时映射为 long（coerce=false），
             按源声明检查整数性、定标与 int64 范围后精确编码，不经过浮点数；
             scale > 0 时使用 scaled_float，scaling_factor=10^scale，因子必须为有限正 double（scale <= 308）。
-            不因声明 precision 较大禁止建索引；源表优先采用探查结果中的 num_precision/num_scale。
+            不因声明 precision 较大禁止建索引；源表的 precision 和 scale 由探查结果中的 num_precision 和 num_scale 提供。
             缺失或非法定义在建索引前拒绝；写入时检查实际值是否满足声明、缩放后是否在
             signed long 范围内，以及编码/解码后按声明 scale 恢复是否无损。
             超范围、超小数位或发生精度损失的值被拒绝，不静默舍入金额。

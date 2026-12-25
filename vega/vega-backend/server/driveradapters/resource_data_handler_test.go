@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agiledragon/gomonkey/v2"
 	"github.com/gin-gonic/gin"
@@ -33,7 +34,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func setupResourceDataHandlerTest(
@@ -689,20 +689,21 @@ func Test_ResourceDataRestHandler_GetResourceDataDoc(t *testing.T) {
 	defer restoreGinMode()
 
 	t.Run("gets requested documents in request order", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-			return
-		}
 		engine, rs, ds, _ := setupResourceDataHandlerTest(t)
 		resource := sampleDatasetResource()
 		resource.SchemaDefinition = append(resource.SchemaDefinition,
 			&interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime},
 			&interfaces.Property{Name: "day", Type: interfaces.DataType_Date},
 		)
+		first, err := time.Parse(time.RFC3339Nano, "2024-01-01T08:00:00.12+08:00")
+		require.NoError(t, err)
+		second, err := time.Parse(time.RFC3339Nano, "2024-01-01T08:00:00.123456789+08:00")
+		require.NoError(t, err)
 		rs.EXPECT().GetByID(gomock.Any(), "res-1").Return(resource, nil)
 		ds.EXPECT().GetDocuments(gomock.Any(), gomock.Any(), []string{"doc-1", "doc-2"}, false).
 			Return([]map[string]any{
-				{"id": "doc-1", "created": json.Number("1704067200120"), "day": "2024-01-01"},
-				{"id": "doc-2", "created": "2024-01-01T00:00:00.123456Z", "day": json.Number("1704124800000")},
+				{"id": "doc-1", "created": first, "day": "2024-01-01"},
+				{"id": "doc-2", "created": second, "day": "2024-01-02"},
 			}, nil)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/resources/res-1/data/doc-1,doc-2", nil)
@@ -713,7 +714,7 @@ func Test_ResourceDataRestHandler_GetResourceDataDoc(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Result().StatusCode)
 		assert.JSONEq(t, `{"entries":[
 			{"id":"doc-1","created":"2024-01-01T08:00:00.12+08:00","day":"2024-01-01"},
-			{"id":"doc-2","created":"2024-01-01T08:00:00.123+08:00","day":"2024-01-02"}
+			{"id":"doc-2","created":"2024-01-01T08:00:00.123456789+08:00","day":"2024-01-02"}
 		]}`, w.Body.String())
 	})
 

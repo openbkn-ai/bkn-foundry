@@ -517,8 +517,7 @@ func TestValidateIndexConfigKeyFields(t *testing.T) {
 			{name: "unmatched source column", nativeType: "number", originalName: "OTHER_ID", precision: 18},
 			{name: "effective attribute fallback", nativeType: "numeric", originalName: "ID", originalType: "numeric(18,3)",
 				attributes: map[string]any{"precision": 10, "scale": -2}, eligible: true},
-			{name: "effective original type fallback", nativeType: "numeric", originalName: "ID", originalType: "numeric(18,-3)",
-				eligible: true},
+			{name: "original type alone does not supply precision", nativeType: "numeric", originalName: "ID", originalType: "numeric(18,-3)"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				config := &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"key"}, IncrementalFields: []string{"key"}}
@@ -1570,9 +1569,9 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				ra.EXPECT().Create(gomock.Any(), gomock.Not(nil), gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, resource *interfaces.Resource) error {
 					rowWritten = true
 					require.Len(t, resource.SchemaDefinition, 3)
-					assert.Equal(t, "epoch_millis", resource.SchemaDefinition[0].Attributes["format"])
-					assert.Equal(t, "epoch_millis", resource.SchemaDefinition[1].Attributes["format"])
-					assert.Equal(t, map[string]any{"label": "UTC", "format": "epoch_millis"}, resource.SchemaDefinition[2].Attributes)
+					assert.Equal(t, "strict_date", resource.SchemaDefinition[0].Attributes["format"])
+					assert.Equal(t, "strict_date_optional_time", resource.SchemaDefinition[1].Attributes["format"])
+					assert.Equal(t, map[string]any{"label": "UTC", "format": "strict_date_optional_time"}, resource.SchemaDefinition[2].Attributes)
 					return nil
 				})
 				ps.EXPECT().UpsertResourceParents(gomock.Any(), interfaces.AUTH_RESOURCE_TYPE_RESOURCE, interfaces.AUTH_RESOURCE_TYPE_CATALOG, []interfaces.PermissionResourceParent{{ResourceID: "dataset-id", ParentID: catalogID}}).DoAndReturn(func(_ context.Context, _ string, _ string, _ []interfaces.PermissionResourceParent) error {
@@ -1601,7 +1600,7 @@ func TestResourceServiceInternalCreate(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "owned-index", got.LocalIndexName)
 				assert.Equal(t, catalogID, got.CatalogID)
-				assert.Equal(t, "epoch_millis", got.SchemaDefinition[1].Attributes["format"])
+				assert.Equal(t, "strict_date_optional_time", got.SchemaDefinition[1].Attributes["format"])
 				assert.NotContains(t, req.SchemaDefinition[2].Attributes, "format")
 			})
 		}
@@ -1769,14 +1768,22 @@ func TestResourceServiceCreateLogicalViewPreparation(t *testing.T) {
 func TestResourceServiceCreateRejectsDatasetDateFormat(t *testing.T) {
 	for _, tc := range []struct {
 		name, fieldType string
-		format          any
+		attributes      map[string]any
 	}{
-		{"custom format", interfaces.DataType_Timestamp, "epoch_second"},
-		{"removed datetime format", interfaces.DataType_Datetime, "strict_date_time"},
-		{"removed date format", interfaces.DataType_Date, "strict_date"},
-		{"empty format", interfaces.DataType_Date, ""},
-		{"null format", interfaces.DataType_Timestamp, nil},
-		{"non-string format", interfaces.DataType_Datetime, false},
+		{"custom format", interfaces.DataType_Timestamp, map[string]any{"format": "epoch_second"}},
+		{"removed datetime format", interfaces.DataType_Datetime, map[string]any{"format": "strict_date_time"}},
+		{"removed numeric format", interfaces.DataType_Date, map[string]any{"format": "epoch_millis"}},
+		{"empty format", interfaces.DataType_Date, map[string]any{"format": ""}},
+		{"null format", interfaces.DataType_Timestamp, map[string]any{"format": nil}},
+		{"non-string format", interfaces.DataType_Datetime, map[string]any{"format": false}},
+		{"nanosecond format with implicit millisecond precision", interfaces.DataType_Datetime, map[string]any{"format": "strict_date_optional_time_nanos"}},
+		{"millisecond format with explicit microsecond precision", interfaces.DataType_Timestamp,
+			map[string]any{"datetime_precision": json.Number("6"), "format": "strict_date_optional_time"}},
+		{"negative precision", interfaces.DataType_Datetime, map[string]any{"datetime_precision": json.Number("-1")}},
+		{"precision above nine", interfaces.DataType_Timestamp, map[string]any{"datetime_precision": json.Number("10")}},
+		{"fractional precision", interfaces.DataType_Datetime, map[string]any{"datetime_precision": json.Number("4.5")}},
+		{"string precision", interfaces.DataType_Timestamp, map[string]any{"datetime_precision": "6"}},
+		{"null precision", interfaces.DataType_Datetime, map[string]any{"datetime_precision": nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rs, _, _, _, _, _, _ := newTestService(t)
@@ -1785,7 +1792,7 @@ func TestResourceServiceCreateRejectsDatasetDateFormat(t *testing.T) {
 				Category:  interfaces.ResourceCategoryDataset,
 				SchemaDefinition: []*interfaces.Property{{
 					Name: "recorded_at", DisplayName: "Recorded at", Type: tc.fieldType,
-					Attributes: map[string]any{"format": tc.format},
+					Attributes: tc.attributes,
 				}},
 			}
 
@@ -1807,16 +1814,22 @@ func TestResourceServiceCreateAcceptsDatasetDefaultDateFormats(t *testing.T) {
 		Category:  interfaces.ResourceCategoryDataset,
 		SchemaDefinition: []*interfaces.Property{
 			{Name: "day", Type: interfaces.DataType_Date},
-			{Name: "created_at", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "epoch_millis"}},
+			{Name: "created_at", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_optional_time"}},
 			{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+			{Name: "microseconds", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"datetime_precision": json.Number("6")}},
+			{Name: "nanoseconds", Type: interfaces.DataType_Datetime, Attributes: map[string]any{
+				"datetime_precision": json.Number("9"), "format": "strict_date_optional_time_nanos",
+			}},
 		},
 	}
 	resource, err := rs.Create(t.Context(), requested)
 	require.NoError(t, err)
-	require.Len(t, resource.SchemaDefinition, 3)
-	assert.Equal(t, "epoch_millis", resource.SchemaDefinition[0].Attributes["format"])
-	assert.Equal(t, "epoch_millis", resource.SchemaDefinition[1].Attributes["format"])
-	assert.Equal(t, "epoch_millis", resource.SchemaDefinition[2].Attributes["format"])
+	require.Len(t, resource.SchemaDefinition, 5)
+	assert.Equal(t, "strict_date", resource.SchemaDefinition[0].Attributes["format"])
+	assert.Equal(t, "strict_date_optional_time", resource.SchemaDefinition[1].Attributes["format"])
+	assert.Equal(t, "strict_date_optional_time", resource.SchemaDefinition[2].Attributes["format"])
+	assert.Equal(t, "strict_date_optional_time_nanos", resource.SchemaDefinition[3].Attributes["format"])
+	assert.Equal(t, "strict_date_optional_time_nanos", resource.SchemaDefinition[4].Attributes["format"])
 }
 
 func TestResourceServiceCreate(t *testing.T) {
@@ -5206,19 +5219,22 @@ func TestValidateMutableSchemaUpdateDatasetDateFormat(t *testing.T) {
 		returned.DisplayName = "Created at"
 		added := &interfaces.Property{Name: "recorded_at", OriginalName: "recorded_at", Type: interfaces.DataType_Timestamp}
 		day := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date,
-			Attributes: map[string]any{"format": "epoch_millis"}}
+			Attributes: map[string]any{"format": "strict_date"}}
+		nanos := &interfaces.Property{Name: "nanos", OriginalName: "nanos", Type: interfaces.DataType_Timestamp,
+			Attributes: map[string]any{"datetime_precision": json.Number("9")}}
 		legacy := &interfaces.Property{Name: "legacy_at", OriginalName: "legacy_at", Type: interfaces.DataType_Datetime}
 		current := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{stored, legacy}}
-		requested := []*interfaces.Property{&returned, legacy, added, day}
+		requested := []*interfaces.Property{&returned, legacy, added, day, nanos}
 		changed, err := validateMutableSchemaUpdate(t.Context(), current, requested)
 		require.NoError(t, err)
 		assert.True(t, changed)
 		updated := applyMutableSchemaFields(current.SchemaDefinition, requested, current.Category)
-		require.Len(t, updated, 4)
+		require.Len(t, updated, 5)
 		assert.Equal(t, "epoch_second", updated[0].Attributes["format"])
 		assert.NotContains(t, updated[1].Attributes, "format")
-		assert.Equal(t, "epoch_millis", updated[2].Attributes["format"])
-		assert.Equal(t, "epoch_millis", updated[3].Attributes["format"])
+		assert.Equal(t, "strict_date_optional_time", updated[2].Attributes["format"])
+		assert.Equal(t, "strict_date", updated[3].Attributes["format"])
+		assert.Equal(t, "strict_date_optional_time_nanos", updated[4].Attributes["format"])
 		assert.NotContains(t, added.Attributes, "format")
 	})
 
@@ -5235,6 +5251,7 @@ func TestValidateMutableSchemaUpdateDatasetDateFormat(t *testing.T) {
 		{"rejects omitting the saved format", strict, nil, true},
 		{"rejects clearing the saved format", strict, map[string]any{"format": ""}, true},
 		{"rejects replacing the saved format", strict, map[string]any{"format": "epoch_millis"}, true},
+		{"rejects changing saved datetime precision", map[string]any{"datetime_precision": 6}, map[string]any{"datetime_precision": 3}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := &interfaces.Property{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime, Attributes: tc.current}

@@ -26,49 +26,27 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
-func TestWriteDocumentsChecksMappingForAmbiguousEpochMillis(t *testing.T) {
-	for _, tc := range []struct {
-		name, format string
-		wantWrite    bool
-	}{
-		{"legacy default", "", false},
-		{"explicit epoch", `, "format":"epoch_millis"`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wrote := false
-			client, err := newTestOpenSearchClient(t, opensearch.Config{
-				Addresses: []string{"http://opensearch.test"},
-				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
-					if request.URL.Path == "/dates/_mapping" {
-						body := `{"dates":{"mappings":{"properties":{"site":{"properties":{"stamp":{"type":"date"` + tc.format + `}}}}}}}`
-						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-					}
-					require.Equal(t, "/_bulk", request.URL.Path)
-					wrote = true
-					raw, err := io.ReadAll(request.Body)
-					require.NoError(t, err)
-					assert.Contains(t, string(raw), `"stamp":2026`)
-					writer := httptest.NewRecorder()
-					writeBulkSuccess(t, writer, raw)
-					return writer.Result(), nil
-				}),
-			})
+func TestWriteDocumentsSendsCanonicalDateStringsDirectlyToBulk(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, opensearch.Config{
+		Addresses: []string{"http://opensearch.test"},
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			require.Equal(t, "/_bulk", request.URL.Path)
+			raw, err := io.ReadAll(request.Body)
 			require.NoError(t, err)
-			connector := &OpenSearchConnector{client: client}
-			rows := []map[string]any{{"site": []any{map[string]any{"stamp": index.YearLikeEpochMillis(2026)}}}}
-			_, err = connector.CreateDocuments(t.Context(), "dates", rows)
-			if tc.wantWrite {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, `"site.stamp" requires an explicit epoch_millis mapping`)
-			}
-			assert.Equal(t, tc.wantWrite, wrote)
-		})
-	}
+			assert.Contains(t, string(raw), `"stamp":"1970-01-01T00:00:02.026Z"`)
+			writer := httptest.NewRecorder()
+			writeBulkSuccess(t, writer, raw)
+			return writer.Result(), nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	rows := []map[string]any{{"site": []any{map[string]any{"stamp": "1970-01-01T00:00:02.026Z"}}}}
+	_, err = connector.CreateDocuments(t.Context(), "dates", rows)
+	require.NoError(t, err)
 }
 
 func TestDeleteDocumentsByQueryRejectsEmptyFilter(t *testing.T) {
@@ -564,7 +542,7 @@ func TestOpenSearchConnectorIndexDocuments(t *testing.T) {
 		transportErr error
 	}{
 		{"complete", `{"items":[{"index":{"_id":"a","status":201}},{"index":{"_id":"b","status":200}},{"index":{"_id":"c","status":201}},{"index":{"_id":"d","status":200}}]}`, 200, nil},
-		{"partial", `{"errors":true,"items":[{"index":{"_id":"a","status":201}},{"index":{"_id":"b","status":409,"error":{"type":"mapper_parsing_exception","reason":"invalid mapping configuration"}}},{"index":{"_id":"c","status":429}},{"index":{"_id":"d","status":400}}]}`, 200, nil},
+		{"partial", `{"errors":true,"items":[{"index":{"_id":"a","status":201}},{"index":{"_id":"b","status":409,"error":{"type":"mapper_parsing_exception","reason":"invalid mapping configuration"}}},{"index":{"_id":"c","status":429}},{"index":{"_id":"d","status":400,"error":{"type":"mapper_parsing_exception","reason":"failed to parse field [at] of type [date_nanos] in document","caused_by":{"type":"illegal_argument_exception","reason":"2262-04-11T23:47:16.854775808Z cannot be stored in nanosecond resolution"}}}}]}`, 200, nil},
 		{"malformed", `{`, 200, nil}, {"missing items", `{"items":[]}`, 200, nil},
 		{"unauthorized", `{"error":"secret"}`, 401, nil},
 		{"forbidden", `{"error":"secret"}`, 403, nil},
@@ -623,6 +601,8 @@ func TestOpenSearchConnectorIndexDocuments(t *testing.T) {
 				assert.Equal(t, interfaces.DocumentConflict, results[1].ErrorCode)
 				assert.True(t, results[2].Retryable)
 				assert.Equal(t, interfaces.DocumentInvalid, results[3].ErrorCode)
+				assert.False(t, results[3].Retryable)
+				assert.Contains(t, logs.All()[2].Message, "failed to parse field [at] of type [date_nanos]")
 			case "unauthorized", "forbidden":
 				for i, result := range results {
 					assert.Equal(t, inputs[i].ID, result.ID)

@@ -62,17 +62,17 @@ func TestEncodeDocumentTemporalField(t *testing.T) {
 		instant := common.MillisTime{Time: time.Unix(0, -1).UTC()}
 		buckets := []any{map[string]any{"day": "2026-03-08", "at": []any{instant, nil}}, nil}
 		document := map[string]any{"details": buckets, "details.day": "2026-03-09"}
-		require.NoError(t, EncodeDocumentTemporalField(document, "details.day", interfaces.DataType_Date))
-		require.NoError(t, EncodeDocumentTemporalField(document, "details.at", interfaces.DataType_Timestamp))
+		require.NoError(t, EncodeDocumentTemporalField(document, &interfaces.Property{Name: "details.day", Type: interfaces.DataType_Date}))
+		require.NoError(t, EncodeDocumentTemporalField(document, &interfaces.Property{Name: "details.at", Type: interfaces.DataType_Timestamp}))
 		encoded, err := jsoncodec.Marshal(document)
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"details":[{"day":1772956800000,"at":[-1,null]},null],"details.day":1773039600000}`, string(encoded))
+		assert.JSONEq(t, `{"details":[{"day":"2026-03-08","at":["1969-12-31T23:59:59.999999999Z",null]},null],"details.day":"2026-03-09"}`, string(encoded))
 		assert.Equal(t, []any{map[string]any{"day": "2026-03-08", "at": []any{instant, nil}}, nil}, buckets)
 	})
 
 	t.Run("rejects a numeric source value with an unknown timestamp unit", func(t *testing.T) {
 		document := map[string]any{"at": json.Number("1704067200123456")}
-		require.Error(t, EncodeDocumentTemporalField(document, "at", interfaces.DataType_Datetime))
+		require.Error(t, EncodeDocumentTemporalField(document, &interfaces.Property{Name: "at", Type: interfaces.DataType_Datetime}))
 		assert.Equal(t, json.Number("1704067200123456"), document["at"])
 	})
 }

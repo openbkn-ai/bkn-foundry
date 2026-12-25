@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,7 +232,7 @@ func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
 			require.NoError(t, err)
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: docID, Document: map[string]any{
 				documentKey: 2, "order_time": "12:00:00.123456", "order_label": "first",
-				"event_at":      int64(1704067200123),
+				"event_at":      "2024-01-01T00:00:00.123456Z",
 				"order_payload": map[string]any{"enabled": true},
 			}}}).DoAndReturn(successfulIndexDocuments)
 			after := map[string]any{"id": 2, "source_time": json.Number("43200123456"), "source_event_at": json.Number("1704067200123456"), "source_label": "first", "source_payload": `{"enabled":true}`}
@@ -246,7 +245,7 @@ func TestStreamingBuildUsesSourceColumnsForRenamedProperties(t *testing.T) {
 			gomock.InOrder(
 				lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: updatedID, Document: map[string]any{
 					documentKey: 3, "order_time": "12:00:00.123456", "order_label": "updated",
-					"event_at": int64(1704067200123),
+					"event_at": "2024-01-01T00:00:00.123457Z",
 				}}}).DoAndReturn(successfulIndexDocuments),
 				lim.EXPECT().DeleteDocument(gomock.Any(), "index", docID).Return(nil),
 				lim.EXPECT().DeleteDocument(gomock.Any(), "index", updatedID).Return(nil),
@@ -344,7 +343,7 @@ func TestHandleUpdateOperationKeepsOldDocumentWhenReplacementWriteFails(t *testi
 			if requestFailure {
 				lim.EXPECT().IndexDocuments(gomock.Any(), "index-1", []interfaces.DocumentWrite{{ID: newID, Document: map[string]any{"id": 2}}}).Return(nil, errors.New("write failed"))
 			} else {
-				lim.EXPECT().IndexDocuments(gomock.Any(), "index-1", []interfaces.DocumentWrite{{ID: newID, Document: map[string]any{"id": 2}}}).Return([]interfaces.DocumentWriteResult{{ID: newID, Status: 503}}, nil)
+				lim.EXPECT().IndexDocuments(gomock.Any(), "index-1", []interfaces.DocumentWrite{{ID: newID, Document: map[string]any{"id": 2}}}).Return([]interfaces.DocumentWriteResult{{ID: newID, Status: 503, Retryable: true}}, nil)
 			}
 
 			err = worker.handleUpdateOperation(
@@ -361,6 +360,7 @@ func TestHandleUpdateOperationKeepsOldDocumentWhenReplacementWriteFails(t *testi
 				require.ErrorContains(t, err, "write failed")
 			} else {
 				require.ErrorContains(t, err, "failed with status 503")
+				assert.NotErrorIs(t, err, errPermanentIndexWrite)
 			}
 		})
 	}
@@ -410,7 +410,7 @@ func TestStreamingHandlersNormalizeDocuments(t *testing.T) {
 					task := &interfaces.BuildTask{IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}}}}
 					id, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: json.Number("2")}})
 					require.NoError(t, err)
-					lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: id, Document: map[string]any{"id": json.Number("2"), "clock": tc.want, "day": time.Date(2026, 10, 19, 7, 0, 0, 0, time.UTC).UnixMilli()}}}).DoAndReturn(successfulIndexDocuments)
+					lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: id, Document: map[string]any{"id": json.Number("2"), "clock": tc.want, "day": "2026-10-19"}}}).DoAndReturn(successfulIndexDocuments)
 					fields := []*interfaces.Property{
 						{Name: "id", OriginalName: "id"},
 						{Name: "clock", OriginalName: "clock", Type: interfaces.DataType_Time},
@@ -507,7 +507,7 @@ func TestStreamingBuildWorkerExecuteBuild(t *testing.T) {
 		worker := &streamingBuildWorker{kafkaAccess: ka}
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "r1"}, SourceIdentifier: "`app`.`orders`"}
 		ka.EXPECT().CreateTopic(gomock.Any(), interfaces.BuildTopicPrefix+"-c1.app.orders").Return(errors.New("topic creation failed"))
-		err := worker.executeBuild(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, resource, &interfaces.BuildTask{ID: "t1"}, "index", "app", "app.orders")
+		err := worker.executeBuild(context.Background(), &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "c1"}}, resource, &interfaces.BuildTask{ID: "t1"}, "index", "app", "app.orders", nil)
 		require.ErrorContains(t, err, "topic creation failed")
 	})
 }

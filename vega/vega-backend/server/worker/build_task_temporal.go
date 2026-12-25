@@ -76,7 +76,7 @@ func normalizeCDCDateOrTime(fieldType string, value any, logicalType string) any
 func normalizeCDCTimestamp(value any, logicalType string) any {
 	epoch, ok := common.NumberAsInt64(value)
 	if !ok {
-		return index.FormatManagedDatetimeMillis(value, "")
+		return index.FormatDatetimeMillis(value, "")
 	}
 
 	var instant time.Time

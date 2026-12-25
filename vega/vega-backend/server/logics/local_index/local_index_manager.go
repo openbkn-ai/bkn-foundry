@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -128,7 +129,11 @@ func (lim *localIndexManager) ValidateFilterability(schema []*interfaces.Propert
 				main.Features = append(main.Features, feature)
 			}
 		}
-		mapping, err := buildFieldMappings([]*interfaces.Property{&main}, false)
+		prepared, err := prepareIndexProperties([]*interfaces.Property{&main})
+		var mapping map[string]any
+		if err == nil {
+			mapping, err = renderFieldMappings(prepared)
+		}
 		if err != nil {
 			var decimal *interfaces.DecimalIndexError
 			if errors.As(err, &decimal) {
@@ -153,7 +158,7 @@ func (lim *localIndexManager) GetIndexMeta(ctx context.Context, index *interface
 }
 
 func (lim *localIndexManager) CreateIndex(ctx context.Context, indexName string, schema []*interfaces.Property, mappingMeta map[string]string, strictMapping bool) error {
-	properties, err := buildFieldMappings(schema, true)
+	properties, err := renderNewIndexMappings(schema)
 	if err != nil {
 		return err
 	}
@@ -161,7 +166,7 @@ func (lim *localIndexManager) CreateIndex(ctx context.Context, indexName string,
 }
 
 func (lim *localIndexManager) UpdateIndex(ctx context.Context, indexName string, schema []*interfaces.Property) error {
-	properties, err := buildFieldMappings(schema, true)
+	properties, err := renderNewIndexMappings(schema)
 	if err != nil {
 		return err
 	}
@@ -262,14 +267,14 @@ func cloneIndexCapabilities(capabilities interfaces.IndexCapabilities) *interfac
 }
 
 func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName string, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	if err := lim.validateQueryFields(res, params); err != nil {
-		return nil, err
-	}
 	queryResource, err := lim.resourceForQuery(res)
 	if err != nil {
 		return nil, err
 	}
-	decimalConfig, err := decimalAggregateConfig(res, params)
+	if err := validateQueryFields(queryResource.SchemaDefinition, params); err != nil {
+		return nil, err
+	}
+	decimalConfig, err := decimalAggregateConfig(queryResource.SchemaDefinition, params)
 	if err != nil {
 		return nil, err
 	}
@@ -278,14 +283,11 @@ func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName strin
 			if property.Name != params.Aggregation.Property {
 				continue
 			}
-			// 查询字段已是副本；补齐有效小数定义，供分组输出、HAVING 和排序使用，不修改资源属性。
-			attributes := make(map[string]any, len(property.Attributes)+2)
-			for key, value := range property.Attributes {
-				attributes[key] = value
+			// 分组和 HAVING 使用聚合结果的小数位数，整数 Decimal 的结果 scale 为零。
+			if scale, _ := common.NumberAsInt64(property.Attributes["scale"]); scale < 0 {
+				property.Attributes = maps.Clone(property.Attributes)
+				property.Attributes["scale"] = decimalConfig.Scale
 			}
-			attributes["precision"] = decimalConfig.Precision
-			attributes["scale"] = decimalConfig.Scale
-			property.Attributes = attributes
 			break
 		}
 	}
@@ -304,11 +306,11 @@ func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName strin
 
 func (lim *localIndexManager) OpenDocumentRead(ctx context.Context, indexName string, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, keepAlive time.Duration) (interfaces.QueryPageSession, error) {
-	if err := lim.validateQueryFields(resource, params); err != nil {
-		return nil, err
-	}
 	queryResource, err := lim.resourceForQuery(resource)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateQueryFields(queryResource.SchemaDefinition, params); err != nil {
 		return nil, err
 	}
 	reader, ok := lim.lic.(interfaces.IndexReadSessionConnector)
@@ -364,11 +366,11 @@ func (lim *localIndexManager) DeleteDocuments(ctx context.Context, indexName str
 
 func (lim *localIndexManager) DeleteDocumentsByQuery(ctx context.Context, indexName string,
 	res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.DeleteByQueryResult, error) {
-	schema, err := lim.SchemaForQuery(res.SchemaDefinition)
+	queryResource, err := lim.resourceForQuery(res)
 	if err != nil {
 		return nil, err
 	}
-	return lim.lic.DeleteDocumentsByQuery(ctx, indexName, params, schema)
+	return lim.lic.DeleteDocumentsByQuery(ctx, indexName, params, queryResource.SchemaDefinition)
 }
 
 func (lim *localIndexManager) IndexDocuments(ctx context.Context, indexName string,
@@ -382,6 +384,14 @@ func (lim *localIndexManager) IndexDocuments(ctx context.Context, indexName stri
 // Managed documents and mappings are keyed by Property.Name; OriginalName only
 // belongs to source connectors and must not leak into local-index DSL.
 func (lim *localIndexManager) SchemaForQuery(schema []*interfaces.Property) ([]*interfaces.Property, error) {
+	prepared, err := prepareIndexProperties(schema)
+	if err != nil {
+		return nil, err
+	}
+	return lim.schemaForQuery(prepared)
+}
+
+func (lim *localIndexManager) schemaForQuery(schema []*interfaces.Property) ([]*interfaces.Property, error) {
 	mappings, err := queryFieldMappings(schema)
 	if err != nil {
 		return nil, err
@@ -393,15 +403,23 @@ func (lim *localIndexManager) SchemaForQuery(schema []*interfaces.Property) ([]*
 			continue
 		}
 		cloned := *property
-		cloned.OriginalName = property.Name
 		// 查询副本统一使用 LIM 映射的过滤能力，不继承源端开关。
 		mapping, _ := mappings[property.Name].(map[string]any)
-		filterable := lim.lic.IsFilterable(indexFieldMeta(property.Name, mapping))
-		cloned.Filterable = &filterable
-		// 查询使用索引的物理字符串语义，不继承源端大整数能力。
-		if cloned.Type == interfaces.DataType_LargeInteger {
-			cloned.Type = interfaces.DataType_String
+		field := indexFieldMeta(property.Name, mapping)
+		if field.Type == "keyword" {
+			// 精确匹配校验使用主字段实际生效的 ignore_above。
+			limit, hasLimit := field.Attributes["ignore_above"]
+			if _, hasSourceLimit := cloned.Attributes["ignore_above"]; hasLimit || hasSourceLimit {
+				cloned.Attributes = make(map[string]any, len(property.Attributes)+1)
+				maps.Copy(cloned.Attributes, property.Attributes)
+				delete(cloned.Attributes, "ignore_above")
+				if hasLimit {
+					cloned.Attributes["ignore_above"] = limit
+				}
+			}
 		}
+		filterable := lim.lic.IsFilterable(field)
+		cloned.Filterable = &filterable
 		result = append(result, &cloned)
 		seen[cloned.Name] = true
 	}
@@ -423,11 +441,7 @@ func (lim *localIndexManager) SchemaForQuery(schema []*interfaces.Property) ([]*
 			seen[name] = true
 		}
 	}
-	generated, err := lim.GeneratedFields(schema)
-	if err != nil {
-		return nil, err
-	}
-	for _, property := range generated {
+	for _, property := range lim.generatedFields(schema, mappings) {
 		if !seen[property.Name] {
 			result = append(result, property)
 		}
@@ -441,7 +455,11 @@ func (lim *localIndexManager) resourceForQuery(resource *interfaces.Resource) (*
 		return nil, interfaces.NewConditionBuildError("resource is required for local index queries")
 	}
 	cloned := *resource
-	schema, err := lim.SchemaForQuery(resource.SchemaDefinition)
+	schema, err := resourceIndexSchema(resource)
+	if err != nil {
+		return nil, err
+	}
+	schema, err = lim.SchemaForQuery(schema)
 	if err != nil {
 		return nil, err
 	}
@@ -478,8 +496,8 @@ func normalizeQueryJSONValues(resource *interfaces.Resource, params *interfaces.
 }
 
 // validateQueryFields 校验不经过条件构造器的排序和聚合字段，沿用字段不存在的错误口径。
-func (lim *localIndexManager) validateQueryFields(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) error {
-	if resource == nil || params == nil {
+func validateQueryFields(schema []*interfaces.Property, params *interfaces.ResourceDataQueryParams) error {
+	if params == nil {
 		return nil
 	}
 	alias := params.AggregateOutputAlias()
@@ -510,11 +528,7 @@ func (lim *localIndexManager) validateQueryFields(resource *interfaces.Resource,
 			fields = append(fields, group.Property)
 		}
 	}
-	queryFields := make(map[string]struct{}, len(resource.SchemaDefinition))
-	schema, err := lim.SchemaForQuery(resource.SchemaDefinition)
-	if err != nil {
-		return err
-	}
+	queryFields := make(map[string]struct{}, len(schema))
 	for _, property := range schema {
 		queryFields[property.Name] = struct{}{}
 	}

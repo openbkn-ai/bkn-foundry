@@ -5,6 +5,7 @@
 package local_index
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,22 +17,25 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 )
 
+// ErrDateNanosRange identifies a permanent write failure outside the OpenSearch date_nanos range.
+var ErrDateNanosRange = errors.New("timestamp is outside the OpenSearch date_nanos range")
+
 // NormalizeDocumentDatetimeField 格式化文档中指定的日期字段，并复制嵌套路径上的容器。
 func NormalizeDocumentDatetimeField(document map[string]any, path, format string) {
 	_, _ = rewriteDocumentTemporalObject(document, path, false, func(value any) (any, error) {
-		return index.FormatManagedDatetimeMillis(value, format), nil
+		return index.FormatDatetimeMillis(value, format), nil
 	})
 }
 
-// EncodeDocumentTemporalField 将构建文档中已解码的时间字段转换为索引用的整数毫秒。
-func EncodeDocumentTemporalField(document map[string]any, path, fieldType string) error {
-	_, err := rewriteDocumentTemporalObject(document, path, false, func(value any) (any, error) {
-		return encodeDocumentTemporalValue(value, fieldType)
+// EncodeDocumentTemporalField uses the same string encoding for new and existing indexes.
+func EncodeDocumentTemporalField(document map[string]any, field *interfaces.Property) error {
+	_, err := rewriteDocumentTemporalObject(document, field.Name, false, func(value any) (any, error) {
+		return encodeDocumentTemporalValue(value, field)
 	})
 	return err
 }
 
-func encodeDocumentTemporalValue(value any, fieldType string) (any, error) {
+func encodeDocumentTemporalValue(value any, field *interfaces.Property) (any, error) {
 	switch typed := value.(type) {
 	case nil:
 		return nil, nil //nolint:nilnil // null 是合法的索引字段值。
@@ -42,24 +46,24 @@ func encodeDocumentTemporalValue(value any, fieldType string) (any, error) {
 		encoded := make([]any, len(typed))
 		for i, item := range typed {
 			var err error
-			encoded[i], err = encodeDocumentTemporalValue(item, fieldType)
+			encoded[i], err = encodeDocumentTemporalValue(item, field)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return encoded, nil
 	case common.MillisTime:
-		return index.ManagedTemporalDocumentValue(fieldType, typed.Time)
+		return index.FormatTemporalDocumentValue(field.Type, typed.Time)
 	case time.Time:
-		return index.ManagedTemporalDocumentValue(fieldType, typed)
+		return index.FormatTemporalDocumentValue(field.Type, typed)
 	case string:
-		if fieldType == interfaces.DataType_Date {
+		if field.Type == interfaces.DataType_Date {
 			if day, err := time.Parse(time.DateOnly, typed); err == nil {
-				return index.ManagedTemporalDocumentValue(fieldType, day)
+				return index.FormatTemporalDocumentValue(field.Type, day)
 			}
 		}
 	}
-	return nil, fmt.Errorf("invalid decoded %s value", fieldType)
+	return nil, fmt.Errorf("invalid decoded %s value", field.Type)
 }
 
 func rewriteDocumentTemporalObject(object map[string]any, path string, copyObject bool, rewrite func(any) (any, error)) (map[string]any, error) {

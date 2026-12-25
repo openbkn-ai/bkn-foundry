@@ -447,30 +447,30 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	}
 	restartFromBeginning := buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull &&
 		(readResourceData || buildTaskInfo.SyncedMark == "")
-	var decimalSchema []*interfaces.Property
+	var targetSchema []*interfaces.Property
 	switch {
 	case restartFromBeginning:
 		schema, err := recreateManagedLocalIndex(ctx, bbw.lim, indexName, buildTaskInfo, resource)
 		if err != nil {
 			return fmt.Errorf("prepare local index failed: %w", err)
 		}
-		decimalSchema = schema
+		targetSchema = schema
 	case buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull || isIncremental:
-		columns, err := local_index.TableColumnMetadata(resource)
-		if err != nil {
-			return err
-		}
 		if err := requireManagedLocalIndex(ctx, bbw.lim, indexName); err != nil {
 			return fmt.Errorf("prepare local index failed: %w", err)
 		}
-		decimalSchema, err = local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
+		var err error
+		targetSchema, err = local_index.PrepareIndexSchema(resource)
 		if err != nil {
+			return err
+		}
+		if err := local_index.ValidateIndexDecimalPrecision(targetSchema); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("prepare local index failed: unsupported batch build execute type %q", buildTaskInfo.ExecuteType)
 	}
-	validationResource := &interfaces.Resource{SchemaDefinition: decimalSchema}
+	validationResource := &interfaces.Resource{SchemaDefinition: targetSchema}
 
 	lastSyncedMark := buildTaskInfo.SyncedMark
 	if restartFromBeginning {
@@ -495,7 +495,8 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	primaryKeyFields := buildTaskInfo.IndexConfig.PrimaryKeyFields
 	incrementalFields := buildTaskInfo.IndexConfig.IncrementalFields
 	effectiveCursorFields := sync_checkpoint.EffectiveCursorFields(incrementalFields, primaryKeyFields)
-	fieldMap := buildKeyFilterSchema(decimalSchema, effectiveCursorFields)
+	// SQL cursor filters use the source column type, including its timezone semantics.
+	fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, effectiveCursorFields)
 	var lastBatchKeyValues []interfaces.KeyValue
 	if lastSyncedMark != "" {
 		checkpoint, err := sync_checkpoint.DecodeBatch(lastSyncedMark)
@@ -562,7 +563,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	hasEmbedding := len(embeddingConfig) > 0
 	pipeline := &embeddingPipeline{mfs: bbw.mfs}
 	outputFields := buildIndexableFieldNames(resource.SchemaDefinition)
-	temporalFields := buildTemporalFields(resource.SchemaDefinition)
+	temporalFields := buildTemporalFields(targetSchema)
 
 	syncedCount := buildTaskInfo.SyncedCount
 	for {
@@ -943,11 +944,10 @@ func combineKeyConditions(operation string, conditions []*interfaces.FilterCondC
 
 func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any) (
 	map[string]map[string]any, []string, error) {
-	columns, err := local_index.TableColumnMetadata(resource)
-	if err != nil {
-		return nil, nil, errors.New("could not read source column metadata")
+	schema, err := local_index.PrepareIndexSchema(resource)
+	if err == nil {
+		err = local_index.ValidateIndexDecimalPrecision(schema)
 	}
-	schema, err := local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
 	if err != nil {
 		return nil, nil, errors.New("could not prepare the index schema")
 	}

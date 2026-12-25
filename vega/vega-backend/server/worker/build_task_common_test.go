@@ -270,12 +270,30 @@ func TestNormalizeBatchDocumentFields(t *testing.T) {
 }
 
 func TestPrepareFullBuildIndex(t *testing.T) {
+	t.Run("invalid decimal precision fails before opening or deleting the target index", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: []*interfaces.Property{
+			{Name: "amount", Type: interfaces.DataType_Decimal},
+		}}
+		schema, err := recreateManagedLocalIndex(t.Context(), lim, "index", &interfaces.BuildTask{}, resource)
+		var failure *interfaces.DecimalIndexError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, "missing_precision_scale", failure.Reason)
+		assert.Nil(t, schema)
+	})
+
 	t.Run("empty mark rebuild deletes existing task index", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		resource := workerTestResource()
-		amount := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
-		resource.SchemaDefinition = append(resource.SchemaDefinition, amount)
+		amount := &interfaces.Property{Name: "amount", OriginalName: "source_amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
+		at := &interfaces.Property{Name: "at", OriginalName: "source_at", Type: interfaces.DataType_Timestamp}
+		resource.Category = interfaces.ResourceCategoryTable
+		resource.SourceMetadata = map[string]any{"columns": []interfaces.TableColumnMeta{
+			{Name: "source_amount", NumPrecision: 12, NumScale: 2},
+			{Name: "source_at", DatetimePrecision: 6},
+		}}
+		resource.SchemaDefinition = append(resource.SchemaDefinition, amount, at)
 		task := workerTestFullTask(t, resource)
 		indexName := buildIndexName(resource.ID, task.ID)
 
@@ -291,10 +309,13 @@ func TestPrepareFullBuildIndex(t *testing.T) {
 
 		schema, err := recreateManagedLocalIndex(context.Background(), lim, indexName, task, resource)
 		require.NoError(t, err)
-		require.Len(t, schema, 2)
+		require.Len(t, schema, 3)
 		assert.Same(t, createdSchema[1], schema[1])
-		assert.Equal(t, map[string]any{"precision": 12, "scale": 2}, schema[1].Attributes)
+		assert.Equal(t, map[string]any{"precision": 12, "scale": 2, "scaling_factor": float64(100)}, schema[1].Attributes)
 		assert.Nil(t, amount.Attributes)
+		assert.Same(t, createdSchema[2], schema[2])
+		assert.Equal(t, 6, schema[2].Attributes["datetime_precision"])
+		assert.Nil(t, at.Attributes)
 	})
 
 	t.Run("nonempty mark cannot resume a missing task index", func(t *testing.T) {
@@ -666,18 +687,54 @@ func successfulIndexDocuments(_ context.Context, _ string, documents []interface
 }
 
 func TestIndexBuildDocuments(t *testing.T) {
+	t.Run("encodes nanosecond dates without losing the last digit", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		instant := time.Date(2026, time.December, 24, 0, 0, 0, 123456789, time.UTC)
+		fields := []*interfaces.Property{{Name: "at", Type: interfaces.DataType_Timestamp}}
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+			{ID: "doc", Document: map[string]any{"at": "2026-12-24T00:00:00.123456789Z"}},
+		}).DoAndReturn(successfulIndexDocuments)
+
+		require.NoError(t, indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": {"at": instant}}, fields))
+	})
+
+	t.Run("uses the result retryability for a rejected write", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			status    int
+			retryable bool
+		}{
+			{name: "invalid document", status: 400},
+			{name: "unavailable index", status: 503, retryable: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+				lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+					{ID: "doc", Document: map[string]any{"content": "hello"}},
+				}).Return([]interfaces.DocumentWriteResult{{ID: "doc", Status: tc.status, Retryable: tc.retryable}}, nil)
+
+				err := indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}}, nil)
+				require.ErrorContains(t, err, `document "doc"`)
+				if tc.retryable {
+					assert.NotErrorIs(t, err, errPermanentIndexWrite)
+				} else {
+					assert.ErrorIs(t, err, errPermanentIndexWrite)
+				}
+			})
+		}
+	})
+
 	t.Run("encodes date fields in place before writing", func(t *testing.T) {
 		t.Setenv("TZ", "UTC")
 		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 		document := map[string]any{"day": "2026-12-24"}
 		temporalFields := []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}
-		millis := time.Date(2026, time.December, 24, 0, 0, 0, 0, time.UTC).UnixMilli()
 		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
-			{ID: "doc", Document: map[string]any{"day": millis}},
+			{ID: "doc", Document: map[string]any{"day": "2026-12-24"}},
 		}).DoAndReturn(successfulIndexDocuments)
 
 		require.NoError(t, indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": document}, temporalFields))
-		assert.Equal(t, millis, document["day"])
+		assert.Equal(t, "2026-12-24", document["day"])
 	})
 
 	t.Run("a date conversion failure prevents the entire index write", func(t *testing.T) {

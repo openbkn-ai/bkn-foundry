@@ -7,7 +7,6 @@
 package opensearch
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -24,7 +23,7 @@ import (
 
 // 日期查询显式指定纳秒格式，与源字段 mapping 的 format 解耦。
 const (
-	indexDateQueryFormat         = "strict_date_optional_time_nanos"
+	indexDateQueryFormat         = index.DateNanosFormat
 	maxIndexTemporalRangeClauses = 1024
 	maxIndexTimeTerms            = 65536
 )
@@ -168,7 +167,7 @@ func (c *OpenSearchConnector) convertFilterConditionWithOperator(condition inter
 	case filter_condition.OperationFalse:
 		return c.convertFilterConditionFalse(condition)
 	case filter_condition.OperationBefore:
-		return c.convertFilterConditionBefore(condition)
+		return c.convertFilterConditionBefore(condition, schemaDefinition)
 	case filter_condition.OperationCurrent:
 		return c.convertFilterConditionCurrent(condition)
 	case filter_condition.OperationMultiMatch:
@@ -1010,11 +1009,18 @@ func (c *OpenSearchConnector) convertFilterConditionFalse(condition interfaces.F
 }
 
 // convertFilterConditionBefore converts a BeforeCond to OpenSearch DSL.
-func (c *OpenSearchConnector) convertFilterConditionBefore(condition interfaces.FilterCondition) (map[string]any, error) {
+func (c *OpenSearchConnector) convertFilterConditionBefore(condition interfaces.FilterCondition,
+	schema []*interfaces.Property) (map[string]any, error) {
 
 	cond, ok := condition.(*filter_condition.BeforeCond)
 	if !ok {
 		return nil, fmt.Errorf("condition is not *filter_condition.BeforeCond")
+	}
+	if field := findPropertyByName(cond.Lfield.Name, schema); field != nil &&
+		(field.OriginalType == "date" || field.OriginalType == index.DateNanosType) {
+		cloned := *cond
+		cloned.Lfield = field
+		cond = &cloned
 	}
 	return indexBeforeQuery(cond, time.Now())
 }
@@ -1049,6 +1055,16 @@ func indexBeforeQuery(cond *filter_condition.BeforeCond, now time.Time) (map[str
 		return nil, interfaces.NewServerTimeZoneError()
 	}
 	cutoff := indexBeforeCutoff(now, interval, normalizedUnit, location)
+	if cond.Lfield.Type == interfaces.DataType_Date {
+		switch normalizedUnit {
+		case "year", "month", "week", "day":
+			year, month, day := now.In(location).Date()
+			cutoff = indexBeforeCutoff(time.Date(year, month, day, 0, 0, 0, 0, time.UTC), interval, normalizedUnit, time.UTC)
+		default:
+			year, month, day := cutoff.In(location).Date()
+			cutoff = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+		}
+	}
 	if err := validateIndexTimeBoundary(cond, cutoff, interval, normalizedUnit); err != nil {
 		return nil, err
 	}
@@ -1063,14 +1079,14 @@ func indexBeforeQuery(cond *filter_condition.BeforeCond, now time.Time) (map[str
 }
 
 func validateIndexTimeBoundary(cond *filter_condition.BeforeCond, cutoff time.Time, interval int64, unit string) error {
-	fieldType := "date"
-	minTime, maxTime := time.UnixMilli(math.MinInt64), time.UnixMilli(math.MaxInt64)
-	if cond.Lfield.OriginalType == "date_nanos" {
-		fieldType = "date_nanos"
-		minTime, maxTime = time.Unix(0, 0), time.Unix(0, math.MaxInt64)
+	if cond.Lfield.OriginalType == index.DateNanosType {
+		if !index.DateNanosInRange(cutoff) {
+			return interfaces.NewTemporalRangeError(cond.Lfield.Name, index.DateNanosType, interval, unit)
+		}
+		return nil
 	}
-	if cutoff.Before(minTime) || cutoff.After(maxTime) {
-		return interfaces.NewTemporalRangeError(cond.Lfield.Name, fieldType, interval, unit)
+	if cutoff.Before(time.UnixMilli(math.MinInt64)) || cutoff.After(time.UnixMilli(math.MaxInt64)) {
+		return interfaces.NewTemporalRangeError(cond.Lfield.Name, "date", interval, unit)
 	}
 	return nil
 }
@@ -1118,13 +1134,19 @@ func (c *OpenSearchConnector) convertFilterConditionCurrent(condition interfaces
 	if !ok {
 		return nil, fmt.Errorf("condition is not *filter_condition.CurrentCond")
 	}
+	return indexCurrentQuery(cond, time.Now())
+}
 
+func indexCurrentQuery(cond *filter_condition.CurrentCond, now time.Time) (map[string]any, error) {
 	location, err := common.ServerLocation()
 	if err != nil {
 		return nil, interfaces.NewServerTimeZoneError()
 	}
-	now := time.Now().In(location)
+	now = now.In(location)
 	year, month, day := now.Date()
+	if cond.Lfield.Type == interfaces.DataType_Date {
+		location = time.UTC
+	}
 	var startTime, endTime time.Time
 	switch cond.Value {
 	case filter_condition.CurrentYear:
@@ -1345,15 +1367,12 @@ func indexConditionValue(property *interfaces.Property, value any) (any, bool, e
 	}
 }
 
-// indexPredicateInstant 将纯日期按部署时区的零点解释，并支持 TIMESTAMP 的整数毫秒绑定。
+// indexPredicateInstant represents pure dates at UTC midnight and supports integer timestamp literals.
 func indexPredicateInstant(property *interfaces.Property, value any) (time.Time, bool, error) {
 	if property.Type == interfaces.DataType_Date {
 		if text, ok := value.(string); ok {
-			epoch, err := indexDateLiteralMillis(text)
-			if err != nil {
-				return time.Time{}, false, err
-			}
-			return time.UnixMilli(epoch), true, nil
+			day, err := parseIndexDateLiteral(text)
+			return day, err == nil, err
 		}
 	}
 	instant, ok := indexCalendarInstant(value)
@@ -1368,19 +1387,12 @@ func indexPredicateInstant(property *interfaces.Property, value any) (time.Time,
 	return time.UnixMilli(millis), ok, nil
 }
 
-func indexDateLiteralMillis(text string) (int64, error) {
+func parseIndexDateLiteral(text string) (time.Time, error) {
 	day, err := time.Parse(time.DateOnly, text)
 	if err != nil {
-		return 0, interfaces.NewConditionBuildError("invalid date %q", text)
+		return time.Time{}, interfaces.NewConditionBuildError("invalid date %q", text)
 	}
-	epoch, err := index.ManagedTemporalMillis(interfaces.DataType_Date, day)
-	if err == nil {
-		return epoch, nil
-	}
-	if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
-		return 0, err
-	}
-	return 0, interfaces.NewConditionBuildError("%v", err)
+	return day, nil
 }
 
 func indexCalendarInstant(value any) (time.Time, bool) {

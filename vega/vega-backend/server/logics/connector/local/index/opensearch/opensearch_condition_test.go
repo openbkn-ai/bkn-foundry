@@ -40,6 +40,18 @@ func TestOpenSearchConnectorConvertFilterConditionCurrent(t *testing.T) {
 		assert.Contains(t, bounds["lt"], "T00:00:00+08:00")
 		assert.Equal(t, indexDateQueryFormat, bounds["format"])
 	})
+	t.Run("uses the service calendar date with UTC bounds for pure dates", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
+		now := time.Date(2026, time.December, 24, 23, 30, 0, 0, time.UTC)
+		query, err := indexCurrentQuery(&filter_condition.CurrentCond{Lfield: field, Value: filter_condition.CurrentDay}, now)
+		require.NoError(t, err)
+		bounds := query["range"].(map[string]any)["day"].(map[string]any)
+		assert.Equal(t, "2026-12-25T00:00:00Z", bounds["gte"])
+		assert.Equal(t, "2026-12-26T00:00:00Z", bounds["lt"])
+	})
 	t.Run("invalid timezone returns configuration error", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
 			return
@@ -102,11 +114,11 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 }
 
 func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
-	t.Run("date comparisons use deployment timezone", func(t *testing.T) {
+	t.Run("date comparisons use UTC calendar days", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		const want = "2026-12-23T16:00:00.000000000Z"
+		const want = "2026-12-24T00:00:00.000000000Z"
 		field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
 		fields := map[string]*interfaces.Property{"day": field}
 		for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range", "between"} {
@@ -516,11 +528,11 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		}
 	})
 
-	t.Run("date constants are compared at local midnight regardless of mapping format", func(t *testing.T) {
+	t.Run("date constants are compared at UTC midnight regardless of mapping format", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		const bound = "2026-12-23T16:00:00.000000000Z"
+		const bound = "2026-12-24T00:00:00.000000000Z"
 		for _, format := range []string{"", "epoch_millis", "strict_date"} {
 			field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": format}}
 			cond, err := filter_condition.NewFilterCondition(t.Context(), osConstCfg("day", "==", "2026-12-24"), map[string]*interfaces.Property{"day": field})
@@ -599,7 +611,9 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					encoded, err := json.Marshal(dsl)
 					require.NoError(t, err)
 					switch kind {
-					case interfaces.DataType_Date, interfaces.DataType_Datetime:
+					case interfaces.DataType_Date:
+						assert.Contains(t, string(encoded), "2026-10-19T00:00:00.000000000Z")
+					case interfaces.DataType_Datetime:
 						assert.Contains(t, string(encoded), "2026-10-18T16:00:00.000000000Z")
 					case interfaces.DataType_Time:
 						assert.Contains(t, string(encoded), "14:30:00.123")
@@ -1853,6 +1867,12 @@ func TestIndexBeforeQuery(t *testing.T) {
 						require.NoError(t, err)
 						if zone == "America/New_York" && (unit == "month" || unit == "week") {
 							want = want.Add(time.Hour)
+						}
+						if typ == interfaces.DataType_Date {
+							location, err := time.LoadLocation(zone)
+							require.NoError(t, err)
+							year, month, day := want.In(location).Date()
+							want = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 						}
 						assert.Equal(t, map[string]any{"range": map[string]any{"physical.at": map[string]any{
 							"lt": want.Format(common.RFC3339FixedNanosLayout), "format": "strict_date_optional_time_nanos",

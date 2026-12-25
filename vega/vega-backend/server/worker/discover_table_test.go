@@ -817,6 +817,36 @@ func TestEnrichTableMetadataJSON(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestEnrichTableMetadataPersistsFieldPrecision(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	rs := vmock.NewMockResourceService(ctrl)
+	connector := vmock.NewMockTableConnector(ctrl)
+	previous := &interfaces.Property{Name: "opened_at", OriginalName: "opened_at", Type: interfaces.DataType_Timestamp,
+		Attributes: map[string]any{"datetime_precision": 3, "format": "strict_date_optional_time", "label": "Opened"}}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{previous}}
+	table := &interfaces.TableMeta{Name: "orders", Schema: "public", Columns: []interfaces.TableColumnMeta{
+		{Name: "amount", Type: "numeric", NumPrecision: 18, NumScale: -2},
+		{Name: "opened_at", Type: "timestamp", DatetimePrecision: 6},
+		{Name: "closed_at", Type: "timestamp", DatetimePrecision: 0},
+		{Name: "business_day", Type: "date"},
+	}}
+	connector.EXPECT().GetTableMeta(gomock.Any(), table, false).Return(nil)
+	connector.EXPECT().MapType("numeric").Return(interfaces.DataType_Decimal)
+	connector.EXPECT().MapType("timestamp").Return(interfaces.DataType_Timestamp).Times(2)
+	connector.EXPECT().MapType("date").Return(interfaces.DataType_Date)
+	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, gomock.Any()).DoAndReturn(func(_ context.Context, _ *sql.Tx, saved *interfaces.Resource, _ int64) error {
+		require.Len(t, saved.SchemaDefinition, 4)
+		assert.Equal(t, map[string]any{"precision": 18, "scale": -2}, saved.SchemaDefinition[0].Attributes)
+		assert.Equal(t, map[string]any{"datetime_precision": 6, "format": "strict_date_optional_time", "label": "Opened"}, saved.SchemaDefinition[1].Attributes)
+		assert.Equal(t, map[string]any{"datetime_precision": 0}, saved.SchemaDefinition[2].Attributes)
+		assert.Empty(t, saved.SchemaDefinition[3].Attributes)
+		return nil
+	})
+	items := []tableDiscoverItem{{resource: resource, tableMeta: table}}
+	require.NoError(t, (&DiscoverTaskWorker{rs: rs}).enrichTableMetadata(t.Context(), &interfaces.DiscoverTask{}, connector, items, &interfaces.DiscoverResult{}, &discoverTaskReconcileProgress{lastProgress: 95}))
+	assert.Equal(t, 3, previous.Attributes["datetime_precision"])
+}
+
 func TestDiscoverTaskWorkerEnrichResourceTableRowCount(t *testing.T) {
 	for _, tc := range []struct {
 		name              string

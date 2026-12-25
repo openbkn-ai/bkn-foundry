@@ -39,7 +39,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	model_factory "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
@@ -172,13 +171,6 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_CategoryNotCreatable).
 			WithErrorDetails("only dataset, logical_view and api resources can be created by users; other physical resources require discovery")
 	}
-	if req.Category == interfaces.ResourceCategoryDataset {
-		for _, property := range req.SchemaDefinition {
-			if err := validateNewDatasetFieldFormat(ctx, property); err != nil {
-				return nil, err
-			}
-		}
-	}
 	res, err := rs.InternalCreate(ctx, req)
 	if err != nil {
 		return nil, err
@@ -224,6 +216,11 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 	case interfaces.ResourceCategoryDataset:
 		if err := validateDatasetPropertyNames(ctx, nil, res.SchemaDefinition, res.Builtin); err != nil {
 			return nil, err
+		}
+		for _, property := range res.SchemaDefinition {
+			if err := validateNewDatasetFieldFormat(ctx, property); err != nil {
+				return nil, err
+			}
 		}
 		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
 		if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
@@ -2569,13 +2566,21 @@ func mutableFeaturesEqual(current, requested []interfaces.PropertyFeature) bool 
 
 // withDefaultDatasetDateFormat 为新字段保存托管索引的物理格式。
 func withDefaultDatasetDateFormat(property *interfaces.Property) *interfaces.Property {
-	if !interfaces.DataType_HasDatePart(property.Type) || property.Attributes["format"] == index.EpochMillisFormat {
+	if !interfaces.DataType_HasDatePart(property.Type) {
+		return property
+	}
+	if _, hasFormat := property.Attributes["format"]; hasFormat {
+		return property
+	}
+	// The create and add-field paths validate the precision before applying defaults.
+	_, format, err := local_index.ResolveDateMappingTypeAndFormat(property)
+	if err != nil {
 		return property
 	}
 	prepared := *property
 	prepared.Attributes = make(map[string]any, len(property.Attributes)+1)
 	maps.Copy(prepared.Attributes, property.Attributes)
-	prepared.Attributes["format"] = index.EpochMillisFormat
+	prepared.Attributes["format"] = format
 	return &prepared
 }
 
