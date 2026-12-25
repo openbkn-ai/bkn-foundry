@@ -27,31 +27,36 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
 func TestDatasetServiceIndexLifecycle(t *testing.T) {
-	t.Run("corrupt source columns fail before index writes", func(t *testing.T) {
+	t.Run("create and update pass declared decimal precision to the index manager", func(t *testing.T) {
 		for _, operation := range []string{"create", "update"} {
 			t.Run(operation, func(t *testing.T) {
-				ds, _ := newDatasetServiceMock(t)
-				resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "dataset-corrupt"}, LocalIndexName: "index-unchanged", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
-					SourceMetadata: map[string]any{"columns": "private source details"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
-				var err error
-				wantCode := verrors.VegaBackend_Resource_InternalError_CreateFailed
-				if operation == "create" {
-					err = ds.Create(context.Background(), resource)
-				} else {
-					err = ds.Update(context.Background(), resource, nil)
-					wantCode = verrors.VegaBackend_Resource_InternalError_UpdateFailed
+				ds, lim := newDatasetServiceMock(t)
+				resource := &interfaces.Resource{
+					EntityMetadata: interfaces.EntityMetadata{ID: "dataset-decimal"},
+					Category:       interfaces.ResourceCategoryDataset,
+					LocalIndexName: "dataset-index",
+					SourceMetadata: map[string]any{"columns": "invalid column metadata"},
+					SchemaDefinition: []*interfaces.Property{
+						{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": json.Number("12"), "scale": json.Number("2")}},
+					},
 				}
-				var httpErr *httperrors.HTTPError
-				require.ErrorAs(t, err, &httpErr)
-				assert.Equal(t, http.StatusInternalServerError, httpErr.HTTPCode)
-				assert.Equal(t, wantCode, httpErr.ErrorCode)
-				assert.NotContains(t, httpErr.Error(), "private source details")
-				assert.Equal(t, "index-unchanged", resource.LocalIndexName)
-				assert.Equal(t, interfaces.ResourceLocalIndexStatusAvailable, resource.LocalIndexStatus)
-				assert.Nil(t, resource.SchemaDefinition[0].Attributes)
+				wantSchema := []*interfaces.Property{
+					{Name: "amount", OriginalName: "amount", OriginalType: "scaled_float", Type: interfaces.DataType_Decimal,
+						Attributes: map[string]any{"precision": json.Number("12"), "scale": json.Number("2"), "scaling_factor": float64(100)}},
+				}
+				if operation == "create" {
+					lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), wantSchema, map[string]string{"resource_id": resource.ID}, false).Return(nil)
+					require.NoError(t, ds.Create(t.Context(), resource))
+				} else {
+					lim.EXPECT().UpdateIndex(gomock.Any(), resource.LocalIndexName, wantSchema).Return(nil)
+					require.NoError(t, ds.Update(t.Context(), resource, nil))
+				}
+				assert.Empty(t, resource.SchemaDefinition[0].OriginalType)
+				assert.Equal(t, map[string]any{"precision": json.Number("12"), "scale": json.Number("2")}, resource.SchemaDefinition[0].Attributes)
 			})
 		}
 	})
@@ -62,9 +67,11 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 		SchemaDefinition: []*interfaces.Property{{Name: "id", Type: "integer"}},
 	}
 
+	indexSchema := []*interfaces.Property{{Name: "id", OriginalName: "id", OriginalType: "long", Type: interfaces.DataType_Integer}}
+
 	t.Run("create", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), indexSchema, map[string]string{"resource_id": "dataset-1"}, false).
 			DoAndReturn(func(_ context.Context, indexName string, _ []*interfaces.Property, _ map[string]string, _ bool) error {
 				assert.Regexp(t, `^vega-dataset-[0-9a-f-]+$`, indexName)
 				return nil
@@ -91,7 +98,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 
 	t.Run("create wraps index error", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
-		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), resource.SchemaDefinition, map[string]string{"resource_id": "dataset-1"}, false).Return(errors.New("create failed"))
+		lim.EXPECT().CreateIndex(gomock.Any(), gomock.Any(), indexSchema, map[string]string{"resource_id": "dataset-1"}, false).Return(errors.New("create failed"))
 
 		err := ds.Create(ctx, resource)
 
@@ -102,7 +109,7 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 	t.Run("update uses historical source-id index name", func(t *testing.T) {
 		ds, lim := newDatasetServiceMock(t)
 		resource.LocalIndexName = "vega-dataset-index-1"
-		lim.EXPECT().UpdateIndex(gomock.Any(), "vega-dataset-index-1", resource.SchemaDefinition).Return(nil)
+		lim.EXPECT().UpdateIndex(gomock.Any(), "vega-dataset-index-1", indexSchema).Return(nil)
 
 		require.NoError(t, ds.Update(ctx, resource, resource.SchemaDefinition))
 	})
@@ -120,7 +127,12 @@ func TestDatasetServiceIndexLifecycle(t *testing.T) {
 			LocalIndexName:   "vega-dataset-index-1",
 			SchemaDefinition: append(previousSchema, newDay),
 		}
-		lim.EXPECT().UpdateIndex(gomock.Any(), resource.LocalIndexName, []*interfaces.Property{previousSchema[3], newDay}).Return(nil)
+		expected := []*interfaces.Property{
+			{Name: "day_time", OriginalName: "day_time", OriginalType: "keyword", Type: interfaces.DataType_Time},
+			{Name: "closed_day", OriginalName: "closed_day", OriginalType: "date", Type: interfaces.DataType_Date,
+				Attributes: map[string]any{"format": "strict_date"}},
+		}
+		lim.EXPECT().UpdateIndex(gomock.Any(), resource.LocalIndexName, expected).Return(nil)
 
 		require.NoError(t, ds.Update(ctx, resource, previousSchema))
 		assert.Len(t, resource.SchemaDefinition, 5)
@@ -433,6 +445,42 @@ func TestDatasetServiceDocumentOperations(t *testing.T) {
 			assert.Equal(t, value, got[i]["payload"])
 		}
 		assert.Nil(t, got[len(values)])
+	})
+
+	t.Run("get documents formats instants in the service timezone and preserves the calendar date", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "America/Los_Angeles") {
+			return
+		}
+		ds, lim := newDatasetServiceMock(t)
+		resource := &interfaces.Resource{LocalIndexName: "dataset-1", Category: interfaces.ResourceCategoryDataset,
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "day", Type: interfaces.DataType_Date},
+				{Name: "legacy_day", Type: interfaces.DataType_Date},
+				{Name: "at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_second"}},
+				{Name: "legacy_at", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_optional_time"}},
+				{Name: "unparsed_at", Type: interfaces.DataType_Datetime},
+			}}
+		lim.EXPECT().GetDocuments(gomock.Any(), "dataset-1", []string{"doc"}).
+			Return([]map[string]any{{
+				"day": "2026-12-25",
+				"legacy_day": []any{
+					json.Number("1704067200000"), "1704067200000",
+					"253402300800000", json.Number("-62167219200000"),
+					"2026-12-25T01:00:00", "2026-12-25T01:00:00+08:00",
+					json.Number("2024"), "2024",
+				},
+				"at":          "2026-12-25T00:00:00.123456789Z",
+				"legacy_at":   []any{json.Number("1704067200000"), "1704067200000", "2026-12-25T00:00:00", "2026-12-25"},
+				"unparsed_at": "infinity",
+			}}, nil)
+		got, err := ds.GetDocuments(t.Context(), resource, []string{"doc"}, false)
+		require.NoError(t, err)
+		encoded, err := json.Marshal(got)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"day":"2026-12-25","at":"2026-12-24T16:00:00.123456789-08:00",
+			"legacy_day":["2024-01-01","2024-01-01","253402300800000",-62167219200000,"2026-12-25","2026-12-24","2024-01-01","2024-01-01"],
+			"legacy_at":["2023-12-31T16:00:00-08:00","2023-12-31T16:00:00-08:00","2026-12-24T16:00:00-08:00","2026-12-24T16:00:00-08:00"],
+			"unparsed_at":"infinity"}]`, string(encoded))
 	})
 
 	t.Run("get documents allows resource-level query permission", func(t *testing.T) {

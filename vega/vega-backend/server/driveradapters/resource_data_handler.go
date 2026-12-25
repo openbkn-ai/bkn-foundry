@@ -31,7 +31,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common/visitor"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -349,19 +348,10 @@ func (r *restHandler) getResourceDataDoc(c *gin.Context, caller hydra.Visitor) {
 		rest.ReplyError(c, httpErr)
 		return
 	}
-	fieldTypes := index.TemporalResultFieldTypes(resource.SchemaDefinition)
-	dateFormats := index.TemporalResultFormats(resource.SchemaDefinition, nil)
-	dateLocation, _ := common.ServerLocation()
 	entries := make([]map[string]any, 0, len(documents))
 	for _, document := range documents {
 		if document == nil {
 			continue
-		}
-		if err := index.FormatTemporalResultFields(document, fieldTypes, dateFormats, dateLocation); err != nil {
-			httpErr := httpErrorOrInternal(ctx, err, verrors.VegaBackend_Resource_InternalError)
-			oteltrace.AddHttpAttrs4HttpError(span, httpErr)
-			rest.ReplyError(c, httpErr)
-			return
 		}
 		entries = append(entries, document)
 	}

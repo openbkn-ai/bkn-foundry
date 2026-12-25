@@ -344,7 +344,9 @@ func TestPostgresqlConnectorFetchColumns(t *testing.T) {
 			AddRow("legacy_code", 9200, "d", "legacy_code_domain", -1, false, nil, "", 6, "").
 			AddRow("status", 9300, "e", "order_status", -1, false, nil, "", 7, "order state").
 			AddRow("state", 9400, "d", "order_state_domain", -1, false, nil, "", 8, "state domain").
-			AddRow("rounded", 1700, "b", "numeric", int64((2<<16)|2045)+4, false, nil, "", 9, ""))
+			AddRow("rounded", 1700, "b", "numeric", int64((2<<16)|2045)+4, false, nil, "", 9, "").
+			AddRow("received_at", 1184, "b", "timestamptz", -1, false, nil, "", 10, "").
+			AddRow("whole_seconds_at", 1114, "b", "timestamp", 0, false, nil, "", 11, ""))
 	mock.ExpectQuery(`(?s)WITH RECURSIVE domain_chain.*root\.oid IN \(\$1, \$2, \$3\).*pg_catalog\.pg_constraint`).
 		WithArgs(int64(9100), int64(9200), int64(9400)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -361,8 +363,8 @@ func TestPostgresqlConnectorFetchColumns(t *testing.T) {
 	if err := connector.fetchColumns(context.Background(), table); err != nil {
 		t.Fatalf("fetchColumns returned error: %v", err)
 	}
-	if len(table.Columns) != 9 {
-		t.Fatalf("expected 9 columns, got %d", len(table.Columns))
+	if len(table.Columns) != 11 {
+		t.Fatalf("expected 11 columns, got %d", len(table.Columns))
 	}
 	column := table.Columns[0]
 	if column.Name != "id" || column.DefaultValue != "" || column.Description != "" || column.Collation != "" {
@@ -390,6 +392,8 @@ func TestPostgresqlConnectorFetchColumns(t *testing.T) {
 	assert.Equal(t, "rounded", table.Columns[8].Name)
 	assert.Equal(t, -3, table.Columns[8].NumScale)
 	assert.Equal(t, 3, table.Columns[4].DatetimePrecision)
+	assert.Equal(t, 6, table.Columns[9].DatetimePrecision)
+	assert.Zero(t, table.Columns[10].DatetimePrecision)
 	assert.Equal(t, "legacy_code_domain", table.Columns[5].Type)
 	assert.Empty(t, table.Columns[5].AliasType)
 	assert.True(t, table.Columns[5].Nullable)

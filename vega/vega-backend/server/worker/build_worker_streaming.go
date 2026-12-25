@@ -158,12 +158,12 @@ func (sbw *streamingBuildWorker) Run(ctx context.Context, buildTaskInfo *interfa
 	}
 
 	indexName := buildIndexName(resource.ID, buildTaskInfo.ID)
-	err = createManagedLocalIndex(ctx, sbw.lim, indexName, buildTaskInfo, resource)
+	targetSchema, err := createManagedLocalIndex(ctx, sbw.lim, indexName, buildTaskInfo, resource)
 	if err != nil {
 		return fmt.Errorf("create local index failed: %w", err)
 	}
 	// Execute build
-	err = sbw.executeBuild(ctx, catalog, resource, buildTaskInfo, indexName, database, tableName)
+	err = sbw.executeBuild(ctx, catalog, resource, buildTaskInfo, indexName, database, tableName, buildTemporalFields(targetSchema))
 	if err != nil {
 		_, _ = sbw.bts.InternalMarkFailed(ctx, nil, taskID, err.Error(), nil)
 		return err
@@ -175,7 +175,7 @@ func (sbw *streamingBuildWorker) Run(ctx context.Context, buildTaskInfo *interfa
 
 // executeBuild executes the build logic
 func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *interfaces.Catalog, resource *interfaces.Resource,
-	buildTaskInfo *interfaces.BuildTask, indexName string, database string, tableName string) error {
+	buildTaskInfo *interfaces.BuildTask, indexName string, database string, tableName string, temporalFields []*interfaces.Property) error {
 	// Use the connector name as the Kafka topic prefix
 	topic := fmt.Sprintf("%s-%s.%s", interfaces.BuildTopicPrefix, catalog.ID, tableName)
 	groupID := fmt.Sprintf("%s-%s", interfaces.BuildTopicPrefix, resource.ID)
@@ -196,7 +196,6 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 
 	pipeline := &embeddingPipeline{mfs: sbw.mfs}
 	schema := buildIndexableSchema(resource.SchemaDefinition)
-	temporalFields := buildTemporalFields(schema)
 
 	err = sbw.createKafkaConnector(ctx, catalog, resource, database, tableName)
 	if err != nil {
@@ -328,7 +327,7 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 				switch op {
 				case "r", "c":
 					if err := sbw.handleCreateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, temporalFields, valueMap["schema"]); err != nil {
-						if !errors.Is(err, errStreamingDocumentWrite) {
+						if !errors.Is(err, errStreamingDocumentWrite) || errors.Is(err, errPermanentIndexWrite) {
 							return err
 						}
 						logger.Errorf("Failed to handle streaming create operation: %v", err)
@@ -338,6 +337,9 @@ func (sbw *streamingBuildWorker) executeBuild(ctx context.Context, catalog *inte
 				case "u":
 					// Update operation
 					if err := sbw.handleUpdateOperation(ctx, keyMap, after, indexName, buildTaskInfo, pipeline, schema, temporalFields, valueMap["schema"]); err != nil {
+						if errors.Is(err, errPermanentIndexWrite) {
+							return err
+						}
 						logger.Errorf("Failed to handle update operation: %v", err)
 						time.Sleep(retryInterval)
 						continue

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
@@ -323,6 +324,29 @@ func (dtw *DiscoverTaskWorker) enrichTableMetadata(ctx context.Context, task *in
 				property.DisplayName = existing.DisplayName
 				property.Description = resolveSourceDescription(existing.Description, existing.OriginalDescription, column.Description)
 				property.Features = existing.Features
+				property.Attributes = maps.Clone(existing.Attributes)
+			}
+			var precisionAttributes map[string]any
+			switch property.Type {
+			case interfaces.DataType_Decimal:
+				if column.NumPrecision > 0 {
+					precisionAttributes = map[string]any{
+						"precision": column.NumPrecision,
+						"scale":     column.NumScale,
+					}
+				} else {
+					delete(property.Attributes, "precision")
+					delete(property.Attributes, "scale")
+				}
+			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
+				precisionAttributes = map[string]any{
+					"datetime_precision": column.DatetimePrecision,
+				}
+			}
+			if property.Attributes == nil {
+				property.Attributes = precisionAttributes
+			} else {
+				maps.Copy(property.Attributes, precisionAttributes)
 			}
 			props = append(props, property)
 		}

@@ -41,7 +41,7 @@ func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfac
 	if group.CalendarInterval != "" {
 		kind = "date_histogram"
 		definition["calendar_interval"] = group.CalendarInterval
-		if isIndexCalendarField(property.Type) || isManagedCalendarDate(resource, property.Type) {
+		if isIndexCalendarField(property.Type) {
 			location, err := common.ServerLocation()
 			if err != nil {
 				return nil, interfaces.NewServerTimeZoneError()

@@ -9,6 +9,7 @@ package index
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -17,28 +18,12 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
-// TemporalResultFieldTypes 按物理字段名提取含日期部分的字段类型。
-func TemporalResultFieldTypes(schema []*interfaces.Property) map[string]string {
-	var fieldTypes map[string]string
-	for _, property := range schema {
-		if property == nil || !interfaces.DataType_HasDatePart(property.Type) {
-			continue
-		}
-		if fieldTypes == nil {
-			fieldTypes = make(map[string]string)
-		}
-		name := property.OriginalName
-		if name == "" {
-			name = property.Name
-		}
-		fieldTypes[name] = property.Type
-	}
-	return fieldTypes
-}
+// ErrDateYearOutOfRange identifies a date outside the calendar response format.
+var ErrDateYearOutOfRange = errors.New("date is outside the supported calendar year range")
 
-// TemporalResultFormats 提取托管索引字段声明的日期格式，未声明时使用 epoch_millis。
-func TemporalResultFormats(schema []*interfaces.Property, output []string) map[string]string {
-	var formats map[string]string
+// TemporalResultProperties 按物理字段名提取托管索引的日期字段及其读取格式。
+func TemporalResultProperties(schema []*interfaces.Property, output []string) map[string]*interfaces.Property {
+	var properties map[string]*interfaces.Property
 	for _, property := range schema {
 		if property == nil || !interfaces.DataType_HasDatePart(property.Type) {
 			continue
@@ -52,22 +37,26 @@ func TemporalResultFormats(schema []*interfaces.Property, output []string) map[s
 		if name == "" {
 			name = property.Name
 		}
-		format, _ := property.Attributes["format"].(string)
-		if format == "" {
-			format = EpochMillisFormat
+		resolved := *property
+		resolved.Attributes = make(map[string]any, len(property.Attributes)+1)
+		maps.Copy(resolved.Attributes, property.Attributes)
+		format := defaultDateFormat
+		if property.Type == interfaces.DataType_Date {
+			format = DateOnlyFormat
 		}
-		if formats == nil {
-			formats = make(map[string]string)
+		resolved.Attributes["format"] = format
+		if properties == nil {
+			properties = make(map[string]*interfaces.Property)
 		}
-		formats[name] = format
+		properties[name] = &resolved
 	}
-	return formats
+	return properties
 }
 
 // FormatTemporalResultFields 按各字段的读取规则原地转换索引响应。
-func FormatTemporalResultFields(source map[string]any, fieldTypes, formats map[string]string, location *time.Location) error {
-	for name, format := range formats {
-		if err := formatTemporalResultPath(source, name, fieldTypes[name], format, location); err != nil {
+func FormatTemporalResultFields(source map[string]any, properties map[string]*interfaces.Property, location *time.Location) error {
+	for name, property := range properties {
+		if err := formatTemporalResultPath(source, name, property, location); err != nil {
 			return fmt.Errorf("format temporal result field %q: %w", name, err)
 		}
 	}
@@ -75,11 +64,11 @@ func FormatTemporalResultFields(source map[string]any, fieldTypes, formats map[s
 }
 
 // formatTemporalResultPath 原地更新查询结果中的平铺键、嵌套对象和数组。
-func formatTemporalResultPath(value any, path, fieldType, format string, location *time.Location) error {
+func formatTemporalResultPath(value any, path string, property *interfaces.Property, location *time.Location) error {
 	switch node := value.(type) {
 	case map[string]any:
 		if cell, exists := node[path]; exists {
-			formatted, err := formatTemporalResultValue(cell, fieldType, format, location)
+			formatted, err := FormatTemporalResultValue(cell, property, location)
 			if err != nil {
 				return err
 			}
@@ -87,14 +76,14 @@ func formatTemporalResultPath(value any, path, fieldType, format string, locatio
 		}
 		for split := strings.LastIndexByte(path, '.'); split > 0; split = strings.LastIndexByte(path[:split], '.') {
 			if child, exists := node[path[:split]]; exists {
-				if err := formatTemporalResultPath(child, path[split+1:], fieldType, format, location); err != nil {
+				if err := formatTemporalResultPath(child, path[split+1:], property, location); err != nil {
 					return err
 				}
 			}
 		}
 	case []any:
 		for _, item := range node {
-			if err := formatTemporalResultPath(item, path, fieldType, format, location); err != nil {
+			if err := formatTemporalResultPath(item, path, property, location); err != nil {
 				return err
 			}
 		}
@@ -102,15 +91,11 @@ func formatTemporalResultPath(value any, path, fieldType, format string, locatio
 	return nil
 }
 
-// FormatResultDatetime 按索引格式解码日期，转换到指定时区，并原地更新数组元素。
-func FormatResultDatetime(value any, format string, location *time.Location) (any, error) {
-	return formatTemporalResultValue(value, "", format, location)
-}
-
-func formatTemporalResultValue(value any, fieldType, format string, location *time.Location) (any, error) {
+// FormatTemporalResultValue 按字段类型和格式转换一个索引结果值。
+func FormatTemporalResultValue(value any, property *interfaces.Property, location *time.Location) (any, error) {
 	if items, ok := value.([]any); ok {
 		for i, item := range items {
-			formatted, err := formatTemporalResultValue(item, fieldType, format, location)
+			formatted, err := FormatTemporalResultValue(item, property, location)
 			if err != nil {
 				return nil, err
 			}
@@ -118,30 +103,37 @@ func formatTemporalResultValue(value any, fieldType, format string, location *ti
 		}
 		return value, nil
 	}
+	format, _ := property.Attributes["format"].(string)
+	fieldType := property.Type
 	instant, valid := ParseDateValue(value, format)
-	if text, ok := value.(string); ok {
-		if fieldType == interfaces.DataType_Date && (valid || format == EpochMillisFormat) {
-			if date, err := time.Parse(time.DateOnly, text); err == nil {
-				// 0.2.2 的历史纯日期仍按原日历日返回。
-				return common.OnlyDate{Time: date}, nil
-			}
+	if text, ok := value.(string); !valid && ok && format == epochMillisFormat {
+		if fieldType == interfaces.DataType_Date {
+			instant, valid = ParseDateValue(text, DateOnlyFormat)
 		}
-		if !valid && format == EpochMillisFormat {
+		if !valid {
 			instant, valid = ParseRFC3339DateTime(text)
 		}
+	}
+	if !valid && fieldType == interfaces.DataType_Date && format == DateOnlyFormat {
+		// 0.2.2 的默认 date mapping 优先解析日历值，再尝试毫秒时间戳。
+		instant, valid = ParseDateValue(value, defaultDateFormat)
 	}
 	if !valid {
 		return value, nil
 	}
 	if fieldType == interfaces.DataType_Date {
-		return DateInLocation(instant, location)
+		date, err := DateInLocation(instant, time.UTC)
+		if errors.Is(err, ErrDateYearOutOfRange) {
+			return value, nil
+		}
+		return date, err
 	}
 	formatted, err := common.DateTimeInLocation(instant, location, false)
 	if _, ok := errors.AsType[*interfaces.ServerTimeZoneError](err); ok {
 		return nil, err
 	}
 	if err == nil {
-		return common.MillisTime{Time: formatted}, nil
+		return formatted, nil
 	}
 	// 保留超出 RFC3339 可表示年份范围的源值。
 	return value, nil
@@ -154,7 +146,7 @@ func DateInLocation(instant time.Time, location *time.Location) (common.OnlyDate
 	}
 	local := instant.In(location)
 	if local.Year() < 1 || local.Year() > 9999 {
-		return common.OnlyDate{}, fmt.Errorf("date is outside the supported calendar year range")
+		return common.OnlyDate{}, ErrDateYearOutOfRange
 	}
 	return common.OnlyDate{Time: local}, nil
 }

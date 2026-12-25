@@ -385,8 +385,12 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			if test.connector == "oracle" {
 				resource = decimalWorkerTestResource("number", 0)
 				resource.SchemaDefinition = append(resource.SchemaDefinition,
-					&interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "number(18,-2)"},
-					&interfaces.Property{Name: "tax", Type: interfaces.DataType_Decimal, OriginalType: "number(12,2)"},
+					&interfaces.Property{Name: "amount", OriginalName: "AMOUNT", Type: interfaces.DataType_Decimal, OriginalType: "number(18,-2)"},
+					&interfaces.Property{Name: "tax", OriginalName: "TAX", Type: interfaces.DataType_Decimal, OriginalType: "number(12,2)"},
+				)
+				resource.SourceMetadata["columns"] = append(resource.SourceMetadata["columns"].([]interfaces.TableColumnMeta),
+					interfaces.TableColumnMeta{Name: "AMOUNT", NumPrecision: 18, NumScale: -2},
+					interfaces.TableColumnMeta{Name: "TAX", NumPrecision: 12, NumScale: 2},
 				)
 			}
 			sourceRow := func(id int64) map[string]any {
@@ -564,10 +568,14 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		cf := vmock.NewMockConnectorFactory(ctrl)
 		mfs := vmock.NewMockModelFactoryService(ctrl)
 		worker := &batchBuildWorker{lim: lim, cf: cf, mfs: mfs}
-		resource := &interfaces.Resource{LocalIndexName: "index", SourceMetadata: map[string]any{"columns": "invalid metadata"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+		resource := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryTable, LocalIndexName: "index",
+			SourceMetadata:   map[string]any{"columns": "invalid metadata"},
+			SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}},
+		}
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeFull, SyncedCount: 17}
 		err := worker.executeBuild(context.Background(), &interfaces.Catalog{ConnectorType: "mysql"}, resource, task)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "invalid stored source column metadata")
 		assert.Equal(t, "index", resource.LocalIndexName)
 		assert.Empty(t, task.SyncedMark)
 		assert.EqualValues(t, 17, task.SyncedCount)
@@ -578,7 +586,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		bts := vmock.NewMockBuildTaskService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
-		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(38,0)"}}}
+		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 38, "scale": 0}}}}
 		mark := `{"mode":"batch","cursor":[{"key":"id","value":8000}]}`
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeFull, SyncedMark: mark, SyncedCount: 8000,
 			IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"}}}}
@@ -661,7 +669,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		bts := vmock.NewMockBuildTaskService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
-		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}
 		mark := `{"mode":"batch","cursor":[{"key":"id","value":8000}]}`
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeIncremental, SyncedMark: mark, SyncedCount: 8000,
 			IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"}}}}
@@ -1554,7 +1562,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	lim.EXPECT().IndexDocuments(gomock.Any(), "current-index", gomock.Any()).Times(2).DoAndReturn(
 		func(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 			batchSizes = append(batchSizes, len(documents))
-			assert.Equal(t, sourceTime.UnixMilli(), documents[0].Document["ingested_at"])
+			assert.Equal(t, sourceTime.UTC().Format(time.RFC3339Nano), documents[0].Document["ingested_at"])
 			if nativeDecimalType != "" {
 				for _, document := range documents {
 					id, ok := document.Document["id"].(int64)
@@ -2214,7 +2222,7 @@ func testFullResourceBuild(t *testing.T) {
 						indexed = append(indexed, doc.Document["line"].(string))
 						if temporal {
 							indexedIDs = append(indexedIDs, doc.ID)
-							assert.Equal(t, int64(1786582800123), doc.Document["id"])
+							assert.Contains(t, []any{"2026-08-13T01:00:00.123456Z", "2026-08-13T01:00:00.123457Z"}, doc.Document["id"])
 						}
 						if tc.name == "unsigned integer key at max value" {
 							assert.Equal(t, uint64(math.MaxUint64), doc.Document["id"])

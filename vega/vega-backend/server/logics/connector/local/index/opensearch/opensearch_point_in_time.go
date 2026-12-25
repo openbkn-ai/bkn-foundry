@@ -24,15 +24,15 @@ import (
 var _ index.IndexSessionSnapshot = (*openSearchPointInTime)(nil)
 
 type openSearchPointInTime struct {
-	conn          *OpenSearchConnector
-	pitID         opensearchapi.PITID
-	indexName     string
-	keepAlive     string
-	query         map[string]any
-	res           *interfaces.Resource
-	outputFields  []string
-	rawFieldTypes map[string]string
-	dateFormats   map[string]string
+	conn           *OpenSearchConnector
+	pitID          opensearchapi.PITID
+	indexName      string
+	keepAlive      string
+	query          map[string]any
+	res            *interfaces.Resource
+	outputFields   []string
+	rawFieldTypes  map[string]string
+	dateProperties map[string]*interfaces.Property
 }
 
 func (c *OpenSearchConnector) OpenIndexRead(ctx context.Context, indexName string, resource *interfaces.Resource,
@@ -60,7 +60,7 @@ func (c *OpenSearchConnector) OpenIndexRead(ctx context.Context, indexName strin
 	if params != nil {
 		snapshot.outputFields = slices.Clone(params.OutputFields)
 	}
-	snapshot.dateFormats = IndexCalendarFormats(resource, snapshot.outputFields)
+	snapshot.dateProperties = IndexCalendarProperties(resource, snapshot.outputFields)
 	return snapshot.open(ctx, keepAlive)
 }
 
@@ -80,11 +80,11 @@ func (c *OpenSearchConnector) OpenRawIndexRead(ctx context.Context, resource *in
 		return nil, interfaces.NewConditionBuildError("DSL queries require a Resource source index")
 	}
 	snapshot := &openSearchPointInTime{
-		conn:          c,
-		indexName:     resource.SourceIdentifier,
-		query:         query,
-		rawFieldTypes: rawQueryFieldTypes(resource),
-		dateFormats:   IndexCalendarFormats(resource, nil),
+		conn:           c,
+		indexName:      resource.SourceIdentifier,
+		query:          query,
+		rawFieldTypes:  rawQueryFieldTypes(resource),
+		dateProperties: IndexCalendarProperties(resource, nil),
 	}
 	return snapshot.open(ctx, keepAlive)
 }
@@ -204,14 +204,14 @@ func (s *openSearchPointInTime) SearchPage(ctx context.Context, limit int, after
 		query["search_after"] = after
 	}
 	if s.rawFieldTypes != nil {
-		result, err := s.conn.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, s.dateFormats, true, nil)
+		result, err := s.conn.executeRawQuery(ctx, s.indexName, query, s.rawFieldTypes, s.dateProperties, true, nil)
 		if err != nil {
 			return nil, nil, err
 		}
 		page := &interfaces.QueryPage{Entries: result.Entries, Columns: result.Columns, TotalCount: result.TotalCount}
 		return page, result.SearchAfter, nil
 	}
-	result, err := s.conn.executeDocumentQuery(ctx, s.indexName, s.res, query, s.outputFields, s.dateFormats, true)
+	result, err := s.conn.executeDocumentQuery(ctx, s.indexName, s.res, query, s.outputFields, s.dateProperties, true)
 	if err != nil {
 		return nil, nil, err
 	}

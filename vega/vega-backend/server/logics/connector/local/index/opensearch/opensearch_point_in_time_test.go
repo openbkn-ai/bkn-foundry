@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
@@ -436,7 +435,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				if phase == "fixed date pages" {
 					for _, page := range []*interfaces.QueryPage{first, second} {
 						require.Len(t, page.Entries, 1)
-						value, ok := page.Entries[0]["created"].(common.MillisTime)
+						value, ok := page.Entries[0]["created"].(time.Time)
 						require.True(t, ok)
 						assert.Equal(t, 123456789, value.Nanosecond())
 					}
@@ -482,7 +481,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 			assert.NotContains(t, query, "fields")
 			if searches.Add(1) == 1 {
 				assert.NotContains(t, query, "search_after")
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30:00Z","day":2026,"default_day":2026},"sort":[110101199001152345]}]}}`)
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30:00Z","day":1704067200000,"default_day":2026},"sort":[110101199001152345]}]}}`)
 			} else {
 				assert.Equal(t, []any{json.Number("110101199001152345")}, query["search_after"])
 				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00Z","day":"2026-08-13","default_day":"2026-08-14"},"sort":[110101199001152346]}]}}`)
@@ -512,10 +511,11 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	session, err := connector.OpenRawIndexRead(t.Context(), resource,
 		map[string]any{"sort": []any{"id"}, "track_total_hits": true}, time.Minute)
 	require.NoError(t, err)
-	// 每页都使用打开会话时得到的类型。
+	// 每页都使用打开会话时得到的类型和时间格式。
 	property.Type = interfaces.DataType_String
 	created.Type = interfaces.DataType_String
 	day.Type = interfaces.DataType_String
+	day.Attributes["format"] = "yyyy/MM/dd"
 	delete(resource.SourceMetadata, "object_fields")
 	first, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
@@ -531,7 +531,7 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	encoded, err := json.Marshal(first.Entries)
 	require.NoError(t, err)
 	assert.JSONEq(t, `[{"payload":"{\"n\":1}","archived":"{\"n\":10}","public_payload":{"n":100},
-		"created":"2026-08-13T17:30:00+08:00","day":"1970-01-01","default_day":"1970-01-01"}]`, string(encoded))
+		"created":"2026-08-13T17:30:00+08:00","day":"2024-01-01","default_day":"2026-01-01"}]`, string(encoded))
 
 	second, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)

@@ -21,6 +21,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	osclient "github.com/opensearch-project/opensearch-go/v5"
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
@@ -491,14 +492,17 @@ func validateExactDistinctQuery(resource *interfaces.Resource, params *interface
 		if !scalar {
 			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", name)
 		}
+		// The distinct value itself must remain exact even when grouping by calendar interval.
+		calendarGroup := i > 0 && params.GroupBy[i-1].CalendarInterval != ""
 		var err error
 		switch resource.Category {
 		case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset,
 			interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView:
+			if property.OriginalType == index.DateNanosType && !calendarGroup {
+				return exactDateNanosDistinctError(name)
+			}
 			err = validateManagedExactDistinctField(name, property)
 		case interfaces.ResourceCategoryIndex:
-			// 首项是原值去重字段；分组字段可显式选择日历间隔。
-			calendarGroup := i > 0 && params.GroupBy[i-1].CalendarInterval != ""
 			err = validateIndexExactDistinctField(name, property, resource.SchemaDefinition, calendarGroup)
 		}
 		if err != nil {
@@ -520,8 +524,8 @@ func validateManagedExactDistinctField(field string, property *interfaces.Proper
 
 // validateIndexExactDistinctField 检查外部 index 的字段配置和父级结构。
 func validateIndexExactDistinctField(field string, property *interfaces.Property, schema []*interfaces.Property, calendarGroup bool) error {
-	if property.OriginalType == "date_nanos" && !calendarGroup {
-		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q: date_nanos aggregation uses millisecond precision; query the source or allow approximation", field)
+	if property.OriginalType == index.DateNanosType && !calendarGroup {
+		return exactDateNanosDistinctError(field)
 	}
 	if property.OriginalType == "alias" {
 		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", field)
@@ -549,4 +553,8 @@ func validateIndexExactDistinctField(field string, property *interfaces.Property
 		}
 	}
 	return nil
+}
+
+func exactDateNanosDistinctError(field string) error {
+	return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q: date_nanos aggregation uses millisecond precision; query the source or allow approximation", field)
 }

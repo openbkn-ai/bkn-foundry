@@ -177,22 +177,26 @@ func cancelBuildTaskForDeletedParent(ctx context.Context, bts interfaces.BuildTa
 }
 
 // createManagedLocalIndex creates a build-task local index through LocalIndexManager.
-func createManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string, buildTask *interfaces.BuildTask, resource *interfaces.Resource) error {
+func createManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
+	buildTask *interfaces.BuildTask, resource *interfaces.Resource) ([]*interfaces.Property, error) {
 	schema, err := buildLocalIndexSchema(buildTask, resource)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	exist, err := lim.CheckIndexExist(ctx, indexName)
 	if err != nil {
-		return fmt.Errorf("check local index exist failed: %w", err)
+		return nil, fmt.Errorf("check local index exist failed: %w", err)
 	}
 	if exist {
-		return nil
+		return schema, nil
 	}
-	return lim.CreateIndex(ctx, indexName, schema, map[string]string{
+	if err := lim.CreateIndex(ctx, indexName, schema, map[string]string{
 		"resource_id":   resource.ID,
 		"build_task_id": buildTask.ID,
-	}, true)
+	}, true); err != nil {
+		return nil, err
+	}
+	return schema, nil
 }
 
 func recreateManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
@@ -231,6 +235,21 @@ func requireManagedLocalIndex(ctx context.Context, lim interfaces.LocalIndexMana
 }
 
 func buildLocalIndexSchema(buildTask *interfaces.BuildTask, resource *interfaces.Resource) ([]*interfaces.Property, error) {
+	buildResource, err := buildIndexResource(buildTask, resource)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := local_index.PrepareIndexSchema(buildResource)
+	if err != nil {
+		return nil, err
+	}
+	if err := local_index.ValidateIndexDecimalPrecision(schema); err != nil {
+		return nil, err
+	}
+	return schema, nil
+}
+
+func buildIndexResource(buildTask *interfaces.BuildTask, resource *interfaces.Resource) (*interfaces.Resource, error) {
 	var schema []*interfaces.Property
 	if resource.SchemaDefinition != nil {
 		schemaDefinition, ok := deepcopy.Copy(resource.SchemaDefinition).([]*interfaces.Property)
@@ -260,11 +279,9 @@ func buildLocalIndexSchema(buildTask *interfaces.BuildTask, resource *interfaces
 	if err := validateTaskEmbeddingFeatures(schema, buildTask); err != nil {
 		return nil, err
 	}
-	columns, err := local_index.TableColumnMetadata(resource)
-	if err != nil {
-		return nil, err
-	}
-	return local_index.DecimalIndexSchema(buildIndexableSchema(schema), columns)
+	buildResource := *resource
+	buildResource.SchemaDefinition = buildIndexableSchema(schema)
+	return &buildResource, nil
 }
 
 func buildIndexableSchema(schema []*interfaces.Property) []*interfaces.Property {
@@ -453,6 +470,8 @@ func buildTemporalFields(schema []*interfaces.Property) []*interfaces.Property {
 	return fields
 }
 
+var errPermanentIndexWrite = errors.New("permanent index write failure")
+
 // indexBuildDocuments 原地编码传入文档的指定时间字段，整批编码成功后才提交写入。
 // 调用方须先提取文档 ID 和游标值，并在全部写入成功后推进 checkpoint。
 func indexBuildDocuments(ctx context.Context, lim interfaces.LocalIndexManager, indexName string,
@@ -460,7 +479,7 @@ func indexBuildDocuments(ctx context.Context, lim interfaces.LocalIndexManager, 
 	writes := make([]interfaces.DocumentWrite, 0, len(documents))
 	for id, document := range documents {
 		for _, field := range temporalFields {
-			if err := local_index.EncodeDocumentTemporalField(document, field.Name, field.Type); err != nil {
+			if err := local_index.EncodeDocumentTemporalField(document, field); err != nil {
 				return fmt.Errorf("encode index document %q field %q: %w", id, field.Name, err)
 			}
 		}
@@ -475,7 +494,11 @@ func indexBuildDocuments(ctx context.Context, lim interfaces.LocalIndexManager, 
 	}
 	for i, result := range results {
 		if result.ID != writes[i].ID || result.Status < 200 || result.Status >= 300 {
-			return fmt.Errorf("index document %q failed with status %d", writes[i].ID, result.Status)
+			err := fmt.Errorf("index document %q failed with status %d", writes[i].ID, result.Status)
+			if result.ID == writes[i].ID && result.Status >= 300 && !result.Retryable {
+				return fmt.Errorf("%w: %w", errPermanentIndexWrite, err)
+			}
+			return err
 		}
 	}
 	return nil

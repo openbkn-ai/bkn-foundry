@@ -22,7 +22,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 )
 
 const (
@@ -471,10 +470,6 @@ func (c *OpenSearchConnector) IndexDocuments(ctx context.Context, indexName stri
 // writeDocuments 共用编码、拆批及响应处理；创建允许自动 ID，并保留失败即停止语义。
 func (c *OpenSearchConnector) writeDocuments(ctx context.Context, indexName string,
 	documents []interfaces.DocumentWrite, create bool) ([]interfaces.DocumentWriteResult, error) {
-	if err := c.validateEpochMillisMappings(ctx, indexName, documents); err != nil {
-		return nil, err
-	}
-
 	results := make([]interfaces.DocumentWriteResult, len(documents))
 	encoded := make([][]byte, len(documents))
 	validCount := 0
@@ -531,48 +526,6 @@ func (c *OpenSearchConnector) writeDocuments(ctx context.Context, indexName stri
 		start = end
 	}
 	return results, nil
-}
-
-func (c *OpenSearchConnector) validateEpochMillisMappings(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) error {
-	fields := make(map[string]struct{})
-	for _, document := range documents {
-		collectYearLikeEpochFields(document.Document, "", fields)
-	}
-	if len(fields) == 0 {
-		return nil
-	}
-	if err := c.Connect(ctx); err != nil {
-		return err
-	}
-	meta := &interfaces.IndexMeta{Name: indexName}
-	if err := c.fetchMappings(ctx, meta); err != nil {
-		return err
-	}
-	for field := range fields {
-		if meta.Mapping[field].Attributes["format"] != index.EpochMillisFormat {
-			return fmt.Errorf("date field %q requires an explicit epoch_millis mapping for this timestamp", field)
-		}
-	}
-	return nil
-}
-
-func collectYearLikeEpochFields(value any, field string, fields map[string]struct{}) {
-	switch value := value.(type) {
-	case index.YearLikeEpochMillis:
-		fields[field] = struct{}{}
-	case map[string]any:
-		for key, child := range value {
-			path := key
-			if field != "" {
-				path = field + "." + key
-			}
-			collectYearLikeEpochFields(child, path, fields)
-		}
-	case []any:
-		for _, child := range value {
-			collectYearLikeEpochFields(child, field, fields)
-		}
-	}
 }
 
 // indexDocumentsChunk 保留既有 413 / rejected_execution_exception 的单次拆批恢复。

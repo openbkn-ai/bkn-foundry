@@ -158,13 +158,17 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			{"quarter", "2026-10-01 00:00:00", "2026-Q4"},
 			{"year", "2026-01-01 00:00:00", "2026"},
 		}
-		keyValues := make(map[string]int64, len(buckets))
+		keyValues := make(map[string]any, len(buckets))
 		want := make(map[string]any, len(buckets))
 		groups := make([]*interfaces.GroupByItem, 0, len(buckets))
 		for i, bucket := range buckets {
 			start, err := time.ParseInLocation(time.DateTime, bucket.start, location)
 			require.NoError(t, err)
-			keyValues[strconv.Itoa(i)] = start.UnixMilli()
+			if i == 0 {
+				keyValues[strconv.Itoa(i)] = start.UTC().Format(time.RFC3339Nano)
+			} else {
+				keyValues[strconv.Itoa(i)] = start.UnixMilli()
+			}
 			want[bucket.interval] = bucket.label
 			groups = append(groups, &interfaces.GroupByItem{
 				Property: "created_at", ResultAlias: bucket.interval, CalendarInterval: bucket.interval,
@@ -193,8 +197,6 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		if !testutil.RunInTimeZone(t, zone) {
 			return
 		}
-		location, err := time.LoadLocation(zone)
-		require.NoError(t, err)
 		for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryTable} {
 			for _, tc := range []struct {
 				interval string
@@ -211,10 +213,10 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 				{"year", "2026-01-01", "2026"},
 			} {
 				t.Run(category+" "+tc.interval, func(t *testing.T) {
-					bucket, err := time.ParseInLocation(time.DateOnly, tc.start, location)
+					bucket, err := time.Parse(time.DateOnly, tc.start)
 					require.NoError(t, err)
 					key := fmt.Sprintf(`{"0":%d}`, bucket.UnixMilli())
-					buckets := fmt.Sprintf(`[{"key":%s,"doc_count":1,"__vega_metric":{"value":1767254400000}}]`, key)
+					buckets := fmt.Sprintf(`[{"key":%s,"doc_count":1,"__vega_metric":{"value":1767225600000}}]`, key)
 					conn, _, _ := groupedQueryConnector(t, []string{groupedPage(buckets, key), groupedPage(`[]`, "")}, func(body map[string]any) {
 						group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
 						composite := group["composite"].(map[string]any)
@@ -226,7 +228,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 							assert.Equal(t, map[string]any{"field": "day", "missing_bucket": true}, source["terms"])
 							return
 						}
-						assert.Equal(t, map[string]any{"field": "day", "calendar_interval": tc.interval, "missing_bucket": true, "time_zone": zone}, source["date_histogram"])
+						assert.Equal(t, map[string]any{"field": "day", "calendar_interval": tc.interval, "missing_bucket": true}, source["date_histogram"])
 					})
 					resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
 						{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
@@ -250,6 +252,27 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 				})
 			}
 		}
+	})
+
+	t.Run("keeps out-of-range dates alongside ordinary date groups and metrics", func(t *testing.T) {
+		buckets := `[
+			{"key":{"0":1767225600000},"doc_count":1,"__vega_metric":{"value":1767225600000}},
+			{"key":{"0":253402300800000},"doc_count":1,"__vega_metric":{"value":253402300800000}}
+		]`
+		conn, _, _ := groupedQueryConnector(t, []string{groupedPage(buckets, `{"0":253402300800000}`), groupedPage(`[]`, "")}, nil)
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+		}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy:     []*interfaces.GroupByItem{{Property: "day", ResultAlias: "bucket"}},
+			Aggregation: &interfaces.Aggregation{Property: "day", Aggr: "min", Alias: "first"},
+		}
+
+		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+		require.NoError(t, err)
+		raw, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"bucket":"2026-01-01","first":"2026-01-01"},{"bucket":253402300800000,"first":253402300800000}]`, string(raw))
 	})
 
 	t.Run("implicit count sorts NULL groups before applying offset and limit", func(t *testing.T) {

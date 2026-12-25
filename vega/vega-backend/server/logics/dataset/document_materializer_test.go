@@ -27,7 +27,7 @@ import (
 )
 
 func TestPrepareDocument(t *testing.T) {
-	t.Run("writes dates in the deployment timezone even without a saved format", func(t *testing.T) {
+	t.Run("writes date strings without using the deployment timezone", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
@@ -45,8 +45,8 @@ func TestPrepareDocument(t *testing.T) {
 		encoded, err := jsoncodec.Marshal(document)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{
-			"day":[1709136000000,null],
-			"site.metrics":[null,{"day":1791907200000},{"label":"missing date"}],
+			"day":["2024-02-29",null],
+			"site.metrics":[null,{"day":"2026-10-14"},{"label":"missing date"}],
 			"extra":"not a declared date"
 		}`, string(encoded))
 		assert.Equal(t, []any{"2024-02-29", nil}, valid["day"])
@@ -77,7 +77,7 @@ func TestPrepareDocument(t *testing.T) {
 		}
 	})
 
-	t.Run("datetime fields use milliseconds without mutating input", func(t *testing.T) {
+	t.Run("datetime fields use UTC strings without mutating input", func(t *testing.T) {
 		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
 			{Name: "created_at", Type: interfaces.DataType_Datetime},
 			{Name: "recorded_at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "epoch_millis"}},
@@ -101,18 +101,37 @@ func TestPrepareDocument(t *testing.T) {
 		encoded, err := jsoncodec.Marshal(document)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{
-			"created_at":1793769255123,
-			"recorded_at":1704067200000,
-			"observed_at":[1704067200120,1704085200456,null,1704067200000],
-			"site.metrics.at":1704067200123,
-			"site.metrics":[{"at":1704067200987,"label":"2024-01-01T00:00:01Z"},{"value":42}],
-			"site":{"metrics":{"at":1704067200456}},
+			"created_at":"2026-11-04T05:14:15.123456Z",
+			"recorded_at":"2024-01-01T00:00:00Z",
+			"observed_at":["2024-01-01T00:00:00.12Z","2024-01-01T05:00:00.456789Z",null,"2024-01-01T00:00:00Z"],
+			"site.metrics.at":"2024-01-01T00:00:00.123456Z",
+			"site.metrics":[{"at":"2024-01-01T00:00:00.987654Z","label":"2024-01-01T00:00:01Z"},{"value":42}],
+			"site":{"metrics":{"at":"2024-01-01T00:00:00.456789Z"}},
 			"label":"2024-01-01T00:00:00Z"
 		}`, string(encoded))
 		assert.Equal(t, "2026-11-04T13:14:15.123456+08:00", original["created_at"])
 		assert.Equal(t, "2024-01-01T00:00:00Z", original["recorded_at"])
 		assert.Equal(t, "2024-01-01T00:00:00.120000Z", observed[0])
 		assert.Equal(t, "2024-01-01T00:00:00.987654Z", measurements[0].(map[string]any)["at"])
+	})
+
+	t.Run("checks the declared nanosecond field range before indexing", func(t *testing.T) {
+		resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{
+			{Name: "at", Type: interfaces.DataType_Timestamp, Attributes: map[string]any{
+				"datetime_precision": json.Number("9"), "format": "strict_date_optional_time_nanos",
+			}},
+		}}
+		for _, value := range []string{"1969-12-31T23:59:59.999999999Z", "2262-04-11T23:47:16.854775808Z"} {
+			_, _, err := prepareDocument(t.Context(), resource, map[string]any{"at": value})
+			var httpErr *httperrors.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Equal(t, "at", httpErr.Metadata["FieldName"])
+			assert.Contains(t, httpErr.ErrorDetails, "outside the OpenSearch date_nanos range")
+		}
+		document, _, err := prepareDocument(t.Context(), resource, map[string]any{"at": "2026-11-04T13:14:15.123456789+08:00"})
+		require.NoError(t, err)
+		assert.Equal(t, "2026-11-04T05:14:15.123456789Z", document["at"])
 	})
 
 	t.Run("rejects invalid datetime values before indexing", func(t *testing.T) {
