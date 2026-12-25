@@ -209,6 +209,9 @@ func declaredType(plan *Plan, schema *Schema, value PlanExpression) string {
 		if stringFunctions[node.Name] {
 			return dtype.DATATYPE_STRING
 		}
+		if dateParts[node.Name] != "" {
+			return dtype.DATATYPE_INTEGER
+		}
 		return number(node.Arguments...)
 	case PlanCase, PlanCoalesce:
 		// The planner made sure the results are all numbers or all something

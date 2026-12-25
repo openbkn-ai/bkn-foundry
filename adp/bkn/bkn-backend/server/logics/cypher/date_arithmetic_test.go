@@ -809,6 +809,35 @@ func TestDateArithmeticAfterWith(t *testing.T) {
 	}
 }
 
+// A part of a date is an integer in the clauses after its WITH as well, where %
+// asks for one.
+func TestDatePartAfterWithIsAnInteger(t *testing.T) {
+	for _, tc := range []struct{ query, sql string }{
+		{"MATCH (s:Shipment) WITH s.ordered.year AS part, count(*) AS n RETURN part % 4 AS k, sum(n) AS total", "w.`part` % 4 AS `k`"},
+		{"MATCH (s:Shipment) WITH s.ordered.month AS part, count(*) AS n RETURN part % 3 AS k, sum(n) AS total", "w.`part` % 3 AS `k`"},
+		{"MATCH (s:Shipment) WITH s.delivered.day AS part, count(*) AS n RETURN part % 7 AS k, sum(n) AS total", "w.`part` % 7 AS `k`"},
+		{"MATCH (s:Shipment) WITH s.due AS due, max(s.ordered).year AS part RETURN part % 4 AS k, count(due) AS total", "w.`part` % 4 AS `k`"},
+		{"MATCH (s:Shipment) WITH s.ordered.year AS y, count(*) AS n WITH y - 1 AS part, n RETURN part % 2 AS k, sum(n) AS total", "(w.`y` - 1) % 2 AS `k`"},
+	} {
+		plan, schema, err := compileShipment(t, tc.query, nil, fixedNow)
+		if err != nil {
+			t.Errorf("%s: %v", tc.query, err)
+			continue
+		}
+		if got := columnType(plan, schema, plan.Select[0]); got != "integer" {
+			t.Errorf("%s\n k is %s, want integer", tc.query, got)
+		}
+		sql, err := Generate(plan, GenerateOptions{})
+		if err != nil {
+			t.Errorf("%s: %v", tc.query, err)
+			continue
+		}
+		if !strings.Contains(sql, tc.sql) {
+			t.Errorf("%s\n SQL lacks %s:\n%s", tc.query, tc.sql, sql)
+		}
+	}
+}
+
 // A constant is not a column: date() cannot be returned on its own, and the
 // refusal names it rather than showing an empty string.
 func TestCurrentDateAloneIsNotReturned(t *testing.T) {
