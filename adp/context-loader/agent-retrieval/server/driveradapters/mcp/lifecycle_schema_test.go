@@ -93,49 +93,47 @@ func TestBusinessToolSchemasRequireManagedBKNContext(t *testing.T) {
 	}
 }
 
-func TestModuleOpenAPIOffersOptionalManagedBKNContext(t *testing.T) {
-	documents := map[string]string{
-		"api_private/kn_search.yaml":                   "KnSearchCompatRequest",
-		"api_private/search_schema.yaml":               "SearchSchemaRequest",
-		"api_private/get_action_info.yaml":             "ActionRecallRequest",
-		"api_private/get_logic_properties_values.yaml": "ResolveLogicPropertiesRequest",
-		"api_private/query_object_instance.yaml":       "ObjectQueryRequest",
-		"api_private/query_instance_subgraph.yaml":     "SubGraphQueryBaseOnTypePath",
+func TestAPIReferenceOffersOptionalManagedBKNContext(t *testing.T) {
+	type openAPISchema struct {
+		Required   []string                  `yaml:"required"`
+		Properties map[string]map[string]any `yaml:"properties"`
 	}
-	for relativePath, requestSchema := range documents {
-		t.Run(relativePath, func(t *testing.T) {
-			path := filepath.Join("../../../docs/apis", relativePath)
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read module OpenAPI: %v", err)
-			}
-			var document struct {
-				Components struct {
-					Schemas map[string]struct {
-						Required   []string                  `yaml:"required"`
-						Properties map[string]map[string]any `yaml:"properties"`
-					} `yaml:"schemas"`
-				} `yaml:"components"`
-			}
-			if err := yaml.Unmarshal(raw, &document); err != nil {
-				t.Fatalf("decode module OpenAPI: %v", err)
-			}
-			contextSchema, ok := document.Components.Schemas["BKNContext"]
-			if !ok || !sameStringSet(
-				contextSchema.Required,
-				[]string{"conversation_id", "interaction_id"},
-			) {
-				t.Fatalf("BKNContext contract is missing or incomplete: %#v", contextSchema)
-			}
-			if _, ok := contextSchema.Properties["business_refs"]; !ok {
-				t.Fatalf("BKNContext must document optional business_refs: %#v", contextSchema)
-			}
-			request, ok := document.Components.Schemas[requestSchema]
+	readSchemas := func(t *testing.T, path string) map[string]openAPISchema {
+		t.Helper()
+		var document struct {
+			Components struct {
+				Schemas map[string]openAPISchema `yaml:"schemas"`
+			} `yaml:"components"`
+		}
+		if err := yaml.Unmarshal([]byte(readRepoFile(t, path)), &document); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return document.Components.Schemas
+	}
+
+	contextSchema := readSchemas(t, "docs/api/_shared/common.yaml")["BKNContext"]
+	if !sameStringSet(contextSchema.Required, []string{"conversation_id", "interaction_id"}) {
+		t.Fatalf("BKNContext contract is missing or incomplete: %#v", contextSchema)
+	}
+	if _, ok := contextSchema.Properties["business_refs"]; !ok {
+		t.Fatalf("BKNContext must document optional business_refs: %#v", contextSchema)
+	}
+
+	requests := map[string]string{
+		"KnSearchCompatRequest":         "schema-search.yaml",
+		"SearchSchemaRequest":           "schema-search.yaml",
+		"ResolveLogicPropertiesRequest": "logic-property.yaml",
+		"QueryObjectInstanceRequest":    "object-instance.yaml",
+		"SubGraphQueryBaseOnTypePath":   "instance-subgraph.yaml",
+	}
+	for requestSchema, file := range requests {
+		t.Run(requestSchema, func(t *testing.T) {
+			request, ok := readSchemas(t, "docs/api/context-loader/"+file)[requestSchema]
 			if !ok || containsString(request.Required, "bkn_context") {
 				t.Fatalf("%s must offer optional bkn_context: %#v", requestSchema, request)
 			}
 			property, ok := request.Properties["bkn_context"]
-			if !ok || property["$ref"] != "#/components/schemas/BKNContext" {
+			if !ok || property["$ref"] != "../_shared/common.yaml#/components/schemas/BKNContext" {
 				t.Fatalf("%s must reference BKNContext: %#v", requestSchema, property)
 			}
 		})
