@@ -141,9 +141,11 @@ func looksForConcepts(req mcp.CallToolRequest) bool {
 		return scope["include_object_types"] != false || scope["include_relation_types"] != false
 	case toolKeyGetObjectTypes, toolKeyGetRelationTypes:
 		ids, _ := arguments["ids"].([]any)
-		objectTypeIDs, _ := arguments["object_type_ids"].([]any)
+		if req.Params.Name == toolKeyGetRelationTypes && len(ids) == 0 {
+			ids, _ = arguments["object_type_ids"].([]any)
+		}
 		branch := strings.TrimSpace(req.GetString("branch", ""))
-		return len(ids) == 0 && len(objectTypeIDs) == 0 && (branch == "" || branch == "main")
+		return len(ids) == 0 && (branch == "" || branch == "main")
 	}
 	return false
 }

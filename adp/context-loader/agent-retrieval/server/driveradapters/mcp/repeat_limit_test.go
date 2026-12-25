@@ -108,8 +108,9 @@ func TestListingsTheShellAsksForAreNotLimited(t *testing.T) {
 			}
 		}
 	}
+	// get_object_types has no object_type_ids and ignores it: it still lists main.
 	for n := 1; n <= maxSearches; n++ {
-		h.call(toolKeyGetObjectTypes, "int-2", map[string]any{"branch": "main", "offset": n * 50})
+		h.call(toolKeyGetObjectTypes, "int-2", map[string]any{"branch": "main", "offset": n * 50, "object_type_ids": []any{"ot-po"}})
 	}
 	if !h.call(toolKeyGetObjectTypes, "int-2", map[string]any{"branch": "main"}).IsError {
 		t.Fatal("listing main by page is a search and stays limited")
