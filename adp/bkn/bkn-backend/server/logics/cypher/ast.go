@@ -59,52 +59,47 @@ type Query struct {
 	GroupKeys []GroupKey
 	Having    Predicate
 
-	// Totals aggregate the groups a WITH made rather than the rows it
-	// grouped, as in
-	//
-	//	WITH m.code AS code, count(*) AS n WHERE n > 2 RETURN count(*) AS codes
-	//
-	// When they are set, Return is what each group yields -- the values the
-	// totals read, named as the WITH named them -- and the totals are what
-	// the query returns, computed over those rows.
-	Totals []Total
-
 	// Intersection, when set, is the whole query: two lists, each collected
 	// by a stage of its own, and the sizes RETURN asks of them. The other
 	// fields are then empty; see analyzeIntersection.
 	Intersection *Intersection
 
-	// Carried, when set, is a first stage whose WITH passes nodes on to the
-	// MATCH that follows; see analyzeCarried.
+	// Carried, when set, is an earlier stage whose rows this query reads: those
+	// a WITH passed on to a MATCH, which join the pattern, or, when the query
+	// has no pattern of its own, those it aggregates, filters or sorts again.
 	Carried *CarriedStage
 	// Union, when set, is the whole query: queries of their own whose rows
 	// are put together. Every other field is then empty; see Analyze.
 	Union *Union
 }
 
-// CarriedStage is the stage before a WITH that passes nodes on, as in
+// CarriedStage is an earlier stage of a query, as in
 //
 //	MATCH (p)<-[:R]-(g) WITH p, count(g) AS total
 //	MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total
 //
 // Stage is that stage with its WITH folded in: grouped as the WITH grouped,
-// filtered by its WHERE, and returning the values it named (Values, in
-// order). Nodes are the nodes it passes on, which the outer pattern reuses
-// and joins on by primary key.
+// filtered by its WHERE, and returning the values it named. The query after it
+// reads each as a property without a variable; see PropertyRef.
 type CarriedStage struct {
-	Stage  *Query
-	Nodes  []string
-	Values []string
+	Stage *Query
+	// Nodes are the passed-on nodes whose identity the query after the stage
+	// needs: to join them to its pattern, to group by them or to count them.
+	// The stage returns the primary key of each.
+	Nodes []CarriedNode
+	// passed maps the name of every node the WITH passed on to the node of the
+	// stage it is, and columns the properties of those nodes the stage returns
+	// for the query after it, by column name.
+	passed  map[string]NodeRef
+	columns map[string]string
 }
 
-// CarriedValue is a value a carried stage named, read after it, as total
-// above.
-type CarriedValue struct {
+// CarriedNode is a node a WITH passed on: the name it passed it on under, and
+// the node of the stage before it.
+type CarriedNode struct {
 	Name string
-	Pos  Position
+	Node NodeRef
 }
-
-func (v CarriedValue) expressionPosition() Position { return v.Pos }
 
 // Intersection compares two lists of values, each collected by a stage:
 //
@@ -129,23 +124,13 @@ type IntersectionItem struct {
 	Pos    Position
 }
 
-// Total is one aggregate over a WITH's groups. Of names the WITH's value it
-// aggregates, and is empty for count(*), which counts the groups.
-type Total struct {
-	Function string
-	Name     string
-	Distinct bool
-	Of       string
-	Alias    string
-	Pos      Position
-}
-
-// GroupKey is one thing a WITH grouped by: a property, or a node, which groups
-// by the object it is.
+// GroupKey is one thing a WITH grouped by: a property, a node, which groups by
+// the object it is, or a computed value.
 type GroupKey struct {
-	Property *PropertyRef
-	Node     string
-	Pos      Position
+	Property   *PropertyRef
+	Node       string
+	Expression Expression
+	Pos        Position
 }
 
 // Pattern is what one MATCH describes: the nodes it names and the
@@ -206,14 +191,23 @@ type EdgeRef struct {
 	Pos    Position
 }
 
-// PropertyRef is a variable.property reference.
+// PropertyRef is a variable.property reference. Without a variable it is a value
+// an earlier stage passed on, by the name of the column that stage returns; it
+// is then read, compared and grouped by like any other property.
 type PropertyRef struct {
 	Variable string
 	Property string
 	Pos      Position
 }
 
-func (p PropertyRef) String() string { return p.Variable + "." + p.Property }
+func (p PropertyRef) carried() bool { return p.Variable == "" }
+
+func (p PropertyRef) String() string {
+	if p.carried() {
+		return p.Property
+	}
+	return p.Variable + "." + p.Property
+}
 
 // Predicate is one node of a WHERE expression. The shapes below are the whole
 // set: anything else the grammar allows is refused while reading the query, so
@@ -314,6 +308,17 @@ type StringMatch struct {
 
 func (s StringMatch) predicatePosition() Position { return s.Pos }
 
+// ExpressionStringMatch is a StringMatch over toUpper, toLower or toString
+// instead of a bare property, as in toLower(o.region) CONTAINS 'east'.
+type ExpressionStringMatch struct {
+	Left     Expression
+	Operator StringMatchOperator
+	Value    Operand
+	Pos      Position
+}
+
+func (s ExpressionStringMatch) predicatePosition() Position { return s.Pos }
+
 // StringMatchOperator names one of the three string predicates.
 type StringMatchOperator string
 
@@ -347,12 +352,18 @@ type Literal struct {
 	// date('2026-08-13'). The value stays the text it was written as, and is
 	// compared only with a date or time property.
 	Temporal string
-	Pos      Position
+	// Now is set for date() and datetime() with no argument: the start of the
+	// query, which the planner writes into String when it knows the clock.
+	Now bool
+	Pos Position
 }
 
 func (l Literal) describe() string {
 	switch l.Kind {
 	case LiteralString:
+		if l.Now {
+			return l.Temporal + "()"
+		}
 		return fmt.Sprintf("string %q", l.String)
 	case LiteralInteger:
 		return fmt.Sprintf("integer %d", l.Integer)

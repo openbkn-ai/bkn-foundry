@@ -44,8 +44,18 @@ func TestCarriedStageGenerates(t *testing.T) {
 				"MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount > 10 RETURN c.name AS name, o2.id AS id",
 			want: "SELECT t1.`f_name` AS `name`, t0.`f_id` AS `id` FROM {{res_order}} t0 " +
 				"JOIN {{res_customer}} t1 ON t0.`f_cust` = t1.`f_code` AND t0.`f_region` = t1.`f_region` " +
-				"JOIN (" + stage + " HAVING COUNT(t0.`f_id`) > 2) w ON t1.`f_code` = w.`_key_0_0` AND t1.`f_region` = w.`_key_0_1` " +
+				"JOIN (" + strings.Replace(stage, "COUNT(t0.`f_id`) AS `total`, ", "", 1) + " HAVING COUNT(t0.`f_id`) > 2) w ON t1.`f_code` = w.`_key_0_0` AND t1.`f_region` = w.`_key_0_1` " +
 				"WHERE t0.`f_amount` > 10 LIMIT 1000",
+		},
+		{
+			name: "an OPTIONAL MATCH keeps every row the WITH passed on",
+			query: "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total " +
+				"OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount > 10 " +
+				"RETURN c.name AS name, total, count(o2) AS large",
+			want: "SELECT t0.`f_name` AS `name`, w.`total` AS `total`, COUNT(t1.`f_id`) AS `large` FROM {{res_customer}} t0 " +
+				"JOIN (" + stage + ") w ON t0.`f_code` = w.`_key_0_0` AND t0.`f_region` = w.`_key_0_1` " +
+				"LEFT JOIN {{res_order}} t1 ON t1.`f_cust` = t0.`f_code` AND t1.`f_region` = t0.`f_region` AND t1.`f_amount` > 10 " +
+				"GROUP BY t0.`f_name`, w.`total` LIMIT 1000",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,23 +92,27 @@ func TestCarriedStageRefuses(t *testing.T) {
 		want  string
 	}{
 		{stage + "MATCH (i:Item) RETURN count(i) AS n", "a node a WITH passes on and the next MATCH leaves out"},
-		{stage + "OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "OPTIONAL MATCH"},
-		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount = total RETURN count(*) AS n",
-			"a carried value in the next MATCH's conditions"},
+		{"MATCH (c:Customer) OPTIONAL MATCH (o:Order)-[:PLACED_BY]->(c) WITH o, count(*) AS n " +
+			"OPTIONAL MATCH (i:Item)-[:BELONGS_TO]->(o) RETURN n, i.id AS id", "passes on a node that may be missing"},
+		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH o, c, count(*) AS n " +
+			"MATCH (i:Item)-[:BELONGS_TO]->(o) OPTIONAL MATCH (o)-[:PLACED_BY]->(c) RETURN n", "an OPTIONAL MATCH that introduces no node"},
+		{stage + "WITH total OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c:Customer) RETURN total", "an OPTIONAL MATCH right after a WITH"},
+		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount IN total RETURN count(*) AS n", "IN over a single value"},
+		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.region = total RETURN count(*) AS n",
+			"the two are never equal or ordered"},
+		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last MATCH (o2:Order) WHERE o2.region = last RETURN r",
+			"the two are never equal or ordered"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n SKIP 1 MATCH (c:Customer) WHERE c.region = r RETURN c.name",
+			"SKIP without LIMIT on WITH"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n OPTIONAL MATCH (c:Customer)<-[:PLACED_BY]-(x:Order) RETURN r",
+			"an OPTIONAL MATCH right after a WITH"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c:Order) RETURN count(*) AS n", "one variable with two labels"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c AS k, count(o) AS total MATCH (o2:Order)-[:PLACED_BY]->(k) RETURN total",
-			"renaming a node a WITH passes on"},
 		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, collect(o.id) AS ids MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN size(ids) AS n",
-			"a collected list passed on with nodes"},
-		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WITH c, total RETURN total", "a WITH after the MATCH that follows a WITH"},
+			"a collected list passed on beside other values"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN c.name AS name, count(o2) * 1.0 / total AS share",
 			"return total as a column of its own"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN c.name AS name, count(o2) AS n ORDER BY total DESC",
-			"add total to RETURN"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH DISTINCT c MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n",
-			"aggregate in the WITH instead"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total ORDER BY total DESC LIMIT 3 " +
-			"MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "filter them with the WITH's WHERE instead"},
+			"total is not returned"},
 		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total ORDER BY total DESC " +
 			"MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "sort in RETURN instead"},
 	} {
@@ -174,5 +188,108 @@ func TestCarriedStageProxyBindingsCoverTheStage(t *testing.T) {
 	}
 	if !slices.Contains(objectTypes, "ot_item") {
 		t.Errorf("proxy bindings = %v, want the stage's object type", objectTypes)
+	}
+}
+
+// A WITH that aggregates and passes only values on becomes a derived table
+// too. No key ties it to the next MATCH; the conditions there do.
+func TestCarriedValuesGenerate(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{
+			name:  "one total, compared with each row",
+			query: "MATCH (o:Order) WITH avg(o.amount) AS mean MATCH (o2:Order) WHERE o2.amount > mean RETURN o2.id AS id, mean",
+			want: "SELECT t0.`f_id` AS `id`, w.`mean` AS `mean` FROM {{res_order}} t0 " +
+				"CROSS JOIN (SELECT AVG(t0.`f_amount`) AS `mean` FROM {{res_order}} t0) w WHERE t0.`f_amount` > w.`mean`",
+		},
+		{
+			name: "totals per value, read beside the objects that share it",
+			query: "MATCH (o:Order) WITH o.region AS r, sum(o.amount) AS total WHERE total > 60 " +
+				"MATCH (c:Customer) WHERE c.region = r RETURN c.name AS name, total",
+			want: "SELECT t0.`f_name` AS `name`, w.`total` AS `total` FROM {{res_customer}} t0 " +
+				"CROSS JOIN (SELECT t0.`f_region` AS `r`, SUM(t0.`f_amount`) AS `total` FROM {{res_order}} t0 " +
+				"GROUP BY t0.`f_region` HAVING SUM(t0.`f_amount`) > 60) w WHERE t0.`f_region` = w.`r`",
+		},
+		{
+			name: "a value compared with in the condition of an OPTIONAL MATCH",
+			query: "MATCH (o:Order) WITH avg(o.amount) AS mean MATCH (c:Customer) " +
+				"OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount > mean RETURN c.name AS name, count(o2) AS n",
+			want: "SELECT t0.`f_name` AS `name`, COUNT(t1.`f_id`) AS `n` FROM {{res_customer}} t0 " +
+				"CROSS JOIN (SELECT AVG(t0.`f_amount`) AS `mean` FROM {{res_order}} t0) w " +
+				"LEFT JOIN {{res_order}} t1 ON t1.`f_cust` = t0.`f_code` AND t1.`f_region` = t0.`f_region` " +
+				"AND t1.`f_amount` > w.`mean` GROUP BY t0.`f_name`",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql, err := compileWithClause(t, tc.query)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.query, err)
+			}
+			if sql != tc.want {
+				t.Errorf("SQL =\n%s\nwant\n%s", sql, tc.want)
+			}
+		})
+	}
+}
+
+// Rows of values that nothing ties to the next MATCH pair with every row of
+// it, which is refused like any two parts of a pattern read whole.
+func TestCarriedValuesCrossProduct(t *testing.T) {
+	stage := "MATCH (o:Order) WITH o.region AS r, avg(o.amount) AS mean "
+	for _, tc := range []struct {
+		query string
+		cross bool
+	}{
+		{stage + "MATCH (c:Customer) RETURN c.name, r", true},
+		{stage + "MATCH (o2:Order) WHERE o2.amount > mean RETURN o2.id, r", true},
+		{stage + "MATCH (c:Customer) WHERE c.region = r OR c.name = 'x' RETURN c.name", true},
+		{stage + "MATCH (o2:Order) WHERE o2.region = r AND o2.amount > mean RETURN o2.id", false},
+		{stage + "MATCH (o2:Order), (c:Customer) WHERE o2.region = r AND c.region = r RETURN o2.id, c.name", false},
+		{stage + "MATCH (o2:Order), (c:Customer) WHERE o2.region = r RETURN o2.id, c.name", true},
+		{stage + "MATCH (c:Customer) WHERE c.code = 'c1' RETURN c.name, r", false},
+		{stage + "WHERE mean > 10 MATCH (c:Customer) RETURN c.name, r", false},
+		{"MATCH (o:Order) WITH count(*) AS n MATCH (c:Customer) RETURN c.name, n", false},
+		{"MATCH (o:Order) WITH count(*) AS n MATCH (c:Customer), (i:Item) RETURN c.name, n, i.id", true},
+	} {
+		tree, err := Parse(tc.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.query, err)
+		}
+		analyzed, err := Analyze(tree)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.query, err)
+		}
+		plan, err := Compile(analyzed, bindJoinSchema(t), CompileOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.query, err)
+		}
+		if got := crossProduct(plan); got != tc.cross {
+			t.Errorf("%s: crossProduct = %v, want %v", tc.query, got, tc.cross)
+		}
+	}
+}
+
+func TestCarriedValuesDescriptor(t *testing.T) {
+	query := "MATCH (o:Order) WITH o.region AS r, avg(o.amount) AS mean " +
+		"MATCH (o2:Order) WHERE o2.region = r AND o2.amount > mean RETURN o2.id AS id"
+	plan, _ := compileBindJoin(t, query, nil)
+	if !plan.SQLOnly {
+		t.Error("a plan with a carried stage is not marked SQL-only")
+	}
+	descriptor, err := BuildSemanticQueryDescriptor(plan, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compared := 0
+	for _, predicate := range descriptor.Predicates {
+		if len(predicate.PropertyRefs) > 0 && (predicate.Operator == "=" || predicate.Operator == ">") {
+			compared++
+		}
+	}
+	if compared != 2 {
+		t.Errorf("predicates = %+v, want both comparisons with the stage's values", descriptor.Predicates)
 	}
 }

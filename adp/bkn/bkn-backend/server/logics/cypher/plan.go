@@ -7,9 +7,14 @@
 package cypher
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces"
 	dtype "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/data_type"
@@ -43,21 +48,22 @@ type Plan struct {
 	Grouped bool
 	Having  PlanPredicate
 
-	// Totals aggregate the rows the rest of the plan yields, one per group,
-	// and are then what the statement returns; see Query.Totals.
-	Totals []PlanTotal
-
 	// Intersection, when set, is the whole statement; see Query.Intersection.
 	Intersection *PlanIntersection
 	// Union, when set, is the whole statement; see Query.Union.
 	Union *PlanUnion
 
-	// Carried is a carried stage the statement joins; see Query.Carried.
+	// Carried is an earlier stage whose rows the statement reads, joined to
+	// Tables, or alone when there are none; see Query.Carried.
 	Carried *PlanCarried
 
-	// SQLOnly marks a plan only the SQL path answers: totals over groups,
-	// CASE and coalesce. The bind-join executor takes no new capabilities.
+	// SQLOnly marks a plan only the SQL path answers: one that reads an
+	// earlier stage, CASE and coalesce.
 	SQLOnly bool
+	// SQLPreferred marks a plan the bind-join executor answers too, but by
+	// reading rows the SQL path would filter where they are stored: it goes to
+	// SQL wherever SQL can read its resources.
+	SQLPreferred bool
 
 	// Properties lists, in the model's own terms, every property the query
 	// names: what it returns, filters on, sorts by or aggregates over. Join
@@ -66,15 +72,6 @@ type Plan struct {
 	// it; it is what the caller must be allowed to read before the statement
 	// runs.
 	Properties []PlanProperty
-}
-
-// PlanTotal is one aggregate over the groups. Of is the alias of the column
-// of Select it reads, and is empty for count(*).
-type PlanTotal struct {
-	Function string
-	Distinct bool
-	Of       string
-	Alias    string
 }
 
 // PlanProperty is one property the query names, on one object type.
@@ -220,6 +217,9 @@ type PlanValueColumn struct {
 	Table    int
 	Column   string
 	Property string
+	// DateKind is "date" or "datetime" where date arithmetic reads the column,
+	// and empty elsewhere.
+	DateKind string
 }
 
 func (PlanValueColumn) planExpression() {}
@@ -265,7 +265,7 @@ func planContainsAggregate(value PlanExpression) bool {
 		return planContainsAggregate(node.Left) || planContainsAggregate(node.Right)
 	case PlanNegative:
 		return planContainsAggregate(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff, PlanConditionValue:
 		for _, part := range caseValues(value) {
 			if planContainsAggregate(part) {
 				return true
@@ -358,6 +358,16 @@ type PlanStringMatch struct {
 
 func (PlanStringMatch) planPredicate() {}
 
+// PlanExpressionStringMatch is a Cypher string match over a computed string.
+type PlanExpressionStringMatch struct {
+	Left         PlanExpression
+	Operator     StringMatchOperator
+	Value        string
+	InputPointer string
+}
+
+func (PlanExpressionStringMatch) planPredicate() {}
+
 // PlanExpressionComparison compares two values when at least one of them is
 // computed.
 type PlanExpressionComparison struct {
@@ -445,7 +455,9 @@ func planErrorf(pos Position, format string, args ...any) error {
 type planner struct {
 	schema     *Schema
 	parameters map[string]any
-	plan       *Plan
+	// now is the start of the query; see CompileOptions.Now.
+	now  time.Time
+	plan *Plan
 	// hops records what each relationship of the pattern ended up connecting,
 	// which is what the relationship-uniqueness rule compares.
 	hops []plannedHop
@@ -457,18 +469,23 @@ type planner struct {
 	tableOf      map[string]int           // variable name to table index
 	// groupKeys are what a WITH grouped by, resolved to columns.
 	groupKeys []PlanColumn
-	// groupedNodes are the tables a WITH grouped by as whole nodes. Grouped by
-	// their keys, each group holds one object, so every property of it has one
-	// value per group.
-	groupedNodes map[int]bool
+	// groupedNodes are the nodes a WITH grouped by as a whole. Grouped by its
+	// keys, each group holds one object, so every property of it has one value
+	// per group.
+	groupedNodes map[string]bool
 	// relationshipOf maps a relationship variable to the join it names.
 	relationshipOf map[string]joinVariable
 	// snapshotProperties are the properties object_properties asks of each
 	// node variable, and snapshotUsed which of them the query returns.
 	snapshotProperties map[string][]string
 	snapshotUsed       map[string]bool
-	// carriedKinds are the kinds of the values a carried stage named.
-	carriedKinds map[string]numberKind
+	// carriedTypes are the types of the columns an earlier stage returns, empty
+	// where the model does not say one, and passedColumns the nodes those that
+	// hold a property of a passed-on node belong to.
+	carriedTypes  map[string]string
+	passedColumns map[string]string
+	// passedKeys are the columns that identify each node the stage passed on.
+	passedKeys map[string][]string
 }
 
 // CompileOptions carries what the query itself does not: the values its
@@ -478,10 +495,18 @@ type CompileOptions struct {
 	// ObjectProperties names, per node variable, the properties a returned
 	// node value carries besides its identity.
 	ObjectProperties map[string][]string
+	// Now is the start of the query, which date() and datetime() with no
+	// argument stand for. It is read once and passed to every part of the
+	// query, so each of them sees the same instant; the current time is used
+	// when it is zero.
+	Now time.Time
 }
 
 // Compile binds a query to a knowledge network and produces its plan.
 func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error) {
+	if options.Now.IsZero() {
+		options.Now = time.Now()
+	}
 	if err := bindRowCounts(query, options.Parameters); err != nil {
 		return nil, err
 	}
@@ -497,6 +522,7 @@ func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error
 	p := &planner{
 		schema:     schema,
 		parameters: options.Parameters,
+		now:        options.Now,
 		plan: &Plan{
 			NetworkID: schema.KNID, Branch: schema.Branch,
 			Distinct: query.Distinct, Skip: query.Skip, Limit: query.Limit,
@@ -507,16 +533,11 @@ func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error
 		snapshotProperties: options.ObjectProperties,
 		snapshotUsed:       map[string]bool{},
 	}
-	if err := p.planPattern(query.Pattern); err != nil {
+	if err := p.planPattern(query.Pattern, query.Carried); err != nil {
 		return nil, err
 	}
 	if err := p.aliasedSnapshots(query.Return); err != nil {
 		return nil, err
-	}
-	if query.Carried != nil {
-		if err := p.planCarried(query.Carried); err != nil {
-			return nil, err
-		}
 	}
 	if err := p.planWhere(query.Where); err != nil {
 		return nil, err
@@ -545,35 +566,45 @@ func Compile(query *Query, schema *Schema, options CompileOptions) (*Plan, error
 	if err := p.planOrderBy(query.OrderBy); err != nil {
 		return nil, err
 	}
-	totals := make(map[string]bool, len(query.Totals))
-	for _, total := range query.Totals {
-		if totals[total.Alias] {
-			// planReturn's rule, for the columns totals return instead.
-			return nil, planErrorf(total.Pos,
-				"column name %q is returned twice; give one of them a different alias", total.Alias)
-		}
-		totals[total.Alias] = true
-		p.plan.SQLOnly = true
-		p.plan.Totals = append(p.plan.Totals, PlanTotal{
-			Function: total.Function, Distinct: total.Distinct, Of: total.Of, Alias: total.Alias,
-		})
-	}
 	if err := p.checkGraphReturn(query.Return); err != nil {
 		return nil, err
 	}
 	return p.plan, nil
 }
 
-func (p *planner) planPattern(pattern Pattern) error {
+// planPattern plans the tables and joins of a pattern. The carried stage is
+// planned between them: it joins on the tables, and the condition of an
+// OPTIONAL MATCH may read a value it named.
+func (p *planner) planPattern(pattern Pattern, carried *CarriedStage) error {
 	for _, node := range pattern.Nodes {
 		if err := p.addTable(node); err != nil {
 			return err
 		}
 	}
-	for _, edge := range pattern.Edges {
-		if err := p.addJoin(edge, edge.Left, edge.Right); err != nil {
+	if carried != nil {
+		if err := p.planCarried(carried); err != nil {
 			return err
 		}
+	}
+	// Arrows written the wrong way round are reported together, so a query with
+	// several is put right in one go.
+	var reversed []string
+	var first Position
+	for _, edge := range pattern.Edges {
+		if err := p.addJoin(edge, edge.Left, edge.Right); err != nil {
+			var arrow reversedArrow
+			if !errors.As(err, &arrow) {
+				return err
+			}
+			if len(reversed) == 0 {
+				first = edge.Pos
+			}
+			reversed = append(reversed, arrow.Error())
+			continue
+		}
+	}
+	if len(reversed) > 0 {
+		return planErrorf(first, "%s", strings.Join(reversed, "; "))
 	}
 	return p.keepRelationshipsDistinct(pattern)
 }
@@ -816,10 +847,7 @@ func (p *planner) addJoin(edge EdgeRef, left, right int) error {
 	}
 
 	if len(join.Readings) == 0 {
-		return planErrorf(edge.Pos,
-			"relation type %q goes from %q to %q, which does not connect %q and %q the way this pattern reads it",
-			relationType.RTName, relationType.SourceObjectTypeID, relationType.TargetObjectTypeID,
-			p.objectType[left].OTID, p.objectType[right].OTID)
+		return p.unconnected(edge, relationType, left, right)
 	}
 	if edge.Variable != "" {
 		if err := p.bindRelationship(edge, relationType, mappings, readForwards, left, right); err != nil {
@@ -886,6 +914,60 @@ func (p *planner) relationTypeOf(edge EdgeRef, left, right int) (*interfaces.Rel
 		return nil, &PlanError{Pos: edge.Pos, Err: err}
 	}
 	return relationType, nil
+}
+
+// reversedArrow is the refusal of an arrow that only runs the wrong way.
+type reversedArrow string
+
+func (a reversedArrow) Error() string { return string(a) }
+
+// unconnected refuses a relationship whose relation type does not join the
+// object types at its ends the way its arrow reads. An arrow that is only the
+// wrong way round is answered with the pattern to write instead, and ends the
+// relation type does not join with the relation types that do.
+func (p *planner) unconnected(edge EdgeRef, relationType *interfaces.RelationType, left, right int) error {
+	joins := func(rt *interfaces.RelationType, source, target int) bool {
+		return rt.SourceObjectTypeID == p.objectType[source].OTID && rt.TargetObjectTypeID == p.objectType[target].OTID
+	}
+	source, target := p.schema.objectTypeName(relationType.SourceObjectTypeID), p.schema.objectTypeName(relationType.TargetObjectTypeID)
+	for _, ends := range [][2]int{{left, right}, {right, left}} {
+		if joins(relationType, ends[0], ends[1]) {
+			return &PlanError{Pos: edge.Pos, Err: reversedArrow(fmt.Sprintf(
+				"relation type %q goes from %q to %q, so this arrow is the wrong way round; write %s-[%s:%s]->%s",
+				relationType.RTName, source, target,
+				p.nodePattern(ends[0]), cypherName(edge.Variable), cypherName(edge.Type), p.nodePattern(ends[1])))}
+		}
+	}
+	others := ", and neither does any other relation type"
+	if fitting := p.schema.fittingRelationTypes(func(rt *interfaces.RelationType) bool {
+		return joins(rt, left, right) || joins(rt, right, left)
+	}); fitting != "" {
+		others = "; what does: " + fitting
+	}
+	return planErrorf(edge.Pos, "relation type %q goes from %q to %q, which does not connect %q and %q%s",
+		relationType.RTName, source, target,
+		p.schema.objectTypeName(p.objectType[left].OTID), p.schema.objectTypeName(p.objectType[right].OTID), others)
+}
+
+// nodePattern writes a node of the pattern the way the query wrote it, without
+// its conditions.
+func (p *planner) nodePattern(index int) string {
+	table := p.plan.Tables[index]
+	variable := table.Variable
+	if strings.HasPrefix(variable, "`") {
+		variable = "" // anonymousVariable
+	}
+	return "(" + cypherName(variable) + ":" + cypherName(table.Label) + ")"
+}
+
+var plainCypherName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// cypherName writes a name for a query, in backticks when it needs them.
+func cypherName(name string) string {
+	if name == "" || plainCypherName.MatchString(name) {
+		return name
+	}
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
 // readings lists the ways an edge may be read: one for a directed pattern,
@@ -1063,23 +1145,45 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 			return nil, planErrorf(node.Pos, "%s applies to string properties; %q is %s",
 				node.Operator, node.Property.Property, propertyType)
 		}
-		value, err := p.resolveValue(node.Value, node.Pos)
+		value, err := p.matchedString(node.Operator, node.Value, node.Pos)
 		if err != nil {
 			return nil, err
 		}
-		if value.Kind != LiteralString {
-			// Only a parameter gets here with another type: a literal was
-			// checked while the query was read.
-			return nil, planErrorf(value.Pos, "%s takes a string, got %s", node.Operator, value.describe())
-		}
 		return PlanStringMatch{
 			Table: table, Column: column, Property: node.Property.Property,
-			Operator: node.Operator, Value: value.String, InputPointer: operandInputPointer(node.Value),
+			Operator: node.Operator, Value: value, InputPointer: operandInputPointer(node.Value),
+		}, nil
+
+	case ExpressionStringMatch:
+		left, _, err := p.planResult(node.Left)
+		if err != nil {
+			return nil, err
+		}
+		value, err := p.matchedString(node.Operator, node.Value, node.Pos)
+		if err != nil {
+			return nil, err
+		}
+		return PlanExpressionStringMatch{
+			Left: left, Operator: node.Operator, Value: value, InputPointer: operandInputPointer(node.Value),
 		}, nil
 
 	default:
 		return nil, planErrorf(predicate.predicatePosition(), "unsupported predicate %T", predicate)
 	}
+}
+
+// matchedString resolves the right side of a string match.
+func (p *planner) matchedString(operator StringMatchOperator, operand Operand, pos Position) (string, error) {
+	value, err := p.resolveValue(operand, pos)
+	if err != nil {
+		return "", err
+	}
+	if value.Kind != LiteralString {
+		// Only a parameter gets here with another type: a literal was
+		// checked while the query was read.
+		return "", planErrorf(value.Pos, "%s takes a string, got %s", operator, value.describe())
+	}
+	return value.String, nil
 }
 
 // planExpressionComparison plans a comparison with a computed value on a side.
@@ -1088,6 +1192,9 @@ func (p *planner) planPredicate(predicate Predicate) (PlanPredicate, error) {
 // A CASE or coalesce may give a string, so a string literal or parameter is
 // planned as one and compared with it.
 func (p *planner) planExpressionComparison(node ExpressionComparison) (PlanPredicate, error) {
+	if isDateArithmetic(node.Left) || isDateArithmetic(node.Right) {
+		return p.planDateComparison(node)
+	}
 	sides := [2]Expression{node.Left, node.Right}
 	planned := [2]PlanExpression{}
 	kinds := [2]numberKind{}
@@ -1148,6 +1255,7 @@ func (p *planner) checkAggregateDate(sides [2]Expression, planned [2]PlanExpress
 func (p *planner) planComparedValue(side Expression) (PlanExpression, numberKind, error) {
 	switch node := side.(type) {
 	case Literal:
+		node = p.currentDate(node)
 		if node.Kind == LiteralBoolean {
 			return nil, kindUnknown, planErrorf(node.Pos, "comparing a computed value with %s", node.describe())
 		}
@@ -1214,6 +1322,10 @@ func stringMatchable(propertyType string) bool {
 // type bound to table. known is false when the model does not declare one, in
 // which case the data source decides.
 func (p *planner) dataPropertyType(table int, property string) (string, bool) {
+	if table == carriedTable {
+		declared := p.carriedTypes[property]
+		return declared, declared != ""
+	}
 	for _, dp := range p.objectType[table].DataProperties {
 		if dp != nil && dp.Name == property {
 			return dp.Type, dp.Type != ""
@@ -1259,7 +1371,7 @@ func (p *planner) resolveListParameter(parameter ParameterRef) ([]Literal, error
 // literals and the escaping rules apply to both the same way.
 func (p *planner) resolveValue(value Operand, pos Position) (Literal, error) {
 	if value.Literal != nil {
-		return *value.Literal, nil
+		return p.currentDate(*value.Literal), nil
 	}
 	if value.Parameter == nil {
 		return Literal{}, planErrorf(pos, "a comparison with no value")
@@ -1369,17 +1481,10 @@ func (p *planner) refuseUngroupedProperties(projections []Projection) error {
 		}
 		for _, bare := range ungroupedColumns(column.Expression) {
 			if !p.isProjected(bare.Table, bare.Column) && !p.isGroupKey(bare.Table, bare.Column) &&
-				!p.groupedNodes[bare.Table] {
+				!p.ofGroupedNode(bare.Table, bare.Column) {
 				return planErrorf(projectionPosition(projections[i]),
 					"%q reads %s outside an aggregate; return %s as a column of its own so the result is grouped by it",
 					projections[i].Alias, bare.Property, bare.Property)
-			}
-		}
-		for _, name := range ungroupedCarried(column.Expression) {
-			if !p.carriedProjected(name) {
-				return planErrorf(projectionPosition(projections[i]),
-					"%q reads %s outside an aggregate; return %s as a column of its own so the result is grouped by it",
-					projections[i].Alias, name, name)
 			}
 		}
 	}
@@ -1395,7 +1500,7 @@ func ungroupedColumns(value PlanExpression) []PlanValueColumn {
 		return append(ungroupedColumns(node.Left), ungroupedColumns(node.Right)...)
 	case PlanNegative:
 		return ungroupedColumns(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff, PlanConditionValue:
 		var columns []PlanValueColumn
 		for _, condition := range caseConditions(value) {
 			for _, column := range havingColumns(condition) {
@@ -1451,9 +1556,9 @@ func (p *planner) planAggregateOver(aggregate Aggregate) (*PlanAggregate, number
 		if err != nil {
 			return nil, kindUnknown, err
 		}
-		if kind == kindNotNumber && (aggregate.Function == "SUM" || aggregate.Function == "AVG") {
-			// A CASE or coalesce that gives strings; min, max and count take
-			// those, and sum and avg do not.
+		if (kind == kindNotNumber || kind == kindDate) && (aggregate.Function == "SUM" || aggregate.Function == "AVG") {
+			// A CASE or coalesce that gives strings, or a shifted date; min,
+			// max and count take those, and sum and avg do not.
 			return nil, kindUnknown, planErrorf(aggregate.Pos, "%s takes numbers; %s gives something else",
 				strings.ToLower(aggregate.Function), aggregate.ArgumentText)
 		}
@@ -1512,7 +1617,7 @@ func (p *planner) planGrouping() {
 			}
 			for _, bare := range ungroupedColumns(column.Expression) {
 				read := PlanColumn{Table: bare.Table, Column: bare.Column, Property: bare.Property}
-				if p.groupedNodes[bare.Table] && !hasColumn(p.plan.GroupBy, read) {
+				if p.ofGroupedNode(bare.Table, bare.Column) && !hasColumn(p.plan.GroupBy, read) {
 					p.plan.GroupBy = append(p.plan.GroupBy, read)
 				}
 			}
@@ -1562,6 +1667,9 @@ const (
 	kindNotNumber
 	// kindNull is a null literal, which only CASE and coalesce take as a value.
 	kindNull
+	// kindDate is what date arithmetic gives: a date or a datetime, which no
+	// arithmetic on numbers takes.
+	kindDate
 )
 
 var integerTypes = map[string]struct{}{
@@ -1603,13 +1711,18 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 		}
 		kind, declared := p.propertyKind(table, node.Property)
 		if kind == kindNotNumber {
+			if isIn(calendarTypes, strings.ToLower(declared)) {
+				return nil, kindUnknown, planErrorf(node.Pos,
+					"arithmetic takes numbers; %s is %s. To move a date by days, write %s + duration({days: 30}), and to count days between two dates, write duration.inDays(a, b).days",
+					node, declared, node)
+			}
 			return nil, kindUnknown, planErrorf(node.Pos,
 				"arithmetic takes numbers; %s is %s", node, declared)
 		}
 		return PlanValueColumn{Table: table, Column: column, Property: node.Property}, kind, nil
 
 	case Literal:
-		return PlanValueLiteral{Value: node, InputPointer: "$.query"}, literalKind(node), nil
+		return PlanValueLiteral{Value: p.currentDate(node), InputPointer: "$.query"}, literalKind(node), nil
 
 	case ParameterRef:
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)
@@ -1631,7 +1744,7 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 		if err != nil {
 			return nil, kindUnknown, err
 		}
-		if kind == kindNotNumber {
+		if kind == kindNotNumber || kind == kindDate {
 			return nil, kindUnknown, planErrorf(node.Pos, "arithmetic takes numbers; this value is not one")
 		}
 		return PlanNegative{Operand: operand}, kind, nil
@@ -1655,12 +1768,18 @@ func (p *planner) planExpression(value Expression) (PlanExpression, numberKind, 
 	case ScalarFunction:
 		return p.planScalarFunction(node)
 
-	case CarriedValue:
-		kind, known := p.carriedKinds[node.Name]
-		if !known {
-			return nil, kindUnknown, planErrorf(node.Pos, "%s is not a value the WITH passed on", node.Name)
+	case DateShift:
+		planned, err := p.planDateShift(node)
+		if err != nil {
+			return nil, kindUnknown, err
 		}
-		return PlanCarriedValue{Alias: node.Name}, kind, nil
+		return planned, kindDate, nil
+
+	case DateDiffDays:
+		return p.planDateDiff(node)
+
+	case Duration:
+		return nil, kindUnknown, errBareDurationAt(node.Pos)
 
 	default:
 		return nil, kindUnknown, planErrorf(value.expressionPosition(), "unsupported expression %T", value)
@@ -1691,8 +1810,11 @@ func (p *planner) planAggregateValue(aggregate Aggregate) (PlanExpression, numbe
 		return *planned, kindInteger, nil
 	}
 	if over == kindNotNumber {
-		// Only a property the model types as something else gets here: a
-		// computed argument was refused while it was planned.
+		if planned.Argument != nil {
+			// A CASE or coalesce that gives strings.
+			return nil, kindUnknown, planErrorf(aggregate.Pos, "arithmetic takes numbers; %s(%s) gives something else",
+				strings.ToLower(aggregate.Function), aggregate.ArgumentText)
+		}
 		_, declared := p.propertyKind(planned.Table, planned.Property)
 		return nil, kindUnknown, planErrorf(aggregate.Pos, "arithmetic takes numbers; %s is over %s", aggregate, declared)
 	}
@@ -1721,6 +1843,11 @@ func (p *planner) planArithmetic(node Arithmetic) (PlanExpression, numberKind, e
 	right, rightKind, err := p.planExpression(node.Right)
 	if err != nil {
 		return nil, kindUnknown, err
+	}
+	if leftKind == kindDate || rightKind == kindDate {
+		return nil, kindUnknown, planErrorf(node.Pos,
+			"arithmetic takes numbers; a date plus a duration is a date. For the days between two dates, "+
+				"write duration.inDays(a, b).days")
 	}
 	if leftKind == kindNotNumber || rightKind == kindNotNumber {
 		// Only CASE and coalesce get here with something else: every other
@@ -1859,13 +1986,6 @@ func (p *planner) planSortExpression(key SortKey) (*PlanOrder, error) {
 					bare.Property, bare.Property)
 			}
 		}
-		for _, name := range ungroupedCarried(value) {
-			if !p.carriedProjected(name) {
-				return nil, planErrorf(key.Pos,
-					"this sort key reads %s outside an aggregate, and a query with an aggregate can only be sorted by a returned value; add %s to RETURN",
-					name, name)
-			}
-		}
 	}
 	return &PlanOrder{Expression: value}, nil
 }
@@ -1902,7 +2022,22 @@ func (p *planner) isProjected(table int, column string) bool {
 	return false
 }
 
+// ofGroupedNode reports whether a column belongs to a node the query groups by
+// as a whole.
+func (p *planner) ofGroupedNode(table int, column string) bool {
+	if table == carriedTable {
+		return p.groupedNodes[p.passedColumns[column]]
+	}
+	return p.groupedNodes[p.plan.Tables[table].Variable]
+}
+
 func (p *planner) resolveProperty(ref PropertyRef) (int, string, error) {
+	if ref.carried() {
+		if _, known := p.carriedTypes[ref.Property]; !known {
+			return 0, "", planErrorf(ref.Pos, "%s is not a value the WITH passed on", ref.Property)
+		}
+		return carriedTable, ref.Property, nil
+	}
 	table, bound := p.tableOf[ref.Variable]
 	if _, isRelationship := p.relationshipOf[ref.Variable]; !bound && isRelationship {
 		return 0, "", planErrorf(ref.Pos,
@@ -2007,6 +2142,18 @@ func isIn(set map[string]struct{}, key string) bool {
 // for has none and is not counted, and DISTINCT counts each object once. A
 // node that must match is on every row, so without a key count(n) is count(*).
 func (p *planner) planNodeCount(aggregate Aggregate) (*PlanAggregate, error) {
+	if columns, passed := p.passedNodeColumns(aggregate.Variable); passed {
+		planned := &PlanAggregate{
+			Function: aggregate.Function, Distinct: aggregate.Distinct,
+			Table: carriedTable, Column: columns[0].Column, Property: columns[0].Property,
+		}
+		if aggregate.Distinct {
+			for _, key := range columns[1:] {
+				planned.Keys = append(planned.Keys, PlanAggregateKey{Table: carriedTable, Column: key.Column, Property: key.Property})
+			}
+		}
+		return planned, nil
+	}
 	table, bound := p.tableOf[aggregate.Variable]
 	if relationship, isRelationship := p.relationshipOf[aggregate.Variable]; !bound && isRelationship {
 		return p.planRelationshipCount(aggregate, relationship)
@@ -2121,6 +2268,22 @@ func (p *planner) planGroupKeys(keys []GroupKey) error {
 			p.groupKeys = append(p.groupKeys, PlanColumn{Table: table, Column: column, Property: key.Property.Property})
 			continue
 		}
+		if key.Expression != nil {
+			value, _, err := p.planExpression(key.Expression)
+			if err != nil {
+				return err
+			}
+			p.groupKeys = append(p.groupKeys, PlanColumn{Expression: value})
+			continue
+		}
+		if p.groupedNodes == nil {
+			p.groupedNodes = map[string]bool{}
+		}
+		p.groupedNodes[key.Node] = true
+		if columns, passed := p.passedNodeColumns(key.Node); passed {
+			p.groupKeys = append(p.groupKeys, columns...)
+			continue
+		}
 		table, bound := p.tableOf[key.Node]
 		if !bound {
 			return planErrorf(key.Pos, "variable %q is not defined in the MATCH pattern", key.Node)
@@ -2137,16 +2300,17 @@ func (p *planner) planGroupKeys(keys []GroupKey) error {
 			}
 			p.groupKeys = append(p.groupKeys, PlanColumn{Table: table, Column: column, Property: primaryKey})
 		}
-		if p.groupedNodes == nil {
-			p.groupedNodes = map[int]bool{}
-		}
-		p.groupedNodes[table] = true
 	}
 	return nil
 }
 
 func hasColumn(columns []PlanColumn, column PlanColumn) bool {
-	if column.Expression != nil || column.Aggregate != nil {
+	if column.Expression != nil {
+		return slices.ContainsFunc(columns, func(existing PlanColumn) bool {
+			return reflect.DeepEqual(existing.Expression, column.Expression)
+		})
+	}
+	if column.Aggregate != nil {
 		return false
 	}
 	for _, existing := range columns {
@@ -2179,6 +2343,10 @@ func havingColumns(predicate PlanPredicate) []PlanColumn {
 		case PlanColumnComparison:
 			add(node.LeftTable, node.LeftColumn, node.LeftProperty)
 			add(node.RightTable, node.RightColumn, node.RightProperty)
+		case PlanExpressionStringMatch:
+			for _, bare := range ungroupedColumns(node.Left) {
+				add(bare.Table, bare.Column, bare.Property)
+			}
 		case PlanExpressionComparison:
 			for _, bare := range append(ungroupedColumns(node.Left), ungroupedColumns(node.Right)...) {
 				add(bare.Table, bare.Column, bare.Property)
@@ -2203,34 +2371,29 @@ func (p *planner) planSemiJoin(node SemiJoin) (PlanPredicate, error) {
 	if err != nil {
 		return nil, err
 	}
-	sub, err := Compile(node.Sub, p.schema, CompileOptions{Parameters: p.parameters})
+	sub, err := Compile(node.Sub, p.schema, CompileOptions{Parameters: p.parameters, Now: p.now})
 	if err != nil {
 		return nil, err
 	}
 	p.plan.Properties = append(p.plan.Properties, sub.Properties...)
 	// Only SQL answers the earlier stage, then only SQL answers the query.
 	p.plan.SQLOnly = p.plan.SQLOnly || sub.SQLOnly
+	p.plan.SQLPreferred = p.plan.SQLPreferred || sub.SQLPreferred
 	value := sub.Select[0]
 	if outerType, known := p.dataPropertyType(table, node.Outer.Property); known {
-		if objectType := p.schema.objectTypesByID[sub.Tables[value.Table].ObjectTypeID]; objectType != nil {
-			for _, dp := range objectType.DataProperties {
-				if dp == nil || dp.Name != value.Property || dp.Type == "" {
-					continue
-				}
-				outer, inner := valueFamily(outerType), valueFamily(dp.Type)
-				if outer != "" && inner != "" && outer != inner {
-					return nil, planErrorf(node.Pos, "comparing %s (%s) with values of %s (%s): the two are never equal",
-						node.Outer, outerType, value.Property, dp.Type)
-				}
-			}
+		innerType := declaredType(sub, p.schema, columnExpression(value))
+		outer, inner := valueFamily(outerType), valueFamily(innerType)
+		if outer != "" && inner != "" && outer != inner {
+			return nil, planErrorf(node.Pos, "comparing %s (%s) with values of %s (%s): the two are never equal",
+				node.Outer, outerType, value.Property, innerType)
 		}
 	}
 	return PlanSemiJoin{Table: table, Column: column, Property: node.Outer.Property, Sub: sub}, nil
 }
 
 // subPlans lists the plans a plan reads besides its own tables: those of the
-// semi-joins in its conditions, the two lists of an intersection, and a
-// carried stage.
+// semi-joins in its conditions, the two lists of an intersection, and an
+// earlier stage.
 func (plan *Plan) subPlans() []*Plan {
 	var subs []*Plan
 	if plan.Intersection != nil {

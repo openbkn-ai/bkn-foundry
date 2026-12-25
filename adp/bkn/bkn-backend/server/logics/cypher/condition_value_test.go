@@ -128,7 +128,7 @@ func TestConditionsAsBooleans(t *testing.T) {
 		{"id": json.Number("3"), "big": nil},
 		{"id": json.Number("4"), "big": int64(1)},
 	}
-	conditionsAsBooleans(plan, columns, entries)
+	finishComputedColumns(plan, columns, entries)
 	if columns[1].Type != "boolean" || columns[0].Type != "integer" {
 		t.Fatalf("columns = %v", columns)
 	}
@@ -141,6 +141,21 @@ func TestConditionsAsBooleans(t *testing.T) {
 	}
 	if entries[0]["id"] != json.Number("1") {
 		t.Fatalf("a plain column changed: %v", entries[0]["id"])
+	}
+}
+
+// A condition an earlier WITH named is 1 or 0 in the derived table as well.
+func TestPassedOnConditionsAsBooleans(t *testing.T) {
+	plan, _ := compileBindJoin(t, "MATCH (o:Order) WITH o.region AS r, count(*) AS n WITH n > 1 AS repeated, n, r "+
+		"RETURN repeated, sum(n) AS orders", nil)
+	columns := []interfaces.RawQueryColumn{{Name: "repeated", Type: "integer"}, {Name: "orders", Type: "decimal"}}
+	entries := []map[string]any{{"repeated": json.Number("1"), "orders": json.Number("3")}, {"repeated": json.Number("0"), "orders": json.Number("1")}}
+	finishComputedColumns(plan, columns, entries)
+	if want := []map[string]any{{"repeated": true, "orders": json.Number("3")}, {"repeated": false, "orders": json.Number("1")}}; !reflect.DeepEqual(entries, want) {
+		t.Fatalf("entries = %v, want %v", entries, want)
+	}
+	if columns[0].Type != "boolean" || columns[1].Type != "decimal" {
+		t.Fatalf("columns = %v", columns)
 	}
 }
 

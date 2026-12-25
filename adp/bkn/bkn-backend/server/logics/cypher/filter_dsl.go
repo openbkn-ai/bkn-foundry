@@ -98,6 +98,8 @@ func walkPredicateColumns(predicate PlanPredicate, visit func(table int, column 
 		visit(node.RightTable, node.RightColumn)
 	case PlanSemiJoin:
 		visit(node.Table, node.Column)
+	case PlanExpressionStringMatch:
+		walkExpressionColumns(node.Left, visit)
 	case PlanExpressionComparison:
 		walkExpressionColumns(node.Left, visit)
 		walkExpressionColumns(node.Right, visit)
@@ -132,6 +134,18 @@ func walkExpressionColumns(value PlanExpression, visit func(table int, column st
 		walkExpressionColumns(node.Right, visit)
 	case PlanNegative:
 		walkExpressionColumns(node.Operand, visit)
+	case PlanDateShift:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
+	case PlanDateDiff:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
+	case PlanScalarFunction:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
 	case PlanConditionValue:
 		walkPredicateColumns(node.Predicate, visit)
 	}
@@ -206,7 +220,8 @@ func pushFilterNegated(predicate PlanPredicate, negated bool) (pushedFilter, boo
 		case LikePattern:
 			operation = "like"
 		default:
-			// ENDS WITH has no filter operation that writes LIKE '%v'.
+			// ENDS WITH is left to the executor: a source that cannot match a
+			// pattern on the field would refuse a read it answers today.
 			return pushedFilter{}, false
 		}
 		value := node.Value
@@ -390,6 +405,8 @@ func dateValue(value PlanExpression, isDate func(table int, column string) bool)
 	case PlanAggregate:
 		return (node.Function == "MIN" || node.Function == "MAX") && !node.Star && node.Argument == nil &&
 			node.Column != "" && isDate(node.Table, node.Column)
+	case PlanDateShift:
+		return true
 	default:
 		return false
 	}

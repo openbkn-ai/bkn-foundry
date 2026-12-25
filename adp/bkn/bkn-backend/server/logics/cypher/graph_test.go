@@ -259,6 +259,17 @@ func TestGraphConstantsAndMaps(t *testing.T) {
 	}
 }
 
+// A value a WITH passed on is no key of a node, so it cannot stand beside a
+// list of matched nodes.
+func TestGraphPassedValueBesideCollectIsRefused(t *testing.T) {
+	plan, _ := compileBindJoin(t, "MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS n "+
+		"MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN n, collect(o2) AS orders", nil)
+	_, err := planGraphRead(plan, DialectMySQL, 1000)
+	if err == nil || !strings.Contains(err.Error(), "beside collect, return nodes, relationships, properties or constants") {
+		t.Fatalf("err = %v, want the passed value refused", err)
+	}
+}
+
 func TestGraphRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		query      string

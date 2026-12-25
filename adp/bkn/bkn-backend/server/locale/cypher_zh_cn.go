@@ -21,7 +21,7 @@ var cypherZhCN = i18n.I18nMessages{
 		"BknBackend.Cypher.ReadBudgetExceeded":                           "查询需要读取的数据行超过单次执行上限。请为模式中的节点增加过滤条件，减少需要读取的数据行。",
 		"BknBackend.Cypher.QueryTimeout":                                 "查询在执行时限内没有完成，已被终止。请为模式中的节点增加过滤条件，减少需要读取或关联的数据后重试。",
 		"BknBackend.Cypher.PropertyForbidden.Detail.NotFull":             "查询读取的每个属性都需要完整访问权限，以下属性未获授权：{{.properties}}。",
-		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSource":         "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中。这类数据只支持基础写法：MATCH、OPTIONAL MATCH、WHERE、RETURN 属性和聚合、ORDER BY / SKIP / LIMIT、WITH 聚合后过滤和按值过滤（半连接）。CASE、coalesce、round 等函数、对分组再统计、比较两个列表、把节点传给下一个 MATCH 和 collect 都不可用（返回节点和关系可以），请改写。",
+		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSource":         "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中。这类数据只支持基础写法：MATCH、OPTIONAL MATCH、WHERE、RETURN 属性和聚合、ORDER BY / SKIP / LIMIT、WITH 聚合后过滤和按值过滤（半连接）。CASE、coalesce、round、abs、toInteger、toFloat、对字符串属性以外的值用 toUpper、toLower、toString（toString 也可用于整数属性）、对分组再统计、比较两个列表、把节点或聚合值传给下一个 MATCH 和 collect 都不可用（返回节点和关系可以），请改写。",
 		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge": "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中，需要逐表读取后关联；这次要读的数据超过上限或超时，请加条件缩小范围。",
 		"BknBackend.Cypher.InvalidParameter.Detail.CartesianProduct":     "模式里有不相连的部分，其中至少两部分没有任何条件限制，结果会是两张表所有行的两两组合。请用关系类或 a.code = b.code 这类相等条件把它们连起来，或者给其中一边加上条件。",
 		"BknBackend.Cypher.InvalidParameter.Detail.QueryRequired":        "query 不能为空。",
@@ -29,6 +29,7 @@ var cypherZhCN = i18n.I18nMessages{
 		"BknBackend.Cypher.InvalidParameter.Detail.LimitExceeded":        "LIMIT 不能超过 {{.max}}。",
 		"BknBackend.Cypher.InvalidParameter.Detail.TimeoutOutOfRange":    "timeout_sec 必须在 1 到 {{.max}} 之间（秒），不传则使用服务配置的 {{.max}} 秒。",
 
+		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLargeAt":   "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中，需要逐表读取后关联。一次查询最多共读 {{.limit}} 行，这次读到 {{.object_type}} 时超过了上限：请给 {{.object_type}} 加条件（对非日期属性的比较、IN、STARTS WITH、CONTAINS 会在读取前生效），或给先匹配的节点加条件。",
 		"BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceOptionalLink": "查询读到的对象类存放在数据集或索引里，或者分布在多个数据源中。关系类 {{.relation}} 经关联表连接两端，这类数据上它只能写在 MATCH 里，不能写在 OPTIONAL MATCH 里：请改用 MATCH，或分两次查询后合并。",
 		"BknBackend.Cypher.InvalidParameter.Detail.UnfilterableProperty":     "对象类 {{.objectType}} 的属性 {{.property}} 可以返回，但它的数据源不支持按它过滤，不能写在 WHERE 条件里。请改用其他属性（如主键或业务标识）过滤；或者去掉这个条件，返回该属性后再比对取值。",
 		"BknBackend.Cypher.InvalidParameter.Detail.ConditionRejected":        "数据源拒绝了查询里的条件，常见原因是按数据源不支持过滤的属性过滤。请检查 WHERE 里的条件，改用其他属性过滤。",

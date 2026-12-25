@@ -125,7 +125,7 @@ const (
 	semanticCase       = "case"
 	semanticCoalesce   = "coalesce"
 	semanticFunction   = "function"
-	// semanticCarried marks a value a carried stage named, read after it.
+	// semanticCarried marks a value an earlier stage passed on, read after it.
 	semanticCarried = "carried"
 	// semanticIntersection marks the count of what two collected lists
 	// share.
@@ -134,30 +134,6 @@ const (
 	// than over the matched rows.
 	semanticGroups = "groups"
 )
-
-// semanticTotals describes what a query returns when it aggregates a WITH's
-// groups: the totals, each reading the properties of the group column it
-// aggregates. The group columns themselves are not returned.
-func semanticTotals(totals []PlanTotal, groups []SemanticQueryProjection) []SemanticQueryProjection {
-	projections := make([]SemanticQueryProjection, 0, len(totals))
-	for _, total := range totals {
-		projection := SemanticQueryProjection{
-			Alias: total.Alias, OutputPointer: semanticOutputPointer(total.Alias),
-			Aggregate: strings.ToLower(total.Function), Distinct: total.Distinct, Expression: semanticGroups,
-		}
-		for _, group := range groups {
-			if total.Of == "" || group.Alias != total.Of {
-				continue
-			}
-			if group.PropertyRef != "" {
-				projection.PropertyRefs = append(projection.PropertyRefs, group.PropertyRef)
-			}
-			projection.PropertyRefs = append(projection.PropertyRefs, group.PropertyRefs...)
-		}
-		projections = append(projections, projection)
-	}
-	return projections
-}
 
 // semanticExpressionKind names what a computed column is in the descriptor.
 func semanticExpressionKind(value PlanExpression) string {
@@ -168,10 +144,8 @@ func semanticExpressionKind(value PlanExpression) string {
 		return semanticCase
 	case PlanCoalesce:
 		return semanticCoalesce
-	case PlanScalarFunction:
+	case PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		return semanticFunction
-	case PlanCarriedValue:
-		return semanticCarried
 	}
 	return semanticExpression
 }
@@ -183,7 +157,8 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 	if plan != nil && plan.Union != nil {
 		return semanticUnionDescriptor(plan, query)
 	}
-	if plan == nil || strings.TrimSpace(plan.NetworkID) == "" || len(plan.Tables) == 0 || len(plan.Select) == 0 {
+	if plan == nil || strings.TrimSpace(plan.NetworkID) == "" || len(plan.Select) == 0 ||
+		(len(plan.Tables) == 0 && plan.Carried == nil) {
 		return nil, errors.New("semantic query descriptor requires a bound query plan")
 	}
 	descriptor := &SemanticQueryDescriptor{
@@ -280,33 +255,22 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 				// reads every one of them.
 				projection.PropertyRefs = semanticExpressionRefs(plan, *column.Aggregate)
 			case !column.Aggregate.Star:
-				projection.PropertyRef = semanticPropertyRef(plan, column.Aggregate.Table, column.Aggregate.Property)
+				projection.PropertyRef, projection.PropertyRefs, projection.Expression =
+					semanticColumn(plan, column.Aggregate.Table, column.Aggregate.Property)
+			}
+			if len(plan.Tables) == 0 {
+				projection.Expression = semanticGroups
 			}
 		default:
-			projection.PropertyRef = semanticPropertyRef(plan, column.Table, column.Property)
+			projection.PropertyRef, projection.PropertyRefs, projection.Expression =
+				semanticColumn(plan, column.Table, column.Property)
 		}
 		if projection.PropertyRef == "" && projection.Aggregate == "" && projection.Expression == "" && projection.Value == "" {
 			return nil, fmt.Errorf("semantic query projection %d is incomplete", index)
 		}
 		descriptor.Projections = append(descriptor.Projections, projection)
 	}
-	if len(plan.Totals) > 0 {
-		descriptor.Projections = semanticTotals(plan.Totals, descriptor.Projections)
-	}
-	for _, column := range plan.GroupBy {
-		if column.Graph != nil {
-			refs, _ := semanticGraphRefs(plan, column.Graph)
-			descriptor.Grouping = append(descriptor.Grouping, refs...)
-			continue
-		}
-		if column.Expression != nil {
-			descriptor.Grouping = append(descriptor.Grouping, semanticExpressionRefs(plan, column.Expression)...)
-			continue
-		}
-		if ref := semanticPropertyRef(plan, column.Table, column.Property); ref != "" {
-			descriptor.Grouping = append(descriptor.Grouping, ref)
-		}
-	}
+	descriptor.Grouping = semanticGrouping(plan)
 	for _, order := range plan.OrderBy {
 		item := SemanticQueryOrdering{Alias: order.Alias, Descending: order.Descending}
 		switch {
@@ -321,13 +285,14 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 				// reads every one of them.
 				item.PropertyRefs = semanticExpressionRefs(plan, *order.Aggregate)
 			case !order.Aggregate.Star:
-				item.PropertyRef = semanticPropertyRef(plan, order.Aggregate.Table, order.Aggregate.Property)
+				item.PropertyRef, item.PropertyRefs, item.Expression =
+					semanticColumn(plan, order.Aggregate.Table, order.Aggregate.Property)
 			}
 		case order.Expression != nil:
 			item.Expression = semanticExpression
 			item.PropertyRefs = semanticExpressionRefs(plan, order.Expression)
 		case order.Property != "":
-			item.PropertyRef = semanticPropertyRef(plan, order.Table, order.Property)
+			item.PropertyRef, item.PropertyRefs, item.Expression = semanticColumn(plan, order.Table, order.Property)
 		}
 		descriptor.Ordering = append(descriptor.Ordering, item)
 	}
@@ -346,6 +311,27 @@ func BuildSemanticQueryDescriptor(plan *Plan, query string) (*SemanticQueryDescr
 	return descriptor, nil
 }
 
+// semanticGrouping lists the properties a query groups by. One that only totals
+// the rows of an earlier stage is grouped the way that stage is.
+func semanticGrouping(plan *Plan) []string {
+	if len(plan.Tables) == 0 && len(plan.GroupBy) == 0 {
+		return semanticGrouping(plan.Carried.Stage)
+	}
+	var grouping []string
+	for _, column := range plan.GroupBy {
+		switch {
+		case column.Graph != nil:
+			refs, _ := semanticGraphRefs(plan, column.Graph)
+			grouping = append(grouping, refs...)
+		case column.Expression != nil:
+			grouping = append(grouping, semanticExpressionRefs(plan, column.Expression)...)
+		default:
+			grouping = append(grouping, semanticColumnRefs(plan, column.Table, column.Property)...)
+		}
+	}
+	return grouping
+}
+
 func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, predicate PlanPredicate, path string) error {
 	switch value := predicate.(type) {
 	case nil, PlanNever:
@@ -358,21 +344,20 @@ func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, p
 		if value.LeftProperty == "" || value.RightProperty == "" {
 			return nil
 		}
-		refs := []string{
-			semanticPropertyRef(plan, value.LeftTable, value.LeftProperty),
-			semanticPropertyRef(plan, value.RightTable, value.RightProperty),
-		}
+		refs := append(semanticColumnRefs(plan, value.LeftTable, value.LeftProperty),
+			semanticColumnRefs(plan, value.RightTable, value.RightProperty)...)
 		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
 			Operator: value.Operator, Expression: semanticComparison, PropertyRefs: dedupe(refs),
 			InputPointer: "$.query", LogicalPath: path,
 		})
 	case PlanCondition:
-		ref := semanticPropertyRef(plan, value.Table, value.Property)
-		if ref == "" {
+		ref, refs, expression := semanticColumn(plan, value.Table, value.Property)
+		if ref == "" && expression == "" {
 			return errors.New("semantic query condition is missing its bound property")
 		}
 		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
-			PropertyRef: ref, Operator: value.Operator, InputPointer: value.InputPointer,
+			PropertyRef: ref, PropertyRefs: refs, Expression: expression,
+			Operator: value.Operator, InputPointer: value.InputPointer,
 			ValueHashes: []string{semanticLiteralHash(value.Value)}, LogicalPath: path,
 		})
 	case PlanNullCheck:
@@ -380,9 +365,10 @@ func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, p
 		if value.Negated {
 			operator = "is_not_null"
 		}
+		ref, refs, expression := semanticColumn(plan, value.Table, value.Property)
 		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
-			PropertyRef: semanticPropertyRef(plan, value.Table, value.Property),
-			Operator:    operator, InputPointer: "$.query", LogicalPath: path,
+			PropertyRef: ref, PropertyRefs: refs, Expression: expression,
+			Operator: operator, InputPointer: "$.query", LogicalPath: path,
 		})
 	case PlanMembership:
 		operator := "in"
@@ -400,9 +386,10 @@ func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, p
 		case len(value.InputPointers) == 1:
 			pointer = value.InputPointers[0]
 		}
+		ref, refs, expression := semanticColumn(plan, value.Table, value.Property)
 		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
-			PropertyRef: semanticPropertyRef(plan, value.Table, value.Property),
-			Operator:    operator, InputPointer: pointer, ValueHashes: hashes, LogicalPath: path,
+			PropertyRef: ref, PropertyRefs: refs, Expression: expression,
+			Operator: operator, InputPointer: pointer, ValueHashes: hashes, LogicalPath: path,
 		})
 	case PlanExpressionComparison:
 		refs := append(semanticExpressionRefs(plan, value.Left), semanticExpressionRefs(plan, value.Right)...)
@@ -425,14 +412,27 @@ func appendSemanticPredicates(descriptor *SemanticQueryDescriptor, plan *Plan, p
 			Operator: value.Operator, Expression: semanticExpression, PropertyRefs: dedupe(refs),
 			InputPointer: pointer, ValueHashes: hashes, LogicalPath: path,
 		})
+	case PlanExpressionStringMatch:
+		operator, ok := semanticStringMatchOperators[value.Operator]
+		if !ok {
+			return fmt.Errorf("unsupported semantic string predicate %q", value.Operator)
+		}
+		hashes, _ := semanticExpressionValues(value.Left)
+		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
+			Operator: operator, Expression: semanticExpression, PropertyRefs: semanticExpressionRefs(plan, value.Left),
+			InputPointer: value.InputPointer,
+			ValueHashes:  append(hashes, semanticLiteralHash(Literal{Kind: LiteralString, String: value.Value})),
+			LogicalPath:  path,
+		})
 	case PlanStringMatch:
 		operator, ok := semanticStringMatchOperators[value.Operator]
 		if !ok {
 			return fmt.Errorf("unsupported semantic string predicate %q", value.Operator)
 		}
+		ref, refs, expression := semanticColumn(plan, value.Table, value.Property)
 		descriptor.Predicates = append(descriptor.Predicates, SemanticQueryPredicate{
-			PropertyRef: semanticPropertyRef(plan, value.Table, value.Property),
-			Operator:    operator, InputPointer: value.InputPointer,
+			PropertyRef: ref, PropertyRefs: refs, Expression: expression,
+			Operator: operator, InputPointer: value.InputPointer,
 			ValueHashes: []string{semanticLiteralHash(Literal{Kind: LiteralString, String: value.Value})},
 			LogicalPath: path,
 		})
@@ -457,15 +457,40 @@ func semanticPropertyRef(plan *Plan, table int, property string) string {
 	return "property:" + plan.NetworkID + ":" + plan.Tables[table].ObjectTypeID + ":" + property
 }
 
+// semanticColumn describes reading one column: a property by its reference, and
+// a value an earlier stage passed on by the properties that stage read for it.
+func semanticColumn(plan *Plan, table int, property string) (ref string, refs []string, expression string) {
+	if table == carriedTable {
+		return "", semanticColumnRefs(plan, table, property), semanticCarried
+	}
+	return semanticPropertyRef(plan, table, property), nil, ""
+}
+
+// semanticColumnRefs lists the properties reading one column reads.
+func semanticColumnRefs(plan *Plan, table int, property string) []string {
+	if table == carriedTable {
+		if column, known := plan.stageColumn(property); known {
+			return semanticExpressionRefs(plan.Carried.Stage, columnExpression(column))
+		}
+		return nil
+	}
+	if ref := semanticPropertyRef(plan, table, property); ref != "" {
+		return []string{ref}
+	}
+	return nil
+}
+
 // semanticExpressionRefs lists the properties a computed value reads, each
 // once, in the order it reads them.
 func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 	var refs []string
 	seen := map[string]bool{}
-	add := func(ref string) {
-		if ref != "" && !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, ref)
+	add := func(table int, property string) {
+		for _, ref := range semanticColumnRefs(plan, table, property) {
+			if !seen[ref] {
+				seen[ref] = true
+				refs = append(refs, ref)
+			}
 		}
 	}
 	var walk func(PlanExpression)
@@ -473,19 +498,21 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 	walkPredicate = func(predicate PlanPredicate) {
 		switch node := predicate.(type) {
 		case PlanCondition:
-			add(semanticPropertyRef(plan, node.Table, node.Property))
+			add(node.Table, node.Property)
 		case PlanNullCheck:
-			add(semanticPropertyRef(plan, node.Table, node.Property))
+			add(node.Table, node.Property)
 		case PlanMembership:
-			add(semanticPropertyRef(plan, node.Table, node.Property))
+			add(node.Table, node.Property)
 		case PlanStringMatch:
-			add(semanticPropertyRef(plan, node.Table, node.Property))
+			add(node.Table, node.Property)
+		case PlanExpressionStringMatch:
+			walk(node.Left)
 		case PlanExpressionComparison:
 			walk(node.Left)
 			walk(node.Right)
 		case PlanColumnComparison:
-			add(semanticPropertyRef(plan, node.LeftTable, node.LeftProperty))
-			add(semanticPropertyRef(plan, node.RightTable, node.RightProperty))
+			add(node.LeftTable, node.LeftProperty)
+			add(node.RightTable, node.RightProperty)
 		case PlanNegation:
 			walkPredicate(node.Operand)
 		case PlanLogical:
@@ -497,19 +524,18 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 		}
 	}
 	walk = func(value PlanExpression) {
-		var ref string
 		switch node := value.(type) {
 		case PlanConditionValue:
 			walkPredicate(node.Predicate)
 		case PlanValueColumn:
-			ref = semanticPropertyRef(plan, node.Table, node.Property)
+			add(node.Table, node.Property)
 		case PlanAggregate:
 			if node.Argument != nil {
 				walk(node.Argument)
 			} else if !node.Star {
-				add(semanticPropertyRef(plan, node.Table, node.Property))
+				add(node.Table, node.Property)
 				for _, key := range node.Keys {
-					add(semanticPropertyRef(plan, key.Table, key.Property))
+					add(key.Table, key.Property)
 				}
 			}
 		case PlanArithmetic:
@@ -517,17 +543,13 @@ func semanticExpressionRefs(plan *Plan, value PlanExpression) []string {
 			walk(node.Right)
 		case PlanNegative:
 			walk(node.Operand)
-		case PlanCase, PlanCoalesce, PlanScalarFunction:
+		case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 			for _, condition := range caseConditions(value) {
 				walkPredicate(condition)
 			}
 			for _, part := range caseValues(value) {
 				walk(part)
 			}
-		}
-		if ref != "" && !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, ref)
 		}
 	}
 	walk(value)
@@ -551,7 +573,7 @@ func semanticExpressionValues(value PlanExpression) ([]string, []string) {
 		return append(leftHashes, rightHashes...), append(leftPointers, rightPointers...)
 	case PlanNegative:
 		return semanticExpressionValues(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction:
+	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
 		// A branch's condition records its values as any condition does;
 		// what the branches give is hashed here.
 		var hashes, pointers []string

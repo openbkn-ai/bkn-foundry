@@ -178,8 +178,8 @@ func analyzeCoalesce(invocation parsing.IOC_FunctionInvocationContext, readers c
 	return value, nil
 }
 
-// caseParts lists what a CASE or coalesce is computed from: its conditions and
-// the values its branches or arguments give.
+// caseParts lists what a CASE, a condition returned as a value or a function is
+// computed from: its conditions and the values its branches or arguments give.
 func caseParts(value Expression) ([]Predicate, []Expression, bool) {
 	switch node := value.(type) {
 	case CaseValue:
@@ -193,10 +193,16 @@ func caseParts(value Expression) ([]Predicate, []Expression, bool) {
 			values = append(values, node.Else)
 		}
 		return conditions, values, true
+	case ConditionValue:
+		return []Predicate{node.Predicate}, nil, true
 	case Coalesce:
 		return nil, node.Arguments, true
 	case ScalarFunction:
 		return nil, node.Arguments, true
+	case DateShift:
+		return nil, []Expression{node.Date}, true
+	case DateDiffDays:
+		return nil, []Expression{node.From, node.To}, true
 	default:
 		return nil, nil, false
 	}

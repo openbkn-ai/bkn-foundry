@@ -62,9 +62,17 @@ const cursorKeepAliveSec = 60
 // ReadBudgetError is a query that would read more rows than one execution may.
 type ReadBudgetError struct {
 	Limit int
+	// ObjectType names the table whose rows went past the limit, or is empty
+	// when the matched combinations did, or the backing resource of an
+	// indirect relation.
+	ObjectType string
 }
 
 func (e *ReadBudgetError) Error() string {
+	if e.ObjectType != "" {
+		return fmt.Sprintf("the query reads more than %d rows, passing it while reading %q; narrow it with conditions on that object type",
+			e.Limit, e.ObjectType)
+	}
 	return fmt.Sprintf("the query reads more than %d rows; narrow it with conditions on the nodes it matches", e.Limit)
 }
 
@@ -430,6 +438,18 @@ func (e *bindJoinExecutor) unboundRequiredTable(bound []bool) int {
 	return -1
 }
 
+// objectTypeName is the name of the object type table reads, or empty for the
+// backing resource of an indirect relation.
+func (e *bindJoinExecutor) objectTypeName(table int) string {
+	if e.schema == nil || table < 0 || table >= len(e.plan.Tables) {
+		return ""
+	}
+	if objectType := e.schema.objectTypesByID[e.plan.Tables[table].ObjectTypeID]; objectType != nil {
+		return objectType.OTName
+	}
+	return ""
+}
+
 // readTable reads every row of a table that passes its pushed conditions and,
 // when extra is set, that condition as well.
 func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[string]any) ([]map[string]any, error) {
@@ -486,7 +506,7 @@ func (e *bindJoinExecutor) readTable(ctx context.Context, table int, extra map[s
 			return nil, err
 		}
 		if e.rowsRead.Add(int64(len(response.Entries))) > int64(e.limits.maxRows) {
-			return nil, &ReadBudgetError{Limit: e.limits.maxRows}
+			return nil, &ReadBudgetError{Limit: e.limits.maxRows, ObjectType: e.objectTypeName(table)}
 		}
 		rows = append(rows, response.Entries...)
 		if e.window != nil || len(response.Entries) == 0 || response.Paging == nil ||
@@ -1104,6 +1124,13 @@ func columnType(plan *Plan, schema *Schema, column PlanColumn) string {
 }
 
 func propertyType(plan *Plan, schema *Schema, table int, property string) string {
+	if table == carriedTable {
+		// The value is a column the earlier stage selects, typed as that
+		// stage types it.
+		if column, known := plan.stageColumn(property); known {
+			return columnType(plan.Carried.Stage, schema, column)
+		}
+	}
 	if table >= 0 && table < len(plan.Tables) {
 		if objectType := schema.objectTypesByID[plan.Tables[table].ObjectTypeID]; objectType != nil {
 			for _, dp := range objectType.DataProperties {
@@ -1155,15 +1182,16 @@ func expressionType(plan *Plan, schema *Schema, value PlanExpression) string {
 		return expressionType(plan, schema, node.Operand)
 	case PlanConditionValue:
 		return "boolean"
-	case PlanCarriedValue:
-		// The value is a column the carried stage selects, typed as that
-		// stage types it.
-		if plan.Carried != nil {
-			for _, column := range plan.Carried.Stage.Select {
-				if column.Alias == node.Alias {
-					return columnType(plan.Carried.Stage, schema, column)
-				}
-			}
+	case PlanDateShift:
+		return node.Result
+	case PlanDateDiff:
+		return "integer"
+	case PlanScalarFunction:
+		if stringFunctions[node.Name] {
+			return "string"
+		}
+		if dateParts[node.Name] != "" {
+			return "integer"
 		}
 		return "float"
 	case PlanArithmetic:

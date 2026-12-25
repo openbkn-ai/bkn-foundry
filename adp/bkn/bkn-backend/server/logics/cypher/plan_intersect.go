@@ -34,7 +34,7 @@ func compileIntersection(node *Intersection, schema *Schema, options CompileOpti
 	intersection := &PlanIntersection{Distinct: node.Distinct}
 	plan := &Plan{NetworkID: schema.KNID, Branch: schema.Branch, Intersection: intersection, SQLOnly: true}
 	for i, list := range node.Lists {
-		sub, err := Compile(list, schema, CompileOptions{Parameters: options.Parameters})
+		sub, err := Compile(list, schema, CompileOptions{Parameters: options.Parameters, Now: options.Now})
 		if err != nil {
 			return nil, err
 		}

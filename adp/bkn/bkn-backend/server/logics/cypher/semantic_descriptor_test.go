@@ -107,3 +107,33 @@ func TestSemanticQueryDescriptorIsBoundedAndRejectsIncompleteMeaning(t *testing.
 		t.Fatal("descriptor accepted a limit above the supported maximum")
 	}
 }
+
+func TestSemanticQueryDescriptorRecordsAStringMatchOverAFunction(t *testing.T) {
+	tree, err := Parse("MATCH (o:Order) WHERE toLower(o.region) CONTAINS $part RETURN o.id AS id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, err := Analyze(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Compile(query, bindJoinSchema(t), CompileOptions{Parameters: map[string]any{"part": "east"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.SQLPreferred {
+		t.Fatal("a string match over a function must keep the SQL path where SQL reads the resource")
+	}
+	descriptor, err := BuildSemanticQueryDescriptor(plan, tree.GetText())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(descriptor.Predicates) != 1 {
+		t.Fatalf("descriptor predicates = %+v", descriptor.Predicates)
+	}
+	got := descriptor.Predicates[0]
+	if got.Operator != semanticStringMatchOperators[Contains] || got.InputPointer != "$.parameters.part" ||
+		len(got.PropertyRefs) != 1 || !strings.HasSuffix(got.PropertyRefs[0], ":region") || len(got.ValueHashes) != 1 {
+		t.Fatalf("descriptor predicate = %+v", got)
+	}
+}

@@ -21,66 +21,107 @@ import (
 //
 // is read as one query: the WITH's grouping becomes the query's grouping, the
 // parts of its WHERE that test aggregates become a condition on each group,
-// and RETURN is read in terms of what the WITH named. Nothing runs in stages,
-// so both executors answer it the way they answer any aggregation.
-//
-// Further WITHs may follow the first, each computing from what the one before
-// it passed on, as in
+// and RETURN is read in terms of what the WITH named. A WITH that neither
+// groups nor limits rows only names values, so any number of them, as in
 //
 //	WITH m.code AS code, b.usage AS usage, sum(i.qty) AS stock
 //	WITH code, stock - usage * 50 AS shortage WHERE shortage < 0
 //
-// They neither group nor remove duplicates, so they still describe one query:
-// each name stands for what it was computed from. RETURN may then aggregate
-// the groups the first WITH made, which is the one thing that does not fold
-// into that query; see Query.Totals.
+// still describe one query, which both executors answer the way they answer
+// any aggregation: each name stands for what it was computed from.
+//
+// What does not fold is a clause that needs the finished rows of the WITH
+// before it: one that aggregates groups again, that tests, sorts or counts only
+// the rows a LIMIT kept, or that matches more of the pattern. The query read so
+// far then becomes a stage, whose rows the rest reads; see withScope.passOn.
 
-// withItem is one thing a WITH passes on: a node of the pattern, or a value
-// it names.
+// withItem is one thing a WITH passes on: a node, or a value it names.
 type withItem struct {
-	node       string      // the pattern variable, for a node passed on
+	node       string      // the node's name in the query, for a node passed on
 	projection *Projection // the named value otherwise
 	// collected is set instead of projection for collect([DISTINCT] n.p),
 	// which is read only through size(): the count of what it collected.
-	collected  *Aggregate
-	aggregates bool
-	pos        Position
+	collected Expression
+	// condition marks a value that is true or false. SQL holds one as 1 or 0,
+	// so it is returned, sorted and grouped by, and never compared.
+	condition bool
+	pos       Position
 }
 
-type withScope map[string]withItem
-
-// analyzeWiths reads a chain of WITHs after the query's MATCH clauses, and the
-// RETURN that ends it.
-func analyzeWiths(query *Query, withs []parsing.IOC_WithContext, returning parsing.IOC_ProjectionBodyContext) error {
-	scope, err := analyzeWith(query, withs[0])
-	if err != nil {
-		return err
-	}
-	for _, with := range withs[1:] {
-		if scope, err = scope.next(with); err != nil {
-			return err
-		}
-		if err := scope.filter(query, with); err != nil {
-			return err
-		}
-	}
-	return scope.analyzeReturn(query, returning)
+func (i withItem) aggregates() bool {
+	return (i.collected != nil && containsAggregate(i.collected)) ||
+		(i.projection != nil && projectionAggregates(*i.projection))
 }
 
-// refuseWithModifiers refuses what would make a WITH more than naming: each of
-// these changes which rows the next clause sees.
-func refuseWithModifiers(body parsing.IOC_ProjectionBodyContext) error {
-	if body.DISTINCT() != nil {
-		return unsupportedf(body, "WITH DISTINCT", "write DISTINCT on RETURN, or count distinct values with count(DISTINCT ...)")
+// value is the expression a named value stands for, or nil for one that is not
+// a value to compute with.
+func (i withItem) value() Expression {
+	switch {
+	case i.projection == nil:
+		return nil
+	case i.projection.Property != nil:
+		return *i.projection.Property
+	case i.projection.Aggregate != nil:
+		return *i.projection.Aggregate
+	default:
+		return i.projection.Expression
 	}
-	if body.OC_Order() != nil || body.OC_Skip() != nil || body.OC_Limit() != nil {
-		return unsupportedf(body, "ORDER BY, SKIP or LIMIT on WITH", "write them on RETURN")
+}
+
+// withScope is the state of a query that has WITHs, read clause by clause:
+// the query so far, and what the clause read last left visible.
+type withScope struct {
+	query *Query
+	items map[string]withItem
+	// names lists the items in the order the WITH wrote them, so the statement
+	// is the same every time it is generated.
+	names []string
+	// matched says the last clause was a MATCH: the variables of its pattern
+	// are then visible, beside the values an earlier WITH passed on.
+	matched bool
+	// repeats is set when a WITH supplied a value once per row it matched: the
+	// refusal of a query whose result shows how often.
+	repeats error
+}
+
+// rereads reports whether a projection needs the rows of the query read so far
+// finished: to aggregate groups again, or to change the rows a LIMIT kept.
+func (w *withScope) rereads(body parsing.IOC_ProjectionBodyContext, aggregates bool) bool {
+	return (aggregates && w.query.Grouped) || (w.windowed() && (aggregates || body.DISTINCT() != nil ||
+		body.OC_Order() != nil || body.OC_Skip() != nil || body.OC_Limit() != nil))
+}
+
+// matchedScope is the scope right after a MATCH.
+func matchedScope(query *Query, passed map[string]withItem) *withScope {
+	w := &withScope{query: query, items: map[string]withItem{}, matched: true}
+	for name, entry := range passed {
+		if entry.node == "" {
+			w.items[name] = entry
+		}
 	}
-	items := body.OC_ProjectionItems()
-	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") {
-		return unsupportedf(items, "WITH *", "name what the WITH passes on")
+	for name := range patternVariables(query) {
+		w.items[name] = withItem{node: name}
 	}
-	return nil
+	return w
+}
+
+// valueNames are the names in scope that stand for values.
+func (w *withScope) valueNames() map[string]bool {
+	names := map[string]bool{}
+	if w != nil {
+		for name, entry := range w.items {
+			if entry.projection != nil {
+				names[name] = true
+			}
+		}
+	}
+	return names
+}
+
+// windowed says SKIP or LIMIT chose the rows of the query read so far.
+func (w *withScope) windowed() bool {
+	q := w.query
+	return q.Skip != nil || q.Limit != nil || q.SkipParameter != nil || q.LimitParameter != nil
 }
 
 // withAlias is the name a WITH item is passed on as, or empty when it has none.
@@ -97,178 +138,289 @@ func unnamedWithValue(expression parsing.IOC_ExpressionContext) error {
 		"name it with AS, as in WITH %s AS name", sourceText(expression))
 }
 
-// analyzeWith reads the first WITH after the MATCH clauses: what it groups by,
-// what it aggregates, and its WHERE.
-func analyzeWith(query *Query, with parsing.IOC_WithContext) (withScope, error) {
+// with reads a WITH: what it passes on, what it groups by, which rows it keeps
+// and its WHERE.
+func (w *withScope) with(with parsing.IOC_WithContext) error {
 	body := with.OC_ProjectionBody()
-	if err := refuseWithModifiers(body); err != nil {
-		return nil, err
-	}
 	items := body.OC_ProjectionItems()
-
-	nodes := map[string]bool{}
-	for _, node := range query.Pattern.Nodes {
-		if node.Variable != "" && !node.Anonymous {
-			nodes[node.Variable] = true
+	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") {
+		return unsupportedf(items, "WITH *", "name what the WITH passes on")
+	}
+	// DISTINCT keeps each combination of what the WITH names once, which is
+	// what grouping by all of it does.
+	groups := body.DISTINCT() != nil || mentionsAggregate(items)
+	if w.rereads(body, groups) {
+		if err := w.passOn(); err != nil {
+			return err
 		}
 	}
-
-	scope := withScope{}
-	var written []string
+	before := *w
+	w.items, w.names, w.matched = map[string]withItem{}, nil, false
 	for _, item := range items.AllOC_ProjectionItem() {
-		expression := item.OC_Expression()
-		alias, err := withAlias(item)
-		if err != nil {
-			return nil, err
-		}
-		entry := withItem{pos: positionOf(expression)}
-		if name, ok := bareVariable(expression); ok {
-			if !nodes[name] {
-				return nil, unsupportedf(expression, "WITH of "+name,
-					"%q is not a node of the MATCH pattern; WITH passes on nodes and named values", name)
-			}
-			entry.node = name
-			if alias == "" {
-				alias = name
-			}
-		} else if collected, ok, err := analyzeCollectedCount(expression); ok || err != nil {
-			if err != nil {
-				return nil, err
-			}
-			if alias == "" {
-				return nil, unnamedWithValue(expression)
-			}
-			entry.collected, entry.aggregates = collected, true
-		} else {
-			if alias == "" {
-				return nil, unnamedWithValue(expression)
-			}
-			projection, err := analyzeProjection(expression)
-			if err != nil {
-				return nil, err
-			}
-			projection.Alias = alias
-			entry.projection = projection
-			entry.aggregates = projectionAggregates(*projection)
-		}
-		if _, taken := scope[alias]; taken {
-			return nil, unsupportedf(item, "a name WITH uses twice", "%q is named twice; give each value its own name", alias)
-		}
-		scope[alias] = entry
-		// The grouping keys follow the order the WITH wrote them in, so
-		// the statement is the same every time it is generated.
-		written = append(written, alias)
-	}
-
-	for _, entry := range scope {
-		if entry.aggregates {
-			query.Grouped = true
-		}
-	}
-	if query.Grouped {
-		for _, alias := range written {
-			entry := scope[alias]
-			switch {
-			case entry.aggregates:
-			case entry.node != "":
-				query.GroupKeys = append(query.GroupKeys, GroupKey{Node: entry.node, Pos: entry.pos})
-			case entry.projection.Property != nil:
-				query.GroupKeys = append(query.GroupKeys, GroupKey{Property: entry.projection.Property, Pos: entry.pos})
-			default:
-				return nil, unsupportedAt(entry.pos, "grouping by a computed value in WITH",
-					"group by properties or nodes, and compute in RETURN")
-			}
-		}
-	}
-	if err := scope.filter(query, with); err != nil {
-		return nil, err
-	}
-	return scope, nil
-}
-
-// filter adds a WITH's WHERE to the query.
-func (w withScope) filter(query *Query, with parsing.IOC_WithContext) error {
-	if where := with.OC_Where(); where != nil {
-		condition, err := w.predicate(where.OC_Expression())
+		alias, entry, err := before.item(item)
 		if err != nil {
 			return err
 		}
-		var before, after, switches []Predicate
-		for _, term := range conjunctsOf(condition) {
-			switch {
-			case predicateAggregates(term):
-				after = append(after, term)
-			case hasParameterNullCheck(term) && len(predicateProperties(term)) == 0:
-				// $min IS NOT NULL AND n >= $min guards the aggregate beside
-				// it, so it stays with it: tested apart, the guard would
-				// decide nothing about the comparison that needs it.
-				switches = append(switches, term)
-			default:
-				before = append(before, term)
+		if _, taken := w.items[alias]; taken {
+			return unsupportedf(item, "a name WITH uses twice", "%q is named twice; give each value its own name", alias)
+		}
+		w.items[alias] = entry
+		w.names = append(w.names, alias)
+	}
+	computed := false
+	if groups {
+		var err error
+		if computed, err = w.group(); err != nil {
+			return err
+		}
+	}
+	order := body.OC_Order()
+	if order != nil && !groups && mentionsAggregate(order) {
+		return unsupportedf(order, "sorting by an aggregate the WITH does not compute",
+			"name the aggregate in the WITH and sort by the name")
+	}
+	// Not every database lets a condition or a sort key read a value the groups
+	// were computed by, so what follows reads it by name. Sorting the groups by
+	// an aggregate is part of making them.
+	if computed && (order == nil || !mentionsAggregate(order)) {
+		if err := w.passOn(); err != nil {
+			return err
+		}
+		computed = false
+	}
+	if err := w.window(body, &before); err != nil {
+		return err
+	}
+	if computed {
+		if err := w.passOn(); err != nil {
+			return err
+		}
+	}
+	where := with.OC_Where()
+	if where == nil {
+		return nil
+	}
+	if w.windowed() {
+		// The condition tests only the rows LIMIT kept.
+		if err := w.passOn(); err != nil {
+			return err
+		}
+	}
+	return w.filter(where)
+}
+
+// item reads one item of a WITH in terms of what was visible before it.
+func (w *withScope) item(item parsing.IOC_ProjectionItemContext) (string, withItem, error) {
+	expression := item.OC_Expression()
+	alias, err := withAlias(item)
+	if err != nil {
+		return "", withItem{}, err
+	}
+	if name, ok := bareVariable(expression); ok {
+		entry, known := w.items[name]
+		switch {
+		case !known && w.matched:
+			return "", withItem{}, unsupportedf(expression, "WITH of "+name,
+				"%q is not a node of the MATCH pattern; WITH passes on nodes and named values", name)
+		case !known:
+			return "", withItem{}, w.notPassedOn(expression, name)
+		}
+		if alias == "" {
+			alias = name
+		}
+		entry.pos = positionOf(expression)
+		return alias, entry, nil
+	}
+	if alias == "" {
+		return "", withItem{}, unnamedWithValue(expression)
+	}
+	entry := withItem{pos: positionOf(expression)}
+	if collected, ok, err := w.collectedCount(expression); ok || err != nil {
+		if err != nil {
+			return "", withItem{}, err
+		}
+		entry.collected = *collected
+		return alias, entry, nil
+	}
+	var projection *Projection
+	if w.matched && !testsAggregate(expression) && !mentionsAny(expression, w.valueNames()) {
+		projection, err = analyzeProjection(expression)
+	} else {
+		projection, err = w.projection(expression, "a constant in WITH", "write the value where it is used")
+	}
+	if err != nil {
+		return "", withItem{}, err
+	}
+	projection.Alias = alias
+	entry.projection = projection
+	_, entry.condition = projection.Expression.(ConditionValue)
+	return alias, entry, nil
+}
+
+// group makes the query group by everything the WITH names that is not an
+// aggregate. It reports whether one of those is computed.
+func (w *withScope) group() (bool, error) {
+	w.query.Grouped = true
+	// The rows are grouped, so an order an earlier WITH gave them says nothing.
+	w.query.OrderBy = nil
+	computed := false
+	var constant *withItem
+	for _, name := range w.names {
+		entry := w.items[name]
+		key := GroupKey{Pos: entry.pos}
+		switch {
+		case entry.aggregates():
+			continue
+		case entry.node != "":
+			w.query.identify(entry.node)
+			key.Node = entry.node
+		case entry.collected != nil:
+			return false, unsupportedAt(entry.pos, "using a list a WITH collected",
+				"%s cannot be grouped by; name its size, as in WITH size(%s) AS n", name, name)
+		case entry.projection.Value != nil:
+			if _, ok := entry.projection.Value.(GraphConstant); !ok {
+				return false, unsupportedAt(entry.pos, "grouping by a list or a map", "group by properties, nodes or computed values")
+			}
+			constant = &entry
+			continue
+		default:
+			base, _ := splitDateShift(entry.value())
+			if property, ok := base.(PropertyRef); ok {
+				key.Property = &property
+			} else {
+				key.Expression, computed = base, true
 			}
 		}
-		if len(after) > 0 {
-			after = append(switches, after...)
-		} else {
-			before = append(before, switches...)
+		w.query.GroupKeys = append(w.query.GroupKeys, key)
+	}
+	if constant != nil && len(w.query.GroupKeys) == 0 {
+		// Grouped by a constant alone, no rows give no group, while SQL gives
+		// one row for an aggregate over nothing.
+		return false, unsupportedAt(constant.pos, "a constant in WITH", "write the value where it is used")
+	}
+	return computed, nil
+}
+
+// window reads the ORDER BY, SKIP and LIMIT of a WITH. A sort key may read
+// what the WITH named and, through older, what was visible before it.
+func (w *withScope) window(body parsing.IOC_ProjectionBodyContext, older *withScope) error {
+	order := body.OC_Order()
+	if order == nil && body.OC_Skip() == nil && body.OC_Limit() == nil {
+		return nil
+	}
+	if body.OC_Limit() == nil && body.OC_Skip() != nil {
+		return unsupportedf(body.OC_Skip(), "SKIP without LIMIT on WITH", "write LIMIT beside it")
+	}
+	if order != nil {
+		w.query.OrderBy = nil
+		for _, item := range order.AllOC_SortItem() {
+			key, err := w.sortKey(item.OC_Expression(), nil)
+			if err != nil && older.query == w.query {
+				if read, olderErr := older.sortKey(item.OC_Expression(), nil); olderErr == nil {
+					key, err = read, nil
+				}
+			}
+			if err != nil {
+				return err
+			}
+			key.Descending = item.DESCENDING() != nil || item.DESC() != nil
+			w.query.OrderBy = append(w.query.OrderBy, *key)
 		}
-		// A condition on what the WITH grouped by holds for every row of a
-		// group or for none, so it can filter the rows before grouping.
-		if len(before) > 0 {
-			query.Where = combine("AND", append(conjunctsOf(query.Where), before...), positionOf(where))
+	}
+	return analyzeRowWindow(w.query, body)
+}
+
+// filter adds a WITH's WHERE to the query.
+func (w *withScope) filter(where parsing.IOC_WhereContext) error {
+	if mentionsAggregate(where) {
+		return unsupportedf(where, "an aggregate in the WHERE of a WITH",
+			"name the aggregate in the WITH and test the name, as in WITH count(*) AS n WHERE n > 1")
+	}
+	condition, err := w.predicate(where.OC_Expression())
+	if err != nil {
+		return err
+	}
+	var before, after, switches []Predicate
+	for _, term := range conjunctsOf(condition) {
+		switch {
+		case predicateAggregates(term):
+			after = append(after, term)
+		case hasParameterNullCheck(term) && len(predicateProperties(term)) == 0:
+			// $min IS NOT NULL AND n >= $min guards the aggregate beside
+			// it, so it stays with it: tested apart, the guard would
+			// decide nothing about the comparison that needs it.
+			switches = append(switches, term)
+		default:
+			before = append(before, term)
 		}
-		if len(after) > 0 {
-			query.Having = combine("AND", append(conjunctsOf(query.Having), after...), positionOf(where))
-		}
+	}
+	if len(after) > 0 {
+		after = append(switches, after...)
+	} else {
+		before = append(before, switches...)
+	}
+	// A condition on what the WITH grouped by holds for every row of a
+	// group or for none, so it can filter the rows before grouping.
+	if len(before) > 0 {
+		w.query.Where = combine("AND", append(conjunctsOf(w.query.Where), before...), positionOf(where))
+	}
+	if len(after) > 0 {
+		w.query.Having = combine("AND", append(conjunctsOf(w.query.Having), after...), positionOf(where))
 	}
 	return nil
 }
 
-// next reads a WITH that follows another: it passes on what the one before it
-// passed on, under the same or new names, and values computed from those. It
-// may not aggregate again, since that would group the groups.
-func (w withScope) next(with parsing.IOC_WithContext) (withScope, error) {
-	body := with.OC_ProjectionBody()
-	if err := refuseWithModifiers(body); err != nil {
-		return nil, err
+// mentionsAggregate reports whether an aggregate function is called anywhere
+// under a tree.
+func mentionsAggregate(tree antlr.Tree) bool {
+	if atom, ok := tree.(parsing.IOC_AtomContext); ok {
+		if atom.COUNT() != nil {
+			return true
+		}
+		if invocation := atom.OC_FunctionInvocation(); invocation != nil {
+			name := strings.ToLower(identifier(invocation.OC_FunctionName().GetText()))
+			if _, known := aggregateFunctions[name]; known || name == "collect" {
+				return true
+			}
+		}
 	}
-	scope := withScope{}
-	for _, item := range body.OC_ProjectionItems().AllOC_ProjectionItem() {
-		expression := item.OC_Expression()
-		alias, err := withAlias(item)
-		if err != nil {
-			return nil, err
+	for _, child := range tree.GetChildren() {
+		if mentionsAggregate(child) {
+			return true
 		}
-		var entry withItem
-		if name, ok := bareVariable(expression); ok {
-			known, passed := w[name]
-			if !passed {
-				return nil, w.notPassedOn(expression, name)
-			}
-			entry = known
-			if alias == "" {
-				alias = name
-			}
-		} else {
-			if alias == "" {
-				return nil, unnamedWithValue(expression)
-			}
-			value, err := w.expression(expression)
-			if err != nil {
-				return nil, err
-			}
-			if len(expressionProperties(value)) == 0 && !containsAggregate(value) {
-				return nil, unsupportedf(expression, "a constant in WITH", "write the value where it is used")
-			}
-			entry = withItem{projection: valueProjection(value, alias), aggregates: containsAggregate(value)}
-		}
-		entry.pos = positionOf(expression)
-		if _, taken := scope[alias]; taken {
-			return nil, unsupportedf(item, "a name WITH uses twice", "%q is named twice; give each value its own name", alias)
-		}
-		scope[alias] = entry
 	}
-	return scope, nil
+	return false
+}
+
+// testsAggregate reports whether a returned value is a condition over an
+// aggregate, or a CASE that decides by one.
+func testsAggregate(expression parsing.IOC_ExpressionContext) bool {
+	if _, err := valueChain(expression); err != nil {
+		return mentionsAggregate(expression)
+	}
+	return caseTestsAggregate(expression)
+}
+
+func caseTestsAggregate(tree antlr.Tree) bool {
+	if choice, ok := tree.(parsing.IOC_CaseExpressionContext); ok {
+		first := choice.OC_CaseAlternative(0).GetStart().GetTokenIndex()
+		for _, expression := range choice.AllOC_Expression() {
+			if expression.GetStart().GetTokenIndex() < first && mentionsAggregate(expression) {
+				return true
+			}
+		}
+		for _, alternative := range choice.AllOC_CaseAlternative() {
+			if mentionsAggregate(alternative.OC_Expression(0)) {
+				return true
+			}
+		}
+	}
+	for _, child := range tree.GetChildren() {
+		if caseTestsAggregate(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // valueProjection keeps a property or an aggregate that stands on its own in
@@ -284,10 +436,10 @@ func valueProjection(value Expression, alias string) *Projection {
 	}
 }
 
-// analyzeCollectedCount reads collect([DISTINCT] n.p) in a WITH as the count
-// size() gives of it: collect skips nulls as count does, and DISTINCT means
-// the same in both.
-func analyzeCollectedCount(expression parsing.IOC_ExpressionContext) (*Aggregate, bool, error) {
+// collectedCount reads collect([DISTINCT] n.p) in a WITH as the count size()
+// gives of it: collect skips nulls as count does, and DISTINCT means the same
+// in both.
+func (w *withScope) collectedCount(expression parsing.IOC_ExpressionContext) (*Aggregate, bool, error) {
 	term, single := singleExpressionAtom(expression)
 	if !single || len(term.propertyLookups) > 0 {
 		return nil, false, nil
@@ -297,11 +449,15 @@ func analyzeCollectedCount(expression parsing.IOC_ExpressionContext) (*Aggregate
 		return nil, false, nil
 	}
 	if arguments := invocation.AllOC_Expression(); len(arguments) == 1 {
-		if property, err := analyzePropertyRef(arguments[0]); err == nil {
-			return &Aggregate{
-				Function: "COUNT", Name: "count", Distinct: invocation.DISTINCT() != nil,
-				Property: property, Pos: positionOf(invocation),
-			}, true, nil
+		if _, whole := bareVariable(arguments[0]); !whole || !w.matched {
+			if value, err := w.expression(arguments[0]); err == nil {
+				if property, ok := value.(PropertyRef); ok {
+					return &Aggregate{
+						Function: "COUNT", Name: "count", Distinct: invocation.DISTINCT() != nil,
+						Property: &property, Pos: positionOf(invocation),
+					}, true, nil
+				}
+			}
 		}
 	}
 	return nil, true, unsupportedf(expression, "this collect in WITH",
@@ -312,23 +468,28 @@ func projectionAggregates(projection Projection) bool {
 	return projection.Aggregate != nil || (projection.Expression != nil && containsAggregate(projection.Expression))
 }
 
-// analyzeReturn reads RETURN after a WITH: it lists what the WITH named, or
-// properties of the nodes it passed on.
-func (w withScope) analyzeReturn(query *Query, body parsing.IOC_ProjectionBodyContext) error {
-	query.Distinct = body.DISTINCT() != nil
-	items := body.OC_ProjectionItems()
+// returning reads the RETURN that ends a query whose last clause is a WITH.
+func (w *withScope) returning(body parsing.IOC_ProjectionBodyContext) error {
+	items, order := body.OC_ProjectionItems(), body.OC_Order()
 	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") {
 		return unsupportedf(items, "RETURN * after WITH", "list what to return")
 	}
-	if query.Grouped && returnsAggregate(items) {
-		if err := w.analyzeTotals(query, body); err != nil {
+	distinct := body.DISTINCT() != nil
+	aggregates := mentionsAggregate(items) || (order != nil && mentionsAggregate(order))
+	if w.rereads(body, aggregates) {
+		if err := w.passOn(); err != nil {
 			return err
 		}
-		return analyzeRowWindow(query, body)
+	}
+	query := w.query
+	query.Distinct = distinct
+	if aggregates || distinct || order != nil {
+		// The order a WITH gave the rows holds until the rows change or are
+		// sorted again.
+		query.OrderBy = nil
 	}
 	for _, item := range items.AllOC_ProjectionItem() {
-		expression := item.OC_Expression()
-		projection, err := w.returned(expression, query.Grouped)
+		projection, err := w.returned(item.OC_Expression())
 		if err != nil {
 			return err
 		}
@@ -341,111 +502,17 @@ func (w withScope) analyzeReturn(query *Query, body parsing.IOC_ProjectionBodyCo
 		}
 		query.Return = append(query.Return, *projection)
 	}
-
-	returned := map[string]bool{}
-	for _, projection := range query.Return {
-		returned[projection.Alias] = true
-	}
-	if order := body.OC_Order(); order != nil {
-		for _, sortItem := range order.AllOC_SortItem() {
-			key, err := w.sortKey(sortItem.OC_Expression(), returned)
+	if order != nil {
+		for _, item := range order.AllOC_SortItem() {
+			key, err := w.sortKey(item.OC_Expression(), query)
 			if err != nil {
 				return err
 			}
-			key.Descending = sortItem.DESCENDING() != nil || sortItem.DESC() != nil
+			key.Descending = item.DESCENDING() != nil || item.DESC() != nil
 			query.OrderBy = append(query.OrderBy, *key)
 		}
 	}
 	return analyzeRowWindow(query, body)
-}
-
-// returnsAggregate reports whether a RETURN item is an aggregate written on
-// its own, which after a grouping WITH aggregates the groups.
-func returnsAggregate(items parsing.IOC_ProjectionItemsContext) bool {
-	for _, item := range items.AllOC_ProjectionItem() {
-		if _, ok, _ := analyzeAggregate(item.OC_Expression()); ok {
-			return true
-		}
-		if term, single := singleExpressionAtom(item.OC_Expression()); single && len(term.propertyLookups) == 0 {
-			if invocation := term.atom.OC_FunctionInvocation(); invocation != nil {
-				if _, known := aggregateFunctions[strings.ToLower(identifier(invocation.OC_FunctionName().GetText()))]; known {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// analyzeTotals reads a RETURN that aggregates the groups a WITH made, as in
-// counting the materials a WITH kept: count(*), or an aggregate of one value
-// the WITH named. Each group yields the values the totals read, and the query
-// returns the totals over those rows.
-func (w withScope) analyzeTotals(query *Query, body parsing.IOC_ProjectionBodyContext) error {
-	if query.Distinct || body.OC_Order() != nil {
-		return unsupportedf(body, "DISTINCT or ORDER BY on a RETURN that aggregates a WITH's groups",
-			"it returns one row; leave them out")
-	}
-	shape := func(at antlr.ParserRuleContext) error {
-		return unsupportedf(at, "this RETURN over a WITH's groups",
-			"return only aggregates of what the WITH named, as in RETURN count(*) AS groups, sum(n) AS total")
-	}
-	read := map[string]bool{}
-	for _, item := range body.OC_ProjectionItems().AllOC_ProjectionItem() {
-		expression := item.OC_Expression()
-		term, single := singleExpressionAtom(expression)
-		if !single || len(term.propertyLookups) > 0 {
-			return shape(expression)
-		}
-		total := Total{Alias: sourceText(expression), Pos: positionOf(expression)}
-		if count := term.atom.COUNT(); count != nil {
-			total.Function, total.Name = "COUNT", count.GetText()
-		} else {
-			invocation := term.atom.OC_FunctionInvocation()
-			if invocation == nil {
-				return shape(expression)
-			}
-			written := identifier(invocation.OC_FunctionName().GetText())
-			function, known := aggregateFunctions[strings.ToLower(written)]
-			arguments := invocation.AllOC_Expression()
-			if !known || len(arguments) != 1 {
-				return shape(expression)
-			}
-			name, bare := bareVariable(arguments[0])
-			if !bare {
-				return shape(arguments[0])
-			}
-			entry, passed := w[name]
-			switch {
-			case !passed:
-				return w.notPassedOn(arguments[0], name)
-			case entry.node != "" || entry.collected != nil:
-				return unsupportedf(arguments[0], "aggregating "+name+" over the groups",
-					"aggregate a value the WITH named, as in sum(n), or count the groups with count(*)")
-			}
-			total.Function, total.Name, total.Distinct, total.Of = function, written, invocation.DISTINCT() != nil, name
-			if !read[name] {
-				read[name] = true
-				projection := *entry.projection
-				projection.Alias = name
-				query.Return = append(query.Return, projection)
-			}
-		}
-		if variable := item.OC_Variable(); variable != nil {
-			alias, err := namedIdentifier(variable, "column name")
-			if err != nil {
-				return err
-			}
-			total.Alias = alias
-		}
-		query.Totals = append(query.Totals, total)
-	}
-	if len(query.Return) == 0 {
-		// count(*) alone reads nothing of a group, but each group still has
-		// to yield a row to be counted.
-		query.Return = []Projection{{Aggregate: &Aggregate{Function: "COUNT", Name: "count"}, Alias: "group_rows"}}
-	}
-	return nil
 }
 
 // analyzeRowWindow reads SKIP and LIMIT after a WITH.
@@ -463,17 +530,20 @@ func analyzeRowWindow(query *Query, body parsing.IOC_ProjectionBodyContext) erro
 	return nil
 }
 
-// returned reads one RETURN item after a WITH.
-func (w withScope) returned(expression parsing.IOC_ExpressionContext, grouped bool) (*Projection, error) {
+// returned reads one RETURN item in terms of the names in scope.
+func (w *withScope) returned(expression parsing.IOC_ExpressionContext) (*Projection, error) {
 	if name, ok := bareVariable(expression); ok {
-		entry, known := w[name]
-		if !known {
+		entry, known := w.items[name]
+		switch {
+		case !known:
 			return nil, w.notPassedOn(expression, name)
-		}
-		if entry.node != "" {
+		case entry.node != "" && !w.query.matches(entry.node):
+			return nil, unsupportedf(expression, "returning a whole node here",
+				"return its properties, as in %s.property, or match it again after the WITH, as in WITH %s MATCH (%s)-[:R]->(x)",
+				name, name, name)
+		case entry.node != "":
 			return &Projection{Value: GraphVariable{Name: entry.node, Pos: positionOf(expression)}, Alias: name, Pos: positionOf(expression)}, nil
-		}
-		if entry.collected != nil {
+		case entry.collected != nil:
 			return nil, collectedListError(expression, name)
 		}
 		projection := *entry.projection
@@ -483,35 +553,30 @@ func (w withScope) returned(expression parsing.IOC_ExpressionContext, grouped bo
 	if constant, ok := literalOrParameterAtom(expression); ok {
 		return &Projection{Value: constant, Alias: sourceText(expression), Pos: constant.Pos}, nil
 	}
-	if property, ok, err := w.nodeProperty(expression); ok || err != nil {
+	return w.projection(expression, "returning a constant", "a computed column must use a property or an aggregate")
+}
+
+// projection reads a value or a condition computed from the names in scope.
+// constant and hint word the refusal of one that reads none of them.
+func (w *withScope) projection(expression parsing.IOC_ExpressionContext, constant, hint string) (*Projection, error) {
+	if _, err := valueChain(expression); err != nil {
+		predicate, err := w.caseCondition(expression)
 		if err != nil {
 			return nil, err
 		}
-		return &Projection{Property: property, Alias: sourceText(expression), Pos: property.Pos}, nil
+		return &Projection{
+			Expression: ConditionValue{Predicate: predicate, Pos: positionOf(expression)},
+			Alias:      sourceText(expression), Pos: positionOf(expression),
+		}, nil
 	}
-	if aggregate, ok, err := analyzeAggregate(expression); err == nil && ok && aggregate.Property == nil &&
-		aggregate.Argument == nil && aggregate.Variable == "" && !grouped {
-		// count(*) over the rows a WITH passed on, unchanged in number, is
-		// count(*) over the match.
-		return &Projection{Aggregate: aggregate, Alias: aggregate.String(), Pos: aggregate.Pos}, nil
+	value, err := w.expression(expression)
+	if err != nil {
+		return nil, err
 	}
-	if _, aggregate, _ := analyzeAggregate(expression); !aggregate {
-		if sum, err := valueChain(expression); err == nil {
-			// A value computed from what the WITH named, as in
-			// RETURN stock - usage * 50 AS shortage.
-			value, err := readSum(sum, w.term)
-			if err != nil {
-				return nil, err
-			}
-			if len(expressionProperties(value)) == 0 && !containsAggregate(value) {
-				return nil, unsupportedf(expression, "returning a constant",
-					"a computed column must use a property or an aggregate")
-			}
-			return valueProjection(value, sourceText(expression)), nil
-		}
+	if len(expressionProperties(value)) == 0 && !containsAggregate(value) {
+		return nil, unsupportedf(expression, constant, "%s", hint)
 	}
-	return nil, unsupportedf(expression, "this RETURN after WITH",
-		"after WITH, RETURN lists what the WITH named, or properties of the nodes it passed on")
+	return valueProjection(value, sourceText(expression)), nil
 }
 
 func collectedListError(at antlr.ParserRuleContext, name string) error {
@@ -519,39 +584,23 @@ func collectedListError(at antlr.ParserRuleContext, name string) error {
 		"test or return its size, as in size(%s); to return the list itself, collect in RETURN", name)
 }
 
-// nodeProperty reads n.property where n is a node the WITH passed on, under
-// whatever name it passed it as, and refers to the node of the pattern.
-func (w withScope) nodeProperty(expression parsing.IOC_ExpressionContext) (*PropertyRef, bool, error) {
-	term, single := singleExpressionAtom(expression)
-	if !single || len(term.propertyLookups) != 1 || term.atom.OC_Variable() == nil {
-		return nil, false, nil
+func (w *withScope) notPassedOn(at antlr.ParserRuleContext, name string) error {
+	if w.matched {
+		return unsupportedf(at, "this name", "%q is not a node of the MATCH pattern or a value a WITH named", name)
 	}
-	name := identifier(term.atom.OC_Variable().GetText())
-	property := identifier(term.propertyLookups[0].OC_PropertyKeyName().GetText())
-	entry, known := w[name]
-	if !known {
-		return nil, true, w.notPassedOn(expression, name)
-	}
-	if entry.node == "" {
-		return nil, true, unsupportedf(expression, "a property of a value",
-			"%q is a value the WITH named, not a node", name)
-	}
-	return &PropertyRef{Variable: entry.node, Property: property, Pos: positionOf(expression)}, true, nil
-}
-
-func (w withScope) notPassedOn(at antlr.ParserRuleContext, name string) error {
 	return unsupportedf(at, "a variable WITH did not pass on",
 		"%q is not visible after the WITH; list it in the WITH to use it later", name)
 }
 
-// sortKey reads an ORDER BY item after a WITH: a returned column, a value the
-// WITH named, or a property of a node it passed on.
-func (w withScope) sortKey(expression parsing.IOC_ExpressionContext, returned map[string]bool) (*SortKey, error) {
+// sortKey reads an ORDER BY item in terms of the names in scope: a column
+// query returns, when it is given, a value a WITH named, or one computed from
+// them.
+func (w *withScope) sortKey(expression parsing.IOC_ExpressionContext, query *Query) (*SortKey, error) {
 	if name, ok := bareVariable(expression); ok {
-		if returned[name] {
+		if query != nil && returnsAlias(query, name) {
 			return &SortKey{Alias: name, Pos: positionOf(expression)}, nil
 		}
-		entry, known := w[name]
+		entry, known := w.items[name]
 		switch {
 		case !known:
 			return nil, w.notPassedOn(expression, name)
@@ -559,28 +608,35 @@ func (w withScope) sortKey(expression parsing.IOC_ExpressionContext, returned ma
 			return nil, unsupportedf(expression, "sorting by a whole node", "sort by one of its properties")
 		case entry.collected != nil:
 			return nil, collectedListError(expression, name)
-		case entry.projection.Property != nil:
-			return &SortKey{Property: entry.projection.Property, Pos: positionOf(expression)}, nil
-		case entry.projection.Aggregate != nil:
-			return &SortKey{Aggregate: entry.projection.Aggregate, Pos: positionOf(expression)}, nil
-		default:
-			return &SortKey{Expression: entry.projection.Expression, Pos: positionOf(expression)}, nil
+		case entry.value() == nil:
+			return nil, unsupportedf(expression, "sorting by "+name, "%q is not a property, a number or an aggregate", name)
 		}
+		return sortKeyOf(entry.value(), positionOf(expression)), nil
 	}
-	if property, ok, err := w.nodeProperty(expression); ok || err != nil {
-		if err != nil {
-			return nil, err
-		}
-		return &SortKey{Property: property, Pos: property.Pos}, nil
+	value, err := w.expression(expression)
+	if err != nil {
+		return nil, err
 	}
-	return nil, unsupportedf(expression, "this ORDER BY after WITH",
-		"sort by a returned column, a value the WITH named, or a property of a node it passed on")
+	if len(expressionProperties(value)) == 0 && !containsAggregate(value) {
+		return nil, unsupportedf(expression, "sorting by a constant", "sort by something that differs between rows")
+	}
+	return sortKeyOf(value, positionOf(expression)), nil
 }
 
-// predicate reads the WITH's WHERE, whose names are what the WITH passed on.
+func sortKeyOf(value Expression, pos Position) *SortKey {
+	switch value := value.(type) {
+	case PropertyRef:
+		return &SortKey{Property: &value, Pos: pos}
+	case Aggregate:
+		return &SortKey{Aggregate: &value, Pos: pos}
+	default:
+		return &SortKey{Expression: value, Pos: pos}
+	}
+}
+
 // caseCondition reads a CASE condition after a WITH. A parameter null check is
 // refused there, as in RETURN: only a WHERE decides one.
-func (w withScope) caseCondition(ctx parsing.IOC_ExpressionContext) (Predicate, error) {
+func (w *withScope) caseCondition(ctx parsing.IOC_ExpressionContext) (Predicate, error) {
 	predicate, err := w.predicate(ctx)
 	if err != nil {
 		return nil, err
@@ -591,7 +647,8 @@ func (w withScope) caseCondition(ctx parsing.IOC_ExpressionContext) (Predicate, 
 	return predicate, nil
 }
 
-func (w withScope) predicate(ctx parsing.IOC_ExpressionContext) (Predicate, error) {
+// predicate reads a condition in terms of the names in scope.
+func (w *withScope) predicate(ctx parsing.IOC_ExpressionContext) (Predicate, error) {
 	or := ctx.OC_OrExpression()
 	operands := make([]Predicate, 0, len(or.AllOC_XorExpression()))
 	for _, xor := range or.AllOC_XorExpression() {
@@ -615,12 +672,14 @@ func (w withScope) predicate(ctx parsing.IOC_ExpressionContext) (Predicate, erro
 	return combine("OR", operands, positionOf(or)), nil
 }
 
-func (w withScope) comparison(ctx parsing.IOC_ComparisonExpressionContext) (Predicate, error) {
+func (w *withScope) comparison(ctx parsing.IOC_ComparisonExpressionContext) (Predicate, error) {
 	partials := ctx.AllOC_PartialComparisonExpression()
 	left := ctx.OC_StringListNullPredicateExpression()
 	if len(left.AllOC_StringPredicateExpression())+len(left.AllOC_ListPredicateExpression()) > 0 {
-		return nil, unsupportedf(ctx, "IN, STARTS WITH, ENDS WITH and CONTAINS in the WHERE of a WITH",
-			"write such conditions on the MATCH")
+		if len(partials) > 0 {
+			return nil, unsupportedf(ctx, "comparing a condition", "compare values")
+		}
+		return w.stringOrListPredicate(left)
 	}
 	nulls := left.AllOC_NullPredicateExpression()
 	switch {
@@ -687,13 +746,85 @@ func (w withScope) comparison(ctx parsing.IOC_ComparisonExpressionContext) (Pred
 	return ExpressionComparison{Left: leftValue, Operator: operator, Right: rightValue, Pos: positionOf(ctx)}, nil
 }
 
+// stringOrListPredicate reads STARTS WITH, ENDS WITH, CONTAINS or IN over what
+// the WITH passed on.
+func (w *withScope) stringOrListPredicate(ctx parsing.IOC_StringListNullPredicateExpressionContext) (Predicate, error) {
+	matches, lists := ctx.AllOC_StringPredicateExpression(), ctx.AllOC_ListPredicateExpression()
+	if len(matches)+len(lists)+len(ctx.AllOC_NullPredicateExpression()) > 1 {
+		return nil, unsupportedf(ctx, "combining string predicates, IN and IS NULL in one term",
+			"write them as separate terms joined by AND")
+	}
+	subject, err := w.value(ctx.OC_AddOrSubtractExpression())
+	if err != nil {
+		return nil, err
+	}
+	property, isProperty := subject.(PropertyRef)
+	if !isProperty && len(expressionProperties(subject)) == 0 && !containsAggregate(subject) {
+		return nil, unsupportedf(ctx, "a condition over constants",
+			"a condition has to read a property or an aggregate to say anything about the rows")
+	}
+
+	if len(matches) == 1 {
+		operator := stringMatchOperator(matches[0])
+		function, isFunction := subject.(ScalarFunction)
+		if !isProperty && (!isFunction || !stringFunctions[function.Name]) {
+			return nil, unsupportedf(ctx, "this predicate",
+				"%s applies to a property the WITH passed on, or to toUpper, toLower or toString of a value", operator)
+		}
+		value, err := analyzeMatchedString(matches[0], operator)
+		if err != nil {
+			return nil, err
+		}
+		if isProperty {
+			return StringMatch{Property: property, Operator: operator, Value: value, Pos: positionOf(ctx)}, nil
+		}
+		return ExpressionStringMatch{Left: function, Operator: operator, Value: value, Pos: positionOf(ctx)}, nil
+	}
+
+	values, listParameter, err := analyzeListOperands(lists[0].OC_AddOrSubtractExpression())
+	if err != nil {
+		return nil, err
+	}
+	if isProperty {
+		return Membership{Property: property, Values: values, ListParameter: listParameter, Pos: positionOf(ctx)}, nil
+	}
+	if listParameter != nil {
+		return nil, listParameterError(lists[0])
+	}
+	return equalsAny(subject, values, positionOf(ctx)), nil
+}
+
+func listParameterError(at antlr.ParserRuleContext) error {
+	return unsupportedf(at, "a list parameter against a computed value",
+		"write the values as a list, as in n IN [1, 2] or n IN [$a, $b]")
+}
+
+// equalsAny is an IN over an aggregate or a computed value. It has no column
+// to test a list against, so it is compared with each value.
+func equalsAny(subject Expression, values []Operand, pos Position) Predicate {
+	if len(values) == 0 {
+		return NeverMatches{Pos: pos}
+	}
+	equals := make([]Predicate, 0, len(values))
+	for _, value := range values {
+		var right Expression
+		if value.Parameter != nil {
+			right = *value.Parameter
+		} else {
+			right = *value.Literal
+		}
+		equals = append(equals, ExpressionComparison{Left: subject, Operator: "=", Right: right, Pos: pos})
+	}
+	return combine("OR", equals, pos)
+}
+
 // value reads one side of a comparison in a WITH's WHERE.
-func (w withScope) value(ctx parsing.IOC_AddOrSubtractExpressionContext) (Expression, error) {
+func (w *withScope) value(ctx parsing.IOC_AddOrSubtractExpressionContext) (Expression, error) {
 	return readSum(ctx, w.term)
 }
 
 // expression reads a value computed from what a WITH passed on.
-func (w withScope) expression(ctx parsing.IOC_ExpressionContext) (Expression, error) {
+func (w *withScope) expression(ctx parsing.IOC_ExpressionContext) (Expression, error) {
 	sum, err := valueChain(ctx)
 	if err != nil {
 		return nil, err
@@ -701,40 +832,38 @@ func (w withScope) expression(ctx parsing.IOC_ExpressionContext) (Expression, er
 	return readSum(sum, w.term)
 }
 
-// term reads one term of a value after a WITH: a name the WITH passed on, a
-// property of a node it passed on, the size of a list it collected, a literal
-// or a parameter. Aggregating is the first WITH's to do; a name it gave the
-// result is how anything after it reads one.
-func (w withScope) term(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext) (Expression, error) {
-	lookups := ctx.AllOC_PropertyLookup()
+// term reads one term of a value in terms of the names in scope: a value a WITH
+// named, a property of a node, an aggregate over either, the size of a list a
+// WITH collected, a literal or a parameter.
+func (w *withScope) term(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext,
+	lookups []parsing.IOC_PropertyLookupContext) (Expression, error) {
+
+	if value, ok, err := analyzeDateAtom(ctx, atom, lookups, w.readers()); ok || err != nil {
+		return value, err
+	}
 	if variable := atom.OC_Variable(); variable != nil {
 		name := identifier(variable.GetText())
-		entry, known := w[name]
-		if !known {
-			return nil, w.notPassedOn(ctx, name)
-		}
+		entry, known := w.items[name]
 		switch {
+		case !known:
+			return nil, w.notPassedOn(ctx, name)
 		case len(lookups) == 1 && entry.node != "":
 			property := identifier(lookups[0].OC_PropertyKeyName().GetText())
-			return PropertyRef{Variable: entry.node, Property: property, Pos: positionOf(ctx)}, nil
+			return w.query.nodeProperty(entry.node, property, positionOf(ctx)), nil
+		case len(lookups) == 1 && entry.value() != nil && datePart(lookups[0]) != "":
+			return ScalarFunction{Name: datePart(lookups[0]), Arguments: []Expression{entry.value()}, Pos: positionOf(ctx)}, nil
 		case len(lookups) > 0:
 			return nil, unsupportedf(ctx, "a property of a value", "%q is a value the WITH named, not a node", name)
 		case entry.node != "":
 			return nil, unsupportedf(ctx, "comparing a whole node", "compare one of its properties")
 		case entry.collected != nil:
 			return nil, collectedListError(ctx, name)
-		case entry.projection.Property != nil:
-			return *entry.projection.Property, nil
-		case entry.projection.Aggregate != nil:
-			return *entry.projection.Aggregate, nil
-		case entry.projection.Expression != nil:
-			if _, condition := entry.projection.Expression.(ConditionValue); condition {
-				return nil, unsupportedf(ctx, "comparing a condition", "test the condition itself in WHERE")
-			}
-			return entry.projection.Expression, nil
-		default:
+		case entry.condition:
+			return nil, unsupportedf(ctx, "comparing a condition", "test the condition itself in WHERE")
+		case entry.value() == nil:
 			return nil, unsupportedf(ctx, "computing with "+name, "%q is not a property, a number or an aggregate", name)
 		}
+		return entry.value(), nil
 	}
 	if len(lookups) == 0 {
 		if parenthesized := atom.OC_ParenthesizedExpression(); parenthesized != nil {
@@ -743,18 +872,20 @@ func (w withScope) term(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom 
 		if caseOrCoalesce(atom) {
 			// CASE after a WITH reads the WITH's names in its conditions as
 			// well, so CASE WHEN n > 10 THEN ... can test an aggregate.
-			return analyzeCaseOrCoalesce(atom, caseReaders{value: w.expression, condition: w.caseCondition})
+			return analyzeCaseOrCoalesce(atom, w.readers())
 		}
 		if invocation := atom.OC_FunctionInvocation(); invocation != nil &&
 			strings.EqualFold(identifier(invocation.OC_FunctionName().GetText()), "size") {
 			return w.size(invocation)
 		}
-		if _, aggregate, err := analyzeAggregateAtom(atom); aggregate || err != nil {
-			return nil, unsupportedf(ctx, "an aggregate after WITH",
-				"aggregate in the first WITH and name the result, as in WITH count(*) AS n")
+		if aggregate, ok, err := readAggregateAtom(atom, w.aggregateArgument); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			return *aggregate, nil
 		}
 	}
-	operand, err := analyzeAtomOperand(ctx)
+	operand, err := analyzeAtomOperand(ctx, lookups)
 	if err != nil {
 		return nil, err
 	}
@@ -769,17 +900,34 @@ func (w withScope) term(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom 
 	}
 }
 
+func (w *withScope) readers() caseReaders {
+	return caseReaders{value: w.expression, condition: w.caseCondition}
+}
+
+// aggregateArgument reads what an aggregate is over: a node, by its name in the
+// query, or a value.
+func (w *withScope) aggregateArgument(ctx parsing.IOC_ExpressionContext) (string, Expression, error) {
+	if name, ok := bareVariable(ctx); ok {
+		if entry := w.items[name]; entry.node != "" {
+			w.query.identify(entry.node)
+			return entry.node, nil, nil
+		}
+	}
+	value, err := w.expression(ctx)
+	return "", value, err
+}
+
 // size reads size(list) over a list a WITH collected, which is the count of
 // what it collected.
-func (w withScope) size(invocation parsing.IOC_FunctionInvocationContext) (Expression, error) {
+func (w *withScope) size(invocation parsing.IOC_FunctionInvocationContext) (Expression, error) {
 	if arguments := invocation.AllOC_Expression(); len(arguments) == 1 {
 		if name, ok := bareVariable(arguments[0]); ok {
-			entry, passed := w[name]
+			entry, passed := w.items[name]
 			if !passed {
 				return nil, w.notPassedOn(arguments[0], name)
 			}
 			if entry.collected != nil {
-				return *entry.collected, nil
+				return entry.collected, nil
 			}
 		}
 	}
@@ -793,6 +941,8 @@ func predicateAggregates(predicate Predicate) bool {
 	switch node := predicate.(type) {
 	case ExpressionComparison:
 		return containsAggregate(node.Left) || containsAggregate(node.Right)
+	case ExpressionStringMatch:
+		return containsAggregate(node.Left)
 	case Negation:
 		return predicateAggregates(node.Operand)
 	case LogicalOperator:

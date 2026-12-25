@@ -59,7 +59,7 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 	plan := &Plan{NetworkID: schema.KNID, Branch: schema.Branch, Union: union}
 	var rows int64
 	for i, part := range node.Parts {
-		sub, err := Compile(part, schema, CompileOptions{Parameters: options.Parameters})
+		sub, err := Compile(part, schema, CompileOptions{Parameters: options.Parameters, Now: options.Now})
 		if err != nil {
 			return nil, err
 		}
@@ -90,19 +90,14 @@ func compileUnion(node *Union, schema *Schema, options CompileOptions) (*Plan, e
 	return plan, nil
 }
 
-// unionColumns names the columns a part returns, in order: the totals when
-// it counts over groups, the list items when it compares two lists, and its
-// selected columns otherwise.
+// unionColumns names the columns a part returns, in order: the list items when
+// it compares two lists, and its selected columns otherwise.
 func unionColumns(plan *Plan) string {
 	var names []string
 	switch {
 	case plan.Intersection != nil:
 		for _, item := range plan.Intersection.Items {
 			names = append(names, item.Alias)
-		}
-	case len(plan.Totals) > 0:
-		for _, total := range plan.Totals {
-			names = append(names, total.Alias)
 		}
 	default:
 		for _, column := range plan.Select {

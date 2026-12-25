@@ -324,7 +324,13 @@ func TestCompileRejections(t *testing.T) {
 		{
 			name:  "relationship written backwards",
 			query: "MATCH (c:Customer)-[:PLACED_BY]->(o:Order) RETURN o.id",
-			want:  "does not connect",
+			want: "relation type \"PLACED_BY\" goes from \"Order\" to \"Customer\", so this arrow is the wrong way round; " +
+				"write (o:Order)-[:PLACED_BY]->(c:Customer)",
+		},
+		{
+			name:  "relationship with a left arrow written backwards",
+			query: "MATCH (o:Order)<-[r:PLACED_BY]-(:Customer) RETURN o.id",
+			want:  "write (o:Order)-[r:PLACED_BY]->(:Customer)",
 		},
 		{
 			name:  "relation without key mapping",
@@ -515,7 +521,21 @@ func TestCompileMultiHopRejections(t *testing.T) {
 		{
 			name:  "a middle node the relations do not connect",
 			query: "MATCH (i:Item)-[:BELONGS_TO]->(o:Order)-[:BELONGS_TO]->(c:Customer) RETURN i.id",
-			want:  "does not connect",
+			want: "relation type \"BELONGS_TO\" goes from \"Item\" to \"Order\", which does not connect \"Order\" and \"Customer\"; " +
+				"what does: \"rt_nearby\" named \"NEARBY\" (Order -> Customer), \"rt_placed_by\" named \"PLACED_BY\" (Order -> Customer)",
+		},
+		{
+			name:  "every arrow written backwards at once",
+			query: "MATCH (c:Customer)-[:PLACED_BY]->(o:Order)-[:BELONGS_TO]->(i:Item) RETURN i.id",
+			want: "line 1:18: relation type \"PLACED_BY\" goes from \"Order\" to \"Customer\", so this arrow is the wrong way round; " +
+				"write (o:Order)-[:PLACED_BY]->(c:Customer); " +
+				"relation type \"BELONGS_TO\" goes from \"Item\" to \"Order\", so this arrow is the wrong way round; " +
+				"write (i:Item)-[:BELONGS_TO]->(o:Order)",
+		},
+		{
+			name:  "ends no relation type connects",
+			query: "MATCH (i:Item)-[:BELONGS_TO]->(c:Customer) RETURN i.id",
+			want:  "which does not connect \"Item\" and \"Customer\", and neither does any other relation type",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

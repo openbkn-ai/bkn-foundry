@@ -244,6 +244,33 @@ func (s *Schema) ResolveRelationType(name string,
 	}
 }
 
+// maxConnectingRelationTypes caps the relation types an unknown name's error
+// lists.
+const maxConnectingRelationTypes = 10
+
+// fittingRelationTypes lists the relation types connects accepts, in id order,
+// or nothing when there are none.
+func (s *Schema) fittingRelationTypes(connects func(*interfaces.RelationType) bool) string {
+	var fitting []*interfaces.RelationType
+	for _, rt := range s.relationTypesByID {
+		if connects(rt) {
+			fitting = append(fitting, rt)
+		}
+	}
+	sort.Slice(fitting, func(i, j int) bool { return fitting[i].RTID < fitting[j].RTID })
+	more := ""
+	if len(fitting) > maxConnectingRelationTypes {
+		more = fmt.Sprintf(", and %d more", len(fitting)-maxConnectingRelationTypes)
+		fitting = fitting[:maxConnectingRelationTypes]
+	}
+	parts := make([]string, 0, len(fitting))
+	for _, rt := range fitting {
+		parts = append(parts, fmt.Sprintf("%q named %q (%s -> %s)", rt.RTID, rt.RTName,
+			s.objectTypeName(rt.SourceObjectTypeID), s.objectTypeName(rt.TargetObjectTypeID)))
+	}
+	return strings.Join(parts, ", ") + more
+}
+
 // describeRelationTypes lists relation types by id with their ends, in id
 // order, so that an error naming several reads the same on every run.
 func (s *Schema) describeRelationTypes(relationTypes []*interfaces.RelationType) string {

@@ -201,13 +201,13 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 		span.SetAttributes(attribute.String(spanAttrExecutor, common.CypherExecutorSQL), attribute.Bool(spanAttrGraph, true))
 		return s.queryGraph(ctx, query, compiled)
 	}
-	// The bind-join executor takes no new capabilities; what only the SQL
-	// path answers, such as totals over groups or CASE, goes there.
-	if s.executor() == common.CypherExecutorBindJoin && !compiled.plan.SQLOnly {
+	// What only the SQL path answers, such as totals over groups or CASE, goes
+	// there, and so does what it answers with fewer rows read.
+	if s.executor() == common.CypherExecutorBindJoin && !compiled.plan.SQLOnly && !compiled.plan.SQLPreferred {
 		return s.queryBindJoin(ctx, query, compiled)
 	}
 	span.SetAttributes(attribute.String(spanAttrExecutor, common.CypherExecutorSQL))
-	return s.querySQL(ctx, query, compiled, false)
+	return s.querySQL(ctx, query, compiled, false, nil)
 }
 
 // querySQL runs the compiled MySQL statement through vega-backend's raw query
@@ -218,7 +218,7 @@ func (s *cypherQueryService) run(ctx context.Context, query interfaces.CypherQue
 // left to fall back to: running the same bind-join again would only double the
 // wait and the reads.
 func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.CypherQuery,
-	compiled *compiledQuery, afterBindJoin bool) (*interfaces.CypherQueryResult, error) {
+	compiled *compiledQuery, afterBindJoin bool, exceeded *ReadBudgetError) (*interfaces.CypherQueryResult, error) {
 	// The paging limit repeats the statement's own LIMIT rather than leaving
 	// it unset. vega-backend wraps the statement and applies a page of its
 	// own, defaulting to 20 rows, so a query asking for more would come back
@@ -237,7 +237,7 @@ func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.Cyph
 		QueryTimeoutSec: timeoutSec,
 	})
 	if unsupportedSource(err) && afterBindJoin {
-		return nil, outsideSQLTooLarge(ctx)
+		return nil, outsideSQLTooLarge(ctx, exceeded)
 	}
 	if unsupportedSource(err) {
 		return s.queryOutsideSQL(ctx, query, compiled)
@@ -246,7 +246,7 @@ func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.Cyph
 		return nil, executionError(ctx, err)
 	}
 
-	conditionsAsBooleans(compiled.plan, response.Columns, response.Entries)
+	finishComputedColumns(compiled.plan, response.Columns, response.Entries)
 	return &interfaces.CypherQueryResult{
 		Columns:           response.Columns,
 		Entries:           response.Entries,
@@ -288,7 +288,7 @@ func (s *cypherQueryService) queryGraph(ctx context.Context, query interfaces.Cy
 				"or a smaller LIMIT, so no conclusion is returned with part of its evidence", graphRowCap))
 	}
 
-	conditionsAsBooleans(compiled.plan, response.Columns, response.Entries)
+	finishComputedColumns(compiled.plan, response.Columns, response.Entries)
 	return s.graphResult(ctx, compiled, response.Entries)
 }
 
@@ -381,6 +381,9 @@ func (s *cypherQueryService) compile(ctx context.Context, query interfaces.Cyphe
 
 	plan, err := Compile(analyzed, schema, CompileOptions{
 		Parameters: query.Parameters, ObjectProperties: query.ObjectProperties,
+		// One reading of the clock for the whole query, so date() is the same
+		// instant wherever it is written and on whichever path answers.
+		Now: s.clock(),
 	})
 	if err != nil {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, berrors.BknBackend_Cypher_InvalidQuery).
@@ -737,12 +740,12 @@ func (s *cypherQueryService) queryBindJoin(ctx context.Context, query interfaces
 	if errors.As(err, &budget) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLReadBudget))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %s", query.KNID, budget.Error())
-		return s.querySQL(ctx, query, compiled, true)
+		return s.querySQL(ctx, query, compiled, true, budget)
 	}
 	if errors.Is(err, errBindJoinTimeout) {
 		span.SetAttributes(attribute.String(spanAttrFallback, fallbackSQLTimeout))
 		logger.Infof("Cypher query on knowledge network %s falls back to SQL: %v", query.KNID, err)
-		return s.querySQL(ctx, query, compiled, true)
+		return s.querySQL(ctx, query, compiled, true, nil)
 	}
 	if err != nil {
 		if !vegaRefused(err) {
@@ -1145,9 +1148,14 @@ func (s *cypherQueryService) outsideSQL(ctx context.Context, plan *Plan) bool {
 
 // outsideSQLTooLarge refuses a query the data API path could not finish in
 // its read budget or its time. It is the read budget's code, so a caller can
-// tell "narrow the query" from "rewrite it".
-func outsideSQLTooLarge(ctx context.Context) error {
-	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge", nil)
+// tell "narrow the query" from "rewrite it". exceeded is the budget the
+// query passed, nil when it ran out of time.
+func outsideSQLTooLarge(ctx context.Context, exceeded *ReadBudgetError) error {
+	message, values := "BknBackend.Cypher.InvalidParameter.Detail.NonSQLSourceTooLarge", map[string]any(nil)
+	if exceeded != nil && exceeded.ObjectType != "" {
+		message, values = message+"At", map[string]any{"object_type": exceeded.ObjectType, "limit": exceeded.Limit}
+	}
+	localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), message, values)
 	if renderErr != nil {
 		logger.Errorf("localized message rendering failed: %v", renderErr)
 	}
@@ -1167,7 +1175,7 @@ func unsupportedSource(err error) bool {
 // SQL through the resource data API the bind-join executor reads, which
 // serves datasets and indexes and joins across data sources. That executor
 // takes no new capabilities, so what only the SQL path answers -- CASE,
-// coalesce, scalar functions, totals over groups, comparing two lists, passing nodes on and
+// coalesce, numeric functions, totals over groups, comparing two lists, passing nodes on and
 // graph values -- is refused, saying why.
 func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfaces.CypherQuery,
 	compiled *compiledQuery) (*interfaces.CypherQueryResult, error) {
@@ -1213,8 +1221,11 @@ func (s *cypherQueryService) queryOutsideSQL(ctx context.Context, query interfac
 		return nil, queryTimeoutError(ctx)
 	}
 	var budget *ReadBudgetError
-	if errors.As(err, &budget) || errors.Is(err, errBindJoinTimeout) {
-		return nil, outsideSQLTooLarge(ctx)
+	if errors.As(err, &budget) {
+		return nil, outsideSQLTooLarge(ctx, budget)
+	}
+	if errors.Is(err, errBindJoinTimeout) {
+		return nil, outsideSQLTooLarge(ctx, nil)
 	}
 	if err != nil {
 		if !vegaRefused(err) {
@@ -1348,22 +1359,42 @@ func validateQueryText(ctx context.Context, query string) error {
 	return nil
 }
 
-// conditionsAsBooleans turns the 1, 0 and NULL MySQL returns for a condition
-// column back into the true, false and null the executor returns, so the
-// answer reads the same whichever path produced it.
-func conditionsAsBooleans(plan *Plan, columns []interfaces.RawQueryColumn, entries []map[string]any) {
+// returnedExpression is what an output column gives, in terms of the stage that
+// computed it when an earlier one passed it on.
+func returnedExpression(plan *Plan, column PlanColumn) PlanExpression {
+	value := columnExpression(column)
+	if passed, ok := value.(PlanValueColumn); ok && passed.Table == carriedTable {
+		if column, known := plan.stageColumn(passed.Column); known {
+			return returnedExpression(plan.Carried.Stage, column)
+		}
+	}
+	return value
+}
+
+// finishComputedColumns turns what a statement returns for a computed column
+// into what the executor returns, so the answer reads the same whichever path
+// produced it: the 1, 0 and NULL of a condition into true, false and null, and
+// the date a shift starts from into the shifted one.
+func finishComputedColumns(plan *Plan, columns []interfaces.RawQueryColumn, entries []map[string]any) {
 	if plan.Union != nil {
-		// Every part returns the same columns; the first says which are
-		// conditions.
+		// Every part returns the same columns; the first says what they are.
 		plan = plan.Union.Parts[0]
 	}
 	for _, column := range plan.Select {
-		if _, ok := column.Expression.(PlanConditionValue); !ok {
+		value := returnedExpression(plan, column)
+		base, seconds := unshifted(value)
+		_, condition := value.(PlanConditionValue)
+		if !condition && seconds == 0 {
 			continue
 		}
+		kind := dateKindOf(value)
 		for i := range columns {
-			if columns[i].Name == column.Alias {
+			switch {
+			case columns[i].Name != column.Alias:
+			case condition:
 				columns[i].Type = "boolean"
+			case kind != dateKindOf(base):
+				columns[i].Type = kind
 			}
 		}
 		for _, entry := range entries {
@@ -1371,10 +1402,9 @@ func conditionsAsBooleans(plan *Plan, columns []interfaces.RawQueryColumn, entri
 			if !present || value == nil {
 				continue
 			}
-			if _, isBool := value.(bool); isBool {
-				continue
-			}
-			if n, ok := asNumber(value); ok {
+			if !condition {
+				entry[column.Alias] = moveReturnedDate(value, seconds, kind)
+			} else if n, ok := asNumber(value); ok {
 				entry[column.Alias] = n.float() != 0
 			}
 		}

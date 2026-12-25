@@ -98,7 +98,6 @@ func TestComparisonsRefuse(t *testing.T) {
 		{query: "MATCH (o:Order) WHERE o.region = o.amount RETURN o.id", want: "never equal or ordered"},
 		{query: "MATCH (o:Order) WHERE o.region < date('2024-01-01') RETURN o.id", want: "rather than dates"},
 		{query: "MATCH (o:Order) WHERE o.placed_at < date('soon') RETURN o.id", want: "is not a date"},
-		{query: "MATCH (o:Order) WHERE o.placed_at < date() RETURN o.id", want: "without one string"},
 		{query: "MATCH (o:Order) WHERE o.placed_at < date(1) RETURN o.id", want: "something other than a string"},
 		{query: "MATCH (o:Order) WHERE o.placed_at < date($d) RETURN o.id", parameters: map[string]any{"d": 5}, want: "takes a date string"},
 		{query: "MATCH (o:Order) WHERE trim(o.region) = 'east' RETURN o.id", want: "the function trim() is not supported"},
@@ -186,7 +185,6 @@ func TestPropertyComparisonsAndOptionalMatch(t *testing.T) {
 	for _, query := range []string{
 		"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) MATCH (o)-[:PLACED_BY]->(c:Customer) " +
 			"WHERE i.id > o.id RETURN o.id",
-		"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WHERE o.id > o.previous_id RETURN o.id",
 	} {
 		if _, err := compileComparison(t, query, nil); err == nil {
 			t.Errorf("%s: compiled, want it refused", query)

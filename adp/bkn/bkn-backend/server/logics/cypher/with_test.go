@@ -83,6 +83,32 @@ func TestWithGenerates(t *testing.T) {
 			want:  []string{"HAVING COUNT(*) * 2 > 1"},
 		},
 		{
+			name: "string predicates and IN over grouped properties filter rows before grouping",
+			query: "MATCH (o:Order) WITH o.region AS r, count(*) AS n " +
+				"WHERE r CONTAINS 'as' AND NOT r STARTS WITH 'x' AND r IN ['east', 'west'] AND n > 1 RETURN r, n",
+			want: []string{"t0.`f_region` IN ('east', 'west')", "LIKE", "HAVING COUNT(*) > 1"},
+		},
+		{
+			name:  "a string predicate over a property of a node the WITH passed on",
+			query: "MATCH (o:Order) WITH o, count(*) AS n WHERE toLower(o.region) ENDS WITH 'st' RETURN o.id AS id",
+			want:  []string{"WHERE LOWER(t0.`f_region`)"},
+		},
+		{
+			name:  "IN over an aggregate compares each value",
+			query: "MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE n IN [1, 2] RETURN r",
+			want:  []string{"HAVING COUNT(*) = 1 OR COUNT(*) = 2"},
+		},
+		{
+			name:  "NOT IN over an aggregate",
+			query: "MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE NOT n IN [1, 2] RETURN r",
+			want:  []string{"HAVING NOT (COUNT(*) = 1 OR COUNT(*) = 2)"},
+		},
+		{
+			name:  "IN beside an aggregate in one OR is grouped by too",
+			query: "MATCH (o:Order) WITH o, count(*) AS n WHERE n > 1 OR o.region IN ['east'] OR o.customer_code CONTAINS 'c' RETURN o.id AS id",
+			want:  []string{"GROUP BY t0.`f_id`, t0.`f_region`, t0.`f_cust`", "OR t0.`f_region` IN ('east')"},
+		},
+		{
 			name:  "the size of a collected list is the count of what it collected",
 			query: "MATCH (o:Order) WITH o.customer_code AS c, collect(DISTINCT o.region) AS regions WHERE size(regions) >= 2 RETURN c",
 			want:  []string{"GROUP BY t0.`f_cust`", "HAVING COUNT(DISTINCT t0.`f_region`) >= 2"},
@@ -91,13 +117,13 @@ func TestWithGenerates(t *testing.T) {
 			name:  "RETURN counts the groups through a derived table",
 			query: "MATCH (o:Order) WITH o.customer_code AS c, count(*) AS n WHERE n > 1 RETURN count(*) AS customers",
 			want: []string{"SELECT COUNT(*) AS `customers` FROM (SELECT COUNT(*) AS `group_rows` FROM {{res_order}} t0 " +
-				"GROUP BY t0.`f_cust` HAVING COUNT(*) > 1) g"},
+				"GROUP BY t0.`f_cust` HAVING COUNT(*) > 1) w"},
 		},
 		{
 			name:  "RETURN aggregates a value each group yields",
 			query: "MATCH (o:Order) WITH o.region AS r, sum(o.amount) AS total RETURN max(total) AS top, count(DISTINCT total) AS kinds LIMIT 5",
-			want: []string{"SELECT MAX(g.`total`) AS `top`, COUNT(DISTINCT g.`total`) AS `kinds` FROM (SELECT SUM(t0.`f_amount`) AS `total` " +
-				"FROM {{res_order}} t0 GROUP BY t0.`f_region`) g LIMIT 5"},
+			want: []string{"SELECT MAX(w.`total`) AS `top`, COUNT(DISTINCT w.`total`) AS `kinds` FROM (SELECT SUM(t0.`f_amount`) AS `total` " +
+				"FROM {{res_order}} t0 GROUP BY t0.`f_region`) w LIMIT 5"},
 		},
 		{
 			name: "max over a date compares with a date the WITH grouped by",
@@ -300,7 +326,6 @@ func TestWithRefuses(t *testing.T) {
 		query string
 		want  string
 	}{
-		{"MATCH (o:Order) WITH DISTINCT o.region AS r RETURN r", "WITH DISTINCT"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > 5 RETURN r",
 			"comparing a number with a value that is not one"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last WHERE last > 'soon' RETURN r", "\"soon\" is not a date"},
@@ -310,16 +335,12 @@ func TestWithRefuses(t *testing.T) {
 		{"MATCH (o:Order) WITH o.region AS r, sum(o.placed_at) AS s WHERE s > '2024-01-01' RETURN r", "arithmetic takes numbers"},
 
 		{"MATCH (o:Order) WITH * RETURN o.id", "WITH *"},
-		{"MATCH (o:Order) WITH o.region AS r ORDER BY r RETURN r", "ORDER BY, SKIP or LIMIT on WITH"},
 		{"MATCH (o:Order) WITH o.region RETURN o.region", "an unnamed value in WITH"},
-		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WITH r, count(*) AS m RETURN r", "an aggregate after WITH"},
 		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WITH r, 2 AS k RETURN r", "a constant in WITH"},
-		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n RETURN r, sum(n)", "this RETURN over a WITH's groups"},
-		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n RETURN sum(n) ORDER BY r", "DISTINCT or ORDER BY on a RETURN"},
-		{"MATCH (o:Order) WITH o, count(*) AS n RETURN count(o)", "aggregating o over the groups"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n RETURN sum(n) ORDER BY r", "r is not returned"},
+		{"MATCH (o:Order) WITH o, count(*) AS n RETURN max(o)", "max over a whole node"},
 		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n RETURN count(*), count(*)", "column name \"count(*)\" is returned twice"},
 		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n RETURN count(*) AS x, sum(n) AS x", "column name \"x\" is returned twice"},
-		{"MATCH (o:Order) WITH o.region AS r RETURN sum(r)", "an aggregate after WITH"},
 		{"MATCH (o:Order) WITH o.region AS r, collect(o.id) AS ids RETURN r, ids", "using a list a WITH collected"},
 		{"MATCH (o:Order) WITH o.region AS r, collect(o.id) AS ids WHERE ids > 1 RETURN r", "using a list a WITH collected"},
 		{"MATCH (o:Order) WITH o.region AS r, collect(o) AS os RETURN r", "this collect in WITH"},
@@ -333,8 +354,13 @@ func TestWithRefuses(t *testing.T) {
 		{"MATCH (o:Order) WITH o.region AS r RETURN o.amount", "not visible after the WITH"},
 		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE o.amount > 1 RETURN r", "not visible after the WITH"},
 		{"MATCH (o:Order) WITH x RETURN x.id", "not a node of the MATCH pattern"},
-		{"MATCH (o:Order) WITH o.region AS r WHERE r IN ['east'] RETURN r", "IN, STARTS WITH"},
-		{"MATCH (o:Order) WITH o.region AS r, o.amount + 1 AS a, count(*) AS n RETURN r", "grouping by a computed value"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE n CONTAINS '1' RETURN r", "CONTAINS applies to a property the WITH passed on"},
+		{"MATCH (o:Order) WITH o.region AS r WHERE r CONTAINS 1 RETURN r", "CONTAINS against a non-string value"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE n IN $values RETURN r", "a list parameter against a computed value"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE 1 IN [1, 2] RETURN r", "a condition over constants"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n WHERE n IN ['a'] RETURN r", "comparing a computed number"},
+		{"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WITH i.sku AS sku WHERE sku IN ['a'] RETURN sku",
+			"requiring what an OPTIONAL MATCH introduced"},
 		{"MATCH (o:Order) WITH o.region AS r, o.region AS r RETURN r", "a name WITH uses twice"},
 		{"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WITH i.id AS item WHERE item > 0 RETURN item",
 			"requiring what an OPTIONAL MATCH introduced"},
@@ -398,8 +424,8 @@ func TestWithTotalsRunOnTheSQLPathWhateverTheExecutor(t *testing.T) {
 	if vega.request == nil {
 		t.Fatal("totals did not run on the SQL path")
 	}
-	want := "SELECT COUNT(*) AS `customers`, MAX(g.`last`) AS `top` FROM (SELECT MAX(t0.`f_cust_code`) AS `last` " +
-		"FROM {{res_order}} t0 GROUP BY t0.`f_total` HAVING COUNT(*) > 1) g LIMIT"
+	want := "SELECT COUNT(*) AS `customers`, MAX(w.`last`) AS `top` FROM (SELECT MAX(t0.`f_cust_code`) AS `last` " +
+		"FROM {{res_order}} t0 GROUP BY t0.`f_total` HAVING COUNT(*) > 1) w LIMIT"
 	if !strings.Contains(vega.request.Query, want) {
 		t.Fatalf("statement = %s, want %s", vega.request.Query, want)
 	}

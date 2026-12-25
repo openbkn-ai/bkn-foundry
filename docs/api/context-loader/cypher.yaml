@@ -57,13 +57,14 @@ paths:
         - **OPTIONAL MATCH**：写一条关系，把一个新节点挂到前面子句已经找到的节点上。
           匹配不到时该行保留，新节点的列为 NULL，所以 `count(可选侧的属性)` 得 0 而不是整行
           消失（`count(*)` 仍然算 1 行）——按邻居数排序又不丢零度邻居，用的就是这一点。
-          它自带的 `WHERE` 与内联属性决定这条关系匹配到什么，不决定哪些行留下。
+          它自带的 `WHERE` 与内联属性决定这条关系匹配到什么，不决定哪些行留下；条件也可以写前面已找到的节点，
+          不满足时该行仍保留、新节点为 null。
           限制：首个子句必须是 `MATCH`；一条 `OPTIONAL MATCH` 只能写一条关系、只能引入一个
           新节点（两端都已匹配或两端都是新节点都会被拒）；它引入的节点不能被后面的 `MATCH`
           或查询的 `WHERE` 再要求，否则留下来的行会被重新删掉，这类查询一律拒绝而不是照做。
         - **WHERE**：`=` `<>` `<` `>` `<=` `>=`（不等于写 `<>`，`!=` 也接受，按 `<>` 处理），
           两边可以都是属性（`o.shipped < o.ordered`、`a.code = b.code`；模型声明为字符串和数字的属性不能互比），
-          日期写 `date('2026-08-13')` / `datetime(...)`，只能和日期类属性比较；`IN [...]`、`IS NULL` / `IS NOT NULL`，
+          日期写 `date('2026-08-13')` / `datetime(...)`，只能和日期类属性比较；日期运算：`date + duration({days: 30})`、`date - duration({weeks: 1, hours: 12})`（单位 weeks、days、hours、minutes、seconds，数量是整数常量或数值参数）和 `duration.inDays(a, b).days`（整数，b 较晚时为正，不足一天的部分舍去，可用在任何能写数字的地方，包括 avg(...)）；`date()`、`datetime()` 不带参数时取查询开始的时刻，按平台时区；月和年会被拒绝：请换算成天（日期加裸数字要写成 `n.d + duration({days: 30})`，数量不能带小数，写 `{days: 1, hours: 12}`，`duration.inDays` 的两个参数必须是日期，不带 `.days` 的 duration 不能返回）；日期后面写 `.year`、`.month`、`.day` 得到整数，可用在任何能写数字的地方，也能分组，如 `n.d.year`、`max(n.d).year`、`date().year - 1`（没有 `year()` 函数，判空写日期本身）；`IN [...]`、`IS NULL` / `IS NOT NULL`，
           `STARTS WITH` / `ENDS WITH` / `CONTAINS`，用 `AND` / `OR` / `NOT` 组合，可加括号。
           值可写 `$name` 参数；`IN $list` 可把整个列表作为一个参数传入。
           `($x IS NULL OR a.p = $x)` 是可选条件：`$x` 有值时按它过滤，传 null 或不传时条件不生效，
@@ -103,12 +104,12 @@ paths:
           `coalesce(a, b, …)` 能写在算术能写的地方：RETURN、WITH、ORDER BY、比较两侧和聚合参数，如
           `sum(CASE WHEN g.penalty = '1' THEN 1 ELSE 0 END)`、`count(CASE WHEN … THEN 1 END)`。没有 ELSE 且没命中时为 null。
           各分支（或参数）须都是数字或都不是数字（null 字面量可搭配任一种），不能返回布尔；字符串结果不能参与算术或
-          `sum` / `avg`；分支条件里的聚合要先在 WITH 里命名再用；简单形式不能写 `WHEN null`。这类查询总走 SQL 路径。
+          `sum` / `avg`；RETURN 和 WITH 里的分支条件可以直接写聚合（`CASE WHEN count(*) > 10 THEN …`），其他位置要先在 WITH 里命名再用；简单形式不能写 `WHEN null`。这类查询总走 SQL 路径。
         - **标量函数**：`round(x)`、`round(x, n)`（n 为 0 到 30 的整数字面量，结果是数字）、`abs(x)`、
           `toInteger(x)`（向零截断）、`toFloat(x)`、`toUpper(s)`、`toLower(s)`、`toString(x)`，能写在 CASE 能写的地方。
           `round` / `abs` / `toInteger` / `toFloat` 只接受数字，`toUpper` / `toLower` 只接受字符串，类型不对返回 400。
           数值列（含 DECIMAL 及对它的 `sum()`）以 JSON 数字返回并保留精确十进制位，文本列保持字符串。客户端应使用精确数值解码，避免 IEEE 754 舍入。
-          这类查询总走 SQL 路径。
+          数据集和索引上只能用 `toUpper` / `toLower` / `toString`，用在字符串属性上（`toString` 也可用在整数上）。
         - **ORDER BY / SKIP / LIMIT**：ORDER BY 可用属性、返回列名或聚合。结果被聚合
           或 DISTINCT 折叠后，只能按返回的值排序。SKIP、LIMIT 可写整数或参数（`SKIP $from LIMIT $size`），
           参数值须为非负整数，LIMIT 同样不能超过 10000。
@@ -122,12 +123,14 @@ paths:
           `MATCH (g:goal)-[:rel_goal_team]->(t:team) WITH t, count(*) AS n WHERE n > 100 RETURN t.name AS team, n ORDER BY n DESC`。
           WITH 里的值须用 `AS` 命名，节点可直接传下去（`WITH t`，按对象的主键分组，同名对象不会合并）。
           WITH 的 `WHERE` 用 WITH 传下来的名字、节点的属性、由它们算出的值、字面量或参数比较：只涉及分组键的条件在分组前过滤，
-          涉及聚合的条件对每个分组判断。可以连写多个 WITH：只有第一个能聚合，后面的用前面的名字算新值并各自过滤，
-          如 `WITH code, stock - usage * 50 AS gap WHERE gap < 0`。第一个 WITH 里的 `collect(x.p) AS s` 只能写成
+          涉及聚合的条件对每个分组判断。可以连写多个 WITH，后面的用前面的名字算新值、再次聚合并各自过滤，
+          如 `WITH code, stock - usage * 50 AS gap WHERE gap < 0`。WITH 里的 `collect(x.p) AS s` 只能写成
           `size(s)`，即收集到的个数（如 `WHERE size(s) = 3`）。RETURN 取 WITH 的名字、传下来节点的属性或由它们算出的值；
-          不聚合的 WITH 之后可以再写 `count(*)`；聚合的 WITH 之后，RETURN 也可以只写聚合（如 `RETURN count(*) AS n`、
-          `max(n)`），对分组再统计，返回一行。以下仍拒绝：第二个 WITH 之后再写 MATCH、第二段 MATCH 之后再接 WITH（比较两个列表除外）、`WITH DISTINCT`、`WITH *`、WITH 上的
-          ORDER BY / SKIP / LIMIT、WITH 的 WHERE 里写 IN / 字符串谓词、第一个之后的 WITH 再聚合。
+          聚合的 WITH 之后，RETURN 或下一个 WITH 可以对分组再聚合，其余返回的列就是第二层的分组键，如
+          `WITH r, c, sum(x) AS total RETURN r, avg(total) AS mean`；只写聚合（如 `RETURN count(*) AS n`）时返回一行。
+          WITH 可以写 `DISTINCT`，也可以写 `ORDER BY … LIMIT n`：后面的 WHERE、聚合和 MATCH 只看留下的行。
+          以下仍拒绝：`WITH *`、WITH 上只有 SKIP 没有 LIMIT、后接 MATCH 时只有 ORDER BY 没有 LIMIT、没有把节点传下去的
+          WITH 之后直接写 OPTIONAL MATCH、聚合里再套聚合、对分组再聚合时返回整个节点。
         - **开头定义常量**：查询可以用只含字面量、字面量列表或参数的 WITH 开头，如
           `WITH ['382-000005', 'P61-000351'] AS products MATCH (p:产品) WHERE p.material_number IN products …`，
           后面 MATCH 的条件按名字使用这些值。
@@ -135,22 +138,25 @@ paths:
           `WITH collect(x.p) AS s MATCH … WHERE y.q IN s`；`v` 也可以写在内联属性里（`{q: v}`）。第二段的每一行
           只要值在第一段的值里就保留一次，不随第一段的重复而重复（半连接）。第一段的属性和行范围与查询中其他部分一样
           受授权约束。WITH 只能有一项；不写 DISTINCT 时，RETURN 须写 DISTINCT 且不聚合；`v` 只能在 WHERE 顶层以
-          `=` 使用、`s` 只能以 `IN` 使用，不能放在 OR / NOT 下；第二段之后不能再接 WITH。
+          `=` 使用、`s` 只能以 `IN` 使用，不能放在 OR / NOT 下。
         - **把节点传给下一个 MATCH**：`WITH p, count(g) AS total WHERE total >= 10
           MATCH (p)<-[:R]-(g2)-[:S]->(t) RETURN p, t, count(g2) AS n, total`。WITH 传下来的每一行按主键和下一段
           匹配到的行连接，下一段里节点可不写标签；`total` 可在 RETURN / ORDER BY 中使用和计算，用在含聚合的表达式里
-          时要同时单独返回；不能写在下一段的 WHERE 里。每个传下来的节点都要在下一段用到，下一段不能是 OPTIONAL MATCH，
-          之后不能再接 WITH。任何 WITH 之后，RETURN 都可以直接返回传下来的节点。这类查询总走 SQL 路径。
+          时要同时单独返回；下一段的 WHERE 里可以拿属性和它比较（`g2.x > total`，不能对它做算术或写 `IN`）。
+          每个传下来的节点都要在下一段用到；下一段可以是 OPTIONAL MATCH，没匹配到的节点也保留（传下来的节点本身来自
+          OPTIONAL MATCH 时除外）；之后可以再接 WITH 和 MATCH。也可以只传值：`MATCH (o:订单) WITH avg(o.amount) AS mean
+          MATCH (p:订单) WHERE p.amount > mean RETURN p.id`；同时传分组键时，下一段要用相等条件对应（`p.region = region`）。
+         任何 WITH 之后，RETURN 都可以直接返回传下来的节点。这类查询总走 SQL 路径。
 
         **数据集和索引**：对象类绑定数据集或索引（不是 SQL 数据源），或一条查询跨多个数据源时，改为通过资源数据接口
-        逐表读取再关联，只支持基础写法；CASE、coalesce、标量函数、对分组再统计、比较两个列表、把节点传给下一个 MATCH、
-        collect 会返回 400，读取量过大或超时也返回 400；返回节点、关系和虚拟边与 SQL 数据源上相同；UNION 也可用，每段各自读取。
+        逐表读取再关联，只支持基础写法；CASE、coalesce、`toUpper` / `toLower` / `toString` 以外的标量函数、对分组再统计、对 WITH 的 LIMIT 留下的行继续计算、比较两个列表、把节点或多个值传给下一个 MATCH、
+        collect 会返回 400，读取量过大（报错写出对象类）或超时也返回 400；返回节点、关系和虚拟边与 SQL 数据源上相同；UNION 也可用，每段各自读取。
         经关联表连接两端的关系（知识库构建的网络里常见）可以写在 MATCH 里，写在 OPTIONAL MATCH 里返回 400 并点名该关系类。
         数据源可以让字段只能返回、不能过滤（`search_schema` / `get_object_types` 里标 `filterable: false`，
         JSON 字段默认如此）：可以返回它，但在 WHERE 或内联属性里按它过滤会在读数据前返回 400 `Unsupported` 并点名该属性。
 
         **不支持**（会被拒绝，报错指名是哪个语法与位置）：
-        变长路径 `[:R*1..3]`、`XOR`、`date()` / `datetime()` / `localdatetime()`、`coalesce()`、上面的标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用、`^` 乘方、写操作（`CREATE` / `MERGE` / `DELETE` /
+        变长路径 `[:R*1..3]`、`XOR`、除 `date()` / `datetime()` / `localdatetime()`、`duration()`（只用于日期运算）、`coalesce()`、上面的标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用、`^` 乘方、写操作（`CREATE` / `MERGE` / `DELETE` /
         `SET` / `REMOVE`）。
 
         **行数**：不写 `LIMIT` 默认返回 1000 行；`LIMIT` 不得超过 10000。
