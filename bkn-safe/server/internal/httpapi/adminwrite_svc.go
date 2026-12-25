@@ -113,6 +113,13 @@ func (s *adminWriteServices) UpdateRole(ctx context.Context, id string, patch ad
 		if err != nil {
 			return err
 		}
+		managed, err := identity.ManagedRoles(tx.DB(), []string{id})
+		if err != nil {
+			return err
+		}
+		if managed[id] {
+			return adminwrite.ErrImmutable
+		}
 		fields := map[string]any{}
 		if patch.Name != nil {
 			name := strings.TrimSpace(*patch.Name)
@@ -182,6 +189,13 @@ func (s *adminWriteServices) DeleteRole(ctx context.Context, id string) error {
 		role, err := loadCustomRole(ctx, tx.DB(), id)
 		if err != nil {
 			return err
+		}
+		managed, err := identity.ManagedRoles(tx.DB(), []string{id})
+		if err != nil {
+			return err
+		}
+		if managed[id] {
+			return adminwrite.ErrImmutable
 		}
 		if err := tx.DB().Delete(&model.Role{}, "id = ?", role.ID).Error; err != nil {
 			return err

@@ -31,6 +31,7 @@ type Cleanup struct {
 	User              func(tx *gorm.DB, id string) error
 	Department        func(tx *gorm.DB, id string) error
 	Role              func(tx *gorm.DB, id string) error
+	ManagedRoles      func(tx *gorm.DB, ids []string) (map[string]bool, error)
 }
 
 func (c Cleanup) Name() string              { return "identity-companion-cleanup" }
@@ -64,4 +65,12 @@ func DepartmentSources(db *gorm.DB, ids []string) (map[string]string, error) {
 		return c.DepartmentSources(db, ids)
 	}
 	return map[string]string{}, nil
+}
+
+// ManagedRoles reports roles whose definitions are managed by an identity provider.
+func ManagedRoles(db *gorm.DB, ids []string) (map[string]bool, error) {
+	if c, ok := db.Plugins[(Cleanup{}).Name()].(Cleanup); ok && c.ManagedRoles != nil && len(ids) > 0 {
+		return c.ManagedRoles(db, ids)
+	}
+	return map[string]bool{}, nil
 }

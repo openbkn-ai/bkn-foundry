@@ -252,6 +252,13 @@ func Boot(opts Options) (*App, error) {
 // drop anything core owns (open-core-gating §2.6 constraint 1, enforced by CI).
 func (a *App) DB() *gorm.DB { return a.db }
 
+// DirectoryRoleTransaction commits directory membership changes through the live policy store.
+func (a *App) DirectoryRoleTransaction(ctx context.Context, apply func(*gorm.DB, func(string, string) (bool, error), func(string, string) error, func(string, string) error) error) error {
+	return a.enforcer.Transaction(ctx, func(tx *authz.PolicyTransaction) error {
+		return apply(tx.DB(), tx.HasDirectRole, tx.AssignRole, tx.RemoveRole)
+	})
+}
+
 // RegisterIdentityProvider installs a private identity implementation before Run.
 // The extension initializes only its own tables using Runtime.DB.
 func (a *App) RegisterIdentityProvider(factory func(federation.Runtime) (*federation.Extension, error)) error {
