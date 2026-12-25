@@ -6,6 +6,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -130,7 +131,8 @@ func readByModel(req mcp.CallToolRequest) bool {
 
 // looksForConcepts reports whether the call looks for object or relation types: a schema
 // search, unless it asks for neither, or a listing without ids. Reading known types by id or
-// name, get_kn_detail included, is not a search.
+// name, get_kn_detail included, is not a search. Neither is a listing off main: search_schema
+// reads main only, so the navigation shell sends the caller to the pages there.
 func looksForConcepts(req mcp.CallToolRequest) bool {
 	arguments := req.GetArguments()
 	switch req.Params.Name {
@@ -139,7 +141,11 @@ func looksForConcepts(req mcp.CallToolRequest) bool {
 		return scope["include_object_types"] != false || scope["include_relation_types"] != false
 	case toolKeyGetObjectTypes, toolKeyGetRelationTypes:
 		ids, _ := arguments["ids"].([]any)
-		return len(ids) == 0
+		if req.Params.Name == toolKeyGetRelationTypes && len(ids) == 0 {
+			ids, _ = arguments["object_type_ids"].([]any)
+		}
+		branch := strings.TrimSpace(req.GetString("branch", ""))
+		return len(ids) == 0 && (branch == "" || branch == "main")
 	}
 	return false
 }
