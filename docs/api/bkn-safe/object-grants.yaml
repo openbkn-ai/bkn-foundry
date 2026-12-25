@@ -177,8 +177,7 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - {$ref: '#/components/schemas/CommunityGrantRequest'}
+              $ref: '#/components/schemas/CommunityGrantPreviewRequest'
       responses:
         '200':
           description: Read-only bundle expansion and legacy difference
@@ -398,6 +397,16 @@ components:
       properties:
         accessor_id: {type: string, minLength: 1}
         accessor_type: {type: string, enum: [user], default: user}
+        resource: {$ref: '#/components/schemas/ResourceRef'}
+        bundle: {$ref: '#/components/schemas/CommunityBundle'}
+    CommunityGrantPreviewRequest:
+      type: object
+      required: [accessor_id, resource, bundle]
+      description: |
+        The preview compares the bundle with the direct legacy rows of
+        `accessor_id` and takes no `accessor_type`; one that is sent is ignored.
+      properties:
+        accessor_id: {type: string, minLength: 1}
         resource: {$ref: '#/components/schemas/ResourceRef'}
         bundle: {$ref: '#/components/schemas/CommunityBundle'}
     FineGrainedGrantRequest:
