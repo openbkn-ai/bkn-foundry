@@ -68,6 +68,23 @@ func TestScopedCompactNamesTheFarEndAsTheWholeNetworkDoes(t *testing.T) {
 	}
 }
 
+// The far end of a relation is copied back as the compact answer wrote it, backticks and all.
+func TestScopeTakesWhatACompactAnswerWrites(t *testing.T) {
+	for _, tc := range []struct{ wanted, id, name string }{
+		{"`ot-item-a`", "ot-item-a", "物料"},
+		{"`Purchase Order`", "ot-po", "Purchase Order"},
+		{"`odd``name`", "ot-odd", "odd`name"},
+		{"odd`name", "ot-odd", "odd`name"},
+	} {
+		if !namesConcept(tc.wanted, tc.id, tc.name) {
+			t.Errorf("%q does not name %s / %s", tc.wanted, tc.id, tc.name)
+		}
+	}
+	if namesConcept("``", "ot-item-a", "") {
+		t.Error("empty backticks name an object type without a name")
+	}
+}
+
 func TestShellNamesTheObjectTypesNoGroupLeadsTo(t *testing.T) {
 	d := compactFixture()
 	if got, want := d.shellObjectTypeNames(), []string{"供应商", "ot-item-a", "ot-item-b"}; !slices.Equal(got, want) {

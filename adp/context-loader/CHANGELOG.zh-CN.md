@@ -9,7 +9,7 @@
   - 导航壳用 `object_type_names` 给出没有概念组可以带到的对象类名称，没划概念组的网络就是全部对象类；`compact` 的导航壳里概念组只给 `object_type_count`，不列 ID。`notice` 改为引导再调一次 `get_kn_detail`，判断不出该选哪部分时才用 `search_schema`。
   - MCP 上 `search_schema` 的文本改用 `compact` 的写法：对象类的属性写成一个字符串，每条关系写成一个字符串，不带 `data_source`。`response_format=json`、`schema_brief=false` 或 `include_columns=true` 时仍是原写法；`structuredContent` 与 REST 不变。
   - MCP 上不传 `ids` 的 `get_object_types` 只列出对象类的 ID 和名称，一页能放下更多；停用或失效的对象类仍带标记。`response_format=json` 与 REST 仍返回 `comment`、`tags`、`data_source`。
-  - 同一个 Interaction 内，`search_schema` 与不传 `ids` 的 `get_object_types` / `get_relation_types` 合并计数：第 3 次起结果带提示，超过 6 次后拒绝并说明下一步。`run_cypher` 只从第 10 次起加提示。要求 JSON 的调用不计数。
+  - 同一个 Interaction 内，`search_schema` 与不传 `ids` 的 `get_object_types` / `get_relation_types` 合并计数：第 3 次起结果带提示，超过 6 次后拒绝并说明下一步。`run_cypher` 只从第 10 次起加提示。要求 JSON 的调用、带 `object_type_ids` 的列举、非 `main` 分支上的列举不计数。
   - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - 给模型看的 Cypher 语法只写一遍，放在 `run_cypher` 的说明里，字符数约为原来的四分之一。`query` 参数和 MCP 使用指南原来各重复一遍，现在改为指向该说明；编译器会报出位置和改法的写法不再逐条列出。结果为空时，说明改为只确认一次数据范围，然后作答。`run_cypher` 接受的写法不变，完整参考仍在 Cypher 手册。
   - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。

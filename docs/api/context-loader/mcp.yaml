@@ -92,7 +92,8 @@ info:
     Interaction 内，`search_schema` 以及不传 `ids` 的 `get_object_types` /
     `get_relation_types` 合并计数：第 3 次起，结果末尾多一段提示；超过 6 次后不再返回
     结果，改为说明下一步（`isError=true`）。`run_cypher` 从第 10 次起只加提示，不限制次数。
-    按 `ids` 读取已知的类、`get_kn_detail`，以及 `response_format=json` 的调用不计数。
+    按 `ids` 或 `object_type_ids` 读取已知的类、非 `main` 分支上的列举、`get_kn_detail`，
+    以及 `response_format=json` 的调用不计数。
 
     **权限说明（`permission_guidance`）**：`query_object_instance` 与
     `get_logic_properties_values` 在访问权限影响调用时附带该对象，两个入口相同。

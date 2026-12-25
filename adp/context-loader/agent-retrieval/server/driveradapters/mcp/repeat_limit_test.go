@@ -94,6 +94,28 @@ func TestReadingKnownConceptsIsNotLimited(t *testing.T) {
 	}
 }
 
+// Off main the navigation shell tells the caller to list object types by page, and the
+// relation types of known object types are read by id.
+func TestListingsTheShellAsksForAreNotLimited(t *testing.T) {
+	h := &repeatHarness{t: t, counter: newRepeatCounter()}
+	for n := 1; n <= maxSearches+2; n++ {
+		for tool, args := range map[string]map[string]any{
+			toolKeyGetObjectTypes:   {"branch": "draft-1", "offset": n * 50},
+			toolKeyGetRelationTypes: {"object_type_ids": []any{"ot-po"}},
+		} {
+			if result := h.call(tool, "int-1", args); result.IsError || len(result.Content) != 1 {
+				t.Fatalf("%s, call %d: refused or noticed", tool, n)
+			}
+		}
+	}
+	for n := 1; n <= maxSearches; n++ {
+		h.call(toolKeyGetObjectTypes, "int-2", map[string]any{"branch": "main", "offset": n * 50})
+	}
+	if !h.call(toolKeyGetObjectTypes, "int-2", map[string]any{"branch": "main"}).IsError {
+		t.Fatal("listing main by page is a search and stays limited")
+	}
+}
+
 func TestManyQueriesAreNoticedAndNeverStopped(t *testing.T) {
 	h := &repeatHarness{t: t, counter: newRepeatCounter(), failing: true}
 	for n := 1; n <= noticeQueries+15; n++ {

@@ -89,13 +89,14 @@ func (d *KnowledgeNetworkDetail) NarrowTo(scope KnDetailScope) bool {
 }
 
 // namesConcept reports whether wanted is the concept's id or its name, as a caller copies
-// it: a compact answer writes some names in backticks, and models change letter case.
+// it: a compact answer writes some names and ids in backticks (cypherName), and models
+// change letter case.
 func namesConcept(wanted, id, name string) bool {
 	wanted = strings.TrimSpace(wanted)
-	if wanted == "" {
-		return false
+	if len(wanted) > 1 && strings.HasPrefix(wanted, "`") && strings.HasSuffix(wanted, "`") {
+		wanted = strings.ReplaceAll(wanted[1:len(wanted)-1], "``", "`")
 	}
-	return wanted == id || strings.EqualFold(strings.Trim(wanted, "`"), name)
+	return wanted != "" && (wanted == id || strings.EqualFold(wanted, name))
 }
 
 // shellObjectTypeNames lists the object types a caller cannot reach through a concept group
