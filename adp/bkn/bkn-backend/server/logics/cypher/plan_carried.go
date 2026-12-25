@@ -7,13 +7,16 @@ package cypher
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+
+	dtype "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/interfaces/data_type"
 )
 
-// PlanCarried is a carried stage: Stage selects, per row the WITH passed on,
-// the primary key of each node it passed on and the values it named. The
-// statement joins it to the tables of the outer pattern on Keys, or to every
-// row when only values were passed on and there are none.
+// PlanCarried is an earlier stage: Stage selects, per row the WITH passed on,
+// the values it named and the primary key of each node the plan needs to tell
+// apart. The statement reads it as a derived table, joined to the tables of
+// its own pattern on Keys, or to every row when there are none.
 type PlanCarried struct {
 	Stage *Plan
 	Keys  []PlanCarriedKey
@@ -27,44 +30,60 @@ type PlanCarriedKey struct {
 	Alias  string
 }
 
-// PlanCarriedValue reads a value the carried stage named.
-type PlanCarriedValue struct {
-	Alias string
-}
-
-func (PlanCarriedValue) planExpression() {}
-
-// carriedAlias names the derived table a carried stage becomes.
+// carriedAlias names the derived table an earlier stage becomes.
 const carriedAlias = "w"
 
-// planCarried plans the carried stage as a plan of its own, as a semi-join's
+// carriedTable stands for that derived table where a column names the table it
+// is read from. It is not among the plan's tables: it has no resource, no
+// object type and no policy of its own, since the stage brings those.
+const carriedTable = -1
+
+// stageRowsColumn is what a stage returns when nothing of its rows is read,
+// as when they are only counted: each still has to be a row.
+const stageRowsColumn = "group_rows"
+
+// planCarried plans an earlier stage as a plan of its own, as a semi-join's
 // stage is, so what it reads is authorized and filtered like any other part
-// of the query. Each passed-on node is selected by its primary key, which is
-// what joins the stage's rows to the rows of the outer pattern.
+// of the query. A passed-on node is selected by its primary key, which is
+// what joins the stage's rows to the rows of the outer pattern, and what tells
+// its objects apart where the plan has no pattern.
 func (p *planner) planCarried(node *CarriedStage) error {
 	stage := *node.Stage
 	stage.Return = append([]Projection(nil), node.Stage.Return...)
 	var keys []PlanCarriedKey
-	for i, variable := range node.Nodes {
-		table, known := p.tableOf[variable]
-		if !known {
-			return planErrorf(Position{}, "%s is passed on but not matched again", variable)
+	p.passedKeys = map[string][]string{}
+	for i, passed := range node.Nodes {
+		objectType, err := p.schema.ResolveLabel(passed.Node.Label)
+		if err != nil {
+			return &PlanError{Pos: passed.Node.Pos, Err: err}
 		}
-		objectType := p.objectType[table]
 		if len(objectType.PrimaryKeys) == 0 {
-			return planErrorf(Position{}, "object type %q has no primary key, so %s cannot be passed on to the next MATCH",
-				objectType.OTID, variable)
+			return planErrorf(Position{}, "object type %q has no primary key, so %s cannot be passed on by a WITH",
+				objectType.OTID, passed.Name)
 		}
+		table, matched := p.tableOf[passed.Name]
 		for j, key := range objectType.PrimaryKeys {
+			alias := passedKeyColumn(i, j)
+			read := PropertyRef{Variable: passed.Node.Variable, Property: key}
+			if inner := node.Stage.Carried; inner != nil && !node.Stage.matches(passed.Node.Variable) {
+				read = PropertyRef{Property: passedKeyColumn(inner.nodeIndex(passed.Node.Variable), j)}
+			}
+			stage.Return = append(stage.Return, Projection{Property: &read, Alias: alias})
+			p.passedKeys[passed.Name] = append(p.passedKeys[passed.Name], alias)
+			if !matched {
+				continue
+			}
 			column, err := p.resolvePropertyColumn(table, key, Position{})
 			if err != nil {
 				return err
 			}
-			alias := fmt.Sprintf("_key_%d_%d", i, j)
-			stage.Return = append(stage.Return, Projection{
-				Property: &PropertyRef{Variable: variable, Property: key}, Alias: alias,
-			})
 			keys = append(keys, PlanCarriedKey{Table: table, Column: column, Alias: alias})
+		}
+	}
+	if len(stage.Return) == 0 {
+		stage.Return = []Projection{{Expression: Literal{Kind: LiteralInteger, Integer: 1}, Alias: stageRowsColumn}}
+		if stage.Grouped {
+			stage.Return = []Projection{{Aggregate: &Aggregate{Function: "COUNT", Name: "count"}, Alias: stageRowsColumn}}
 		}
 	}
 	sub, err := Compile(&stage, p.schema, CompileOptions{Parameters: p.parameters, Now: p.now})
@@ -74,122 +93,154 @@ func (p *planner) planCarried(node *CarriedStage) error {
 	p.plan.Properties = append(p.plan.Properties, sub.Properties...)
 	p.plan.Carried = &PlanCarried{Stage: sub, Keys: keys}
 	p.plan.SQLOnly = true
-	p.carriedKinds, p.carriedTypes = map[string]numberKind{}, map[string]string{}
+	p.carriedTypes, p.passedColumns = map[string]string{}, node.columns
 	for _, column := range sub.Select {
-		p.carriedTypes[column.Alias] = p.carriedType(sub, column)
-		p.carriedKinds[column.Alias] = p.carriedKind(sub, column)
+		p.carriedTypes[column.Alias] = declaredType(sub, p.schema, columnExpression(column))
 	}
 	return nil
 }
 
-// carriedKind is what kind of number a value the stage named is, as far as
-// arithmetic after it needs to know.
-func (p *planner) carriedKind(sub *Plan, column PlanColumn) numberKind {
-	propertyKind := func(table int, property string) numberKind {
-		lowered := strings.ToLower(p.stagePropertyType(sub, table, property))
-		switch {
-		case lowered == "":
-			return kindUnknown
-		case isIn(integerTypes, lowered):
-			return kindInteger
-		case isIn(floatTypes, lowered):
-			return kindFloat
-		default:
-			return kindNotNumber
-		}
+// passedKeyColumn names the column a stage returns the j-th primary key of the
+// i-th node it identifies under.
+func passedKeyColumn(i, j int) string { return fmt.Sprintf("_key_%d_%d", i, j) }
+
+// passedNodeColumns are the columns that tell apart the objects of a node an
+// earlier stage passed on and this plan's pattern does not match.
+func (p *planner) passedNodeColumns(name string) ([]PlanColumn, bool) {
+	if _, matched := p.tableOf[name]; matched {
+		return nil, false
 	}
+	aliases, passed := p.passedKeys[name]
+	columns := make([]PlanColumn, len(aliases))
+	for i, alias := range aliases {
+		columns[i] = PlanColumn{Table: carriedTable, Column: alias, Property: alias}
+	}
+	return columns, passed
+}
+
+// stageColumn is the column of the plan's earlier stage a name reads.
+func (plan *Plan) stageColumn(name string) (PlanColumn, bool) {
+	if plan.Carried == nil {
+		return PlanColumn{}, false
+	}
+	return selectByAlias(plan.Carried.Stage, name)
+}
+
+// columnExpression is what an output column gives, as one value.
+func columnExpression(column PlanColumn) PlanExpression {
 	switch {
-	case column.Aggregate != nil && column.Aggregate.Function == "COUNT":
-		return kindInteger
-	case column.Aggregate != nil && column.Aggregate.Function == "AVG":
-		return kindFloat
-	case column.Aggregate != nil && column.Aggregate.Argument == nil && !column.Aggregate.Star:
-		return propertyKind(column.Aggregate.Table, column.Aggregate.Property)
-	case column.Aggregate == nil && column.Expression == nil && column.Graph == nil && column.Property != "":
-		return propertyKind(column.Table, column.Property)
+	case column.Aggregate != nil:
+		return *column.Aggregate
+	case column.Expression != nil:
+		return column.Expression
 	default:
-		return kindUnknown
+		return PlanValueColumn{Table: column.Table, Column: column.Column, Property: column.Property}
 	}
 }
 
-// stagePropertyType is the declared type of a property a stage reads, or empty
-// when the model does not say.
-func (p *planner) stagePropertyType(sub *Plan, table int, property string) string {
-	objectType := p.schema.objectTypesByID[sub.Tables[table].ObjectTypeID]
+// declaredType is the type a value has as the model would declare it, or empty
+// where the model does not say. A value a stage passes on is planned by it the
+// way a property is by the type the model gives it.
+func declaredType(plan *Plan, schema *Schema, value PlanExpression) string {
+	number := func(parts ...PlanExpression) string {
+		result := dtype.DATATYPE_INTEGER
+		for _, part := range parts {
+			switch declared := strings.ToLower(declaredType(plan, schema, part)); {
+			case isIn(floatTypes, declared):
+				return dtype.DATATYPE_FLOAT
+			case !isIn(integerTypes, declared):
+				result = ""
+			}
+		}
+		return result
+	}
+	switch node := value.(type) {
+	case PlanValueColumn:
+		if node.Table == carriedTable {
+			column, known := plan.stageColumn(node.Column)
+			if !known {
+				return ""
+			}
+			return declaredType(plan.Carried.Stage, schema, columnExpression(column))
+		}
+		return schema.declaredPropertyType(plan.Tables[node.Table].ObjectTypeID, node.Property)
+	case PlanAggregate:
+		switch node.Function {
+		case "COUNT":
+			return dtype.DATATYPE_INTEGER
+		case "AVG":
+			return dtype.DATATYPE_FLOAT
+		}
+		over := node.Argument
+		if over == nil {
+			over = PlanValueColumn{Table: node.Table, Column: node.Column, Property: node.Property}
+		}
+		if node.Function == "SUM" {
+			return number(over)
+		}
+		return declaredType(plan, schema, over)
+	case PlanArithmetic:
+		if node.Operator == "/" {
+			return dtype.DATATYPE_FLOAT
+		}
+		return number(node.Left, node.Right)
+	case PlanNegative:
+		return number(node.Operand)
+	case PlanConditionValue:
+		return dtype.DATATYPE_BOOLEAN
+	case PlanDateDiff:
+		return dtype.DATATYPE_INTEGER
+	case PlanValueLiteral:
+		switch node.Value.Kind {
+		case LiteralInteger:
+			return dtype.DATATYPE_INTEGER
+		case LiteralFloat:
+			return dtype.DATATYPE_FLOAT
+		case LiteralString:
+			return dtype.DATATYPE_STRING
+		}
+		return ""
+	case PlanScalarFunction:
+		if stringFunctions[node.Name] {
+			return dtype.DATATYPE_STRING
+		}
+		if dateParts[node.Name] != "" {
+			return dtype.DATATYPE_INTEGER
+		}
+		return number(node.Arguments...)
+	case PlanCase, PlanCoalesce:
+		// The planner made sure the results are all numbers or all something
+		// else; a null result fits either.
+		results := slices.DeleteFunc(slices.Clone(caseValues(value)), func(result PlanExpression) bool {
+			literal, ok := result.(PlanValueLiteral)
+			return ok && literal.Value.Kind == LiteralNull
+		})
+		if len(results) == 0 {
+			return ""
+		}
+		first := declaredType(plan, schema, results[0])
+		for _, result := range results[1:] {
+			if declaredType(plan, schema, result) != first {
+				return number(results...)
+			}
+		}
+		return first
+	default:
+		return ""
+	}
+}
+
+// declaredPropertyType is the type the model declares for a property, or empty
+// when it declares none.
+func (s *Schema) declaredPropertyType(objectTypeID, property string) string {
+	objectType := s.objectTypesByID[objectTypeID]
 	if objectType == nil {
 		return ""
 	}
 	for _, dp := range objectType.DataProperties {
-		if dp != nil && dp.Name == property && dp.Type != "" {
+		if dp != nil && dp.Name == property {
 			return dp.Type
 		}
 	}
 	return ""
-}
-
-// carriedType is the declared type of a value the stage passed on unchanged: a
-// property, or the least or greatest of one. It is empty for a computed value.
-func (p *planner) carriedType(sub *Plan, column PlanColumn) string {
-	switch aggregate := column.Aggregate; {
-	case aggregate != nil && aggregate.Argument == nil && !aggregate.Star && aggregate.Property != "" &&
-		(aggregate.Function == "MIN" || aggregate.Function == "MAX"):
-		return p.stagePropertyType(sub, aggregate.Table, aggregate.Property)
-	case aggregate == nil && column.Expression == nil && column.Graph == nil && column.Property != "":
-		return p.stagePropertyType(sub, column.Table, column.Property)
-	default:
-		return ""
-	}
-}
-
-// refuseUnlikeCarried refuses comparing a property with a carried value of
-// another kind, as comparing two such properties is.
-func (p *planner) refuseUnlikeCarried(node ExpressionComparison) error {
-	property, isProperty := node.Left.(PropertyRef)
-	carried, isCarried := node.Right.(CarriedValue)
-	if !isProperty || !isCarried {
-		return nil
-	}
-	table, _, err := p.resolveProperty(property)
-	if err != nil {
-		return err
-	}
-	left, _ := p.dataPropertyType(table, property.Property)
-	right := p.carriedTypes[carried.Name]
-	if a, b := valueFamily(left), valueFamily(right); a != "" && b != "" && a != b {
-		return planErrorf(node.Pos, "comparing %s (%s) with %s (%s): the two are never equal or ordered",
-			property, left, carried.Name, right)
-	}
-	return nil
-}
-
-// ungroupedCarried lists the carried values a computed value reads outside
-// any aggregate. Like a property there, each must be returned on its own to
-// be a grouping key.
-func ungroupedCarried(value PlanExpression) []string {
-	switch node := value.(type) {
-	case PlanCarriedValue:
-		return []string{node.Alias}
-	case PlanArithmetic:
-		return append(ungroupedCarried(node.Left), ungroupedCarried(node.Right)...)
-	case PlanNegative:
-		return ungroupedCarried(node.Operand)
-	case PlanCase, PlanCoalesce, PlanScalarFunction, PlanDateShift, PlanDateDiff:
-		var names []string
-		for _, part := range caseValues(value) {
-			names = append(names, ungroupedCarried(part)...)
-		}
-		return names
-	default:
-		return nil
-	}
-}
-
-// carriedProjected reports whether RETURN returns a carried value on its own.
-func (p *planner) carriedProjected(name string) bool {
-	for _, column := range p.plan.Select {
-		if carried, ok := column.Expression.(PlanCarriedValue); ok && carried.Alias == name {
-			return true
-		}
-	}
-	return false
 }

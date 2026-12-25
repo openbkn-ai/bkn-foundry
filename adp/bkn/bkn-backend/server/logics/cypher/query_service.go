@@ -265,7 +265,7 @@ func (s *cypherQueryService) querySQL(ctx context.Context, query interfaces.Cyph
 		return nil, executionError(ctx, err)
 	}
 
-	conditionsAsBooleans(compiled.plan, response.Columns, response.Entries)
+	finishComputedColumns(compiled.plan, response.Columns, response.Entries)
 	return &interfaces.CypherQueryResult{
 		Columns:           response.Columns,
 		Entries:           response.Entries,
@@ -307,7 +307,7 @@ func (s *cypherQueryService) queryGraph(ctx context.Context, query interfaces.Cy
 				"or a smaller LIMIT, so no conclusion is returned with part of its evidence", graphRowCap))
 	}
 
-	conditionsAsBooleans(compiled.plan, response.Columns, response.Entries)
+	finishComputedColumns(compiled.plan, response.Columns, response.Entries)
 	return s.graphResult(ctx, compiled, response.Entries)
 }
 
@@ -1544,22 +1544,42 @@ func validateQueryText(ctx context.Context, query string) error {
 	return nil
 }
 
-// conditionsAsBooleans turns the 1, 0 and NULL MySQL returns for a condition
-// column back into the true, false and null the executor returns, so the
-// answer reads the same whichever path produced it.
-func conditionsAsBooleans(plan *Plan, columns []interfaces.RawQueryColumn, entries []map[string]any) {
+// returnedExpression is what an output column gives, in terms of the stage that
+// computed it when an earlier one passed it on.
+func returnedExpression(plan *Plan, column PlanColumn) PlanExpression {
+	value := columnExpression(column)
+	if passed, ok := value.(PlanValueColumn); ok && passed.Table == carriedTable {
+		if column, known := plan.stageColumn(passed.Column); known {
+			return returnedExpression(plan.Carried.Stage, column)
+		}
+	}
+	return value
+}
+
+// finishComputedColumns turns what a statement returns for a computed column
+// into what the executor returns, so the answer reads the same whichever path
+// produced it: the 1, 0 and NULL of a condition into true, false and null, and
+// the date a shift starts from into the shifted one.
+func finishComputedColumns(plan *Plan, columns []interfaces.RawQueryColumn, entries []map[string]any) {
 	if plan.Union != nil {
-		// Every part returns the same columns; the first says which are
-		// conditions.
+		// Every part returns the same columns; the first says what they are.
 		plan = plan.Union.Parts[0]
 	}
 	for _, column := range plan.Select {
-		if _, ok := column.Expression.(PlanConditionValue); !ok {
+		value := returnedExpression(plan, column)
+		base, seconds := unshifted(value)
+		_, condition := value.(PlanConditionValue)
+		if !condition && seconds == 0 {
 			continue
 		}
+		kind := dateKindOf(value)
 		for i := range columns {
-			if columns[i].Name == column.Alias {
+			switch {
+			case columns[i].Name != column.Alias:
+			case condition:
 				columns[i].Type = "boolean"
+			case kind != dateKindOf(base):
+				columns[i].Type = kind
 			}
 		}
 		for _, entry := range entries {
@@ -1567,10 +1587,9 @@ func conditionsAsBooleans(plan *Plan, columns []interfaces.RawQueryColumn, entri
 			if !present || value == nil {
 				continue
 			}
-			if _, isBool := value.(bool); isBool {
-				continue
-			}
-			if n, ok := asNumber(value); ok {
+			if !condition {
+				entry[column.Alias] = moveReturnedDate(value, seconds, kind)
+			} else if n, ok := asNumber(value); ok {
 				entry[column.Alias] = n.float() != 0
 			}
 		}

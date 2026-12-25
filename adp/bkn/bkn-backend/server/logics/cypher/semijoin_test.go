@@ -160,8 +160,8 @@ func TestSemiJoinRefuses(t *testing.T) {
 			"only equality"},
 		{"MATCH (o:Order) WITH DISTINCT o.id AS oid MATCH (i:Item) RETURN i.id",
 			"whose value the next MATCH does not use"},
-		{"MATCH (o:Order) WITH DISTINCT o.id AS oid WHERE oid > 1 MATCH (i:Item) WHERE i.order_id = oid RETURN i.id",
-			"WHERE, ORDER BY, SKIP or LIMIT on a WITH before MATCH"},
+		{"MATCH (o:Order) WITH collect(o.id) AS ids WHERE size(ids) > 1 MATCH (i:Item) WHERE i.order_id IN ids RETURN i.id",
+			"write the condition on the first MATCH"},
 		{"MATCH (o:Order) WITH DISTINCT o.region AS r MATCH (i:Item) WHERE i.id = r RETURN i.id",
 			"never equal"},
 		{"MATCH (o:Order) WHERE o.id = oid RETURN o.id", "referring to a node as a value"},
@@ -171,10 +171,8 @@ func TestSemiJoinRefuses(t *testing.T) {
 			"IN over something other than a list"},
 		{"MATCH (o:Order) WITH collect(o.id) AS ids MATCH (i:Item) WHERE i.order_id IN ids[0..2] RETURN i.id",
 			"IN over something other than a list"},
-		{"MATCH (o:Order) WITH DISTINCT o.id AS a MATCH (i:Item) WHERE i.order_id = a WITH DISTINCT i.id AS b " +
-			"MATCH (x:Item) WHERE x.id = b RETURN x.id", "a WITH after the MATCH that follows a WITH"},
-		{"MATCH (o:Order) WITH DISTINCT o.id AS a WITH a MATCH (i:Item) WHERE i.order_id = a RETURN i.id",
-			"MATCH after a second WITH"},
+		{"MATCH (o:Order) WITH o.customer_code AS code MATCH (c:Customer) WHERE c.code = code WITH c.region AS r RETURN r",
+			"a WITH that repeats values before MATCH"},
 	} {
 		_, err := compileWithClause(t, tc.query)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -342,6 +342,9 @@ func evaluatePredicate(predicate PlanPredicate, s scope) (truth, error) {
 			s.column(node.RightTable, node.RightColumn), compare)
 
 	case PlanExpressionComparison:
+		if shiftsDate(node.Left) || shiftsDate(node.Right) {
+			return evaluateDateComparison(node, s)
+		}
 		leftKind, rightKind := s.dates.expressionKind(node.Left), s.dates.expressionKind(node.Right)
 		compare, err := s.dates.comparator(leftKind, rightKind)
 		if err != nil {
@@ -552,6 +555,9 @@ func evaluateExpression(value PlanExpression, s scope) (any, error) {
 	case PlanDateDiff:
 		return evaluateDateDiff(node, s)
 	case PlanScalarFunction:
+		if dateParts[node.Name] != "" {
+			return evaluateDatePart(node, s)
+		}
 		return evaluateStringFunction(node, s)
 	case PlanConditionValue:
 		t, err := evaluatePredicate(node.Predicate, s)

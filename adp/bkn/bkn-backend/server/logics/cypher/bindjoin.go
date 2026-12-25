@@ -1380,6 +1380,13 @@ func columnType(plan *Plan, schema *Schema, column PlanColumn) string {
 }
 
 func propertyType(plan *Plan, schema *Schema, table int, property string) string {
+	if table == carriedTable {
+		// The value is a column the earlier stage selects, typed as that
+		// stage types it.
+		if column, known := plan.stageColumn(property); known {
+			return columnType(plan.Carried.Stage, schema, column)
+		}
+	}
 	if table >= 0 && table < len(plan.Tables) {
 		if objectType := schema.objectTypesByID[plan.Tables[table].ObjectTypeID]; objectType != nil {
 			for _, dp := range objectType.DataProperties {
@@ -1439,16 +1446,8 @@ func expressionType(plan *Plan, schema *Schema, value PlanExpression) string {
 		if stringFunctions[node.Name] {
 			return "string"
 		}
-		return "float"
-	case PlanCarriedValue:
-		// The value is a column the carried stage selects, typed as that
-		// stage types it.
-		if plan.Carried != nil {
-			for _, column := range plan.Carried.Stage.Select {
-				if column.Alias == node.Alias {
-					return columnType(plan.Carried.Stage, schema, column)
-				}
-			}
+		if dateParts[node.Name] != "" {
+			return "integer"
 		}
 		return "float"
 	case PlanArithmetic:

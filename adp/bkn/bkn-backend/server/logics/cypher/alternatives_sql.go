@@ -28,10 +28,6 @@ import (
 // branchesAlias names the derived table of a branched plan's rows.
 const branchesAlias = "u"
 
-// carriedTable stands, among the columns of a branched plan's rows, for the
-// values a carried stage named: they are no table's.
-const carriedTable = -1
-
 // branchColumns are the columns a branched plan's rows carry: every table
 // column, carried value or branch number its statement names, in the order
 // first named, each under an alias of its own.
@@ -104,8 +100,7 @@ type branchWindow struct {
 // cannot be cut before they are put together: when it groups, aggregates or
 // removes duplicates, sorts by anything but a column, or reads every row.
 func pushedWindow(plan *Plan, options GenerateOptions) *branchWindow {
-	if plan.Distinct || plan.Grouped || len(plan.GroupBy) > 0 || plan.Having != nil || len(plan.Totals) > 0 ||
-		options.conclusions != nil {
+	if plan.Distinct || plan.Grouped || len(plan.GroupBy) > 0 || plan.Having != nil || options.conclusions != nil {
 		return nil
 	}
 	for _, column := range plan.Select {
@@ -182,7 +177,7 @@ func generateBranch(plan *Plan, index int, columns *branchColumns, dialect Diale
 		case key.table == 0 && key.column == branchColumn:
 			read.Select = append(read.Select, PlanColumn{Expression: number, Alias: alias})
 		case key.table == carriedTable:
-			read.Select = append(read.Select, PlanColumn{Expression: PlanCarriedValue{Alias: key.column}, Alias: alias})
+			read.Select = append(read.Select, PlanColumn{Table: carriedTable, Column: key.column, Alias: alias})
 		case reads:
 			read.Select = append(read.Select, PlanColumn{Table: table, Column: key.column, Alias: alias})
 		default:
@@ -196,7 +191,7 @@ func generateBranch(plan *Plan, index int, columns *branchColumns, dialect Diale
 		// one to be a SELECT.
 		read.Select = append(read.Select, PlanColumn{Expression: number, Alias: "_branch"})
 	}
-	read.GroupBy, read.Having, read.Grouped, read.Distinct, read.Totals = nil, nil, false, false, nil
+	read.GroupBy, read.Having, read.Grouped, read.Distinct = nil, nil, false, false
 	read.OrderBy, read.Skip, read.Limit = nil, nil, nil
 	if window != nil {
 		for _, order := range window.order {

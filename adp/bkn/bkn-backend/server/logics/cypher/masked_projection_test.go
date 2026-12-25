@@ -342,7 +342,6 @@ func TestMaskableReturnsRefusesRowsShapedByRawValues(t *testing.T) {
 		"DISTINCT":         func(c *compiledQuery) { c.plan.Distinct = true },
 		"grouped":          func(c *compiledQuery) { c.plan.Grouped = true },
 		"grouped by it":    func(c *compiledQuery) { c.plan.GroupBy = c.plan.Select },
-		"totals":           func(c *compiledQuery) { c.plan.Totals = []PlanTotal{{}} },
 		"HAVING":           func(c *compiledQuery) { c.plan.Having = PlanNever{} },
 		"sorted by column": func(c *compiledQuery) { c.plan.OrderBy = []PlanOrder{{Table: 0, Column: "f_phone"}} },
 		"sorted by alias":  func(c *compiledQuery) { c.plan.OrderBy = []PlanOrder{{Alias: "p"}} },

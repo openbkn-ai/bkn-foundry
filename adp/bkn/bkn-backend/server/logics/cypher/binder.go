@@ -276,14 +276,20 @@ const maxConnectingRelationTypes = 10
 // relation types the caller may query are in the schema, so none is disclosed
 // that the caller could not use.
 func (s *Schema) connectingRelationTypes(connects func(*interfaces.RelationType) bool) string {
+	if fitting := s.fittingRelationTypes(connects); fitting != "" {
+		return "relation types that connect these object types the way this pattern reads it: " + fitting
+	}
+	return "no relation type in it connects these object types the way this pattern reads it"
+}
+
+// fittingRelationTypes lists the relation types connects accepts, in id order,
+// or nothing when there are none.
+func (s *Schema) fittingRelationTypes(connects func(*interfaces.RelationType) bool) string {
 	var fitting []*interfaces.RelationType
 	for _, rt := range s.relationTypesByID {
 		if connects(rt) {
 			fitting = append(fitting, rt)
 		}
-	}
-	if len(fitting) == 0 {
-		return "no relation type in it connects these object types the way this pattern reads it"
 	}
 	sort.Slice(fitting, func(i, j int) bool { return fitting[i].RTID < fitting[j].RTID })
 	more := ""
@@ -296,8 +302,7 @@ func (s *Schema) connectingRelationTypes(connects func(*interfaces.RelationType)
 		parts = append(parts, fmt.Sprintf("%q named %q (%s -> %s)", rt.RTID, rt.RTName,
 			s.objectTypeName(rt.SourceObjectTypeID), s.objectTypeName(rt.TargetObjectTypeID)))
 	}
-	return "relation types that connect these object types the way this pattern reads it: " +
-		strings.Join(parts, ", ") + more
+	return strings.Join(parts, ", ") + more
 }
 
 // describeRelationTypes lists relation types by id with their ends, in id

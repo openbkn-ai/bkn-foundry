@@ -35,7 +35,7 @@ var cypherZhCN = i18n.I18nMessages{
 		"BknBackend.Cypher.InvalidParameter.Detail.ConditionRejected":        "数据源拒绝了查询里的条件，常见原因是按数据源不支持过滤的属性过滤。请检查 WHERE 里的条件，改用其他属性过滤。",
 		"BknBackend.Cypher.InvalidParameter.Detail.TooManyValues":            "对象类 {{.objectType}} 绑定的 HTTP API 资源一个列表最多接受 {{.limit}} 个值，属性 {{.property}} 上的 NOT IN（或与 OR 组合的 IN）超过了这个数量。请缩短列表。单独使用、或只用 AND 与其他条件组合的 IN 可以更长。",
 		"BknBackend.Cypher.InvalidParameter.Detail.SortedReadRejected":       "数据源拒绝了查询里的{{if .conditioned}}条件或{{end}} ORDER BY 排序，常见原因是按数据源不支持{{if .conditioned}}过滤或{{end}}排序的属性{{if .conditioned}}过滤或{{end}}排序。请检查{{if .conditioned}} WHERE 里的条件和{{end}} ORDER BY 用到的属性，改用其他属性。",
-		"BknBackend.Cypher.InvalidParameter.Detail.StatementRejected":        "数据源拒绝了这条查询，常见原因是条件里的取值与列的类型不符，例如拿字符串和日期列比较。重试不会成功：请对照属性类型检查条件里的取值；类型一致仍被拒绝，说明数据源不支持查询里的这种写法。",
+		"BknBackend.Cypher.InvalidParameter.Detail.StatementRejected":        "数据源拒绝了这条查询，常见原因有两种：数据源不支持查询里的某种写法，例如某个函数；或者条件里的取值与列的类型不符，例如拿字符串和日期列比较。重试不会成功：请换一种写法，或对照属性类型检查条件里的取值。",
 		"BknBackend.Cypher.InvalidParameter.Detail.StatementColumnMissing":   "数据源中没有查询读取的某一列，常见原因是属性映射的列在数据源中被改名或删除，而数据资源还没有重新扫描。重试不会成功：请先重新扫描数据资源，再在对象类中重新映射这些属性。",
 		"BknBackend.Cypher.InvalidParameter.Detail.UnsupportedViewSQLSource": "查询中的逻辑视图使用了不支持执行此 SQL 查询的来源。请检查视图的来源类型和目录。",
 		"BknBackend.Cypher.InvalidParameter.Detail.ViewSourceFieldMismatch":  "已保存的逻辑视图中有字段与来源不再匹配。请刷新来源元数据并检查视图定义。",

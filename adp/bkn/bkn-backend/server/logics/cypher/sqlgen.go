@@ -70,11 +70,8 @@ func Generate(plan *Plan, options GenerateOptions) (string, error) {
 	if plan.Union != nil {
 		return "", fmt.Errorf("a UNION runs part by part, each as its own statement")
 	}
-	if len(plan.Tables) == 0 || len(plan.Select) == 0 {
+	if (len(plan.Tables) == 0 && plan.Carried == nil) || len(plan.Select) == 0 {
 		return "", fmt.Errorf("cannot generate SQL for an empty plan")
-	}
-	if len(plan.Totals) > 0 {
-		return generateTotals(plan, dialect, options.DefaultLimit)
 	}
 	if len(plan.Branches) > 0 {
 		return generateBranches(plan, dialect, options)
@@ -93,44 +90,6 @@ func Generate(plan *Plan, options GenerateOptions) (string, error) {
 	}
 	g.writeOrderBy()
 	g.writeLimit(options.DefaultLimit)
-	if g.err != nil {
-		return "", g.err
-	}
-	return g.out.String(), nil
-}
-
-// groupsAlias names the derived table whose rows are a WITH's groups.
-const groupsAlias = "g"
-
-// generateTotals writes a query whose RETURN aggregates the groups a WITH
-// made. The grouped query becomes a derived table with one row per group, and
-// the totals aggregate its rows -- MySQL 5.7 has no CTE, and a derived table
-// is how it nests one aggregation in another. The derived table takes no
-// LIMIT: capping it would count only some of the groups.
-func generateTotals(plan *Plan, dialect Dialect, defaultLimit int64) (string, error) {
-	groups := *plan
-	groups.Totals, groups.Skip, groups.Limit = nil, nil, nil
-	inner, err := Generate(&groups, GenerateOptions{Dialect: dialect})
-	if err != nil {
-		return "", err
-	}
-	g := &generator{dialect: dialect, plan: plan}
-	g.out.WriteString("SELECT ")
-	for i, total := range plan.Totals {
-		if i > 0 {
-			g.out.WriteString(", ")
-		}
-		argument := "*"
-		if total.Of != "" {
-			argument = groupsAlias + "." + g.identifier(total.Of)
-		}
-		if total.Distinct {
-			argument = "DISTINCT " + argument
-		}
-		g.out.WriteString(total.Function + "(" + argument + ") AS " + g.identifier(total.Alias))
-	}
-	g.out.WriteString(" FROM (" + inner + ") " + groupsAlias)
-	g.writeLimit(defaultLimit)
 	if g.err != nil {
 		return "", g.err
 	}
@@ -208,12 +167,20 @@ func (g *generator) writeSelect() {
 func (g *generator) selectExpression(column PlanColumn) string {
 	switch {
 	case column.Expression != nil:
-		return g.expression(column.Expression)
+		return g.unshiftedSQL(column.Expression)
 	case column.Aggregate != nil:
 		return g.aggregate(*column.Aggregate)
 	default:
 		return g.column(column.Table, column.Column)
 	}
+}
+
+// unshiftedSQL writes a value that is returned, sorted or grouped by, or
+// aggregated, where a shifted date is read as the date it starts from; see
+// finishComputedColumns.
+func (g *generator) unshiftedSQL(value PlanExpression) string {
+	base, _ := unshifted(value)
+	return g.expression(base)
 }
 
 // operatorPrecedence ranks the arithmetic operators the way both Cypher and
@@ -244,11 +211,6 @@ func (g *generator) expression(value PlanExpression) string {
 		return written
 	case PlanAggregate:
 		return g.aggregate(node)
-	case PlanCarriedValue:
-		if g.branches != nil {
-			return g.branches.column(g, carriedTable, node.Alias)
-		}
-		return carriedAlias + "." + g.identifier(node.Alias)
 	case PlanCase:
 		var out strings.Builder
 		out.WriteString("CASE")
@@ -272,8 +234,6 @@ func (g *generator) expression(value PlanExpression) string {
 			arguments[i] = g.expression(argument)
 		}
 		return scalarFunctionSQL(node.Name, arguments)
-	case PlanDateShift:
-		return g.dateShiftSQL(node)
 	case PlanDateDiff:
 		return g.dateDiffSQL(node)
 	case PlanNegative:
@@ -363,9 +323,11 @@ func (g *generator) aggregate(aggregate PlanAggregate) string {
 	if aggregate.Star {
 		return aggregate.Function + "(*)"
 	}
-	inner := g.column(aggregate.Table, aggregate.Column)
+	var inner string
 	if aggregate.Argument != nil {
-		inner = g.expression(aggregate.Argument)
+		inner = g.unshiftedSQL(aggregate.Argument)
+	} else {
+		inner = g.column(aggregate.Table, aggregate.Column)
 	}
 	if len(aggregate.Keys) > 0 {
 		columns := []string{inner}
@@ -417,6 +379,13 @@ func (g *generator) writeGroupBy() {
 
 func (g *generator) writeFrom() {
 	g.out.WriteString(" FROM ")
+	if len(g.plan.Tables) == 0 {
+		// The query has no pattern of its own: it reads the rows of the
+		// earlier stage, as one that aggregates a WITH's groups does.
+		g.out.WriteString(g.stage())
+		g.writeConclusions()
+		return
+	}
 	g.out.WriteString(g.table(0))
 
 	joined := make([]bool, len(g.plan.Tables))
@@ -518,32 +487,38 @@ func (g *generator) writeSemiJoins() {
 	}
 }
 
-// writeCarried joins a carried stage on the primary keys of the nodes it
+// writeCarried joins an earlier stage on the primary keys of the nodes it
 // passed on. The stage has one row per row its WITH passed on, so each of
-// those rows meets the outer rows of its nodes, as in Cypher; it is unlimited,
-// since a LIMIT would drop some of them.
+// those rows meets the outer rows of its nodes, as in Cypher.
 func (g *generator) writeCarried() {
 	carried := g.plan.Carried
 	if carried == nil {
 		return
 	}
-	sub, err := Generate(carried.Stage, GenerateOptions{Dialect: g.dialect})
-	if err != nil {
-		g.fail(err)
-		return
-	}
 	if len(carried.Keys) == 0 {
 		// Only values were passed on: what ties them to a row is in WHERE.
-		g.out.WriteString(" CROSS JOIN (" + sub + ") " + carriedAlias)
+		g.out.WriteString(" CROSS JOIN " + g.stage())
 		return
 	}
-	g.out.WriteString(" JOIN (" + sub + ") " + carriedAlias + " ON ")
+	g.out.WriteString(" JOIN " + g.stage() + " ON ")
 	for i, key := range carried.Keys {
 		if i > 0 {
 			g.out.WriteString(" AND ")
 		}
-		g.out.WriteString(g.column(key.Table, key.Column) + " = " + carriedAlias + "." + g.identifier(key.Alias))
+		g.out.WriteString(g.column(key.Table, key.Column) + " = " + g.column(carriedTable, key.Alias))
 	}
+}
+
+// stage writes the plan's earlier stage as a derived table: MySQL 5.7 has no
+// CTE, and a derived table is how every SQL target nests one aggregation in
+// another. It takes no limit but the one its WITH wrote, since any other would
+// drop rows the query has to read.
+func (g *generator) stage() string {
+	sub, err := Generate(g.plan.Carried.Stage, GenerateOptions{Dialect: g.dialect})
+	if err != nil {
+		g.fail(err)
+	}
+	return "(" + sub + ") " + carriedAlias
 }
 
 // writeOptionalJoins writes the outer joins, in the order the pattern wrote
@@ -811,11 +786,7 @@ func (g *generator) writePredicate(predicate PlanPredicate, nested bool) error {
 		return nil
 
 	case PlanExpressionComparison:
-		g.out.WriteString(g.expression(node.Left))
-		g.out.WriteString(" ")
-		g.out.WriteString(node.Operator)
-		g.out.WriteString(" ")
-		g.out.WriteString(g.expression(node.Right))
+		g.out.WriteString(g.comparisonSQL(node))
 		return nil
 
 	case PlanColumnComparison:
@@ -983,7 +954,7 @@ func (g *generator) writeOrderBy() {
 		}
 		switch {
 		case order.Expression != nil:
-			g.out.WriteString(g.expression(order.Expression))
+			g.out.WriteString(g.unshiftedSQL(order.Expression))
 		case order.Aggregate != nil:
 			g.out.WriteString(g.aggregate(*order.Aggregate))
 		case order.Alias != "":
@@ -1033,6 +1004,9 @@ func (g *generator) table(index int) string {
 func (g *generator) column(table int, column string) string {
 	if g.branches != nil {
 		return g.branches.column(g, table, column)
+	}
+	if table == carriedTable {
+		return carriedAlias + "." + g.identifier(column)
 	}
 	return g.plan.Tables[table].Alias + "." + g.identifier(column)
 }

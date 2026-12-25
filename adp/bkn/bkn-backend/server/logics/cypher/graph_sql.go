@@ -181,7 +181,7 @@ func planEvidenceRead(plan *Plan, dialect Dialect, defaultLimit int64) (*graphRe
 		case column.Graph != nil && planGraphCollects(column.Graph):
 		case column.Graph != nil:
 			keys.addColumn(column)
-		case column.Expression == nil && column.Aggregate == nil:
+		case column.Expression == nil && column.Aggregate == nil && column.Table != carriedTable:
 			// A returned property is a key, and keeps its alias in the
 			// derived table too, which ORDER BY may name.
 			keys.add(column.Table, column.Column)

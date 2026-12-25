@@ -279,6 +279,12 @@ func TestFilteredCrossJoinRefusals(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "write its direction") {
 		t.Fatalf("err = %v, want the undirected self relation refused", err)
 	}
+
+	_, err = compileFiltered(t, filteredSchema(t, filteredRelation(t, "probe_fcj", offline, refunding)),
+		"MATCH (o:probe_order)-[:probe_fcj]->(c:probe_channel) RETURN count(*) AS n", CompileOptions{})
+	if err == nil || !strings.Contains(err.Error(), "write (c:probe_channel)-[:probe_fcj]->(o:probe_order)") {
+		t.Fatalf("err = %v, want the arrow the right way round", err)
+	}
 }
 
 // An anchor that has no partner keeps its row with nulls; the source

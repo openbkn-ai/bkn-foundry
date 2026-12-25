@@ -144,6 +144,7 @@ With several relation types on its relationship (`OPTIONAL MATCH (t)<-[:rel_matc
 | Date | `o.placed_at >= date('2026-08-13')` (on a date or time property) |
 | Arithmetic | `o.amount * o.rate > $floor` |
 | Date arithmetic | `o.delivered_at > o.placed_at + duration({days: 30})` |
+| Year, month and day | `o.placed_at.year = 2026 AND o.placed_at.month <= 6` |
 
 Notes:
 
@@ -155,8 +156,10 @@ Notes:
 - **Date arithmetic**: `date + duration({days: 30})`, `date - duration({weeks: 1, hours: 12})` (weeks, days, hours, minutes, seconds; integer constants or numeric parameters) and `duration.inDays(a, b).days` (an integer, positive when b is later, a partial day dropped, usable wherever a number is, including avg(...)); `date()` and `datetime()` with no argument are the start of the query in the platform time zone; months and years are refused: convert to days.
   - A date is a date, datetime or timestamp property, a `date('...')` constant, `date($p)`, `date()` or another shift; a null date gives null. The result of a shift is a date or a datetime like its date operand; a date plus hours, minutes or seconds is a datetime. A date constant in arithmetic may not carry a fraction of a second.
   - Accepted in RETURN, ORDER BY and on both sides of a comparison (`o.delivered_at > o.placed_at + duration({days: 30})`); `duration.inDays(a, b).days` is also accepted in aggregates, as in `avg(duration.inDays(o.placed_at, o.delivered_at).days)`. When the query runs in memory (bind-join) it is evaluated after reading, within the existing read limits; an over-limit query falls back to SQL as before.
+  - A shifted date may go into `min`, `max` and `count`, and a WITH may name it for a later comparison. It cannot stand inside CASE, `coalesce` or `toString`, and has no year, month or day to read: return it as a column of its own. A result outside the years 1 to 9999 is null.
   - `date()` and `datetime()` with no argument are wall-clock time in the platform time zone (the `TZ` setting, UTC when unset), read once per query. `localdatetime()` with no argument is refused: write `datetime()`.
   - Refused with a hint: a date plus a bare number (write `o.placed_at + duration({days: 30})`), `duration({months: 1})` and years (convert to days), a fractional amount (write `{days: 1, hours: 12}`), `duration.inDays` over values that are not dates, and a `duration(...)` or `duration.inDays(...)` returned without `.days` (durations are only for date arithmetic).
+- **Year, month and day**: `.year`, `.month` and `.day` after a date property give an integer, usable wherever a number is and to group by, as in `RETURN o.placed_at.year AS y, o.placed_at.month AS m, count(*) AS n ORDER BY y, m`. So do `max(o.placed_at).year`, `date().year - 1`, `date($p).year` and a date a WITH named. A null date gives null; to test for null, test the date itself (`o.placed_at IS NULL`). An `IN` list is written out (`IN [2025, 2026]` or `IN [$a, $b]`); `IN $list` is refused. There are no functions such as `year()` or `month()`, and no other parts such as quarters, weeks or hours.
 - Two properties the model types as a string and a number cannot be compared.
 - `XOR` is not supported.
 
@@ -195,7 +198,7 @@ RETURN CASE g.own_goal WHEN '1' THEN 'own' ELSE 'normal' END AS kind,
 - The branches (or arguments) must all be numbers or all be something else; a null literal fits either. A branch may not give a boolean, a boolean property included: return the condition itself for that.
 - In a comparison the other side must be of the same kind: a string result is compared with a string literal, parameter or string property, as in `coalesce(c.nickname, c.name) = $name`, and a number result with a number. A string compared with a number is refused, because MySQL would convert the string to a number and answer differently from Cypher.
 - A CASE that gives strings cannot take part in arithmetic or in `sum` and `avg`.
-- A branch's condition cannot hold an aggregate directly (`CASE WHEN count(*) > 10`). Name the aggregate in a WITH and use the name:
+- In RETURN and WITH a branch's condition may hold an aggregate directly, as in `CASE WHEN count(*) > 200 THEN 'top' ELSE 'rest' END AS tier`. In WHERE, ORDER BY and the argument of an aggregate it may not: name the aggregate in a WITH and use the name:
 
 ```cypher
 MATCH (g:goals)-[:rel_goals_team]->(t:teams)
@@ -270,7 +273,7 @@ RETURN t.team_name AS team, n ORDER BY n DESC
 - Values in a WITH are named with `AS`. A node may be passed on as it is (`WITH t`) and groups by its primary key, so two objects that share a name stay two groups. A node passed on may be returned as it is, as in `WITH p, t, count(g) AS n WHERE n > 1 RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, n` (see "Derived relationships with evidence").
 - In the WITH's WHERE, a condition on grouping keys filters rows before grouping, and one on aggregates is tested per group.
 - `min` and `max` give a value of the property's own type, so the `min` or `max` of a date or a string compares too, dates by time: `WITH o, max(s.ship_date) AS last WHERE last > o.due_date`. `sum` and `avg` take numbers only.
-- **WITHs may be chained.** Only the first aggregates; later ones compute from the names before them, each with its own WHERE:
+- **WITHs may be chained.** Later ones compute from the names before them, or aggregate them again, each with its own WHERE:
 
 ```cypher
 MATCH (p:产品 {material_number: '382-000005'})-[:产品关联产品bom]->(b:产品BOM)
@@ -282,8 +285,18 @@ WHERE shortage < 0
 RETURN code, required, shortage ORDER BY shortage
 ```
 
-- **Collecting and counting**: `collect([DISTINCT] x.p) AS s` in the first WITH is read only as `size(s)`, the number of values collected (nulls are skipped).
-- **Totals over groups**: after an aggregating WITH, RETURN may hold only aggregates (`count(*)`, or `count`, `sum`, `avg`, `min` or `max` of a name the WITH passed on), which then aggregate the groups and return one row, so DISTINCT and ORDER BY are not allowed there:
+- **Collecting and counting**: `collect([DISTINCT] x.p) AS s` in a WITH is read only as `size(s)`, the number of values collected (nulls are skipped).
+- **Aggregating groups again**: after an aggregating WITH, RETURN or the next WITH may aggregate the values it computed. The other returned columns are the grouping keys of this second level; with aggregates alone the result is one row. For example, count each player's goals, then average them per team:
+
+```cypher
+MATCH (p:players)<-[:rel_goals_player]-(g:goals)-[:rel_goals_team]->(t:teams)
+WITH t.team_name AS team, p, count(g) AS n
+RETURN team, count(*) AS scorers, round(avg(n), 2) AS mean, sum(CASE WHEN n >= 10 THEN 1 ELSE 0 END) AS top_scorers
+ORDER BY mean DESC LIMIT 5
+```
+
+- The second level reads only the values the WITH before it named and the properties of the nodes it passed on. It cannot return a whole node: return the node's properties.
+
 
 ```cypher
 WITH ['382-000005', 'P61-000351', 'U00-000151'] AS products
@@ -293,6 +306,9 @@ WITH m.material_code AS code, collect(DISTINCT p.material_number) AS used_by
 WHERE size(used_by) = 3
 RETURN count(*) AS common_materials
 ```
+
+- **Keeping the first few rows**: a WITH may take `ORDER BY … LIMIT n`, with SKIP if needed, and what follows (WHERE, aggregates, MATCH) sees only the rows kept, as in `WITH t, count(*) AS n ORDER BY n DESC LIMIT 3 RETURN sum(n) AS total`.
+- `WITH DISTINCT a.x AS x, b.y AS y` passes each combination on once.
 
 ### 2. Filtering by an earlier stage's values (semi-join)
 
@@ -310,7 +326,6 @@ A list works too: `WITH collect(b.material_code) AS codes MATCH (m:物料) WHERE
 - Each row of the second stage is kept **once** if its value is among the first stage's, however often the first stage produced it.
 - This WITH holds one item. Without DISTINCT, RETURN must be DISTINCT and may not aggregate.
 - `v` is used only with `=` and `s` only with `IN`, each as a condition of its own at the top of WHERE, not under OR or NOT. `v` may also stand in an inline property map: `{q: v}`.
-- No WITH may follow the second stage.
 
 ### 3. Comparing two collected lists
 
@@ -346,11 +361,12 @@ ORDER BY total DESC, name, team
 
 - In the next MATCH a node passed on may be written without its label (`(p)`) and is matched up by its primary key. Each row the WITH passes on meets the rows the next MATCH finds for its nodes; a node the next MATCH finds nothing for drops out.
 - The values the WITH named (`total` here) may be returned, sorted by and computed with in RETURN and ORDER BY, as in `count(g2) * 1.0 / total AS share`. When the query aggregates, a value used in an expression or in ORDER BY must also be returned as a column of its own (`RETURN ..., total, count(g2) * 1.0 / total AS share`), so it is a grouping key.
-- The next MATCH's WHERE may compare a property with them, as in `g2.minute_regulation > total`, under OR and NOT too. The value stands alone on its side of the comparison: no arithmetic over it there and no `IN total`; compute what you need in the WITH and pass that on. A condition on these values alone belongs in the WITH's own WHERE.
-- Every node passed on must be used in the next MATCH; a node cannot be renamed (`WITH p AS q`) or passed on beside a `collect` list.
+- The next MATCH's WHERE may compare a property with them, as in `g2.minute_regulation > total`, under OR and NOT too. The value stands alone on its side of the comparison: no arithmetic over it there and no `IN total`; compute what you need in the WITH and pass that on, as in `WITH max(o.placed_at) - duration({days: 7}) AS since MATCH (o2:Order) WHERE o2.placed_at >= since` for the last seven days. A condition on these values alone belongs in the WITH's own WHERE.
+- Every node passed on must be used in the next MATCH, and none may be passed on beside a `collect` list. A node may be renamed (`WITH p AS q`); only the new name is visible afterwards.
 - The next MATCH may be OPTIONAL MATCH, which keeps the nodes it finds nothing for. A node that itself came from an OPTIONAL MATCH, and so may be null, cannot be passed on to another one.
-- No WITH may follow the second MATCH; the WITH that passes nodes on takes no DISTINCT, ORDER BY, SKIP or LIMIT.
-- A WITH that does not aggregate (`WITH p`) passes each node on once per row the first stage matched, which multiplies what the next MATCH counts; to pass each node on once, aggregate in the WITH, as in `WITH p, count(*) AS n`.
+- Another WITH and MATCH may follow the second MATCH, stage after stage.
+- To let only the first few into the next stage, write `WITH p, count(g) AS total ORDER BY total DESC LIMIT 10 MATCH (p)…`. An ORDER BY without LIMIT would not change what the next stage finds and is refused: sort in RETURN.
+- A WITH that does not aggregate (`WITH p`) passes each node on once per row the first stage matched, which multiplies what the next MATCH counts; to pass each node on once, write `WITH DISTINCT p`, or aggregate in the WITH, as in `WITH p, count(*) AS n`.
 - RETURN may return the next MATCH's nodes and those passed on, which draws a derived relationship carrying values: `RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, count(g2) AS n, total`.
 
 A WITH may also pass on values without any node, to compare with an overall average for example:
@@ -373,12 +389,11 @@ Each use may open with a WITH that names literals, lists or parameters, which th
 
 ### What WITH still refuses
 
-- MATCH after a second WITH;
-- a WITH after the second MATCH, except to compare two lists;
-- `WITH DISTINCT` (outside the semi-join) and `WITH *`;
-- ORDER BY, SKIP or LIMIT on a WITH;
-- OPTIONAL MATCH right after a WITH that passes on values only, or after a second WITH;
-- aggregating in a WITH after the first.
+- `WITH *`;
+- SKIP without LIMIT on a WITH, and, before a MATCH, ORDER BY without LIMIT;
+- OPTIONAL MATCH right after a WITH that passes on no node;
+- an aggregate inside an aggregate (`sum(count(*))`): name the inner one in a WITH first;
+- returning a list a WITH collected, or passing it on to the next MATCH beside other values.
 
 ---
 
@@ -456,9 +471,10 @@ Only the basic forms are available there:
 | WHERE conditions (comparisons, IN, string matching, IS NULL, arithmetic) | Yes |
 | Returning properties, aggregates (count, sum, avg, min, max), ORDER BY / SKIP / LIMIT | Yes |
 | WITH to filter after aggregating or by an earlier stage's values (semi-join) | Yes |
+| Date arithmetic and `.year`, `.month`, `.day` | Yes |
 | `toUpper`, `toLower` and `toString` over a string property (`toString` over an integer too) | Yes |
 | CASE, coalesce, the other scalar functions such as round | No |
-| Totals over groups, comparing two lists, passing nodes or several values on to the next MATCH | No |
+| Aggregating groups again, going on from the rows a WITH's LIMIT kept, comparing two lists, passing nodes or several values on to the next MATCH | No |
 | Returning nodes, relationships and derived relationships | Yes, drawn as on SQL sources |
 | `collect` | No |
 
@@ -497,9 +513,9 @@ RETURN sum(i.amount) AS total
 | Variable-length paths `[:R*1..3]`, path variables `p = ...` | Write each length as a fixed path |
 | `UNWIND`, indexing `xs[0]`; list comprehensions `[x IN … WHERE …]` outside the `size(...)` that compares two lists | Count what two lists share with `size([x IN a WHERE x IN b])`; to list the shared values, share a node in one MATCH |
 | Function calls other than the date functions (and `duration` in date arithmetic), `coalesce()`, the scalar functions such as `round()`, `size()` (on a list a WITH collected) and the aggregates, such as `sqrt()`, `trim()` or `substring()` | Not supported yet |
+| `year(o.placed_at)`, `month(…)`, or `date(o.placed_at)` over a property | Write `o.placed_at.year` and `o.placed_at.month`; to filter by one day, `o.placed_at >= date('2026-08-13') AND o.placed_at < date('2026-08-14')` |
 | `XOR`, exponentiation `^` | Rewrite with AND / OR / NOT; multiply out |
 | Relationship properties `r.x` | Relationships have none; read the end nodes' properties |
-| MATCH after a second WITH | Share a node between the paths in one MATCH |
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`, `CALL` | The interface is read-only and runs no procedures |
 
 ---

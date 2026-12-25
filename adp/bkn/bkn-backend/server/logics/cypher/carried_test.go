@@ -44,7 +44,7 @@ func TestCarriedStageGenerates(t *testing.T) {
 				"MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount > 10 RETURN c.name AS name, o2.id AS id",
 			want: "SELECT t1.`f_name` AS `name`, t0.`f_id` AS `id` FROM {{res_order}} t0 " +
 				"JOIN {{res_customer}} t1 ON t0.`f_cust` = t1.`f_code` AND t0.`f_region` = t1.`f_region` " +
-				"JOIN (" + stage + " HAVING COUNT(t0.`f_id`) > 2) w ON t1.`f_code` = w.`_key_0_0` AND t1.`f_region` = w.`_key_0_1` " +
+				"JOIN (" + strings.Replace(stage, "COUNT(t0.`f_id`) AS `total`, ", "", 1) + " HAVING COUNT(t0.`f_id`) > 2) w ON t1.`f_code` = w.`_key_0_0` AND t1.`f_region` = w.`_key_0_1` " +
 				"WHERE t0.`f_amount` > 10 LIMIT 1000",
 		},
 		{
@@ -96,32 +96,23 @@ func TestCarriedStageRefuses(t *testing.T) {
 			"OPTIONAL MATCH (i:Item)-[:BELONGS_TO]->(o) RETURN n, i.id AS id", "passes on a node that may be missing"},
 		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH o, c, count(*) AS n " +
 			"MATCH (i:Item)-[:BELONGS_TO]->(o) OPTIONAL MATCH (o)-[:PLACED_BY]->(c) RETURN n", "an OPTIONAL MATCH that introduces no node"},
-		{stage + "WITH c, total OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN total", "an OPTIONAL MATCH right after a WITH"},
+		{stage + "WITH total OPTIONAL MATCH (o2:Order)-[:PLACED_BY]->(c:Customer) RETURN total", "an OPTIONAL MATCH right after a WITH"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.amount IN total RETURN count(*) AS n", "IN over a single value"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WHERE o2.region = total RETURN count(*) AS n",
-			"comparing a number with a value that is not one"},
+			"the two are never equal or ordered"},
 		{"MATCH (o:Order) WITH o.region AS r, max(o.placed_at) AS last MATCH (o2:Order) WHERE o2.region = last RETURN r",
 			"the two are never equal or ordered"},
-		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n ORDER BY n DESC LIMIT 1 MATCH (c:Customer) WHERE c.region = r RETURN c.name",
-			"SKIP or LIMIT on a WITH before MATCH"},
-		{"MATCH (o:Order) WITH DISTINCT o.region AS r, o.customer_code AS code MATCH (c:Customer) WHERE c.region = r RETURN c.name",
-			"WITH DISTINCT before a MATCH"},
+		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n SKIP 1 MATCH (c:Customer) WHERE c.region = r RETURN c.name",
+			"SKIP without LIMIT on WITH"},
 		{"MATCH (o:Order) WITH o.region AS r, count(*) AS n OPTIONAL MATCH (c:Customer)<-[:PLACED_BY]-(x:Order) RETURN r",
 			"an OPTIONAL MATCH right after a WITH"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c:Order) RETURN count(*) AS n", "one variable with two labels"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c AS k, count(o) AS total MATCH (o2:Order)-[:PLACED_BY]->(k) RETURN total",
-			"renaming a node a WITH passes on"},
 		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, collect(o.id) AS ids MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN size(ids) AS n",
 			"a collected list passed on beside other values"},
-		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) WITH c, total RETURN total", "a WITH after the MATCH that follows a WITH"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN c.name AS name, count(o2) * 1.0 / total AS share",
 			"return total as a column of its own"},
 		{stage + "MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN c.name AS name, count(o2) AS n ORDER BY total DESC",
-			"add total to RETURN"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH DISTINCT c MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n",
-			"aggregate in the WITH instead"},
-		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total ORDER BY total DESC LIMIT 3 " +
-			"MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "filter them with the WITH's WHERE instead"},
+			"total is not returned"},
 		{"MATCH (o:Order)-[:PLACED_BY]->(c:Customer) WITH c, count(o) AS total ORDER BY total DESC " +
 			"MATCH (o2:Order)-[:PLACED_BY]->(c) RETURN count(o2) AS n", "sort in RETURN instead"},
 	} {

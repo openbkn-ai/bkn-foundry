@@ -6,6 +6,7 @@
 package cypher
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -13,27 +14,21 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/cypher/parsing"
 )
 
-// A query with a WITH is read in one of four shapes:
-//
-//	MATCH ... WITH <grouping and aggregates> [WHERE ...] RETURN ...
-//
-// which is one query that filters after aggregating (see analyzeWith), and
+// A query with WITHs is read clause by clause, each WITH folded into the query
+// before it where that means the same and starting a stage over its rows where
+// it does not; see withScope. Two shapes are read as something simpler:
 //
 //	MATCH ... WITH DISTINCT x.p AS v | collect(x.p) AS s
 //	MATCH ... WHERE y.q = v | y.q IN s
-//	RETURN ...
 //
 // where the first stage only supplies values the second filters by, which is
 // a semi-join: each row of the second stage is kept once if its value is among
-// the first stage's. In the first shape, more WITHs may follow the first one
-// (see analyzeWiths); a MATCH may follow only the first WITH. The third shape
-// collects a list in each of two stages and returns sizes of them and of what
-// they share (see analyzeIntersection). The fourth passes nodes, aggregates or
-// several values on to the MATCH after the WITH (see analyzeCarried).
+// the first stage's; and two stages that each collect a list, whose sizes and
+// common elements RETURN asks for (see analyzeIntersection).
 //
-// Each shape may open with a WITH that names values written in the query,
-// as in WITH ['a', 'b'] AS codes MATCH ... WHERE n.code IN codes: each name
-// stands for its value in the conditions of the MATCH that follows.
+// A query may open with a WITH that names values written in the query, as in
+// WITH ['a', 'b'] AS codes MATCH ... WHERE n.code IN codes: each name stands
+// for its value in the conditions of the MATCH clauses that follow.
 
 type stageSegment struct {
 	reading []parsing.IOC_ReadingClauseContext
@@ -83,7 +78,7 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := analyzeProjectionBody(query, returning.OC_ProjectionBody(), nil, nil); err != nil {
+		if err := analyzeProjectionBody(query, returning.OC_ProjectionBody(), nil); err != nil {
 			return nil, err
 		}
 		return query, nil
@@ -92,120 +87,77 @@ func analyzeMultiPart(multi parsing.IOC_MultiPartQueryContext) (*Query, error) {
 	if len(segment.reading) == 0 {
 		return nil, unsupportedf(segment.with, "a WITH before any MATCH", "start the query with MATCH")
 	}
-	if len(segments) > 1 {
-		if err := refuseOptionalAfterWith(segments, after); err != nil {
-			return nil, err
-		}
-	}
 	if len(segments) == 2 && len(segments[1].reading) > 0 && len(after) == 0 {
 		if query, ok, err := analyzeIntersection(segments[0], segments[1], returning, constants); ok {
 			return query, err
 		}
 	}
-	// A stage after the second one would read values of a stage that is
-	// itself filtered by another, which nothing here writes as one statement.
-	for _, later := range segments[1:] {
-		if len(later.reading) > 0 {
-			return nil, unsupportedf(later.with, "a WITH after the MATCH that follows a WITH",
-				"end the query with RETURN there; to compare two sets, share a node in one MATCH, "+
-					"as in (p1)-[:R]->(m)<-[:R]-(p2)")
-		}
-	}
-	if len(segments) > 1 && len(after) > 0 {
-		return nil, unsupportedf(after[0], "MATCH after a second WITH",
-			"MATCH may follow only the first WITH; to compare two sets, share a node in one MATCH, "+
-				"as in (p1)-[:R]->(m)<-[:R]-(p2)")
-	}
-
-	if len(after) == 0 {
-		query, err := analyzeReading(segment.reading, segment.with, constants)
-		if err != nil {
-			return nil, err
-		}
-		withs := make([]parsing.IOC_WithContext, len(segments))
-		for i, each := range segments {
-			withs[i] = each.with
-		}
-		if err := analyzeWiths(query, withs, returning.OC_ProjectionBody()); err != nil {
-			return nil, err
-		}
-		// What a WITH's WHERE added is a condition like any other, so it
-		// may not require an optional node either.
-		if err := refuseRequiredUseOfOptional(query); err != nil {
-			return nil, err
-		}
-		return query, nil
-	}
-
 	first, err := analyzeReading(segment.reading, segment.with, constants)
 	if err != nil {
 		return nil, err
 	}
-	if carriesNodes(segment.with, first) {
-		return analyzeCarried(first, segment.with, after, final, returning, constants)
+	// Each WITH is read with the MATCH clauses after it: those of the segment
+	// that follows, or of the last part of the query.
+	next := func(i int) ([]parsing.IOC_ReadingClauseContext, antlr.ParserRuleContext) {
+		if i+1 < len(segments) {
+			return segments[i+1].reading, segments[i+1].with
+		}
+		return after, final
 	}
-	if err := refuseOptionalAfterWith(segments, after); err != nil {
-		return nil, err
+	scope := matchedScope(first, nil)
+	if reading, at := next(0); len(reading) > 0 && suppliesValues(segment.with) {
+		if scope, err = analyzeSupplied(first, segment.with, reading, at, constants); err != nil {
+			return nil, err
+		}
+		segments = segments[1:]
 	}
-	if carriesValues(segment.with) {
-		return analyzeCarried(first, segment.with, after, final, returning, constants)
+	for i, each := range segments {
+		if err := scope.with(each.with); err != nil {
+			return nil, err
+		}
+		if reading, at := next(i); len(reading) > 0 {
+			if err := scope.match(each.with, reading, at, constants); err != nil {
+				return nil, err
+			}
+		}
 	}
-	name, binding, err := analyzeStageWith(segment.with, first)
+	if scope.matched {
+		err = analyzeProjectionBody(scope.query, returning.OC_ProjectionBody(), scope)
+	} else {
+		err = scope.returning(returning.OC_ProjectionBody())
+	}
 	if err != nil {
 		return nil, err
 	}
-	scope := nameScope{name: binding}
-	query, err := analyzeReading(after, final, scope)
-	if err != nil {
-		return nil, err
-	}
-	if !binding.used {
-		return nil, unsupportedf(segment.with, "a WITH whose value the next MATCH does not use",
-			"filter the next MATCH by it, as in WHERE n.property = %s or WHERE n.property IN %s", name, name)
-	}
-	var names map[string]PropertyRef
-	if binding.equal != nil {
-		names = map[string]PropertyRef{name: *binding.equal}
-	}
-	if err := analyzeProjectionBody(query, returning.OC_ProjectionBody(), names, nil); err != nil {
-		return nil, err
-	}
-	if !binding.set && !binding.distinct {
+	if scope.repeats != nil {
 		// Without DISTINCT the first stage repeats a value as often as it
 		// matched it, and each repeat would repeat the rows it finds. That
 		// is invisible only when RETURN removes duplicates anyway.
-		aggregates := false
-		for _, projection := range query.Return {
-			aggregates = aggregates || projectionAggregates(projection)
-		}
-		if !query.Distinct || aggregates {
-			return nil, unsupportedf(segment.with, "a WITH that repeats values before MATCH",
-				"write WITH DISTINCT, so each value is looked up once")
+		if !scope.query.Distinct || slices.ContainsFunc(scope.query.Return, projectionAggregates) {
+			return nil, scope.repeats
 		}
 	}
-	return query, nil
+	// What a WITH's WHERE added is a condition like any other, so it may not
+	// require an optional node either.
+	if err := refuseRequiredUseOfOptional(scope.query); err != nil {
+		return nil, err
+	}
+	scope.query.dropUnread()
+	return scope.query, nil
 }
 
-// refuseOptionalAfterWith refuses an OPTIONAL MATCH that comes right after a
-// WITH that follows a MATCH, unless that is the first WITH and it passes nodes
-// on (see analyzeCarried). Each stage is read on its own, so without this
-// the clause would be reported as the start of the query, which it is not.
-func refuseOptionalAfterWith(segments []stageSegment, after []parsing.IOC_ReadingClauseContext) error {
-	stages := make([][]parsing.IOC_ReadingClauseContext, 0, len(segments)+1)
-	for _, segment := range segments {
-		stages = append(stages, segment.reading)
+// refuseWithModifiers refuses what would make a WITH more than naming, where
+// only names are read: each of these changes which rows the next clause sees.
+func refuseWithModifiers(body parsing.IOC_ProjectionBodyContext) error {
+	if body.DISTINCT() != nil {
+		return unsupportedf(body, "WITH DISTINCT here", "leave DISTINCT out")
 	}
-	matched := false
-	for _, stage := range append(stages, after) {
-		if len(stage) == 0 {
-			continue
-		}
-		if match := stage[0].OC_Match(); matched && match != nil && match.OPTIONAL() != nil {
-			return unsupportedf(match, "an OPTIONAL MATCH right after a WITH",
-				"it may follow only the first WITH, which has to pass on the node it attaches to, as in "+
-					"MATCH (a)-[:R]->(b) WITH a, count(b) AS bs OPTIONAL MATCH (a)-[:S]->(c)")
-		}
-		matched = true
+	if body.OC_Order() != nil || body.OC_Skip() != nil || body.OC_Limit() != nil {
+		return unsupportedf(body, "ORDER BY, SKIP or LIMIT on this WITH", "write them on RETURN")
+	}
+	items := body.OC_ProjectionItems()
+	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") {
+		return unsupportedf(items, "WITH *", "name what the WITH passes on")
 	}
 	return nil
 }
@@ -265,57 +217,77 @@ func analyzeConstants(with parsing.IOC_WithContext) (nameScope, error) {
 	return scope, nil
 }
 
-// analyzeStageWith reads a WITH that passes one property's values to the next
-// stage: WITH [DISTINCT] x.p AS v, or WITH collect([DISTINCT] x.p) AS s.
-func analyzeStageWith(with parsing.IOC_WithContext, stage *Query) (string, *nameBinding, error) {
+// suppliesValues reports whether a WITH before a MATCH passes on nothing but
+// one property's values, or one list collected from it: WITH [DISTINCT] x.p AS
+// v, or WITH collect([DISTINCT] x.p) AS s.
+func suppliesValues(with parsing.IOC_WithContext) bool {
 	body := with.OC_ProjectionBody()
-	items := body.OC_ProjectionItems()
-	all := items.AllOC_ProjectionItem()
-	shape := func(at parsing.IOC_ProjectionItemsContext) error {
-		return unsupportedf(at, "this WITH before MATCH",
-			"pass one property to the next MATCH, as in WITH DISTINCT n.code AS code, "+
-				"or a collected list, as in WITH collect(n.code) AS codes")
+	items := body.OC_ProjectionItems().AllOC_ProjectionItem()
+	if with.OC_Where() != nil || body.OC_Order() != nil || body.OC_Skip() != nil || body.OC_Limit() != nil ||
+		len(items) != 1 || items[0].OC_Variable() == nil {
+		return false
 	}
-	if strings.HasPrefix(strings.TrimSpace(items.GetText()), "*") || len(all) != 1 {
-		return "", nil, shape(items)
-	}
-	if with.OC_Where() != nil || body.OC_Order() != nil || body.OC_Skip() != nil || body.OC_Limit() != nil {
-		return "", nil, unsupportedf(with, "WHERE, ORDER BY, SKIP or LIMIT on a WITH before MATCH",
-			"write the condition on the first MATCH")
-	}
-	item := all[0]
-	if item.OC_Variable() == nil {
-		return "", nil, shape(items)
-	}
-	name, err := namedIdentifier(item.OC_Variable(), "column name")
-	if err != nil {
-		return "", nil, err
-	}
+	_, err := analyzePropertyRef(suppliedProperty(items[0].OC_Expression()))
+	return err == nil
+}
 
-	binding := &nameBinding{distinct: body.DISTINCT() != nil}
-	expression := item.OC_Expression()
-	argument := expression
-	if term, single := singleExpressionAtom(expression); single && len(term.propertyLookups) == 0 {
-		if invocation := term.atom.OC_FunctionInvocation(); invocation != nil {
-			if !strings.EqualFold(identifier(invocation.OC_FunctionName().GetText()), "collect") ||
-				len(invocation.AllOC_Expression()) != 1 {
-				return "", nil, shape(items)
-			}
-			binding.set = true
-			argument = invocation.AllOC_Expression()[0]
-		}
+// suppliedProperty is the property a value or a collected list is read from.
+func suppliedProperty(expression parsing.IOC_ExpressionContext) parsing.IOC_ExpressionContext {
+	if collect := collectInvocation(expression); collect != nil {
+		return collect.OC_Expression(0)
 	}
-	property, err := analyzePropertyRef(argument)
+	return expression
+}
+
+// analyzeSupplied reads a WITH suppliesValues accepts and the MATCH after it,
+// which has to filter by the values.
+func analyzeSupplied(stage *Query, with parsing.IOC_WithContext, reading []parsing.IOC_ReadingClauseContext,
+	at antlr.ParserRuleContext, constants nameScope) (*withScope, error) {
+	body := with.OC_ProjectionBody()
+	item := body.OC_ProjectionItems().OC_ProjectionItem(0)
+	name, err := withAlias(item)
 	if err != nil {
-		return "", nil, shape(items)
+		return nil, err
 	}
-	binding.sub = &Query{
-		Pattern:  stage.Pattern,
-		Where:    stage.Where,
-		Return:   []Projection{{Property: property, Alias: "value", Pos: property.Pos}},
-		Distinct: true,
+	property, err := analyzePropertyRef(suppliedProperty(item.OC_Expression()))
+	if err != nil {
+		return nil, err
 	}
-	return name, binding, nil
+	if err := refuseOptionalAfter(reading, false); err != nil {
+		return nil, err
+	}
+	binding := &nameBinding{
+		set: collectInvocation(item.OC_Expression()) != nil,
+		sub: &Query{
+			Pattern:  stage.Pattern,
+			Where:    stage.Where,
+			Return:   []Projection{{Property: property, Alias: "value", Pos: property.Pos}},
+			Distinct: true,
+		},
+	}
+	names := nameScope{}
+	for constant, value := range constants {
+		names[constant] = value
+	}
+	names[name] = binding
+	query, err := analyzeReading(reading, at, names)
+	if err != nil {
+		return nil, err
+	}
+	if !binding.used {
+		return nil, unsupportedf(with, "a WITH whose value the next MATCH does not use",
+			"filter the next MATCH by it, as in WHERE n.property = %s or WHERE n.property IN %s", name, name)
+	}
+	passed := map[string]withItem{}
+	if binding.equal != nil {
+		passed[name] = withItem{projection: valueProjection(*binding.equal, name), pos: binding.equal.Pos}
+	}
+	scope := matchedScope(query, passed)
+	if !binding.set && body.DISTINCT() == nil {
+		scope.repeats = unsupportedf(with, "a WITH that repeats values before MATCH",
+			"write WITH DISTINCT, so each value is looked up once")
+	}
+	return scope, nil
 }
 
 // nameBinding is what a WITH gave a name: the values of one property from the
@@ -325,14 +297,16 @@ type nameBinding struct {
 	constant *constantValue
 	sub      *Query
 	set      bool
-	distinct bool
 	used     bool
 	// label is set for a node a carried stage passed on, which the next
-	// MATCH may write without its label; carried for a value it named.
-	// nullable says an OPTIONAL MATCH found that node, so it may be missing.
+	// MATCH may write without its label. nullable says an OPTIONAL MATCH
+	// found that node, so it may be missing.
 	label    string
 	nullable bool
-	carried  bool
+	// value is set for a value a carried stage named: the column that holds
+	// it, or a date moved from one. condition says it is true or false.
+	value     Expression
+	condition bool
 	// equal is the property the name was compared equal to, which RETURN
 	// reads when it names the WITH's value.
 	equal *PropertyRef
@@ -392,13 +366,18 @@ func (s nameScope) resolveTerm(predicate Predicate, top bool) (Predicate, error)
 			node.Right = binding.constant.value
 			return node, nil
 		}
-		if known && binding.carried {
+		if known && binding.value != nil {
 			// The stage's row is joined before WHERE and every ON are tested,
 			// so its values can be compared with anywhere.
-			return ExpressionComparison{
-				Left: node.Left, Operator: node.Operator,
-				Right: CarriedValue{Name: node.Right.Name.Name, Pos: node.Right.Name.Pos}, Pos: node.Pos,
-			}, nil
+			if binding.condition {
+				return nil, unsupportedAt(node.Right.Name.Pos, "comparing a condition",
+					"test it in the WHERE of the WITH that names %s", node.Right.Name.Name)
+			}
+			if property, ok := binding.value.(PropertyRef); ok {
+				property.Pos = node.Right.Name.Pos
+				return PropertyComparison{Left: node.Left, Operator: node.Operator, Right: property, Pos: node.Pos}, nil
+			}
+			return ExpressionComparison{Left: node.Left, Operator: node.Operator, Right: binding.value, Pos: node.Pos}, nil
 		}
 		return s.semiJoin(*node.Right.Name, node.Left, node.Operator == "=", false, top, node.Pos)
 	case Membership:
@@ -461,7 +440,7 @@ func (s nameScope) semiJoin(name NameRef, outer PropertyRef, equality, membershi
 	switch {
 	case !known || binding.label != "":
 		return nil, unsupportedAt(name.Pos, "referring to a node as a value", "use %s.property", name.Name)
-	case binding.carried:
+	case binding.value != nil:
 		return nil, unsupportedAt(name.Pos, "IN over a single value",
 			"compare with it instead, as in n.property = %s", name.Name)
 	case !top:
