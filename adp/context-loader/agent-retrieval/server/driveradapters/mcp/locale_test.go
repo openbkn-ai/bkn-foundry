@@ -18,7 +18,7 @@ func TestMCPLocaleBundle(t *testing.T) {
 
 		meta := bundle.ToolMeta(toolKeySearchSchema)
 		convey.So(meta.Name, convey.ShouldEqual, "search_schema")
-		convey.So(meta.Description, convey.ShouldContainSubstring, "Explore schema")
+		convey.So(meta.Description, convey.ShouldContainSubstring, "Find schema")
 		convey.So(meta.Title, convey.ShouldEqual, "Explore Schema")
 		convey.So(meta.GroupTitle, convey.ShouldEqual, "Knowledge network concept search")
 		// Group and order belong only to the baseline file. Locales can translate
@@ -31,7 +31,7 @@ func TestMCPLocaleBundle(t *testing.T) {
 		convey.So(json.Unmarshal(input, &schema), convey.ShouldBeNil)
 		properties := schema["properties"].(map[string]any)
 		query := properties["query"].(map[string]any)
-		convey.So(query["description"], convey.ShouldEqual, "Natural-language question or keywords to search.")
+		convey.So(query["description"], convey.ShouldEqual, "The user's question, or keywords separated by spaces")
 	})
 
 	convey.Convey("unknown MCP locale should fall back to the default bundle", t, func() {

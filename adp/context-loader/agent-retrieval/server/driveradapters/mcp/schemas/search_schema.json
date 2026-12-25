@@ -17,18 +17,18 @@
       },
       "query": {
         "type": "string",
-        "description": "用户查询问题或关键词，多个关键词之间用空格隔开"
+        "description": "用户问题或关键词，多个关键词用空格隔开"
       },
       "search_scope": {
         "type": "object",
-        "description": "Schema 探索范围。至少需要开启一种概念类型；不传时默认四类全开。concept_groups 用于按 BKN 概念分组限定 Schema 召回范围。",
+        "description": "检索范围，至少开启一种；不传时全部开启。",
         "properties": {
           "concept_groups": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "BKN 概念分组 ID 列表，用于限定对象类和关系类的 Schema 召回范围；不传或为空表示不限定分组。分组语义由 BKN 完成（ContextLoader 直接调用 BKN 分组搜索接口并把列表透传下去）。当传入的分组在该知识网络中不存在时，BKN 当前会返回 5xx 错误（如 'BknBackend.ObjectType.InternalError' 含 'all concept group not found ...'），本工具会直接向上透传该错误而不是返回空结果，调用方据此区分'分组不存在'与'分组合法但范围内无概念'。"
+            "description": "概念分组 ID 列表；不传表示不限定分组。分组不存在时报错。"
           },
           "include_object_types": {
             "type": "boolean",
@@ -51,7 +51,7 @@
       "schema_brief": {
         "type": "boolean",
         "default": true,
-        "description": "是否返回精简 Schema（MCP 默认 true）。精简版保留写查询所需的 data_source.id 与属性 name/type，省去属性 comment、主键、标签，体积约省 70%；需要属性备注、主键或标签时显式传 false。注意：condition_operations 不受本开关影响——MCP 面两种模式下都只列**索引带来的**算子（match / multi_match / knn，取决于该字段建没建全文/向量索引，从属性类型推不出来），同一份列表不在每个属性上重复：共用它的属性带 indexed=true，对象类上只给一次 index_operations；能力不同的属性才自带 condition_operations；两者都没有的字段没建索引。比较算子（==、!=、in、like、range 等）按属性 type 自行判断，服务端不下发，详见 query_object_instance 的 condition 说明。"
+        "description": "true：只给写查询所需的内容，文本用短写法；response_format=json 时逐条给出并带 data_source。false：另给属性说明、主键和标签。带 indexed 的属性支持对象类 index_operations 里的检索算子；比较算子按属性类型判断。"
       },
       "field_scope": {
         "type": "string",
@@ -60,21 +60,21 @@
           "all"
         ],
         "default": "relevant",
-        "description": "宽对象类（数据属性多的对象类，默认指超过 20 个）给多少字段。relevant（MCP 默认）：只给与 query 相关的属性和主键的完整定义，其余属性只在 omitted_data_properties 里列名字，另给 data_properties_total 表示属性总数；相关属性按名称、显示名、别名和说明的语义判断，总是取最接近 query 的若干个，query 与这个对象类关系不大时也一样，所以需要的属性不在 data_properties 里时先看 omitted_data_properties；字段检索不可用时照旧全给。要用 omitted_data_properties 里的属性时，用 get_object_types 带 ids 和 fields 取它们的定义。all：给全部属性。属性不多的对象类两种取值都全给。"
+        "description": "宽对象类（默认指超过 20 个属性）给多少属性。relevant：只给主键和与 query 相关的属性，其余列在 omitted_data_properties。all：全部。"
       },
       "enable_rerank": {
         "type": "boolean",
         "default": true,
-        "description": "是否对关系类型启用 Rerank"
+        "description": "是否重排关系类"
       },
       "include_columns": {
         "type": "boolean",
         "default": false,
-        "description": "是否在每个对象类的 data_property 上额外返回物理列名 column（取自 mapped_field）。直接访问底层数据资源时列名要用 column（物理列），而非 name（逻辑名）——二者可不同，且同一资源可被多个对象类用不同逻辑名映射。默认 false 以保持响应精简。"
+        "description": "是否返回物理列名 column。只有直接访问底层数据资源时才需要。"
       },
       "enum_query": {
         "type": "string",
-        "description": "按显示名或编码查枚举项，多个词用空格隔开，任一词命中即返回。用于没有展开的枚举：超过展开上限的大字典，以及精简模式下的所有枚举。例如问「已撤销的申请」时传「已撤销」，查出 C、X 两个编码。不传时这些枚举只给 value_type 与 enum_count。"
+        "description": "按显示名或编码查枚举项，多个词用空格隔开。用于只给了 enum_count、没有展开的枚举，如问「已撤销的申请」时传「已撤销」。"
       }
     },
     "required": [

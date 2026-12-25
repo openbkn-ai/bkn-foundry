@@ -60,9 +60,9 @@ info:
     | `bkn_start_interaction` | lifecycle | 为当前用户问题开始一次受管 Interaction，返回业务工具所需的 `bkn_context` | 直接公布 | 本文开头 |
     | `bkn_finish_interaction` | lifecycle | 回复用户前结束当前 Interaction；Conversation 可继续使用 | 直接公布 | 本文开头 |
     | `list_knowledge_networks` | discovery | 列出当前账号可见的知识网络，取得其余工具所需的 `kn_id` | 直接公布 | 知识网络浏览 API |
-    | `get_kn_detail` | discovery | 取知识网络 Schema：概念组、对象类与关系类；`detail_level=compact` 一次给出完整结构；规模过大的网络只返回导航壳 | 直接公布 | 知识网络浏览 API |
+    | `get_kn_detail` | discovery | 取知识网络 Schema：概念组、对象类与关系类；`detail_level=compact` 一次给出完整结构；规模过大的网络先返回导航壳，再按概念组或对象类取所选部分 | 直接公布 | 知识网络浏览 API |
     | `search_schema` | discovery | 按自然语言检索相关的对象类与关系类 | 直接公布 | Schema 检索 API |
-    | `get_object_types` | discovery | 按 id 取对象类完整定义；不传 id 时分页列举对象类索引 | 经网关 | 知识网络浏览 API |
+    | `get_object_types` | discovery | 按 id 取对象类完整定义；不传 id 时分页列出对象类的 id 和名称 | 经网关 | 知识网络浏览 API |
     | `get_relation_types` | discovery | 按 id 取关系类完整定义（含 `mapping_rules`）；不传 id 时分页列举 | 经网关 | 知识网络浏览 API |
     | `search_instance` | query | 用一句自然语言直接召回实例，并附带读懂这些实例所需的对象类精简定义 | 直接公布 | 对象实例查询 API |
     | `query_object_instance` | query | 已知对象类时按条件过滤实例，支持排序、选择字段与 cursor 翻页 | 直接公布 | 对象实例查询 API |
@@ -76,6 +76,23 @@ info:
 
     除 `list_knowledge_networks`、两个生命周期工具和三个网关工具外，
     其余工具都要求 `kn_id`。
+
+    **`search_schema` 的文本写法**：MCP 的默认文本结果用紧凑写法，与
+    `get_kn_detail(detail_level=compact)` 相同：每个对象类的属性写成一个字符串
+    （`属性名:类型`，主键带 `*`，枚举、单位、说明等写在括号里），每条关系写成
+    「起点对象类-[关系类]->终点对象类」。`data_source` 不出现在文本里。
+    `response_format=json`、`schema_brief=false` 或 `include_columns=true` 时返回原有写法；
+    `structuredContent` 始终是原有字段。
+
+    **不传 `ids` 列举对象类的文本与结构化结果**：默认只给 `id` 和 `name`（停用或失效的
+    对象类另带标记），一页能放下更多；要 `comment`、`tags`、`data_source` 时传
+    `response_format=json`。REST 接口不受影响。
+
+    **同一个问题的重复检索**：结果会留在 Agent 的上下文里，随每次模型调用重发。同一个
+    Interaction 内，`search_schema` 以及不传 `ids` 的 `get_object_types` /
+    `get_relation_types` 合并计数：第 3 次起，结果末尾多一段提示；超过 6 次后不再返回
+    结果，改为说明下一步（`isError=true`）。`run_cypher` 从第 10 次起只加提示，不限制次数。
+    按 `ids` 读取已知的类、`get_kn_detail`，以及 `response_format=json` 的调用不计数。
 
     **权限说明（`permission_guidance`）**：`query_object_instance` 与
     `get_logic_properties_values` 在访问权限影响调用时附带该对象，两个入口相同。

@@ -44,24 +44,14 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 		}
 	}
 
-	// A name stands for a type only where Cypher can tell which type it means: not when
-	// another type has it as its name or its id. The id does otherwise, and for an end that
-	// is not listed.
-	named := map[string]int{}
-	for _, o := range d.ObjectTypes {
-		if o != nil {
-			named[o.Name]++
-			if o.ID != o.Name {
-				named[o.ID]++
-			}
-		}
+	labels := d.labels
+	if labels == nil {
+		labels = newConceptLabels(d.ObjectTypes, d.RelationTypes)
 	}
-	objectLabels := map[string]string{}
 	for _, o := range d.ObjectTypes {
 		if o == nil {
 			continue
 		}
-		objectLabels[o.ID] = compactLabel(o.ID, o.Name, named[o.Name] == 1)
 		entry := compactObjectType{
 			ID: o.ID, Name: o.Name, Tags: o.Tags, Properties: compactProperties(o),
 			Lifecycle: o.Lifecycle.Inactive(), Status: o.Status, DanglingReason: o.DanglingReason,
@@ -73,48 +63,80 @@ func newCompactModel(d *KnowledgeNetworkDetail) *compactModel {
 		}
 		m.objectTypes = append(m.objectTypes, entry)
 	}
+	for _, r := range d.RelationTypes {
+		if r != nil {
+			m.relationTypes = append(m.relationTypes, labels.relation(r))
+		}
+	}
+	return m
+}
+
+// conceptLabels are the names a Cypher query can use for a network's concepts, by id.
+type conceptLabels struct {
+	objectTypes   map[string]string
+	relationTypes map[string]string
+}
+
+// newConceptLabels names each type by its name where Cypher can tell which type that means:
+// not when another type has it as its name or its id. The id does otherwise.
+func newConceptLabels(objectTypes []*ObjectType, relationTypes []*RelationType) *conceptLabels {
+	l := &conceptLabels{objectTypes: map[string]string{}, relationTypes: map[string]string{}}
+	named := map[string]int{}
+	for _, o := range objectTypes {
+		if o != nil {
+			named[o.Name]++
+			if o.ID != o.Name {
+				named[o.ID]++
+			}
+		}
+	}
+	for _, o := range objectTypes {
+		if o != nil {
+			l.objectTypes[o.ID] = compactLabel(o.ID, o.Name, named[o.Name] == 1)
+		}
+	}
 
 	type ends struct{ name, source, target string }
 	joined, relationIDs := map[ends]int{}, map[string]bool{}
-	for _, r := range d.RelationTypes {
+	for _, r := range relationTypes {
 		if r != nil {
 			joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}]++
 			relationIDs[r.ID] = true
 		}
 	}
-	relationLabels := map[string]string{}
-	for _, r := range d.RelationTypes {
+	for _, r := range relationTypes {
 		if r != nil {
-			relationLabels[r.ID] = compactLabel(r.ID, r.Name, joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}] == 1 &&
+			l.relationTypes[r.ID] = compactLabel(r.ID, r.Name, joined[ends{r.Name, r.SourceObjectTypeID, r.TargetObjectTypeID}] == 1 &&
 				(r.Name == r.ID || !relationIDs[r.Name]))
 		}
 	}
-	label := func(labels map[string]string, id string) string {
-		if text, ok := labels[id]; ok {
-			return text
-		}
-		return cypherName(id)
+	return l
+}
+
+// labelOf is the label of id, or id itself for a type the network does not list.
+func labelOf(labels map[string]string, id string) string {
+	if text, ok := labels[id]; ok {
+		return text
 	}
-	for _, r := range d.RelationTypes {
-		if r == nil {
-			continue
+	return cypherName(id)
+}
+
+// relation writes a relation type as "source-[relation]->target (notes)".
+func (l *conceptLabels) relation(r *RelationType) string {
+	var notes []string
+	if lifecycle := r.Lifecycle.Inactive(); lifecycle != nil {
+		if lifecycle.Status != "" && lifecycle.Status != LifecycleActive {
+			notes = append(notes, lifecycle.Status)
 		}
-		var notes []string
-		if l := r.Lifecycle.Inactive(); l != nil {
-			if l.Status != "" && l.Status != LifecycleActive {
-				notes = append(notes, l.Status)
-			}
-			if l.ReplacedBy != "" {
-				notes = append(notes, "replaced by "+label(relationLabels, l.ReplacedBy))
-			}
+		if lifecycle.ReplacedBy != "" {
+			notes = append(notes, "replaced by "+labelOf(l.relationTypes, lifecycle.ReplacedBy))
 		}
-		if r.FallbackFor != "" {
-			notes = append(notes, "fallback for "+label(relationLabels, r.FallbackFor))
-		}
-		m.relationTypes = append(m.relationTypes, label(objectLabels, r.SourceObjectTypeID)+
-			"-["+relationLabels[r.ID]+"]->"+label(objectLabels, r.TargetObjectTypeID)+compactNotes(notes))
 	}
-	return m
+	if r.FallbackFor != "" {
+		notes = append(notes, "fallback for "+labelOf(l.relationTypes, r.FallbackFor))
+	}
+	return labelOf(l.objectTypes, r.SourceObjectTypeID) + "-[" + labelOf(l.relationTypes, r.ID) + "]->" +
+		labelOf(l.objectTypes, r.TargetObjectTypeID) + compactNotes(notes)
 }
 
 func compactLabel(id, name string, unique bool) string {

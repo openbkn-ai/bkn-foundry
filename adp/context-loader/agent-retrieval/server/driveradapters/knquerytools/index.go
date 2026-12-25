@@ -11,6 +11,7 @@ package knquerytools
 import (
 	stderrors "errors"
 	"net/http"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -119,6 +120,9 @@ type getKnDetailReq struct {
 	KnID        string `json:"kn_id" form:"kn_id"`
 	Branch      string `json:"branch" form:"branch"`
 	DetailLevel string `json:"detail_level" form:"detail_level"` // brief | compact | summary (default) | full.
+	// ConceptGroups and ObjectTypes narrow the answer to the part of the network they name.
+	ConceptGroups []string `json:"concept_groups" form:"concept_groups"`
+	ObjectTypes   []string `json:"object_types" form:"object_types"`
 }
 
 // GetKnDetail Gets knowledge network details (concept group/object type/relation type/action class).
@@ -147,13 +151,21 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 		rest.ReplyError(c, err)
 		return
 	}
-	notice := func(reduction interfaces.KnDetailReduction) string {
-		key, args := resp.KnDetailNotice(reduction, detailLevel, req.Branch)
+	message := func(key string, args map[string]any) string {
 		text, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "agentRetrieval.Detail."+key, args)
 		if renderErr != nil {
 			logger.Errorf("localized message rendering failed: %v", renderErr)
 		}
 		return text
+	}
+	if !resp.NarrowTo(interfaces.KnDetailScope{ConceptGroups: req.ConceptGroups, ObjectTypes: req.ObjectTypes}) {
+		rest.ReplyError(c, errors.DefaultHTTPError(ctx, http.StatusBadRequest, message("KnDetailScopeNotFound",
+			map[string]any{"Arg1": strings.Join(append(req.ConceptGroups, req.ObjectTypes...), ", ")})))
+		return
+	}
+	notice := func(reduction interfaces.KnDetailReduction) string {
+		key, args := resp.KnDetailNotice(reduction, detailLevel, req.Branch)
+		return message(key, args)
 	}
 	// A network too large to answer with its concept model narrows to its navigation
 	// shell, and does so here -- before the two steps below, which each cost a
@@ -204,7 +216,8 @@ func (h *knQueryToolsHandler) GetKnDetail(c *gin.Context) {
 	if detailLevel != interfaces.DetailLevelFull {
 		objectpermission.OmitUnrestrictedPermissions(resp.ObjectTypes)
 	}
-	restroute.SetReplyParams(c, map[string]any{"kn_id": req.KnID, "branch": req.Branch, "detail_level": detailLevel})
+	restroute.SetReplyParams(c, map[string]any{"kn_id": req.KnID, "branch": req.Branch, "detail_level": detailLevel,
+		"concept_groups": req.ConceptGroups, "object_types": req.ObjectTypes})
 	rest.ReplyOK(c, http.StatusOK, resp)
 }
 

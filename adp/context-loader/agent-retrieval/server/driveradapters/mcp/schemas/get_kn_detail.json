@@ -29,7 +29,21 @@
           "full"
         ],
         "default": "summary",
-        "description": "详情级别。compact（开局推荐）：全部对象类与关系类的紧凑写法，另含属性显示名、主键与受限标记，返回 schema_complete=true 表示结构完整，可直接写查询；超过约 30000 字符时改为只返回导航壳。brief：只返回知识网络的名称、说明（comment）、概念组与对象类/关系类各自的数量，两个概念数组回 null，几 KB；想先弄清这个网络是做什么的、该从哪个分组进入时用它。summary（默认）：对象类/关系类骨架 + 每个属性仅 name+type（扁平同构，TOON 渲染成紧凑表格），不含对象类/关系类的 comment，也不含属性的 display_name/comment、字段映射、查询算子、映射规则与 module_type（概念组的 name/tags/comment 全部保留，选簇就靠它们），足够理解 schema 与规划查询；需要某对象完整字段映射（含 comment）改调 get_object_types，要关系 mapping_rules 改调 get_relation_types。full：一次返回全量（体积大，慎用）。summary 与 full 的返回超过约 30000 字符时会自动收窄并附 notice：先省略对象类的属性列表（改为 data_property_count / logic_property_count），仍超过则只返回与 brief 相同的导航壳。"
+        "description": "compact（推荐）：全部结构的紧凑写法，放不下时只返回导航壳。brief：只有网络说明、概念组和各类数量。summary（默认）：骨架加每个属性的 name 和 type。full：全量，体积大，慎用。summary 和 full 超过约 30000 字符时先省略属性列表（改为 data_property_count / logic_property_count），仍超过则只返回导航壳。超过 200 个对象类或 600 个关系类时，每一级都只返回导航壳。"
+      },
+      "concept_groups": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "只返回这些概念组的对象类，以及它们参与的全部关系类。填 concept_groups 里的 ID 或名称。可与 object_types 同时传，取两者合起来的范围；都不传表示整个网络。"
+      },
+      "object_types": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "只返回这些对象类，以及它们参与的全部关系类。填 object_type_names 里的名称或对象类 ID。"
       }
     },
     "required": [
@@ -53,7 +67,14 @@
       },
       "schema_complete": {
         "type": "boolean",
-        "description": "仅 detail_level=compact 且结构完整返回时出现，值为 true：全部对象类、属性、关系类都在本次返回里，可以直接写查询。"
+        "description": "仅 detail_level=compact 且结构完整返回时出现，值为 true：全部对象类、属性、关系类都在本次返回里，可以直接写查询。带了 concept_groups 或 object_types 时，指所选范围完整。"
+      },
+      "not_found": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "concept_groups 和 object_types 里没有匹配到的项。全部匹配时不出现。"
       },
       "concept_groups": {
         "type": "array",
@@ -62,7 +83,7 @@
           "properties": {
             "id": {
               "type": "string",
-              "description": "概念分组 ID，可传给 search_schema 的 search_scope.concept_groups、search_instance 与 explore_subgraph 的 concept_groups"
+              "description": "概念分组 ID，可传给本工具的 concept_groups、search_schema 的 search_scope.concept_groups、search_instance 与 explore_subgraph 的 concept_groups"
             },
             "name": {
               "type": "string",
@@ -85,11 +106,15 @@
                 "type": "string"
               },
               "description": "组内对象类 ID"
+            },
+            "object_type_count": {
+              "type": "integer",
+              "description": "组内对象类数。detail_level=compact 的导航壳用它代替 object_type_ids。"
             }
           },
           "additionalProperties": true
         },
-        "description": "概念组。每组带 name/tags/comment 语义说明，据此选出 1-3 个相关分组，再传给 search_schema 的 search_scope.concept_groups 收敛 Schema 召回范围。"
+        "description": "概念组。每组带 name/tags/comment 语义说明，据此选出 1-3 个相关分组，再传给本工具的 concept_groups 取这些分组的完整结构。"
       },
       "object_types": {
         "type": [
@@ -193,7 +218,7 @@
           },
           "additionalProperties": true
         },
-        "description": "对象类型（含 data_source 等）。logic_properties 只给名称与类型，要看取数来源与参数定义（谁来填）用 get_object_types 或 search_schema 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请按 concept_groups 下钻。"
+        "description": "对象类型（含 data_source 等）。logic_properties 只给名称与类型，要看取数来源与参数定义（谁来填）用 get_object_types 或 search_schema 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请用 concept_groups 或 object_types 选取需要的部分。"
       },
       "relation_types": {
         "type": [
@@ -229,7 +254,7 @@
           },
           "additionalProperties": true
         },
-        "description": "关系类型 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请按 concept_groups 下钻。 compact 下每条关系是一个字符串「起点对象类-[关系类]->终点对象类」，名称按 Cypher 写法给出；名称分不清是哪一个时改写 id；弃用或替代路径在末尾用括号注明。"
+        "description": "关系类型 知识网络超过 200 个对象类或 600 个关系类时，该字段回 null（notice 会说明），请用 concept_groups 或 object_types 选取需要的部分。 compact 下每条关系是一个字符串「起点对象类-[关系类]->终点对象类」，名称按 Cypher 写法给出；名称分不清是哪一个时改写 id；弃用或替代路径在末尾用括号注明。"
       },
       "object_type_count": {
         "type": "integer",
@@ -239,9 +264,16 @@
         "type": "integer",
         "description": "该网络的关系类总数。出现条件同 object_type_count。"
       },
+      "object_type_names": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "对象类名称清单，只在导航壳里出现：没有概念组时是全部对象类，有概念组时是不属于任何分组的对象类，按 object_types 传回可取完整结构；重名的对象类给 ID。名称也放不下时省略。"
+      },
       "notice": {
         "type": "string",
-        "description": "本次返回比所请求的级别少了什么，以及下一步指引；compact 完整返回时说明结构已完整和它的写法。收窄有两种情形：① 导航壳（detail_level=brief、compact 超过字符上限，或网络超过单次返回上限）：object_types/relation_types 两个字段都回 null，这不表示该网络没有这些概念——数量见两个 *_count 字段，具体概念按 concept_groups 选簇后用 search_schema 取；该网络若没划概念组，notice 会改为指向 search_schema。② 大纲（返回超过约 30000 字符）：两个数组都在，但对象类不带属性列表，只给 data_property_count / logic_property_count，要属性调 get_object_types。"
+        "description": "本次返回比所请求的级别少了什么，以及下一步指引；compact 完整返回时说明结构已完整和它的写法。收窄有两种情形：① 导航壳（detail_level=brief、compact 超过字符上限，或网络超过单次返回上限）：object_types/relation_types 两个字段都回 null，这不表示该网络没有这些概念——数量见两个 *_count 字段，具体概念用 concept_groups 或 object_types 选定范围后再调一次本工具取；两者都没有时用 search_schema。② 大纲（返回超过约 30000 字符）：两个数组都在，但对象类不带属性列表，只给 data_property_count / logic_property_count，要属性调 get_object_types。"
       },
       "dangling_object_type_ids": {
         "type": "array",

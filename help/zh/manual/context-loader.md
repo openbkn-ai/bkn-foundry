@@ -92,13 +92,15 @@ Token 可通过 `openbkn auth token` 命令获取。配置保存后，Cursor 会
 `run_sql`、`list_resources`、`describe_resource` 已移除，MCP 和 REST 都不再提供（`POST /kn/run_sql` 等三条路由返回 404）：它们按调用者自己的数据资源授权返回物理列，绕开知识网络的属性级规则。
 要聚合用 `run_cypher`。
 
-Agent 写查询前先调 `get_kn_detail` 并传 `detail_level=compact`：它用紧凑写法一次返回全部对象类（属性名、类型、显示名、主键）与关系类，带 `schema_complete: true` 时结构已完整，可以直接写 `run_cypher`，不必再查 Schema。Agent 的每次模型调用都会重发这份返回，写法越短越省 token。约 30000 字符放不下的网络改为返回导航壳，再按下面的方式收敛；每个对象类十来个属性时，大约能放下 50 个对象类、150 个关系类。
+Agent 写查询前先调 `get_kn_detail` 并传 `detail_level=compact`：它用紧凑写法一次返回全部对象类（属性名、类型、显示名、主键）与关系类，带 `schema_complete: true` 时结构已完整，可以直接写 `run_cypher`，不必再查 Schema。Agent 的每次模型调用都会重发这份返回，写法越短越省 token。约 30000 字符放不下的网络改为返回导航壳，再按下面的方式取所选部分；每个对象类十来个属性时，大约能放下 50 个对象类、150 个关系类。
 
-`get_kn_detail` 在对象类超过 200、或关系类超过 600 的知识网络上只返回导航壳：概念组、两类概念的数量与一条 `notice`，两个概念数组回 `null`（各 `detail_level` 都如此）。这类网络的全量 Schema 有一兆多，模型读不进去；该规模下先用概念组把范围收敛到 1-3 个分组，再用 `search_schema` 取概念；网络没划概念组时，`notice` 会改为让你直接调 `search_schema`。要按页走完这类网络的全部对象类，用 `get_object_types` 不传 `ids` 列举对象类索引（只有 id/name/comment，默认 50 条一页，响应带 `total_count` 与 `next_offset`），挑好再把 id 传回去取完整定义。
+`get_kn_detail` 在对象类超过 200、或关系类超过 600 的知识网络上只返回导航壳：概念组、两类概念的数量与一条 `notice`，两个概念数组回 `null`（各 `detail_level` 都如此）。这类网络的全量 Schema 有一兆多，模型读不进去；该规模下从概念组里选出 1-3 个分组，带 `concept_groups` 和 `detail_level=compact` 再调一次 `get_kn_detail`，一次拿到所选分组的完整结构和它们的全部关系类。网络没划概念组时，导航壳用 `object_type_names` 给出全部对象类的名称，挑出需要的传 `object_types` 即可，两个参数都接受 ID 或名称。判断不出该选哪部分时，才用 `search_schema` 检索。要按页走完这类网络的全部对象类，用 `get_object_types` 不传 `ids` 列举对象类（只有 id 和 name，`response_format=json` 时另有 comment 等；默认 50 条一页，响应带 `total_count` 与 `next_offset`），挑好再把 id 传回去取完整定义。
 
 对象类绑定的数据资源已不存在时，`get_kn_detail` 仍列出该对象类，但它带 `status: "dangling"` 与 `dangling_reason`（`kind: resource_not_found`、缺失的 `resource_id`），不含属性，顶层 `dangling_object_type_ids` 汇总这些对象类的 ID；先恢复资源或改绑数据源，再拿它查实例。`explore_subgraph` 遇到映射资源已不存在的关系类时跳过该关系类，并在 `skipped_relation_types` 里给出关系类 ID 与缺失的资源 ID，`relation_paths` 因而不含这些关系类的边；`query_instance_subgraph` 的路径明确指定了该关系类，所以会报错，错误里带关系类 ID 与资源 ID。只有“资源不存在”才这样处理，资源被拒绝访问等错误仍使调用失败。
 
 宽对象类（数据属性超过 20 个）在 MCP 的 `search_schema` 里默认只给与问题相关的属性：按语义取至多 12 个，加上主键；省略的属性名列在 `omitted_data_properties`，原有数量在 `data_properties_total`。要补取，用 `get_object_types` 同时传 `ids` 和 `fields`（属性名列表）。传 `field_scope=all` 返回全部属性；REST 接口默认 `all`。相关属性靠概念索引里的字段记录检索；索引还没建出字段记录时照常返回全部属性。按语义判断需要默认小模型；没有时只能按字面匹配，问题里没写出的属性大多匹配不到，因此只收窄数据属性超过 100 个的对象类。20、12、100 是默认值，部署时可在 Context Loader 配置的 `concept_search_config.wide_object_type_properties`、`relevant_properties_per_object_type` 与 `wide_object_type_properties_without_vectors` 调整。
+
+MCP 的 `search_schema` 默认用紧凑写法返回文本，与 `get_kn_detail` 的 `compact` 相同；程序要按字段读取时传 `response_format=json`，或读 `structuredContent`，两者都是完整字段。同一个问题里反复检索结构会让上下文越来越长：第 3 次起结果带提示，超过 6 次后 `search_schema` 和不传 `ids` 的列举不再返回结果，按名称或 id 读取已知的类不受限制。
 
 除 `list_knowledge_networks`、生命周期工具与网关工具外，其余工具都需要 `kn_id`（知识网络 ID），可用 `openbkn bkn list` 获取。
 

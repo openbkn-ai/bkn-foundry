@@ -116,14 +116,24 @@ paths:
         `object_type_count` / `relation_type_count` 给出数量，
         `notice` 说明原因与下一步。概念组照常返回。
 
-        **该网络没划概念组时**（存在这种网：一千个对象类、零个概念组），`concept_groups`
-        为空，`notice` 改为让调用方直接调 `search_schema` 按语义召回——把人指向一个空字段
-        等于没给出路。
+        **下一步是带范围再调一次本接口**：从 `concept_groups` 选出 1-3 个相关分组传
+        `concept_groups`，或从 `object_type_names` 里挑出对象类传 `object_types`，配合
+        `detail_level=compact`，一次拿到所选部分的完整结构。两个参数可以同时传，取并集；
+        ID 和名称都接受，名称不区分大小写。带范围时：
+
+        - 只返回所选的对象类，以及至少一端在其中的全部关系类；另一端的对象类只以名称出现；
+        - `schema_complete: true` 表示所选范围完整，不是整张网络；
+        - 对不上的名称列在 `not_found`；一个都对不上时返回 400；
+        - 个数与字符上限按所选范围计算；仍放不下时返回范围内对象类的名称和下一步指引。
+
+        **`object_type_names`** 在导航壳里给出没有概念组可以带到的对象类名称：该网络没划
+        概念组时（存在这种网：一千个对象类、零个概念组）是全部对象类，否则只有不属于任何
+        分组的那些。重名的给出 ID。`detail_level=brief` 不带这个字段；名称也放不下时省略，
+        `notice` 改为指向 [schema-search.yaml](schema-search.yaml) 的 `search_schema`。
 
         这不是分页。一张一千对象类的网，summary 也有一兆多，翻页只是把同样的体积分几次
-        搬运；而按名称序翻页等于对知识模型做线性扫描。该规模下的路径是：从 `concept_groups`
-        选出 1-3 个相关分组，用 [schema-search.yaml](schema-search.yaml) 的 `search_schema`
-        配合 `search_scope.concept_groups` 收敛，再用 `get_object_types` 按 ID 取细节。
+        搬运；而按名称序翻页等于对知识模型做线性扫描。判断不出该选哪部分时，才用
+        `search_schema` 按语义召回。
 
         非 `main` 分支暂不支持通过 `search_schema` 召回概念。此时用相同 `branch`
         调 `get_object_types`，不传 `ids` 按页列举对象类索引，再带选中的 `ids`
@@ -141,8 +151,9 @@ paths:
            `effective_permissions` 与说明文字，改给 `data_property_count` /
            `logic_property_count`；关系类保留起终点，去掉映射规则。要属性用
            `get_object_types` 按 ID 取。
-        2. **导航壳**：大纲仍超过上限时，返回与 `brief` 相同的导航壳；壳本身仍超过上限时，
-           再去掉各概念组的 `object_type_ids`。
+        2. **导航壳**：大纲仍超过上限时，返回导航壳；壳本身仍超过上限时，先去掉
+           `object_type_names`，再去掉各概念组的 `object_type_ids`。`compact` 的导航壳里
+           各概念组只给 `object_type_count`，不列 ID。
 
         体积收窄发生在属性授权读取之后、证据快照之前，证据记录的就是调用方拿到的内容。
       parameters:
@@ -162,6 +173,16 @@ paths:
                 value:
                   kn_id: kn_medical
                   detail_level: compact
+              按概念组取:
+                value:
+                  kn_id: kn_medical
+                  detail_level: compact
+                  concept_groups: [门诊]
+              按对象类取:
+                value:
+                  kn_id: kn_medical
+                  detail_level: compact
+                  object_types: [患者, 就诊记录]
               全量:
                 value:
                   kn_id: kn_medical
@@ -177,7 +198,9 @@ paths:
               schema:
                 type: string
         '400':
-          description: 缺少 `kn_id`（请求体与 `x-kn-id` 头均为空）
+          description: |
+            缺少 `kn_id`（请求体与 `x-kn-id` 头均为空），或 `concept_groups` /
+            `object_types` 里没有一项与该网络匹配
           content:
             application/json:
               schema:
@@ -483,6 +506,18 @@ components:
             - full
           default: summary
           description: 详情级别，见端点说明。
+        concept_groups:
+          type: array
+          items:
+            type: string
+          description: |
+            只取这些概念组的对象类，填概念组 ID 或名称，照抄本接口返回的写法。与
+            `object_types` 同时传时取并集；都不传时取整张网络。
+        object_types:
+          type: array
+          items:
+            type: string
+          description: 只取这些对象类，填对象类 ID 或名称。
 
     ObjectTypesRequest:
       type: object
@@ -590,7 +625,8 @@ components:
           type: boolean
           description: |
             仅 `detail_level=compact` 且结构完整返回时出现，值为 `true`：全部对象类、属性、
-            关系类都在本次返回里，可以直接写查询。
+            关系类都在本次返回里，可以直接写查询。请求带了 `concept_groups` 或
+            `object_types` 时，指所选范围完整。
         concept_groups:
           type: array
           items:
@@ -624,6 +660,19 @@ components:
         relation_type_count:
           type: integer
           description: 该网络的关系类总数。出现条件同 `object_type_count`。
+        object_type_names:
+          type: array
+          items:
+            type: string
+          description: |
+            仅导航壳返回：没有概念组可以带到的对象类，按名称给出，重名的给出 ID。可以照抄进
+            请求的 `object_types`。请求已带范围时，是范围内的全部对象类。
+        not_found:
+          type: array
+          items:
+            type: string
+          description: |
+            请求的 `concept_groups` / `object_types` 里，该网络没有的项；全部找到时不返回。
         dangling_object_type_ids:
           type: array
           items:
@@ -749,6 +798,11 @@ components:
           items:
             type: string
           description: 该分组包含的对象类 ID。
+        object_type_count:
+          type: integer
+          description: |
+            该分组包含的对象类个数。仅 `detail_level=compact` 返回导航壳时出现，此时不带
+            `object_type_ids`。
 
     CompactObjectType:
       type: object

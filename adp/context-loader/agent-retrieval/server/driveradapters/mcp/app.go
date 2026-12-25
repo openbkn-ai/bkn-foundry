@@ -191,6 +191,8 @@ func newMCPServerForProfile(
 		// Outermost of all, so it projects the result the guard completed.
 		options = append(options, server.WithToolHandlerMiddleware(compactResultMiddleware()))
 	}
+	// Inside the text projection, which keeps the text it finds.
+	options = append(options, server.WithToolHandlerMiddleware(shortSchemaMiddleware()))
 	if profile.strictArguments {
 		// Before the guard, so a refused call leaves no Operation.
 		options = append(options, server.WithToolHandlerMiddleware(compactArgumentsMiddleware(
@@ -220,6 +222,7 @@ func newMCPServerForProfile(
 		// network is refused before it records anything.
 		server.WithToolHandlerMiddleware(delegationScopeMiddleware()),
 		server.WithToolHandlerMiddleware(lifecycleToolMiddleware(lifecycleClient)),
+		server.WithToolHandlerMiddleware(repeatLimitMiddleware(managedRepeats)),
 		// Not just a listing filter. Since mcp-go v0.55.0 the filter also runs
 		// on tools/call, and a tool it drops is refused by mcp-go itself with
 		// the same error code and text an unknown tool gets. That is what makes
