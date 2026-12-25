@@ -3,7 +3,7 @@ info:
   title: 模型管理 · 模型配额 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /user-quota/remain-check:
     get:
@@ -21,7 +21,34 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - model_id
+                      - input_tokens
+                      - input_used
+                      - output_tokens
+                      - output_used
+                      properties:
+                        model_id:
+                          type: string
+                        input_tokens:
+                          type: integer
+                          description: Input token quota; `-1` when the model has no quota.
+                        input_used:
+                          type: integer
+                        output_tokens:
+                          type: integer
+                          description: Output token quota; `-1` when the model has no quota.
+                        output_used:
+                          type: integer
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -52,8 +79,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /user-quota/delete:
     post:
@@ -72,7 +99,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: Always `success`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -103,8 +137,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /model-quota:
     post:
@@ -123,7 +157,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: ID of the new configuration.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -154,8 +195,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
         `output_tokens` must be non-zero when `billing_type` is 1 and zero when `billing_type` is 0;
         otherwise the service returns 400.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
@@ -175,7 +216,13 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    $ref: '#/components/schemas/ModelQuotaConfig'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -206,8 +253,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
     post:
       summary: Model Quota {Conf_Id}
@@ -231,7 +278,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: ID of the changed configuration.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -262,8 +316,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /model-quota/list:
     get:
@@ -318,7 +372,24 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                - total
+                - model_list
+                properties:
+                  res:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ModelQuotaListItem'
+                  total:
+                    type: integer
+                  model_list:
+                    type: array
+                    items:
+                      type: string
+                    description: API model names of all models, for the filter.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -349,8 +420,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /user-quota:
     post:
@@ -369,7 +440,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: Always `success`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -400,8 +478,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
   /user-quota/list:
     get:
@@ -451,7 +529,23 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                - input_tokens_remain
+                - output_tokens_remain
+                properties:
+                  res:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserModelQuotaItem'
+                  input_tokens_remain:
+                    type: integer
+                    description: Input tokens of the model quota not yet given to users.
+                  output_tokens_remain:
+                    type: integer
+                    description: Output tokens of the model quota not yet given to users.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -482,8 +576,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/model_quota_router.py
 components:
   schemas:
@@ -727,6 +821,171 @@ components:
           type: string
         link:
           type: string
+    ModelQuotaConfig:
+      type: object
+      required:
+      - conf_id
+      - model_id
+      - model_name
+      - model
+      - billing_type
+      - input_tokens
+      - output_tokens
+      - currency_type
+      - referprice_in
+      - referprice_out
+      - num_type
+      - price_type
+      - create_time
+      - update_time
+      properties:
+        conf_id:
+          type: string
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model:
+          type: string
+        billing_type:
+          type: integer
+          description: '`0` unified billing, `1` separate input and output billing.'
+        input_tokens:
+          type: number
+        output_tokens:
+          type: number
+        currency_type:
+          type: integer
+          description: '`0` CNY, `1` USD.'
+        referprice_in:
+          type: number
+        referprice_out:
+          type: number
+        num_type:
+          type: array
+          items:
+            type: integer
+          description: 'Units of the input and output quota: two indexes from 0 to 5.'
+        price_type:
+          type: array
+          items:
+            type: string
+            enum:
+            - thousand
+            - million
+          description: Token units of the input and output price.
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+    ModelQuotaListItem:
+      type: object
+      required:
+      - conf_id
+      - model_id
+      - model_name
+      - model
+      - billing_type
+      - input_tokens
+      - output_tokens
+      - currency_type
+      - referprice_in
+      - referprice_out
+      - num_type
+      - price_type
+      - create_time
+      - update_time
+      - model_series
+      properties:
+        conf_id:
+          type: string
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model:
+          type: string
+        billing_type:
+          type: integer
+          description: '`0` unified billing, `1` separate input and output billing.'
+        input_tokens:
+          type: number
+        output_tokens:
+          type: number
+        currency_type:
+          type: integer
+          description: '`0` CNY, `1` USD.'
+        referprice_in:
+          type: number
+        referprice_out:
+          type: number
+        num_type:
+          type: array
+          items:
+            type: integer
+          description: 'Units of the input and output quota: two indexes from 0 to 5.'
+        price_type:
+          type: array
+          items:
+            type: string
+            enum:
+            - thousand
+            - million
+          description: Token units of the input and output price.
+        create_time:
+          type: string
+        update_time:
+          type: string
+        model_series:
+          type: string
+      description: 'Models without a quota are listed too: `conf_id`, `create_time` and `update_time` are
+        empty strings, and the numbers are `-1`.'
+    UserModelQuotaItem:
+      type: object
+      required:
+      - user_quota_id
+      - model_quota_id
+      - user_id
+      - user_name
+      - input_tokens
+      - output_tokens
+      - inputs_left
+      - outputs_left
+      - num_type
+      - create_time
+      - update_time
+      properties:
+        user_quota_id:
+          type: string
+        model_quota_id:
+          type: string
+        user_id:
+          type: string
+        user_name:
+          type: string
+        input_tokens:
+          type: number
+        output_tokens:
+          type: number
+        inputs_left:
+          type: integer
+          description: Input tokens left this month.
+        outputs_left:
+          type: integer
+          description: Output tokens left this month.
+        num_type:
+          type: array
+          items:
+            type: integer
+          description: 'Units of the input and output quota: two indexes from 0 to 5.'
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
   securitySchemes:
     BearerAuth:
       type: http

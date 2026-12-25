@@ -534,6 +534,27 @@ components:
           description: >-
             True when the query wrote no LIMIT and returned the default 1000 rows, so more may
             match. Absent otherwise.
+        permission_impacts:
+          type: array
+          description: >-
+            Internal API only. Object types whose access rules narrowed the result, so that the caller can say the
+            result may be incomplete. Absent when no rule applied.
+          items:
+            type: object
+            required: [object_type_id]
+            properties:
+              object_type_id: {type: string}
+              properties:
+                type: array
+                items: {type: string}
+                description: Properties whose values were returned masked.
+              row_filter_applied:
+                type: boolean
+                description: True when a row filter narrowed the rows of this object type. Absent otherwise.
+        _trace:
+          type: object
+          additionalProperties: true
+          description: Internal API only. Descriptor of the query for the trace service. Its content is not a contract.
     CypherPlan:
       type: object
       description: >-

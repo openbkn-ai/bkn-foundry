@@ -446,6 +446,16 @@ components:
         branch:
           description: Ignored. The branch is taken from the `branch` query parameter (main when omitted).
           type: string
+        object_types:
+          description: Object types to create with the group and add to it, each in the structure of the object type creation request. Optional.
+          type: array
+          items:
+            type: object
+        relation_types:
+          description: Relation types to create with the group, each in the structure of the relation type creation request. Optional.
+          type: array
+          items:
+            type: object
     ID:
       description: id
       required:

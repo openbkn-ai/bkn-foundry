@@ -178,6 +178,21 @@ paths:
                               description: "`edition_restricted` in the Community edition."
                             detail:
                               type: string
+                            capability_type:
+                              type: string
+                              description: Type of the capability the archive declares.
+                            name:
+                              type: string
+                              description: Name the archive gives the capability.
+                            box_name:
+                              type: string
+                              description: Name of the toolbox the archive gives for a function or API.
+                            declared_id:
+                              type: string
+                              description: Capability ID written in the archive. It belongs to the environment the archive was exported from.
+                            declared_box_id:
+                              type: string
+                              description: Toolbox ID written in the archive.
         '400':
           description: Invalid request parameters
         '401':

@@ -544,10 +544,6 @@ components:
         current_path_number:
           type: integer
           description: 本条子图命中的路径条数。
-        overall_ms:
-          type: integer
-          format: int64
-          description: 本条子图的查询耗时（毫秒）。
         total_count:
           type: integer
           description: |
@@ -712,3 +708,14 @@ components:
           enum:
             - const
           description: 值来源，目前只支持 `const`。
+        limit_key:
+          type: string
+          enum:
+            - k
+            - min_score
+            - min_distance
+          description: |
+            向量检索（`knn`）的限定维度：`k` 取回条数，`min_score` 最低相似度，
+            `min_distance` 最大距离。
+        limit_value:
+          description: 与 `limit_key` 配套的取值。
