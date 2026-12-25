@@ -1,10 +1,11 @@
 {
-  "_comment": "run_cypher rules checked by tools/check_cypher_docs.py: each pattern is searched case-insensitively, with . matching newlines, in every place of its language. Anchor a pattern on the rule's own wording and bound any gap, as in .{0,60}, so unrelated text elsewhere cannot complete it.",
+  "_comment": "run_cypher rules checked by tools/check_cypher_docs.py: each pattern is searched case-insensitively, with . matching newlines, in every place of its language. Anchor a pattern on the rule's own wording and bound any gap, as in .{0,60}, so unrelated text elsewhere cannot complete it. agents marks the rules the text agents read must state too: true for the same patterns, or patterns of its own. Leave it out where an agent need not be told: a form that simply works, or one whose refusal says what to write instead.",
   "facts": [
     {
       "name": "default and largest LIMIT",
       "zh": "(?<!\\d)1000(?!\\d)\\D{0,120}LIMIT[^\\d,，]{0,25}10000(?!\\d)",
-      "en": "(?<!\\d)1000(?!\\d)\\D{0,120}LIMIT[^\\d,，]{0,25}10000(?!\\d)"
+      "en": "(?<!\\d)1000(?!\\d)\\D{0,120}LIMIT[^\\d,，]{0,25}10000(?!\\d)",
+      "agents": true
     },
     {
       "name": "!= is read as <>",
@@ -14,7 +15,8 @@
     {
       "name": "datasets and indexes take the basic forms only",
       "zh": "基础写法",
-      "en": "basic forms"
+      "en": "basic forms",
+      "agents": true
     },
     {
       "name": "saved query and composite views on SQL tables can back objects or relationships",
@@ -34,7 +36,8 @@
     {
       "name": "limited marks a result cut at the default",
       "zh": "\\blimited:\\s*(?:true|type:\\s*boolean)",
-      "en": "\\blimited:\\s*(?:true|type:\\s*boolean)"
+      "en": "\\blimited:\\s*(?:true|type:\\s*boolean)",
+      "agents": true
     },
     {
       "name": "UNION works on datasets, part by part",
@@ -54,17 +57,26 @@
     {
       "name": "object_properties keys may be the alias a node is returned as",
       "zh": "变量[^。]{0,40}返回[^。]{0,6}别名",
-      "en": "variable[^.]{0,60}alias (?:the node|it) is returned as"
+      "en": "variable[^.]{0,60}alias (?:the node|it) is returned as",
+      "agents": true
     },
     {
       "name": "a relationship may name several relation types, matching any of them",
       "zh": "`?\\|`?\\s*写多个[^。]{0,80}任一",
-      "en": "several relation types\\W{0,4}\\s*separated by\\s*`?\\|`?[^.]{0,90}any of them"
+      "en": "several relation types\\W{0,4}\\s*separated by\\s*`?\\|`?[^.]{0,90}any of them",
+      "agents": {
+        "zh": "-\\[:A\\|B\\]->[^。]{0,10}任一",
+        "en": "-\\[:A\\|B\\]-> matches either"
+      }
     },
     {
       "name": "two nodes linked under two of those relation types are two rows",
       "zh": "两种关系算两行",
-      "en": "linked under both are two rows"
+      "en": "linked under both are two rows",
+      "agents": {
+        "zh": "就算两行",
+        "en": "linked under both are two rows"
+      }
     },
     {
       "name": "a relationship without a type only counts neighbours",
@@ -74,22 +86,35 @@
     {
       "name": "a date moves by a duration, written date + duration({days: 30})",
       "zh": "\\+ duration\\(\\{days: 30\\}\\)",
-      "en": "\\+ duration\\(\\{days: 30\\}\\)"
+      "en": "\\+ duration\\(\\{days: 30\\}\\)",
+      "agents": true
     },
     {
       "name": "duration.inDays(a, b).days is whole days, a partial day dropped",
       "zh": "duration\\.inDays\\(a, b\\)\\.days[^。]{0,100}不足一天",
-      "en": "duration\\.inDays\\(a, b\\)\\.days[^.]{0,200}partial day"
+      "en": "duration\\.inDays\\(a, b\\)\\.days[^.]{0,200}partial day",
+      "agents": {
+        "zh": "duration\\.inDays\\([^)]*\\)\\.days[^。；]{0,10}不足一天",
+        "en": "duration\\.inDays\\([^)]*\\)\\.days[^.;]{0,20}partial day"
+      }
     },
     {
       "name": "date() and datetime() with no argument are the start of the query in the platform time zone",
       "zh": "date\\(\\)[^。]{0,30}datetime\\(\\)[^。]{0,20}不带参数[^。]{0,60}平台时区",
-      "en": "date\\(\\)`? and `?datetime\\(\\)`? with no argument[^.]{0,120}start of the query[^.]{0,80}platform time zone"
+      "en": "date\\(\\)`? and `?datetime\\(\\)`? with no argument[^.]{0,120}start of the query[^.]{0,80}platform time zone",
+      "agents": {
+        "zh": "date\\(\\)[^。]{0,10}平台时区",
+        "en": "date\\(\\) is today in the platform time zone"
+      }
     },
     {
       "name": "months and years are refused in a duration, convert to days",
       "zh": "月和年[^。]{0,40}换算成天",
-      "en": "months and years[^.]{0,80}convert to days"
+      "en": "months and years[^.]{0,80}convert to days",
+      "agents": {
+        "zh": "月和年换算成天",
+        "en": "convert months and years to days"
+      }
     },
     {
       "name": "dates allow up to nine fractional digits",
@@ -104,7 +129,23 @@
     {
       "name": "date inputs use the service time zone with UTC as the default",
       "zh": "(?:日期谓词按服务时区的日历时间比较|按服务时区规范化日期输入)（默认 UTC）",
-      "en": "(?:date predicates compare calendar values|normalizes date inputs) in the service time zone\\s*\\(UTC by default\\)"
+      "en": "(?:date predicates compare calendar values|normalizes date inputs) in the service time zone\\s*\\(UTC by default\\)",
+      "agents": {
+        "zh": "按服务时区比较（默认 UTC）",
+        "en": "in the service time zone \\(UTC by default\\)"
+      }
+    },
+    {
+      "name": ".year, .month and .day after a date are integers",
+      "zh": "\\.year\\W{1,4}[^。]{0,8}\\.month\\W{1,4}[^。]{0,8}\\.day[^。]{0,20}整数",
+      "en": "\\.year\\W.{0,12}\\.month\\W.{0,12}\\.day\\W.{0,40}integers?",
+      "agents": true
+    },
+    {
+      "name": "the groups of a WITH can be aggregated again",
+      "zh": "对(?:前面算出的值|分组)再聚合",
+      "en": "aggregat\\w+\\s+(?:the |its )?groups\\s+again",
+      "agents": true
     }
   ]
 }

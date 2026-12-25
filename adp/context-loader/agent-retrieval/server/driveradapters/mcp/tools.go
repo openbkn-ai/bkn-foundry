@@ -19,6 +19,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/bkntrace"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/common"
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/infra/rest"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/kncypher"
 	logicsKqs "github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/logics/knquerysubgraph"
@@ -425,6 +426,7 @@ func permissionGuidancesForObjectImpacts(ctx context.Context, guide *permissiong
 // Pack the knowledge network details (concept group/object type/relation type/action class) of bkn-backend and press.
 // detail_level does progressive cropping: summary (default) returns the skeleton + attribute name, full returns the full amount,
 // compact returns every concept in the fewest characters a query can be written from.
+// concept_groups and object_types narrow any level to the part of the network they name.
 func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.ObjectSchemaAccess) func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		format, err := GetResponseFormatFromRequest(req)
@@ -444,6 +446,14 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 		resp, err := knschema.NetworkDetailForBranch(ctx, bkn, knID, branch)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
+		}
+		scope := &knDetailScopeArgs{}
+		if err := bindArguments(req, scope); err != nil {
+			return inputValidationToolError(ctx, err.Error()), nil
+		}
+		if !resp.NarrowTo(interfaces.KnDetailScope(*scope)) {
+			return inputValidationToolError(ctx, renderDetailNotice(ctx, "agentRetrieval.Detail.KnDetailScopeNotFound",
+				map[string]any{"Arg1": strings.Join(append(scope.ConceptGroups, scope.ObjectTypes...), ", ")})), nil
 		}
 		notice := func(reduction interfaces.KnDetailReduction) string {
 			return renderKnDetailNotice(ctx, resp, reduction, detailLevel, branch)
@@ -478,7 +488,11 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 		}); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		bkntrace.EmitSchemaSnapshotEvents(bkntrace.WithSnapshotParams(ctx, map[string]any{"branch": branch, "detail_level": detailLevel}), nil, "network", knID, nil, resp, true)
+		snapshot := map[string]any{"branch": branch, "detail_level": detailLevel}
+		if resp.Scoped {
+			snapshot["concept_groups"], snapshot["object_types"] = scope.ConceptGroups, scope.ObjectTypes
+		}
+		bkntrace.EmitSchemaSnapshotEvents(bkntrace.WithSnapshotParams(ctx, snapshot), nil, "network", knID, nil, resp, !resp.Scoped)
 		// After the snapshot, which records permissions as they are: the evidence
 		// keeps every entry, only the answer drops the ones that say nothing.
 		if detailLevel != interfaces.DetailLevelFull {
@@ -490,6 +504,12 @@ func handleGetKnDetail(bkn interfaces.BknBackendAccess, schemaAccess interfaces.
 		}
 		return result, nil
 	}
+}
+
+// knDetailScopeArgs are the arguments that narrow get_kn_detail to a part of the network.
+type knDetailScopeArgs struct {
+	ConceptGroups []string `json:"concept_groups"`
+	ObjectTypes   []string `json:"object_types"`
 }
 
 // renderKnDetailNotice is the localized notice for a get_kn_detail answer that carries
@@ -616,6 +636,12 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, schemaAccess interfac
 		complete := len(args.IDs) == 0 || len(matched) == len(args.IDs)
 		resp := &interfaces.ObjectTypesResp{KnID: knID, ObjectTypes: matched, MissingFields: missingFields,
 			TotalCount: totalCount, NextOffset: nextOffset, Notice: notice}
+		answer := func(r *interfaces.ObjectTypesResp) any {
+			if len(args.IDs) == 0 && format == rest.FormatTOON {
+				return r.Names()
+			}
+			return r
+		}
 		if len(args.IDs) == 0 {
 			// Measured on what the caller reads -- the text and the structuredContent
 			// beside it -- and before the snapshot, so the evidence is the page they got.
@@ -625,14 +651,14 @@ func handleGetObjectTypes(bkn interfaces.BknBackendAccess, schemaAccess interfac
 						map[string]any{"Arg1": interfaces.MaxObjectTypePageChars, "Arg2": kept})
 				},
 				func(r *interfaces.ObjectTypesResp) (int, error) {
-					return managedToolResultRunes(ctx, r, format, "object", knID, schemaObjectTypeIDs(r.ObjectTypes))
+					return managedToolResultRunes(ctx, answer(r), format, "object", knID, schemaObjectTypeIDs(r.ObjectTypes))
 				},
 			); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 		}
 		bkntrace.EmitSchemaSnapshotEvents(bkntrace.WithSnapshotParams(ctx, map[string]any{"branch": args.Branch}), nil, "object", knID, schemaObjectTypeIDs(resp.ObjectTypes), resp.ObjectTypes, complete)
-		result, err := BuildMCPToolResult(resp, format)
+		result, err := BuildMCPToolResult(answer(resp), format)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

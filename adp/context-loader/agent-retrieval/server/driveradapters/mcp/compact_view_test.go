@@ -17,6 +17,7 @@ import (
 
 type listedTool struct {
 	Name         string          `json:"name"`
+	Description  string          `json:"description"`
 	InputSchema  json.RawMessage `json:"inputSchema"`
 	OutputSchema json.RawMessage `json:"outputSchema"`
 }

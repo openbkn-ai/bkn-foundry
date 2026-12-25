@@ -25,6 +25,8 @@ info:
 
     **响应格式**：本模块所有端点都支持 `?response_format=toon`，返回
     `application/toon`（同构数组压成表格，比 JSON 省 token）；默认 `json`。
+    MCP 工具 `search_schema` 的文本结果另有更短的写法，见 [mcp.yaml](mcp.yaml)；REST 的两种
+    格式都返回这里定义的字段。
 
     **认证**：`Authorization: Bearer <token>`，token 为 OAuth access token 或用户自助
     签发的 AppKey（`bak_` 前缀）。账户身份由服务端从凭据解析，调用方**不需要**也
