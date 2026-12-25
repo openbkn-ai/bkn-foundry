@@ -273,7 +273,7 @@ components:
         authorization_drift:
           type: object
           additionalProperties:
-            type: object
+            $ref: '#/components/schemas/ProxyGrantReconcileResult'
         errors:
           type: object
           additionalProperties: { type: string }
@@ -296,10 +296,21 @@ components:
         authorization_drift:
           type: object
           additionalProperties:
-            type: object
+            $ref: '#/components/schemas/ProxyGrantReconcileResult'
         failed_kn_ids:
           type: array
           items: { type: string }
+    ProxyGrantReconcileResult:
+      type: object
+      description: What the reconciliation changed in the grants of one proxy account.
+      required: [policies_restored, policies_removed, markers_created, markers_removed, untracked_policies, invalid_sources]
+      properties:
+        policies_restored: { type: integer }
+        policies_removed: { type: integer }
+        markers_created: { type: integer }
+        markers_removed: { type: integer }
+        untracked_policies: { type: integer }
+        invalid_sources: { type: integer }
     ProxySyncPlan:
       type: object
       required: [kn_id, model_version, sources]

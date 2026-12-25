@@ -3,7 +3,7 @@ info:
   title: 模型管理 · 大模型管理 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /llm/add:
     post:
@@ -23,7 +23,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                - default
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: string
+                  default:
+                    type: boolean
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -54,8 +67,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/delete:
     post:
@@ -75,7 +88,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: array
+                    items:
+                      type: string
+                    description: IDs of the deleted models.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -106,8 +132,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/edit:
     post:
@@ -127,7 +153,17 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: string
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -158,8 +194,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/list:
     get:
@@ -223,7 +259,19 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - count
+                - data
+                properties:
+                  count:
+                    type: integer
+                    description: Total number of matching models.
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LlmListItem'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -254,8 +302,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/names:
     post:
@@ -275,7 +323,23 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - entries
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - name
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -306,8 +370,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/get:
     get:
@@ -324,7 +388,35 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - model_id
+                - model_name
+                - model_series
+                - model_type
+                - model_config
+                - max_model_len
+                properties:
+                  model_id:
+                    type: string
+                  model_name:
+                    type: string
+                  model_series:
+                    type: string
+                  model_type:
+                    type: string
+                  model_config:
+                    type: object
+                    additionalProperties: true
+                    description: Connection settings of the model. `api_key` and `secret_key` are replaced by a digest.
+                  max_model_len:
+                    type:
+                    - integer
+                    - 'null'
+                  model_parameters:
+                    type: integer
+                    description: Omitted when not set.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -355,8 +447,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm-api-doc:
     get:
@@ -373,7 +465,15 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    additionalProperties: true
+                    description: OpenAPI 3.0 document of the model service.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -404,8 +504,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
   /llm/monitor/list:
     get:
@@ -422,7 +522,52 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - output_token_speed
+                - total_token_speed
+                - average_first_token_time
+                properties:
+                  output_token_speed:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - time
+                      - value
+                      properties:
+                        time:
+                          type: string
+                          description: Local time, `MM/DD HH:MM`.
+                        value:
+                          type: number
+                  total_token_speed:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - time
+                      - value
+                      properties:
+                        time:
+                          type: string
+                          description: Local time, `MM/DD HH:MM`.
+                        value:
+                          type: number
+                  average_first_token_time:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - time
+                      - value
+                      properties:
+                        time:
+                          type: string
+                          description: Local time, `MM/DD HH:MM`.
+                        value:
+                          type: number
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -453,8 +598,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/llm_router.py
 components:
   schemas:
@@ -502,6 +647,96 @@ components:
           type: string
         link:
           type: string
+    LlmListItem:
+      type: object
+      required:
+      - model_id
+      - model_name
+      - model_series
+      - model
+      - model_type
+      - model_config
+      - create_time
+      - update_time
+      properties:
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model_series:
+          type: string
+        model:
+          type: string
+        model_type:
+          type: string
+        max_model_len:
+          type:
+          - integer
+          - 'null'
+        model_parameters:
+          type:
+          - integer
+          - 'null'
+        model_config:
+          type: object
+          additionalProperties: true
+          description: Connection settings of the model. `api_key` is masked.
+        quota:
+          type:
+          - integer
+          - boolean
+          description: 'Whether a quota limits the model: `0`/`1` for administrators, a boolean for other
+            users.'
+        default:
+          type: boolean
+          description: Whether the model is the system default. Returned to administrators only.
+        billing_type:
+          type:
+          - integer
+          - 'null'
+          description: '`0` unified billing, `1` separate input and output billing.'
+        input_tokens:
+          type:
+          - integer
+          - 'null'
+          description: Input token quota of the caller. `null` for administrators, who see all models without
+            a quota.
+        input_tokens_used:
+          type:
+          - integer
+          - 'null'
+        input_tokens_remain:
+          type:
+          - integer
+          - 'null'
+        output_tokens:
+          type:
+          - integer
+          - 'null'
+        output_tokens_used:
+          type:
+          - integer
+          - 'null'
+        output_tokens_remain:
+          type:
+          - integer
+          - 'null'
+        create_by:
+          type:
+          - string
+          - 'null'
+          description: User name.
+        update_by:
+          type:
+          - string
+          - 'null'
+          description: User name.
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
   securitySchemes:
     BearerAuth:
       type: http

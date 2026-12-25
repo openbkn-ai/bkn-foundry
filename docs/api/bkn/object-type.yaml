@@ -1562,6 +1562,10 @@ paths:
                     description: Total count when available. A known zero is returned as 0. Omitted when unrequested or unavailable.
                     type: integer
                     format: int64
+                  search_after:
+                    description: Cursor of the next page. Pass it as the `search_after` query parameter. Absent when the data source returns none.
+                    type: array
+                    items: {}
         '400':
           description: |
             Invalid request parameters or a resource query rejected by Vega with a known validation error.
@@ -2243,6 +2247,11 @@ components:
         display_key:
           description: Display property of the object
           type: string
+        incremental_key:
+          description: >-
+            Name of the data property used for incremental synchronization. It must be one of data_properties and
+            have the type integer, datetime or timestamp. Empty is none.
+          type: string
     UpdateObjectType:
       description: Update an object type
       required:
@@ -2319,6 +2328,11 @@ components:
             type: string
         display_key:
           description: Display property of the object
+          type: string
+        incremental_key:
+          description: >-
+            Name of the data property used for incremental synchronization. It must be one of data_properties and
+            have the type integer, datetime or timestamp. Empty is none.
           type: string
     ViewField:
       description: View field information
@@ -2778,6 +2792,20 @@ components:
           type: string
         value:
           description: Parameter value. When value_from is property, provide the object type data property name; when it is const, the constant (required, not null); when it is input, omit this field.
+        operation:
+          description: Operator kept with the parameter. A Cypher statement does not use it.
+          type: string
+        if_system_generate:
+          description: Whether the system generates the value. Kept with the definition.
+          type: boolean
+        comment:
+          description: Parameter description
+          type: string
+        required:
+          description: Kept with the definition. An input without a default must be given whatever this says. Omitted when false.
+          type: boolean
+        default:
+          description: Value used when value_from is input and the caller gives none.
     Parameter:
       allOf:
         - $ref: "#/components/schemas/Parameter4Operator"

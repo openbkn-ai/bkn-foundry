@@ -408,6 +408,7 @@ paths:
                                 schema: {type: [object, boolean]}
                                 result_rows: {type: string}
                                 result_total: {type: string}
+                                headers: {type: object, additionalProperties: true}
                   api_preview:
                     description: API 预览观察结果及下一步操作。
                     type: object
@@ -904,13 +905,6 @@ components:
             全文与向量查询统一按这份 Schema 校验，不再使用源字段开关。
             投影不写回存储。原生 Index 使用自身 Schema；索引不可用或强制走源端时使用源 Schema。
             其他类型、算子、已发布特征范围和查询通道限制继续生效。
-        api_name:
-          description: |
-            只读。字段的英文短名（snake_case，`^[a-z][a-z0-9_]{0,39}$`），可作机器标识；
-            由语义理解任务生成，只写一次，已有值之后不再覆盖。Resource 创建/更新请求
-            不采纳该只读字段；discover 刷新不以外部请求值改写。尚未生成时不返回该字段。
-          type: string
-          readOnly: true
         display_name:
           description: |
             显示名。Dataset 创建或更新时去除首尾空白后校验并保存；省略或去空白后为空时
@@ -1048,13 +1042,6 @@ components:
         catalog_id:
           description: 所属 catalog ID
           type: string
-        api_name:
-          description: |
-            只读。资源的英文短名（snake_case，`^[a-z][a-z0-9_]{0,39}$`），可作机器标识；
-            由语义理解任务生成，只写一次：库里已有值时更新不会覆盖，请求里传入的值
-            不会被采纳。尚未生成时不返回该字段。
-          type: string
-          readOnly: true
         name:
           description: 资源名称，必填，最大长度 255
           type: string

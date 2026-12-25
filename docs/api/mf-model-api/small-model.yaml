@@ -3,7 +3,7 @@ info:
   title: 模型调用 · 向量化与重排 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /small-model/reranker:
     post:
@@ -22,7 +22,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/RerankerResponse'
         '400':
           description: Invalid request, including a registered model type mismatch (Model Factory error envelope).
           content:
@@ -79,7 +80,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/EmbeddingResponse'
         '400':
           description: Invalid request, including a registered model type mismatch (Model Factory error envelope).
           content:
@@ -140,7 +142,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/EmbeddingResponse'
         '400':
           description: Invalid request, including a registered model type mismatch (Model Factory error envelope).
           content:
@@ -277,6 +280,81 @@ components:
           type: string
         link:
           type: string
+    EmbeddingResponse:
+      type: object
+      additionalProperties: true
+      required:
+      - object
+      - model
+      - data
+      - usage
+      properties:
+        object:
+          type: string
+        model:
+          type: string
+        data:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            required:
+            - embedding
+            properties:
+              object:
+                type: string
+              index:
+                type: integer
+              embedding:
+                type: array
+                items:
+                  type: number
+        usage:
+          type: object
+          additionalProperties: true
+          properties:
+            prompt_tokens:
+              type: integer
+            total_tokens:
+              type: integer
+      description: OpenAI-compatible embedding result. Built by the model provider or the adapter code; the
+        gateway passes extra fields through.
+    RerankerResponse:
+      type: object
+      additionalProperties: true
+      required:
+      - results
+      properties:
+        object:
+          type: string
+        model:
+          type: string
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            required:
+            - relevance_score
+            properties:
+              index:
+                type: integer
+                description: Position of the document in the request.
+              relevance_score:
+                type: number
+              document:
+                type: object
+                additionalProperties: true
+        usage:
+          type: object
+          additionalProperties: true
+          properties:
+            prompt_tokens:
+              type: integer
+            total_tokens:
+              type: integer
+      description: Rerank result. Built by the model provider or the adapter code; the gateway passes extra
+        fields through.
   securitySchemes:
     BearerAuth:
       type: http
