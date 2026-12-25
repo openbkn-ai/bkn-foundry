@@ -62,4 +62,7 @@ type OntologyManagerAccess interface {
 	// sources instead of the local index. It does no authorization of its own: callers ask
 	// for a query they have already authorized. A missing network reads as false.
 	MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error)
+	// GetAccountNames fills in the display names of accounts that carry an ID and a type. An
+	// account the directory does not know keeps the name it came with.
+	GetAccountNames(ctx context.Context, accounts []*AccountInfo) error
 }
