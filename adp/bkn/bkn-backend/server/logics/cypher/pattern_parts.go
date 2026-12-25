@@ -40,7 +40,8 @@ func patternComponents(plan *Plan) []int {
 		}
 	}
 	for _, term := range conjuncts(plan.Where) {
-		if node, ok := term.(PlanColumnComparison); ok && node.Operator == "=" && node.LeftTable != node.RightTable {
+		if node, ok := term.(PlanColumnComparison); ok && node.Operator == "=" && node.LeftTable != node.RightTable &&
+			node.LeftTable != carriedTable && node.RightTable != carriedTable {
 			parent[find(node.LeftTable)] = find(node.RightTable)
 		}
 	}
@@ -66,30 +67,18 @@ func carriedTables(plan *Plan) []int {
 		tables = append(tables, key.Table)
 	}
 	for _, term := range conjuncts(plan.Where) {
-		comparison, ok := term.(PlanExpressionComparison)
+		comparison, ok := term.(PlanColumnComparison)
 		if !ok || comparison.Operator != "=" {
 			continue
 		}
-		column, isColumn := comparison.Left.(PlanValueColumn)
-		if _, isCarried := comparison.Right.(PlanCarriedValue); isColumn && isCarried {
-			tables = append(tables, column.Table)
+		switch carriedTable {
+		case comparison.LeftTable:
+			tables = append(tables, comparison.RightTable)
+		case comparison.RightTable:
+			tables = append(tables, comparison.LeftTable)
 		}
 	}
-	return tables
-}
-
-// readsCarried reports whether a condition compares with a carried value.
-func readsCarried(predicate PlanPredicate) bool {
-	switch node := predicate.(type) {
-	case PlanExpressionComparison:
-		return len(ungroupedCarried(node.Left))+len(ungroupedCarried(node.Right)) > 0
-	case PlanNegation:
-		return readsCarried(node.Operand)
-	case PlanLogical:
-		return slices.ContainsFunc(node.Operands, readsCarried)
-	default:
-		return false
-	}
+	return slices.DeleteFunc(tables, func(table int) bool { return table == carriedTable })
 }
 
 // singleRow says a stage gives one row whatever it reads: it aggregates and
@@ -138,12 +127,15 @@ func unnarrowedParts(plan *Plan) int {
 		}
 	}
 	for _, term := range conjuncts(plan.Where) {
-		if !bounded && readsCarried(term) {
-			// It pairs the nodes with the stage's rows rather than choosing
-			// among the nodes.
-			continue
-		}
 		tables := predicateTables(term)
+		if at := slices.Index(tables, carriedTable); at >= 0 {
+			if !bounded {
+				// It pairs the nodes with the stage's rows rather than
+				// choosing among the nodes.
+				continue
+			}
+			tables = slices.Delete(tables, at, at+1)
+		}
 		if len(tables) == 0 {
 			continue
 		}
@@ -174,10 +166,11 @@ func unnarrowedParts(plan *Plan) int {
 }
 
 // stageNarrowed says an earlier stage yields fewer rows than its tables
-// hold: every part of its pattern is narrowed, or its groups must meet a
-// condition.
+// hold: every part of its pattern is narrowed, its rows are limited, or its
+// groups -- or the rows of the stage it reads -- must meet a condition.
 func stageNarrowed(stage *Plan) bool {
-	return stage != nil && (unnarrowedParts(stage) == 0 || stage.Having != nil)
+	return stage != nil && (unnarrowedParts(stage) == 0 || stage.Limit != nil || stage.Having != nil ||
+		(len(stage.Tables) == 0 && stage.Where != nil))
 }
 
 // crossProduct reports a plan, or a stage it reads first, whose pattern has

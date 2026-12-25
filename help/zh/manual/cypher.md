@@ -144,6 +144,7 @@ ORDER BY goals, team LIMIT 5
 | 日期 | `o.placed_at >= date('2026-08-13')`（属性为日期或时间类型时） |
 | 算术 | `o.amount * o.rate > $floor` |
 | 日期运算 | `o.delivered_at > o.placed_at + duration({days: 30})` |
+| 日期的年、月、日 | `o.placed_at.year = 2026 AND o.placed_at.month <= 6` |
 
 说明：
 
@@ -155,8 +156,10 @@ ORDER BY goals, team LIMIT 5
 - **日期运算**：`date + duration({days: 30})`、`date - duration({weeks: 1, hours: 12})`（单位 weeks、days、hours、minutes、seconds，数量是整数常量或数值参数）和 `duration.inDays(a, b).days`（整数，b 较晚时为正，不足一天的部分舍去，可用在任何能写数字的地方，包括 avg(...)）；`date()`、`datetime()` 不带参数时取查询开始的时刻，按平台时区；月和年会被拒绝：请换算成天。
   - 日期指日期、日期时间、时间戳属性，`date('...')` 常量，`date($p)`，`date()` 或另一个移动结果；日期为 null 时结果为 null。移动的结果与日期操作数同类，日期加小时、分钟或秒得到日期时间。运算里的日期常量不能带小数秒。
   - 可用在 RETURN、ORDER BY 和比较的两侧（`o.delivered_at > o.placed_at + duration({days: 30})`）；`duration.inDays(a, b).days` 还可以放进聚合，如 `avg(duration.inDays(o.placed_at, o.delivered_at).days)`。走内存执行时在读数据之后计算，读取上限不变；超过上限时与以前一样改走 SQL。
+  - 移动后的日期可以取 `min`、`max`、`count`，也可以在 WITH 里命名再比较；不能放进 CASE、`coalesce`、`toString`，也不能取它的年、月、日，请让它单独成为一列。结果超出公元 1 至 9999 年时为 null。
   - `date()`、`datetime()` 不带参数时是平台时区的墙上时间（`TZ` 设置，未设置时为 UTC），一次查询只取一次。`localdatetime()` 不带参数会被拒绝，请写 `datetime()`。
   - 被拒绝并给出提示的写法：日期加裸数字（写 `o.placed_at + duration({days: 30})`）、`duration({months: 1})` 与年（请换算成天）、带小数的数量（写 `{days: 1, hours: 12}`）、`duration.inDays` 的参数不是日期、不带 `.days` 就返回 `duration(...)` 或 `duration.inDays(...)`（duration 只用于日期运算）。
+- **年、月、日**：日期属性后面写 `.year`、`.month`、`.day` 得到整数，可用在任何能写数字的地方，也能用来分组，例如 `RETURN o.placed_at.year AS y, o.placed_at.month AS m, count(*) AS n ORDER BY y, m`。`max(o.placed_at).year`、`date().year - 1`、`date($p).year` 和 WITH 里命名的日期也可以这样写。日期为 null 时结果为 null，判空请写日期本身（`o.placed_at IS NULL`）。`IN` 的列表要逐个写出值（`IN [2025, 2026]` 或 `IN [$a, $b]`），不能用 `IN $list`。没有 `year()`、`month()` 这类函数，也没有季度、周、小时等其他部分。
 - 模型里一个是字符串、一个是数字的两个属性不能互相比较。
 - 不支持 `XOR`。
 
@@ -195,7 +198,7 @@ RETURN CASE g.own_goal WHEN '1' THEN 'own' ELSE 'normal' END AS kind,
 - 各分支（或各参数）必须都是数字，或者都不是数字；null 字面量两种都可以搭配。分支结果不能是布尔值（包括布尔类型的属性），要返回条件就直接返回条件本身。
 - 用在比较里时，另一侧要和结果同类：字符串结果和字符串字面量、参数或字符串属性比较，如 `coalesce(c.nickname, c.name) = $name`；数字结果和数字比较。字符串和数字互相比较会被拒绝，因为 MySQL 会把字符串转成数字再比，结果和 Cypher 不同。
 - 结果是字符串的 CASE 不能参与算术，也不能用 `sum`、`avg` 聚合。
-- 分支条件里不能直接写聚合（`CASE WHEN count(*) > 10`）。先用 WITH 给聚合命名，再在 CASE 里使用这个名字：
+- 在 RETURN 和 WITH 里，分支条件可以直接写聚合，如 `CASE WHEN count(*) > 200 THEN 'top' ELSE 'rest' END AS tier`。在 WHERE、ORDER BY 和聚合的参数里不行：先用 WITH 给聚合命名，再使用这个名字：
 
 ```cypher
 MATCH (g:goals)-[:rel_goals_team]->(t:teams)
@@ -270,7 +273,7 @@ RETURN t.team_name AS team, n ORDER BY n DESC
 - WITH 里的值要用 `AS` 命名。节点可以直接传下去（`WITH t`），按对象的主键分组，所以同名的两个对象不会被合并。传下去的节点可以在 RETURN 里直接返回，例如 `WITH p, t, count(g) AS n WHERE n > 1 RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, n`（见「虚拟边与证据」）。
 - WITH 的 WHERE 里，只涉及分组键的条件在分组之前过滤，涉及聚合的条件对每个分组判断。
 - `min`、`max` 的结果与原属性同类型，日期或字符串的 `min`、`max` 也能比较，日期按时间先后比较：`WITH o, max(s.ship_date) AS last WHERE last > o.due_date`。`sum`、`avg` 只能用于数字。
-- **可以连写多个 WITH 接力计算**。只有第一个 WITH 能聚合，后面的 WITH 用前面的名字算新值，并各自加条件：
+- **可以连写多个 WITH 接力计算**。后面的 WITH 用前面的名字算新值，也可以再聚合一次，并各自加条件：
 
 ```cypher
 MATCH (p:产品 {material_number: '382-000005'})-[:产品关联产品bom]->(b:产品BOM)
@@ -282,8 +285,18 @@ WHERE shortage < 0
 RETURN code, required, shortage ORDER BY shortage
 ```
 
-- **收集再计数**：第一个 WITH 里的 `collect([DISTINCT] x.p) AS s` 只能通过 `size(s)` 读取，即收集到的个数（跳过 null）。
-- **对分组再统计**：聚合的 WITH 之后，RETURN 可以只写聚合（`count(*)`，或对 WITH 里某个名字求 `count`、`sum`、`avg`、`min`、`max`），对各个分组再统计一次，结果只有一行，因此不能写 DISTINCT 和 ORDER BY：
+- **收集再计数**：WITH 里的 `collect([DISTINCT] x.p) AS s` 只能通过 `size(s)` 读取，即收集到的个数（跳过 null）。
+- **对分组再统计**：聚合的 WITH 之后，RETURN 或下一个 WITH 可以对前面算出的值再聚合一次。其余返回的列就是第二层的分组键；只写聚合时结果是一行。例如先算每个球员的进球数，再算每支球队的人均进球数：
+
+```cypher
+MATCH (p:players)<-[:rel_goals_player]-(g:goals)-[:rel_goals_team]->(t:teams)
+WITH t.team_name AS team, p, count(g) AS n
+RETURN team, count(*) AS scorers, round(avg(n), 2) AS mean, sum(CASE WHEN n >= 10 THEN 1 ELSE 0 END) AS top_scorers
+ORDER BY mean DESC LIMIT 5
+```
+
+- 第二层只能用前一段 WITH 命名的值和传下来节点的属性；此时不能返回整个节点，请返回它的属性。
+
 
 ```cypher
 WITH ['382-000005', 'P61-000351', 'U00-000151'] AS products
@@ -293,6 +306,9 @@ WITH m.material_code AS code, collect(DISTINCT p.material_number) AS used_by
 WHERE size(used_by) = 3
 RETURN count(*) AS common_materials
 ```
+
+- **只留前几名再往下算**：WITH 可以写 `ORDER BY … LIMIT n`（可带 SKIP），后面的 WHERE、聚合和 MATCH 只看留下的行，例如 `WITH t, count(*) AS n ORDER BY n DESC LIMIT 3 RETURN sum(n) AS total`。
+- `WITH DISTINCT a.x AS x, b.y AS y` 把相同的组合去重后再往下传。
 
 ### 2. 按上一段的值过滤（半连接）
 
@@ -310,7 +326,6 @@ RETURN count(*) AS teams_with_own_goal
 - 第二段的每一行只要值在第一段里就保留**一次**，不会因为第一段有重复值而重复。
 - 这个 WITH 只能有一项。不写 DISTINCT 时，RETURN 必须写 DISTINCT 且不能聚合。
 - `v` 只能用在 `=` 里，`s` 只能用在 `IN` 里，而且要作为 WHERE 顶层的一个独立条件，不能放在 OR 或 NOT 下面。`v` 也可以写在内联属性里：`{q: v}`。
-- 第二段之后不能再接 WITH。
 
 ### 3. 比较两个收集的列表
 
@@ -346,11 +361,12 @@ ORDER BY total DESC, name, team
 
 - 下一段 MATCH 里，传下来的节点可以不写标签（`(p)`），按主键和上一段对应起来。WITH 传下来的每一行都会和下一段匹配到的行连接，下一段没匹配到的节点不出现在结果里。
 - WITH 里命名的值（如 `total`）可以在 RETURN 和 ORDER BY 里使用和计算，例如 `count(g2) * 1.0 / total AS share`。查询含聚合时，在表达式或 ORDER BY 里用到它，都要把它也作为单独一列返回（`RETURN …, total, count(g2) * 1.0 / total AS share`），这样它才是分组键。
-- 下一段 MATCH 的 WHERE 里可以拿属性和这些值比较，如 `g2.minute_regulation > total`，也可以放在 OR、NOT 下面。值要单独写在比较的一侧，不能参与算术，也不能写 `IN total`；要用算出来的值，先在 WITH 里算好再传。只涉及这些值本身的条件写在 WITH 自己的 WHERE 里。
-- 传下来的每个节点都必须在下一段 MATCH 里用到；节点不能改名（`WITH p AS q`），也不能和 `collect` 列表一起传。
+- 下一段 MATCH 的 WHERE 里可以拿属性和这些值比较，如 `g2.minute_regulation > total`，也可以放在 OR、NOT 下面。值要单独写在比较的一侧，不能参与算术，也不能写 `IN total`；要用算出来的值，先在 WITH 里算好再传，例如取最近 7 天写 `WITH max(o.placed_at) - duration({days: 7}) AS since MATCH (o2:Order) WHERE o2.placed_at >= since`。只涉及这些值本身的条件写在 WITH 自己的 WHERE 里。
+- 传下来的每个节点都必须在下一段 MATCH 里用到，不能和 `collect` 列表一起传。节点可以改名（`WITH p AS q`），之后只能用新名字。
 - 下一段可以是 OPTIONAL MATCH，没匹配到的节点也保留。传下来的节点如果本身来自 OPTIONAL MATCH（可能为 null），后面不能再接 OPTIONAL MATCH。
-- 第二段 MATCH 之后不能再接 WITH；传节点的 WITH 不能写 DISTINCT、ORDER BY、SKIP 或 LIMIT。
-- WITH 不聚合时（`WITH p`），每个节点按第一段匹配到的行数重复传下去，下一段的计数会跟着成倍增加；要每个节点只传一次，就在 WITH 里聚合，例如 `WITH p, count(*) AS n`。
+- 第二段 MATCH 之后可以再接 WITH 和 MATCH，一段一段往下算。
+- 只让前几名进入下一段，写 `WITH p, count(g) AS total ORDER BY total DESC LIMIT 10 MATCH (p)…`。单独的 ORDER BY 不改变下一段的结果，会被拒绝，排序请写在 RETURN。
+- WITH 不聚合时（`WITH p`），每个节点按第一段匹配到的行数重复传下去，下一段的计数会跟着成倍增加；要每个节点只传一次，写 `WITH DISTINCT p`，或者在 WITH 里聚合，例如 `WITH p, count(*) AS n`。
 - RETURN 可以返回下一段的节点和传下来的节点，画成带数值的虚拟边：`RETURN p AS source, 'SCORED_FOR' AS relationType, t AS target, count(g2) AS n, total`。
 
 WITH 也可以只传值、不传节点，例如和总体平均比较：
@@ -373,12 +389,11 @@ RETURN o2.order_no AS order_no, o2.amount AS amount, mean
 
 ### WITH 仍不支持的写法
 
-- 第二个 WITH 之后再写 MATCH；
-- 第二段 MATCH 之后再接 WITH（比较两个列表除外）；
-- `WITH DISTINCT`（半连接除外）、`WITH *`；
-- WITH 上的 ORDER BY、SKIP、LIMIT；
-- 只传值的 WITH 之后，或第二个 WITH 之后，直接写 OPTIONAL MATCH；
-- 第一个之后的 WITH 再聚合。
+- `WITH *`；
+- WITH 上只有 SKIP、没有 LIMIT；后面接 MATCH 时，只有 ORDER BY、没有 LIMIT；
+- 没有把节点传下去的 WITH 之后，直接写 OPTIONAL MATCH；
+- 聚合里再套聚合（`sum(count(*))`）：先用 WITH 给里面的聚合命名；
+- 返回 WITH 收集的列表本身，或把它和其他值一起传给下一段 MATCH。
 
 ---
 
@@ -456,9 +471,10 @@ RETURN h AS source, '主场结果' AS relationType,
 | WHERE 条件（比较、IN、字符串匹配、IS NULL、算术） | 支持 |
 | RETURN 属性、聚合（count、sum、avg、min、max）、ORDER BY / SKIP / LIMIT | 支持 |
 | WITH 先聚合再过滤、按上一段的值过滤（半连接） | 支持 |
+| 日期运算和 `.year`、`.month`、`.day` | 支持 |
 | `toUpper`、`toLower`、`toString`，用在字符串属性上（`toString` 也可用在整数上） | 支持 |
 | CASE、coalesce、round 等其他标量函数 | 不支持 |
-| 对分组再统计、比较两个列表、把节点或多个值传给下一个 MATCH | 不支持 |
+| 对分组再统计、对 WITH 的 LIMIT 留下的行继续计算、比较两个列表、把节点或多个值传给下一个 MATCH | 不支持 |
 | 返回节点、关系和虚拟边 | 支持，和 SQL 数据源上一样画图 |
 | `collect` | 不支持 |
 
@@ -497,9 +513,9 @@ RETURN sum(i.amount) AS total
 | 变长路径 `[:R*1..3]`、路径变量 `p = ...` | 按跳数分别写成固定长度的路径 |
 | `UNWIND`、下标 `xs[0]`；列表推导式 `[x IN … WHERE …]` 只能用在比较两个列表的 `size(...)` 里 | 数两个列表的共有元素用 `size([x IN a WHERE x IN b])`；列出共有的值，在一个 MATCH 里共享节点 |
 | 日期函数（含日期运算里的 `duration`）、`coalesce()`、`round()` 等标量函数、`size()`（只用于 WITH 收集的列表）和聚合以外的函数调用，如 `sqrt()`、`trim()`、`substring()` | 暂不支持 |
+| `year(o.placed_at)`、`month(…)`，套在属性上的 `date(o.placed_at)` | 写 `o.placed_at.year`、`o.placed_at.month`；按某一天过滤写 `o.placed_at >= date('2026-08-13') AND o.placed_at < date('2026-08-14')` |
 | `XOR`、乘方 `^` | 用 AND / OR / NOT 改写；乘方展开为乘法 |
 | 关系属性 `r.x` | 关系没有自己的属性；读两端节点的属性 |
-| 第二个 WITH 之后再 MATCH | 让两条路径在一个 MATCH 里共享节点 |
 | `CREATE`、`MERGE`、`SET`、`DELETE`、`REMOVE`、`CALL` | 只读接口，不支持写操作和过程调用 |
 
 ---

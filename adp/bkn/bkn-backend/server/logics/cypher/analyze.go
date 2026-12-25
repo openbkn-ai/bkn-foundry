@@ -112,7 +112,7 @@ func analyzeSingle(single parsing.IOC_SingleQueryContext) (*Query, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := analyzeProjectionBody(query, returning.OC_ProjectionBody(), nil, nil); err != nil {
+	if err := analyzeProjectionBody(query, returning.OC_ProjectionBody(), nil); err != nil {
 		return nil, err
 	}
 	return query, nil
@@ -708,12 +708,11 @@ func analyzeRelationship(ctx parsing.IOC_RelationshipPatternContext) (*EdgeRef, 
 	return edge, nil
 }
 
-// analyzeProjectionBody reads RETURN. names maps a name an earlier WITH
-// introduced to the property it was found equal to, so that RETURN may use it;
-// carried names the values a carried stage named, which RETURN and ORDER BY
-// may use; see analyzeCarried.
-func analyzeProjectionBody(query *Query, ctx parsing.IOC_ProjectionBodyContext, names map[string]PropertyRef,
-	carried map[string]bool) error {
+// analyzeProjectionBody reads RETURN after a MATCH. passed is the scope there
+// when an earlier WITH passed values on, which RETURN and ORDER BY may use
+// beside the pattern.
+func analyzeProjectionBody(query *Query, ctx parsing.IOC_ProjectionBodyContext, passed *withScope) error {
+	values := passed.valueNames()
 	query.Distinct = ctx.DISTINCT() != nil
 
 	items := ctx.OC_ProjectionItems()
@@ -723,20 +722,17 @@ func analyzeProjectionBody(query *Query, ctx parsing.IOC_ProjectionBodyContext, 
 		return unsupportedf(items, "RETURN *", "list the properties to return")
 	}
 	for _, item := range items.AllOC_ProjectionItem() {
-		projection, _, err := carriedProjection(item.OC_Expression(), carried)
+		read := analyzeProjection
+		if mentionsAny(item.OC_Expression(), values) {
+			read = passed.returned
+		} else if testsAggregate(item.OC_Expression()) {
+			// Only what reads a WITH's groups reads an aggregate in a
+			// condition, and RETURN groups the same way.
+			read = matchedScope(query, nil).returned
+		}
+		projection, err := read(item.OC_Expression())
 		if err != nil {
 			return err
-		}
-		if name, ok := bareVariable(item.OC_Expression()); ok && names != nil && projection == nil {
-			if property, known := names[name]; known {
-				projection = &Projection{Property: &property, Alias: name, Pos: positionOf(item)}
-			}
-		}
-		if projection == nil {
-			var err error
-			if projection, err = analyzeProjection(item.OC_Expression()); err != nil {
-				return err
-			}
 		}
 		if variable := item.OC_Variable(); variable != nil {
 			alias, err := namedIdentifier(variable, "column name")
@@ -750,33 +746,19 @@ func analyzeProjectionBody(query *Query, ctx parsing.IOC_ProjectionBodyContext, 
 
 	if order := ctx.OC_Order(); order != nil {
 		for _, item := range order.AllOC_SortItem() {
-			key, _, err := carriedSortKey(item.OC_Expression(), carried, query)
+			read := analyzeSortKey
+			if mentionsAny(item.OC_Expression(), values) {
+				read = func(ctx parsing.IOC_ExpressionContext) (*SortKey, error) { return passed.sortKey(ctx, query) }
+			}
+			key, err := read(item.OC_Expression())
 			if err != nil {
 				return err
-			}
-			if key == nil {
-				if key, err = analyzeSortKey(item.OC_Expression()); err != nil {
-					return err
-				}
-			}
-			if property, known := names[key.Alias]; known && !returnsAlias(query, key.Alias) {
-				key = &SortKey{Property: &property, Pos: key.Pos}
 			}
 			key.Descending = item.DESCENDING() != nil || item.DESC() != nil
 			query.OrderBy = append(query.OrderBy, *key)
 		}
 	}
-	if skip := ctx.OC_Skip(); skip != nil {
-		if err := analyzeRowCount(skip.OC_Expression(), "SKIP", &query.Skip, &query.SkipParameter); err != nil {
-			return err
-		}
-	}
-	if limit := ctx.OC_Limit(); limit != nil {
-		if err := analyzeRowCount(limit.OC_Expression(), "LIMIT", &query.Limit, &query.LimitParameter); err != nil {
-			return err
-		}
-	}
-	return nil
+	return analyzeRowWindow(query, ctx)
 }
 
 // analyzeRowCount reads SKIP and LIMIT: a non-negative integer, or a parameter
@@ -992,6 +974,26 @@ func analyzeAggregate(ctx parsing.IOC_ExpressionContext) (*Aggregate, bool, erro
 // is the usual way to total a line, and it is still one aggregate over one
 // value per row.
 func analyzeAggregateAtom(atom parsing.IOC_AtomContext) (*Aggregate, bool, error) {
+	return readAggregateAtom(atom, func(ctx parsing.IOC_ExpressionContext) (string, Expression, error) {
+		if computed(ctx) {
+			value, err := analyzeExpression(ctx)
+			return "", value, err
+		}
+		if variable, ok := bareVariable(ctx); ok {
+			return variable, nil, nil
+		}
+		property, err := analyzePropertyRef(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		return "", *property, nil
+	})
+}
+
+// readAggregateAtom reads an aggregate, leaving what it is over to argument: a
+// node or relationship, by its variable, or a value.
+func readAggregateAtom(atom parsing.IOC_AtomContext,
+	argument func(parsing.IOC_ExpressionContext) (string, Expression, error)) (*Aggregate, bool, error) {
 	// count(*) is its own shape in the grammar rather than a function call.
 	if count := atom.COUNT(); count != nil {
 		return &Aggregate{Function: "COUNT", Name: count.GetText(), Pos: positionOf(atom)}, true, nil
@@ -1019,32 +1021,11 @@ func analyzeAggregateAtom(atom parsing.IOC_AtomContext) (*Aggregate, bool, error
 		Distinct: invocation.DISTINCT() != nil,
 		Pos:      positionOf(invocation),
 	}
-	if computed(arguments[0]) {
-		argument, err := analyzeExpression(arguments[0])
-		if err != nil {
-			return nil, false, err
-		}
-		switch value := argument.(type) {
-		case PropertyRef:
-			aggregate.Property = &value
-			return aggregate, true, nil
-		case Arithmetic, Negative, CaseValue, Coalesce, ScalarFunction, DateShift, DateDiffDays:
-		default:
-			return nil, false, unsupportedf(arguments[0], "an expression here",
-				"only variable.property references are supported")
-		}
-		if containsAggregate(argument) {
-			return nil, false, unsupportedf(arguments[0], "an aggregate inside an aggregate",
-				"aggregate a property or a value computed from properties")
-		}
-		if len(expressionProperties(argument)) == 0 {
-			return nil, false, unsupportedf(arguments[0], "an aggregate over a constant",
-				"aggregate a property or a value computed from properties")
-		}
-		aggregate.Argument, aggregate.ArgumentText = argument, sourceText(arguments[0])
-		return aggregate, true, nil
+	variable, value, err := argument(arguments[0])
+	if err != nil {
+		return nil, false, err
 	}
-	if variable, ok := bareVariable(arguments[0]); ok {
+	if variable != "" {
 		if function != "COUNT" {
 			return nil, false, unsupportedf(arguments[0], name+" over a whole node or relationship",
 				"%s takes a value; aggregate a property of a node, as in %s(%s.property), "+
@@ -1053,11 +1034,19 @@ func analyzeAggregateAtom(atom parsing.IOC_AtomContext) (*Aggregate, bool, error
 		aggregate.Variable = variable
 		return aggregate, true, nil
 	}
-	property, err := analyzePropertyRef(arguments[0])
-	if err != nil {
-		return nil, false, err
+	if property, ok := value.(PropertyRef); ok {
+		aggregate.Property = &property
+		return aggregate, true, nil
 	}
-	aggregate.Property = property
+	if containsAggregate(value) {
+		return nil, false, unsupportedf(arguments[0], "an aggregate inside an aggregate",
+			"aggregate a property or a value computed from properties")
+	}
+	if len(expressionProperties(value)) == 0 {
+		return nil, false, unsupportedf(arguments[0], "an aggregate over a constant",
+			"aggregate a property or a value computed from properties")
+	}
+	aggregate.Argument, aggregate.ArgumentText = value, sourceText(arguments[0])
 	return aggregate, true, nil
 }
 
@@ -1093,8 +1082,10 @@ func computedSum(sum parsing.IOC_AddOrSubtractExpressionContext) bool {
 	if listOperator.GetChildCount() > 1 {
 		return false
 	}
-	atom := listOperator.OC_PropertyOrLabelsExpression().OC_Atom()
-	if atom.OC_ParenthesizedExpression() != nil || caseOrCoalesce(atom) || durationAtom(atom) != "" {
+	term := listOperator.OC_PropertyOrLabelsExpression()
+	atom := term.OC_Atom()
+	if atom.OC_ParenthesizedExpression() != nil || caseOrCoalesce(atom) || durationAtom(atom) != "" ||
+		datePartRead(atom, term.AllOC_PropertyLookup()) != "" {
 		return true
 	}
 	return negates(unaries[0]) && atom.OC_Literal() == nil
@@ -1180,7 +1171,11 @@ func analyzeSum(ctx parsing.IOC_AddOrSubtractExpressionContext) (Expression, err
 // depends on where the expression stands, so the descent below leaves that to
 // its caller. analyzeTerm reads the names of the pattern; after a WITH, the
 // names are what the WITH passed on.
-type termReader func(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext) (Expression, error)
+//
+// lookups are the properties read of the term, less the one that names a part
+// of a date.
+type termReader func(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext,
+	lookups []parsing.IOC_PropertyLookupContext) (Expression, error)
 
 func readSum(ctx parsing.IOC_AddOrSubtractExpressionContext, term termReader) (Expression, error) {
 	products := ctx.AllOC_MultiplyDivideModuloExpression()
@@ -1247,8 +1242,20 @@ func readSignedTerm(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext, term te
 		return nil, unsupported(propertyOrLabels, "label predicates")
 	}
 	atom := propertyOrLabels.OC_Atom()
+	read := func() (Expression, error) {
+		lookups := propertyOrLabels.AllOC_PropertyLookup()
+		part := datePartRead(atom, lookups)
+		if part == "" {
+			return term(propertyOrLabels, atom, lookups)
+		}
+		date, err := term(propertyOrLabels, atom, lookups[:len(lookups)-1])
+		if err != nil {
+			return nil, err
+		}
+		return ScalarFunction{Name: part, Arguments: []Expression{date}, Pos: positionOf(propertyOrLabels)}, nil
+	}
 	if !negates(ctx) {
-		return term(propertyOrLabels, atom)
+		return read()
 	}
 	if atom.OC_Literal() != nil {
 		value, err := analyzeUnaryOperand(ctx)
@@ -1257,7 +1264,7 @@ func readSignedTerm(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext, term te
 		}
 		return *value.literal, nil
 	}
-	operand, err := term(propertyOrLabels, atom)
+	operand, err := read()
 	if err != nil {
 		return nil, err
 	}
@@ -1267,11 +1274,13 @@ func readSignedTerm(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext, term te
 	return Negative{Operand: operand, Pos: positionOf(ctx)}, nil
 }
 
-func analyzeTerm(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext) (Expression, error) {
-	if value, ok, err := analyzeDateAtom(ctx, atom, patternCaseReaders()); ok || err != nil {
+func analyzeTerm(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext,
+	lookups []parsing.IOC_PropertyLookupContext) (Expression, error) {
+
+	if value, ok, err := analyzeDateAtom(ctx, atom, lookups, patternCaseReaders()); ok || err != nil {
 		return value, err
 	}
-	if len(ctx.AllOC_PropertyLookup()) == 0 {
+	if len(lookups) == 0 {
 		if parenthesized := atom.OC_ParenthesizedExpression(); parenthesized != nil {
 			return analyzeExpression(parenthesized.OC_Expression())
 		}
@@ -1286,7 +1295,7 @@ func analyzeTerm(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing
 			return *aggregate, nil
 		}
 	}
-	value, err := analyzeAtomOperand(ctx)
+	value, err := analyzeAtomOperand(ctx, lookups)
 	if err != nil {
 		return nil, err
 	}
@@ -1761,6 +1770,13 @@ func analyzeStringListNullPredicate(ctx parsing.IOC_StringListNullPredicateExpre
 		}
 	}
 
+	if len(ctx.AllOC_ListPredicateExpression())+len(ctx.AllOC_NullPredicateExpression()) == 1 {
+		if part, err := analyzeSum(ctx.OC_AddOrSubtractExpression()); err == nil && isDatePart(part) {
+			predicate, err := analyzeDatePartPredicate(ctx, part)
+			return predicate, operand{}, err
+		}
+	}
+
 	subject, err := analyzeAddOrSubtractOperand(ctx.OC_AddOrSubtractExpression())
 	if err != nil {
 		// A bare name is kept only as one side of a condition, where an
@@ -2161,7 +2177,7 @@ func analyzeUnaryOperand(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext) (o
 		return operand{}, unsupported(propertyOrLabels, "label predicates")
 	}
 
-	value, err := analyzeAtomOperand(propertyOrLabels)
+	value, err := analyzeAtomOperand(propertyOrLabels, propertyOrLabels.AllOC_PropertyLookup())
 	if err != nil {
 		return operand{}, err
 	}
@@ -2189,10 +2205,8 @@ func analyzeUnaryOperand(ctx parsing.IOC_UnaryAddOrSubtractExpressionContext) (o
 	return value, nil
 }
 
-func analyzeAtomOperand(ctx parsing.IOC_PropertyOrLabelsExpressionContext) (operand, error) {
+func analyzeAtomOperand(ctx parsing.IOC_PropertyOrLabelsExpressionContext, lookups []parsing.IOC_PropertyLookupContext) (operand, error) {
 	atom := ctx.OC_Atom()
-	lookups := ctx.AllOC_PropertyLookup()
-
 	switch len(lookups) {
 	case 0:
 		if parameter := atom.OC_Parameter(); parameter != nil {
@@ -2208,9 +2222,11 @@ func analyzeAtomOperand(ctx parsing.IOC_PropertyOrLabelsExpressionContext) (oper
 				return operand{}, err
 			}
 			// A bare variable is a whole node, which cannot be projected or
-			// compared as a value.
+			// compared as a value, or a value an earlier WITH named, which the
+			// next MATCH only compares.
 			return operand{}, unsupportedf(ctx, "referring to a node as a value",
-				"use %s.property", name)
+				"use %s.property; if a WITH before this MATCH named the value %s, compute with it in that WITH, as in "+
+					"WITH max(n.property) * 2 AS top MATCH (m:Label) WHERE m.property > top", name, name)
 		}
 		return analyzeAtomLiteral(atom)
 	case 1:
@@ -2233,13 +2249,17 @@ func analyzeAtomOperand(ctx parsing.IOC_PropertyOrLabelsExpressionContext) (oper
 			Pos:      positionOf(ctx),
 		}}, nil
 	default:
-		return operand{}, unsupported(ctx, "nested property access")
+		return operand{}, unsupportedf(ctx, "nested property access",
+			"only a date has parts to read, as in n.placed_at.year: .year, .month and .day")
 	}
 }
 
 func analyzeAtomLiteral(ctx parsing.IOC_AtomContext) (operand, error) {
 	if invocation := ctx.OC_FunctionInvocation(); invocation != nil {
 		return analyzeTemporal(invocation)
+	}
+	if ctx.COUNT() != nil {
+		return operand{}, aggregateHere(ctx, "count(*)", "count(*)")
 	}
 	literal := ctx.OC_Literal()
 	if literal == nil {
@@ -2291,7 +2311,15 @@ func analyzeAtomLiteral(ctx parsing.IOC_AtomContext) (operand, error) {
 const supportedFunctions = "the aggregates count, sum, avg, min, max and collect, coalesce, " +
 	"round, abs, toUpper, toLower, toString, toInteger and toFloat, " +
 	"date and datetime with no argument, date, datetime and localdatetime over a date string, " +
-	"and duration({...}) and duration.inDays(a, b).days in date arithmetic"
+	"and duration({...}) and duration.inDays(a, b).days in date arithmetic; " +
+	"a date has .year, .month and .day, as in n.placed_at.year"
+
+// aggregateHere refuses an aggregate where rows are not grouped yet.
+func aggregateHere(ctx antlr.ParserRuleContext, name, call string) error {
+	return unsupportedf(ctx, name+" here",
+		"aggregate in a WITH and test the name it gives in that WITH's WHERE, as in "+
+			"WITH o, %s AS v WHERE v > o.property", call)
+}
 
 // unsupportedFunction refuses a call to a function the subset does not have,
 // naming it: in a statement with several calls, "function calls" alone does
@@ -2301,9 +2329,11 @@ func unsupportedFunction(invocation parsing.IOC_FunctionInvocationContext) error
 	if _, aggregate := aggregateFunctions[strings.ToLower(name)]; aggregate {
 		// The function is known; the place is not. Listing it as callable
 		// would leave the author no way to tell what to change.
-		return unsupportedf(invocation, name+"() here",
-			"aggregate in a WITH and test the name it gives in that WITH's WHERE, as in "+
-				"WITH o, %s(...) AS v WHERE v > o.property", name)
+		return aggregateHere(invocation, name+"()", name+"(...)")
+	}
+	if strings.EqualFold(name, "collect") {
+		return unsupportedf(invocation, "collect() here",
+			"collect in a RETURN that follows MATCH; in a WITH, collect(n.property) AS list gives only its size, as in size(list)")
 	}
 	if lower := strings.ToLower(name); isScalarFunction(invocation) || lower == "coalesce" || lower == "duration" {
 		return unsupportedf(invocation, name+"() here",

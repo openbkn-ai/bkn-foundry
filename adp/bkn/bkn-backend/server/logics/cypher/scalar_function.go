@@ -13,9 +13,9 @@ import (
 )
 
 // ScalarFunction is a call to one of the scalar functions a query may make:
-// round, abs, toUpper, toLower, toString, toInteger and toFloat. It is a value
-// like CASE and coalesce, and is written wherever they may be. Name is the
-// function's name in lower case.
+// round, abs, toUpper, toLower, toString, toInteger and toFloat, or a part of a
+// date, as in n.placed_at.year. It is a value like CASE and coalesce, and is
+// written wherever they may be. Name is the function's name in lower case.
 type ScalarFunction struct {
 	Name      string
 	Arguments []Expression
@@ -25,8 +25,8 @@ type ScalarFunction struct {
 func (f ScalarFunction) expressionPosition() Position { return f.Pos }
 
 // PlanScalarFunction is a ScalarFunction once its arguments are planned. The
-// string functions over a string property are evaluated in memory too; any
-// other is generated as SQL only, as CASE and coalesce are.
+// string functions over a string property and the parts of a date are evaluated
+// in memory too; any other is generated as SQL only, as CASE and coalesce are.
 type PlanScalarFunction struct {
 	Name      string
 	Arguments []PlanExpression
@@ -118,6 +118,9 @@ func analyzeStringFunction(sum parsing.IOC_AddOrSubtractExpressionContext) (Expr
 // function over numbers refuses a string and one over strings a number, rather
 // than letting the database convert one into the other as MySQL would.
 func (p *planner) planScalarFunction(node ScalarFunction) (PlanExpression, numberKind, error) {
+	if dateParts[node.Name] != "" {
+		return p.planDatePart(node)
+	}
 	written := scalarFunctions[node.Name].written
 	argument, kind, err := p.planResult(node.Arguments[0])
 	if err != nil {
@@ -223,6 +226,9 @@ func evaluateStringFunction(call PlanScalarFunction, s scope) (any, error) {
 // a float, rounded on the exact value first; toInteger truncates toward zero,
 // while CAST rounds; toFloat makes a double, which 5.7 cannot CAST to.
 func scalarFunctionSQL(name string, arguments []string) string {
+	if function := dateParts[name]; function != "" {
+		return function + "(" + arguments[0] + ")"
+	}
 	switch name {
 	case "round":
 		if len(arguments) == 2 {

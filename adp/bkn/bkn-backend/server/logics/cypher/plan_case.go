@@ -123,9 +123,31 @@ func (p *planner) planResult(value Expression) (PlanExpression, numberKind, erro
 				"parameter %q is a boolean, which CASE and coalesce do not return; return a condition instead", node.Name)
 		}
 		return PlanValueLiteral{Value: literal, InputPointer: parameterInputPointer(node.Name)}, literalKind(literal), nil
+	case Aggregate:
+		// The smallest or largest text is a value like any other here, where
+		// arithmetic takes only numbers.
+		planned, kind, err := p.planAggregateOver(node)
+		if err != nil || kind != kindNotNumber || planned.Function == "COUNT" {
+			return p.planComputedResult(value)
+		}
+		if planned.Argument == nil {
+			if _, declared := p.propertyKind(planned.Table, planned.Property); strings.ToLower(declared) == dtype.DATATYPE_BOOLEAN {
+				return nil, kindUnknown, planErrorf(node.Pos,
+					"%s is boolean, which CASE and coalesce do not return; return a condition instead", node)
+			}
+		}
+		return *planned, kind, nil
 	default:
-		return p.planExpression(value)
+		return p.planComputedResult(value)
 	}
+}
+
+func (p *planner) planComputedResult(value Expression) (PlanExpression, numberKind, error) {
+	planned, kind, err := p.planExpression(value)
+	if err == nil && kind == kindDate {
+		return nil, kindUnknown, errShiftInsideValue(value.expressionPosition())
+	}
+	return planned, kind, err
 }
 
 // resultKind is what a CASE or coalesce gives, from what each of its values
@@ -164,18 +186,22 @@ func resultKind(kinds []numberKind, pos Position, what string) (numberKind, erro
 	}
 }
 
-// caseConditions and caseValues list what a PlanCase or PlanCoalesce reads, for
-// the walkers that look for columns and aggregates inside computed values.
+// caseConditions and caseValues list what a PlanCase, a PlanCoalesce or another
+// value built from conditions and values reads, for the walkers that look for
+// columns and aggregates inside computed values.
 func caseConditions(value PlanExpression) []PlanPredicate {
-	planned, ok := value.(PlanCase)
-	if !ok {
+	switch node := value.(type) {
+	case PlanConditionValue:
+		return []PlanPredicate{node.Predicate}
+	case PlanCase:
+		conditions := make([]PlanPredicate, 0, len(node.Whens))
+		for _, when := range node.Whens {
+			conditions = append(conditions, when.Condition)
+		}
+		return conditions
+	default:
 		return nil
 	}
-	conditions := make([]PlanPredicate, 0, len(planned.Whens))
-	for _, when := range planned.Whens {
-		conditions = append(conditions, when.Condition)
-	}
-	return conditions
 }
 
 func caseValues(value PlanExpression) []PlanExpression {

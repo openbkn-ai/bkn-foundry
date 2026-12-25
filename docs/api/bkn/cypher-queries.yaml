@@ -265,10 +265,11 @@ components:
 
             or, to filter after aggregating, with WITHs after every MATCH:
             MATCH ... [WHERE <condition>]
-            WITH a | a.property AS name | aggregate(...) AS name | collect(a.property) AS list, ... [WHERE <condition over those names>]
-            [WITH name | <value computed from names> AS name, ... [WHERE ...]] ...
-            RETURN name | a.property | <value computed from names> [AS alias], ... [ORDER BY ...] [SKIP n] [LIMIT n]
-              | RETURN count(*) | aggregate([DISTINCT] name) [AS alias], ... [SKIP n] [LIMIT n]
+            WITH [DISTINCT] a | a.property AS name | aggregate(...) AS name | collect(a.property) AS list, ...
+              [ORDER BY ...] [SKIP n] [LIMIT n] [WHERE <condition over those names>]
+            [WITH name | <value computed from names> AS name | aggregate(name) AS name, ... [WHERE ...]] ...
+            RETURN name | a.property | <value computed from names> | aggregate([DISTINCT] name) [AS alias], ...
+              [ORDER BY ...] [SKIP n] [LIMIT n]
 
             or, to filter by the values of an earlier stage (a semi-join):
             MATCH ... [WHERE ...]
@@ -277,8 +278,9 @@ components:
             RETURN ...
 
             or, to pass nodes or values on to the next MATCH:
-            MATCH ... [WHERE ...] WITH [a, ...,] a.property AS name | aggregate(...) AS name, ... [WHERE ...]
+            MATCH ... [WHERE ...] WITH [a, ...,] a.property AS name | aggregate(...) AS name, ... [ORDER BY ... LIMIT n] [WHERE ...]
             [OPTIONAL] MATCH (a)-[...]-(b...) [WHERE <condition on the new MATCH, which may compare b.property with name>]
+            [WITH ... [MATCH ...]] ...
             RETURN a | b | b.property | name | aggregate(...) | <value computed from those> [AS alias], ...
 
             or, to compare two collected lists:
@@ -311,7 +313,12 @@ components:
             platform time zone; months and years are refused: convert to days.
             A date is a date, datetime or timestamp property, a date('...') constant, date($p)
             or date(), and a null date gives null. Date arithmetic is accepted in RETURN, ORDER BY
-            and both sides of a comparison, and the in-days difference also in aggregates. A date
+            and both sides of a comparison, and the in-days difference also in aggregates; a
+            shifted date may go into min, max and count, but not into CASE, coalesce or toString.
+            .year, .month and .day after a date give an integer, usable wherever a number is and
+            to group by: n.d.year, max(n.d).year, date().year - 1. An IN over one writes its
+            values out (IN [2025, 2026]), and a null test is written on the date itself; year()
+            and month() are not functions here. A date
             plus a bare number (write n.d + duration({days: 30})), a fractional amount (write
             {days: 1, hours: 12}), duration.inDays over values that are not dates, and a
             duration or duration.inDays(...) returned without .days (durations are only for date
@@ -340,9 +347,9 @@ components:
             for that, a boolean property included. Compared with something, a string result
             takes a string literal, parameter or property on the other side and a number result
             a number; a string against a number is refused, since MySQL would convert the string.
-            After a WITH a branch's condition may test the names the WITH passed on,
-            including aggregates (CASE WHEN n > 10 THEN ... where n is count(*)); before one,
-            aggregates belong in RETURN, not in a branch's condition. Queries using CASE or
+            In RETURN and WITH a branch's condition may hold an aggregate, as in
+            CASE WHEN count(*) > 10 THEN ..., or test a name a WITH gave one; elsewhere name the
+            aggregate in a WITH first. Queries using CASE or
             coalesce always run on the SQL path.
 
             RETURN can also return a condition, written as in WHERE, as in
@@ -358,13 +365,15 @@ components:
             keys filters rows before grouping, and one on aggregates is tested per group (SQL
             HAVING). A list a WITH collected is read only as size(list), the count of what it
             collected. Further WITHs pass on names and values computed from them, each with its
-            own WHERE; only the first may aggregate. RETURN lists the names, properties of the
-            nodes and values computed from them; after a WITH that does not aggregate, count(*)
-            may follow. After a WITH that aggregates, RETURN may instead aggregate its groups,
-            as in RETURN count(*) AS groups: then it holds only such aggregates and returns one
-            row. Refused: MATCH after a second WITH, a WITH after the second MATCH other than to compare two lists, WITH DISTINCT, WITH *, ORDER BY / SKIP /
-            LIMIT on WITH, OPTIONAL MATCH right after a second WITH or after a WITH that passes on
-            values only, and aggregating in a WITH after the first.
+            own WHERE. RETURN lists the names, properties of the
+            nodes and values computed from them. After a WITH that aggregates, RETURN and later
+            WITHs may aggregate its groups again, grouped by what else they name, as in
+            WITH r, c, sum(x) AS total RETURN r, avg(total) AS mean; with aggregates alone, as in
+            RETURN count(*) AS groups, the result is one row. A WITH may take DISTINCT, and
+            ORDER BY with LIMIT, after which WHERE, aggregates and the next MATCH see only the
+            rows it kept. Refused: WITH *, SKIP without LIMIT on a WITH, ORDER BY without LIMIT on
+            a WITH before MATCH, OPTIONAL MATCH right after a WITH that passes on no node, an
+            aggregate inside an aggregate, and returning a whole node beside aggregates of groups.
 
             Object and relation types can use saved query or composite logical views backed by physical SQL tables in the same Catalog.
             On the SQL execution path, Cypher reads the SQL source without a local index.
@@ -373,8 +382,8 @@ components:
             an HTTP API resource),
             or read from more than one data source, are read through the resource data API and
             joined instead of as one SQL statement. There only the basic forms run: CASE,
-            coalesce, the scalar functions other than toUpper, toLower and toString, totals over groups,
-            comparing two lists, passing nodes or several values on and collect are refused with 400, and
+            coalesce, the scalar functions other than toUpper, toLower and toString, aggregating groups again, going on from
+            the rows a WITH's LIMIT kept, comparing two lists, passing nodes or several values on and collect are refused with 400, and
             a read too large (the error names the object type) or too slow is refused too. Nodes,
             relationships and derived relationships are returned as on a SQL data source,
             and UNION works, each part read on its own. A relation that links its ends
