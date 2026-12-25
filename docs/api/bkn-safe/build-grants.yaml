@@ -26,8 +26,18 @@ paths:
             schema:
               $ref: '#/components/schemas/Create'
       responses:
-        '201': {description: Created a protected service identity and exact manifest}
-        '200': {description: Idempotent replay of the same active scope}
+        '201':
+          description: Created a protected service identity and exact manifest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        '200':
+          description: Idempotent replay of the same active scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
         '400': {description: Invalid or excessive request}
         '403': {description: Delegator is disabled or lacks current query_data}
         '409': {description: Immutable scope conflict or cancelled creation}
@@ -42,7 +52,15 @@ paths:
             schema:
               $ref: '#/components/schemas/Check'
       responses:
-        '200': {description: All requested versions are permitted; returns allowed true}
+        '200':
+          description: All requested versions are permitted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed]
+                properties:
+                  allowed: {type: boolean, enum: [true]}
         '400': {description: Invalid action or excessive scope}
         '403': {description: Wrong identity or scope, revoked grant, or current permission denial}
         '503': {description: Dependency unavailable; never fall back to another identity}
@@ -113,6 +131,17 @@ components:
               minItems: 1
               maxItems: 1000
               items: {$ref: '#/components/schemas/Version'}
+    Grant:
+      type: object
+      required: [id, project_id, build_id, principal_id, revision, status, manifest_hash]
+      properties:
+        id: {type: string}
+        project_id: {type: string}
+        build_id: {type: string}
+        principal_id: {type: string, description: Protected service identity created for this scope}
+        revision: {type: integer, format: int64, minimum: 1}
+        status: {type: string, enum: [active]}
+        manifest_hash: {type: string, description: Hash of the requested file versions}
     Check:
       allOf:
         - {$ref: '#/components/schemas/Scope'}
