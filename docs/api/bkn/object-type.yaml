@@ -153,6 +153,24 @@ paths:
             type: string
             default: main
           in: query
+        - name: kind
+          description: |-
+            Return only object types of this kind. `event` selects event classes, which a module
+            provides; an ordinary object type has no kind. Any other value returns 400.
+          schema:
+            type: string
+            enum:
+              - event
+          in: query
+        - name: exclude_kind
+          description: |-
+            Leave out object types of this kind. `event` leaves out event classes. Any other value
+            returns 400.
+          schema:
+            type: string
+            enum:
+              - event
+          in: query
       responses:
         "200":
           content:
