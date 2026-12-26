@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `/mcp-compact` 的业务工具及其参数改用短说明，因为这些定义随每次模型调用重发。工具列表、参数名、类型、枚举和必填项不变，`/mcp` 的完整说明也不变。短说明放在 `locales/<locale>/compact_descriptions.json`；企业版通过 `mcptool.Instructions.CompactEdits` 补充自己的部分。生成的 SDK 工具包指纹不变。
+- `search_schema` 在大网络上不再因为一个词命中的概念超过一页召回而报错。召回原来只按分数排序，后端没有唯一的末位排序键就无法翻页；现在分数之后再按 id 排序。
 - Agent 可以分部分读取大网络，也不再能反复检索网络结构。
   - `get_kn_detail` 新增 `concept_groups` 与 `object_types`（ID 或名称，同时传时取并集）：返回这些对象类，以及至少一端在其中的全部关系类；配合 `detail_level=compact` 时，`schema_complete: true` 表示所选部分完整。网络里没有的名称列在 `not_found`，一个都对不上时返回 400。个数与字符上限按所选部分计算。
   - 导航壳用 `object_type_names` 给出没有概念组可以带到的对象类名称，没划概念组的网络就是全部对象类；`compact` 的导航壳里概念组只给 `object_type_count`，不列 ID。`notice` 改为引导再调一次 `get_kn_detail`，判断不出该选哪部分时才用 `search_schema`。

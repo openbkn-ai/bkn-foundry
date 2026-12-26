@@ -8,6 +8,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -180,7 +181,7 @@ func bknContextFields(t *testing.T, raw json.RawMessage) []string {
 }
 
 func TestPublishedInputSchema(t *testing.T) {
-	got := publishedInputSchema("t", json.RawMessage(`{"type":"object","properties":{"response_format":{"type":"string"},"kn_id":{"type":"string"},"limit":{"type":"integer","maximum":9007199254740993}},"required":["kn_id","response_format"]}`), compactHiddenInputFields)
+	got := publishedInputSchema("t", json.RawMessage(`{"type":"object","properties":{"response_format":{"type":"string"},"kn_id":{"type":"string"},"limit":{"type":"integer","maximum":9007199254740993}},"required":["kn_id","response_format"]}`), compactHiddenInputFields, nil)
 	properties, required := schemaFields(t, got)
 	if slices.Contains(properties, "response_format") || !slices.Equal(required, []string{"kn_id"}) {
 		t.Fatalf("compact schema = %s", got)
@@ -189,10 +190,10 @@ func TestPublishedInputSchema(t *testing.T) {
 		t.Fatalf("a wide integer bound was rewritten: %s", got)
 	}
 	unchanged := json.RawMessage(`{"type":"object","properties":{"kn_id":{"type":"string"}}}`)
-	if string(publishedInputSchema("t", unchanged, compactHiddenInputFields)) != string(unchanged) {
+	if string(publishedInputSchema("t", unchanged, compactHiddenInputFields, nil)) != string(unchanged) {
 		t.Fatal("a schema without hidden fields should be published byte for byte")
 	}
-	if string(publishedInputSchema("t", json.RawMessage(`{`), compactHiddenInputFields)) != "{" {
+	if string(publishedInputSchema("t", json.RawMessage(`{`), compactHiddenInputFields, nil)) != "{" {
 		t.Fatal("an unreadable schema should be published unchanged")
 	}
 }
@@ -219,4 +220,114 @@ func TestTheModelContextViewIsAppliedOnlyOnPublish(t *testing.T) {
 
 func mustServer(srv *server.MCPServer, _ *toolBuilder) *server.MCPServer {
 	return srv
+}
+
+// definitionSkeleton is a schema without its descriptions: the names, types,
+// enums, bounds and required lists a caller depends on.
+func definitionSkeleton(node any) any {
+	switch node := node.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(node))
+		for key, value := range node {
+			if _, isText := value.(string); isText && key == "description" {
+				continue
+			}
+			out[key] = definitionSkeleton(value)
+		}
+		return out
+	case []any:
+		out := make([]any, len(node))
+		for index, value := range node {
+			out[index] = definitionSkeleton(value)
+		}
+		return out
+	}
+	return node
+}
+
+// The short wording must describe the definition that exists: every edit has
+// to land, both languages have to cover the same paths, and only text changes.
+func TestCompactEditsOnlyShortenTheWording(t *testing.T) {
+	zh, en := loadMCPLocaleBundle("zh-CN").compactDescriptions, loadMCPLocaleBundle("en-US").compactDescriptions
+	if len(zh) != len(en) {
+		t.Fatalf("zh-CN covers %d entries, en-US %d", len(zh), len(en))
+	}
+	sharedUsed := map[string]bool{}
+	for name, edits := range zh {
+		for path := range edits {
+			if _, ok := en[name][path]; !ok {
+				t.Errorf("%s %s: missing in en-US", name, path)
+			}
+		}
+		if len(edits) != len(en[name]) {
+			t.Errorf("%s: zh-CN has %d edits, en-US %d", name, len(edits), len(en[name]))
+		}
+		if name == "*" {
+			continue
+		}
+		if !compactProfile.publishes(name) {
+			t.Errorf("%s has a short definition but the compact profile does not publish it", name)
+			continue
+		}
+		input, _ := loadToolSchemas(name)
+		published := publishedInputSchema(name, input, compactHiddenInputFields, nil)
+		var before map[string]any
+		if err := json.Unmarshal(published, &before); err != nil {
+			t.Fatal(err)
+		}
+		root := map[string]any{"input_schema": before, "description": loadToolMeta(name).Description}
+		for path := range edits {
+			if !hasPath(root, strings.Split(path, ".")) {
+				t.Errorf("%s %s: no such description to shorten", name, path)
+			}
+		}
+		for path := range zh["*"] {
+			sharedUsed[path] = sharedUsed[path] || hasPath(root, strings.Split(path, "."))
+		}
+		for _, locale := range []string{"zh-CN", "en-US"} {
+			var after map[string]any
+			short := publishedInputSchema(name, input, compactHiddenInputFields, compactEdits(locale, name))
+			if err := json.Unmarshal(short, &after); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(definitionSkeleton(before), definitionSkeleton(after)) {
+				t.Errorf("%s %s: the short definition changes more than descriptions", locale, name)
+			}
+		}
+	}
+	for path, used := range sharedUsed {
+		// The version parameters are offered only when versions are covered.
+		if !used && !strings.Contains(path, ".kn_version.") && !strings.Contains(path, ".draft_revision.") {
+			t.Errorf("* %s: no compact tool has it", path)
+		}
+	}
+}
+
+func hasPath(node any, path []string) bool {
+	object, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	value, ok := object[path[0]]
+	if len(path) == 1 {
+		return ok
+	}
+	return ok && hasPath(value, path[1:])
+}
+
+// The definitions are sent again with every model call, so their size is paid
+// once per call. Raise the budget only for text that saves more calls than it
+// costs.
+func TestCompactDefinitionsStayWithinTheirBudget(t *testing.T) {
+	for locale, budget := range map[string]int{"zh-CN": 23500, "en-US": 25500} {
+		size := 0
+		for name, tool := range listedTools(t, compactServer(t, locale)) {
+			if _, lifecycle := lifecycleToolNames[name]; !lifecycle {
+				size += len(tool.Description) + len(tool.InputSchema)
+			}
+		}
+		if size > budget {
+			t.Errorf("%s: the compact definitions take %d bytes, budget %d", locale, size, budget)
+		}
+	}
 }

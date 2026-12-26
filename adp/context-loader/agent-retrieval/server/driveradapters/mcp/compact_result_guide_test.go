@@ -184,7 +184,7 @@ func TestResultGuideSpeaksTheCallersLanguage(t *testing.T) {
 // the compact profile's own argument check and the real handler.
 func TestResultGuideNextCallIsAcceptedAsWritten(t *testing.T) {
 	input, _ := loadToolSchemas(toolKeyQueryObjectInstance)
-	published := compactToolView(mcp.Tool{Name: toolKeyQueryObjectInstance, RawInputSchema: input})
+	published := compactToolView(defaultMCPLocale, mcp.Tool{Name: toolKeyQueryObjectInstance, RawInputSchema: input})
 	stub := &stubOntologyQuery{resp: &interfaces.QueryObjectInstancesResp{Data: []any{map[string]any{"id": 1}}, Cursor: "c-2"}}
 	handler := compactArgumentsMiddleware(func(_ context.Context, _ string) (mcp.Tool, bool) {
 		return published, true
