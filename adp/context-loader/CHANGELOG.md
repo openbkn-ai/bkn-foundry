@@ -4,6 +4,7 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- `search_schema` no longer fails on a large network when a word matches more concepts than one page of recall holds. Recall sorted by score only, and the backend cannot page on without a unique last key; the id now follows the score.
 - An agent can read a large network in parts, and is stopped from searching it over and over.
   - `get_kn_detail` takes `concept_groups` and `object_types` (ids or names, combined when both are given). It answers with those object types and every relation type that starts or ends at one of them; with `detail_level=compact`, `schema_complete: true` then means that the picked part is complete. Names the network does not have are listed in `not_found`; when none matches, the call answers 400. The size limits apply to the picked part.
   - The navigation shell lists in `object_type_names` the object types that no concept group leads to: all of them on a network without groups. In a `compact` shell a group states `object_type_count` instead of its ids. The `notice` now leads to a second `get_kn_detail` call; `search_schema` is for callers who cannot tell which part to pick.
