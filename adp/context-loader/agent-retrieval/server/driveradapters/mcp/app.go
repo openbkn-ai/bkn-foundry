@@ -142,6 +142,7 @@ func newMCPServerForProfile(
 	lifecycleClient *bkntrace.LifecycleClient, locale string, profile mcpProfile,
 ) (*server.MCPServer, *toolBuilder) {
 	localeBundle := loadMCPLocaleBundle(locale)
+	profile.locale = localeBundle.locale
 	b := newToolBuilder(localeBundle)
 
 	bknBackend := drivenadapters.NewBknBackendAccess()

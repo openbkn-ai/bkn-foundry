@@ -260,7 +260,7 @@ paths:
 
         - `endpoint` 指向精简入口；
         - `tools` 只含本入口公布的 12 个工具，schema 与本入口 `tools/list` 一致
-          （业务工具无输出 schema，`bkn_context` 只声明两个 ID，见 `/mcp-compact`）；
+          （业务工具用短说明、无输出 schema，`bkn_context` 只声明两个 ID，见 `/mcp-compact`）；
       responses:
         '200':
           description: 自描述文档
@@ -322,6 +322,8 @@ paths:
 
         **与 `/mcp` 的差异**：
 
+        - 业务工具的说明和参数说明是短写法，因为它们随每次模型调用重发；参数名、类型、
+          枚举和必填项与 `/mcp` 相同。
         - 业务工具不公布输出 schema，也不接受 `response_format`；结果为文本，
           受管回执放在结果的 `_meta["openbkn.ai/receipt"]`，不返回
           `structuredContent`。两个生命周期工具的结果与 `/mcp` 相同。

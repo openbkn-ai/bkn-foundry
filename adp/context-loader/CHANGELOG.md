@@ -4,6 +4,7 @@ Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- `/mcp-compact` publishes a short wording for its business tools and their parameters, because the definitions are sent again with every model call. The tool list, the parameter names, types, enums and required lists are those of before, and so are the full texts of `/mcp`. The wording lives in `locales/<locale>/compact_descriptions.json`; the enterprise line adds its own through `mcptool.Instructions.CompactEdits`. The generated SDK toolkit fingerprint does not change.
 - `search_schema` no longer fails on a large network when a word matches more concepts than one page of recall holds. Recall sorted by score only, and the backend cannot page on without a unique last key; the id now follows the score.
 - An agent can read a large network in parts, and is stopped from searching it over and over.
   - `get_kn_detail` takes `concept_groups` and `object_types` (ids or names, combined when both are given). It answers with those object types and every relation type that starts or ends at one of them; with `detail_level=compact`, `schema_complete: true` then means that the picked part is complete. Names the network does not have are listed in `not_found`; when none matches, the call answers 400. The size limits apply to the picked part.
