@@ -304,13 +304,17 @@ func VectorFieldName(field string) string {
 }
 
 func applyFulltextFeature(fieldProps map[string]any, property *interfaces.Property, feature interfaces.PropertyFeature) {
+	config := feature.Config
+	if analyzer, ok := config["analyzer"].(string); ok && strings.TrimSpace(analyzer) == "" {
+		// 保留资源中的显式空配置，物理 mapping 省略 analyzer 以继承索引默认值。
+		config = maps.Clone(config)
+		delete(config, "analyzer")
+	}
 	switch property.Type {
 	case interfaces.DataType_String:
 		fieldName := strings.TrimPrefix(feature.FeatureName, property.Name+".")
 		subfield := map[string]any{"type": "text"}
-		for key, value := range feature.Config {
-			subfield[key] = value
-		}
+		maps.Copy(subfield, config)
 		fields, ok := fieldProps["fields"].(map[string]any)
 		if !ok {
 			fields = map[string]any{}
@@ -318,9 +322,7 @@ func applyFulltextFeature(fieldProps map[string]any, property *interfaces.Proper
 		}
 		fields[fieldName] = subfield
 	case interfaces.DataType_Text:
-		for key, value := range feature.Config {
-			fieldProps[key] = value
-		}
+		maps.Copy(fieldProps, config)
 	}
 }
 
@@ -348,7 +350,8 @@ func defaultVectorMethod() map[string]any {
 	return map[string]any{
 		"name":       "hnsw",
 		"engine":     "lucene",
-		"parameters": map[string]any{"ef_construction": 256},
+		"space_type": "cosinesimil",
+		"parameters": map[string]any{"ef_construction": 256, "m": 48},
 	}
 }
 

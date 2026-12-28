@@ -1420,6 +1420,46 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 		}
 	})
 
+	t.Run("maps disabled OpenSearch doc values to a public parameter error", func(t *testing.T) {
+		for _, operation := range []string{"sort", "group_by"} {
+			t.Run(operation, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				resource := &interfaces.Resource{
+					ID: resourceID, CatalogID: "catalog", Enabled: true,
+					Category: interfaces.ResourceCategoryIndex, SourceIdentifier: "private-index",
+					SchemaDefinition: []*interfaces.Property{{Name: "search_code", OriginalName: "private_code", Type: interfaces.DataType_String}},
+				}
+				params := &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 10}}
+				if operation == "sort" {
+					params.Sort = []*interfaces.SortField{{Field: "search_code", Direction: "asc"}}
+				} else {
+					params.GroupBy = []*interfaces.GroupByItem{{Property: "search_code"}}
+				}
+				resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
+				resources.EXPECT().InternalGetByID(gomock.Any(), nil, resource.ID).Return(resource, nil)
+				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
+					Return(&interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, nil)
+				factory := mock_interfaces.NewMockConnectorFactory(ctrl)
+				connector := mock_interfaces.NewMockIndexConnector(ctrl)
+				factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
+				connector.EXPECT().Connect(gomock.Any()).Return(nil)
+				connector.EXPECT().ExecuteQuery(gomock.Any(), resource.SourceIdentifier, resource, gomock.Any()).
+					Return(nil, fmt.Errorf("private transport detail: %w", interfaces.NewConditionBuildError(`field "search_code" has doc values disabled`)))
+				connector.EXPECT().Close(gomock.Any()).Return(nil)
+				service := &resourceDataService{rs: resources, cs: catalogs, cf: factory}
+
+				result, _, err := service.QueryByID(ctx, resource.ID, params)
+				assert.Nil(t, result)
+				var httpErr *httperrors.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Equal(t, verrors.VegaBackend_Query_InvalidParameter, httpErr.ErrorCode)
+				assert.Equal(t, `field "search_code" has doc values disabled`, httpErr.ErrorDetails)
+			})
+		}
+	})
+
 	t.Run("rejects unknown fields before fileset and native index execution", func(t *testing.T) {
 		for _, category := range []string{interfaces.ResourceCategoryFileset, interfaces.ResourceCategoryIndex} {
 			t.Run(category, func(t *testing.T) {

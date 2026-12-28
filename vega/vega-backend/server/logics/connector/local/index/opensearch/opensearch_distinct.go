@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,7 +61,12 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 	}
 
 	alias := params.AggregateOutputAlias()
-	field, err := c.exactMatchPublicName(params.Aggregation.Property, resource.SchemaDefinition)
+	docValues := &docValueFields{
+		resource:      resource,
+		keywordFields: params.IndexKeywordFields,
+		sourceFields:  fields,
+	}
+	field, err := c.resolveExactDistinctField(params.Aggregation.Property, docValues, false)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +80,11 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		source, err := c.compositeGroupSource(i, group, resource)
+		groupField, err := c.resolveExactDistinctField(group.Property, docValues, group.CalendarInterval != "")
+		if err != nil {
+			return nil, err
+		}
+		source, err := compositeGroupSource(i, group, groupField, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}
@@ -105,9 +115,6 @@ func (c *OpenSearchConnector) executeExactDistinct(ctx context.Context, indexNam
 		if err != nil {
 			return nil, err
 		}
-	}
-	if err := validateExactDistinctQuery(resource, params); err != nil {
-		return nil, err
 	}
 	if err := validateAggregateSortFields(params.Sort, groupFields, alias); err != nil {
 		return nil, err
@@ -475,70 +482,64 @@ func matchesAggregationHaving(value any, operation string, params map[string]any
 	return false
 }
 
-// validateExactDistinctQuery 查找聚合和分组字段，检查逻辑类型后按资源类别分派。
-func validateExactDistinctQuery(resource *interfaces.Resource, params *interfaces.ResourceDataQueryParams) error {
-	fields := []string{params.Aggregation.Property}
-	for _, group := range params.GroupBy {
-		fields = append(fields, group.Property)
+// resolveExactDistinctField 校验聚合或分组实际使用的字段能否保留原值。
+func (c *OpenSearchConnector) resolveExactDistinctField(name string, fields *docValueFields, calendarGroup bool) (string, error) {
+	resolved, err := c.resolveDocValueField(name, fields)
+	if err != nil {
+		return "", err
 	}
-	for i, name := range fields {
-		publicProperty := findPropertyByName(name, resource.SchemaDefinition)
-		if publicProperty == nil {
-			return interfaces.NewConditionBuildError("field %q not found in schema", name)
-		}
-		property := exactMatchProperty(publicProperty.OriginalName, resource.SchemaDefinition)
-		scalar := interfaces.DataType_IsNumber(property.Type) || interfaces.DataType_IsString(property.Type) ||
-			interfaces.DataType_IsDate(property.Type) || property.Type == interfaces.DataType_Boolean
-		if !scalar {
-			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", name)
-		}
-		// The distinct value itself must remain exact even when grouping by calendar interval.
-		calendarGroup := i > 0 && params.GroupBy[i-1].CalendarInterval != ""
-		var err error
-		switch resource.Category {
-		case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset,
-			interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView:
-			if property.OriginalType == index.DateNanosType && !calendarGroup {
-				return exactDateNanosDistinctError(name)
-			}
-			err = validateManagedExactDistinctField(name, property)
-		case interfaces.ResourceCategoryIndex:
-			err = validateIndexExactDistinctField(name, property, resource.SchemaDefinition, calendarGroup)
-		}
-		if err != nil {
-			return err
-		}
+	resource := fields.resource
+	publicProperty := findPropertyByName(name, resource.SchemaDefinition)
+	property := exactMatchProperty(publicProperty.OriginalName, resource.SchemaDefinition)
+	if property == nil {
+		property = publicProperty
 	}
-	return nil
+	scalar := interfaces.DataType_IsNumber(property.Type) || interfaces.DataType_IsString(property.Type) ||
+		interfaces.DataType_IsDate(property.Type) || property.Type == interfaces.DataType_Boolean
+	if !scalar {
+		return "", interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", name)
+	}
+	switch resource.Category {
+	case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset,
+		interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView:
+		if property.OriginalType == index.DateNanosType && !calendarGroup {
+			return "", exactDateNanosDistinctError(name)
+		}
+		err = validateManagedExactDistinctField(name, property, fields.keywordFields)
+	case interfaces.ResourceCategoryIndex:
+		err = validateIndexExactDistinctField(name, resolved.native, resource.SchemaDefinition, calendarGroup)
+	}
+	if err != nil {
+		return "", err
+	}
+	return resolved.name, nil
 }
 
 // validateManagedExactDistinctField 按托管 schema 契约拒绝带有 ignore_above 的 keyword 特征。
-func validateManagedExactDistinctField(field string, property *interfaces.Property) error {
-	for _, feature := range property.Features {
-		if feature.FeatureType == interfaces.PropertyFeatureType_Keyword {
-			return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q: ignore_above may omit values from the index; query the source or allow approximation", field)
-		}
+func validateManagedExactDistinctField(field string, property *interfaces.Property, keywordFields map[string]*interfaces.Property) error {
+	var usesKeyword bool
+	if keywordFields != nil {
+		_, usesKeyword = keywordFields[field]
+	} else {
+		usesKeyword = slices.ContainsFunc(property.Features, func(feature interfaces.PropertyFeature) bool {
+			return feature.FeatureType == interfaces.PropertyFeatureType_Keyword
+		})
+	}
+	if usesKeyword {
+		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q: ignore_above may omit values from the index; query the source or allow approximation", field)
 	}
 	return nil
 }
 
 // validateIndexExactDistinctField 检查外部 index 的字段配置和父级结构。
 func validateIndexExactDistinctField(field string, property *interfaces.Property, schema []*interfaces.Property, calendarGroup bool) error {
+	if property == nil {
+		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q without source field metadata", field)
+	}
 	if property.OriginalType == index.DateNanosType && !calendarGroup {
 		return exactDateNanosDistinctError(field)
 	}
-	if property.OriginalType == "alias" {
-		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q with its declared type", field)
-	}
 	config := property.Attributes
-	if property.Type == interfaces.DataType_Text {
-		for _, feature := range property.Features {
-			if feature.FeatureType == interfaces.PropertyFeatureType_Keyword {
-				config = feature.Config
-				break
-			}
-		}
-	}
 	if config["ignore_above"] != nil {
 		return interfaces.NewConditionBuildError("cannot guarantee exact count_distinct for field %q: ignore_above may omit values from the index; query the source or allow approximation", field)
 	}

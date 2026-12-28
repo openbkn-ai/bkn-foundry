@@ -566,6 +566,34 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		}
 	})
 
+	t.Run("managed group and metric use the projected keyword field", func(t *testing.T) {
+		conn, searches, _ := groupedQueryConnector(t, []string{groupedPage(`[]`, "")}, func(body map[string]any) {
+			group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
+			sources := group["composite"].(map[string]any)["sources"].([]any)
+			assert.Equal(t, map[string]any{"terms": map[string]any{"field": "body.raw", "missing_bucket": true}}, sources[0].(map[string]any)["0"])
+			metrics := group["aggs"].(map[string]any)
+			assert.Equal(t, map[string]any{"value_count": map[string]any{"field": "body.raw"}}, metrics["__vega_metric"])
+		})
+		raw := &interfaces.Property{Name: "body.raw", OriginalName: "body.raw", Type: interfaces.DataType_String, OriginalType: "keyword"}
+		resource := &interfaces.Resource{
+			Category:       interfaces.ResourceCategoryDataset,
+			SourceMetadata: map[string]any{"mapping": "invalid mapping"},
+			SchemaDefinition: []*interfaces.Property{
+				{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text},
+				raw,
+			},
+		}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy:            []*interfaces.GroupByItem{{Property: "body"}},
+			Aggregation:        &interfaces.Aggregation{Property: "body", Aggr: "count", Alias: "total"},
+			IndexKeywordFields: map[string]*interfaces.Property{"body": raw},
+		}
+		result, err := conn.ExecuteQuery(t.Context(), "managed", resource, params)
+		require.NoError(t, err)
+		assert.Empty(t, result.Entries)
+		assert.Equal(t, 1, *searches)
+	})
+
 	t.Run("wide integer continuation and NULL descending order", func(t *testing.T) {
 		page := 0
 		conn, _, _ := groupedQueryConnector(t, []string{
@@ -788,7 +816,7 @@ func TestOpenSearchConnectorExecuteGroupedQueryFailures(t *testing.T) {
 		}()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		result, err := (&OpenSearchConnector{}).executeGroupedQuery(ctx, "orders", resource, &interfaces.ResourceDataQueryParams{}, nil, nil)
+		result, err := (&OpenSearchConnector{}).executeGroupedQuery(ctx, "orders", &interfaces.ResourceDataQueryParams{}, nil, nil, &docValueFields{resource: resource})
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Nil(t, result)
 	})

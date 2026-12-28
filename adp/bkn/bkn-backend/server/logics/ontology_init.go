@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
@@ -238,12 +239,18 @@ func comparePropertyFeature(f1, f2 *interfaces.PropertyFeature) bool {
 		return false
 	}
 
-	// Compare Config maps
-	if len(f1.Config) != len(f2.Config) {
+	config1, config2 := f1.Config, f2.Config
+	if f1.FeatureType == interfaces.FieldFeatureType_Vector {
+		// BKN used to send a method that Vega ignored when building the concept index.
+		config1, config2 = maps.Clone(config1), maps.Clone(config2)
+		delete(config1, "method")
+		delete(config2, "method")
+	}
+	if len(config1) != len(config2) {
 		return false
 	}
-	for k, v1 := range f1.Config {
-		v2, exists := f2.Config[k]
+	for k, v1 := range config1 {
+		v2, exists := config2[k]
 		if !exists {
 			return false
 		}

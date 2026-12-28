@@ -1137,15 +1137,6 @@ func GetBKNConceptSchemaDefinition(vectorDim int, defaultSmallModelEnabled bool)
 					IsNative:    false,
 					Config: map[string]any{
 						"dimension": vectorDim,
-						"method": map[string]any{
-							"name":       "hnsw",
-							"space_type": "cosinesimil",
-							"engine":     "lucene",
-							"parameters": map[string]any{
-								"ef_construction": 256,
-								"m":               48,
-							},
-						},
 					},
 				},
 			},
