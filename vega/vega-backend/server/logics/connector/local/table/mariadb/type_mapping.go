@@ -9,6 +9,7 @@ package mariadb
 import (
 	"database/sql"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
@@ -89,6 +90,23 @@ var TypeMapping = map[string]string{
 }
 
 var columnTypeComments = regexp.MustCompile(`(?s)/\*.*?\*/`)
+
+// nativeVectorDimension 读取发现阶段保留的 MariaDB VECTOR(n) 类型。
+func nativeVectorDimension(nativeType string) int {
+	name, size, ok := strings.Cut(strings.TrimSpace(nativeType), "(")
+	if !ok || !strings.EqualFold(strings.TrimSpace(name), "vector") {
+		return 0
+	}
+	size, ok = strings.CutSuffix(size, ")")
+	if !ok {
+		return 0
+	}
+	dimension, err := strconv.Atoi(strings.TrimSpace(size))
+	if err != nil || dimension < 1 {
+		return 0
+	}
+	return dimension
+}
 
 // MapType maps a source COLUMN_TYPE to a VEGA type, or Other when no mapping exists.
 // Parameters, comments, and trailing ZEROFILL are removed before looking up the type.
