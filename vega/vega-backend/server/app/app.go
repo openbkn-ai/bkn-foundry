@@ -26,7 +26,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/notify"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
-	_ "go.uber.org/automaxprocs"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common/operationaudit"

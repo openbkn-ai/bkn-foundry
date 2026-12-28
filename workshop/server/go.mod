@@ -9,7 +9,6 @@ require (
 	github.com/openbkn-ai/licverify v0.5.1
 	github.com/spf13/viper v1.21.0
 	go.opentelemetry.io/otel v1.48.0
-	go.uber.org/automaxprocs v1.6.0
 )
 
 require (
