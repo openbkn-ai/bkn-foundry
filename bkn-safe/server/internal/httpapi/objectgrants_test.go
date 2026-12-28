@@ -1478,6 +1478,48 @@ func TestObjectGrantsOwnerPolicyRead(t *testing.T) {
 	}
 }
 
+func TestObjectGrantsOwnerAppAccount(t *testing.T) {
+	r, e, db := ownerGrantFixtureWithDB(t)
+	app := model.User{ID: "storage", Account: "storage", Name: "BKN Project Document Storage", Enabled: true, AccountType: model.AccountTypeApp}
+	if err := db.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.GrantObjectPermission(app.ID, "knowledge_network", "kn-mine", "view_detail"); err != nil {
+		t.Fatal(err)
+	}
+	const query = "?resource_type=knowledge_network&resource_id=kn-mine"
+	for _, search := range []string{"", "&search=storage"} {
+		w := tokReq(t, r, http.MethodGet, "/api/safe/v1/me/grantable-users"+query+search, nil, "u-owner")
+		var picker struct {
+			Users []struct{ ID string } `json:"users"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &picker) != nil {
+			t.Fatalf("picker: %d %s", w.Code, w.Body.String())
+		}
+		for _, user := range picker.Users {
+			if user.ID == app.ID {
+				t.Fatalf("app account appeared in picker with search %q", search)
+			}
+		}
+	}
+	w := tokReq(t, r, http.MethodGet, "/api/safe/v1/me/object-grants"+query, nil, "u-owner")
+	var grants struct {
+		Entries []struct {
+			ID          string `json:"accessor_id"`
+			AccountType string `json:"accessor_account_type"`
+		} `json:"entries"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &grants) != nil {
+		t.Fatalf("grants: %d %s", w.Code, w.Body.String())
+	}
+	for _, entry := range grants.Entries {
+		if entry.ID == app.ID && entry.AccountType == "app" {
+			return
+		}
+	}
+	t.Fatalf("missing existing app grant or account type: %+v", grants.Entries)
+}
+
 // The owner-facing lookups: names on the grant rows, and a candidate picker.
 // Both exist because the platform user directory is administrator-only, and both
 // are gated on the same authority as writing grants on the object.

@@ -740,6 +740,41 @@ func TestUserListSearchAndFindByAccount(t *testing.T) {
 	}
 }
 
+func TestUserListExcludeAppAccounts(t *testing.T) {
+	r, _, db, _ := newAdminServer(t)
+	for _, user := range []model.User{
+		{ID: "storage", Account: "team-app", Enabled: true, AccountType: model.AccountTypeApp},
+		{ID: "member", Account: "team-member", Enabled: true, AccountType: model.AccountTypeOther},
+	} {
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query string
+		total int
+		first string
+	}{
+		{"search=team&limit=1", 2, "storage"},
+		{"search=team&limit=1&exclude_app_accounts=true", 1, "member"},
+		{"account=team-app", 1, "storage"},
+		{"account=team-app&exclude_app_accounts=true", 0, ""},
+	} {
+		w := adminReq(t, r, http.MethodGet, "/api/safe/v1/admin/users?"+tc.query, nil)
+		var list struct {
+			Users []directory.UserSummary `json:"users"`
+			Total int                     `json:"total"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+			t.Fatalf("%s: %d %s", tc.query, w.Code, w.Body.String())
+		}
+		if list.Total != tc.total || (tc.first == "" && len(list.Users) != 0) ||
+			(tc.first != "" && (len(list.Users) != 1 || list.Users[0].ID != tc.first)) {
+			t.Errorf("%s: unexpected result %+v", tc.query, list)
+		}
+	}
+}
+
 func TestDepartmentDetailAndMembers(t *testing.T) {
 	r, _, db, _ := newAdminServer(t)
 	db.Create(&model.Department{ID: "d-eng", Name: "Engineering"})
