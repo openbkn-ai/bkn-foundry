@@ -23,21 +23,52 @@ import (
 // ValidateResourceCreateSchema validates the schema for the requested resource category.
 func ValidateResourceCreateSchema(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	if req.Category == interfaces.ResourceCategoryLogicalView {
-		return ValidateLogicalViewRequest(ctx, req)
+		if err := ValidateLogicalViewRequest(ctx, req); err != nil {
+			return err
+		}
+		return validateNewResourceFeatureConfigs(ctx, req)
 	}
 	if req.Category == interfaces.ResourceCategoryAPI && req.APIEffectType != "" && req.APIEffectType != interfaces.APIEffectRead {
 		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
 			WithErrorDetails("API resource effect type is invalid")
 	}
-	return validateResourceSchema(ctx, req.Category, req.SchemaDefinition, req.IndexConfig, false)
+	if err := validateResourceSchema(ctx, req.Category, req.SchemaDefinition, req.IndexConfig, false); err != nil {
+		return err
+	}
+	return validateNewResourceFeatureConfigs(ctx, req)
+}
+
+func validateNewResourceFeatureConfigs(ctx context.Context, req *interfaces.CreateResourceRequest) error {
+	switch req.Category {
+	case interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryAPI:
+	case interfaces.ResourceCategoryLogicalView:
+		if req.LogicalType != "query" && req.LogicalType != "composite" {
+			return nil
+		}
+	default:
+		// 原生资源创建使用连接器探查的配置。
+		return nil
+	}
+	return validateFeatureConfigs(ctx, req.Category, nil, req.SchemaDefinition)
 }
 
 // validateResourceUpdateSchema validates submitted fields against the saved resource category.
 func validateResourceUpdateSchema(ctx context.Context, current *interfaces.Resource, req *interfaces.UpdateResourceRequest) error {
-	if current.Category == interfaces.ResourceCategoryLogicalView {
-		return ValidateLogicalViewRequest(ctx, logicalViewUpdateDraft(current, req))
+	if current.Category == interfaces.ResourceCategoryIndex {
+		NormalizeSelfReferencingFeatures(req.SchemaDefinition)
+		if err := validateFeatureConfigs(ctx, current.Category, current.SchemaDefinition, req.SchemaDefinition); err != nil {
+			return err
+		}
+		return validateSchemaProperties(ctx, req.SchemaDefinition, current.Category, true)
 	}
-	return validateResourceSchema(ctx, current.Category, req.SchemaDefinition, req.IndexConfig, true)
+	if current.Category == interfaces.ResourceCategoryLogicalView {
+		if err := ValidateLogicalViewRequest(ctx, logicalViewUpdateDraft(current, req)); err != nil || !IsSQLView(current) {
+			return err
+		}
+	} else if err := validateResourceSchema(ctx, current.Category, req.SchemaDefinition, req.IndexConfig, true); err != nil {
+		return err
+	}
+	return validateFeatureConfigs(ctx, current.Category, current.SchemaDefinition, req.SchemaDefinition)
 }
 
 func validateResourceSchema(ctx context.Context, category string, props []*interfaces.Property, indexConfig *interfaces.ResourceIndexConfig, updating bool) error {
@@ -158,6 +189,10 @@ func datasetDateAttributeError(ctx context.Context, field, detail string) error 
 
 // ValidateSchemaProperties verifies the name, type and features of each schema field.
 func ValidateSchemaProperties(ctx context.Context, props []*interfaces.Property, category string) error {
+	return validateSchemaProperties(ctx, props, category, false)
+}
+
+func validateSchemaProperties(ctx context.Context, props []*interfaces.Property, category string, keepNativeIndexFeatures bool) error {
 	allowFeatureRefProperty := category != interfaces.ResourceCategoryDataset && category != interfaces.ResourceCategoryAPI
 	allowRawName := category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryIndex || category == interfaces.ResourceCategoryAPI
 	propsMap := make(map[string]*interfaces.Property, len(props))
@@ -213,7 +248,7 @@ func ValidateSchemaProperties(ctx context.Context, props []*interfaces.Property,
 				WithErrorDetails(fmt.Sprintf("Dataset field '%s' type '%s' is invalid", prop.Name, prop.Type))
 		}
 
-		if err := validateSchemaPropertyFeatures(ctx, prop, propsMap, allowFeatureRefProperty); err != nil {
+		if err := validateSchemaPropertyFeatures(ctx, prop, propsMap, allowFeatureRefProperty, keepNativeIndexFeatures); err != nil {
 			return err
 		}
 	}
@@ -221,26 +256,16 @@ func ValidateSchemaProperties(ctx context.Context, props []*interfaces.Property,
 }
 
 func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Property, propsMap map[string]*interfaces.Property,
-	allowRefProperty bool) error {
+	allowRefProperty, keepNativeIndexFeatures bool) error {
 	featureNameMap := make(map[string]struct{})
 	featureTypeMap := make(map[string]struct{})
 	for i := range prop.Features {
 		f := &prop.Features[i]
-		if f.FeatureName == "" {
-			switch f.FeatureType {
-			case interfaces.PropertyFeatureType_Keyword:
-				f.FeatureName = interfaces.LocalIndexKeywordSubfieldName
-			case interfaces.PropertyFeatureType_Fulltext:
-				f.FeatureName = interfaces.LocalIndexFulltextSubfieldName
-			case interfaces.PropertyFeatureType_Vector:
-				if f.RefProperty != "" {
-					break
-				}
-				fallthrough
-			default:
-				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureName).
-					WithErrorDetails("The field feature name is null")
-			}
+		f.FeatureName = schemaFeatureNameWithDefault(*f)
+		referencesVectorField := f.FeatureType == interfaces.PropertyFeatureType_Vector && f.RefProperty != ""
+		if f.FeatureName == "" && !referencesVectorField {
+			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureName).
+				WithErrorDetails("The field feature name is null")
 		}
 		if strings.HasPrefix(f.FeatureName, prop.Name+".") {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Dataset_InvalidParameter_FieldFeatureName).
@@ -288,6 +313,9 @@ func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Proper
 			}
 		}
 
+		if keepNativeIndexFeatures && isNativeTextFeature(*f) {
+			continue
+		}
 		if _, duplicate := featureTypeMap[f.FeatureType]; duplicate {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_Duplicated_FieldFeatureType).
 				WithMetadata(map[string]any{"FieldName": prop.Name, "FieldFeatureType": f.FeatureType}).
@@ -296,6 +324,20 @@ func validateSchemaPropertyFeatures(ctx context.Context, prop *interfaces.Proper
 		featureTypeMap[f.FeatureType] = struct{}{}
 	}
 	return nil
+}
+
+func schemaFeatureNameWithDefault(feature interfaces.PropertyFeature) string {
+	if feature.FeatureName != "" {
+		return feature.FeatureName
+	}
+	switch feature.FeatureType {
+	case interfaces.PropertyFeatureType_Keyword:
+		return interfaces.LocalIndexKeywordSubfieldName
+	case interfaces.PropertyFeatureType_Fulltext:
+		return interfaces.LocalIndexFulltextSubfieldName
+	default:
+		return ""
+	}
 }
 
 func isValidDataType(t string) bool {

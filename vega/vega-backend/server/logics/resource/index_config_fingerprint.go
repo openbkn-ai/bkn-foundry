@@ -76,7 +76,20 @@ func BuildIndexConfigContract(res *interfaces.Resource) (interfaces.IndexConfigC
 			}
 		}
 		seenFeatureTypes := make(map[string]struct{}, len(property.Features))
+		seenFeatureNames := make(map[string]struct{}, len(property.Features))
 		for _, feature := range property.Features {
+			if res.Category == interfaces.ResourceCategoryIndex {
+				if feature.FeatureName != "" {
+					if _, exists := seenFeatureNames[feature.FeatureName]; exists {
+						return interfaces.IndexConfigContract{}, fmt.Errorf("build index config contract: property %q has more than one feature named %q", property.Name, feature.FeatureName)
+					}
+					seenFeatureNames[feature.FeatureName] = struct{}{}
+				}
+				// 源端子字段属于外部 mapping，不计入托管索引契约。
+				if isNativeTextFeature(feature) {
+					continue
+				}
+			}
 			if feature.FeatureType == "" {
 				return interfaces.IndexConfigContract{}, fmt.Errorf("build index config contract: property %q contains a feature without type", property.Name)
 			}

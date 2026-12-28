@@ -25,20 +25,12 @@ const (
 )
 
 // compositeGroupSource 共用普通分组和精确去重的日历分桶规则。
-func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfaces.GroupByItem,
-	resource *interfaces.Resource) (map[string]any, error) {
-	schema := resource.SchemaDefinition
-	property := findPropertyByName(group.Property, schema)
-	if property == nil {
-		return nil, interfaces.NewConditionBuildError("field %q not found in schema", group.Property)
-	}
-	field, err := c.exactMatchName(property.OriginalName, schema)
-	if err != nil {
-		return nil, err
-	}
+func compositeGroupSource(position int, group *interfaces.GroupByItem, field string,
+	schema []*interfaces.Property) (map[string]any, error) {
 	definition := map[string]any{"field": field, "missing_bucket": true}
 	kind := "terms"
 	if group.CalendarInterval != "" {
+		property := findPropertyByName(group.Property, schema)
 		kind = "date_histogram"
 		definition["calendar_interval"] = group.CalendarInterval
 		if isIndexCalendarField(property.Type) {
@@ -54,8 +46,9 @@ func (c *OpenSearchConnector) compositeGroupSource(position int, group *interfac
 
 // executeGroupedQuery 在同一快照上枚举已有分组。NULL 键由引擎直接返回，不使用替代值。
 // 聚合值排序需要所有分组；先完成扫描和 HAVING，再执行稳定排序与业务分页。
-func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName string, resource *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams, query, metric map[string]any) (*interfaces.ResourceDataQueryResult, error) {
+func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName string,
+	params *interfaces.ResourceDataQueryParams, query, metric map[string]any, docValues *docValueFields) (*interfaces.ResourceDataQueryResult, error) {
+	resource := docValues.resource
 	alias := params.AggregateOutputAlias()
 	timeout := groupedTimeout
 	if params.Timeout > 0 && params.Timeout < timeout {
@@ -84,7 +77,11 @@ func (c *OpenSearchConnector) executeGroupedQuery(ctx context.Context, indexName
 		if alias != "" && name == alias {
 			return nil, interfaces.NewConditionBuildError("aggregate alias must not shadow a group_by field")
 		}
-		source, err := c.compositeGroupSource(i, group, resource)
+		field, err := c.resolveDocValueField(group.Property, docValues)
+		if err != nil {
+			return nil, err
+		}
+		source, err := compositeGroupSource(i, group, field.name, resource.SchemaDefinition)
 		if err != nil {
 			return nil, err
 		}

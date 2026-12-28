@@ -406,28 +406,27 @@ func TestOpenSearchConnectorExactDistinctBudgets(t *testing.T) {
 
 func TestOpenSearchConnectorExactDistinctUsesSchema(t *testing.T) {
 	for _, tc := range []struct {
-		name, native    string
-		logicalType     string
-		attributes      map[string]any
-		wantError       bool
-		wantEngineError bool
+		name, native string
+		logicalType  string
+		attributes   map[string]any
+		wantError    string
 	}{
 		{name: "keyword", native: "keyword"},
 		{name: "scaled float", native: "scaled_float", logicalType: interfaces.DataType_Float, attributes: map[string]any{"scaling_factor": 100}},
 		{name: "float", native: "float", logicalType: interfaces.DataType_Float},
 		{name: "half float", native: "half_float", logicalType: interfaces.DataType_Float},
-		{name: "ignore above", native: "keyword", attributes: map[string]any{"ignore_above": 5}, wantError: true},
-		{name: "normalizer", native: "keyword", attributes: map[string]any{"normalizer": "lowercase"}, wantError: true},
-		{name: "null substitute", native: "keyword", attributes: map[string]any{"null_value": "NULL"}, wantError: true},
-		{name: "malformed values", native: "keyword", attributes: map[string]any{"ignore_malformed": true}, wantError: true},
-		{name: "disabled doc values is reported by the engine", native: "keyword", attributes: map[string]any{"doc_values": false}, wantEngineError: true},
+		{name: "ignore above", native: "keyword", attributes: map[string]any{"ignore_above": 5}, wantError: "ignore_above may omit values"},
+		{name: "normalizer", native: "keyword", attributes: map[string]any{"normalizer": "lowercase"}, wantError: "its declared configuration"},
+		{name: "null substitute", native: "keyword", attributes: map[string]any{"null_value": "NULL"}, wantError: "its declared configuration"},
+		{name: "malformed values", native: "keyword", attributes: map[string]any{"ignore_malformed": true}, wantError: "its declared configuration"},
+		{name: "disabled doc values", native: "keyword", attributes: map[string]any{"doc_values": false}, wantError: `field "id" has doc values disabled`},
 		{name: "logical type is sufficient without native metadata"},
 		{name: "integer without native metadata", logicalType: interfaces.DataType_Integer},
 		{name: "decimal without native metadata", logicalType: interfaces.DataType_Decimal},
 		{name: "datetime without native metadata", logicalType: interfaces.DataType_Datetime},
 		{name: "boolean without native metadata", logicalType: interfaces.DataType_Boolean},
-		{name: "JSON is not a scalar aggregation field", logicalType: interfaces.DataType_Json, wantError: true},
-		{name: "vector is not a scalar aggregation field", logicalType: interfaces.DataType_Vector, wantError: true},
+		{name: "JSON is not a scalar aggregation field", logicalType: interfaces.DataType_Json, wantError: "its declared type"},
+		{name: "vector is not a scalar aggregation field", logicalType: interfaces.DataType_Vector, wantError: "its declared type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests, closes := 0, 0
@@ -437,7 +436,7 @@ func TestOpenSearchConnectorExactDistinctUsesSchema(t *testing.T) {
 					require.NotEqual(t, http.MethodGet, req.Method, "exact queries must trust schema without fetching mapping")
 					body := `{"pit_id":"snapshot","_shards":{"total":1,"successful":1,"failed":0}}`
 					if req.URL.Path == "/_search" {
-						if tc.wantEngineError {
+						if tc.attributes["doc_values"] == false {
 							return &http.Response{StatusCode: 400, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":"unsupported aggregation"}`))}, nil
 						}
 						body = `{` + completeSearchMetadata + `,"aggregations":{"__distinct":{"buckets":[]}}}`
@@ -455,21 +454,12 @@ func TestOpenSearchConnectorExactDistinctUsesSchema(t *testing.T) {
 			result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(context.Background(), "orders",
 				&interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: logicalType, OriginalType: tc.native, Attributes: tc.attributes}}},
 				&interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count_distinct", AllowApproximate: new(false)}})
-			if tc.wantError {
+			if tc.wantError != "" {
 				var condition *interfaces.ConditionBuildError
 				require.ErrorAs(t, err, &condition)
+				assert.ErrorContains(t, err, tc.wantError)
 				assert.Nil(t, result)
 				assert.Zero(t, requests, "schema rejection must precede PIT creation")
-				if tc.attributes["ignore_above"] != nil {
-					assert.ErrorContains(t, err, "cannot guarantee exact count_distinct")
-					assert.ErrorContains(t, err, "ignore_above may omit values")
-				}
-
-			} else if tc.wantEngineError {
-				require.ErrorContains(t, err, "HTTP 400")
-				assert.Nil(t, result)
-				assert.Equal(t, 3, requests)
-				assert.Equal(t, 1, closes)
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"__value": int64(0)}}, result.Entries)
@@ -481,25 +471,87 @@ func TestOpenSearchConnectorExactDistinctUsesSchema(t *testing.T) {
 	}
 }
 
-func TestValidateExactDistinctQuery(t *testing.T) {
+func TestOpenSearchConnectorExactDistinctRejectsLossyPhysicalSubfield(t *testing.T) {
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer, OriginalType: "long"},
+			{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}},
+			{Name: "label", OriginalName: "body_alias", Type: interfaces.DataType_String, OriginalType: "alias",
+				Attributes: map[string]any{"path": "body.raw"}},
+		},
+		SourceMetadata: map[string]any{"mapping": map[string]interfaces.IndexFieldMeta{
+			"body": {Type: "text", SubFields: []interfaces.IndexSubFieldMeta{{Name: "raw", Type: "keyword",
+				Attributes: map[string]any{"doc_values": true, "ignore_above": 8}}}},
+		}},
+	}
+	for _, tc := range []struct {
+		name, measure string
+		groups        []*interfaces.GroupByItem
+		invalidField  string
+	}{
+		{name: "measure", measure: "body", invalidField: "body"},
+		{name: "group alias", measure: "id", groups: []*interfaces.GroupByItem{{Property: "label"}}, invalidField: "label"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			client, err := newTestOpenSearchClient(t, osclient.Config{Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(_ *http.Request) (*http.Response, error) {
+					requests++
+					return nil, errors.New("unexpected OpenSearch request")
+				})})
+			require.NoError(t, err)
+			result, err := (&OpenSearchConnector{client: client}).ExecuteQuery(t.Context(), "orders", resource,
+				&interfaces.ResourceDataQueryParams{
+					Aggregation: &interfaces.Aggregation{Property: tc.measure, Aggr: "count_distinct", AllowApproximate: new(false)},
+					GroupBy:     tc.groups,
+				})
+			var condition *interfaces.ConditionBuildError
+			require.ErrorAs(t, err, &condition)
+			assert.ErrorContains(t, err, `field "`+tc.invalidField+`": ignore_above`)
+			assert.Nil(t, result)
+			assert.Zero(t, requests)
+		})
+	}
+}
+
+func TestOpenSearchConnectorResolveExactDistinctField(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
 		category    string
 		groups      []*interfaces.GroupByItem
 		schema      []*interfaces.Property
+		subFields   []interfaces.IndexSubFieldMeta
+		bindKeyword bool
 		wantError   bool
 	}{
 		{name: "dotted field", field: "profile.name", schema: []*interfaces.Property{{Name: "profile.name", OriginalName: "profile.name", Type: interfaces.DataType_String, OriginalType: "keyword"}}},
 		{name: "public name differs from original name", field: "field_id", schema: []*interfaces.Property{{Name: "field_id", OriginalName: interfaces.FieldID, Type: interfaces.DataType_Integer, OriginalType: "long"}}},
-		{name: "keyword subfield", field: "body", schema: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text", Attributes: map[string]any{"analyzer": "standard"}, Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}}}},
-		{name: "lossy keyword subfield", field: "body", wantError: true, schema: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text", Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}}},
+		{name: "keyword subfield ignores a stale editable limit", field: "body", subFields: []interfaces.IndexSubFieldMeta{{Name: "raw", Type: "keyword"}},
+			schema: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}}},
+		{name: "lossy native keyword subfield", field: "body", wantError: true,
+			subFields: []interfaces.IndexSubFieldMeta{{Name: "raw", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}}},
+			schema: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}}}},
+		{name: "missing native keyword subfield metadata", field: "body", wantError: true,
+			schema: []*interfaces.Property{{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}}}},
 		{name: "alias to nested field", field: "id", schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer, OriginalType: "alias", Attributes: map[string]any{"path": "profile.id"}}, {Name: "profile.id", OriginalName: "profile.id", Type: interfaces.DataType_Integer, OriginalType: "long"}}},
-		{name: "alias to keyword subfield", field: "body_alias", schema: []*interfaces.Property{{Name: "body_alias", OriginalName: "body_alias", Type: interfaces.DataType_Text, OriginalType: "alias", Attributes: map[string]any{"path": "body"}}, {Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text", Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}}}},
+		{name: "alias to text with keyword subfield", field: "body_alias", subFields: []interfaces.IndexSubFieldMeta{{Name: "raw", Type: "keyword"}},
+			schema: []*interfaces.Property{{Name: "body_alias", OriginalName: "body_alias", Type: interfaces.DataType_Text, OriginalType: "alias", Attributes: map[string]any{"path": "body"}},
+				{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text", Features: []interfaces.PropertyFeature{{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword}}}}},
+		{name: "alias directly to keyword subfield", field: "body_alias", subFields: []interfaces.IndexSubFieldMeta{{Name: "raw", Type: "keyword"}},
+			schema: []*interfaces.Property{{Name: "body_alias", OriginalName: "body_alias", Type: interfaces.DataType_String, OriginalType: "alias", Attributes: map[string]any{"path": "body.raw"}},
+				{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text, OriginalType: "text"}}},
 		{name: "lossy alias target", field: "id", wantError: true, schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, OriginalType: "alias", Attributes: map[string]any{"path": "target"}}, {Name: "target", OriginalName: "target", Type: interfaces.DataType_String, OriginalType: "keyword", Attributes: map[string]any{"ignore_above": 5}}}},
 		{name: "missing alias target", field: "id", wantError: true, schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, OriginalType: "alias", Attributes: map[string]any{"path": "missing"}}}},
 		{name: "nested parent", field: "profile.id", wantError: true, schema: []*interfaces.Property{{Name: "profile", OriginalName: "profile", Type: interfaces.DataType_Json, OriginalType: "nested"}, {Name: "profile.id", OriginalName: "profile.id", Type: interfaces.DataType_Integer, OriginalType: "long"}}},
 		{name: "disabled parent", field: "profile.id", wantError: true, schema: []*interfaces.Property{{Name: "profile", OriginalName: "profile", Type: interfaces.DataType_Json, OriginalType: "object", Attributes: map[string]any{"enabled": false}}, {Name: "profile.id", OriginalName: "profile.id", Type: interfaces.DataType_Integer, OriginalType: "long"}}},
 		{name: "managed keyword config is checked without native attributes", field: "id", category: interfaces.ResourceCategoryDataset, wantError: true, schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 5}}}}}},
+		{name: "managed projected keyword remains lossy without feature definitions", field: "id", category: interfaces.ResourceCategoryDataset, wantError: true, bindKeyword: true,
+			schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, OriginalType: "keyword"}}},
 		{name: "API rejects lossy keyword mapping", field: "id", category: interfaces.ResourceCategoryAPI, wantError: true, schema: []*interfaces.Property{{Name: "id", OriginalName: "id", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 5}}}}}},
 		{name: "view rejects lossy keyword grouping", field: "id", category: interfaces.ResourceCategoryLogicalView, groups: []*interfaces.GroupByItem{{Property: "group"}}, wantError: true,
 			schema: []*interfaces.Property{
@@ -524,7 +576,24 @@ func TestValidateExactDistinctQuery(t *testing.T) {
 			if category == "" {
 				category = interfaces.ResourceCategoryIndex
 			}
-			err := validateExactDistinctQuery(&interfaces.Resource{Category: category, SchemaDefinition: tc.schema}, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: tc.field, Aggr: "count_distinct", AllowApproximate: new(false)}, GroupBy: tc.groups})
+			resource := &interfaces.Resource{Category: category, SchemaDefinition: tc.schema}
+			if len(tc.subFields) > 0 {
+				resource.SourceMetadata = map[string]any{"mapping": map[string]interfaces.IndexFieldMeta{
+					"body": {Type: "text", SubFields: tc.subFields},
+				}}
+			}
+			docValues := &docValueFields{resource: resource}
+			if tc.bindKeyword {
+				docValues.keywordFields = map[string]*interfaces.Property{tc.field: tc.schema[0]}
+			}
+			connector := &OpenSearchConnector{}
+			_, err := connector.resolveExactDistinctField(tc.field, docValues, false)
+			for _, group := range tc.groups {
+				if err != nil {
+					break
+				}
+				_, err = connector.resolveExactDistinctField(group.Property, docValues, group.CalendarInterval != "")
+			}
 			if tc.wantError {
 				var condition *interfaces.ConditionBuildError
 				require.ErrorAs(t, err, &condition)
