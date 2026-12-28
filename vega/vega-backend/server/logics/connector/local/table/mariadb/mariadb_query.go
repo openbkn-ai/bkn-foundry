@@ -9,6 +9,7 @@ package mariadb
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,19 +36,43 @@ type sqlBuffer struct {
 	err  error
 }
 
-// decodeColumnValue 将驱动字节值转为字符串，并保留其他驱动原值。
-func decodeColumnValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
+// decodeColumnValue 使用结构化投影识别原生向量。驱动将向量和普通二进制列都报告为 VARBINARY。
+func decodeColumnValue(value any, field *interfaces.Property, preserveBytes bool) (any, error) {
+	if field != nil && value != nil {
+		if dimension := nativeVectorDimension(field.OriginalType); dimension > 0 {
+			return decodeVectorValue(value, dimension)
+		}
+	}
 	if raw, ok := value.([]byte); ok && !preserveBytes {
 		return string(raw), nil
 	}
 	return value, nil
 }
 
-func decodeBinaryValue(value any, _ interfaces.ColumnInfo, preserveBytes bool) (any, error) {
-	if raw, ok := value.([]byte); ok && !preserveBytes {
-		return string(raw), nil
+func decodeVectorValue(value any, dimension int) (any, error) {
+	const elementSize = 4
+	var raw []byte
+	switch value := value.(type) {
+	case []byte:
+		raw = value
+	case string:
+		raw = []byte(value)
+	default:
+		return nil, fmt.Errorf("unexpected driver value type %T for VECTOR", value)
 	}
-	return value, nil
+	if len(raw)%elementSize != 0 || len(raw)/elementSize != dimension {
+		return nil, fmt.Errorf("VECTOR(%d) returned %d bytes", dimension, len(raw))
+	}
+	elements := make([]float32, dimension)
+	for i := range elements {
+		bits := binary.LittleEndian.Uint32(raw[i*elementSize:])
+		element := math.Float32frombits(bits)
+		if math.IsNaN(float64(element)) || math.IsInf(float64(element), 0) {
+			return nil, fmt.Errorf("VECTOR element %d is not finite", i)
+		}
+		elements[i] = element
+	}
+	return elements, nil
 }
 
 // decodeTemporalValue 使用驱动按 parseTime 和 loc 配置解码的日期与时间值。
@@ -56,10 +81,10 @@ func decodeTemporalValue(value any, column interfaces.ColumnInfo, _ *time.Locati
 		if native, ok := value.(time.Time); ok {
 			return native.Format(time.DateOnly), nil
 		}
-		return decodeColumnValue(value, column, false)
+		return decodeColumnValue(value, nil, false)
 	}
 	if value == nil || column.Type != interfaces.DataType_Datetime && column.Type != interfaces.DataType_Timestamp {
-		return decodeColumnValue(value, column, false)
+		return decodeColumnValue(value, nil, false)
 	}
 	native, ok := value.(time.Time)
 	if !ok {
@@ -68,7 +93,7 @@ func decodeTemporalValue(value any, column interfaces.ColumnInfo, _ *time.Locati
 	return common.MillisTime{Time: native}, nil
 }
 
-// scanQueryRows 保留所选 Binary 内容，其他字节值转为字符串；总数由调用方按接口契约设置。
+// scanQueryRows 按查询投影解码行。总数由调用方按接口契约设置。
 func (c *MariaDBConnector) scanQueryRows(rows *sql.Rows, columns []interfaces.ColumnInfo,
 	options interfaces.QueryRowOptions) (*interfaces.ResourceDataQueryResult, error) {
 	result := &interfaces.ResourceDataQueryResult{
@@ -103,7 +128,7 @@ func (*MariaDBConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.Colum
 	entry := make(map[string]any, len(columns))
 	for _, i := range options.NormalColumns {
 		column := columns[i]
-		value, err := decodeColumnValue(values[i], column, false)
+		value, err := decodeColumnValue(values[i], options.Fields[column.Name], false)
 		if err != nil {
 			return nil, fmt.Errorf("invalid MariaDB result for column %q: %w", column.Name, err)
 		}
@@ -111,7 +136,7 @@ func (*MariaDBConnector) ScanQueryRow(rows *sql.Rows, columns []interfaces.Colum
 	}
 	for _, i := range options.BinaryColumns {
 		column := columns[i]
-		value, err := decodeBinaryValue(values[i], column, options.PreserveBinaryContent)
+		value, err := decodeColumnValue(values[i], options.Fields[column.Name], options.PreserveBinaryContent)
 		if err != nil {
 			return nil, fmt.Errorf("invalid MariaDB binary result for column %q: %w", column.Name, err)
 		}
@@ -162,8 +187,10 @@ func (c *MariaDBConnector) ExecuteQuery(ctx context.Context, resource *interface
 	}
 	defer func() { _ = rows.Close() }()
 
-	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{BinaryMode: params.BinaryMode},
-		table.QueryBinaryContentColumns(resource, params))
+	options := table.PrepareQueryRowOptions(columns, nil, interfaces.QueryRowOptions{
+		Fields:     table.StructuredResultFields(resource, params),
+		BinaryMode: params.BinaryMode,
+	}, table.QueryBinaryContentColumns(resource, params))
 	result, err := c.scanQueryRows(rows, columns, options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan query rows: %w", err)
