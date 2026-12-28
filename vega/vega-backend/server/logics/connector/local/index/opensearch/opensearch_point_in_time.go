@@ -138,7 +138,7 @@ func (s *openSearchPointInTime) prepareDocumentSort(ctx context.Context) error {
 	}
 	sorts, _ := s.query["sort"].([]map[string]any)
 	switch s.res.Category {
-	case interfaces.ResourceCategoryTable:
+	case interfaces.ResourceCategoryTable, interfaces.ResourceCategoryDataset:
 		if len(sorts) != 1 {
 			return nil
 		}
