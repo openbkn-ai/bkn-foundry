@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
@@ -28,6 +29,75 @@ import (
 )
 
 type unknownNode struct{ *sb.Column }
+
+func TestMariaDBConnectorStructuredVectorProjection(t *testing.T) {
+	metadata, content := interfaces.BinaryModeMetadata, interfaces.BinaryModeContent
+	for _, test := range []struct {
+		name         string
+		cursor       bool
+		outputFields []string
+		binaryMode   *string
+	}{
+		{name: "single with default fields"},
+		{name: "single with explicit projection", outputFields: []string{"embedding"}, binaryMode: &content},
+		{name: "cursor with default fields", cursor: true, binaryMode: &metadata},
+		{name: "cursor with explicit projection", cursor: true, outputFields: []string{"embedding"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				mock.ExpectClose()
+				assert.NoError(t, db.Close())
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
+			connector := &MariaDBConnector{db: db, connected: true}
+			resource := &interfaces.Resource{
+				SourceIdentifier: "vectors",
+				SchemaDefinition: []*interfaces.Property{{
+					Name: "embedding", OriginalName: "native_vector", OriginalType: "vector(3)", Type: interfaces.DataType_Other,
+				}},
+			}
+			params := &interfaces.ResourceDataQueryParams{
+				OutputFields: test.outputFields,
+				BinaryMode:   test.binaryMode,
+				Paging:       interfaces.PagingRequest{Limit: 10},
+				NeedTotal:    true,
+			}
+			rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("embedding").OfType("VARBINARY", []byte{})).
+				AddRow([]byte{0, 0, 0x80, 0x3f, 0, 0, 0x20, 0xc0, 0, 0, 0x40, 0x40}).
+				AddRow(nil)
+			const projection = "SELECT `native_vector` AS `embedding` FROM vectors"
+			const countQuery = "SELECT COUNT(*) FROM (" + projection + ") AS `_resource_total`"
+			var entries []map[string]any
+			var total *int64
+			if test.cursor {
+				mock.ExpectBegin()
+				mock.ExpectQuery(countQuery).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+				mock.ExpectQuery(projection).WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectRollback()
+				session, err := connector.OpenTableRead(t.Context(), resource, params)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, session.Close()) }()
+				total, err = session.ReadTotal(t.Context())
+				require.NoError(t, err)
+				page, err := session.ReadPage(t.Context(), params.Paging.Limit)
+				require.NoError(t, err)
+				entries = page.Entries
+			} else {
+				mock.ExpectQuery(projection + " LIMIT 10").WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectQuery(countQuery).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+				result, err := connector.ExecuteQuery(t.Context(), resource, params)
+				require.NoError(t, err)
+				entries, total = result.Entries, result.TotalCount
+			}
+			body, err := jsoncodec.Marshal(entries)
+			require.NoError(t, err)
+			assert.JSONEq(t, `[{"embedding":[1,-2.5,3]},{"embedding":null}]`, string(body))
+			assert.Equal(t, new(int64(2)), total)
+		})
+	}
+}
 
 func TestMariaDBConnectorExecuteQuery(t *testing.T) {
 	t.Run("discovered XMLTYPE supports text filtering and projection", func(t *testing.T) {
@@ -809,10 +879,10 @@ func TestBuildSelectBuilderQuotesIdentifiers(t *testing.T) {
 
 func TestDecodeColumnValue(t *testing.T) {
 	t.Run("JSON text is opaque", func(t *testing.T) {
-		column := interfaces.ColumnInfo{Type: interfaces.DataType_Json}
+		field := &interfaces.Property{Type: interfaces.DataType_Json}
 		for _, text := range []string{`{"n":9007199254740993}`, `[1,true]`, `"scalar"`, "", "true", "null", `{"incomplete":`, "引号\"反斜杠\\\n"} {
 			for _, raw := range []any{text, []byte(text)} {
-				value, err := decodeColumnValue(raw, column, false)
+				value, err := decodeColumnValue(raw, field, false)
 				require.NoError(t, err)
 				assert.Equal(t, text, value)
 			}
@@ -821,19 +891,46 @@ func TestDecodeColumnValue(t *testing.T) {
 
 	t.Run("preserves bytes when requested", func(t *testing.T) {
 		raw := []byte("hello")
-		value, err := decodeColumnValue(raw, interfaces.ColumnInfo{Type: interfaces.DataType_String}, true)
+		value, err := decodeColumnValue(raw, nil, true)
 		require.NoError(t, err)
 		assert.Equal(t, raw, value)
 	})
 
+	t.Run("uses source type even for vector bytes that form valid UTF-8", func(t *testing.T) {
+		field := &interfaces.Property{Type: interfaces.DataType_Vector, OriginalType: "VECTOR(1)"}
+		for _, input := range []any{"ABCD", []byte("ABCD")} {
+			value, err := decodeColumnValue(input, field, false)
+			require.NoError(t, err)
+			assert.Equal(t, []float32{781.03521728515625}, value)
+		}
+	})
+
 	t.Run("preserves TINYINT(1) and SQL NULL", func(t *testing.T) {
-		column := interfaces.ColumnInfo{Type: interfaces.DataType_Integer, NativeType: "TINYINT(1)"}
+		field := &interfaces.Property{Type: interfaces.DataType_Integer, OriginalType: "TINYINT(1)"}
 		for _, raw := range []any{int64(0), int64(1), int64(2), nil} {
-			value, err := decodeColumnValue(raw, column, false)
+			value, err := decodeColumnValue(raw, field, false)
 			require.NoError(t, err)
 			assert.Equal(t, raw, value)
 		}
 	})
+}
+
+func TestDecodeVectorValue(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value any
+	}{
+		{name: "partial element", value: []byte{0, 0, 0}},
+		{name: "dimension mismatch", value: make([]byte, 8)},
+		{name: "non-finite element", value: []byte{0, 0, 0x80, 0x7f}},
+		{name: "unexpected driver type", value: int64(1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value, err := decodeVectorValue(test.value, 1)
+			require.Error(t, err)
+			assert.Nil(t, value)
+		})
+	}
 }
 
 func TestMariaDBConnectorClassifyQueryError(t *testing.T) {
