@@ -21,6 +21,44 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
+func TestValidateResourceDataRequestCalendarGroupFields(t *testing.T) {
+	for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryIndex, interfaces.ResourceCategoryTable} {
+		for _, tc := range []struct {
+			fieldType string
+			valid     bool
+		}{
+			{interfaces.DataType_Date, true},
+			{interfaces.DataType_Datetime, true},
+			{interfaces.DataType_Timestamp, true},
+			{interfaces.DataType_String, false},
+			{interfaces.DataType_Text, false},
+			{interfaces.DataType_Integer, false},
+			{interfaces.DataType_Time, false},
+		} {
+			t.Run(category+"/"+tc.fieldType, func(t *testing.T) {
+				resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
+					{Name: "field", Type: tc.fieldType},
+				}}
+				group := &interfaces.GroupByItem{Property: "field", CalendarInterval: interfaces.CALENDAR_UNIT_WEEK}
+				params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{group}}
+				err := ValidateResourceDataRequest(t.Context(), params, resource)
+				if tc.valid {
+					require.NoError(t, err)
+				} else {
+					var httpErr *httperrors.HTTPError
+					require.ErrorAs(t, err, &httpErr)
+					assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+					assert.Equal(t, verrors.VegaBackend_InvalidParameter_CalendarInterval, httpErr.ErrorCode)
+					assert.Contains(t, httpErr.ErrorDetails, `"field"`)
+				}
+
+				group.CalendarInterval = ""
+				require.NoError(t, ValidateResourceDataRequest(t.Context(), params, resource))
+			})
+		}
+	}
+}
+
 func TestValidateResourceDataQueryParams(t *testing.T) {
 	ctx := context.Background()
 	t.Run("API pagination preserves Resource defaults and upper bounds", func(t *testing.T) {

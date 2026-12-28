@@ -24,7 +24,7 @@ func TestResolveDecimalIndexConfig(t *testing.T) {
 		p, s       int
 		failure    bool
 	}{
-		{name: "native definition", p: 12, s: 2},
+		{name: "original type does not supply a declaration"},
 		{name: "discovered negative scale", column: interfaces.TableColumnMeta{NumPrecision: 2, NumScale: -3}, p: 2, s: -3},
 		{name: "authoritative discovered scale zero", column: interfaces.TableColumnMeta{NumPrecision: 14}, p: 14},
 		{name: "explicit dataset", attributes: map[string]any{"precision": json.Number("10"), "scale": json.Number("4")}, p: 10, s: 4},
@@ -70,7 +70,7 @@ func TestDecimalIndexSchema(t *testing.T) {
 			require.NoError(t, err)
 			schema, err := DecimalIndexSchema(resource.SchemaDefinition, metadata)
 			require.NoError(t, err)
-			mapping, err := buildFieldMappings(schema, true)
+			mapping, err := buildTestIndexMappings(schema)
 			require.NoError(t, err)
 			assert.Equal(t, tc.storage, mapping["amount"].(map[string]any)["type"])
 			doc := map[string]any{"amount": tc.value}
@@ -103,20 +103,16 @@ func TestDecimalIndexSchema(t *testing.T) {
 	assert.Equal(t, 2, schema[0].Attributes["scale"])
 	assert.Equal(t, "source", schema[0].Attributes["comment"])
 	assert.Equal(t, interfaces.TableColumnMeta{Name: "source_amount", NumPrecision: 12, NumScale: 2}, columns["source_amount"])
-	mapping, err := buildFieldMappings(schema, true)
+	mapping, err := buildTestIndexMappings(schema)
 	require.NoError(t, err)
 	assert.Equal(t, 100.0, mapping["amount"].(map[string]any)["scaling_factor"])
 	t.Run("nil source metadata uses field declarations", func(t *testing.T) {
-		for _, property := range []*interfaces.Property{
-			{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}},
-			{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"},
-		} {
-			schema, err := DecimalIndexSchema([]*interfaces.Property{property}, nil)
-			require.NoError(t, err)
-			assert.Same(t, property, schema[0])
-			assert.Equal(t, 12, schema[0].Attributes["precision"])
-			assert.Equal(t, 2, schema[0].Attributes["scale"])
-		}
+		property := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}
+		schema, err := DecimalIndexSchema([]*interfaces.Property{property}, nil)
+		require.NoError(t, err)
+		assert.Same(t, property, schema[0])
+		assert.Equal(t, 12, schema[0].Attributes["precision"])
+		assert.Equal(t, 2, schema[0].Attributes["scale"])
 	})
 	t.Run("missing decimal declaration fails", func(t *testing.T) {
 		schema, err := DecimalIndexSchema([]*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal}}, nil)
@@ -165,23 +161,23 @@ func TestValidateDecimalIndexConfig(t *testing.T) {
 }
 
 func TestValidateDecimalDocument(t *testing.T) {
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}
 	for _, tc := range []struct {
-		name     string
-		value    any
-		valid    bool
-		original string
+		name             string
+		value            any
+		valid            bool
+		precision, scale int
 	}{
-		{name: "scale exceeds precision", original: "numeric(3,5)", value: "0.00123", valid: true},
-		{name: "small positive maximum", original: "numeric(3,5)", value: "0.00999", valid: true},
-		{name: "small negative minimum", original: "numeric(3,5)", value: "-0.00999", valid: true},
-		{name: "small decimal zero", original: "numeric(3,5)", value: "0", valid: true},
-		{name: "small decimal null", original: "numeric(3,5)", value: nil, valid: true},
-		{name: "small decimal trailing zeroes", original: "numeric(3,5)", value: "0.0012300", valid: true},
-		{name: "small decimal precision overflow", original: "numeric(3,5)", value: "0.01234"},
-		{name: "small decimal scale overflow", original: "numeric(3,5)", value: "0.001234"},
-		{name: "small decimal unsafe double", original: "numeric(18,20)", value: "0.00123456789012345678"},
-		{name: "small decimal at finite factor limit", original: "numeric(3,308)", value: "1e-308", valid: true},
+		{name: "scale exceeds precision", precision: 3, scale: 5, value: "0.00123", valid: true},
+		{name: "small positive maximum", precision: 3, scale: 5, value: "0.00999", valid: true},
+		{name: "small negative minimum", precision: 3, scale: 5, value: "-0.00999", valid: true},
+		{name: "small decimal zero", precision: 3, scale: 5, value: "0", valid: true},
+		{name: "small decimal null", precision: 3, scale: 5, value: nil, valid: true},
+		{name: "small decimal trailing zeroes", precision: 3, scale: 5, value: "0.0012300", valid: true},
+		{name: "small decimal precision overflow", precision: 3, scale: 5, value: "0.01234"},
+		{name: "small decimal scale overflow", precision: 3, scale: 5, value: "0.001234"},
+		{name: "small decimal unsafe double", precision: 18, scale: 20, value: "0.00123456789012345678"},
+		{name: "small decimal at finite factor limit", precision: 3, scale: 308, value: "1e-308", valid: true},
 		{name: "issue amount", value: "13052.52", valid: true},
 		{name: "issue maximum", value: "230134.15", valid: true},
 		{name: "zero", value: "0.00", valid: true},
@@ -202,29 +198,29 @@ func TestValidateDecimalDocument(t *testing.T) {
 		{name: "invalid value", value: true},
 		{name: "unbounded exponent", value: json.Number("1e1000000000")},
 		{name: "non finite", value: "NaN"},
-		{name: "wide definition with normal amount", original: "decimal(18,2)", value: "100.00", valid: true},
-		{name: "wide definition with representable fraction", original: "decimal(38,18)", value: "1.25", valid: true},
-		{name: "actual scaled long overflow", original: "decimal(38,18)", value: "13052.52"},
-		{name: "positive long overflow", original: "decimal(38,0)", value: "9223372036854775808"},
-		{name: "negative long overflow", original: "decimal(38,0)", value: "-9223372036854775809"},
-		{name: "long maximum", original: "decimal(38,0)", value: "9223372036854775807", valid: true},
-		{name: "long minimum", original: "decimal(38,0)", value: "-9223372036854775808", valid: true},
-		{name: "negative scale integer", original: "numeric(2,-3)", value: "12000", valid: true},
-		{name: "negative scale must retain source rounding", original: "numeric(2,-3)", value: "12345"},
-		{name: "negative scale precision overflow", original: "numeric(2,-3)", value: "100000"},
-		{name: "exact large integer", original: "decimal(38,0)", value: "9007199254740992", valid: true},
-		{name: "exact integer beyond safe integer interval", original: "decimal(38,0)", value: "9007199254740994", valid: true},
-		{name: "exact integer without double", original: "decimal(38,0)", value: "9007199254740993", valid: true},
-		{name: "negative exact large integer", original: "decimal(38,0)", value: "-9007199254740992", valid: true},
-		{name: "fraction loses a significant digit", original: "decimal(38,18)", value: "0.123456789012345678"},
-		{name: "fraction rounds onto another value", original: "decimal(38,18)", value: "1.000000000000000001"},
-		{name: "small value at high scale", original: "decimal(1000,308)", value: "1e-308", valid: true},
+		{name: "wide definition with normal amount", precision: 18, scale: 2, value: "100.00", valid: true},
+		{name: "wide definition with representable fraction", precision: 38, scale: 18, value: "1.25", valid: true},
+		{name: "actual scaled long overflow", precision: 38, scale: 18, value: "13052.52"},
+		{name: "positive long overflow", precision: 38, scale: 0, value: "9223372036854775808"},
+		{name: "negative long overflow", precision: 38, scale: 0, value: "-9223372036854775809"},
+		{name: "long maximum", precision: 38, scale: 0, value: "9223372036854775807", valid: true},
+		{name: "long minimum", precision: 38, scale: 0, value: "-9223372036854775808", valid: true},
+		{name: "negative scale integer", precision: 2, scale: -3, value: "12000", valid: true},
+		{name: "negative scale must retain source rounding", precision: 2, scale: -3, value: "12345"},
+		{name: "negative scale precision overflow", precision: 2, scale: -3, value: "100000"},
+		{name: "exact large integer", precision: 38, scale: 0, value: "9007199254740992", valid: true},
+		{name: "exact integer beyond safe integer interval", precision: 38, scale: 0, value: "9007199254740994", valid: true},
+		{name: "exact integer without double", precision: 38, scale: 0, value: "9007199254740993", valid: true},
+		{name: "negative exact large integer", precision: 38, scale: 0, value: "-9007199254740992", valid: true},
+		{name: "fraction loses a significant digit", precision: 38, scale: 18, value: "0.123456789012345678"},
+		{name: "fraction rounds onto another value", precision: 38, scale: 18, value: "1.000000000000000001"},
+		{name: "small value at high scale", precision: 1000, scale: 308, value: "1e-308", valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := map[string]any{"amount": tc.value}
 			current := resource
-			if tc.original != "" {
-				current = &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: tc.original}}}
+			if tc.precision != 0 {
+				current = &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": tc.precision, "scale": tc.scale}}}}
 			}
 			err := ValidateDecimalDocument(current, document)
 			if tc.valid {
@@ -241,25 +237,22 @@ func TestValidateDecimalDocument(t *testing.T) {
 }
 
 func TestDecimalAggregateConfig(t *testing.T) {
-	t.Run("only scale-sensitive decimal aggregation parses source columns", func(t *testing.T) {
-		resource := &interfaces.Resource{SourceMetadata: map[string]any{"columns": "invalid metadata"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
-		for _, operation := range []string{"sum", "min", "max"} {
-			config, err := decimalAggregateConfig(resource, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}})
-			require.Error(t, err)
-			assert.Zero(t, config)
-			var decimalError *interfaces.DecimalIndexError
-			assert.NotErrorAs(t, err, &decimalError)
-		}
+	t.Run("other aggregations do not require declared precision", func(t *testing.T) {
+		schema := []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal}}
 		for _, operation := range []string{"avg", "count"} {
-			config, err := decimalAggregateConfig(resource, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}})
+			config, err := decimalAggregateConfig(schema, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}})
 			require.NoError(t, err)
 			assert.Zero(t, config)
 		}
 	})
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", OriginalName: "AMOUNT", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 18, "scale": 4}}}, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "AMOUNT", NumPrecision: 12, NumScale: 2}}}}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{{Name: "amount", OriginalName: "AMOUNT", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 18, "scale": 4}}},
+		SourceMetadata:   map[string]any{"columns": []interfaces.TableColumnMeta{{Name: "AMOUNT", NumPrecision: 12, NumScale: 2}}}}
+	prepared, err := PrepareIndexSchema(resource)
+	require.NoError(t, err)
 	for _, operation := range []string{"sum", "min", "max", "avg", "count", "count_distinct"} {
 		t.Run(operation, func(t *testing.T) {
-			config, err := decimalAggregateConfig(resource, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}})
+			config, err := decimalAggregateConfig(prepared, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation}})
 			require.NoError(t, err)
 			if operation == "sum" || operation == "min" || operation == "max" {
 				assert.Equal(t, interfaces.DecimalIndexConfig{Precision: 12, Scale: 2}, config)
@@ -268,23 +261,23 @@ func TestDecimalAggregateConfig(t *testing.T) {
 			}
 		})
 	}
-	config, err := decimalAggregateConfig(resource, nil)
+	config, err := decimalAggregateConfig(prepared, nil)
 	require.NoError(t, err)
 	assert.Zero(t, config)
-	_, err = decimalAggregateConfig(&interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal}}}, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum"}})
+	_, err = decimalAggregateConfig([]*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal}}, &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum"}})
 	var failure *interfaces.DecimalIndexError
 	require.ErrorAs(t, err, &failure)
 	assert.Equal(t, "missing_precision_scale", failure.Reason)
 }
 
 func TestNormalizeDecimalAggregate(t *testing.T) {
-	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+	resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}
 	for _, operation := range []string{"sum", "min", "max", "avg"} {
 		t.Run(operation, func(t *testing.T) {
 			params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: operation, Alias: "value"}}
 			value := json.Number("119751.35999999999")
 			result := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"value": value}, {"value": nil}}, IsApproximate: false}
-			config, err := decimalAggregateConfig(resource, params)
+			config, err := decimalAggregateConfig(resource.SchemaDefinition, params)
 			require.NoError(t, err)
 			require.NoError(t, normalizeDecimalAggregate(config, params, result))
 			want := json.Number("119751.36")
@@ -299,8 +292,8 @@ func TestNormalizeDecimalAggregate(t *testing.T) {
 }
 
 func TestEncodeDecimalDocument(t *testing.T) {
-	t.Run("corrupt source columns cannot be ignored in favor of a native declaration", func(t *testing.T) {
-		resource := &interfaces.Resource{SourceMetadata: map[string]any{"columns": "invalid metadata"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+	t.Run("corrupt source columns cannot be ignored in favor of field attributes", func(t *testing.T) {
+		resource := &interfaces.Resource{SourceMetadata: map[string]any{"columns": "invalid metadata"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}
 		document := map[string]any{"amount": "12.34", "label": "unchanged"}
 		encoded, err := EncodeDecimalDocument(resource, document)
 		require.Error(t, err)
@@ -310,24 +303,25 @@ func TestEncodeDecimalDocument(t *testing.T) {
 		assert.Equal(t, map[string]any{"amount": "12.34", "label": "unchanged"}, document)
 	})
 	for _, tc := range []struct {
-		name, original  string
-		value, expected any
-		failure         bool
+		name             string
+		precision, scale int
+		value, expected  any
+		failure          bool
 	}{
-		{name: "maximum", original: "decimal(38,0)", value: "9223372036854775807", expected: int64(9223372036854775807)},
-		{name: "minimum", original: "decimal(38,0)", value: json.Number("-9223372036854775808"), expected: int64(-9223372036854775808)},
-		{name: "integer above double precision", original: "decimal(38,0)", value: "9007199254740993", expected: int64(9007199254740993)},
-		{name: "negative scale", original: "numeric(2,-3)", value: "12000.00", expected: int64(12000)},
-		{name: "array", original: "number(10,0)", value: []any{"12.00", nil, json.Number("-5")}, expected: []any{int64(12), nil, int64(-5)}},
-		{name: "fraction", original: "decimal(10,0)", value: "12.5", failure: true},
-		{name: "float already lacks exact precision", original: "decimal(38,0)", value: float64(9007199254740994), failure: true},
-		{name: "overflow", original: "decimal(38,0)", value: "9223372036854775808", failure: true},
-		{name: "positive scale preserves text", original: "decimal(12,2)", value: "19.99", expected: "19.99"},
-		{name: "large negative scale zero", original: "numeric(2,-1000)", value: "0", expected: int64(0)},
-		{name: "large negative scale nonzero", original: "numeric(2,-1000)", value: "1", failure: true},
+		{name: "maximum", precision: 38, scale: 0, value: "9223372036854775807", expected: int64(9223372036854775807)},
+		{name: "minimum", precision: 38, scale: 0, value: json.Number("-9223372036854775808"), expected: int64(-9223372036854775808)},
+		{name: "integer above double precision", precision: 38, scale: 0, value: "9007199254740993", expected: int64(9007199254740993)},
+		{name: "negative scale", precision: 2, scale: -3, value: "12000.00", expected: int64(12000)},
+		{name: "array", precision: 10, scale: 0, value: []any{"12.00", nil, json.Number("-5")}, expected: []any{int64(12), nil, int64(-5)}},
+		{name: "fraction", precision: 10, scale: 0, value: "12.5", failure: true},
+		{name: "float already lacks exact precision", precision: 38, scale: 0, value: float64(9007199254740994), failure: true},
+		{name: "overflow", precision: 38, scale: 0, value: "9223372036854775808", failure: true},
+		{name: "positive scale preserves text", precision: 12, scale: 2, value: "19.99", expected: "19.99"},
+		{name: "large negative scale zero", precision: 2, scale: -1000, value: "0", expected: int64(0)},
+		{name: "large negative scale nonzero", precision: 2, scale: -1000, value: "1", failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: tc.original}}}
+			resource := &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": tc.precision, "scale": tc.scale}}}}
 			document := map[string]any{"amount": tc.value, "label": "unchanged"}
 			encoded, err := EncodeDecimalDocument(resource, document)
 			if tc.failure {
@@ -346,7 +340,7 @@ func TestEncodeDecimalDocument(t *testing.T) {
 }
 
 func TestTableColumnMetadata(t *testing.T) {
-	for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView, interfaces.ResourceCategoryTable} {
+	for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView, interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryTable} {
 		t.Run(category, func(t *testing.T) {
 			r := &interfaces.Resource{Category: category, SourceMetadata: map[string]any{"columns": []interfaces.TableColumnMeta{
 				{Name: "amount", NumPrecision: 19, NumScale: 0},

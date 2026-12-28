@@ -27,6 +27,30 @@ func ShortenObjectTypeComments(objectTypes []*ObjectType) {
 	}
 }
 
+// objectTypeNames is a listed page as a model reads it.
+type objectTypeNames struct {
+	KnID        string              `json:"kn_id"`
+	ObjectTypes []compactObjectType `json:"object_types"`
+	TotalCount  *int64              `json:"total_count,omitempty"`
+	NextOffset  *int                `json:"next_offset,omitempty"`
+	Notice      string              `json:"notice,omitempty"`
+}
+
+// Names is the listed page with only what tells the object types apart and whether they are
+// in use. An agent carries each page in its context for every later step, and reads the
+// definition of the ones it picks by id or name.
+func (r *ObjectTypesResp) Names() any {
+	page := objectTypeNames{KnID: r.KnID, ObjectTypes: []compactObjectType{},
+		TotalCount: r.TotalCount, NextOffset: r.NextOffset, Notice: r.Notice}
+	for _, o := range r.ObjectTypes {
+		if o != nil {
+			page.ObjectTypes = append(page.ObjectTypes, compactObjectType{ID: o.ID, Name: o.Name,
+				Lifecycle: o.Lifecycle.Inactive(), Status: o.Status, DanglingReason: o.DanglingReason})
+		}
+	}
+	return page
+}
+
 // FitObjectTypePage cuts a listed page to the longest leading part whose size stays
 // within limit, and reports how many entries it kept. A page that fits is left as it
 // is. A cut page continues at the first entry it left out, and its notice says why,

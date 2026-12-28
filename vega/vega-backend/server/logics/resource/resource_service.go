@@ -217,6 +217,11 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		if err := validateDatasetPropertyNames(ctx, nil, res.SchemaDefinition, res.Builtin); err != nil {
 			return nil, err
 		}
+		for _, property := range res.SchemaDefinition {
+			if err := validateNewDatasetFieldFormat(ctx, property); err != nil {
+				return nil, err
+			}
+		}
 		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
 		if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
 			return nil, err
@@ -249,6 +254,10 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		}
 		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
 			return nil, err
+		}
+		res.SchemaDefinition = slices.Clone(res.SchemaDefinition)
+		for i, property := range res.SchemaDefinition {
+			res.SchemaDefinition[i] = withDefaultDatasetDateFormat(property)
 		}
 	case interfaces.ResourceCategoryAPI:
 		res.SourceIdentifier = res.ID
@@ -1153,7 +1162,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		// Claim the resource version before changing OpenSearch. The transaction
 		// keeps concurrent updates from publishing an unpersisted mapping while
 		// an OpenSearch rejection still rolls the Resource update back.
-		if err := rs.ds.Update(ctx, res); err != nil {
+		if err := rs.ds.Update(ctx, res, previousResource.SchemaDefinition); err != nil {
 			return err
 		}
 	}
@@ -2192,18 +2201,19 @@ func IndexSourceDefinitionChanged(before, after *interfaces.Resource) (bool, err
 	if before.Category == interfaces.ResourceCategoryAPI && propertyBindingsChanged(before.SchemaDefinition, after.SchemaDefinition) {
 		return true, nil
 	}
-	previous, err := indexSourceDefinition(before)
+	previous, err := IndexSourceDefinition(before)
 	if err != nil {
 		return false, err
 	}
-	current, err := indexSourceDefinition(after)
+	current, err := IndexSourceDefinition(after)
 	if err != nil {
 		return false, err
 	}
 	return !bytes.Equal(previous, current), nil
 }
 
-func indexSourceDefinition(res *interfaces.Resource) (jsontext.Value, error) {
+// IndexSourceDefinition 返回构建数据读取使用的规范化来源定义。
+func IndexSourceDefinition(res *interfaces.Resource) (jsontext.Value, error) {
 	definition := res.LogicalViewDefinition
 	var bindings any
 	if res.Category == interfaces.ResourceCategoryAPI {
@@ -2266,8 +2276,7 @@ func ValidateIndexConfigKeyFields(ctx context.Context, res *interfaces.Resource,
 		if _, duplicate := primaryKeys[field]; duplicate {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields contains duplicate field %q", field))
 		}
-		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) &&
-			!isTableDatetimeKey(res.Category, prop) {
+		if !interfaces.IndexConfig_IsPrimaryKeyType(prop.Type) && !isIntegerDecimalKey(res.Category, prop) {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields).WithErrorDetails(fmt.Sprintf("primary_key_fields field %q has unsupported type %q", field, prop.Type))
 		}
 		primaryKeys[field] = struct{}{}
@@ -2297,13 +2306,6 @@ func isIntegerDecimalKey(category string, property *interfaces.Property) bool {
 	precision, hasPrecision := property.Attributes["precision"].(int)
 	scale, hasScale := property.Attributes["scale"].(int)
 	return hasPrecision && precision > 0 && hasScale && scale <= 0
-}
-
-// isTableDatetimeKey 允许表资源以日期时间字段作主键；源列是否无时区由连接器在创建构建任务时校验。
-// 这类字段不进入 PRIMARY_KEY_TYPES：索引按毫秒排序，不能作为游标分页的唯一排序键。
-func isTableDatetimeKey(category string, property *interfaces.Property) bool {
-	return category == interfaces.ResourceCategoryTable &&
-		(property.Type == interfaces.DataType_Datetime || property.Type == interfaces.DataType_Timestamp)
 }
 
 func unsupportedResourceUpdateError(ctx context.Context, details string) error {
@@ -2471,6 +2473,9 @@ func validateMutableSchemaUpdate(ctx context.Context, res *interfaces.Resource, 
 				}
 				return false, unsupportedResourceUpdateError(ctx, "schema_definition cannot add, remove, or rename fields")
 			}
+			if err := validateNewDatasetFieldFormat(ctx, requestedProp); err != nil {
+				return false, err
+			}
 			schemaChanged = true
 			continue
 		}
@@ -2559,6 +2564,26 @@ func mutableFeaturesEqual(current, requested []interfaces.PropertyFeature) bool 
 	return common.JSONNumbersEqual(currentCopy, requestedCopy)
 }
 
+// withDefaultDatasetDateFormat 为新字段保存托管索引的物理格式。
+func withDefaultDatasetDateFormat(property *interfaces.Property) *interfaces.Property {
+	if !interfaces.DataType_HasDatePart(property.Type) {
+		return property
+	}
+	if _, hasFormat := property.Attributes["format"]; hasFormat {
+		return property
+	}
+	// The create and add-field paths validate the precision before applying defaults.
+	_, format, err := local_index.ResolveDateMappingTypeAndFormat(property)
+	if err != nil {
+		return property
+	}
+	prepared := *property
+	prepared.Attributes = make(map[string]any, len(property.Attributes)+1)
+	maps.Copy(prepared.Attributes, property.Attributes)
+	prepared.Attributes["format"] = format
+	return &prepared
+}
+
 // InitializeJSONIndexAttributes 为 JSON 字段记录托管索引仅保存原值的统一策略。
 // 已有 Dataset 字段不调用此函数，避免改变不可变的 enabled 参数。
 func InitializeJSONIndexAttributes(schema []*interfaces.Property) {
@@ -2605,7 +2630,7 @@ func applyMutableSchemaFields(current, requested []*interfaces.Property, categor
 		}
 		if category == interfaces.ResourceCategoryDataset {
 			InitializeJSONIndexAttributes([]*interfaces.Property{requestedProp})
-			current = append(current, requestedProp)
+			current = append(current, withDefaultDatasetDateFormat(requestedProp))
 		}
 	}
 	return current

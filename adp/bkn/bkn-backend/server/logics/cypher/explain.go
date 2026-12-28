@@ -91,10 +91,10 @@ func planShape(plan *Plan) string {
 		return "union"
 	case plan.Intersection != nil:
 		return "list_comparison"
+	case plan.Carried != nil && len(plan.Tables) == 0:
+		return "totals"
 	case plan.Carried != nil:
 		return "carried"
-	case len(plan.Totals) > 0:
-		return "totals"
 	case hasSemiJoin(plan.Where):
 		return "semi_join"
 	case plan.Grouped || len(plan.GroupBy) > 0 || anyAggregates(plan):
@@ -129,16 +129,15 @@ func anyAggregates(plan *Plan) bool {
 	return false
 }
 
-// columnTypes gives each returned column's type. Totals and the sizes of two
-// lists are computed over rows the plan's own columns describe, so they are
-// typed from what they compute.
+// columnTypes gives each returned column's type. The sizes of two lists are
+// computed over rows the plan's own columns describe, so they are typed from
+// what they compute.
 func columnTypes(compiled *compiledQuery) map[string]*interfaces.CypherValueType {
 	plan := compiled.plan
-	integer := &interfaces.CypherValueType{Kind: "integer"}
-	types := map[string]*interfaces.CypherValueType{}
 	if plan.Intersection != nil {
+		types := map[string]*interfaces.CypherValueType{}
 		for _, item := range plan.Intersection.Items {
-			types[item.Alias] = integer
+			types[item.Alias] = &interfaces.CypherValueType{Kind: "integer"}
 		}
 		return types
 	}
@@ -146,21 +145,7 @@ func columnTypes(compiled *compiledQuery) map[string]*interfaces.CypherValueType
 		// Every part returns the same columns; the first names their types.
 		plan = plan.Union.Parts[0]
 	}
-	selected := graphValueTypes(plan, compiled.schema)
-	if len(plan.Totals) == 0 {
-		return selected
-	}
-	for _, total := range plan.Totals {
-		switch total.Function {
-		case "COUNT":
-			types[total.Alias] = integer
-		case "AVG":
-			types[total.Alias] = &interfaces.CypherValueType{Kind: "float"}
-		default:
-			types[total.Alias] = selected[total.Of]
-		}
-	}
-	return types
+	return graphValueTypes(plan, compiled.schema)
 }
 
 // projectionKind names what computes a returned column.
@@ -207,8 +192,7 @@ func planWarnings(plan *Plan, out *interfaces.CypherPlan) {
 			"the pattern has %d parts that no relationship or equality joins, so every row of one combines with every row of the other; "+
 				"connect them with a relationship, a shared node or a condition such as a.code = b.code", parts))
 	}
-	oneRow := plan.Intersection != nil || len(plan.Totals) > 0 ||
-		(anyAggregates(plan) && len(plan.GroupBy) == 0 && !plan.Grouped)
+	oneRow := plan.Intersection != nil || (anyAggregates(plan) && len(plan.GroupBy) == 0 && !plan.Grouped)
 	if out.LimitSource == "default" && !oneRow {
 		warn("default_limit", fmt.Sprintf(
 			"no LIMIT: at most %d rows come back; write LIMIT to ask for more (up to %d) or fewer",

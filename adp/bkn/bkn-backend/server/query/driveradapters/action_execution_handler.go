@@ -474,10 +474,17 @@ func (r *restHandler) QueryActionLogs(c *gin.Context, visitor hydra.Visitor, inc
 	}
 
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
-	logger.Debugf("QueryActionLogs completed in %dms", time.Since(startTime).Milliseconds())
 	if !includeProxyContext {
 		result = redactActionExecutionListProxyContext(result)
 	}
+	if result != nil {
+		executions := make([]*interfaces.ActionExecution, len(result.Entries))
+		for i := range result.Entries {
+			executions[i] = &result.Entries[i]
+		}
+		r.nameExecutors(ctx, executions...)
+	}
+	logger.Debugf("QueryActionLogs completed in %dms", time.Since(startTime).Milliseconds())
 	rest.ReplyOK(c, http.StatusOK, result)
 }
 
@@ -581,10 +588,13 @@ func (r *restHandler) GetActionLog(c *gin.Context, visitor hydra.Visitor, includ
 	}
 
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)
-	logger.Debugf("GetActionLog completed in %dms", time.Since(startTime).Milliseconds())
 	if !includeProxyContext {
 		result = redactActionExecutionProxyContext(result)
 	}
+	if result != nil {
+		r.nameExecutors(ctx, result)
+	}
+	logger.Debugf("GetActionLog completed in %dms", time.Since(startTime).Milliseconds())
 	rest.ReplyOK(c, http.StatusOK, result)
 }
 
@@ -708,6 +718,25 @@ func replyActionResultsError(ctx context.Context, c *gin.Context, span trace.Spa
 	oteltrace.AddHttpAttrs4HttpError(span, httpErr)
 	otellog.LogError(ctx, fmt.Sprintf("%s. %v", httpErr.ErrorCode, httpErr.ErrorDetails), httpErr)
 	rest.ReplyError(c, httpErr)
+}
+
+// nameExecutors fills in who ran each execution. A record holds the executor's account ID and
+// type only. The name is for display: when the account directory cannot be read, the log is
+// still returned and the ID says who ran it.
+func (r *restHandler) nameExecutors(ctx context.Context, executions ...*interfaces.ActionExecution) {
+	accounts := make([]*interfaces.AccountInfo, 0, len(executions))
+	for _, execution := range executions {
+		if execution.Executor.ID != "" && execution.Executor.Name == "" {
+			accounts = append(accounts, &execution.Executor)
+		}
+	}
+	if len(accounts) == 0 {
+		return
+	}
+	if err := r.oma.GetAccountNames(ctx, accounts); err != nil {
+		// The directory access has logged the failure; its text may quote the response.
+		logger.Warn("Action logs are returned without executor names: the account directory cannot be read")
+	}
 }
 
 func redactActionExecutionProxyContext(execution *interfaces.ActionExecution) *interfaces.ActionExecution {

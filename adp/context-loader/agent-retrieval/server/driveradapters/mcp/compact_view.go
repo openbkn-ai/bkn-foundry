@@ -10,9 +10,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/extension/mcptool"
 )
 
 // compactHiddenInputFields are the input fields the compact profile does not
@@ -24,18 +28,40 @@ var compactHiddenInputFields = []string{"response_format"}
 // are text, so a business tool publishes no output schema: once a server
 // publishes one it must return matching structuredContent. The lifecycle pair
 // keeps its contract, because a client must read the conversation and
-// interaction IDs from it reliably.
+// interaction IDs from it reliably. The wording is the short one of
+// compactEdits, because the definitions are sent again with every model call.
 //
 // Only the published definition changes. Handlers, Trace capability profiles
 // and the full profile keep the original schemas.
-func compactToolView(tool mcp.Tool) mcp.Tool {
+func compactToolView(locale string, tool mcp.Tool) mcp.Tool {
 	if _, lifecycle := lifecycleToolNames[tool.Name]; lifecycle {
 		return tool
 	}
 	tool.RawOutputSchema = nil
 	tool.OutputSchema = mcp.ToolOutputSchema{}
-	tool.RawInputSchema = publishedInputSchema(tool.Name, tool.RawInputSchema, compactHiddenInputFields)
+	edits := compactEdits(locale, tool.Name)
+	if text, ok := edits["description"].(string); ok {
+		tool.Description = text
+	}
+	tool.RawInputSchema = publishedInputSchema(tool.Name, tool.RawInputSchema, compactHiddenInputFields, edits)
 	return tool
+}
+
+// compactEdits returns the short definition of one tool as edits by path:
+// "description" is the tool's own text, a path under input_schema sets a
+// description or a whole node, and null removes it. The "*" entry covers the
+// parameters the tools share; the tool's own entry wins over it, and the
+// enterprise line's over both. Argument names, types, enums and required
+// lists stay those of the full definition.
+func compactEdits(locale, name string) map[string]any {
+	descriptions := loadMCPLocaleBundle(locale).compactDescriptions
+	edits := map[string]any{}
+	maps.Copy(edits, descriptions["*"])
+	maps.Copy(edits, descriptions[name])
+	if o, ok := mcptool.InstructionsOverride(); ok && o.Allowed() && o.CompactEdits != nil {
+		maps.Copy(edits, o.CompactEdits(locale, name))
+	}
+	return edits
 }
 
 // modelContextToolView is what every entry publishes of bkn_context: the two
@@ -43,20 +69,21 @@ func compactToolView(tool mcp.Tool) mcp.Tool {
 // unchanged - the guard reads the arguments, not this schema - and the full
 // contract is still described at GET /mcp/info, in the REST definitions and in
 // the developer documentation.
-func modelContextToolView(tool mcp.Tool) mcp.Tool {
+func modelContextToolView(_ string, tool mcp.Tool) mcp.Tool {
 	if _, lifecycle := lifecycleToolNames[tool.Name]; lifecycle {
 		return tool
 	}
-	tool.RawInputSchema = publishedInputSchema(tool.Name, tool.RawInputSchema, nil)
+	tool.RawInputSchema = publishedInputSchema(tool.Name, tool.RawInputSchema, nil, nil)
 	return tool
 }
 
 // publishedInputSchema narrows an input schema to what the model is asked to
 // fill in: bkn_context becomes the two IDs, and the named fields are dropped
-// from the schema and from its required list. A schema that cannot be read is
+// from the schema and from its required list, and the edits are applied (see
+// compactEdits). A schema that cannot be read is
 // published unchanged: a slightly wider definition is better than a missing
 // tool.
-func publishedInputSchema(name string, input json.RawMessage, hidden []string) json.RawMessage {
+func publishedInputSchema(name string, input json.RawMessage, hidden []string, edits map[string]any) json.RawMessage {
 	if len(input) == 0 {
 		return input
 	}
@@ -89,6 +116,12 @@ func publishedInputSchema(name string, input json.RawMessage, hidden []string) j
 			kept = append(kept, field)
 		}
 		schema["required"] = kept
+	}
+	for path, value := range edits {
+		if path, inSchema := strings.CutPrefix(path, "input_schema."); inSchema {
+			setNested(schema, strings.Split(path, "."), value)
+			changed = true
+		}
 	}
 	if !changed {
 		return input
@@ -124,8 +157,8 @@ func modelBKNContextSchema() map[string]any {
 }
 
 // compactInfoView applies compactToolView to a /mcp-compact/info entry.
-func compactInfoView(info MCPToolInfo) MCPToolInfo {
-	view := compactToolView(mcp.Tool{Name: info.Name, RawInputSchema: info.InputSchema, RawOutputSchema: info.OutputSchema})
-	info.InputSchema, info.OutputSchema = view.RawInputSchema, view.RawOutputSchema
+func compactInfoView(locale string, info MCPToolInfo) MCPToolInfo {
+	view := compactToolView(locale, mcp.Tool{Name: info.Name, Description: info.Description, RawInputSchema: info.InputSchema, RawOutputSchema: info.OutputSchema})
+	info.Description, info.InputSchema, info.OutputSchema = view.Description, view.RawInputSchema, view.RawOutputSchema
 	return info
 }

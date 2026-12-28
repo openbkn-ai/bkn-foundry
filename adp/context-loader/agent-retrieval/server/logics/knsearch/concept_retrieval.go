@@ -411,6 +411,7 @@ func maxInt(a, b int) int {
 
 // buildCoarseRecallQuery builds coarse recall query conditions.
 // Business logic: Use knn + match combination query, sort by score in descending order.
+// The ID breaks score ties: without a unique last key the backend cannot page past the first page.
 // Recall leaves deprecated concepts out; a query by ID still returns them.
 func (s *localSearchImpl) buildCoarseRecallQuery(knID, query string, limit int, conceptGroups []string) *interfaces.QueryConceptsReq {
 	return &interfaces.QueryConceptsReq{
@@ -437,6 +438,7 @@ func (s *localSearchImpl) buildCoarseRecallQuery(knID, query string, limit int, 
 		},
 		Sort: []*interfaces.KnSortParams{
 			{Field: "_score", Direction: "desc"},
+			{Field: "id", Direction: "asc"},
 		},
 		Limit:             limit,
 		NeedTotal:         false,

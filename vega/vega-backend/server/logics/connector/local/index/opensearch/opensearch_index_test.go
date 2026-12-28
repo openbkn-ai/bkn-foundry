@@ -97,3 +97,36 @@ func TestUpdateIndexOnlyUpdatesMapping(t *testing.T) {
 		"PUT /dataset-1/_mapping",
 	}, requests)
 }
+
+func TestUpdateIndexUsesSuppliedDateFormats(t *testing.T) {
+	properties := map[string]any{
+		"legacy_day": map[string]any{"type": "date"},
+		"created_at": map[string]any{"type": "date", "format": "strict_date_time"},
+	}
+	var requests []string
+	client, err := newTestOpenSearchClient(t, opensearch.Config{Transport: datasetTransport(func(r *http.Request) (*http.Response, error) {
+		request := r.Method + " " + r.URL.Path
+		requests = append(requests, request)
+		body := ""
+		switch request {
+		case "HEAD /dataset-1":
+		case "PUT /dataset-1/_mapping":
+			var mapping struct {
+				Properties map[string]any `json:"properties"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&mapping))
+			assert.Equal(t, properties, mapping.Properties)
+			body = `{"acknowledged":true}`
+		default:
+			t.Fatalf("unexpected request: %s", request)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})})
+	require.NoError(t, err)
+	require.NoError(t, (&OpenSearchConnector{client: client}).UpdateIndex(t.Context(), "dataset-1", properties))
+	assert.Equal(t, []string{"HEAD /dataset-1", "PUT /dataset-1/_mapping"}, requests)
+}

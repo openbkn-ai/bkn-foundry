@@ -113,12 +113,18 @@ func TestIntersectionCountsBothWaysOverDistinctLists(t *testing.T) {
 	}
 }
 
-// Other stages after a MATCH that follows a WITH are refused as before.
+// Two stages of which the second collects no list are read as any others.
 func TestIntersectionLeavesOtherStagesAlone(t *testing.T) {
 	query := "MATCH (o:Order) WITH DISTINCT o.customer_code AS c MATCH (k:Customer) WHERE k.code = c " +
 		"WITH k.region AS r, count(*) AS n RETURN r, n"
-	if _, err := compileWithClause(t, query); err == nil || !strings.Contains(err.Error(), "a WITH after the MATCH that follows a WITH") {
-		t.Errorf("err = %v", err)
+	sql, err := compileWithClause(t, query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	want := "SELECT t0.`f_region` AS `r`, COUNT(*) AS `n` FROM {{res_customer}} t0 " +
+		"JOIN (SELECT DISTINCT t0.`f_cust` AS `value` FROM {{res_order}} t0) s0 ON t0.`f_code` = s0.`value` GROUP BY t0.`f_region`"
+	if sql != want {
+		t.Errorf("SQL =\n%s\nwant\n%s", sql, want)
 	}
 }
 

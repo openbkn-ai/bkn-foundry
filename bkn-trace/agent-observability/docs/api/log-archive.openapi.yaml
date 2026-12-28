@@ -168,6 +168,7 @@ components:
         status: { type: string, enum: [queued, running, retry_wait, completed, failed] }
         eligible_at_start: { type: integer, description: Candidates when the run was submitted, excluding retained interactions }
         processed_count: { type: integer, description: Records archived and cleaned so far }
+        pending_cleanup_count: { type: integer, description: Archived records whose online copy is not cleaned up yet; omitted when 0 }
         retained_count: { type: integer, description: Trace interactions this run kept online }
         batch_count: { type: integer }
         retry_count: { type: integer, maximum: 3, description: Automatic retries after transient failures (1, 5, 15 minutes) }
@@ -207,6 +208,7 @@ components:
         candidate_count: { type: integer }
         storage: { type: object, properties: { status: { type: string, enum: [ready, unavailable] } } }
         retained_count: { type: integer }
+        reevaluate_count: { type: integer, description: Trace interactions retained under an earlier archive policy that count as candidates again; omitted when 0 }
         current_run: { $ref: '#/components/schemas/Run' }
     Failure:
       type: object

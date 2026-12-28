@@ -24,7 +24,7 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/model_factory"
@@ -65,19 +65,12 @@ func (ds *datasetService) Create(ctx context.Context, res *interfaces.Resource) 
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Create dataset")
 	defer span.End()
 
-	columns, err := table.ColumnMetadata(res)
-	if err != nil {
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError_CreateFailed).
-			WithErrorDetails("failed to read source column metadata")
-	}
-	schema, err := local_index.DecimalIndexSchema(res.SchemaDefinition, columns)
-	if err != nil {
-		return query_error.DecimalIndexHTTPError(ctx, err)
-	}
-
 	indexName := fmt.Sprintf("%s-%s", interfaces.DatasetIndexPrefix, uuid.NewV7())
-	resourcelogic.InitializeJSONIndexAttributes(schema)
-	err = ds.lim.CreateIndex(ctx, indexName, schema, map[string]string{"resource_id": res.ID}, false)
+	resourcelogic.InitializeJSONIndexAttributes(res.SchemaDefinition)
+	schema, err := local_index.PrepareIndexSchema(res)
+	if err == nil {
+		err = ds.lim.CreateIndex(ctx, indexName, schema, map[string]string{"resource_id": res.ID}, false)
+	}
 	if err != nil {
 		if httpErr := query_error.DecimalIndexHTTPError(ctx, err); httpErr != nil {
 			return httpErr
@@ -94,20 +87,35 @@ func (ds *datasetService) Create(ctx context.Context, res *interfaces.Resource) 
 }
 
 // Update a Dataset.
-func (ds *datasetService) Update(ctx context.Context, res *interfaces.Resource) error {
+func (ds *datasetService) Update(ctx context.Context, res *interfaces.Resource, previousSchema []*interfaces.Property) error {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Update dataset")
 	defer span.End()
-	columns, err := table.ColumnMetadata(res)
-	if err != nil {
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError_UpdateFailed).
-			WithErrorDetails("failed to read source column metadata")
+
+	// OpenSearch 不允许修改已建字段的日期格式。只为新增日期字段提交 mapping。
+	existingDateFields := make(map[string]struct{})
+	for _, property := range previousSchema {
+		if interfaces.DataType_HasDatePart(property.Type) {
+			existingDateFields[property.Name] = struct{}{}
+		}
 	}
-	schema, err := local_index.DecimalIndexSchema(res.SchemaDefinition, columns)
-	if err != nil {
-		return query_error.DecimalIndexHTTPError(ctx, err)
+	mappingSchema := make([]*interfaces.Property, 0, len(res.SchemaDefinition))
+	for _, property := range res.SchemaDefinition {
+		if _, exists := existingDateFields[property.Name]; !exists {
+			mappingSchema = append(mappingSchema, property)
+		}
+	}
+	if len(mappingSchema) == 0 {
+		span.SetStatus(codes.Ok, "")
+		return nil
 	}
 
-	if err := ds.lim.UpdateIndex(ctx, res.LocalIndexName, schema); err != nil {
+	schema, err := local_index.PrepareIndexSchema(&interfaces.Resource{
+		Category: interfaces.ResourceCategoryDataset, SchemaDefinition: mappingSchema,
+	})
+	if err == nil {
+		err = ds.lim.UpdateIndex(ctx, res.LocalIndexName, schema)
+	}
+	if err != nil {
 		if httpErr := query_error.DecimalIndexHTTPError(ctx, err); httpErr != nil {
 			return httpErr
 		}
@@ -223,10 +231,16 @@ func (ds *datasetService) getDocuments(ctx context.Context, res *interfaces.Reso
 		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 			WithErrorDetails("local index returned a document count different from the requested IDs")
 	}
+	dateProperties := index.TemporalResultProperties(res.SchemaDefinition, nil)
+	location, _ := common.ServerLocation()
 	for i, document := range loadedDocuments {
 		if document == nil && !ignoreMissing {
 			return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound).
 				WithErrorDetails(fmt.Sprintf("document %s not found", docIDs[i]))
+		}
+		if err := index.FormatTemporalResultFields(document, dateProperties, location); err != nil {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails(err.Error())
 		}
 		documents[i] = document
 	}

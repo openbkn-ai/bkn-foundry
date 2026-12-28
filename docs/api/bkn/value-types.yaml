@@ -187,41 +187,6 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}/references:
-    get:
-      tags:
-        - ValueType
-      summary: List the data properties that reference a value type
-      description: |-
-        The data properties of the network whose `constraints.value_type` names the value type, in
-        object type and property order: the list a refused delete or `base_type` change carries in
-        its error details. A value type nothing references answers an empty list. Needs
-        `view_detail` on the network; object type permissions do not narrow the list.
-      operationId: listValueTypeReferences
-      parameters:
-        - $ref: "#/components/parameters/KNID"
-        - $ref: "#/components/parameters/VTID"
-        - $ref: "#/components/parameters/Branch"
-      responses:
-        "200":
-          description: ok
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - entries
-                properties:
-                  entries:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ValueTypeReference"
-        "401":
-          description: Unauthorized
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
     put:
       tags:
         - ValueType
@@ -273,6 +238,41 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Referenced"
+  /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}/references:
+    get:
+      tags:
+        - ValueType
+      summary: List the data properties that reference a value type
+      description: |-
+        The data properties of the network whose `constraints.value_type` names the value type, in
+        object type and property order: the list a refused delete or `base_type` change carries in
+        its error details. A value type nothing references answers an empty list. Needs
+        `view_detail` on the network; object type permissions do not narrow the list.
+      operationId: listValueTypeReferences
+      parameters:
+        - $ref: "#/components/parameters/KNID"
+        - $ref: "#/components/parameters/VTID"
+        - $ref: "#/components/parameters/Branch"
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - entries
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ValueTypeReference"
+        "401":
+          description: Unauthorized
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 components:
   securitySchemes:
     OAuth2:

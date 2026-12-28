@@ -109,9 +109,10 @@ func TestGetKnDetailOutputSchemaAcceptsBothShapesAtTheBoundaries(t *testing.T) {
 	}
 }
 
-// The two shapes the character limit and brief add: an outline whose object types
-// carry property counts instead of lists, and a shell asked for outright.
-func TestGetKnDetailOutputSchemaAcceptsTheOutlineAndBrief(t *testing.T) {
+// The shapes the character limit, brief and compact add: an outline whose object types
+// carry property counts instead of lists, a shell asked for outright, and the compact
+// model, whose relation types are strings.
+func TestGetKnDetailOutputSchemaAcceptsTheOutlineBriefAndCompact(t *testing.T) {
 	_, rawSchema := loadToolSchemas(toolKeyGetKnDetail)
 	schema, err := compileExecutableSchema(rawSchema)
 	if err != nil {
@@ -120,9 +121,17 @@ func TestGetKnDetailOutputSchemaAcceptsTheOutlineAndBrief(t *testing.T) {
 	for name, args := range map[string]map[string]any{
 		"outline": {"kn_id": "kn-001", "response_format": "json"},
 		"brief":   {"kn_id": "kn-001", "response_format": "json", "detail_level": interfaces.DetailLevelBrief},
+		"compact": {"kn_id": "kn-001", "response_format": "json", "detail_level": interfaces.DetailLevelCompact},
 	} {
-		result, _ := callKnDetail(t, propertyHeavyNetwork(), args)
+		detail := propertyHeavyNetwork()
+		if name == "compact" {
+			detail = networkOfSize(10)
+		}
+		result, _ := callKnDetail(t, detail, args)
 		structured := resultToMap(t, result)
+		if (structured["schema_complete"] == true) != (name == "compact") {
+			t.Fatalf("%s: schema_complete = %v", name, structured["schema_complete"])
+		}
 		if structured["notice"] == nil {
 			t.Fatalf("%s: fixture did not narrow, so this validates nothing new", name)
 		}

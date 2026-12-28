@@ -124,12 +124,12 @@ func TestMCPToolCatalogFollowsRequestLocale(t *testing.T) {
 	}
 
 	englishDescription := searchSchemaDescription(t, handler, sessionID, "en-US")
-	if !strings.HasPrefix(englishDescription, "Explore schema by natural language.") {
+	if !strings.HasPrefix(englishDescription, "Find schema by the meaning of the question") {
 		t.Fatalf("en-US search_schema description = %q, want the English catalog", englishDescription)
 	}
 
 	chineseDescription := searchSchemaDescription(t, handler, sessionID, "zh-CN")
-	if !strings.HasPrefix(chineseDescription, "统一的 Schema 探索入口") {
+	if !strings.HasPrefix(chineseDescription, "按问题语义查找 Schema") {
 		t.Fatalf("zh-CN search_schema description = %q, want the default-locale catalog", chineseDescription)
 	}
 }

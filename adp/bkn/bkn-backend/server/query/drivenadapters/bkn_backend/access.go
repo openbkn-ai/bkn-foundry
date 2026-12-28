@@ -33,6 +33,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/object_type"
 	bpermission "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/permission"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/relation_type"
+	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/logics/user_mgmt"
 	oerrors "github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/errors"
 	"github.com/openbkn-ai/bkn-foundry/adp/bkn/bkn-backend/server/query/interfaces"
 )
@@ -55,6 +56,7 @@ type Access struct {
 	ots binterfaces.ObjectTypeService
 	rts binterfaces.RelationTypeService
 	cqs binterfaces.CypherQueryService
+	ums binterfaces.UserMgmtService
 	// The version and action type services, and the licence checks, are read per call: the
 	// paid image assembles them at boot, after this access is built.
 	kvs                func() binterfaces.KNVersionService
@@ -74,6 +76,7 @@ func New(appSetting *bcommon.AppSetting) *Access {
 		ots:                object_type.NewObjectTypeService(appSetting),
 		rts:                relation_type.NewRelationTypeService(appSetting),
 		cqs:                cypher.NewCypherQueryService(appSetting),
+		ums:                user_mgmt.NewUserMgmtService(appSetting),
 		kvs:                func() binterfaces.KNVersionService { return blogics.KNVS },
 		versioningEntitled: blogics.KNVersioningAvailable,
 		ats:                func() binterfaces.ActionTypeService { return blogics.ATS },
@@ -586,6 +589,27 @@ func (a *Access) RunCypher(ctx context.Context, knID string, branch string,
 // read is a single column with no authorization: the caller has already authorized the query.
 func (a *Access) MCPIgnoresLocalIndex(ctx context.Context, knID string) (bool, error) {
 	return a.kns.GetKNMCPIgnoreLocalIndex(ctx, knID)
+}
+
+// unknownAccountName is what the account directory answers for an account it does not know.
+const unknownAccountName = "-"
+
+// GetAccountNames fills in the accounts' names from the account directory. An account the
+// directory does not know keeps the name it came with, so its ID remains what identifies it.
+func (a *Access) GetAccountNames(ctx context.Context, accounts []*interfaces.AccountInfo) error {
+	named := make([]*binterfaces.AccountInfo, len(accounts))
+	for i, account := range accounts {
+		named[i] = &binterfaces.AccountInfo{ID: account.ID, Type: account.Type}
+	}
+	if err := a.ums.GetAccountNames(ctx, named); err != nil {
+		return err
+	}
+	for i, account := range accounts {
+		if name := named[i].Name; name != "" && name != unknownAccountName {
+			account.Name = name
+		}
+	}
+	return nil
 }
 
 // QueryCypher runs a read-only Cypher query of a branch of the network for an event rule.

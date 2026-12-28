@@ -66,11 +66,7 @@ var TypeMapping = map[string]string{
 	"percolator":    interfaces.DataType_Json,
 	"join":          interfaces.DataType_Json,
 	"rank_features": interfaces.DataType_Json,
-	// 稀疏向量是键值对象，不能复用稠密向量的 knn 条件。
-	"sparse_vector":           interfaces.DataType_Json,
-	"flattened":               interfaces.DataType_Json,
-	"flat_object":             interfaces.DataType_Json,
-	"aggregate_metric_double": interfaces.DataType_Json,
+	"flat_object":   interfaces.DataType_Json,
 
 	// 暂不启用 IP 和地理专用类型，以下字段统一走默认的 other。
 	// "ip":        interfaces.DataType_Ip,

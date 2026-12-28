@@ -100,7 +100,7 @@ func TestPrepareBoundSQLReturnsOrdinaryErrors(t *testing.T) {
 		{"cross catalog", []*interfaces.Resource{first, &second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, err := prepareBoundSQL(compileTestContext(), query, nil, nil, tc.sources, nil, nil)
+			prepared, err := prepareBoundSQL(compileTestContext(), query, nil, nil, tc.sources, nil)
 			assert.Nil(t, prepared)
 			require.Error(t, err)
 			var failure *httperrors.HTTPError

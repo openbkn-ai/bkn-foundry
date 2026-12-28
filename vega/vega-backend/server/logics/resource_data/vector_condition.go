@@ -8,6 +8,7 @@ package resource_data
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -31,6 +32,9 @@ func (rds *resourceDataService) resolveVectorConditions(ctx context.Context,
 
 	if cfg == nil {
 		return nil
+	}
+	if res != nil && res.Category == interfaces.ResourceCategoryIndex {
+		return rds.ResolveNativeIndexVectorConditions(ctx, res, cfg)
 	}
 
 	for _, sub := range cfg.SubConds {
@@ -70,33 +74,86 @@ func (rds *resourceDataService) resolveVectorConditions(ctx context.Context,
 			}
 		}
 	}
-	modelID, err := rds.embeddingModelForIndex(ctx, res, cfg.Field)
+	modelID, err := embeddingModelForIndex(res, cfg.Field)
 	if err != nil {
 		return err
 	}
-	model, err := rds.mfs.GetModelByID(ctx, modelID)
+	vector, err := rds.embedQueryVector(ctx, modelID, text, vectorProperty)
 	if err != nil {
-		return fmt.Errorf("condition [knn_vector] load model %q failed: %w", modelID, err)
-	}
-	if model == nil || model.ModelID == "" {
-		return fmt.Errorf("condition [knn_vector] model %q is unavailable", modelID)
-	}
-
-	vectors, err := rds.mfs.GetVector(ctx, model, []string{text})
-	if err != nil {
-		return fmt.Errorf("condition [knn_vector] vectorize %q with model %q failed: %w", text, modelID, err)
-	}
-	if len(vectors) == 0 || vectors[0] == nil {
-		return fmt.Errorf("condition [knn_vector] model %q returned no vector for %q", modelID, text)
-	}
-
-	if err := filter_condition.ValidateKnnValue(vectorProperty, vectors[0].Vector); err != nil {
-		// 错误向量来自模型输出，不能作为调用方输入错误继续传播。
-		return fmt.Errorf("condition [knn_vector] embedding model returned an invalid vector: %s", err.Error())
+		return err
 	}
 	cfg.Field = field
-	cfg.Value = vectors[0].Vector
+	cfg.Value = vector
 	return nil
+}
+
+// ResolveNativeIndexVectorConditions 用索引资源配置的模型原地解析请求条件中的检索文本。
+// 保留字段名以及条件树，使首屏已构造的条件可以读取解析后的向量。
+func (rds *resourceDataService) ResolveNativeIndexVectorConditions(ctx context.Context,
+	source *interfaces.Resource, cfg *interfaces.FilterCondCfg) error {
+	if cfg == nil {
+		return nil
+	}
+	for _, sub := range cfg.SubConds {
+		if err := rds.ResolveNativeIndexVectorConditions(ctx, source, sub); err != nil {
+			return err
+		}
+	}
+	text, isText := cfg.Value.(string)
+	if cfg.Operation != filter_condition.OperationKnnVector || !isText {
+		return nil
+	}
+	if source == nil || source.Category != interfaces.ResourceCategoryIndex {
+		return interfaces.NewConditionBuildError("condition [knn_vector] resource has no native index")
+	}
+	fields := make(map[string]*interfaces.Property, len(source.SchemaDefinition))
+	for _, field := range source.SchemaDefinition {
+		if field != nil {
+			fields[field.Name] = field
+		}
+	}
+	field := filter_condition.FilterFieldForOperation(cfg.Field, cfg.Operation, fields)
+	if field == nil || field.Type != interfaces.DataType_Vector {
+		return interfaces.NewConditionBuildError("condition [knn_vector] field %q is not a native vector field", cfg.Field)
+	}
+	modelID, err := embeddingModelForIndex(source, field.Name)
+	if err != nil {
+		return err
+	}
+	vector, err := rds.embedQueryVector(ctx, modelID, text, field)
+	if err != nil {
+		return err
+	}
+	cfg.Value = vector
+	return nil
+}
+
+func (rds *resourceDataService) embedQueryVector(ctx context.Context,
+	modelID, query string, field *interfaces.Property) ([]float32, error) {
+	if rds.mfs == nil {
+		return nil, errors.New("condition [knn_vector] model service is unavailable")
+	}
+	model, err := rds.mfs.GetModelByID(ctx, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("condition [knn_vector] load model %q failed: %w", modelID, err)
+	}
+	if model == nil || model.ModelID == "" {
+		return nil, fmt.Errorf("condition [knn_vector] model %q is unavailable", modelID)
+	}
+
+	vectors, err := rds.mfs.GetVector(ctx, model, []string{query})
+	if err != nil {
+		return nil, fmt.Errorf("condition [knn_vector] vectorize with model %q failed: %w", modelID, err)
+	}
+	if len(vectors) == 0 || vectors[0] == nil {
+		return nil, fmt.Errorf("condition [knn_vector] model %q returned no vector", modelID)
+	}
+
+	if err := filter_condition.ValidateKnnValue(field, vectors[0].Vector); err != nil {
+		// 错误向量来自模型输出，不能作为调用方输入错误继续传播。
+		return nil, fmt.Errorf("condition [knn_vector] embedding model returned an invalid vector: %s", err.Error())
+	}
+	return vectors[0].Vector, nil
 }
 
 // validateVectorIndexConditions 只检查索引前置条件，不解析字段或调用向量模型。
@@ -158,18 +215,20 @@ func vectorFieldFor(res *interfaces.Resource, name string) (string, error) {
 	return "", interfaces.NewConditionBuildError("condition [knn_vector] field '%s' has no vector index on resource '%s'", name, res.Name)
 }
 
-// embeddingModelForIndex resolves the model from the current Resource index
-// configuration. An available Resource guarantees this configuration matches
-// its managed index, so queries never depend on a historical BuildTask.
-func (rds *resourceDataService) embeddingModelForIndex(_ context.Context,
-	res *interfaces.Resource, field string) (string, error) {
-	if res == nil || res.IndexConfig == nil {
+// embeddingModelForIndex 从当前资源配置解析字段模型或索引默认模型。
+func embeddingModelForIndex(res *interfaces.Resource, field string) (string, error) {
+	if res == nil || (res.IndexConfig == nil && res.Category != interfaces.ResourceCategoryIndex) {
 		return "", interfaces.NewConditionBuildError("condition [knn_vector] resource has no index configuration")
+	}
+	var defaultModel string
+	if res.IndexConfig != nil {
+		defaultModel = strings.TrimSpace(res.IndexConfig.DefaultEmbeddingModel)
 	}
 	for _, prop := range res.SchemaDefinition {
 		if prop == nil || prop.Name != field {
 			continue
 		}
+		hasVector := res.Category == interfaces.ResourceCategoryIndex && prop.Type == interfaces.DataType_Vector
 		for _, feature := range prop.Features {
 			if feature.FeatureType != interfaces.PropertyFeatureType_Vector ||
 				(feature.RefProperty != "" && feature.RefProperty != prop.Name) {
@@ -178,8 +237,12 @@ func (rds *resourceDataService) embeddingModelForIndex(_ context.Context,
 			if modelID, ok := feature.Config["embedding_model"].(string); ok && strings.TrimSpace(modelID) != "" {
 				return strings.TrimSpace(modelID), nil
 			}
-			if modelID := strings.TrimSpace(res.IndexConfig.DefaultEmbeddingModel); modelID != "" {
-				return modelID, nil
+			hasVector = true
+			break
+		}
+		if hasVector {
+			if defaultModel != "" {
+				return defaultModel, nil
 			}
 			return "", interfaces.NewConditionBuildError("condition [knn_vector] field '%s' has no embedding model", field)
 		}

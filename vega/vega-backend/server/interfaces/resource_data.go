@@ -124,6 +124,7 @@ type ResourceDataQueryResult struct {
 
 	SearchAfter []any    `json:"-"` // OpenSearch 下一页的查询位置。
 	ResourceIDs []string `json:"-"` // 本次查询解析到的资源 ID。
+	HasMore     bool     `json:"-"` // 已打开的源端读会话是否还有下一页。
 }
 
 // ColumnInfo 描述结果集中的一列。

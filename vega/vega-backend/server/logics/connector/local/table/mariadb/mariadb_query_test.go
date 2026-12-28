@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/sql/compiler"
@@ -28,7 +30,104 @@ import (
 
 type unknownNode struct{ *sb.Column }
 
+func TestMariaDBConnectorStructuredVectorProjection(t *testing.T) {
+	metadata, content := interfaces.BinaryModeMetadata, interfaces.BinaryModeContent
+	for _, test := range []struct {
+		name         string
+		cursor       bool
+		outputFields []string
+		binaryMode   *string
+	}{
+		{name: "single with default fields"},
+		{name: "single with explicit projection", outputFields: []string{"embedding"}, binaryMode: &content},
+		{name: "cursor with default fields", cursor: true, binaryMode: &metadata},
+		{name: "cursor with explicit projection", cursor: true, outputFields: []string{"embedding"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				mock.ExpectClose()
+				assert.NoError(t, db.Close())
+				assert.NoError(t, mock.ExpectationsWereMet())
+			})
+			connector := &MariaDBConnector{db: db, connected: true}
+			resource := &interfaces.Resource{
+				SourceIdentifier: "vectors",
+				SchemaDefinition: []*interfaces.Property{{
+					Name: "embedding", OriginalName: "native_vector", OriginalType: "vector(3)", Type: interfaces.DataType_Other,
+				}},
+			}
+			params := &interfaces.ResourceDataQueryParams{
+				OutputFields: test.outputFields,
+				BinaryMode:   test.binaryMode,
+				Paging:       interfaces.PagingRequest{Limit: 10},
+				NeedTotal:    true,
+			}
+			rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("embedding").OfType("VARBINARY", []byte{})).
+				AddRow([]byte{0, 0, 0x80, 0x3f, 0, 0, 0x20, 0xc0, 0, 0, 0x40, 0x40}).
+				AddRow(nil)
+			const projection = "SELECT `native_vector` AS `embedding` FROM vectors"
+			const countQuery = "SELECT COUNT(*) FROM (" + projection + ") AS `_resource_total`"
+			var entries []map[string]any
+			var total *int64
+			if test.cursor {
+				mock.ExpectBegin()
+				mock.ExpectQuery(countQuery).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+				mock.ExpectQuery(projection).WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectRollback()
+				session, err := connector.OpenTableRead(t.Context(), resource, params)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, session.Close()) }()
+				total, err = session.ReadTotal(t.Context())
+				require.NoError(t, err)
+				page, err := session.ReadPage(t.Context(), params.Paging.Limit)
+				require.NoError(t, err)
+				entries = page.Entries
+			} else {
+				mock.ExpectQuery(projection + " LIMIT 10").WillReturnRows(rows).RowsWillBeClosed()
+				mock.ExpectQuery(countQuery).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+				result, err := connector.ExecuteQuery(t.Context(), resource, params)
+				require.NoError(t, err)
+				entries, total = result.Entries, result.TotalCount
+			}
+			body, err := jsoncodec.Marshal(entries)
+			require.NoError(t, err)
+			assert.JSONEq(t, `[{"embedding":[1,-2.5,3]},{"embedding":null}]`, string(body))
+			assert.Equal(t, new(int64(2)), total)
+		})
+	}
+}
+
 func TestMariaDBConnectorExecuteQuery(t *testing.T) {
+	t.Run("discovered XMLTYPE supports text filtering and projection", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			mock.ExpectClose()
+			assert.NoError(t, db.Close())
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+		connector := &MariaDBConnector{db: db, connected: true}
+		field := &interfaces.Property{Name: "document", OriginalName: "source_document", OriginalType: "xmltype", Type: connector.MapType("xmltype")}
+		resource := &interfaces.Resource{SourceIdentifier: "documents", SchemaDefinition: []*interfaces.Property{field}}
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: "document", Operation: filter_condition.OperationLike, ValueFrom: interfaces.ValueFrom_Const, Value: "%first%",
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+
+		const document = "<item>first</item>"
+		rows := sqlmock.NewRowsWithColumnDefinition(sqlmock.NewColumn("document").OfType("LONGTEXT", "")).AddRow([]byte(document))
+		mock.ExpectQuery("SELECT `source_document` AS `document` FROM documents WHERE (`source_document` LIKE ? ESCAPE CONCAT('', CHAR(92 USING ascii))) LIMIT 10").
+			WithArgs("%first%").WillReturnRows(rows).RowsWillBeClosed()
+		result, err := connector.ExecuteQuery(t.Context(), resource, &interfaces.ResourceDataQueryParams{
+			OutputFields: []string{field.Name}, ActualFilterCond: condition, Paging: interfaces.PagingRequest{Limit: 10},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []interfaces.ColumnInfo{{Name: field.Name, Type: interfaces.DataType_Text, NativeType: "LONGTEXT"}}, result.Columns)
+		assert.Equal(t, []map[string]any{{field.Name: document}}, result.Entries)
+	})
+
 	t.Run("corrupt source columns stop before querying", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
@@ -526,7 +625,7 @@ func TestMariaDBConnectorBuildHavingCondition(t *testing.T) {
 func TestSqlCalendarGroup(t *testing.T) {
 	for _, format := range []struct{ unit, format string }{
 		{interfaces.CALENDAR_UNIT_MINUTE, "%Y-%m-%d %H:%i"}, {interfaces.CALENDAR_UNIT_HOUR, "%Y-%m-%d %H"},
-		{interfaces.CALENDAR_UNIT_DAY, "%Y-%m-%d"}, {interfaces.CALENDAR_UNIT_WEEK, "%x-%v"},
+		{interfaces.CALENDAR_UNIT_DAY, "%Y-%m-%d"},
 		{interfaces.CALENDAR_UNIT_MONTH, "%Y-%m"}, {interfaces.CALENDAR_UNIT_YEAR, "%Y"},
 	} {
 		node, err := sqlCalendarGroup(&sb.Column{Name: "created_at"}, format.unit)
@@ -542,8 +641,48 @@ func TestSqlCalendarGroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "CONCAT(YEAR(`created_at`), '-Q', QUARTER(`created_at`))", sql)
 	assert.Equal(t, []any(nil), args)
+	node, err = sqlCalendarGroup(&sb.Column{Name: "created_at"}, interfaces.CALENDAR_UNIT_WEEK)
+	require.NoError(t, err)
+	sql, args, err = render(node)
+	require.NoError(t, err)
+	assert.Equal(t, "DATE_FORMAT(SUBDATE(`created_at`, WEEKDAY(`created_at`)), '%Y-%m-%d')", sql)
+	assert.Empty(t, args)
 	_, err = sqlCalendarGroup(&sb.Column{Name: "created_at"}, "unknown")
 	require.Error(t, err)
+}
+
+func TestBuildSelectBuilderCalendarGroups(t *testing.T) {
+	connector := &MariaDBConnector{}
+	resource := &interfaces.Resource{SourceIdentifier: "`events`", SchemaDefinition: []*interfaces.Property{
+		{Name: "delivery", OriginalName: "DeliveryDate", Type: interfaces.DataType_Date},
+		{Name: "created", OriginalName: "CreatedAt", Type: interfaces.DataType_Datetime},
+		{Name: "updated", OriginalName: "UpdatedAt", Type: interfaces.DataType_Timestamp},
+	}}
+	for _, tc := range []struct{ unit, date, datetime string }{
+		{interfaces.CALENDAR_UNIT_DAY, "DATE_FORMAT(`DeliveryDate`, '%Y-%m-%d')", "DATE_FORMAT(`CreatedAt`, '%Y-%m-%d')"},
+		{interfaces.CALENDAR_UNIT_WEEK, "DATE_FORMAT(SUBDATE(`DeliveryDate`, WEEKDAY(`DeliveryDate`)), '%Y-%m-%d')", "DATE_FORMAT(SUBDATE(`CreatedAt`, WEEKDAY(`CreatedAt`)), '%Y-%m-%d')"},
+		{interfaces.CALENDAR_UNIT_MONTH, "DATE_FORMAT(`DeliveryDate`, '%Y-%m')", "DATE_FORMAT(`CreatedAt`, '%Y-%m')"},
+		{interfaces.CALENDAR_UNIT_QUARTER, "CONCAT(YEAR(`DeliveryDate`), '-Q', QUARTER(`DeliveryDate`))", "CONCAT(YEAR(`CreatedAt`), '-Q', QUARTER(`CreatedAt`))"},
+		{interfaces.CALENDAR_UNIT_YEAR, "DATE_FORMAT(`DeliveryDate`, '%Y')", "DATE_FORMAT(`CreatedAt`, '%Y')"},
+	} {
+		t.Run(tc.unit, func(t *testing.T) {
+			query, err := connector.buildSelectBuilder(resource, &interfaces.ResourceDataQueryParams{
+				GroupBy: []*interfaces.GroupByItem{
+					{Property: "delivery", CalendarInterval: tc.unit},
+					{Property: "created", CalendarInterval: tc.unit},
+					{Property: "updated", CalendarInterval: tc.unit},
+				},
+			})
+			require.NoError(t, err)
+			text, args, err := ToSql(query)
+			require.NoError(t, err)
+			timestamp := strings.ReplaceAll(tc.datetime, "`CreatedAt`", "`UpdatedAt`")
+			assert.Contains(t, text, "SELECT "+tc.date+" AS `delivery`, "+tc.datetime+" AS `created`, "+timestamp+" AS `updated`")
+			assert.Contains(t, text, " GROUP BY "+tc.date+", "+tc.datetime+", "+timestamp)
+			assert.Contains(t, text, " ORDER BY "+tc.date+" ASC, "+tc.datetime+" ASC, "+timestamp+" ASC")
+			assert.Empty(t, args)
+		})
+	}
 }
 
 func TestBuildSelectBuilderQuotesIdentifiers(t *testing.T) {
@@ -738,21 +877,60 @@ func TestBuildSelectBuilderQuotesIdentifiers(t *testing.T) {
 	})
 }
 
-func TestMariaDBConvertValue(t *testing.T) {
+func TestDecodeColumnValue(t *testing.T) {
 	t.Run("JSON text is opaque", func(t *testing.T) {
+		field := &interfaces.Property{Type: interfaces.DataType_Json}
 		for _, text := range []string{`{"n":9007199254740993}`, `[1,true]`, `"scalar"`, "", "true", "null", `{"incomplete":`, "引号\"反斜杠\\\n"} {
 			for _, raw := range []any{text, []byte(text)} {
-				assert.Equal(t, text, convertValue(raw, false))
+				value, err := decodeColumnValue(raw, field, false)
+				require.NoError(t, err)
+				assert.Equal(t, text, value)
 			}
 		}
 	})
 
-	t.Run("maria dbconvert value", func(t *testing.T) {
-		assert.Equal(t, "hello", convertValue([]byte("hello"), false))
-		assert.Equal(t, []byte("hello"), convertValue([]byte("hello"), true))
-		assert.Equal(t, int64(1), convertValue(int64(1), false))
-		assert.Nil(t, convertValue(nil, false))
+	t.Run("preserves bytes when requested", func(t *testing.T) {
+		raw := []byte("hello")
+		value, err := decodeColumnValue(raw, nil, true)
+		require.NoError(t, err)
+		assert.Equal(t, raw, value)
 	})
+
+	t.Run("uses source type even for vector bytes that form valid UTF-8", func(t *testing.T) {
+		field := &interfaces.Property{Type: interfaces.DataType_Vector, OriginalType: "VECTOR(1)"}
+		for _, input := range []any{"ABCD", []byte("ABCD")} {
+			value, err := decodeColumnValue(input, field, false)
+			require.NoError(t, err)
+			assert.Equal(t, []float32{781.03521728515625}, value)
+		}
+	})
+
+	t.Run("preserves TINYINT(1) and SQL NULL", func(t *testing.T) {
+		field := &interfaces.Property{Type: interfaces.DataType_Integer, OriginalType: "TINYINT(1)"}
+		for _, raw := range []any{int64(0), int64(1), int64(2), nil} {
+			value, err := decodeColumnValue(raw, field, false)
+			require.NoError(t, err)
+			assert.Equal(t, raw, value)
+		}
+	})
+}
+
+func TestDecodeVectorValue(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		value any
+	}{
+		{name: "partial element", value: []byte{0, 0, 0}},
+		{name: "dimension mismatch", value: make([]byte, 8)},
+		{name: "non-finite element", value: []byte{0, 0, 0x80, 0x7f}},
+		{name: "unexpected driver type", value: int64(1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value, err := decodeVectorValue(test.value, 1)
+			require.Error(t, err)
+			assert.Nil(t, value)
+		})
+	}
 }
 
 func TestMariaDBConnectorClassifyQueryError(t *testing.T) {
@@ -1218,6 +1396,44 @@ func TestOrderToSql(t *testing.T) {
 }
 
 func TestMariaDBConnectorExecuteSQLBuilder(t *testing.T) {
+	t.Run("decodes native dates and rejects unexpected date text", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+			return
+		}
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		connector := &MariaDBConnector{db: db, connected: true}
+		stamp := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.FixedZone("driver", 20700))
+		query := sb.Select(&sb.Column{Name: "created"}, &sb.Column{Name: "clock"}, &sb.Column{Name: "day"}).From(&sb.Table{SourceIdentifier: "events"})
+		columns := []*sqlmock.Column{
+			sqlmock.NewColumn("created").OfType("DATETIME", time.Time{}),
+			sqlmock.NewColumn("clock").OfType("TIME", ""),
+			sqlmock.NewColumn("day").OfType("DATE", time.Time{}),
+		}
+		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
+			AddRow(stamp, []byte("03:04:05.123456"), stamp).
+			AddRow(nil, nil, []byte("2026-01-03")).AddRow(nil, nil, nil)).RowsWillBeClosed()
+		result, err := connector.ExecuteSQLBuilder(t.Context(), query)
+		require.NoError(t, err)
+		require.Len(t, result.Entries, 3)
+		instant, ok := result.Entries[0]["created"].(common.MillisTime)
+		require.True(t, ok)
+		assert.Equal(t, "2026-01-02T03:04:05.123456+05:45", instant.Format(time.RFC3339Nano))
+		wire, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"created":"2026-01-02T03:04:05.123+05:45","clock":"03:04:05.123456","day":"2026-01-02"},
+			{"created":null,"clock":null,"day":"2026-01-03"},{"created":null,"clock":null,"day":null}]`, string(wire))
+
+		mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRowsWithColumnDefinition(columns...).
+			AddRow("2026-01-02 03:04:05", nil, nil)).RowsWillBeClosed()
+		result, err = connector.ExecuteSQLBuilder(t.Context(), query)
+		assert.Nil(t, result)
+		require.ErrorContains(t, err, `unable to format date-time result column "created"`)
+		assert.NotContains(t, err.Error(), "2026-01-02 03:04:05")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("result values and error classification", func(t *testing.T) {
 		for _, native := range []string{"BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB"} {
 			t.Run(native+" preserves binary content alongside text", func(t *testing.T) {
@@ -1455,6 +1671,9 @@ func TestSQLBuilderArguments(t *testing.T) {
 }
 
 func TestMariaDBConnectorOpenTableRead(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Invalid/Zone") {
+		return
+	}
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -1466,11 +1685,13 @@ func TestMariaDBConnectorOpenTableRead(t *testing.T) {
 		SourceIdentifier: "events",
 		SchemaDefinition: []*interfaces.Property{
 			{Name: "data", Type: interfaces.DataType_Json},
+			{Name: "created", Type: interfaces.DataType_Datetime},
 			{Name: "payload", Type: interfaces.DataType_Binary},
 		},
 	}
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.FixedZone("driver", 20700))
 	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"data", "payload"}).AddRow([]byte("null"), nil)).
+	mock.ExpectQuery("SELECT").WillReturnRows(sqlmock.NewRows([]string{"data", "created", "payload"}).AddRow([]byte("null"), stamp, nil)).
 		RowsWillBeClosed()
 	mock.ExpectRollback()
 
@@ -1480,7 +1701,8 @@ func TestMariaDBConnectorOpenTableRead(t *testing.T) {
 	page, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
 	assert.Equal(t, []map[string]any{{
-		"data": nil,
+		"data":    nil,
+		"created": common.MillisTime{Time: stamp},
 		"payload": interfaces.ResourceValue{
 			Mode:   interfaces.ResourceValueModeUnavailable,
 			Reason: interfaces.ResourceValueReasonNotRequested,

@@ -188,15 +188,15 @@ func (mr *MockDatasetServiceMockRecorder) ReplaceDocument(ctx, res, docID, docum
 }
 
 // Update mocks base method.
-func (m *MockDatasetService) Update(ctx context.Context, res *interfaces.Resource) error {
+func (m *MockDatasetService) Update(ctx context.Context, res *interfaces.Resource, previousSchema []*interfaces.Property) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Update", ctx, res)
+	ret := m.ctrl.Call(m, "Update", ctx, res, previousSchema)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Update indicates an expected call of Update.
-func (mr *MockDatasetServiceMockRecorder) Update(ctx, res any) *gomock.Call {
+func (mr *MockDatasetServiceMockRecorder) Update(ctx, res, previousSchema any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockDatasetService)(nil).Update), ctx, res)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockDatasetService)(nil).Update), ctx, res, previousSchema)
 }

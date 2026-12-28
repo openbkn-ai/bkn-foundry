@@ -286,3 +286,60 @@ def test_manifest_order_and_independent_upgrade_checkpoints(
             for name in expected_services
             for version in ["0.2.1", "0.2.2"]
         ]
+
+
+def test_legacy_init_recovery_checks_existing_steps_and_resumes(tmp_path):
+    executor = make_core_ee_executor(tmp_path, None)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("""
+services:
+  svc:
+    legacy_init_recovery:
+      "0.3.0":
+        01-applied.sql: SELECT 1 AS applied
+        02-missing.sql: SELECT 0 AS applied
+""")
+    executor.app_config = load_config(str(config_path), None, logging.getLogger(__name__))
+    executor.app_config.repo_path = str(tmp_path)
+    executor.script_selector = ScriptSelector(executor.app_config, executor.logger)
+    directory = tmp_path / "svc" / "mariadb" / "0.3.0"
+    directory.mkdir(parents=True)
+    for name in ["init.sql", "01-applied.sql", "02-missing.sql"]:
+        (directory / name).touch()
+    checkpoint = {"f_installed_version": "0.3.0", "f_script_file_name": "0.3.0/init.sql"}
+    executor.task_mgr.record_script_done.side_effect = lambda _, script: checkpoint.update(f_script_file_name=script)
+    executor.operate_db = MagicMock()
+    executor.operate_db.fetch_one.side_effect = [{"applied": 1}, {"applied": 0}, {"applied": 0}]
+    executor._run_script = MagicMock(side_effect=[RuntimeError("interrupted"), None])
+
+    with pytest.raises(Exception, match="interrupted"):
+        executor._upgrade_service("svc", checkpoint)
+    assert checkpoint["f_script_file_name"] == "0.3.0/01-applied.sql"
+    assert executor.history_mgr.record.call_args_list[0].kwargs["message"] == "Already applied (verified)"
+    assert executor.history_mgr.record.call_args_list[1].kwargs["status"] == TaskStatus.FAILED
+
+    executor._upgrade_service("svc", checkpoint)
+    executor._upgrade_service("svc", checkpoint)
+    assert checkpoint["f_script_file_name"] == "0.3.0/02-missing.sql"
+    assert executor._run_script.call_args_list == [call(str(directory / "02-missing.sql"))] * 2
+    assert executor.operate_db.fetch_one.call_count == 3
+
+
+def test_legacy_recovery_rejects_undeclared_script(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("""
+services:
+  svc:
+    legacy_init_recovery:
+      "0.3.0":
+        01-known.sql: SELECT 1 AS applied
+""")
+    config = load_config(str(config_path), None, logging.getLogger(__name__))
+    config.repo_path = str(tmp_path)
+    directory = tmp_path / "svc" / "mariadb" / "0.3.0"
+    directory.mkdir(parents=True)
+    for name in ["init.sql", "01-known.sql", "02-unknown.sql"]:
+        (directory / name).touch()
+    selector = ScriptSelector(config, logging.getLogger(__name__))
+    with pytest.raises(ValueError, match="02-unknown.sql"):
+        selector.select_upgrade_scripts("svc", "0.3.0", "0.3.0/init.sql")

@@ -56,11 +56,23 @@ func TestDatasetQueriesSelectCallerOrConceptProxy(t *testing.T) {
 		return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == caller && ok &&
 			proxy.ID == interfaces.ADMIN_ACCOUNT_ID && proxy.Type == interfaces.ADMIN_ACCOUNT_TYPE
 	})
-	want := &interfaces.DatasetQueryResponse{Entries: []map[string]any{{"id": "concept-1"}}}
+	want := &interfaces.DatasetQueryResponse{Entries: []map[string]any{
+		{"id": "concept-1", "create_time": "2025-10-14T12:34:56.123Z", "update_time": "2025-10-14T20:34:56.456+08:00"},
+		{"id": "concept-2", "update_time": "1970-01-01T00:00:00Z", "create_time": nil, "detail": map[string]any{"update_time": "2025-10-14T12:34:56Z"}},
+	}}
 	vba.EXPECT().QueryResourceData(proxyCtx, interfaces.BKN_DATASET_ID, params, true).Return(want, nil)
 	got, err := service.QueryConceptDatasetData(ctx, params)
 	require.NoError(t, err)
 	require.Same(t, want, got)
+	require.Equal(t, []map[string]any{
+		{"id": "concept-1", "create_time": int64(1760445296123), "update_time": int64(1760445296456)},
+		{"id": "concept-2", "update_time": int64(0), "create_time": nil, "detail": map[string]any{"update_time": "2025-10-14T12:34:56Z"}},
+	}, got.Entries)
+
+	vba.EXPECT().QueryResourceData(proxyCtx, interfaces.BKN_DATASET_ID, params, true).
+		Return(&interfaces.DatasetQueryResponse{Entries: []map[string]any{{"update_time": json.Number("1760445296456")}}}, nil)
+	_, err = service.QueryConceptDatasetData(ctx, params)
+	require.ErrorContains(t, err, "update_time")
 
 	denied := interfaces.NewDependencyError("vega", "resource_data", interfaces.DependencyForbidden, http.StatusForbidden)
 	vba.EXPECT().QueryResourceData(proxyCtx, interfaces.BKN_DATASET_ID, params, true).Return(nil, denied)
@@ -89,13 +101,14 @@ func TestDatasetDeletesByQuerySelectCallerOrConceptProxy(t *testing.T) {
 }
 
 func TestSingleDatasetWritesSelectCallerOrConceptProxy(t *testing.T) {
+	t.Setenv("TZ", "UTC")
 	vba := interfacesmock.NewMockVegaBackendAccess(gomock.NewController(t))
 	service := &vegaBackendService{vba: vba}
 	caller := interfaces.AccountInfo{ID: "editor", Type: interfaces.ACCESSOR_TYPE_USER}
 	ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, caller)
 	document := interfaces.DatasetDocument{
 		ID:       "document-1",
-		Document: map[string]any{"_id": "document-1"},
+		Document: map[string]any{"_id": "document-1", "create_time": "2025-10-14T20:34:56.123+08:00", "update_time": nil},
 	}
 
 	vba.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, document.ID, document.Document, false).Return(nil)
@@ -216,14 +229,19 @@ func TestWriteDatasetDocumentsTracksFailedRequestByDocumentID(t *testing.T) {
 }
 
 func TestDatasetWritersSelectIdentityExplicitly(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
 	access := interfacesmock.NewMockVegaBackendAccess(gomock.NewController(t))
 	service := &vegaBackendService{vba: access}
 	caller := interfaces.AccountInfo{ID: "editor", Type: interfaces.ACCESSOR_TYPE_USER}
 	ctx := context.WithValue(t.Context(), interfaces.ACCOUNT_INFO_KEY, caller)
-	document := interfaces.DatasetDocument{ID: "doc-1", Document: map[string]any{"_id": "doc-1"}}
-	documents := []interfaces.DatasetDocument{document}
+	documents := []interfaces.DatasetDocument{
+		{ID: "doc-1", Document: map[string]any{"_id": "doc-1", "update_time": "2025-10-14T12:34:56.123Z"}},
+		{ID: "doc-2", Document: map[string]any{"_id": "doc-2", "create_time": "2025-10-14T20:34:56.456+08:00"}},
+	}
 
-	access.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, document.ID, document.Document, false).Return(nil)
+	for _, document := range documents {
+		access.EXPECT().WriteDatasetDocument(ctx, interfaces.BKN_DATASET_ID, document.ID, document.Document, false).Return(nil)
+	}
 	if err := service.WriteDatasetDocuments(ctx, interfaces.BKN_DATASET_ID, documents); err != nil {
 		t.Fatal(err)
 	}
@@ -233,10 +251,46 @@ func TestDatasetWritersSelectIdentityExplicitly(t *testing.T) {
 		return ctx.Value(interfaces.ACCOUNT_INFO_KEY) == caller && ok &&
 			proxy.ID == interfaces.ADMIN_ACCOUNT_ID && proxy.Type == interfaces.ADMIN_ACCOUNT_TYPE
 	})
-	access.EXPECT().WriteDatasetDocument(proxyCtx, interfaces.BKN_DATASET_ID, document.ID, document.Document, true).Return(nil)
-	if err := service.WriteConceptDatasetDocuments(ctx, documents); err != nil {
-		t.Fatal(err)
+	for _, document := range documents {
+		access.EXPECT().WriteDatasetDocument(proxyCtx, interfaces.BKN_DATASET_ID, document.ID, document.Document, true).Return(nil)
 	}
+	require.NoError(t, service.WriteConceptDatasetDocuments(WithDatasetWriteConcurrency(ctx, 2), documents))
+}
+
+func TestNewDatasetDocumentFormatsTimestamps(t *testing.T) {
+	input := map[string]any{
+		"create_time": int64(1760445296123),
+		"update_time": int64(1760445296450),
+		"detail":      map[string]any{"update_time": int64(42)},
+	}
+	for _, tc := range []struct {
+		zone, create, update string
+	}{
+		{"", "2025-10-14T12:34:56.123Z", "2025-10-14T12:34:56.45Z"},
+		{"Asia/Shanghai", "2025-10-14T20:34:56.123+08:00", "2025-10-14T20:34:56.45+08:00"},
+		{"America/New_York", "2025-10-14T08:34:56.123-04:00", "2025-10-14T08:34:56.45-04:00"},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			t.Setenv("TZ", tc.zone)
+			document, err := NewDatasetDocument("doc", input)
+			require.NoError(t, err)
+			require.Equal(t, map[string]any{
+				"_id": "doc", "create_time": tc.create, "update_time": tc.update,
+				"detail": map[string]any{"update_time": json.Number("42")},
+			}, document.Document)
+			require.Equal(t, int64(1760445296123), input["create_time"])
+		})
+	}
+}
+
+func TestNewDatasetDocumentRejectsInvalidTimestampAndTimeZone(t *testing.T) {
+	t.Setenv("TZ", "")
+	_, err := NewDatasetDocument("invalid", map[string]any{"update_time": json.Number("1760445296456.5")})
+	require.ErrorContains(t, err, "update_time")
+
+	t.Setenv("TZ", "Invalid/Zone")
+	_, err = NewDatasetDocument("invalid", map[string]any{"create_time": int64(1760445296123)})
+	require.ErrorContains(t, err, "load deployment time zone")
 }
 
 func TestNewDatasetDocumentKeepsMapPayloadAndID(t *testing.T) {

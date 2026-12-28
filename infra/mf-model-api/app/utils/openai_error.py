@@ -99,7 +99,9 @@ def build_error(message, *, error_type=DEFAULT_ERROR_TYPE,
 
 
 def _loads(payload):
-    """Decode a str, bytes, or dict upstream body; return None when it is not JSON."""
+    """Decode an upstream body, which Gemini wraps in a one-item list; return None when it is no object."""
+    if isinstance(payload, list) and len(payload) == 1:
+        payload = payload[0]
     if isinstance(payload, dict):
         return payload
     if isinstance(payload, (bytes, bytearray)):
@@ -113,7 +115,7 @@ def _loads(payload):
         parsed = json.loads(payload)
     except (TypeError, ValueError):
         return None
-    return parsed if isinstance(parsed, dict) else None
+    return _loads(parsed) if isinstance(parsed, (dict, list)) else None
 
 
 def _localized_owned_message(code):

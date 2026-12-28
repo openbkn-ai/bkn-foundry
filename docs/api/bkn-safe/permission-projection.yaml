@@ -60,6 +60,47 @@ paths:
                     items:
                       type: object
                       additionalProperties: true
+                      required: [accessor_id, accessor_type, resource, operations, effective_decisions]
+                      properties:
+                        accessor_id: {type: string}
+                        accessor_type: {type: string}
+                        resource:
+                          type: object
+                          required: [type, id]
+                          properties:
+                            type: {type: string}
+                            id: {type: string}
+                        operations:
+                          type: array
+                          description: Operations the subject may perform.
+                          items: {type: string}
+                        effective_decisions:
+                          type: array
+                          description: One entry per operation of the resource type.
+                          items:
+                            type: object
+                            additionalProperties: true
+                            properties:
+                              operation: {type: string}
+                              decision: {type: string}
+                              basis: {type: string}
+                              requires: {type: array, nullable: true, items: {type: string}}
+                              denied_requirement: {type: string}
+                              requirement_basis: {type: string}
+                              steps:
+                                type: array
+                                nullable: true
+                                description: Present only with `include_sources`.
+                                items: {type: object, additionalProperties: true}
+                              requirements:
+                                type: array
+                                nullable: true
+                                description: Present only with `include_sources`.
+                                items: {type: object, additionalProperties: true}
+                        configuration_summary:
+                          type: object
+                          additionalProperties: true
+                          description: Counts of the configured policies of an object type. Absent when the assembly does not provide them.
                   subjects:
                     type: object
                     additionalProperties: true

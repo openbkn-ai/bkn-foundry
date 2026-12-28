@@ -25,27 +25,27 @@
         "items": {
           "type": "string"
         },
-        "description": "要展开的对象类 id（取自 get_kn_detail summary 的 object_types[].id、search_schema，或本工具的列举模式）。支持多个，一次批量取回完整定义。**不传 ids 就是按 offset/limit 列举该网络的对象类索引**——只给 id/name/comment/tags/data_source，其中 comment 只是前 120 字的摘要，不含字段；网络超过 get_kn_detail 的上限时它只回导航壳，那条路拿不到 id，这里是唯一的枚举入口。挑好之后再把 id 传回本工具取完整定义。传了 ids 则 offset/limit 无效。"
+        "description": "对象类 id，可传多个；不传则按 offset / limit 列举。"
       },
       "fields": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "只取这些属性的定义，按属性名精确匹配，同时适用于数据属性和逻辑属性，对 ids 里的每个对象类都生效；primary_keys 不变。用于 search_schema 只列了名字（omitted_data_properties）的属性。某个对象类没有或你看不到的名字在 missing_fields 返回。只在传了 ids 时有效，不传则返回全部属性。"
+        "description": "只取这些属性，按属性名精确匹配；只在传了 ids 时有效。"
       },
       "offset": {
         "type": "integer",
         "minimum": 0,
         "default": 0,
-        "description": "列举时的起始位置。只在不传 ids 时有效；续页用响应里的 next_offset，别自己算。"
+        "description": "列举时的起始位置；续页用响应里的 next_offset。"
       },
       "limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 200,
         "default": 50,
-        "description": "列举时单页条数，默认 50，上限 200。只在不传 ids 时有效。索引条目只有几百字节，所以这一页比按 id 取定义时能装得多。超过上限不报错，按上限返回并在 notice 里说明；单页内容超过约 3 万字符时也会提前截断，同样在 notice 里说明。"
+        "description": "列举时的单页条数，默认 50，上限 200。"
       }
     },
     "required": [
@@ -74,7 +74,7 @@
             },
             "comment": {
               "type": "string",
-              "description": "说明。列举模式下只是前 120 字的摘要，超出部分以「…」结尾；完整说明把 id 传回本工具取。"
+              "description": "说明。列举模式下只在 response_format=json 时返回，且只是前 120 字的摘要，超出部分以「…」结尾；完整说明把 id 传回本工具取。"
             },
             "data_source": {
               "type": [
@@ -82,7 +82,7 @@
                 "null"
               ],
               "additionalProperties": true,
-              "description": "绑定的数据资源 {type, id, name}；未绑定数据源时为 null。"
+              "description": "绑定的数据资源 {type, id, name}；未绑定数据源时为 null。列举模式下只在 response_format=json 时返回。"
             },
             "data_properties": {
               "type": "array",

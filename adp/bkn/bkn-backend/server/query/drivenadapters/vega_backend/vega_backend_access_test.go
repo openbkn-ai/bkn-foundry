@@ -528,3 +528,16 @@ func TestVegaBackendAccessTreatsUnreadableAnswerAsInternal(t *testing.T) {
 		}
 	}
 }
+
+// A data read that was refused reads the schema under its own query_data binding.
+func TestVegaBackendAccessGetResourceSchemaFollowsQueryDataBinding(t *testing.T) {
+	httpClient := rmock.NewMockHTTPClient(gomock.NewController(t))
+	httpClient.EXPECT().GetNoUnmarshal(gomock.Any(), "http://vega/proxy/resources/resource-1/schema",
+		url.Values{"operation": []string{interfaces.PermissionOperationQueryData}}, gomock.Any()).
+		Return(http.StatusOK, []byte(`{"category":"api","schema_definition":[{"name":"id","filterable":false}]}`), nil)
+
+	got, err := newTestAccess(httpClient).GetResourceSchema(trustedResourceProxyContext(t.Context(), "resource-1"), "resource-1")
+	if err != nil || got.Category != "api" || len(got.SchemaDefinition) != 1 {
+		t.Fatalf("GetResourceSchema() = %#v, %v", got, err)
+	}
+}

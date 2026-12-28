@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+- `/mcp-compact` 的业务工具及其参数改用短说明，因为这些定义随每次模型调用重发。工具列表、参数名、类型、枚举和必填项不变，`/mcp` 的完整说明也不变。短说明放在 `locales/<locale>/compact_descriptions.json`；企业版通过 `mcptool.Instructions.CompactEdits` 补充自己的部分。生成的 SDK 工具包指纹不变。
+- `search_schema` 在大网络上不再因为一个词命中的概念超过一页召回而报错。召回原来只按分数排序，后端没有唯一的末位排序键就无法翻页；现在分数之后再按 id 排序。
+- Agent 可以分部分读取大网络，也不再能反复检索网络结构。
+  - `get_kn_detail` 新增 `concept_groups` 与 `object_types`（ID 或名称，同时传时取并集）：返回这些对象类，以及至少一端在其中的全部关系类；配合 `detail_level=compact` 时，`schema_complete: true` 表示所选部分完整。网络里没有的名称列在 `not_found`，一个都对不上时返回 400。个数与字符上限按所选部分计算。
+  - 导航壳用 `object_type_names` 给出没有概念组可以带到的对象类名称，没划概念组的网络就是全部对象类；`compact` 的导航壳里概念组只给 `object_type_count`，不列 ID。`notice` 改为引导再调一次 `get_kn_detail`，判断不出该选哪部分时才用 `search_schema`。
+  - MCP 上 `search_schema` 的文本改用 `compact` 的写法：对象类的属性写成一个字符串，每条关系写成一个字符串，不带 `data_source`。`response_format=json`、`schema_brief=false` 或 `include_columns=true` 时仍是原写法；`structuredContent` 与 REST 不变。
+  - MCP 上不传 `ids` 的 `get_object_types` 只列出对象类的 ID 和名称，一页能放下更多；停用或失效的对象类仍带标记。`response_format=json` 与 REST 仍返回 `comment`、`tags`、`data_source`。
+  - 同一个 Interaction 内，`search_schema` 与不传 `ids` 的 `get_object_types` / `get_relation_types` 合并计数：第 3 次起结果带提示，超过 6 次后拒绝并说明下一步。`run_cypher` 只从第 10 次起加提示。要求 JSON 的调用、带 `object_type_ids` 的列举、非 `main` 分支上的列举不计数。
+  - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
+- 给模型看的 Cypher 语法只写一遍，放在 `run_cypher` 的说明里，字符数约为原来的四分之一。`query` 参数和 MCP 使用指南原来各重复一遍，现在改为指向该说明；编译器会报出位置和改法的写法不再逐条列出。结果为空时，说明改为只确认一次数据范围，然后作答。`run_cypher` 接受的写法不变，完整参考仍在 Cypher 手册。
+  - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
+- `get_kn_detail` 新增 `detail_level=compact`：用最少的字符给出写查询所需的全部对象类（属性名、类型、显示名、主键、受限标记）与关系类，并带 `schema_complete: true` 和说明用的 `notice`。每个对象类的属性写成一个字符串，每条关系写成一个字符串（`订单-[包含]->明细`，名称按 Cypher 写法给出）。一张 31 个对象类、91 个关系类的网约 1.7 万字符；它的 summary 超过 30000 上限，去掉全部属性后仍有约 2.6 万字符。放不下的网络返回导航壳。MCP 使用指南改为从 `compact` 开始，`search_schema`、`get_object_types`、`get_relation_types`、`run_cypher` 的说明开头写明什么时候不要再调用：Agent 每次模型调用都会重发已取得的 Schema，反复查 Schema 占了一个问题的大部分 token。默认级别仍是 `summary`，返回不变。
+  - 发布注意：工具 schema 有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `search_instance` / `kn_search` 的写法查询返回 503 时，只记该写法失败，不再让整个请求报错；401、403 仍然报错，问题本身的查询返回 503 也照旧报错。`expansion` 新增 `failed_spellings`，列出有查询失败的写法。(#3011)
   - 发布注意：`search_instance` 的输出 schema 又有变化，会改变生成的 SDK 工具包指纹：沙箱镜像需要重新构建，并与 Context Loader 配套升级。
 - `search_instance` 与 `kn_search` 支持按问题中术语的其他写法扩展检索。同义组由已注册的写法来源提供；每个写法、每个可搜的对象类多发一条 `match_phrase` 查询（过滤条件被拒时退回 `match`），结果与问题本身的结果融合，问题本身的结果至少占每类名额的一半。响应新增 `expansion`，靠写法找到的节点带 `matched_spellings`。社区版不注册来源，发出的查询不变。新增配置 `instance_search_config.spelling_lookup_timeout_ms`（默认 1000）与 `spelling_query_budget_ms`（默认 3000），Helm values 里同名。(#3011)

@@ -81,24 +81,43 @@ func (d *KnowledgeNetworkDetail) IsNavigationShell() bool {
 // notice that step calls for before it is measured, so the limit covers the notice.
 //
 // The shell is the last step and is returned even when it is still larger than the
-// limit, but before that it drops each concept group's object type ids, the one part
-// of the shell that grows with the network.
+// limit, but before that it drops the two parts that grow with the network: the object type
+// names, then each concept group's object type ids.
+//
+// A compact answer past the limit goes to the shell at once. An outline would cost its
+// caller nearly the limit on every later step and still not hold a property to query by.
 func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduction) string,
 	size func(*KnowledgeNetworkDetail) (int, error)) (KnDetailReduction, error) {
 	if d == nil {
 		return KnDetailReductionNone, nil
+	}
+	compact := d.compact != nil
+	if compact {
+		d.Notice = notice(KnDetailReductionNone)
 	}
 	n, err := size(d)
 	if err != nil || n <= limit {
 		return KnDetailReductionNone, err
 	}
 	if !d.navigationShell {
-		d.ReduceToOutline()
-		d.Notice = notice(KnDetailReductionOutline)
-		if n, err = size(d); err != nil || n <= limit {
-			return KnDetailReductionOutline, err
+		if !compact {
+			d.ReduceToOutline()
+			d.Notice = notice(KnDetailReductionOutline)
+			if n, err = size(d); err != nil || n <= limit {
+				return KnDetailReductionOutline, err
+			}
 		}
 		d.ReduceToNavigationShell()
+		if compact {
+			d.countGroupMembers()
+		}
+		d.Notice = notice(KnDetailReductionShell)
+		if n, err = size(d); err != nil || n <= limit {
+			return KnDetailReductionShell, err
+		}
+	}
+	if len(d.ObjectTypeNames) > 0 {
+		d.ObjectTypeNames = nil
 		d.Notice = notice(KnDetailReductionShell)
 		if n, err = size(d); err != nil || n <= limit {
 			return KnDetailReductionShell, err
@@ -112,9 +131,20 @@ func (d *KnowledgeNetworkDetail) FitWithin(limit int, notice func(KnDetailReduct
 	return KnDetailReductionShell, nil
 }
 
+// countGroupMembers replaces each concept group's object type ids by their number. The ids
+// are most of a large shell, and a caller picks a group by its name and comment.
+func (d *KnowledgeNetworkDetail) countGroupMembers() {
+	for _, g := range d.ConceptGroups {
+		if g != nil && len(g.ObjectTypeIDs) > 0 {
+			g.ObjectTypeCount = len(g.ObjectTypeIDs)
+			g.ObjectTypeIDs = nil
+		}
+	}
+}
+
 // KnDetailNotice names the localized notice for an answer narrowed by reduction, or
 // for a shell built because the caller asked for brief or the network passed a count
-// cap, and the arguments it renders with.
+// cap, or for a complete compact answer, and the arguments it renders with.
 func (d *KnowledgeNetworkDetail) KnDetailNotice(reduction KnDetailReduction, detailLevel, branch string) (key string, args map[string]any) {
 	args = map[string]any{
 		"Arg1": d.ObjectTypeCount,
@@ -128,6 +158,13 @@ func (d *KnowledgeNetworkDetail) KnDetailNotice(reduction KnDetailReduction, det
 		return "KnDetailOutline", args
 	case detailLevel == DetailLevelBrief:
 		return "KnDetailBrief", args
+	case detailLevel == DetailLevelCompact && reduction == KnDetailReductionNone && d.Scoped:
+		args["Arg1"], args["Arg2"] = len(d.ObjectTypes), len(d.RelationTypes)
+		return "KnDetailCompactScoped", args
+	case detailLevel == DetailLevelCompact && reduction == KnDetailReductionNone:
+		return "KnDetailCompact", args
+	case d.Scoped:
+		return d.NavigationShellNoticeKey(), args
 	}
 	if selected := strings.TrimSpace(branch); selected != "" && selected != "main" {
 		return "KnDetailNavigationShellBranch", args

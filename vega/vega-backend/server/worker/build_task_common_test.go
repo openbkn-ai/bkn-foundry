@@ -119,111 +119,6 @@ func TestGenerateDocumentID(t *testing.T) {
 	require.ErrorContains(t, err, `build key field "id" is missing`)
 }
 
-func TestCanonicalizeTemporalKeys(t *testing.T) {
-	schema := []*interfaces.Property{
-		{Name: "trade_day", OriginalName: "source_day", Type: interfaces.DataType_Date},
-		{Name: "booked_at", OriginalName: "booked_at", Type: interfaces.DataType_Datetime},
-		{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer},
-	}
-	dateID := func(t *testing.T, value any, sourceTypes map[string]string) string {
-		t.Helper()
-		keys := []interfaces.KeyValue{{Key: "trade_day", Value: value}, {Key: "id", Value: int64(7)}}
-		canonicalizeTemporalKeys(keys, schema, sourceTypes)
-		id, err := generateDocumentID(keys)
-		require.NoError(t, err)
-		return id
-	}
-
-	t.Run("one calendar day gives one document ID from every source", func(t *testing.T) {
-		want, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}, {Key: "id", Value: int64(7)}})
-		require.NoError(t, err)
-		for name, tc := range map[string]struct {
-			value       any
-			sourceTypes map[string]string
-		}{
-			"API or request text": {value: "2024-01-01"},
-			"driver value":        {value: time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))},
-			"checkpoint RFC3339":  {value: "2024-01-01T00:00:00+08:00"},
-			"driver bytes":        {value: []byte("2024-01-01")},
-			"Debezium epoch days": {value: json.Number("19723"), sourceTypes: map[string]string{"source_day": "io.debezium.time.Date"}},
-			"Kafka Connect date":  {value: 19723, sourceTypes: map[string]string{"source_day": "org.apache.kafka.connect.data.Date"}},
-		} {
-			t.Run(name, func(t *testing.T) {
-				assert.Equal(t, want, dateID(t, tc.value, tc.sourceTypes))
-			})
-		}
-	})
-
-	t.Run("other key types keep their existing document IDs", func(t *testing.T) {
-		keys := []interfaces.KeyValue{{Key: "id", Value: int64(7)}, {Key: "unknown", Value: "2024-01-01T00:00:00Z"}}
-		canonicalizeTemporalKeys(keys, schema, nil)
-		assert.Equal(t, []interfaces.KeyValue{{Key: "id", Value: int64(7)}, {Key: "unknown", Value: "2024-01-01T00:00:00Z"}}, keys)
-	})
-
-	t.Run("day numbers without a CDC date type are not guessed", func(t *testing.T) {
-		keys := []interfaces.KeyValue{{Key: "trade_day", Value: json.Number("19723")}}
-		canonicalizeTemporalKeys(keys, schema, nil)
-		assert.Equal(t, json.Number("19723"), keys[0].Value)
-	})
-}
-
-func TestCanonicalizeDatetimeKeys(t *testing.T) {
-	// 部署时区不是 UTC 时，以 UTC 承载的墙上时间也不能被换算。
-	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-		return
-	}
-	schema := []*interfaces.Property{
-		{Name: "booked_at", OriginalName: "booked_src", Type: interfaces.DataType_Datetime},
-		{Name: "posted_at", OriginalName: "posted_at", Type: interfaces.DataType_Timestamp},
-	}
-	keyID := func(t *testing.T, field string, value any, sourceTypes map[string]string) string {
-		t.Helper()
-		keys := []interfaces.KeyValue{{Key: field, Value: value}}
-		canonicalizeTemporalKeys(keys, schema, sourceTypes)
-		id, err := generateDocumentID(keys)
-		require.NoError(t, err)
-		return id
-	}
-	cst := time.FixedZone("CST", 8*3600)
-	logical := func(name string) map[string]string { return map[string]string{"booked_src": name} }
-
-	t.Run("one wall clock gives one document ID from every source", func(t *testing.T) {
-		want, err := generateDocumentID([]interfaces.KeyValue{{Key: "booked_at", Value: "2024-01-02 03:04:05.12"}})
-		require.NoError(t, err)
-		for name, tc := range map[string]struct {
-			value       any
-			sourceTypes map[string]string
-		}{
-			"MySQL DATETIME driver value":      {value: time.Date(2024, 1, 2, 3, 4, 5, 120000000, cst)},
-			"PostgreSQL timestamp UTC carrier": {value: time.Date(2024, 1, 2, 3, 4, 5, 120000000, time.UTC)},
-			"keys request text":                {value: "2024-01-02 03:04:05.120000"},
-			"query result in server zone":      {value: "2024-01-02T03:04:05.12+08:00"},
-			"same instant in UTC":              {value: "2024-01-01T19:04:05.12Z"},
-			"Debezium Timestamp":               {value: json.Number("1704164645120"), sourceTypes: logical("io.debezium.time.Timestamp")},
-			"Debezium MicroTimestamp":          {value: json.Number("1704164645120000"), sourceTypes: logical("io.debezium.time.MicroTimestamp")},
-			"Debezium NanoTimestamp":           {value: int64(1704164645120000000), sourceTypes: logical("io.debezium.time.NanoTimestamp")},
-			"Kafka Connect Timestamp":          {value: int64(1704164645120), sourceTypes: logical("org.apache.kafka.connect.data.Timestamp")},
-		} {
-			t.Run(name, func(t *testing.T) {
-				assert.Equal(t, want, keyID(t, "booked_at", tc.value, tc.sourceTypes))
-			})
-		}
-	})
-
-	t.Run("fractional precision does not change the identity", func(t *testing.T) {
-		whole := keyID(t, "posted_at", time.Date(2024, 1, 2, 3, 4, 5, 0, cst), nil)
-		assert.Equal(t, whole, keyID(t, "posted_at", "2024-01-02 03:04:05.000000", nil))
-		assert.Equal(t, whole, keyID(t, "posted_at", "2024-01-02T03:04:05", nil))
-		assert.NotEqual(t, whole, keyID(t, "posted_at", "2024-01-02 03:04:05.000001", nil))
-	})
-
-	t.Run("numbers without a CDC timestamp type are not guessed", func(t *testing.T) {
-		keys := []interfaces.KeyValue{{Key: "booked_at", Value: json.Number("1704164645120")}}
-		canonicalizeTemporalKeys(keys, schema, nil)
-		assert.Equal(t, json.Number("1704164645120"), keys[0].Value)
-	})
-}
-
 func TestDatetimeDocumentValuesMatchSourceReads(t *testing.T) {
 	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 		return
@@ -232,55 +127,55 @@ func TestDatetimeDocumentValuesMatchSourceReads(t *testing.T) {
 		{Name: "booked_at", OriginalName: "booked_src", OriginalType: "timestamp", Type: interfaces.DataType_Timestamp},
 		{Name: "paid_at", OriginalName: "paid_at", OriginalType: "timestamptz", Type: interfaces.DataType_Timestamp},
 	}
-	pgWallClock := func(nativeType string) bool { return nativeType == "timestamp" }
 
-	t.Run("batch rows anchor zone-less values in the server zone", func(t *testing.T) {
+	t.Run("batch rows keep decoded date-time instants", func(t *testing.T) {
 		paid := time.Date(2024, 1, 1, 19, 4, 5, 0, time.UTC)
-		doc := map[string]any{"booked_at": time.Date(2024, 1, 2, 3, 4, 5, 120000000, time.UTC), "paid_at": paid}
-		require.NoError(t, anchorWallClockDatetimes(doc, schema, pgWallClock))
-		assert.Equal(t, "2024-01-02T03:04:05.12+08:00", doc["booked_at"])
-		assert.Equal(t, paid, doc["paid_at"], "zoned instants keep their value")
+		booked, err := common.InterpretWallClock(time.Date(2024, 1, 2, 3, 4, 5, 120123456, time.UTC))
+		require.NoError(t, err)
+		doc := map[string]any{"booked_at": common.MillisTime{Time: booked}, "paid_at": paid}
+		require.NoError(t, normalizeBatchDocumentFields(doc, schema))
+		assert.Equal(t, 120123456, doc["booked_at"].(common.MillisTime).Nanosecond())
+		assert.Equal(t, common.MillisTime{Time: paid}, doc["paid_at"], "zoned instants keep their value")
+		encoded, err := jsoncodec.Marshal(doc)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"booked_at":"2024-01-02T03:04:05.12+08:00","paid_at":"2024-01-01T19:04:05Z"}`, string(encoded))
 	})
 
-	t.Run("without a connector the document is unchanged", func(t *testing.T) {
+	t.Run("without a connector a typed value keeps its instant", func(t *testing.T) {
 		native := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 		doc := map[string]any{"booked_at": native}
-		require.NoError(t, anchorWallClockDatetimes(doc, schema, nil))
-		assert.Equal(t, native, doc["booked_at"])
-	})
-
-	t.Run("driver values without a CDC logical type are left to the connector", func(t *testing.T) {
-		zoned := time.Date(2024, 1, 1, 19, 4, 5, 0, time.UTC)
-		doc := map[string]any{"paid_at": zoned}
-		require.NoError(t, normalizeBuildDocumentFields(doc, schema, nil))
-		assert.Equal(t, zoned, doc["paid_at"], "a zoned instant must not be reread as a wall clock")
-	})
-
-	t.Run("CDC timestamps are wall clocks in the server zone", func(t *testing.T) {
-		doc := map[string]any{"booked_at": json.Number("1704164645120000"), "paid_at": "2024-01-01T19:04:05Z"}
-		sourceTypes := map[string]string{"booked_src": "io.debezium.time.MicroTimestamp", "paid_at": "io.debezium.time.ZonedTimestamp"}
-		require.NoError(t, normalizeBuildDocumentFields(doc, schema, sourceTypes))
-		assert.Equal(t, "2024-01-02T03:04:05.12+08:00", doc["booked_at"])
-		assert.Equal(t, "2024-01-01T19:04:05Z", doc["paid_at"])
+		require.NoError(t, normalizeBatchDocumentFields(doc, schema))
+		assert.Equal(t, common.MillisTime{Time: native}, doc["booked_at"])
 	})
 }
 
-func TestNormalizeBuildDocumentFields(t *testing.T) {
+func TestNormalizeBatchDocumentFields(t *testing.T) {
+	t.Run("interprets timestamp numbers using the field format", func(t *testing.T) {
+		document := map[string]any{"recorded_at": json.Number("1704067200123")}
+		fields := []*interfaces.Property{{
+			Name: "recorded_at", Type: interfaces.DataType_Timestamp,
+			Attributes: map[string]any{"format": "epoch_millis"},
+		}}
+		require.NoError(t, normalizeBatchDocumentFields(document, fields))
+		encoded, err := json.Marshal(document)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"recorded_at":"2024-01-01T00:00:00.123Z"}`, string(encoded))
+	})
 	t.Run("calendar dates keep source days and durations remain source values", func(t *testing.T) {
 		native := time.Date(2026, 10, 19, 0, 0, 0, 0, time.FixedZone("test", 8*3600))
 		doc := map[string]any{"day": native}
-		require.NoError(t, normalizeBuildDocumentFields(doc, []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}, nil))
+		require.NoError(t, normalizeBatchDocumentFields(doc, []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}))
 		assert.Equal(t, "2026-10-19", doc["day"])
 		for _, value := range []any{"100:00:00", "-01:02:03.400000", json.Number("43200123456")} {
 			doc := map[string]any{"clock": value}
-			require.NoError(t, normalizeBuildDocumentFields(doc, []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}}, nil))
+			require.NoError(t, normalizeBatchDocumentFields(doc, []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}}))
 			assert.Equal(t, value, doc["clock"])
 		}
 	})
 	t.Run("normalizes source clocks and preserves other fields", func(t *testing.T) {
 		for _, input := range []any{"12:00:00.100000", []byte("12:00:00.100"), time.Date(2026, 10, 19, 12, 0, 0, 100000000, time.UTC)} {
 			doc := map[string]any{"clock": input, "label": "12:00:00.100", "empty": nil}
-			require.NoError(t, normalizeBuildDocumentFields(doc, []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}, {Name: "label", Type: interfaces.DataType_String}, {Name: "empty", Type: interfaces.DataType_Time}, {Name: "missing", Type: interfaces.DataType_Time}}, nil))
+			require.NoError(t, normalizeBatchDocumentFields(doc, []*interfaces.Property{{Name: "clock", Type: interfaces.DataType_Time}, {Name: "label", Type: interfaces.DataType_String}, {Name: "empty", Type: interfaces.DataType_Time}, {Name: "missing", Type: interfaces.DataType_Time}}))
 			assert.Equal(t, "12:00:00.1", doc["clock"])
 			assert.Equal(t, "12:00:00.100", doc["label"])
 			assert.Nil(t, doc["empty"])
@@ -299,7 +194,7 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 			{`"scalar"`, "scalar", "scalar"}, {`42`, json.Number("42"), "42"},
 		} {
 			document := map[string]any{"payload": tc.source}
-			require.NoError(t, normalizeBuildDocumentFields(document, schema, nil))
+			require.NoError(t, normalizeBatchDocumentFields(document, schema))
 			assert.Equal(t, tc.stored, document["payload"])
 			encoded, err := json.Marshal(document)
 			require.NoError(t, err)
@@ -329,7 +224,7 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 		document["null_value"] = "null"
 		document["empty_value"] = "  "
 
-		require.NoError(t, normalizeBuildDocumentFields(document, schemaWithValues, nil))
+		require.NoError(t, normalizeBatchDocumentFields(document, schemaWithValues))
 		assert.Equal(t, map[string]any{"region": "cn"}, document["object"])
 		assert.Equal(t, map[string]any{"region": "cn"}, document["payload"])
 		assert.Equal(t, map[string]any{"tier": json.Number("2")}, document["bytes"])
@@ -342,7 +237,7 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 		for _, text := range []string{`{"items":[{"sku":"BOX-01","count":2}]}`, `{"items":["SENSOR-A","SENSOR-B"]}`, `{"items":[]}`, `{"items":null}`, `[{"id":9007199254740993}]`, `"value"`, `true`, `42`, `null`} {
 			t.Run(text, func(t *testing.T) {
 				doc := map[string]any{"payload": text}
-				require.NoError(t, normalizeBuildDocumentFields(doc, schema, nil))
+				require.NoError(t, normalizeBatchDocumentFields(doc, schema))
 				encoded, err := json.Marshal(doc["payload"])
 				require.NoError(t, err)
 				assert.JSONEq(t, text, string(encoded))
@@ -354,7 +249,7 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 		values := []any{map[string]any{"items": []any{"a", map[string]any{"sku": "b"}}}, []any{1, true}, true, int64(9007199254740993)}
 		for _, value := range values {
 			doc := map[string]any{"payload": value}
-			require.NoError(t, normalizeBuildDocumentFields(doc, schema, nil))
+			require.NoError(t, normalizeBatchDocumentFields(doc, schema))
 			assert.Equal(t, value, doc["payload"])
 		}
 	})
@@ -366,7 +261,7 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			document := map[string]any{"payload": value}
 
-			err := normalizeBuildDocumentFields(document, schema, nil)
+			err := normalizeBatchDocumentFields(document, schema)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, `JSON field "payload"`)
@@ -375,12 +270,30 @@ func TestNormalizeBuildDocumentFields(t *testing.T) {
 }
 
 func TestPrepareFullBuildIndex(t *testing.T) {
+	t.Run("invalid decimal precision fails before opening or deleting the target index", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: []*interfaces.Property{
+			{Name: "amount", Type: interfaces.DataType_Decimal},
+		}}
+		schema, err := recreateManagedLocalIndex(t.Context(), lim, "index", &interfaces.BuildTask{}, resource)
+		var failure *interfaces.DecimalIndexError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, "missing_precision_scale", failure.Reason)
+		assert.Nil(t, schema)
+	})
+
 	t.Run("empty mark rebuild deletes existing task index", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		resource := workerTestResource()
-		amount := &interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
-		resource.SchemaDefinition = append(resource.SchemaDefinition, amount)
+		amount := &interfaces.Property{Name: "amount", OriginalName: "source_amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}
+		at := &interfaces.Property{Name: "at", OriginalName: "source_at", Type: interfaces.DataType_Timestamp}
+		resource.Category = interfaces.ResourceCategoryTable
+		resource.SourceMetadata = map[string]any{"columns": []interfaces.TableColumnMeta{
+			{Name: "source_amount", NumPrecision: 12, NumScale: 2},
+			{Name: "source_at", DatetimePrecision: 6},
+		}}
+		resource.SchemaDefinition = append(resource.SchemaDefinition, amount, at)
 		task := workerTestFullTask(t, resource)
 		indexName := buildIndexName(resource.ID, task.ID)
 
@@ -396,10 +309,13 @@ func TestPrepareFullBuildIndex(t *testing.T) {
 
 		schema, err := recreateManagedLocalIndex(context.Background(), lim, indexName, task, resource)
 		require.NoError(t, err)
-		require.Len(t, schema, 2)
+		require.Len(t, schema, 3)
 		assert.Same(t, createdSchema[1], schema[1])
-		assert.Equal(t, map[string]any{"precision": 12, "scale": 2}, schema[1].Attributes)
+		assert.Equal(t, map[string]any{"precision": 12, "scale": 2, "scaling_factor": float64(100)}, schema[1].Attributes)
 		assert.Nil(t, amount.Attributes)
+		assert.Same(t, createdSchema[2], schema[2])
+		assert.Equal(t, 6, schema[2].Attributes["datetime_precision"])
+		assert.Nil(t, at.Attributes)
 	})
 
 	t.Run("nonempty mark cannot resume a missing task index", func(t *testing.T) {
@@ -771,6 +687,63 @@ func successfulIndexDocuments(_ context.Context, _ string, documents []interface
 }
 
 func TestIndexBuildDocuments(t *testing.T) {
+	t.Run("encodes nanosecond dates without losing the last digit", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		instant := time.Date(2026, time.December, 24, 0, 0, 0, 123456789, time.UTC)
+		fields := []*interfaces.Property{{Name: "at", Type: interfaces.DataType_Timestamp}}
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+			{ID: "doc", Document: map[string]any{"at": "2026-12-24T00:00:00.123456789Z"}},
+		}).DoAndReturn(successfulIndexDocuments)
+
+		require.NoError(t, indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": {"at": instant}}, fields))
+	})
+
+	t.Run("uses the result retryability for a rejected write", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			status    int
+			retryable bool
+		}{
+			{name: "invalid document", status: 400},
+			{name: "unavailable index", status: 503, retryable: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+				lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+					{ID: "doc", Document: map[string]any{"content": "hello"}},
+				}).Return([]interfaces.DocumentWriteResult{{ID: "doc", Status: tc.status, Retryable: tc.retryable}}, nil)
+
+				err := indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}}, nil)
+				require.ErrorContains(t, err, `document "doc"`)
+				if tc.retryable {
+					assert.NotErrorIs(t, err, errPermanentIndexWrite)
+				} else {
+					assert.ErrorIs(t, err, errPermanentIndexWrite)
+				}
+			})
+		}
+	})
+
+	t.Run("encodes date fields in place before writing", func(t *testing.T) {
+		t.Setenv("TZ", "UTC")
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		document := map[string]any{"day": "2026-12-24"}
+		temporalFields := []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}
+		lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{
+			{ID: "doc", Document: map[string]any{"day": "2026-12-24"}},
+		}).DoAndReturn(successfulIndexDocuments)
+
+		require.NoError(t, indexBuildDocuments(t.Context(), lim, "index", map[string]map[string]any{"doc": document}, temporalFields))
+		assert.Equal(t, "2026-12-24", document["day"])
+	})
+
+	t.Run("a date conversion failure prevents the entire index write", func(t *testing.T) {
+		lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
+		documents := map[string]map[string]any{"valid": {"day": "2026-12-24"}, "invalid": {"day": "not a date"}}
+		temporalFields := []*interfaces.Property{{Name: "day", Type: interfaces.DataType_Date}}
+		require.ErrorContains(t, indexBuildDocuments(t.Context(), lim, "index", documents, temporalFields), `document "invalid" field "day"`)
+	})
+
 	for _, tc := range []struct {
 		name    string
 		results []interfaces.DocumentWriteResult
@@ -787,7 +760,7 @@ func TestIndexBuildDocuments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lim := vmock.NewMockLocalIndexManager(gomock.NewController(t))
 			lim.EXPECT().IndexDocuments(gomock.Any(), "index", []interfaces.DocumentWrite{{ID: "doc", Document: map[string]any{"content": "hello"}}}).Return(tc.results, tc.err)
-			err := indexBuildDocuments(context.Background(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}})
+			err := indexBuildDocuments(context.Background(), lim, "index", map[string]map[string]any{"doc": {"content": "hello"}}, nil)
 			if tc.ok {
 				require.NoError(t, err)
 			} else {

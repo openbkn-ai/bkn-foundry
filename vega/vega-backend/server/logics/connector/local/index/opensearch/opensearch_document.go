@@ -357,7 +357,7 @@ func (c *OpenSearchConnector) DeleteDocumentsByQuery(ctx context.Context, indexN
 		return nil, err
 	}
 
-	filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, schemaDefinition)
+	filterQuery, err := c.ConvertFilterCondition(params.ActualFilterCond, schemaDefinition, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +470,6 @@ func (c *OpenSearchConnector) IndexDocuments(ctx context.Context, indexName stri
 // writeDocuments 共用编码、拆批及响应处理；创建允许自动 ID，并保留失败即停止语义。
 func (c *OpenSearchConnector) writeDocuments(ctx context.Context, indexName string,
 	documents []interfaces.DocumentWrite, create bool) ([]interfaces.DocumentWriteResult, error) {
-
 	results := make([]interfaces.DocumentWriteResult, len(documents))
 	encoded := make([][]byte, len(documents))
 	validCount := 0

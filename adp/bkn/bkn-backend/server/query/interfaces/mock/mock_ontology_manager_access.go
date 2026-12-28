@@ -41,6 +41,20 @@ func (m *MockOntologyManagerAccess) EXPECT() *MockOntologyManagerAccessMockRecor
 	return m.recorder
 }
 
+// GetAccountNames mocks base method.
+func (m *MockOntologyManagerAccess) GetAccountNames(ctx context.Context, accounts []*interfaces.AccountInfo) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAccountNames", ctx, accounts)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// GetAccountNames indicates an expected call of GetAccountNames.
+func (mr *MockOntologyManagerAccessMockRecorder) GetAccountNames(ctx, accounts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountNames", reflect.TypeOf((*MockOntologyManagerAccess)(nil).GetAccountNames), ctx, accounts)
+}
+
 // GetActionType mocks base method.
 func (m *MockOntologyManagerAccess) GetActionType(ctx context.Context, knID, branch, atId string) (interfaces.ActionType, map[string]any, bool, error) {
 	m.ctrl.T.Helper()

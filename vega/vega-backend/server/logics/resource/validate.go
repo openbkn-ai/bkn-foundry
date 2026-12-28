@@ -17,6 +17,7 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 )
 
 // ValidateResourceCreateSchema validates the schema for the requested resource category.
@@ -131,6 +132,28 @@ func validateDatasetSchemaTypes(ctx context.Context, props []*interfaces.Propert
 		}
 	}
 	return nil
+}
+
+// validateNewDatasetFieldFormat validates precision and accepts the corresponding format.
+func validateNewDatasetFieldFormat(ctx context.Context, property *interfaces.Property) error {
+	if property == nil || !interfaces.DataType_HasDatePart(property.Type) {
+		return nil
+	}
+	_, expected, err := local_index.ResolveDateMappingTypeAndFormat(property)
+	if err != nil {
+		return datasetDateAttributeError(ctx, property.Name, err.Error())
+	}
+	format, exists := property.Attributes["format"]
+	if !exists || format == expected {
+		return nil
+	}
+	return datasetDateAttributeError(ctx, property.Name, fmt.Sprintf("attributes.format must be %q when specified", expected))
+}
+
+func datasetDateAttributeError(ctx context.Context, field, detail string) error {
+	return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
+		WithMetadata(map[string]any{"FieldName": field}).
+		WithErrorDetails(fmt.Sprintf("schema_definition field %q: %s", field, detail))
 }
 
 // ValidateSchemaProperties verifies the name, type and features of each schema field.

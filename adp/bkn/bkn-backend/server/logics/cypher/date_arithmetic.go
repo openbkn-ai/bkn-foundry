@@ -7,6 +7,7 @@ package cypher
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,11 +21,19 @@ import (
 //	n.due - duration({weeks: 1, hours: 12})
 //	duration.inDays(n.placed_at, n.delivered_at).days
 //
-// Both are values like any computed one: RETURN, ORDER BY, the sides of a
-// comparison and the argument of an aggregate take them. Both execution paths
-// give the same answer. The SQL path writes DATE_ADD, DATE_SUB and
-// TIMESTAMPDIFF; the bind-join executor computes the same thing over the rows
-// it read, so neither sets Plan.SQLOnly.
+// RETURN, ORDER BY, the sides of a comparison and min, max and count take
+// both. Both execution paths give the same answer, so neither sets
+// Plan.SQLOnly: the bind-join executor computes over the rows it read, and
+// the SQL path does without the date functions vega-backend's compiler does
+// not take, which are all those that move a date or subtract one from
+// another:
+//
+//   - A shifted date is read as the date it starts from, and moved once the
+//     rows are back. Moving every date by the same amount changes neither
+//     their order nor which are equal, so sorting, grouping, min and max are
+//     the same before and after.
+//   - A shift compared with a constant moves the constant the other way.
+//   - Days between two dates are counted from their year, month and day.
 //
 // A duration is not a value of its own. It is written only to the right of
 // + or - on a date, and is never returned, compared or stored; what comes out
@@ -33,10 +42,15 @@ import (
 // MySQL and the other databases behind Vega do not agree on what adding one
 // to the 31st gives.
 
-// maxDurationAmount bounds each amount of a duration. It keeps the sum of
-// the amounts far inside 64 bits and the result a date every database reads
-// as one or as null, rather than a value that overflows differently on each.
-const maxDurationAmount = 100_000_000
+// maxDurationAmount bounds each amount of a duration, and maxShiftSeconds
+// what a date is moved by in all, which is as long as the calendar. They keep
+// every count of microseconds between two dates inside 64 bits.
+const (
+	maxDurationAmount = 100_000_000
+	maxShiftSeconds   = 10_000 * 366 * secondsPerDay
+	secondsPerDay     = 86_400
+	microsPerSecond   = 1_000_000
+)
 
 // durationUnits are the units a duration may be written in, with how many
 // seconds each is and whether it is shorter than a day.
@@ -44,8 +58,8 @@ var durationUnits = map[string]struct {
 	seconds int64
 	subDay  bool
 }{
-	"weeks":   {7 * 86400, false},
-	"days":    {86400, false},
+	"weeks":   {7 * secondsPerDay, false},
+	"days":    {secondsPerDay, false},
 	"hours":   {3600, true},
 	"minutes": {60, true},
 	"seconds": {1, true},
@@ -97,29 +111,21 @@ func (d DateDiffDays) expressionPosition() Position { return d.Pos }
 
 // PlanDateShift is a DateShift once planned. Arguments lists the date, then the
 // amounts as they were written, so a walker over a computed value sees every
-// column and every constant it reads. Days and Seconds are the duration
-// reduced to the two units databases agree on; Seconds is zero unless TimeOfDay.
+// column and every constant it reads. Seconds is what the date is moved by,
+// negative for an earlier one. Result is "date" or "datetime": a duration that
+// names hours, minutes or seconds turns a date into a datetime.
 type PlanDateShift struct {
 	Arguments []PlanExpression
-	Subtract  bool
-	Days      int64
 	Seconds   int64
-	// TimeOfDay is set when the duration names hours, minutes or seconds, which
-	// turns a date into a datetime.
-	TimeOfDay bool
-	// Operand and Result are "date" or "datetime".
-	Operand string
-	Result  string
+	Result    string
 }
 
 func (PlanDateShift) planExpression() {}
 
-// PlanDateDiff is a DateDiffDays once planned. FromKind and ToKind are "date"
-// or "datetime".
+// PlanDateDiff is a DateDiffDays once planned: the days from the first
+// argument to the second.
 type PlanDateDiff struct {
 	Arguments []PlanExpression
-	FromKind  string
-	ToKind    string
 }
 
 func (PlanDateDiff) planExpression() {}
@@ -134,6 +140,46 @@ func arithmeticCalendarKind(kind string) calendarKind {
 		return calendarDate
 	}
 	return calendarDateTime
+}
+
+// unshifted takes a date apart into what the database holds, a column, a
+// constant or the least or greatest of a column, and how many seconds it is
+// moved by. Any other value is itself, moved by none.
+func unshifted(value PlanExpression) (PlanExpression, int64) {
+	switch node := value.(type) {
+	case PlanDateShift:
+		base, seconds := unshifted(node.Arguments[0])
+		return base, seconds + node.Seconds
+	case PlanAggregate:
+		if node.Argument != nil && (node.Function == "MIN" || node.Function == "MAX") {
+			base, seconds := unshifted(node.Argument)
+			node.Argument = base
+			return node, seconds
+		}
+	}
+	return value, 0
+}
+
+// shiftsDate reports whether a value is a date some shift moves.
+func shiftsDate(value PlanExpression) bool {
+	_, seconds := unshifted(value)
+	return seconds != 0
+}
+
+// dateKindOf is whether a date read by date arithmetic is a date or a datetime.
+func dateKindOf(value PlanExpression) string {
+	switch node := value.(type) {
+	case PlanDateShift:
+		return node.Result
+	case PlanValueColumn:
+		return node.DateKind
+	case PlanValueLiteral:
+		return dateLiteralKind(node.Value)
+	case PlanAggregate:
+		return dateKindOf(node.Argument)
+	default:
+		return ""
+	}
 }
 
 // durationAtom reports which date function an atom is: "duration" for
@@ -156,14 +202,13 @@ func durationAtom(atom parsing.IOC_AtomContext) string {
 // analyzeDateAtom reads duration({...}) and duration.inDays(a, b).days. It
 // reports false for any other atom, which the caller reads as it always did.
 func analyzeDateAtom(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom parsing.IOC_AtomContext,
-	readers caseReaders) (Expression, bool, error) {
+	lookups []parsing.IOC_PropertyLookupContext, readers caseReaders) (Expression, bool, error) {
 
 	kind := durationAtom(atom)
 	if kind == "" {
 		return nil, false, nil
 	}
 	invocation := atom.OC_FunctionInvocation()
-	lookups := ctx.AllOC_PropertyLookup()
 	if kind == "duration" {
 		if len(lookups) > 0 {
 			return nil, true, errBareDuration(ctx)
@@ -180,6 +225,87 @@ func analyzeDateAtom(ctx parsing.IOC_PropertyOrLabelsExpressionContext, atom par
 	}
 	value, err := analyzeDateDiff(invocation, readers)
 	return value, true, err
+}
+
+// dateParts are the parts of a date a query may read, as in n.placed_at.year,
+// with the function each is in SQL. A read one is a ScalarFunction of the name.
+var dateParts = map[string]string{"year": "YEAR", "month": "MONTH", "day": "DAY"}
+
+// datePart is the part of a date a property lookup would name, or "".
+func datePart(lookup parsing.IOC_PropertyLookupContext) string {
+	name := identifier(lookup.OC_PropertyKeyName().GetText())
+	if dateParts[name] == "" {
+		return ""
+	}
+	return name
+}
+
+// datePartRead is the part of a date the last lookup of a term reads, or "".
+// A single lookup on a name is a property of a node, which may be called year.
+func datePartRead(atom parsing.IOC_AtomContext, lookups []parsing.IOC_PropertyLookupContext) string {
+	if len(lookups) == 0 || (len(lookups) == 1 && atom.OC_Variable() != nil) {
+		return ""
+	}
+	return datePart(lookups[len(lookups)-1])
+}
+
+func isDatePart(value Expression) bool {
+	function, ok := value.(ScalarFunction)
+	return ok && dateParts[function.Name] != "" && !containsAggregate(function)
+}
+
+// analyzeDatePartPredicate reads IN or IS NULL over a part of a date.
+func analyzeDatePartPredicate(ctx parsing.IOC_StringListNullPredicateExpressionContext, part Expression) (Predicate, error) {
+	if len(ctx.AllOC_NullPredicateExpression()) == 1 {
+		return nil, unsupportedf(ctx, "IS NULL over a part of a date", "test the date itself, as in n.placed_at IS NULL")
+	}
+	list := ctx.OC_ListPredicateExpression(0)
+	values, parameter, err := analyzeListOperands(list.OC_AddOrSubtractExpression())
+	switch {
+	case err != nil:
+		return nil, err
+	case parameter != nil:
+		return nil, listParameterError(list)
+	}
+	return equalsAny(part, values, positionOf(ctx)), nil
+}
+
+// planDatePart plans the year, month or day of a date, an integer. That of a
+// constant is worked out here, since databases do not agree on reading a part
+// of a date written as text.
+func (p *planner) planDatePart(node ScalarFunction) (PlanExpression, numberKind, error) {
+	date, err := p.planDateOperand(node.Arguments[0], "."+node.Name+" is a part of a date; ")
+	if err != nil {
+		return nil, kindUnknown, err
+	}
+	if _, shifted := date.(PlanDateShift); shifted || shiftsDate(date) {
+		return nil, kindUnknown, errShiftInsideValue(node.Pos)
+	}
+	if constant, ok := date.(PlanValueLiteral); ok {
+		at, _ := comparisonTime(constant.Value.String, notCalendar, time.UTC)
+		constant.Value = Literal{Kind: LiteralInteger, Integer: partOfDate(node.Name, at), Pos: node.Pos}
+		return constant, kindInteger, nil
+	}
+	return PlanScalarFunction{Name: node.Name, Arguments: []PlanExpression{date}}, kindInteger, nil
+}
+
+func partOfDate(part string, at time.Time) int64 {
+	switch part {
+	case "year":
+		return int64(at.Year())
+	case "month":
+		return int64(at.Month())
+	default:
+		return int64(at.Day())
+	}
+}
+
+// errShiftInsideValue refuses a shifted date inside another value. SQL reads
+// the date a shift starts from and the shift is applied to the result, which it
+// cannot be to a part of a value.
+func errShiftInsideValue(pos Position) error {
+	return planErrorf(pos, "a date plus or minus a duration cannot stand inside CASE, coalesce or another function; "+
+		"return it as a column of its own, or compare it in a condition")
 }
 
 // errBareDuration refuses a duration used as a value.
@@ -362,52 +488,64 @@ func plainDateOnly(text string) bool {
 }
 
 // planDateOperand plans what stands where a date is wanted: a date or datetime
-// property, date('...') and its kin, a date parameter, date() with no
-// argument, or another date arithmetic. It says whether the value is a date or
-// a datetime. prefix leads a refusal, so a caller can say which function took
-// the value.
-func (p *planner) planDateOperand(value Expression, prefix string) (PlanExpression, string, error) {
+// property, the least or greatest of one, date('...') and its kin, a date
+// parameter, date() with no argument, or another date arithmetic. prefix leads
+// a refusal, so a caller can say which function took the value.
+func (p *planner) planDateOperand(value Expression, prefix string) (PlanExpression, error) {
 	switch node := value.(type) {
 	case PropertyRef:
 		table, column, err := p.resolveProperty(node)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
+		planned := PlanValueColumn{Table: table, Column: column, Property: node.Property, DateKind: dateKindDatetime}
 		declared, known := p.dataPropertyType(table, node.Property)
 		switch lowered := strings.ToLower(declared); {
 		case !known:
-			return nil, "", planErrorf(node.Pos,
+			return nil, planErrorf(node.Pos,
 				"%s%s has no declared type; give the property a date or datetime type to do date arithmetic on it", prefix, node)
 		case lowered == "date":
-			return PlanValueColumn{Table: table, Column: column, Property: node.Property}, dateKindDate, nil
-		case isIn(calendarTypes, lowered):
-			return PlanValueColumn{Table: table, Column: column, Property: node.Property}, dateKindDatetime, nil
-		default:
-			return nil, "", planErrorf(node.Pos, "%s%s is %s, which is not a date; date arithmetic takes a date, datetime or timestamp property",
+			planned.DateKind = dateKindDate
+		case !isIn(calendarTypes, lowered):
+			return nil, planErrorf(node.Pos, "%s%s is %s, which is not a date; date arithmetic takes a date, datetime or timestamp property",
 				prefix, node, declared)
 		}
+		return planned, nil
+	case Aggregate:
+		if node.Function != "MIN" && node.Function != "MAX" {
+			return nil, planErrorf(node.Pos, "%s%s is not a date; only min and max of a date are", prefix, node)
+		}
+		over := node.Argument
+		if node.Property != nil {
+			over = *node.Property
+		}
+		argument, err := p.planDateOperand(over, prefix)
+		if err != nil {
+			return nil, err
+		}
+		return PlanAggregate{Function: node.Function, Argument: argument}, nil
 	case Literal:
 		if node.Temporal == "" {
-			return nil, "", planErrorf(node.Pos, "%s%s is not a date; write it as date('2026-08-13')", prefix, node.describe())
+			return nil, planErrorf(node.Pos, "%s%s is not a date; write it as date('2026-08-13')", prefix, node.describe())
 		}
 		literal, err := p.resolveTemporalLiteral(node)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		return p.planDateConstant(literal, "$.query", prefix)
 	case ParameterRef:
 		if node.Temporal == "" {
-			return nil, "", planErrorf(node.Pos, "%sparameter %q is not marked as a date; write date($%s)", prefix, node.Name, node.Name)
+			return nil, planErrorf(node.Pos, "%sparameter %q is not marked as a date; write date($%s)", prefix, node.Name, node.Name)
 		}
 		literal, err := p.resolveValue(Operand{Parameter: &node}, node.Pos)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		return p.planDateConstant(literal, parameterInputPointer(node.Name), prefix)
 	case DateShift:
 		return p.planDateShift(node)
 	default:
-		return nil, "", planErrorf(value.expressionPosition(),
+		return nil, planErrorf(value.expressionPosition(),
 			"%sa date is a date or datetime property, date('2026-08-13'), date($name), date() or a date plus a duration", prefix)
 	}
 }
@@ -415,45 +553,44 @@ func (p *planner) planDateOperand(value Expression, prefix string) (PlanExpressi
 // planDateConstant plans a date written in the query or passed in. A constant
 // with a fraction of a second is refused: SQL rounds it where the executor
 // would keep it.
-func (p *planner) planDateConstant(literal Literal, pointer, prefix string) (PlanExpression, string, error) {
+func (p *planner) planDateConstant(literal Literal, pointer, prefix string) (PlanExpression, error) {
 	parsed, ok := comparisonTime(literal.String, notCalendar, time.UTC)
 	if !ok {
-		return nil, "", planErrorf(literal.Pos, "%s%q is not a date; write it as 2026-08-13 or 2026-08-13T09:30:00", prefix, literal.String)
+		return nil, planErrorf(literal.Pos, "%s%q is not a date; write it as 2026-08-13 or 2026-08-13T09:30:00", prefix, literal.String)
 	}
 	if parsed.Nanosecond() != 0 {
-		return nil, "", planErrorf(literal.Pos, "%s%q has a fraction of a second; write the time to the second", prefix, literal.String)
+		return nil, planErrorf(literal.Pos, "%s%q has a fraction of a second; write the time to the second", prefix, literal.String)
 	}
-	return PlanValueLiteral{Value: literal, InputPointer: pointer}, dateLiteralKind(literal), nil
+	return PlanValueLiteral{Value: literal, InputPointer: pointer}, nil
 }
 
 // planDateShift plans a date plus or minus a duration.
-func (p *planner) planDateShift(node DateShift) (PlanExpression, string, error) {
-	date, operand, err := p.planDateOperand(node.Date, "")
+func (p *planner) planDateShift(node DateShift) (PlanExpression, error) {
+	date, err := p.planDateOperand(node.Date, "")
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	planned := PlanDateShift{Arguments: []PlanExpression{date}, Subtract: node.Subtract, Operand: operand}
-	var seconds int64
+	planned := PlanDateShift{Arguments: []PlanExpression{date}, Result: dateKindOf(date)}
 	for _, amount := range node.Duration.Amounts {
 		value, pointer, err := p.durationAmount(amount)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		unit := durationUnits[amount.Unit]
 		if unit.subDay {
-			planned.TimeOfDay = true
+			planned.Result = dateKindDatetime
 		}
-		seconds += value * unit.seconds
+		planned.Seconds += value * unit.seconds
 		planned.Arguments = append(planned.Arguments,
 			PlanValueLiteral{Value: Literal{Kind: LiteralInteger, Integer: value, Pos: amount.Pos}, InputPointer: pointer})
 	}
-	planned.Days = seconds / 86400
-	planned.Seconds = seconds % 86400
-	planned.Result = operand
-	if planned.TimeOfDay {
-		planned.Result = dateKindDatetime
+	if node.Subtract {
+		planned.Seconds = -planned.Seconds
 	}
-	return planned, planned.Result, nil
+	if _, seconds := unshifted(planned); seconds > maxShiftSeconds || seconds < -maxShiftSeconds {
+		return nil, planErrorf(node.Pos, "this moves a date by more than 10000 years, which no date can be moved by")
+	}
+	return planned, nil
 }
 
 // durationAmount reads the integer an amount stands for.
@@ -484,15 +621,15 @@ func (p *planner) durationAmount(amount DurationAmount) (int64, string, error) {
 // planDateDiff plans duration.inDays(from, to).days, an integer.
 func (p *planner) planDateDiff(node DateDiffDays) (PlanExpression, numberKind, error) {
 	const prefix = "duration.inDays(): both arguments must be dates; "
-	from, fromKind, err := p.planDateOperand(node.From, prefix)
+	from, err := p.planDateOperand(node.From, prefix)
 	if err != nil {
 		return nil, kindUnknown, err
 	}
-	to, toKind, err := p.planDateOperand(node.To, prefix)
+	to, err := p.planDateOperand(node.To, prefix)
 	if err != nil {
 		return nil, kindUnknown, err
 	}
-	return PlanDateDiff{Arguments: []PlanExpression{from, to}, FromKind: fromKind, ToKind: toKind}, kindInteger, nil
+	return PlanDateDiff{Arguments: []PlanExpression{from, to}}, kindInteger, nil
 }
 
 // planDateComparison plans a comparison with a date arithmetic on a side. The
@@ -513,7 +650,7 @@ func (p *planner) planDateComparison(node ExpressionComparison) (PlanPredicate, 
 				return nil, planErrorf(value.Pos, "parameter %q is compared with a date; write date($%s)", value.Name, value.Name)
 			}
 		}
-		date, _, err := p.planDateOperand(side, "comparing a date: ")
+		date, err := p.planDateOperand(side, "comparing a date: ")
 		if err != nil {
 			return nil, err
 		}
@@ -522,54 +659,182 @@ func (p *planner) planDateComparison(node ExpressionComparison) (PlanPredicate, 
 	return PlanExpressionComparison{Left: planned[0], Operator: node.Operator, Right: planned[1]}, nil
 }
 
-// isDateArithmetic reports whether a value is a DateShift, which makes the
-// comparison it stands in one between dates.
+// splitDateShift takes a date apart as unshifted does, before planning: the
+// value it starts from, and what moves another value the same way.
+func splitDateShift(value Expression) (Expression, func(Expression) Expression) {
+	switch node := value.(type) {
+	case DateShift:
+		base, shift := splitDateShift(node.Date)
+		return base, func(date Expression) Expression {
+			node.Date = shift(date)
+			return node
+		}
+	case Aggregate:
+		if isDateArithmetic(node) {
+			base, shift := splitDateShift(node.Argument)
+			node.Argument = nil
+			if property, ok := base.(PropertyRef); ok {
+				node.Property = &property
+			} else {
+				node.Argument = base
+			}
+			return node, shift
+		}
+	}
+	return value, func(same Expression) Expression { return same }
+}
+
+// isDateArithmetic reports whether a value is a DateShift, or the least or
+// greatest of one, which makes the comparison it stands in one between dates.
 func isDateArithmetic(value Expression) bool {
+	if aggregate, ok := value.(Aggregate); ok && (aggregate.Function == "MIN" || aggregate.Function == "MAX") {
+		value = aggregate.Argument
+	}
 	_, ok := value.(DateShift)
 	return ok
 }
 
-// dateShiftSQL writes date arithmetic in the MySQL dialect for Vega to translate.
-// A constant is cast so that MySQL date arithmetic receives a temporal value.
-func (g *generator) dateShiftSQL(node PlanDateShift) string {
-	if g.dialect != DialectMySQL {
-		g.fail(fmt.Errorf("date arithmetic is only generated in the MySQL dialect"))
-		return ""
+// mirrored is each comparison with its sides exchanged.
+var mirrored = map[string]string{"=": "=", "<>": "<>", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+// comparisonSQL writes a comparison of two values. Where a side is a shifted
+// date, the shift goes to the other side: into a constant, or, between two
+// dates the database holds, into what the time between them is compared with.
+func (g *generator) comparisonSQL(node PlanExpressionComparison) string {
+	left, leftSeconds := unshifted(node.Left)
+	right, rightSeconds := unshifted(node.Right)
+	operator, seconds := node.Operator, rightSeconds-leftSeconds
+	if seconds == 0 {
+		return g.expression(left) + " " + operator + " " + g.expression(right)
 	}
-	date := g.dateOperandSQL(node.Arguments[0], node.Operand)
-	function := "DATE_ADD"
-	if node.Subtract {
-		function = "DATE_SUB"
+	if _, constant := left.(PlanValueLiteral); constant {
+		left, right, operator, seconds = right, left, mirrored[operator], -seconds
 	}
-	if node.TimeOfDay {
-		return fmt.Sprintf("%s(%s, INTERVAL %d SECOND)", function, date, node.Days*86400+node.Seconds)
+	if constant, ok := right.(PlanValueLiteral); ok {
+		return g.movedConstantSQL(left, operator, constant, seconds)
 	}
-	return fmt.Sprintf("%s(%s, INTERVAL %d DAY)", function, date, node.Days)
+	if days, whole := wholeDays(left, right, seconds); whole {
+		return fmt.Sprintf("%s - %s %s %d", g.dayNumberSQL(left), g.dayNumberSQL(right), operator, days)
+	}
+	return fmt.Sprintf("%s %s %d", g.elapsedSQL(right, left, 0), operator, seconds*microsPerSecond)
 }
 
-func (g *generator) dateDiffSQL(node PlanDateDiff) string {
-	if g.dialect != DialectMySQL {
-		g.fail(fmt.Errorf("date arithmetic is only generated in the MySQL dialect"))
-		return ""
+// insideDay is what comparing the start of a day with a time inside a day
+// comes to when it is written with that day: after the time means after the
+// day, and before it means up to the day.
+var insideDay = map[string]string{">": ">", ">=": ">", "<": "<=", "<=": "<="}
+
+// movedConstantSQL compares a date the database holds with a constant moved
+// by a shift, keeping the date on its own so an index over it still serves.
+func (g *generator) movedConstantSQL(date PlanExpression, operator string, constant PlanValueLiteral, seconds int64) string {
+	written := g.expression(date)
+	moved := shiftDate(g.constantDate(constant), seconds)
+	layout, asked := time.DateOnly, operator
+	if dateKindOf(date) == dateKindDatetime {
+		layout = wholeDateTimeLayout
+	} else if moved.Hour() != 0 || moved.Minute() != 0 || moved.Second() != 0 {
+		operator = insideDay[operator]
 	}
-	return fmt.Sprintf("TIMESTAMPDIFF(DAY, %s, %s)",
-		g.dateOperandSQL(node.Arguments[0], node.FromKind), g.dateOperandSQL(node.Arguments[1], node.ToKind))
+	if writableDate(moved) && operator != "" {
+		return written + " " + operator + " '" + moved.Format(layout) + "'"
+	}
+	// The answer is the same for every date: one is never equal to a time
+	// inside a day, and they are all on one side of a year past the calendar.
+	// Comparing the date with itself still gives null for a null one.
+	order := 1
+	if moved.Year() > 9999 {
+		order = -1
+	}
+	if result, _ := orderTruth(order, asked); result == truthTrue {
+		return written + " = " + written
+	}
+	return written + " <> " + written
 }
 
-func (g *generator) dateOperandSQL(value PlanExpression, kind string) string {
-	constant, ok := value.(PlanValueLiteral)
-	if !ok {
-		return g.expression(value)
-	}
-	parsed, ok := comparisonTime(constant.Value.String, notCalendar, time.UTC)
+// constantDate is the wall-clock time a date constant stands for.
+func (g *generator) constantDate(constant PlanValueLiteral) time.Time {
+	at, ok := comparisonTime(constant.Value.String, notCalendar, time.UTC)
 	if !ok {
 		g.fail(fmt.Errorf("cannot generate %q as a date", constant.Value.String))
+	}
+	return at
+}
+
+// wholeDays reports whether the time between two dates moved by seconds can be
+// counted in days, and how many days the shift is.
+func wholeDays(from, to PlanExpression, seconds int64) (int64, bool) {
+	return seconds / secondsPerDay, seconds%secondsPerDay == 0 &&
+		dateKindOf(from) == dateKindDate && dateKindOf(to) == dateKindDate
+}
+
+// dateDiffSQL writes the whole days between two dates. With times of day they
+// are the microseconds between them less what is left over a whole number of
+// days: dividing first would round, and round up in some databases.
+func (g *generator) dateDiffSQL(node PlanDateDiff) string {
+	from, fromSeconds := unshifted(node.Arguments[0])
+	to, toSeconds := unshifted(node.Arguments[1])
+	seconds := toSeconds - fromSeconds
+	if days, whole := wholeDays(from, to, seconds); whole {
+		return fmt.Sprintf("CAST(%s - %s%s AS SIGNED)", g.dayNumberSQL(to), g.dayNumberSQL(from), signedTerm(days))
+	}
+	elapsed := g.elapsedSQL(from, to, seconds)
+	const day = secondsPerDay * microsPerSecond
+	return fmt.Sprintf("CAST((%s - (%s) %% %d) / %d AS SIGNED)", elapsed, elapsed, day, day)
+}
+
+// elapsedSQL writes the microseconds from one date to another moved by seconds.
+func (g *generator) elapsedSQL(from, to PlanExpression, seconds int64) string {
+	written := fmt.Sprintf("(%s - %s) * %d", g.dayNumberSQL(to), g.dayNumberSQL(from), secondsPerDay*microsPerSecond)
+	if dateKindOf(to) == dateKindDatetime {
+		written += " + " + g.timeOfDaySQL(to)
+	}
+	if dateKindOf(from) == dateKindDatetime {
+		written += " - " + g.timeOfDaySQL(from)
+	}
+	return written + signedTerm(seconds*microsPerSecond)
+}
+
+func signedTerm(value int64) string {
+	switch {
+	case value > 0:
+		return fmt.Sprintf(" + %d", value)
+	case value < 0:
+		return fmt.Sprintf(" - %d", -value)
+	default:
 		return ""
 	}
-	if kind == dateKindDate {
-		return "CAST('" + parsed.Format(time.DateOnly) + "' AS DATE)"
+}
+
+// epochDayNumber is the day number of 1970-01-01.
+const epochDayNumber = 719_469
+
+// dayNumberSQL writes how many days a date is after the first of March of the
+// year 0. The months are counted from March, which puts a leap day at the end
+// of its year; 365 days a year and the leap years so far then give the days
+// before the year, and (153 * month + 2) / 5 those before the month.
+func (g *generator) dayNumberSQL(date PlanExpression) string {
+	if constant, ok := date.(PlanValueLiteral); ok {
+		return strconv.FormatInt(g.constantDate(constant).Truncate(24*time.Hour).Unix()/secondsPerDay+epochDayNumber, 10)
 	}
-	return "CAST('" + parsed.Format(time.DateTime) + "' AS DATETIME)"
+	if g.dialect != DialectMySQL {
+		g.fail(fmt.Errorf("date arithmetic is only generated in the MySQL dialect"))
+		return ""
+	}
+	written := g.expression(date)
+	months := fmt.Sprintf("(YEAR(%[1]s) * 12 + MONTH(%[1]s) - 3)", written)
+	return fmt.Sprintf("(365 * FLOOR(%[1]s / 12) + FLOOR(%[1]s / 48) - FLOOR(%[1]s / 1200) + FLOOR(%[1]s / 4800)"+
+		" + FLOOR((153 * ((MONTH(%[2]s) + 9) %% 12) + 2) / 5) + DAY(%[2]s))", months, written)
+}
+
+// timeOfDaySQL writes how many microseconds into its day a datetime is.
+func (g *generator) timeOfDaySQL(date PlanExpression) string {
+	if constant, ok := date.(PlanValueLiteral); ok {
+		at := g.constantDate(constant)
+		return strconv.FormatInt(at.Sub(at.Truncate(24*time.Hour)).Microseconds(), 10)
+	}
+	written := g.expression(date)
+	return fmt.Sprintf("((HOUR(%[1]s) * 3600 + MINUTE(%[1]s) * 60 + SECOND(%[1]s)) * %[2]d + CAST(DATE_FORMAT(%[1]s, '%%f') AS SIGNED))",
+		written, microsPerSecond)
 }
 
 // formatDate writes a date the way the executor returns one: a date as
@@ -582,22 +847,42 @@ func formatDate(t time.Time, kind string) string {
 	return t.Format("2006-01-02T15:04:05.999999999")
 }
 
-// shiftDate moves a wall-clock time by days and seconds. The result is nil
-// when it falls outside the years 1 to 9999, as MySQL gives NULL beyond its
-// range.
-func shiftDate(t time.Time, days, seconds int64) (time.Time, bool) {
-	// Whole days are added to the calendar date and the rest as a duration,
-	// which cannot overflow: the rest is less than a day for any amount a
-	// query may write.
-	moved := t.AddDate(0, 0, int(days)).Add(time.Duration(seconds) * time.Second)
-	if moved.Year() < 1 || moved.Year() > 9999 {
-		return time.Time{}, false
+// shiftDate moves a wall-clock time by seconds. Whole days are added to the
+// calendar date, since a time.Duration holds no more than 292 years.
+func shiftDate(t time.Time, seconds int64) time.Time {
+	return t.AddDate(0, 0, int(seconds/secondsPerDay)).Add(time.Duration(seconds%secondsPerDay) * time.Second)
+}
+
+// writableDate reports whether a date is in the years databases write, 1 to
+// 9999. A shift past them gives null.
+func writableDate(t time.Time) bool { return t.Year() >= 1 && t.Year() <= 9999 }
+
+// returnedDateLayouts are the forms data sources return a date in.
+var returnedDateLayouts = []string{time.DateOnly, time.RFC3339Nano, plainDateTimeLayout,
+	"2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05.999999999Z07:00"}
+
+// moveReturnedDate moves a date the data source returned and writes it in the
+// form it came in. What is not a date gives null, as the executor does.
+func moveReturnedDate(value any, seconds int64, kind string) any {
+	text, _ := value.(string)
+	for _, layout := range returnedDateLayouts {
+		at, err := time.Parse(layout, text)
+		if err != nil {
+			continue
+		}
+		if at = shiftDate(at, seconds); !writableDate(at) {
+			return nil
+		}
+		if layout == time.DateOnly && kind == dateKindDatetime {
+			layout = wholeDateTimeLayout
+		}
+		return at.Format(layout)
 	}
-	return moved, true
+	return nil
 }
 
 // wholeDaysBetween is the number of whole days from a to b, dropping a part of
-// a day, which truncates toward zero as TIMESTAMPDIFF does.
+// a day, which truncates toward zero.
 func wholeDaysBetween(a, b time.Time) int64 {
 	seconds := b.Unix() - a.Unix()
 	nanos := int64(b.Nanosecond()) - int64(a.Nanosecond())
@@ -607,53 +892,66 @@ func wholeDaysBetween(a, b time.Time) int64 {
 	case seconds < 0 && nanos > 0:
 		seconds++
 	}
-	return seconds / 86400
+	return seconds / secondsPerDay
 }
 
-// evaluateDateShift computes a PlanDateShift over a row. A null date, or one
-// that is not a date, gives null.
-func evaluateDateShift(node PlanDateShift, s scope) (any, error) {
-	value, err := evaluateExpression(node.Arguments[0], s)
-	if err != nil || value == nil {
-		return nil, err
+// evaluateDate computes a date over a row, a shift past the years databases
+// write included: compared or counted from, it is still after the others. It
+// reports false for null and for what is not a date.
+func evaluateDate(value PlanExpression, s scope) (time.Time, bool, error) {
+	base, seconds := unshifted(value)
+	read, err := evaluateExpression(base, s)
+	if err != nil || read == nil {
+		return time.Time{}, false, err
 	}
 	location, err := s.dates.serverLocation()
 	if err != nil {
+		return time.Time{}, false, err
+	}
+	at, ok := comparisonTime(read, arithmeticCalendarKind(dateKindOf(base)), location)
+	return shiftDate(at, seconds), ok, nil
+}
+
+// evaluateDateShift computes a PlanDateShift over a row.
+func evaluateDateShift(node PlanDateShift, s scope) (any, error) {
+	at, ok, err := evaluateDate(node, s)
+	if err != nil || !ok || !writableDate(at) {
 		return nil, err
 	}
-	t, ok := comparisonTime(value, arithmeticCalendarKind(node.Operand), location)
-	if !ok {
-		return nil, nil
-	}
-	days, seconds := node.Days, node.Seconds
-	if node.Subtract {
-		days, seconds = -days, -seconds
-	}
-	moved, ok := shiftDate(t, days, seconds)
-	if !ok {
-		return nil, nil
-	}
-	return formatDate(moved, node.Result), nil
+	return formatDate(at, node.Result), nil
 }
 
 // evaluateDateDiff computes a PlanDateDiff over a row.
 func evaluateDateDiff(node PlanDateDiff, s scope) (any, error) {
-	location, err := s.dates.serverLocation()
+	from, fromOK, err := evaluateDate(node.Arguments[0], s)
 	if err != nil {
 		return nil, err
 	}
-	kinds := [2]calendarKind{arithmeticCalendarKind(node.FromKind), arithmeticCalendarKind(node.ToKind)}
-	var times [2]time.Time
-	for i, argument := range node.Arguments {
-		value, err := evaluateExpression(argument, s)
-		if err != nil || value == nil {
-			return nil, err
-		}
-		t, ok := comparisonTime(value, kinds[i], location)
-		if !ok {
-			return nil, nil
-		}
-		times[i] = t
+	to, toOK, err := evaluateDate(node.Arguments[1], s)
+	if err != nil || !fromOK || !toOK {
+		return nil, err
 	}
-	return number{integer: true, i: wholeDaysBetween(times[0], times[1])}.value(), nil
+	return number{integer: true, i: wholeDaysBetween(from, to)}.value(), nil
+}
+
+// evaluateDatePart computes the year, month or day of a date over a row.
+func evaluateDatePart(node PlanScalarFunction, s scope) (any, error) {
+	at, ok, err := evaluateDate(node.Arguments[0], s)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return number{integer: true, i: partOfDate(node.Name, at)}.value(), nil
+}
+
+// evaluateDateComparison compares two dates, one of them shifted, over a row.
+func evaluateDateComparison(node PlanExpressionComparison, s scope) (truth, error) {
+	left, leftOK, err := evaluateDate(node.Left, s)
+	if err != nil {
+		return truthUnknown, err
+	}
+	right, rightOK, err := evaluateDate(node.Right, s)
+	if err != nil || !leftOK || !rightOK {
+		return truthUnknown, err
+	}
+	return orderTruth(left.Compare(right), node.Operator)
 }

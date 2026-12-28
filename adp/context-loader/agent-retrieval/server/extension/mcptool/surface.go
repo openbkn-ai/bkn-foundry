@@ -13,7 +13,7 @@ import (
 // Instructions replaces the server instructions and the gateway's recovery hint
 // while the licence covers MinEdition. Community serves the neutral text; the
 // enterprise line serves its own routing guidance. Each function receives the
-// effective locale and returns the complete text.
+// effective locale and returns the complete text, except CompactEdits.
 type Instructions struct {
 	Capability string
 	MinEdition licverify.Edition
@@ -21,6 +21,12 @@ type Instructions struct {
 	Full            func(locale string) string
 	Compact         func(locale string) string
 	UnknownToolHint func(locale string) string
+	// CompactEdits returns the short wording of one tool on the compact
+	// profile, by the path it replaces: "description", or a path under
+	// input_schema; nil removes the value. It adds to the core's own edits and
+	// wins over them, and covers the tools and parameters the core does not
+	// know.
+	CompactEdits func(locale, tool string) map[string]any
 }
 
 // Allowed reports whether the licence in force covers the replacement.

@@ -14,12 +14,12 @@ import (
 
 // FieldMetadata 还原已加载资源的原生字段，不处理 alias、SubFields 寻址或能力规则。
 func FieldMetadata(resource *interfaces.Resource) (map[string]interfaces.IndexFieldMeta, error) {
-	if resource == nil || resource.SourceMetadata == nil {
-		return nil, nil //nolint:nilnil // 历史资源缺少映射元数据是正常缺省状态。
+	if resource == nil {
+		return nil, nil //nolint:nilnil // 调用方决定缺失映射是否需要报错。
 	}
 	raw, exists := resource.SourceMetadata["mapping"]
 	if !exists {
-		return nil, nil //nolint:nilnil // 历史资源缺少映射元数据是正常缺省状态。
+		return nil, nil //nolint:nilnil // 调用方决定缺失映射是否需要报错。
 	}
 	fields, ok := raw.(map[string]interfaces.IndexFieldMeta)
 	if !ok {

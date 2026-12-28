@@ -187,7 +187,6 @@ func TestPropertyComparisonsAndOptionalMatch(t *testing.T) {
 	for _, query := range []string{
 		"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) MATCH (o)-[:PLACED_BY]->(c:Customer) " +
 			"WHERE i.id > o.id RETURN o.id",
-		"MATCH (o:Order) OPTIONAL MATCH (o)<-[:BELONGS_TO]-(i:Item) WHERE o.id > o.previous_id RETURN o.id",
 	} {
 		if _, err := compileComparison(t, query, nil); err == nil {
 			t.Errorf("%s: compiled, want it refused", query)

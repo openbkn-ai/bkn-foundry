@@ -188,7 +188,7 @@ func readDegreeShape(query *Query) (*degreeShape, error) {
 			"a query may hold one relationship without a type; name the relation type of the others")
 	}
 	if query.Union != nil || query.Intersection != nil || query.Carried != nil ||
-		query.Grouped || len(query.GroupKeys) > 0 || query.Having != nil || len(query.Totals) > 0 {
+		query.Grouped || len(query.GroupKeys) > 0 || query.Having != nil {
 		return nil, planErrorf(edge.Pos, "%s; it cannot be combined with WITH or UNION", untypedShapeHint)
 	}
 	if len(edge.Conditions) > 0 {

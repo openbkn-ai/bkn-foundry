@@ -26,7 +26,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
@@ -141,22 +140,23 @@ func (m *analyzerValidatingIndexManager) ValidateAnalyzer(_ context.Context, ana
 
 func TestBuildTaskServiceFillBuildTaskIndexSnapshot(t *testing.T) {
 	t.Run("rejects invalid decimal declarations before creating a task", func(t *testing.T) {
-		for _, original := range []string{"numeric", "decimal(0,13)", "decimal(1000,309)"} {
+		for _, attributes := range []map[string]any{nil, {"precision": 0, "scale": 13}, {"precision": 1000, "scale": 309}} {
 			service := &buildTaskService{}
 			task := &interfaces.BuildTask{}
-			err := service.fillBuildTaskIndexSnapshot(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: original}}}, task)
+			err := service.fillBuildTaskIndexSnapshot(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: attributes}}}, task)
 			_ = requireHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 			assert.Nil(t, task.IndexConfig)
 		}
 	})
 	t.Run("snapshots wide decimal declarations without rejecting their unused value range", func(t *testing.T) {
-		for _, original := range []string{"decimal(18,2)", "decimal(38,18)", "numeric(3,5)", "decimal(12,13)"} {
+		for _, config := range []interfaces.DecimalIndexConfig{{Precision: 18, Scale: 2}, {Precision: 38, Scale: 18}, {Precision: 3, Scale: 5}, {Precision: 12, Scale: 13}} {
 			service := &buildTaskService{}
 			task := &interfaces.BuildTask{}
-			err := service.fillBuildTaskIndexSnapshot(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: original}}}, task)
+			attributes := map[string]any{"precision": config.Precision, "scale": config.Scale}
+			err := service.fillBuildTaskIndexSnapshot(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, Attributes: attributes}}}, task)
 			require.NoError(t, err)
 			require.Len(t, task.IndexConfig.Fields, 1)
-			assert.NotNil(t, task.IndexConfig.Fields[0].Decimal)
+			assert.Equal(t, &config, task.IndexConfig.Fields[0].Decimal)
 		}
 	})
 	t.Run("rejects missing embedding model", func(t *testing.T) {
@@ -1321,6 +1321,24 @@ func TestBuildTaskServiceCreate(t *testing.T) {
 }
 
 func TestValidateKeys(t *testing.T) {
+	t.Run("rejects malformed temporal values", func(t *testing.T) {
+		for _, tc := range []struct {
+			dataType string
+			value    string
+		}{
+			{interfaces.DataType_Date, "2026-02-29"},
+			{interfaces.DataType_Date, "2026-08-13T09:00:00Z"},
+			{interfaces.DataType_Datetime, "2026-08-13"},
+			{interfaces.DataType_Timestamp, "2026-08-13T09:00:00.1234567890Z"},
+		} {
+			resource := &interfaces.Resource{
+				IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"temporal"}},
+				SchemaDefinition: []*interfaces.Property{{Name: "temporal", Type: tc.dataType}},
+			}
+			_, err := ValidateKeys(resource, []map[string]any{{"temporal": tc.value}})
+			require.ErrorContains(t, err, "does not match the resource schema")
+		}
+	})
 	resource := &interfaces.Resource{
 		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"tenant", "id"}},
 		SchemaDefinition: []*interfaces.Property{
@@ -1399,32 +1417,6 @@ func TestValidateKeys(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, []map[string]any{{"id": test.want}}, got)
 			})
-		}
-	})
-	t.Run("canonicalizes datetime keys in the deployment time zone", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-			return
-		}
-		resource := &interfaces.Resource{
-			Category:    interfaces.ResourceCategoryTable,
-			IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"booked_at"}},
-			SchemaDefinition: []*interfaces.Property{
-				{Name: "booked_at", Type: interfaces.DataType_Datetime, OriginalType: "datetime(6)"},
-			},
-		}
-		// 无时区文本按原样取值；带时区文本先换到部署时区，再与同一时刻的写法去重。
-		got, err := ValidateKeys(resource, []map[string]any{
-			{"booked_at": "2024-01-02 03:04:05.120"},
-			{"booked_at": "2024-01-02T03:04:05.12+08:00"},
-			{"booked_at": "2024-01-01T19:04:05.12Z"},
-			{"booked_at": "2024-01-02T03:04:05"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{{"booked_at": "2024-01-02 03:04:05.12"}, {"booked_at": "2024-01-02 03:04:05"}}, got)
-		for _, rejected := range []any{"2024-01-02", "2024-02-30 00:00:00", json.Number("1704164645120"), true} {
-			got, err := ValidateKeys(resource, []map[string]any{{"booked_at": rejected}})
-			require.ErrorContains(t, err, `primary key field "booked_at" must be a date-time string`, "%v", rejected)
-			assert.Nil(t, got)
 		}
 	})
 	for _, test := range []struct {

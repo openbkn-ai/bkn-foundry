@@ -51,7 +51,7 @@ func maskableReturns(compiled *compiledQuery) map[PlanProperty][]string {
 	plan := compiled.plan
 	if compiled.parts != nil || compiled.graph != nil || plan.Union != nil || plan.Intersection != nil ||
 		plan.Carried != nil || plan.Distinct || plan.Grouped || len(plan.GroupBy) > 0 ||
-		len(plan.Totals) > 0 || plan.Having != nil {
+		plan.Having != nil {
 		return nil
 	}
 

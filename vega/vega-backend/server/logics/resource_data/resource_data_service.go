@@ -29,7 +29,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/catalog"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/dataset"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
@@ -64,12 +63,12 @@ type resourceDataPageRunner struct {
 func (runner *resourceDataPageRunner) ExecutePage(ctx context.Context,
 	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 	// 续页保持首屏的执行通道。索引撤销后不能换到源端继续读取。
-	if session != nil && session.ResourceDataCategory != interfaces.ResourceCategoryIndex &&
+	if session != nil && session.PaginationCategory != interfaces.ResourceCategoryIndex &&
 		resourceQuerySource(runner.res, params) == interfaces.ResourceQueryFromLocalIndex {
 		params.IgnoreLocalIndex = new(true)
 	}
 	runner.querySource = resourceQuerySource(runner.res, params)
-	if session != nil && session.ResourceDataCategory != resourceDataPaginationCategory(runner.res, params) {
+	if session != nil && session.PaginationCategory != resourceDataPaginationCategory(runner.res, params) {
 		return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
 	}
 	var page *interfaces.ResourceDataQueryResult
@@ -136,6 +135,9 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 // QuerySourcePage 执行一页物理资源查询，使用视图服务传入的可选游标会话。
 func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
+		return nil, err
+	}
 	readsFromSource := resourceQuerySource(res, params) == interfaces.ResourceQueryFromSource
 	if readsFromSource {
 		prepared, err := prepareSourceSort(res, params)
@@ -157,12 +159,6 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 	defer func() {
 		if err == nil && result != nil {
 			category := resourceDataPaginationCategory(res, params)
-			if category == interfaces.ResourceCategoryTable {
-				if err = table.FormatCalendarRows(result.Columns, result.Entries); err != nil {
-					result = nil
-					return
-				}
-			}
 			// 索引单次查询已报告实际排序状态，游标及源端读取使用生效后的排序项。
 			if cursor != nil || category == interfaces.ResourceCategoryTable || category == interfaces.ResourceCategoryFileset {
 				result.IsSorted = len(params.Sort) > 0
@@ -249,8 +245,8 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
 		}
 	}
-	// 已打开的本地索引快照保存了首屏解析后的查询。
-	if !readsFromLocalIndex || cursor == nil || cursor.ReadSession == nil {
+	// 已打开的索引快照保存了首屏解析后的查询。
+	if cursor == nil || cursor.ReadSession == nil || (!readsFromLocalIndex && res.Category != interfaces.ResourceCategoryIndex) {
 		params, err = rds.prepareQueryParams(ctx, res, params, ignoreLocalIndex)
 		if err != nil {
 			return nil, err
@@ -484,6 +480,9 @@ func (rds *resourceDataService) prepareQueryParams(ctx context.Context, res *int
 	if params.FixedFilterCondCfg != nil {
 		if err := rds.resolveVectorConditions(ctx, res, params.FixedFilterCondCfg, ignoreLocalIndex); err != nil {
 			otellog.LogError(ctx, "Resolve stored view vector condition failed", err)
+			if _, invalid := interfaces.RequestSideQueryError(err); invalid {
+				return nil, interfaces.NewStoredConditionBuildError(err)
+			}
 			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).WithErrorDetails("stored view filter_condition cannot be resolved")
 		}
 	}
@@ -585,6 +584,9 @@ func (rds *resourceDataService) QueryWithPaging(ctx context.Context, res *interf
 	if err := rds.rs.CheckResourcePermission(ctx, res.ID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
 		invalidateResourceDataContinuation(ctx, res.ID, params, err)
 		return nil, mapResourceDataQueryError(ctx, err)
+	}
+	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
+		return nil, err
 	}
 	return rds.executeQueryWithPaging(ctx, res, params)
 }
@@ -860,10 +862,7 @@ func (rds *resourceDataService) readLocalDocumentPage(ctx context.Context,
 		if err != nil {
 			return nil, err
 		}
-		cursor.ReadSession = stream
-		cursor.ReadIndexName = res.LocalIndexName
-		cursor.CatalogUpdateTime = catalog.UpdateTime
-		cursor.ConnectorType = catalog.ConnectorType
+		query_control.BindResourceDataIndexRead(cursor, stream, nil, catalog, res.LocalIndexName, res.LocalIndexStatus)
 	}
 	return query_control.ReadResourceCursorPage(ctx, cursor)
 }
@@ -879,7 +878,16 @@ func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context
 		return resourcelogic.QueryAPIResource(ctx, res, params)
 	}
 	if cursor != nil && cursor.ReadSession != nil {
-		if res.Category == interfaces.ResourceCategoryTable {
+		switch res.Category {
+		case interfaces.ResourceCategoryIndex:
+			availability := rds.cf.GetConnectorAvailability(catalog.ConnectorType)
+			if !availability.Available {
+				return nil, connectorCreationError(ctx, factory.ErrConnectorEntitlementDenied)
+			}
+			if !availability.Enabled {
+				return nil, connectorCreationError(ctx, factory.ErrConnectorDisabled)
+			}
+		case interfaces.ResourceCategoryTable:
 			ctx = context.WithoutCancel(ctx)
 		}
 		return query_control.ReadResourceCursorPage(ctx, cursor)
@@ -949,11 +957,7 @@ func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context
 				return nil, err
 			}
 			retained = true
-			cursor.ReadSession = stream
-			cursor.ReadConnector = connector
-			cursor.ReadIndexName = res.SourceIdentifier
-			cursor.CatalogUpdateTime = catalog.UpdateTime
-			cursor.ConnectorType = catalog.ConnectorType
+			query_control.BindResourceDataIndexRead(cursor, stream, connector, catalog, res.SourceIdentifier, "")
 			return query_control.ReadResourceCursorPage(ctx, cursor)
 		}
 

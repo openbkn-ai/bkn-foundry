@@ -232,7 +232,7 @@ func TestIndirectRelationRefusals(t *testing.T) {
 		{
 			name:  "written backwards",
 			query: "MATCH (b:project)-[:participates_in]->(a:employee) RETURN a.employee_uid",
-			want:  "does not connect",
+			want:  "write (a:employee)-[:participates_in]->(b:project)",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

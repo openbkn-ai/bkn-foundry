@@ -107,7 +107,7 @@ func TestCaseAndCoalesceRefuse(t *testing.T) {
 		{"MATCH (o:Order) RETURN sum(CASE WHEN o.amount > 1 THEN o.region END) AS k", "sum takes numbers"},
 		{"MATCH (o:Order) RETURN CASE o.region WHEN null THEN 1 END AS k", "WHEN null in a simple CASE"},
 		{"MATCH (o:Order) RETURN coalesce(o.region) AS k", "coalesce takes two or more values"},
-		{"MATCH (o:Order) RETURN CASE WHEN count(*) > 1 THEN 1 END AS k", "count(*) is not supported"},
+		{"MATCH (o:Order) RETURN CASE WHEN o.amount > count(*) THEN 1 END AS k", "reads amount outside an aggregate"},
 		{"MATCH (o:Order) RETURN CASE WHEN o.region = r THEN 1 END AS k", "referring to a node as a value"},
 		{"MATCH (o:Order) RETURN CASE WHEN 1 = 1 THEN 1 ELSE 2 END AS k", "a comparison must read a property"},
 		{"MATCH (o:Order) WHERE coalesce(o.region, 'unknown') = 0 RETURN o.id", "comparing a number with a value that is not one"},

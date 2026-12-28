@@ -13,9 +13,9 @@ import (
 )
 
 // ScalarFunction is a call to one of the scalar functions a query may make:
-// round, abs, toUpper, toLower, toString, toInteger and toFloat. It is a value
-// like CASE and coalesce, and is written wherever they may be. Name is the
-// function's name in lower case.
+// round, abs, toUpper, toLower, toString, toInteger and toFloat, or a part of a
+// date, as in n.placed_at.year. It is a value like CASE and coalesce, and is
+// written wherever they may be. Name is the function's name in lower case.
 type ScalarFunction struct {
 	Name      string
 	Arguments []Expression
@@ -24,8 +24,9 @@ type ScalarFunction struct {
 
 func (f ScalarFunction) expressionPosition() Position { return f.Pos }
 
-// PlanScalarFunction is a ScalarFunction once its arguments are planned. It is
-// generated as SQL only, as CASE and coalesce are.
+// PlanScalarFunction is a ScalarFunction once its arguments are planned. The
+// string functions over a string property and the parts of a date are evaluated
+// in memory too; any other is generated as SQL only, as CASE and coalesce are.
 type PlanScalarFunction struct {
 	Name      string
 	Arguments []PlanExpression
@@ -83,17 +84,54 @@ func analyzeScalarFunction(invocation parsing.IOC_FunctionInvocationContext, rea
 	return value, nil
 }
 
+// stringFunctions are the scalar functions that always give a string.
+var stringFunctions = map[string]bool{"toupper": true, "tolower": true, "tostring": true}
+
+// analyzeStringFunction reads the left side of a string match when it is a
+// call to toUpper, toLower or toString over a property, and gives nil for
+// anything else. A CASE or coalesce is left out because it need not give a
+// string; toString around one does.
+func analyzeStringFunction(sum parsing.IOC_AddOrSubtractExpressionContext) (Expression, error) {
+	if !computedSum(sum) {
+		return nil, nil
+	}
+	value, err := analyzeSum(sum)
+	if err != nil {
+		return nil, err
+	}
+	function, ok := value.(ScalarFunction)
+	if !ok || !stringFunctions[function.Name] {
+		return nil, nil
+	}
+	if containsAggregate(function) {
+		return nil, unsupportedf(sum, "an aggregate in a condition",
+			"a condition is tested on each row before anything is aggregated; aggregates belong in RETURN")
+	}
+	if len(expressionProperties(function)) == 0 {
+		return nil, unsupportedf(sum, "a condition over constants",
+			"a condition has to read a property to say anything about the rows")
+	}
+	return function, nil
+}
+
 // planScalarFunction plans a call and says what kind of value it gives. A
 // function over numbers refuses a string and one over strings a number, rather
 // than letting the database convert one into the other as MySQL would.
 func (p *planner) planScalarFunction(node ScalarFunction) (PlanExpression, numberKind, error) {
-	p.plan.SQLOnly = true
+	if dateParts[node.Name] != "" {
+		return p.planDatePart(node)
+	}
 	written := scalarFunctions[node.Name].written
 	argument, kind, err := p.planResult(node.Arguments[0])
 	if err != nil {
 		return nil, kindUnknown, err
 	}
 	planned := PlanScalarFunction{Name: node.Name, Arguments: []PlanExpression{argument}}
+	if p.evaluatesString(planned, kind) {
+		p.plan.SQLPreferred = true
+	} else {
+		p.plan.SQLOnly = true
+	}
 	numeric := kind == kindInteger || kind == kindFloat || kind == kindNull
 	switch node.Name {
 	case "round", "abs", "tointeger", "tofloat":
@@ -134,11 +172,63 @@ func (p *planner) planScalarFunction(node ScalarFunction) (PlanExpression, numbe
 	}
 }
 
+// evaluatesString reports whether the bind-join executor can compute a call and
+// give what the database would: one that gives a string, over a string property
+// or another such call. toString takes a whole number as well; how a fraction,
+// a date or a boolean is written differs between data sources.
+func (p *planner) evaluatesString(call PlanScalarFunction, over numberKind) bool {
+	if !stringFunctions[call.Name] {
+		return false
+	}
+	switch argument := call.Arguments[0].(type) {
+	case PlanValueColumn:
+		if call.Name == "tostring" && over == kindInteger {
+			return true
+		}
+		declared, known := p.dataPropertyType(argument.Table, argument.Property)
+		return known && valueFamily(declared) == "string"
+	case PlanScalarFunction:
+		return stringFunctions[argument.Name]
+	default:
+		return false
+	}
+}
+
+// evaluateStringFunction computes one of the string functions. Null gives null.
+func evaluateStringFunction(call PlanScalarFunction, s scope) (any, error) {
+	if !stringFunctions[call.Name] || len(call.Arguments) != 1 {
+		return nil, fmt.Errorf("cannot evaluate %s()", call.Name)
+	}
+	value, err := evaluateExpression(call.Arguments[0], s)
+	if err != nil || value == nil {
+		return nil, err
+	}
+	text, ok := value.(string)
+	if !ok {
+		if n, isNumber := asNumber(value); isNumber {
+			text = n.value().String()
+		} else {
+			text = fmt.Sprint(value)
+		}
+	}
+	switch call.Name {
+	case "toupper":
+		return strings.ToUpper(text), nil
+	case "tolower":
+		return strings.ToLower(text), nil
+	default:
+		return text, nil
+	}
+}
+
 // scalarFunctionSQL writes a call in MySQL 5.7 with the functions vega-backend
 // accepts. Each form keeps the Cypher meaning where SQL's differs: round gives
 // a float, rounded on the exact value first; toInteger truncates toward zero,
 // while CAST rounds; toFloat makes a double, which 5.7 cannot CAST to.
 func scalarFunctionSQL(name string, arguments []string) string {
+	if function := dateParts[name]; function != "" {
+		return function + "(" + arguments[0] + ")"
+	}
 	switch name {
 	case "round":
 		if len(arguments) == 2 {

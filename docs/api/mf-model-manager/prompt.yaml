@@ -3,7 +3,7 @@ info:
   title: 模型管理 · 提示词管理 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /prompt-item-source:
     get:
@@ -27,7 +27,27 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    required:
+                    - total
+                    - searchTotal
+                    - data
+                    properties:
+                      total:
+                        type: integer
+                      searchTotal:
+                        type: integer
+                        description: Same value as `total`.
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PromptItem'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -58,8 +78,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-source:
     get:
@@ -123,7 +143,24 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    required:
+                    - total
+                    - data
+                    properties:
+                      total:
+                        type: integer
+                        description: Number of returned entries.
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PromptListItem'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -154,8 +191,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-list:
     get:
@@ -166,7 +203,11 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                description: Prompt names by prompt ID.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -197,8 +238,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-template-source:
     get:
@@ -222,7 +263,24 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    required:
+                    - total
+                    - data
+                    properties:
+                      total:
+                        type: integer
+                        description: Number of returned entries.
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/PromptTemplate'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -253,8 +311,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt/{prompt_id}:
     get:
@@ -271,7 +329,16 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                oneOf:
+                - type: object
+                  required:
+                  - res
+                  properties:
+                    res:
+                      $ref: '#/components/schemas/PromptDetail'
+                - $ref: '#/components/schemas/FastApiError'
+                description: The prompt. An invalid `prompt_id` also answers `200`, with the error object.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -302,8 +369,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-item-add:
     post:
@@ -323,7 +390,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: ID of the new project.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -354,8 +428,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-item-edit:
     post:
@@ -375,7 +449,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -406,8 +487,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-type-add:
     post:
@@ -427,7 +508,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: ID of the new group.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -458,8 +546,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-type-edit:
     post:
@@ -479,7 +567,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -510,8 +605,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-add:
     post:
@@ -531,7 +626,18 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    required:
+                    - prompt_id
+                    properties:
+                      prompt_id:
+                        type: string
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -562,8 +668,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-name-edit:
     post:
@@ -583,7 +689,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -614,8 +727,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-edit:
     post:
@@ -635,7 +748,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -666,8 +786,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-template-edit:
     post:
@@ -687,7 +807,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -718,8 +845,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt-api-doc:
     get:
@@ -736,7 +863,15 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: object
+                    additionalProperties: true
+                    description: OpenAPI document of the prompt service.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -767,8 +902,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /delete-prompt:
     post:
@@ -788,7 +923,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -819,8 +961,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /get-id:
     get:
@@ -831,7 +973,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: string
+                    description: A new unique ID.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -862,8 +1011,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt/move:
     post:
@@ -883,7 +1032,14 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: boolean
+                    description: Always `true`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -914,8 +1070,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
   /prompt/batch_add:
     post:
@@ -936,7 +1092,29 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - res
+                properties:
+                  res:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - prompt_item_name
+                      - prompt_item_type_name
+                      - prompt_list
+                      properties:
+                        prompt_item_name:
+                          type: string
+                        prompt_item_type_name:
+                          type: string
+                        prompt_list:
+                          type: object
+                          additionalProperties:
+                            type: string
+                          description: Prompt IDs by prompt name.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -967,8 +1145,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/prompt_router.py
 components:
   schemas:
@@ -1016,6 +1194,317 @@ components:
           type: string
         link:
           type: string
+    PromptItem:
+      type: object
+      required:
+      - prompt_item_id
+      - prompt_item_name
+      - prompt_item_types
+      - is_built_in
+      - create_by
+      - update_by
+      - create_time
+      - update_time
+      properties:
+        prompt_item_id:
+          type: string
+        prompt_item_name:
+          type: string
+        prompt_item_types:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            - prompt_info
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              prompt_info:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PromptItemPrompt'
+                description: Filled only when `prompt_name` is given.
+        is_built_in:
+          type: boolean
+        create_by:
+          type: string
+          description: User name.
+        update_by:
+          type: string
+          description: User name.
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+    PromptItemPrompt:
+      type: object
+      required:
+      - prompt_id
+      - prompt_name
+      - prompt_desc
+      - messages
+      - variables
+      - icon
+      - prompt_type
+      - prompt_item_id
+      - prompt_item_name
+      - prompt_item_type
+      - prompt_item_type_id
+      - is_built_in
+      - create_by
+      - update_by
+      - create_time
+      - update_time
+      properties:
+        prompt_id:
+          type: string
+        prompt_name:
+          type: string
+        prompt_desc:
+          type:
+          - string
+          - 'null'
+        messages:
+          type:
+          - string
+          - 'null'
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: Variables of the prompt.
+        icon:
+          type: string
+        prompt_type:
+          type: string
+        prompt_item_id:
+          type: string
+        prompt_item_name:
+          type: string
+        prompt_item_type:
+          type: string
+        prompt_item_type_id:
+          type: string
+          description: Currently the project ID (`prompt_item_id`), not the group ID; use `id` of the group.
+        is_built_in:
+          type: string
+          description: Currently always an empty string.
+        create_by:
+          type: string
+          description: User name.
+        update_by:
+          type: string
+          description: User name.
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`; an empty string when not set.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`; an empty string when not set.
+    PromptListItem:
+      type: object
+      required:
+      - prompt_id
+      - prompt_name
+      - prompt_service_id
+      - prompt_type
+      - prompt_desc
+      - prompt_deploy
+      - icon
+      - prompt_item_id
+      - prompt_item_name
+      - prompt_item_type_id
+      - prompt_item_type
+      - model_id
+      - model_name
+      - model_series
+      - model_para
+      - messages
+      - variables
+      - is_built_in
+      - create_by
+      - update_by
+      - create_time
+      - update_time
+      properties:
+        prompt_id:
+          type: string
+        prompt_name:
+          type: string
+        prompt_service_id:
+          type: string
+        prompt_type:
+          type: string
+        prompt_desc:
+          type:
+          - string
+          - 'null'
+        prompt_deploy:
+          type: boolean
+        icon:
+          type: string
+        prompt_item_id:
+          type: string
+        prompt_item_name:
+          type: string
+        prompt_item_type_id:
+          type: string
+        prompt_item_type:
+          type: string
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model_series:
+          type: string
+        model_para:
+          type: object
+          additionalProperties: true
+          description: Model parameters.
+        messages:
+          type:
+          - string
+          - 'null'
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: Variables of the prompt.
+        is_built_in:
+          type: boolean
+        create_by:
+          type: string
+          description: User name.
+        update_by:
+          type: string
+          description: User name.
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`; an empty string when not set.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`; an empty string when not set.
+    PromptDetail:
+      type: object
+      required:
+      - prompt_id
+      - prompt_name
+      - prompt_service_id
+      - prompt_type
+      - prompt_desc
+      - prompt_deploy
+      - icon
+      - prompt_item_id
+      - prompt_item_name
+      - prompt_item_type_id
+      - prompt_item_type
+      - model_id
+      - model_name
+      - model_series
+      - model_para
+      - messages
+      - variables
+      - opening_remarks
+      properties:
+        prompt_id:
+          type: string
+        prompt_name:
+          type: string
+        prompt_service_id:
+          type: string
+        prompt_type:
+          type: string
+        prompt_desc:
+          type:
+          - string
+          - 'null'
+        prompt_deploy:
+          type: boolean
+        icon:
+          type: string
+        prompt_item_id:
+          type: string
+        prompt_item_name:
+          type: string
+        prompt_item_type_id:
+          type: string
+        prompt_item_type:
+          type: string
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model_series:
+          type: string
+        model_para:
+          type: object
+          additionalProperties: true
+          description: Model parameters.
+        messages:
+          type:
+          - string
+          - 'null'
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: Variables of the prompt.
+        opening_remarks:
+          type:
+          - string
+          - 'null'
+    PromptTemplate:
+      type: object
+      required:
+      - prompt_id
+      - prompt_name
+      - prompt_type
+      - prompt_desc
+      - icon
+      - messages
+      - opening_remarks
+      - input
+      - variables
+      properties:
+        prompt_id:
+          type: string
+        prompt_name:
+          type: string
+        prompt_type:
+          type: string
+        prompt_desc:
+          type:
+          - string
+          - 'null'
+        icon:
+          type: string
+        messages:
+          type:
+          - string
+          - 'null'
+        opening_remarks:
+          type:
+          - string
+          - 'null'
+        input:
+          type:
+          - string
+          - 'null'
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+          description: Variables of the prompt.
   securitySchemes:
     BearerAuth:
       type: http

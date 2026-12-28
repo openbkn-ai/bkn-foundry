@@ -45,6 +45,7 @@ func wideObjectType(otID, branch string) *interfaces.ObjectType {
 }
 
 func TestWritePropertyIndexReplacesTheDocumentsOfEachObjectType(t *testing.T) {
+	t.Setenv("TZ", "Asia/Shanghai")
 	ctrl := gomock.NewController(t)
 	vbs := bmock.NewMockVegaBackendService(ctrl)
 	var embedded []string
@@ -75,7 +76,7 @@ func TestWritePropertyIndexReplacesTheDocumentsOfEachObjectType(t *testing.T) {
 					"name":           "vip_level",
 					"detail":         "会员等级\n客户等级",
 					"comment":        "客户的会员级别",
-					"update_time":    int64(42),
+					"update_time":    "1970-01-01T08:00:00.042+08:00",
 					"_vector":        []float32{0},
 				}
 				if !reflect.DeepEqual(documents[0].Document, want) {
@@ -175,16 +176,10 @@ func TestWritePropertyIndexFailures(t *testing.T) {
 		},
 		"embedding fails": {
 			embed: func(context.Context, []string) ([]*cond.VectorResp, error) { return nil, errors.New("model down") },
-			expect: func(vbs *bmock.MockVegaBackendService) {
-				vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
-			},
 		},
 		"embedding returns too few vectors": {
 			embed: func(context.Context, []string) ([]*cond.VectorResp, error) {
 				return []*cond.VectorResp{{Vector: []float32{1}}}, nil
-			},
-			expect: func(vbs *bmock.MockVegaBackendService) {
-				vbs.EXPECT().DeleteConceptDatasetDocumentsByQuery(gomock.Any(), gomock.Any()).Return(nil)
 			},
 		},
 		"write fails": {
@@ -198,11 +193,24 @@ func TestWritePropertyIndexFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			vbs := bmock.NewMockVegaBackendService(ctrl)
-			tc.expect(vbs)
+			if tc.expect != nil {
+				tc.expect(vbs)
+			}
 			if err := WritePropertyIndex(context.Background(), vbs, tc.embed, objectTypes); err == nil {
 				t.Fatal("want an error")
 			}
 		})
+	}
+}
+
+func TestWritePropertyIndexPreservesExistingDocumentsWhenTimestampIsInvalid(t *testing.T) {
+	t.Setenv("TZ", "UTC")
+	vbs := bmock.NewMockVegaBackendService(gomock.NewController(t))
+	objectType := wideObjectType("customer", interfaces.MAIN_BRANCH)
+	objectType.UpdateTime = 253402300800000
+	err := WritePropertyIndex(t.Context(), vbs, nil, []*interfaces.ObjectType{objectType})
+	if err == nil || !strings.Contains(err.Error(), "update_time") {
+		t.Fatalf("WritePropertyIndex error = %v, want an update_time error", err)
 	}
 }
 

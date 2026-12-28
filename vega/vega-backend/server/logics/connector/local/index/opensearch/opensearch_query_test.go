@@ -27,7 +27,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
@@ -106,6 +108,142 @@ func TestOpenSearchQueryRejectsUnpublishedOriginalName(t *testing.T) {
 			assert.ErrorContains(t, err, `"field_score"`)
 			assert.Nil(t, result)
 		})
+	}
+	assert.Zero(t, requests)
+}
+
+func TestOpenSearchQueryUsesScannedAliasKeywordLimit(t *testing.T) {
+	requests := 0
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			requests++
+			if request.Body == nil {
+				return nil, fmt.Errorf("unexpected %s request to %s", request.Method, request.URL.Path)
+			}
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&body))
+			assert.Equal(t, map[string]any{"term": map[string]any{"title_alias": "abc"}}, body["query"])
+			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	title := &interfaces.Property{
+		Name: "title", OriginalName: "title", OriginalType: "text", Type: interfaces.DataType_Text,
+		Features: []interfaces.PropertyFeature{{FeatureName: "keyword", FeatureType: interfaces.PropertyFeatureType_Keyword}},
+	}
+	alias := &interfaces.Property{
+		Name: "label", OriginalName: "title_alias", OriginalType: "alias", Type: interfaces.DataType_String,
+		Attributes: map[string]any{"path": "title.keyword"},
+	}
+	textAlias := &interfaces.Property{
+		Name: "text_label", OriginalName: "title_text_alias", OriginalType: "alias", Type: interfaces.DataType_Text,
+		Attributes: map[string]any{"path": "title"},
+	}
+	id := &interfaces.Property{Name: "id", OriginalName: "id", OriginalType: "keyword", Type: interfaces.DataType_String}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{title, alias, textAlias, id},
+		SourceMetadata: map[string]any{"mapping": map[string]any{
+			"title": map[string]any{"type": "text", "sub_fields": []map[string]any{
+				{"name": "keyword", "type": "keyword", "attributes": map[string]any{"ignore_above": json.Number("3")}},
+			}},
+			"title_alias":      map[string]any{"type": "alias", "attributes": map[string]any{"path": "title.keyword"}},
+			"title_text_alias": map[string]any{"type": "alias", "attributes": map[string]any{"path": "title"}},
+		}},
+	}
+	newCondition := func(t *testing.T, field *interfaces.Property, value string) interfaces.FilterCondition {
+		t.Helper()
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: field.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: value,
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		return condition
+	}
+	longValue := newCondition(t, alias, "abcd")
+	for _, tc := range []struct {
+		name        string
+		aggregation *interfaces.Aggregation
+	}{
+		{name: "documents"},
+		{name: "aggregate", aggregation: &interfaces.Aggregation{Aggr: "count", Property: alias.Name}},
+		{name: "exact distinct", aggregation: &interfaces.Aggregation{Aggr: "count_distinct", Property: id.Name, AllowApproximate: new(false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{ActualFilterCond: longValue, Aggregation: tc.aggregation})
+			var limit *interfaces.KeywordLimitError
+			require.ErrorAs(t, err, &limit)
+			assert.Equal(t, alias.Name, limit.Field)
+			assert.Equal(t, 3, limit.Limit)
+			assert.Nil(t, result)
+		})
+	}
+	t.Run("alias to text uses its selected keyword subfield", func(t *testing.T) {
+		_, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			ActualFilterCond: newCondition(t, textAlias, "abcd"),
+		})
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &limit)
+		assert.Equal(t, textAlias.Name, limit.Field)
+		assert.Equal(t, 3, limit.Limit)
+	})
+	t.Run("cursor", func(t *testing.T) {
+		session, err := connector.OpenIndexRead(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			ActualFilterCond: longValue, Sort: []*interfaces.SortField{{Field: alias.Name, Direction: "asc"}},
+		}, time.Minute)
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &limit)
+		assert.Nil(t, session)
+	})
+	t.Run("stored filter", func(t *testing.T) {
+		_, err := connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{
+			FixedActualFilterCond: &filter_condition.AndCond{SubConds: []interfaces.FilterCondition{longValue}},
+		})
+		var stored *interfaces.StoredConditionBuildError
+		var limit *interfaces.KeywordLimitError
+		require.ErrorAs(t, err, &stored)
+		require.ErrorAs(t, err, &limit)
+	})
+	assert.Zero(t, requests)
+
+	title.Features[0].Config = map[string]any{"ignore_above": 1}
+	title.Features[0].IsNative = true
+	_, err = connector.ExecuteQuery(t.Context(), "index", resource, &interfaces.ResourceDataQueryParams{ActualFilterCond: newCondition(t, alias, "abc")})
+	require.NoError(t, err)
+	assert.Equal(t, 1, requests)
+}
+
+func TestOpenSearchFilteredQueryRejectsCorruptMapping(t *testing.T) {
+	requests := 0
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			requests++
+			return nil, fmt.Errorf("unexpected %s request to %s", request.Method, request.URL.Path)
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	status := &interfaces.Property{Name: "status", OriginalName: "physical_status", OriginalType: "keyword", Type: interfaces.DataType_String}
+	condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+		Field: status.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "open",
+	}, map[string]*interfaces.Property{status.Name: status})
+	require.NoError(t, err)
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{status},
+		SourceMetadata: map[string]any{"mapping": "corrupt"},
+	}
+
+	for _, params := range []*interfaces.ResourceDataQueryParams{
+		{ActualFilterCond: condition},
+		{FixedActualFilterCond: condition},
+	} {
+		result, err := connector.ExecuteQuery(t.Context(), "events", resource, params)
+		assert.ErrorContains(t, err, "invalid stored source index metadata")
+		var stored *interfaces.StoredConditionBuildError
+		assert.NotErrorAs(t, err, &stored)
+		assert.Nil(t, result)
 	}
 	assert.Zero(t, requests)
 }
@@ -310,6 +448,13 @@ func TestOpenSearchDocumentProjection(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 1)
 			for name, expected := range tc.entry {
+				if value, ok := result.Entries[0][name].(time.Time); ok {
+					encoded, err := json.Marshal(value)
+					require.NoError(t, err)
+					var formatted string
+					require.NoError(t, json.Unmarshal(encoded, &formatted))
+					result.Entries[0][name] = formatted
+				}
 				if wantJSON, ok := expected.(json.RawMessage); ok {
 					actual, ok := result.Entries[0][name].(string)
 					require.True(t, ok, "expected JSON text in %q", name)
@@ -458,7 +603,7 @@ func TestValidateStoredFilterConditionPreservesErrorSource(t *testing.T) {
 	actual, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"body": field})
 	require.NoError(t, err)
 	params := &interfaces.ResourceDataQueryParams{FixedFilterCondCfg: cfg, FixedActualFilterCond: actual}
-	err = (&OpenSearchConnector{}).validateStoredFilterCondition(resource, params)
+	err = (&OpenSearchConnector{}).validateStoredFilterCondition(resource, params, nil)
 	var stored *interfaces.StoredConditionBuildError
 	require.ErrorAs(t, err, &stored)
 	assert.Contains(t, stored.Error(), "no keyword feature")
@@ -592,32 +737,6 @@ func TestOpenSearchQueryRejectsTextSortWithoutKeyword(t *testing.T) {
 	require.ErrorAs(t, err, &buildErr)
 }
 
-func TestExecuteQueryWithDslPreservesLargeIntegerSourceField(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.Equal(t, "/events/_search", r.URL.Path)
-		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-1","_score":1.5,"_source":{"identifier":110101199001152345}}]}}`
-		_, err := io.WriteString(w, response)
-		require.NoError(t, err)
-	}))
-	t.Cleanup(server.Close)
-
-	serverURL, err := url.Parse(server.URL)
-	require.NoError(t, err)
-	host, portText, err := net.SplitHostPort(serverURL.Host)
-	require.NoError(t, err)
-	port, err := strconv.Atoi(portText)
-	require.NoError(t, err)
-	connector := &OpenSearchConnector{Config: &opensearchConfig{Host: host, Port: port}, enabled: true}
-
-	result, err := connector.ExecuteQueryWithDsl(context.Background(), &interfaces.Resource{SourceIdentifier: "events"}, `{"query":{"match_all":{}}}`)
-	require.NoError(t, err)
-	require.Len(t, result.Entries, 1)
-	assert.Equal(t, json.Number("110101199001152345"), result.Entries[0]["identifier"])
-	assert.Equal(t, float64(1.5), result.Entries[0]["_score"])
-	assert.Equal(t, new(int64(1)), result.TotalCount)
-}
-
 func TestValidateAnalyzerCallsOpenSearch(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -738,11 +857,153 @@ func TestExecuteRawQueryFlattensAggregationsIntoEntries(t *testing.T) {
 	result, err := connector.ExecuteRawQuery(context.Background(), &interfaces.Resource{SourceIdentifier: "events"}, map[string]any{
 		"size": 0,
 		"aggs": map[string]any{"by_status": map[string]any{"terms": map[string]any{"field": "status"}}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []map[string]any{{"status": "open", "__value": json.Number("3")}}, result.Entries)
 	require.NotNil(t, result.TotalCount)
 	assert.Equal(t, int64(4), *result.TotalCount)
+}
+
+func TestExecuteRawQueryValidatesEarlyTerminationForAggregations(t *testing.T) {
+	const aggregation = `{"by_status":{"terms":{"field":"status"}}}`
+	const results = `"aggregations":{"by_status":{"buckets":[{"key":"open","doc_count":3}]}}`
+	const response = `{` + completeSearchMetadata + `,"terminated_early":true,"hits":{"total":{"value":4,"relation":"eq"},"hits":[]},` + results + `}`
+	for _, tc := range []struct {
+		name    string
+		options string
+		body    string
+		wantErr string
+	}{
+		{name: "explicitly disabled limit", options: `"size":0,"terminate_after":0`, body: response},
+		{name: "explicit termination limit", options: `"size":0,"terminate_after":1`, body: response, wantErr: "terminated before completion"},
+		{name: "hits requested", options: `"size":1`, body: response, wantErr: "terminated before completion"},
+		{name: "missing aggregation payload", options: `"size":0`, body: strings.Replace(response, ","+results, "", 1), wantErr: "terminated before completion"},
+		{name: "inexact requested total", options: `"size":0,"track_total_hits":true`, body: strings.Replace(response, `"relation":"eq"`, `"relation":"gte"`, 1), wantErr: "no exact total"},
+		{name: "timed out", options: `"size":0`, body: strings.Replace(response, `"timed_out":false`, `"timed_out":true`, 1), wantErr: "search timed out"},
+		{name: "failed shard", options: `"size":0`, body: strings.Replace(response, `"successful":1,"failed":0`, `"successful":0,"failed":1`, 1), wantErr: "incomplete index search"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requestBody := `{` + tc.options + `,"aggregations":` + aggregation + `}`
+			var query map[string]any
+			require.NoError(t, jsoncodec.Unmarshal([]byte(requestBody), &query))
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, requestBody, string(body))
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			result, err := connector.ExecuteRawQuery(t.Context(), &interfaces.Resource{SourceIdentifier: "events"}, query, nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{{"status": "open", "__value": json.Number("3")}}, result.Entries)
+			assert.Equal(t, new(int64(4)), result.TotalCount)
+		})
+	}
+}
+
+func TestExecuteRawQueryClassifiesSearchPermissionFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		snapshot bool
+	}{
+		{name: "single page unauthorized", status: http.StatusUnauthorized},
+		{name: "single page forbidden", status: http.StatusForbidden},
+		{name: "PIT search unauthorized", status: http.StatusUnauthorized, snapshot: true},
+		{name: "PIT search forbidden", status: http.StatusForbidden, snapshot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: tc.status,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
+							`{"error":{"type":"security_exception","reason":"search permission denied"},"status":%d}`, tc.status))),
+					}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			result, err := connector.executeRawQuery(t.Context(), "events", map[string]any{"size": 1}, nil, nil, tc.snapshot, nil)
+
+			var denied *interfaces.SourceReadForbiddenError
+			assert.ErrorAs(t, err, &denied)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestExecuteRawQueryUsesIndependentOutputKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		aggregation string
+		response    string
+		keys        []string
+		want        map[string]any
+	}{
+		{
+			name:        "same physical date field at both levels",
+			aggregation: `{"by_month":{"date_histogram":{"field":"created_at","calendar_interval":"month"},"aggs":{"by_day":{"date_histogram":{"field":"created_at","calendar_interval":"day"}}}}}`,
+			response:    `{"by_month":{"buckets":[{"key_as_string":"2026-07","by_day":{"buckets":[{"key_as_string":"2026-07-21","doc_count":4}]}}]}}`,
+			keys:        []string{"group_1", "group_2", "count"},
+			want:        map[string]any{"group_1": "2026-07", "group_2": "2026-07-21", "count": json.Number("4")},
+		},
+		{
+			name:        "physical field collides with the default count key",
+			aggregation: `{"groups":{"terms":{"field":"__value"}}}`,
+			response:    `{"groups":{"buckets":[{"key":"open","doc_count":4}]}}`,
+			keys:        []string{"group", "count"},
+			want:        map[string]any{"group": "open", "count": json.Number("4")},
+		},
+		{
+			name:        "metric output key differs from its response name",
+			aggregation: `{"groups":{"terms":{"field":"status"},"aggs":{"status":{"sum":{"field":"amount"}}}}}`,
+			response:    `{"groups":{"buckets":[{"key":"open","status":{"value":9}}]}}`,
+			keys:        []string{"group", "metric"},
+			want:        map[string]any{"group": "open", "metric": json.Number("9")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := newTestOpenSearchClient(t, osclient.Config{
+				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+				Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+					body, err := io.ReadAll(request.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, `{"aggs":`+tc.aggregation+`,"size":0,"track_total_hits":true}`, string(body))
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(`{` + completeSearchMetadata +
+							`,"terminated_early":true,"hits":{"total":{"value":4,"relation":"eq"},"hits":[]},"aggregations":` + tc.response + `}`)),
+					}, nil
+				}),
+			})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			var query map[string]any
+			require.NoError(t, jsoncodec.Unmarshal([]byte(`{"aggs":`+tc.aggregation+`,"size":0,"track_total_hits":true}`), &query))
+			resource := &interfaces.Resource{SourceIdentifier: "events"}
+			result, err := connector.ExecuteRawQuery(t.Context(), resource, query, tc.keys)
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{tc.want}, result.Entries)
+			assert.Equal(t, new(int64(4)), result.TotalCount)
+
+			_, err = connector.ExecuteRawQuery(t.Context(), resource, query, nil)
+			var validationErr *interfaces.RawAggregationValidationError
+			require.ErrorAs(t, err, &validationErr)
+		})
+	}
 }
 
 func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
@@ -761,7 +1022,7 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 			"identifier",
 			map[string]any{"field": "custom", "format": "epoch_second"},
 		}, query["fields"])
-		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_source":{"identifier":110101199001152345,"created":"2024-02-01T05:00:00.123456789","batch":[{"at":1706749200000}],"day":"2024-02-01","custom":1706749200,"label":"2024-02-01T05:00:00Z"},"fields":{"custom":["1706749200"]},"sort":[110101199001152345]}]}}`
+		response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_id":"doc-1","_score":1.5,"_source":{"identifier":110101199001152345,"created":"2024-02-01T05:00:00.123456789","batch":[{"at":[1706749200000,null]},null],"day":"2024-02-01","custom":1706749200,"unsupported":"2024-02-01T05:00:00.123456789Z","label":"2024-02-01T05:00:00Z"},"fields":{"custom":["1706749200"]},"sort":[110101199001152345]},{"_id":"doc-2","_source":{"late":"2024-02-01T05:00:00.987654321Z"},"sort":[110101199001152346]}]}}`
 		_, err := io.WriteString(w, response)
 		require.NoError(t, err)
 	}))
@@ -783,28 +1044,135 @@ func TestExecuteRawQueryPreservesLargeIntegerSourceField(t *testing.T) {
 		{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime},
 		{Name: "batch.at", OriginalName: "batch.at", Type: interfaces.DataType_Timestamp},
 		{Name: "day", OriginalName: "day", Type: interfaces.DataType_Datetime, OriginalType: "date"},
-		{Name: "custom", OriginalName: "custom", Type: interfaces.DataType_Datetime},
+		{Name: "custom", OriginalName: "custom", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "epoch_second"}},
 		{Name: "custom_alias", OriginalName: "custom_alias", Type: interfaces.DataType_Datetime, OriginalType: "alias", Attributes: map[string]any{"path": "custom"}},
 		{Name: "label", OriginalName: "label", Type: interfaces.DataType_String},
+		{Name: "late", OriginalName: "late", Type: interfaces.DataType_Datetime},
 	}}
 	fields := []any{"identifier", map[string]any{"field": "custom", "format": "epoch_second"}}
 	query := map[string]any{"query": map[string]any{"match_all": map[string]any{}}, "fields": fields}
-	result, err := connector.ExecuteRawQuery(context.Background(), resource, query)
+	result, err := connector.ExecuteRawQuery(context.Background(), resource, query, nil)
 	require.NoError(t, err)
 	assert.Equal(t, fields, query["fields"])
-	require.Len(t, result.Entries, 1)
+	require.Len(t, result.Entries, 2)
+	assert.NotContains(t, result.Entries[0], interfaces.FieldID)
+	assert.NotContains(t, result.Entries[0], interfaces.FieldScore)
 	assert.Equal(t, json.Number("110101199001152345"), result.Entries[0]["identifier"])
-	assert.Equal(t, "2024-02-01T13:00:00.123456789+08:00", result.Entries[0]["created"])
-	assert.Equal(t, []any{map[string]any{"at": json.Number("1706749200000")}}, result.Entries[0]["batch"])
-	assert.Equal(t, "2024-02-01T08:00:00+08:00", result.Entries[0]["day"])
-	assert.Equal(t, "2024-02-01T09:00:00+08:00", result.Entries[0]["custom"])
-	assert.Equal(t, "2024-02-01T05:00:00Z", result.Entries[0]["label"])
-	assert.Equal(t, []any{json.Number("110101199001152345")}, result.SearchAfter)
-	assert.Equal(t, int64(1), *result.TotalCount)
+	raw, err := json.Marshal(result.Entries[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"identifier":110101199001152345,"created":"2024-02-01T13:00:00.123456789+08:00",
+		"batch":[{"at":["2024-02-01T09:00:00+08:00",null]},null],"day":"2024-02-01T08:00:00+08:00",
+		"custom":"2024-02-01T09:00:00+08:00","unsupported":"2024-02-01T05:00:00.123456789Z","label":"2024-02-01T05:00:00Z"}`, string(raw))
+	late, err := json.Marshal(result.Entries[1])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"late":"2024-02-01T13:00:00.987654321+08:00"}`, string(late))
+	assert.Equal(t, []any{json.Number("110101199001152346")}, result.SearchAfter)
+	assert.Equal(t, int64(2), *result.TotalCount)
+}
+
+func TestExecuteQueryDecodesManagedDateValuesWithoutReadingMapping(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "UTC") {
+		return
+	}
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			if request.URL.Path != "/built/_search" {
+				t.Errorf("unexpected index request %s", request.URL.Path)
+				return nil, fmt.Errorf("unexpected index request %s", request.URL.Path)
+			}
+			body := `{` + completeSearchMetadata + `,"hits":{"hits":[{"_id":"doc","_source":{
+				"at":2026,"created":1704067200123,"legacy":"1704153600000","numeric_text":"2026",
+				"legacy_at":"2024-01-02T03:04:05.123456789","title":"event"
+			}}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
+		{Name: "at", OriginalName: "at", Type: interfaces.DataType_Timestamp},
+		{Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime},
+		{Name: "legacy", OriginalName: "legacy", Type: interfaces.DataType_Date},
+		{Name: "numeric_text", OriginalName: "numeric_text", Type: interfaces.DataType_Datetime},
+		{Name: "legacy_at", OriginalName: "legacy_at", Type: interfaces.DataType_Datetime},
+		{Name: "title", OriginalName: "title", Type: interfaces.DataType_String},
+	}}
+	connector := &OpenSearchConnector{client: client, enabled: true}
+	result, err := connector.ExecuteQuery(t.Context(), "built", resource, &interfaces.ResourceDataQueryParams{})
+	require.NoError(t, err)
+	require.Len(t, result.Entries, 1)
+	raw, err := json.Marshal(result.Entries[0])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"_id":"doc","at":"2026-01-01T00:00:00Z","created":"2024-01-01T00:00:00.123Z",
+		"legacy":"2024-01-02","numeric_text":"2026-01-01T00:00:00Z","legacy_at":"2024-01-02T03:04:05.123456789Z","title":"event"}`, string(raw))
+
+	projected, err := connector.ExecuteQuery(t.Context(), "built", resource, &interfaces.ResourceDataQueryParams{OutputFields: []string{"title"}})
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"_id": "doc", "title": "event"}}, projected.Entries)
+}
+
+func TestExecuteQueryDatasetDatetime(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(request *http.Request) (*http.Response, error) {
+			assert.Equal(t, "/dataset/_search", request.URL.Path)
+			response := `{` + completeSearchMetadata + `,"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_id":"doc-1","_source":{
+				"created":"2024-01-01T00:00:00.123Z","nested":[{"at":"2024-01-01T01:00:00.123456+05:45"},null],
+				"nested.at":"2024-01-01T01:00:00Z","day":"2024-01-01","new_day":1798041600000,"legacy_updated_at":1757583140948,"malformed":"invalid",
+				"payload":{"created":"2024-01-01T01:00:00Z"}}}]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client, enabled: true}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+		{Name: "created", Type: interfaces.DataType_Datetime},
+		{Name: "nested.at", Type: interfaces.DataType_Timestamp},
+		{Name: "day", Type: interfaces.DataType_Date},
+		{Name: "new_day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": "epoch_millis"}},
+		{Name: "legacy_updated_at", Type: interfaces.DataType_Timestamp},
+		{Name: "malformed", Type: interfaces.DataType_Datetime},
+	}}
+	result, err := connector.ExecuteQuery(t.Context(), "dataset", resource, &interfaces.ResourceDataQueryParams{})
+	require.NoError(t, err)
+	require.Len(t, result.Entries, 1)
+	assert.Equal(t, common.OnlyDate{Time: time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)}, result.Entries[0]["day"])
+	assert.IsType(t, common.OnlyDate{}, result.Entries[0]["new_day"])
+	raw, err := json.Marshal(result.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"_id":"doc-1","created":"2024-01-01T08:00:00.123+08:00",
+		"nested":[{"at":"2024-01-01T03:15:00.123456+08:00"},null],"nested.at":"2024-01-01T09:00:00+08:00","day":"2024-01-01",
+		"new_day":"2026-12-23","legacy_updated_at":"2025-09-11T17:32:20.948+08:00","malformed":"invalid",
+		"payload":{"created":"2024-01-01T01:00:00Z"}}]`, string(raw))
+}
+
+func TestIndexCalendarProperties(t *testing.T) {
+	target := &interfaces.Property{Name: "recorded", OriginalName: "recorded_at", OriginalType: "date_nanos",
+		Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"format": "strict_date_optional_time_nanos"}}
+	alias := &interfaces.Property{Name: "seen", OriginalName: "seen_alias", OriginalType: "alias",
+		Type: interfaces.DataType_Timestamp, Attributes: map[string]any{"path": "recorded_at"}}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{alias, target}}
+	properties := IndexCalendarProperties(resource, nil)
+	require.Len(t, properties, 2)
+	assert.Same(t, properties["recorded_at"], properties["seen_alias"])
+	assert.Equal(t, target, properties["recorded_at"])
+}
+
+func datetimeResultProperties(formats map[string]string) map[string]*interfaces.Property {
+	properties := make(map[string]*interfaces.Property, len(formats))
+	for name, format := range formats {
+		properties[name] = &interfaces.Property{Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": format}}
+	}
+	return properties
 }
 
 func TestFormatIndexCalendarSource(t *testing.T) {
-	t.Run("only mapped source scalars are formatted", func(t *testing.T) {
+	t.Run("mapped source dates are typed in scalars, objects and arrays", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
@@ -826,19 +1194,24 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			"compact": "yyyyMMdd||epoch_millis", "custom": "yyyy/MM/dd HH:mm:ss", "unknown": "ddMMyyyy||epoch_millis",
 			"fractional": "", "too_precise": "",
 		}
-		require.NoError(t, formatIndexCalendarSource(row, formats))
-		assert.Equal(t, "2026-08-13T17:30:00.123456789+08:00", row["created"])
-		assert.Equal(t, map[string]any{"created": "2019-01-01T08:00:00+08:00"}, row["nested"])
-		assert.Equal(t, []any{map[string]any{"created": "2019"}}, row["batch"])
-		assert.Equal(t, []any{"2019"}, row["dates"])
-		assert.Nil(t, row["empty"])
-		assert.NotContains(t, row, "missing")
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["compact"])
-		assert.Equal(t, "2026-08-13T17:30:00+08:00", row["custom"])
-		assert.Equal(t, "13082026", row["unknown"])
-		assert.Equal(t, json.Number("1704067200000.5"), row["fractional"])
-		assert.Equal(t, "2026-08-13T09:30:00.1234567890Z", row["too_precise"])
-		assert.Equal(t, "2026-08-13T09:30", row["other"])
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		require.NoError(t, index.FormatTemporalResultFields(row, datetimeResultProperties(formats), location))
+		value, ok := row["created"].(time.Time)
+		require.True(t, ok)
+		assert.Equal(t, "2026-08-13T17:30:00.123456789+08:00", value.Format(time.RFC3339Nano))
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"created":"2026-08-13T17:30:00.123456789+08:00",
+			"nested":{"created":"2019-01-01T08:00:00+08:00"},
+			"batch":[{"created":"2019-01-01T08:00:00+08:00"}],
+			"dates":["2019-01-01T08:00:00+08:00"],"empty":null,
+			"compact":"2026-08-13T08:00:00+08:00","custom":"2026-08-13T17:30:00+08:00",
+			"unknown":"13082026","fractional":"2024-01-01T08:00:00.0005+08:00",
+			"too_precise":"2026-08-13T09:30:00.1234567890Z","other":"2026-08-13T09:30"}`, string(raw))
+		fractional, ok := row["fractional"].(time.Time)
+		require.True(t, ok)
+		assert.Equal(t, 500_000, fractional.Nanosecond())
 	})
 
 	t.Run("invalid deployment time zone retains its error type", func(t *testing.T) {
@@ -846,7 +1219,7 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			return
 		}
 		row := map[string]any{"created": "2026-08-13T09:30"}
-		require.ErrorAs(t, formatIndexCalendarSource(row, map[string]string{"created": ""}), new(*interfaces.ServerTimeZoneError))
+		require.ErrorAs(t, index.FormatTemporalResultFields(row, datetimeResultProperties(map[string]string{"created": ""}), nil), new(*interfaces.ServerTimeZoneError))
 	})
 
 	t.Run("equivalent zero offsets in mapped formats", func(t *testing.T) {
@@ -854,20 +1227,33 @@ func TestFormatIndexCalendarSource(t *testing.T) {
 			return
 		}
 		row := map[string]any{
-			"named":         "2026-08-13T00:00:00.123+00:00",
-			"negative_zero": "2026-08-13T00:00:00-00:00",
-			"custom":        "2026-08-13T00:00:00+0000",
-			"wrong_digits":  "2026-08-13T00:00:00.1234+00:00",
+			"named":           "2026-08-13T00:00:00.123+00:00",
+			"negative_zero":   "2026-08-13T00:00:00-00:00",
+			"custom":          "2026-08-13T00:00:00+0000",
+			"variable_digits": "2026-08-13T00:00:00.1234+00:00",
 		}
 		formats := map[string]string{
 			"named": "strict_date_time", "negative_zero": "strict_date_time_no_millis",
-			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "wrong_digits": "strict_date_time",
+			"custom": "yyyy-MM-dd'T'HH:mm:ssXX", "variable_digits": "strict_date_time",
 		}
-		require.NoError(t, formatIndexCalendarSource(row, formats))
-		assert.Equal(t, "2026-08-13T08:00:00.123+08:00", row["named"])
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["negative_zero"])
-		assert.Equal(t, "2026-08-13T08:00:00+08:00", row["custom"])
-		assert.Equal(t, "2026-08-13T00:00:00.1234+00:00", row["wrong_digits"])
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		require.NoError(t, index.FormatTemporalResultFields(row, datetimeResultProperties(formats), location))
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"named":"2026-08-13T08:00:00.123+08:00","negative_zero":"2026-08-13T08:00:00+08:00",
+			"custom":"2026-08-13T08:00:00+08:00","variable_digits":"2026-08-13T08:00:00.1234+08:00"}`, string(raw))
+	})
+	t.Run("only epoch millis falls back to RFC3339", func(t *testing.T) {
+		const timestamp = "2026-08-13T09:30:00Z"
+		row := map[string]any{"millis": timestamp, "seconds": timestamp, "numeric": json.Number("2026")}
+		formats := map[string]string{"millis": "epoch_millis", "seconds": "epoch_second", "numeric": "epoch_millis"}
+		location := time.FixedZone("UTC+08:00", 8*60*60)
+		require.NoError(t, index.FormatTemporalResultFields(row, datetimeResultProperties(formats), location))
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"millis":"2026-08-13T17:30:00+08:00","seconds":"2026-08-13T09:30:00Z",
+			"numeric":"1970-01-01T08:00:02.026+08:00"}`, string(raw))
 	})
 }
 
@@ -1028,7 +1414,7 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 		got, err = connector.buildHavingBucketSelector(&interfaces.HavingClause{Operation: ">", Value: "1970-01-02T03:00:00.1235+08:00"}, "min_date", dateField)
 		require.NoError(t, err)
 		script = got["bucket_selector"].(map[string]any)["script"].(map[string]any)
-		assert.Equal(t, map[string]any{"value": 97200123.5}, script["params"])
+		assert.Equal(t, map[string]any{"value": 68400123.5}, script["params"])
 	})
 	for _, having := range []*interfaces.HavingClause{
 		{Operation: "like", Value: 1}, {Operation: "range", Value: []any{1}},
@@ -1060,7 +1446,7 @@ func TestOpenSearchBuildHavingBucketSelector(t *testing.T) {
 }
 
 func TestOpenSearchJSONQueryResults(t *testing.T) {
-	for _, mode := range []string{"structured", "API resource", "raw", "dsl"} {
+	for _, mode := range []string{"structured", "API resource", "raw"} {
 		t.Run(mode, func(t *testing.T) {
 			client, err := newTestOpenSearchClient(t, osclient.Config{
 				Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
@@ -1077,7 +1463,7 @@ func TestOpenSearchJSONQueryResults(t *testing.T) {
 				{Name: "text", OriginalName: "text", Type: interfaces.DataType_Json}, {Name: "empty", OriginalName: "empty", Type: interfaces.DataType_Json}, {Name: "nothing", OriginalName: "nothing", Type: interfaces.DataType_Json}, {Name: "number", OriginalName: "number", Type: interfaces.DataType_Json}, {Name: "boolean", OriginalName: "boolean", Type: interfaces.DataType_Json}, {Name: "null_text", OriginalName: "null_text", Type: interfaces.DataType_Json},
 				{Name: "id", OriginalName: "id", Type: interfaces.DataType_Integer}, {Name: "vector", OriginalName: "vector", Type: interfaces.DataType_Vector},
 			}}
-			raw := mode == "raw" || mode == "dsl"
+			raw := mode == "raw"
 			if raw {
 				resource.SchemaDefinition[0] = &interfaces.Property{Name: "object.n", OriginalName: "object.n", Type: interfaces.DataType_Integer}
 				resource.SourceMetadata = map[string]any{"object_fields": []any{"disabled", "object", "id"}}
@@ -1092,15 +1478,11 @@ func TestOpenSearchJSONQueryResults(t *testing.T) {
 				require.NoError(t, err)
 				entries = got.Entries
 			case "raw":
-				got, err := c.ExecuteRawQuery(context.Background(), resource, map[string]any{"query": map[string]any{"match_all": map[string]any{}}})
+				got, err := c.ExecuteRawQuery(context.Background(), resource, map[string]any{"query": map[string]any{"match_all": map[string]any{}}}, nil)
 				require.NoError(t, err)
 				assert.Contains(t, got.Columns, interfaces.ColumnInfo{Name: "object", Type: interfaces.DataType_Json})
 				assert.Contains(t, got.Columns, interfaces.ColumnInfo{Name: "disabled", Type: interfaces.DataType_Json})
 				assert.Contains(t, got.Columns, interfaces.ColumnInfo{Name: "id", Type: interfaces.DataType_Integer})
-				entries = got.Entries
-			case "dsl":
-				got, err := c.ExecuteQueryWithDsl(context.Background(), resource, `{"query":{"match_all":{}}}`)
-				require.NoError(t, err)
 				entries = got.Entries
 			}
 			require.Len(t, entries, 1)
@@ -1243,11 +1625,7 @@ func TestOpenSearchSearchEntryPointsRejectPartialShards(t *testing.T) {
 			return err
 		}},
 		{name: "raw DSL", run: func(ctx context.Context, c *OpenSearchConnector) error {
-			_, err := c.ExecuteRawQuery(ctx, &interfaces.Resource{SourceIdentifier: "events"}, map[string]any{"query": map[string]any{"match_all": map[string]any{}}})
-			return err
-		}},
-		{name: "legacy DSL", run: func(ctx context.Context, c *OpenSearchConnector) error {
-			_, err := c.ExecuteQueryWithDsl(ctx, &interfaces.Resource{SourceIdentifier: "events"}, `{"query":{"match_all":{}}}`)
+			_, err := c.ExecuteRawQuery(ctx, &interfaces.Resource{SourceIdentifier: "events"}, map[string]any{"query": map[string]any{"match_all": map[string]any{}}}, nil)
 			return err
 		}},
 		{name: "single metric aggregation", run: func(ctx context.Context, c *OpenSearchConnector) error {
@@ -1309,7 +1687,7 @@ func TestOpenSearchRawQueryPreservesCallerOptions(t *testing.T) {
 				}),
 			})
 			require.NoError(t, err)
-			result, err := (&OpenSearchConnector{client: client, enabled: true}).ExecuteRawQuery(t.Context(), resource, tc.query)
+			result, err := (&OpenSearchConnector{client: client, enabled: true}).ExecuteRawQuery(t.Context(), resource, tc.query, nil)
 			assert.Equal(t, 1, requests)
 			if tc.status == http.StatusBadRequest {
 				require.ErrorContains(t, err, "original query failed")
@@ -1416,6 +1794,28 @@ func TestOpenSearchConnectorExecuteQueryMultiMatchPhysicalFields(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestOpenSearchConnectorExecuteQuerySumWithHitCountShortcut(t *testing.T) {
+	client, err := newTestOpenSearchClient(t, osclient.Config{
+		Addresses: []string{"http://opensearch.test"}, DisableRetry: true,
+		Transport: countRowsTransport(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"size":0,"query":{"match_all":{}},"aggs":{"total":{"sum":{"field":"amount"}}}}`, string(body))
+			response := `{"timed_out":false,"terminated_early":true,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":6,"relation":"eq"},"hits":[]},"aggregations":{"total":{"value":1151.49}}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	})
+	require.NoError(t, err)
+	connector := &OpenSearchConnector{client: client}
+	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+		{Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Float},
+	}}
+	params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}}
+	result, err := connector.ExecuteQuery(t.Context(), "orders", resource, params)
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]any{{"total": json.Number("1151.49")}}, result.Entries)
 }
 
 func TestOpenSearchConnectorSingleAggregateSort(t *testing.T) {
@@ -1572,7 +1972,9 @@ func TestOpenSearchConnectorExecuteQueryHavingPaths(t *testing.T) {
 				if countOnly {
 					assert.Equal(t, json.Number("3"), result.Entries[0]["__value"])
 				} else {
-					assert.Equal(t, "2026-10-18T16:00:00Z", result.Entries[0]["min_created"])
+					value, ok := result.Entries[0]["min_created"].(common.MillisTime)
+					require.True(t, ok)
+					assert.Equal(t, "2026-10-18T16:00:00Z", value.Format(time.RFC3339Nano))
 				}
 			} else {
 				assert.Empty(t, result.Entries)

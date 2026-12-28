@@ -84,7 +84,7 @@ func TestBKNVegaLikeContract(t *testing.T) {
 				len(pgArgs) != 1 || pgArgs[0] != tc.pattern {
 				t.Fatalf("Vega PostgreSQL query = %q with args %#v, want pattern %q", pgSQL, pgArgs, tc.pattern)
 			}
-			index, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(condition, []*vega.Property{field})
+			index, err := (&opensearch.OpenSearchConnector{}).ConvertFilterCondition(condition, []*vega.Property{field}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

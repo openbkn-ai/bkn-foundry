@@ -56,6 +56,7 @@ func TestMariaDBConnectorMapType(t *testing.T) {
 		{"enum labels are not modifiers", "enum('unsigned','zerofill','A)B')", interfaces.DataType_String},
 		{"compressed varchar", "varchar(1000) /*M!100301 COMPRESSED*/", interfaces.DataType_String},
 		{"compressed text", "longtext /*M!100301 COMPRESSED*/", interfaces.DataType_Text},
+		{"MariaDB XMLTYPE", "xmltype", interfaces.DataType_Text},
 		{"comment after numeric modifiers", "int(11) unsigned zerofill /* comment */", interfaces.DataType_UnsignedInteger},
 		{"enum labels contain comment markers", "enum('/*literal*/','zerofill','A)B')", interfaces.DataType_String},
 		{
@@ -130,6 +131,7 @@ func TestMariaDBConnectorIsFilterable(t *testing.T) {
 		{"enum('Active','Inactive')", true},
 		{"decimal(18,4) unsigned", true},
 		{"varchar(255)", true},
+		{"xmltype", true},
 		{"timestamp(6)", true},
 		{"boolean", true},
 		{"json", false},

@@ -7,6 +7,7 @@ package opensearch
 import (
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,11 +26,202 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
+func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		fieldType          string
+		category           string
+		sortable           bool
+		capsStatus         int
+		denyPIT            bool
+		explicitDocumentID bool
+		sortValues         []any
+	}{
+		{name: "document ID is sortable", sortable: true, capsStatus: http.StatusOK},
+		{name: "document ID fielddata is disabled", capsStatus: http.StatusOK},
+		{name: "field caps permission is denied", capsStatus: http.StatusForbidden},
+		{name: "PIT permission is still required after field caps is denied", capsStatus: http.StatusForbidden, denyPIT: true},
+		{name: "Table date cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Date, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table datetime cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Datetime, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table timestamp cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Timestamp, sortable: true, capsStatus: http.StatusOK},
+		{name: "Table timestamp cursor without document ID fielddata", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Timestamp, capsStatus: http.StatusOK},
+		{name: "Table keyword cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_String},
+		{name: "Table long cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Integer},
+		{name: "Dataset date cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Date, sortable: true, capsStatus: http.StatusOK},
+		{name: "Dataset datetime cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Datetime, sortable: true, capsStatus: http.StatusOK},
+		{
+			name:       "Dataset timestamp cursor with adjacent nanoseconds and equal values",
+			category:   interfaces.ResourceCategoryDataset,
+			fieldType:  interfaces.DataType_Timestamp,
+			sortable:   true,
+			capsStatus: http.StatusOK,
+			sortValues: []any{
+				json.Number("1798200000123457002"),
+				json.Number("1798200000123457001"),
+				json.Number("1798200000123456001"),
+				json.Number("1798200000123456001"),
+			},
+		},
+		{name: "Dataset timestamp cursor without document ID fielddata", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Timestamp, capsStatus: http.StatusOK},
+		{name: "Dataset timestamp cursor with explicit document ID sort", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Timestamp, explicitDocumentID: true},
+		{name: "Dataset keyword cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_String},
+		{name: "Dataset long cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Integer},
+		{name: "LogicalView timestamp cursor", category: interfaces.ResourceCategoryLogicalView, fieldType: interfaces.DataType_Timestamp, sortable: true, capsStatus: http.StatusOK, explicitDocumentID: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const millis = "1798012800123"
+			category := test.category
+			fieldType := test.fieldType
+			if category == "" {
+				category = interfaces.ResourceCategoryAPI
+				fieldType = interfaces.DataType_Timestamp
+			}
+			sortValues := test.sortValues
+			if sortValues == nil {
+				switch fieldType {
+				case interfaces.DataType_String:
+					sortValues = []any{"beta", "alpha"}
+				case interfaces.DataType_Integer:
+					sortValues = []any{json.Number("2"), json.Number("1")}
+				default:
+					sortValues = []any{json.Number(millis), json.Number(millis)}
+				}
+			}
+			ids := make([]string, len(sortValues))
+			withDocumentID := test.capsStatus != 0 || test.explicitDocumentID
+			wantSort := []any{map[string]any{"recorded": map[string]any{"order": interfaces.DESC_DIRECTION}}}
+			if withDocumentID {
+				wantSort = append(wantSort, map[string]any{"_id": map[string]any{"order": interfaces.ASC_DIRECTION}})
+			}
+			pageSortValues := make([][]any, len(sortValues))
+			for i, value := range sortValues {
+				ids[i] = strconv.Itoa(i + 1)
+				pageSortValues[i] = []any{value}
+				if withDocumentID {
+					pageSortValues[i] = append(pageSortValues[i], ids[i])
+				}
+			}
+			var caps, pits, searches atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/events/_field_caps":
+					caps.Add(1)
+					assert.NotZero(t, test.capsStatus)
+					assert.Equal(t, "_id", r.URL.Query().Get("fields"))
+					if test.capsStatus == http.StatusForbidden {
+						w.WriteHeader(test.capsStatus)
+						_, _ = io.WriteString(w, `{"error":{"type":"security_exception","reason":"field caps permission denied"},"status":403}`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"fields":{"_id":{"_id":{"aggregatable":%t}}}}`, test.sortable)
+				case "/events/_search/point_in_time":
+					pits.Add(1)
+					if test.denyPIT {
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"error":{"type":"security_exception","reason":"PIT permission denied"},"status":403}`)
+						return
+					}
+					_, _ = io.WriteString(w, `{"pit_id":"snapshot","_shards":{"failed":0}}`)
+				case "/_search":
+					var query map[string]any
+					if !assert.NoError(t, jsoncodec.UnmarshalDecode(jsontext.NewDecoder(r.Body), &query)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					page := int(searches.Add(1)) - 1
+					if !assert.Less(t, page, len(ids)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					assert.Equal(t, wantSort, query["sort"])
+					if page == 0 {
+						assert.Equal(t, true, query["track_total_hits"])
+						assert.NotContains(t, query, "search_after")
+					} else {
+						assert.Equal(t, false, query["track_total_hits"])
+						assert.Equal(t, pageSortValues[page-1], query["search_after"])
+					}
+					sortJSON, err := json.Marshal(pageSortValues[page])
+					if !assert.NoError(t, err) {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":%d,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":%s}]}}`, completeSearchMetadata, len(ids), ids[page], sortJSON)
+				case "/_search/point_in_time":
+					assert.Equal(t, http.MethodDelete, r.Method)
+					_, _ = io.WriteString(w, `{"pits":[{"pit_id":"snapshot","successful":true}]}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := newTestOpenSearchClient(t, opensearchclient.Config{Addresses: []string{server.URL}})
+			require.NoError(t, err)
+			connector := &OpenSearchConnector{client: client}
+			resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
+				{Name: "recorded", OriginalName: "recorded", Type: fieldType},
+			}}
+			sort := []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}
+			if category == interfaces.ResourceCategoryAPI || test.explicitDocumentID {
+				sort = append(sort, &interfaces.SortField{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION})
+			}
+			params := &interfaces.ResourceDataQueryParams{Sort: sort, NeedTotal: fieldType == interfaces.DataType_Datetime}
+			session, err := connector.OpenIndexRead(t.Context(), "events", resource, params, time.Minute)
+			if category == interfaces.ResourceCategoryTable || (category == interfaces.ResourceCategoryDataset && !test.explicitDocumentID) {
+				assert.Equal(t, []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}, params.Sort)
+			}
+			if test.capsStatus == http.StatusOK && !test.sortable {
+				if session != nil {
+					t.Cleanup(func() { assert.NoError(t, session.Close()) })
+				}
+				var conditionError *interfaces.ConditionBuildError
+				require.ErrorAs(t, err, &conditionError)
+				assert.ErrorContains(t, err, "document ID sorting is unavailable")
+				assert.Nil(t, session)
+				assert.Zero(t, pits.Load())
+				assert.EqualValues(t, 1, caps.Load())
+				return
+			}
+			if test.denyPIT {
+				var forbidden *interfaces.SourceReadForbiddenError
+				require.ErrorAs(t, err, &forbidden)
+				assert.Nil(t, session)
+				assert.Zero(t, searches.Load())
+				assert.EqualValues(t, 1, caps.Load())
+				assert.EqualValues(t, 1, pits.Load())
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, session.Close()) })
+			for i, id := range ids {
+				page, err := session.ReadPage(t.Context(), 1)
+				require.NoError(t, err)
+				require.Len(t, page.Entries, 1)
+				assert.Equal(t, id, page.Entries[0][interfaces.FieldID])
+				assert.Equal(t, i < len(ids)-1, page.HasMore)
+				if params.NeedTotal {
+					assert.Equal(t, new(int64(len(ids))), page.TotalCount)
+				} else {
+					assert.Nil(t, page.TotalCount)
+				}
+			}
+			wantCaps := 0
+			if test.capsStatus != 0 {
+				wantCaps = 1
+			}
+			assert.EqualValues(t, wantCaps, caps.Load())
+			assert.EqualValues(t, 1, pits.Load())
+		})
+	}
+}
+
 func TestOpenSearchIndexReadSession(t *testing.T) {
 	for _, phase := range []string{
 		"pages", "fixed date pages", "mapped alias pages", "literal source name pages", "raw pages", "raw count before first page", "raw source disabled", "expired", "partial search", "partial snapshot",
 		"missing total", "inexact raw total", "missing source", "invalid source", "missing final sort",
-		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total",
+		"raw missing hits", "raw null hits", "raw empty hits", "short before exact total", "terminated continuation",
 	} {
 		t.Run(phase, func(t *testing.T) {
 			countFirst := phase == "raw count before first page"
@@ -133,11 +325,23 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events","_id":"5","_source":{},"sort":[9007199254740993]}]}}`)
 							return
 						}
+						if phase == "fixed date pages" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_id":"5","_source":{"created":"2026-10-18T20:00:00.123456789Z"},"sort":[9007199254740993]}]}}`)
+							return
+						}
 						_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":6,"relation":"eq"},"hits":[{"_index":"events","_id":"5","_source":{},"sort":[9007199254740993]}]}}`)
 					default:
 						assert.Equal(t, false, body["track_total_hits"])
 						assert.NotContains(t, body, "from")
 						assert.Equal(t, []any{json.Number("9007199254740993")}, body["search_after"])
+						if phase == "terminated continuation" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"terminated_early":true,"hits":{"hits":[{"_id":"6","_source":{},"sort":[9007199254740994]}]}}`)
+							return
+						}
+						if phase == "fixed date pages" {
+							_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_id":"6","_source":{"created":"2026-10-18T20:00:00.123456789Z"},"sort":[9007199254740994]}]}}`)
+							return
+						}
 						_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events","_id":"6","_source":{"id":6},"sort":[9007199254740994]}]}}`)
 					}
 				case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
@@ -254,7 +458,7 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 				require.NotNil(t, first.TotalCount)
 				assert.EqualValues(t, 6, *first.TotalCount)
 				switch phase {
-				case "pages", "fixed date pages":
+				case "pages":
 					assert.Equal(t, []map[string]any{{"_id": "5"}}, first.Entries)
 				case "mapped alias pages":
 					assert.Equal(t, []map[string]any{{"_id": "5", "title_exact": "first"}}, first.Entries)
@@ -262,8 +466,21 @@ func TestOpenSearchIndexReadSession(t *testing.T) {
 					assert.Equal(t, []map[string]any{{"_id": "5", "price_label": "first"}}, first.Entries)
 				}
 				second, err := session.ReadPage(t.Context(), 1)
+				if phase == "terminated continuation" {
+					require.ErrorContains(t, err, "terminated before completion")
+					assert.Nil(t, second)
+					break
+				}
 				require.NoError(t, err)
 				assert.False(t, second.HasMore)
+				if phase == "fixed date pages" {
+					for _, page := range []*interfaces.QueryPage{first, second} {
+						require.Len(t, page.Entries, 1)
+						value, ok := page.Entries[0]["created"].(time.Time)
+						require.True(t, ok)
+						assert.Equal(t, 123456789, value.Nanosecond())
+					}
+				}
 				if phase == "raw pages" || countFirst {
 					assert.Equal(t, []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}}, second.Columns)
 					assert.Equal(t, json.Number("6"), second.Entries[0]["id"])
@@ -299,12 +516,16 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 			_, _ = io.WriteString(w, `{"pit_id":"snapshot","_shards":{"failed":0}}`)
 		case r.URL.Path == "/_search":
 			var query map[string]any
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&query))
+			decoder := json.NewDecoder(r.Body)
+			decoder.UseNumber()
+			require.NoError(t, decoder.Decode(&query))
 			assert.NotContains(t, query, "fields")
 			if searches.Add(1) == 1 {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30"},"sort":[1]}]}}`)
+				assert.NotContains(t, query, "search_after")
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_index":"events-000001","_source":{"payload":{"n":1},"archived":{"n":10},"public_payload":{"n":100},"created":"2026-08-13T09:30:00Z","day":1704067200000,"default_day":2026},"sort":[110101199001152345]}]}}`)
 			} else {
-				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00"},"sort":[2]}]}}`)
+				assert.Equal(t, []any{json.Number("110101199001152345")}, query["search_after"])
+				_, _ = io.WriteString(w, `{`+completeSearchMetadata+`,"hits":{"hits":[{"_index":"events-000002","_source":{"payload":{"n":2},"archived":{"n":20},"public_payload":{"n":200},"created":"2026-08-13T09:31:00Z","day":"2026-08-13","default_day":"2026-08-14"},"sort":[110101199001152346]}]}}`)
 			}
 		case r.Method == http.MethodDelete && r.URL.Path == "/_search/point_in_time":
 			closed.Store(true)
@@ -320,17 +541,22 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 	connector := &OpenSearchConnector{client: client}
 	property := &interfaces.Property{Name: "public_payload", OriginalName: "payload", Type: interfaces.DataType_Json}
 	created := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime, Attributes: map[string]any{"format": "strict_date_optional_time"}}
+	day := &interfaces.Property{Name: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": "epoch_millis"}}
+	defaultDay := &interfaces.Property{Name: "default_day", Type: interfaces.DataType_Date}
 	resource := &interfaces.Resource{
+		Category:         interfaces.ResourceCategoryDataset,
 		SourceIdentifier: "events-alias",
-		SchemaDefinition: []*interfaces.Property{property, created},
+		SchemaDefinition: []*interfaces.Property{property, created, day, defaultDay},
 		SourceMetadata:   map[string]any{"object_fields": []any{"archived"}},
 	}
 	session, err := connector.OpenRawIndexRead(t.Context(), resource,
 		map[string]any{"sort": []any{"id"}, "track_total_hits": true}, time.Minute)
 	require.NoError(t, err)
-	// 每页都使用打开会话时得到的类型。
+	// 每页都使用打开会话时得到的类型和时间格式。
 	property.Type = interfaces.DataType_String
 	created.Type = interfaces.DataType_String
+	day.Type = interfaces.DataType_String
+	day.Attributes["format"] = "yyyy/MM/dd"
 	delete(resource.SourceMetadata, "object_fields")
 	first, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
@@ -340,16 +566,22 @@ func TestOpenSearchConnectorOpenRawIndexReadUsesResourceSchema(t *testing.T) {
 		{Name: "archived", Type: interfaces.DataType_Json},
 		{Name: "public_payload", Type: interfaces.DataType_String},
 		{Name: "created", Type: interfaces.DataType_Datetime},
+		{Name: "day", Type: interfaces.DataType_Date},
+		{Name: "default_day", Type: interfaces.DataType_Date},
 	}, first.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":1}`, "archived": `{"n":10}`, "public_payload": map[string]any{"n": json.Number("100")},
-		"created": "2026-08-13T17:30:00+08:00"}}, first.Entries)
+	encoded, err := json.Marshal(first.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"payload":"{\"n\":1}","archived":"{\"n\":10}","public_payload":{"n":100},
+		"created":"2026-08-13T17:30:00+08:00","day":"2024-01-01","default_day":"2026-01-01"}]`, string(encoded))
 
 	second, err := session.ReadPage(t.Context(), 1)
 	require.NoError(t, err)
 	assert.False(t, second.HasMore)
 	assert.ElementsMatch(t, first.Columns, second.Columns)
-	assert.Equal(t, []map[string]any{{"payload": `{"n":2}`, "archived": `{"n":20}`, "public_payload": map[string]any{"n": json.Number("200")},
-		"created": "2026-08-13T17:31:00+08:00"}}, second.Entries)
+	encoded, err = json.Marshal(second.Entries)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"payload":"{\"n\":2}","archived":"{\"n\":20}","public_payload":{"n":200},
+		"created":"2026-08-13T17:31:00+08:00","day":"2026-08-13","default_day":"2026-08-14"}]`, string(encoded))
 	require.NoError(t, session.Close())
 	assert.True(t, closed.Load())
 }

@@ -26,12 +26,17 @@ const defaultMCPLocale = "zh-CN"
 // profile. A locale without its own copy falls back to the default locale's.
 const compactInstructionsResource = "instructions_compact.txt"
 
+// compactDescriptionsResource holds the short definitions of the compact
+// profile (see compactEdits).
+const compactDescriptionsResource = "compact_descriptions.json"
+
 type mcpLocaleBundle struct {
 	locale              string
 	instructions        string
 	compactInstructions string
 	toolMeta            map[string]ToolMeta
 	schemaDescriptions  map[string]map[string]string
+	compactDescriptions map[string]map[string]any
 }
 
 // localeBundles memoises the parsed bundles.
@@ -82,7 +87,7 @@ func loadMCPMessages(resources fs.FS) ([]i18n.I18nMessages, error) {
 			}
 		}
 	}
-	for _, required := range []string{"instructions.txt", compactInstructionsResource, "tools_meta.json", "schema_descriptions.json"} {
+	for _, required := range []string{"instructions.txt", compactInstructionsResource, "tools_meta.json", "schema_descriptions.json", compactDescriptionsResource} {
 		if !names[required] {
 			return nil, fmt.Errorf("missing required MCP resource %s", required)
 		}
@@ -124,6 +129,9 @@ func loadMCPMessages(resources fs.FS) ([]i18n.I18nMessages, error) {
 			case "schema_descriptions.json":
 				var descriptions map[string]map[string]string
 				decodeErr = json.Unmarshal([]byte(content), &descriptions)
+			case compactDescriptionsResource:
+				var edits map[string]map[string]any
+				decodeErr = json.Unmarshal([]byte(content), &edits)
 			}
 			if decodeErr != nil {
 				return nil, fmt.Errorf("invalid MCP locale %s resource %s: %w", language, name, decodeErr)
@@ -151,6 +159,9 @@ func buildMCPLocaleBundle(normalized string) *mcpLocaleBundle {
 		panic(err)
 	}
 	if err := jsoncodec.Unmarshal([]byte(bundle.Resource("schema_descriptions.json")), &bundle.schemaDescriptions); err != nil {
+		panic(err)
+	}
+	if err := jsoncodec.Unmarshal([]byte(bundle.Resource(compactDescriptionsResource)), &bundle.compactDescriptions); err != nil {
 		panic(err)
 	}
 	return bundle
@@ -311,7 +322,7 @@ func (b *mcpLocaleBundle) OverlaySchemas(
 		return input, output
 	}
 	for path, value := range replacements {
-		setNestedString(root, strings.Split(path, "."), value)
+		setNested(root, strings.Split(path, "."), value)
 	}
 	// Localized schemas are still MCP tool declarations. Keep their byte-stable
 	// representation aligned with the unlocalized embedded declaration.
@@ -340,7 +351,9 @@ func marshalToolSchema(input, output json.RawMessage) ([]byte, error) {
 	})
 }
 
-func setNestedString(root map[string]any, path []string, value string) {
+// setNested sets the value at path, or removes it when value is nil. A path
+// whose parent does not exist is ignored.
+func setNested(root map[string]any, path []string, value any) {
 	var current any = root
 	for i, segment := range path {
 		obj, ok := current.(map[string]any)
@@ -348,7 +361,11 @@ func setNestedString(root map[string]any, path []string, value string) {
 			return
 		}
 		if i == len(path)-1 {
-			obj[segment] = value
+			if value == nil {
+				delete(obj, segment)
+			} else {
+				obj[segment] = value
+			}
 			return
 		}
 		current = obj[segment]

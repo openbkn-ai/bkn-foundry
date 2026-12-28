@@ -436,12 +436,11 @@ func TestOptionalMatchSeesThePropertiesOfAComputedCondition(t *testing.T) {
 		"WHERE c.score + 1 > 2 RETURN o.id"); err != nil {
 		t.Fatalf("a computed condition over the optional node was refused: %v", err)
 	}
-	_, err := analyze(t, "MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) "+
-		"WHERE o.amount + 1 > 2 RETURN o.id")
-	if err == nil || !strings.Contains(err.Error(), "names nothing it introduces") {
-		t.Fatalf("err = %v, want a condition naming only o refused", err)
+	if _, err := analyze(t, "MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) "+
+		"WHERE o.amount + 1 > 2 RETURN o.id"); err != nil {
+		t.Fatalf("a computed condition over the earlier node was refused: %v", err)
 	}
-	_, err = analyze(t, "MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) "+
+	_, err := analyze(t, "MATCH (o:Order) OPTIONAL MATCH (o)-[:PLACED_BY]->(c:Customer) "+
 		"MATCH (o)-[:FOLLOWS]->(p:Order) WHERE c.score * 2 > 1 RETURN o.id")
 	if err == nil || !strings.Contains(err.Error(), "requiring what an OPTIONAL MATCH introduced") {
 		t.Fatalf("err = %v, want a later WHERE over c refused", err)

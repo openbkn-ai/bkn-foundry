@@ -40,8 +40,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/config"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/adminwrite"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/authzseed"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/federation"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/extension/identity"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/accesslog"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/audit"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/auth"
@@ -52,6 +54,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/directory"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/httpapi"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/license"
+	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/model"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/oauthorigin"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/permissionrequest"
 	"github.com/openbkn-ai/bkn-foundry/bkn-safe/server/internal/seed"
@@ -251,6 +254,33 @@ func Boot(opts Options) (*App, error) {
 // path intact: ee migrations only add tables and columns, and never alter or
 // drop anything core owns (open-core-gating §2.6 constraint 1, enforced by CI).
 func (a *App) DB() *gorm.DB { return a.db }
+
+// DirectoryRoleTransaction commits membership changes for identity-managed custom roles.
+func (a *App) DirectoryRoleTransaction(ctx context.Context, apply func(*gorm.DB, func(string, string) (bool, error), func(string, string) error, func(string, string) error) error) error {
+	return a.enforcer.Transaction(ctx, func(tx *authz.PolicyTransaction) error {
+		db := tx.DB()
+		managedMutation := func(mutate func(string, string) error) func(string, string) error {
+			return func(accessorID, roleID string) error {
+				var role model.Role
+				if err := db.Select("source").First(&role, "id = ?", roleID).Error; err != nil {
+					return err
+				}
+				if role.Source != model.RoleSourceCustom {
+					return adminwrite.ErrImmutable
+				}
+				managed, err := identity.ManagedRoles(db, []string{roleID})
+				if err != nil {
+					return err
+				}
+				if !managed[roleID] {
+					return adminwrite.ErrImmutable
+				}
+				return mutate(accessorID, roleID)
+			}
+		}
+		return apply(db, tx.HasDirectRole, managedMutation(tx.AssignRole), managedMutation(tx.RemoveRole))
+	})
+}
 
 // RegisterIdentityProvider installs a private identity implementation before Run.
 // The extension initializes only its own tables using Runtime.DB.

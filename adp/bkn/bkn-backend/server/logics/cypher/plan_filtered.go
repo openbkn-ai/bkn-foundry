@@ -68,10 +68,7 @@ func (p *planner) addFilteredCrossJoin(edge EdgeRef, relationType *interfaces.Re
 	}
 	switch len(readForwards) {
 	case 0:
-		return planErrorf(edge.Pos,
-			"relation type %q goes from %q to %q, which does not connect %q and %q the way this pattern reads it",
-			relationType.RTName, relationType.SourceObjectTypeID, relationType.TargetObjectTypeID,
-			p.objectType[left].OTID, p.objectType[right].OTID)
+		return p.unconnected(edge, relationType, left, right)
 	case 1:
 	default:
 		// Each reading puts the source condition on a different node, and a

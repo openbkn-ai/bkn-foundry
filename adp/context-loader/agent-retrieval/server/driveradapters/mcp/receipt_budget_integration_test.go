@@ -191,7 +191,7 @@ func TestManagedListingStaysWithinTheLimitWithItsReceipt(t *testing.T) {
 					Name: tool.name,
 					Arguments: map[string]any{
 						"kn_id": "kn-001", "branch": "main", "limit": 999, "offset": offset, "response_format": format,
-						"bkn_context": map[string]any{"conversation_id": "conv-a", "interaction_id": "int-a"},
+						"bkn_context": map[string]any{"conversation_id": "conv-a", "interaction_id": "int-" + tool.name + "-" + format},
 					},
 				}})
 				if err != nil || result.IsError {
@@ -281,7 +281,7 @@ func TestRepeatedCallReceiptNamesOnlyTheLastRun(t *testing.T) {
 		Name: toolKeyGetObjectTypes,
 		Arguments: map[string]any{
 			"kn_id": "kn-001", "kn_version": "draft",
-			"bkn_context": map[string]any{"conversation_id": "conv-a", "interaction_id": "int-a"},
+			"bkn_context": map[string]any{"conversation_id": "conv-a", "interaction_id": "int-repeated"},
 		},
 	}})
 	if err != nil || result.IsError {

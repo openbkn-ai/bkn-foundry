@@ -34,6 +34,9 @@ type pushedFilter struct {
 	// constant is set when the condition is the same for every row: true
 	// drops it, false means the table contributes no row.
 	constant *bool
+	// term is the condition as planned, for a read that has to leave it out
+	// and evaluate it here.
+	term PlanPredicate
 }
 
 var (
@@ -101,6 +104,8 @@ func walkPredicateColumns(predicate PlanPredicate, visit func(table int, column 
 		visit(node.RightTable, node.RightColumn)
 	case PlanSemiJoin:
 		visit(node.Table, node.Column)
+	case PlanExpressionStringMatch:
+		walkExpressionColumns(node.Left, visit)
 	case PlanExpressionComparison:
 		walkExpressionColumns(node.Left, visit)
 		walkExpressionColumns(node.Right, visit)
@@ -138,6 +143,10 @@ func walkExpressionColumns(value PlanExpression, visit func(table int, column st
 			walkExpressionColumns(argument, visit)
 		}
 	case PlanDateDiff:
+		for _, argument := range node.Arguments {
+			walkExpressionColumns(argument, visit)
+		}
+	case PlanScalarFunction:
 		for _, argument := range node.Arguments {
 			walkExpressionColumns(argument, visit)
 		}
@@ -227,7 +236,8 @@ func pushFilterNegated(predicate PlanPredicate, negated bool, dates *dateEvaluat
 		case LikePattern:
 			operation = "like"
 		default:
-			// ENDS WITH has no filter operation that writes LIKE '%v'.
+			// ENDS WITH is left to the executor: a source that cannot match a
+			// pattern on the field would refuse a read it answers today.
 			return pushedFilter{}, false
 		}
 		value := node.Value
@@ -349,6 +359,17 @@ func andFilters(filters []pushedFilter) (map[string]any, bool) {
 		return nil, true
 	}
 	return junction("and", subConditions), true
+}
+
+// bothConditions joins two conditions, either of which may be absent.
+func bothConditions(a, b map[string]any) map[string]any {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return junction("and", []map[string]any{a, b})
 }
 
 // literalFilterValue is the JSON value a literal is sent as. ok is false for a

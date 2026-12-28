@@ -29,6 +29,8 @@ const (
 // ResourceSchemaResponse is the restricted subset of Vega resource detail
 // that ontology-query may expose in an object-type context.
 type ResourceSchemaResponse struct {
+	// Category is the resource's kind, for internal reads only.
+	Category             string                         `json:"category,omitempty"`
 	SchemaDefinition     []map[string]any               `json:"schema_definition"`
 	EffectivePermissions map[string]PropertyAccessLevel `json:"effective_permissions,omitempty"`
 }

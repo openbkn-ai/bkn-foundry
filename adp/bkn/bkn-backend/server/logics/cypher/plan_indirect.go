@@ -86,10 +86,7 @@ func (p *planner) addIndirectJoin(edge EdgeRef, relationType *interfaces.Relatio
 	}
 	switch len(readForwards) {
 	case 0:
-		return planErrorf(edge.Pos,
-			"relation type %q goes from %q to %q, which does not connect %q and %q the way this pattern reads it",
-			relationType.RTName, relationType.SourceObjectTypeID, relationType.TargetObjectTypeID,
-			p.objectType[left].OTID, p.objectType[right].OTID)
+		return p.unconnected(edge, relationType, left, right)
 	case 1:
 	default:
 		// Both readings would have to agree on one backing row, which two

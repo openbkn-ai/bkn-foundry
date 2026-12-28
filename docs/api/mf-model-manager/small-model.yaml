@@ -3,7 +3,7 @@ info:
   title: 模型管理 · 小模型管理 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /small-model/add:
     post:
@@ -22,7 +22,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                - default
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: string
+                  default:
+                    type: boolean
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -53,8 +66,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/edit:
     post:
@@ -73,7 +86,17 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: string
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -104,8 +127,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/list:
     get:
@@ -170,7 +193,19 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - count
+                - data
+                properties:
+                  count:
+                    type: integer
+                    description: Total number of matching models.
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SmallModelListItem'
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -201,8 +236,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/get:
     get:
@@ -219,7 +254,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/SmallModelDetail'
         '400':
           description: Invalid request (Model Factory validation/error envelope). Once the caller
             passes the display permission check, an unknown `model_id` returns 400 with code
@@ -252,8 +288,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/get_default:
     get:
@@ -272,7 +308,40 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                properties:
+                  model_id:
+                    type: string
+                  model_name:
+                    type: string
+                  model_type:
+                    type: string
+                  model_config:
+                    type: object
+                    additionalProperties: true
+                    description: Connection settings of the model. `api_key` is masked.
+                  max_documents:
+                    type:
+                    - integer
+                    - 'null'
+                    description: Maximum documents per rerank request; `null` means no limit.
+                  batch_size:
+                    type:
+                    - integer
+                    - 'null'
+                  max_tokens:
+                    type:
+                    - integer
+                    - 'null'
+                  embedding_dim:
+                    type:
+                    - integer
+                    - 'null'
+                  default:
+                    type: boolean
+                    description: Whether the model is the system default of its type.
+                description: The default model, or an empty object when none is configured.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -333,7 +402,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                - default
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: string
+                  default:
+                    type: boolean
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -364,8 +446,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/names:
     post:
@@ -385,7 +467,23 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - entries
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - name
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -416,8 +514,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/delete:
     post:
@@ -437,7 +535,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type: array
+                    items:
+                      type: string
+                    description: IDs of the deleted models.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -468,8 +579,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FastApiError'
-      description: Current route signature. Successful results are returned by the controller without
-        a FastAPI response_model; no fixed response object is enforced at this route.
+      description: Current route signature. The controller builds the success object itself;
+        FastAPI does not enforce it with a response_model.
       x-implementation: infra/mf-model-manager/app/routers/small_model_router.py
   /small-model/test:
     post:
@@ -488,7 +599,20 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                required:
+                - status
+                - id
+                properties:
+                  status:
+                    type: string
+                    description: Always `ok`.
+                  id:
+                    type:
+                    - string
+                    - 'null'
+                    description: The tested model; `null` when the request sent the settings instead of `model_id`.
         '400':
           description: Invalid request (Model Factory validation/error envelope).
           content:
@@ -764,6 +888,134 @@ components:
           type: string
         link:
           type: string
+    SmallModelDetail:
+      type: object
+      required:
+      - model_id
+      - model_name
+      - model_type
+      - model_config
+      - adapter
+      - adapter_code
+      - create_time
+      - update_time
+      - max_documents
+      - batch_size
+      - max_tokens
+      - embedding_dim
+      - default
+      properties:
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model_type:
+          type: string
+        model_config:
+          type: object
+          additionalProperties: true
+          description: Connection settings of the model. `api_key` is masked.
+        adapter:
+          type: boolean
+          description: Whether adapter code is used.
+        adapter_code:
+          type:
+          - string
+          - 'null'
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        max_documents:
+          type:
+          - integer
+          - 'null'
+          description: Maximum documents per rerank request; `null` means no limit.
+        batch_size:
+          type:
+          - integer
+          - 'null'
+        max_tokens:
+          type:
+          - integer
+          - 'null'
+        embedding_dim:
+          type:
+          - integer
+          - 'null'
+        default:
+          type: boolean
+          description: Whether the model is the system default of its type.
+    SmallModelListItem:
+      type: object
+      required:
+      - model_id
+      - model_name
+      - model_type
+      - model_config
+      - adapter
+      - adapter_code
+      - create_time
+      - update_time
+      - create_by
+      - update_by
+      - max_documents
+      - batch_size
+      - max_tokens
+      - embedding_dim
+      - default
+      properties:
+        model_id:
+          type: string
+        model_name:
+          type: string
+        model_type:
+          type: string
+        model_config:
+          type: object
+          additionalProperties: true
+          description: Connection settings of the model. `api_key` is masked.
+        adapter:
+          type: boolean
+          description: Whether adapter code is used.
+        adapter_code:
+          type:
+          - string
+          - 'null'
+        create_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        update_time:
+          type: string
+          description: Local time, `YYYY-MM-DD HH:MM:SS`.
+        create_by:
+          type: string
+          description: User name.
+        update_by:
+          type: string
+          description: User name.
+        max_documents:
+          type:
+          - integer
+          - 'null'
+          description: Maximum documents per rerank request; `null` means no limit.
+        batch_size:
+          type:
+          - integer
+          - 'null'
+        max_tokens:
+          type:
+          - integer
+          - 'null'
+        embedding_dim:
+          type:
+          - integer
+          - 'null'
+        default:
+          type: boolean
+          description: Whether the model is the system default of its type.
   securitySchemes:
     BearerAuth:
       type: http

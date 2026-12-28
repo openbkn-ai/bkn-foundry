@@ -40,7 +40,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 					Paging:                 interfaces.PagingRequest{Mode: mode, Limit: 1},
 					ResourceDataResourceID: view.ID,
 					ResourceDataUpdateTime: view.UpdateTime - 1,
-					CursorValidator:        &sqlTestCursorValidator{},
+					ViewBinding:            sqlTestViewBinding,
 				})
 				assert.Nil(t, result)
 				var failure *httperrors.HTTPError
@@ -90,14 +90,15 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 					cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 				}
 				validationCalls := 0
-				validator := &sqlTestCursorValidator{validate: func(ctx context.Context, resources []*interfaces.Resource) error {
+				service := registerSQLTestViewService(t, nil)
+				service.validate = func(ctx context.Context, resources []*interfaces.Resource) error {
 					validationCalls++
 					assert.Equal(t, []*interfaces.Resource{view}, resources)
 					if changed {
 						return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
 					}
 					return nil
-				}}
+				}
 				prepared, err := svc.prepareSQLExecution(compileTestContext(), &interfaces.SQLExecutionRequest{
 					Query:                  sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: source.ID}),
 					Sources:                []*interfaces.Resource{source},
@@ -105,7 +106,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 					ResourceDataResourceID: view.ID,
 					ResourceDataUpdateTime: view.UpdateTime - 1,
 					FullIndexBuild:         true,
-					CursorValidator:        validator,
+					ViewBinding:            sqlTestViewBinding,
 				})
 				assert.Equal(t, 1, validationCalls)
 				if changed {
@@ -113,7 +114,7 @@ func TestRawQueryServiceInternalExecuteSQL(t *testing.T) {
 					assertHTTPError(t, err, http.StatusConflict)
 				} else {
 					require.NoError(t, err)
-					assert.Same(t, validator, prepared.sourceValidator)
+					assert.Equal(t, sqlTestViewBinding, prepared.viewBinding)
 				}
 			})
 		}
@@ -183,6 +184,7 @@ func TestRawQueryServiceSortMetadata(t *testing.T) {
 		for _, implicit := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/implicit=%t", mode, implicit), func(t *testing.T) {
 				svc, rs, cs, cf := mysqlRawServices(t)
+				registerSQLTestViewService(t, nil)
 				view, source := sqlExtensionTestResources()
 				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 				expectRawQueryResources(rs, []string{view.ID}, view)
@@ -216,7 +218,7 @@ func TestRawQueryServiceSortMetadata(t *testing.T) {
 				query := sb.Select(column).From(&sb.Table{ResourceID: source.ID}).
 					OrderBy(sb.Order{Expr: column, Implicit: implicit})
 				result, err := svc.InternalExecuteSQL(compileTestContext(), &interfaces.SQLExecutionRequest{
-					Sources: []*interfaces.Resource{source}, CursorValidator: &sqlTestCursorValidator{},
+					Sources: []*interfaces.Resource{source}, ViewBinding: sqlTestViewBinding,
 					Query:                  query,
 					ResourceDataResourceID: view.ID, ResourceDataUpdateTime: view.UpdateTime,
 					NeedTotal: true, Paging: interfaces.PagingRequest{Mode: mode, Limit: 1},
@@ -264,6 +266,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, rs, cs, cf := mysqlRawServices(t)
+			registerSQLTestViewService(t, nil)
 			view, source := sqlExtensionTestResources()
 			view.CatalogID = "logical-catalog"
 			catalog := &interfaces.Catalog{
@@ -322,7 +325,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 				Sources:                []*interfaces.Resource{source},
 				ResourceDataResourceID: view.ID,
 				ResourceDataUpdateTime: view.UpdateTime,
-				CursorValidator:        &sqlTestCursorValidator{},
+				ViewBinding:            sqlTestViewBinding,
 				Paging:                 interfaces.PagingRequest{Mode: interfaces.PagingModeSingle, Limit: 1},
 			}
 			expectRateLimited(request)
@@ -359,6 +362,7 @@ func TestRawQueryServiceInternalSQLConcurrencyLimit(t *testing.T) {
 
 func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	svc, rs, cs, cf := mysqlRawServices(t)
+	registerSQLTestViewService(t, nil)
 	rawQueryCursorSessions = query_control.NewCursorSessionManager(10, 1)
 	view, source := sqlExtensionTestResources()
 	catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
@@ -382,7 +386,7 @@ func TestRawQueryServiceResourceDataCursorOwner(t *testing.T) {
 	openCursor := func(owner string) (*interfaces.ResourceDataQueryResult, error) {
 		return svc.InternalExecuteSQL(proxyContext(owner), &interfaces.SQLExecutionRequest{
 			Query:   sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: source.ID}),
-			Sources: []*interfaces.Resource{source}, CursorValidator: &sqlTestCursorValidator{},
+			Sources: []*interfaces.Resource{source}, ViewBinding: sqlTestViewBinding,
 			ResourceDataResourceID: view.ID, ResourceDataUpdateTime: view.UpdateTime,
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		})
@@ -443,8 +447,8 @@ func TestSQLResourceDataCursorRejectsPublishedIndexRevision(t *testing.T) {
 	t.Cleanup(func() { rawQueryCursorSessions.Remove(session.ID) })
 	reader := vmock.NewMockQueryPageSession(gomock.NewController(t))
 	session.Lock()
-	session.ResourceDataResourceID = view.ID
-	session.ResourceDataUpdateTime = view.UpdateTime
+	session.EntryPoint = interfaces.CursorEntryPointResourceData
+	session.ResourceStates[view.ID] = interfaces.CursorResourceState{UpdateTime: view.UpdateTime}
 	session.ReadSession = reader
 	session.Unlock()
 
@@ -485,8 +489,8 @@ func TestResourceDataCursorAfterViewModeSwitch(t *testing.T) {
 				require.NoError(t, err)
 				cursor = session.ID
 				session.Lock()
-				session.ResourceDataResourceID = view.ID
-				session.ResourceDataUpdateTime = view.UpdateTime
+				session.EntryPoint = interfaces.CursorEntryPointResourceData
+				session.ResourceStates[view.ID] = interfaces.CursorResourceState{UpdateTime: view.UpdateTime}
 				session.ReadSession = reader
 				session.Unlock()
 			} else {
@@ -494,8 +498,7 @@ func TestResourceDataCursorAfterViewModeSwitch(t *testing.T) {
 				runner := testutil.ResourceDataPageRunnerFunc(func(_ context.Context, _ *interfaces.ResourceDataQueryParams,
 					session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
 					session.ReadSession = reader
-					session.ReadHasMore = true
-					return &interfaces.ResourceDataQueryResult{}, nil
+					return &interfaces.ResourceDataQueryResult{HasMore: true}, nil
 				})
 				first, err := query_control.ExecuteInitialResourceDataCursor(ctx, view, nil, interfaces.ResourceCategoryIndex, params, runner)
 				require.NoError(t, err)
@@ -562,7 +565,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 		result, err := svc.InternalExecuteSQL(compileTestContext(), &interfaces.SQLExecutionRequest{
 			NeedTotal: true,
 			Query:     sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: source.ID}),
-			Sources:   []*interfaces.Resource{source}, CursorValidator: &sqlTestCursorValidator{},
+			Sources:   []*interfaces.Resource{source}, ViewBinding: sqlTestViewBinding,
 			ResourceDataResourceID: view.ID, ResourceDataUpdateTime: view.UpdateTime, QueryTimeoutSec: 60,
 			Paging: interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1},
 		})
@@ -580,8 +583,10 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 				view, source := sqlExtensionTestResources()
 				catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: source.CatalogID}, Enabled: true, ConnectorType: "mysql"}
 				expectRawQueryResources(rs, []string{view.ID}, view)
-				if !resourceData {
-					registerSQLTestPreparer(t, sqlTestPrepare(source, &sqlTestCursorValidator{}))
+				if resourceData {
+					registerSQLTestViewService(t, nil)
+				} else {
+					registerSQLTestViewService(t, sqlTestPrepare(source))
 				}
 				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 
@@ -640,7 +645,7 @@ func TestRawQueryServiceCountFailure(t *testing.T) {
 				}
 				req := &interfaces.SQLExecutionRequest{
 					Query:   sb.Select(&sb.Column{Name: "id"}).From(&sb.Table{ResourceID: source.ID}),
-					Sources: []*interfaces.Resource{source}, CursorValidator: &sqlTestCursorValidator{},
+					Sources: []*interfaces.Resource{source}, ViewBinding: sqlTestViewBinding,
 					ResourceDataResourceID: view.ID, ResourceDataUpdateTime: view.UpdateTime,
 					NeedTotal: true, Paging: paging,
 				}
@@ -683,20 +688,20 @@ func TestRawQueryServiceMultiSourceViewCursor(t *testing.T) {
 		EntityMetadata: interfaces.EntityMetadata{ID: firstSource.CatalogID}, Enabled: true, ConnectorType: "mysql",
 	}
 	validated := 0
-	validator := &sqlTestCursorValidator{validate: func(_ context.Context, direct []*interfaces.Resource) error {
-		validated++
-		assert.Equal(t, []*interfaces.Resource{view}, direct)
-		return nil
-	}}
-	registerSQLTestPreparer(t, func(_ context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
+	service := registerSQLTestViewService(t, func(_ context.Context, query *sb.SelectBuilder, direct []*interfaces.Resource) (*interfaces.PreparedQuerySources, error) {
 		require.Equal(t, []*interfaces.Resource{view}, direct)
 		query.FromPart = &sb.Subquery{Alias: "v", Query: sb.Select(&sb.Column{Qualifier: "h", Name: "id"}).
 			From(&sb.Table{ResourceID: firstSource.ID, Alias: "h"}).
 			Join(&sb.Table{ResourceID: secondSource.ID, Alias: "s"}, &sb.Eq{
 				Left: &sb.Column{Qualifier: "h", Name: "id"}, Right: &sb.Column{Qualifier: "s", Name: "id"},
 			})}
-		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{firstSource, &secondSource}, CursorValidator: validator}, nil
+		return &interfaces.PreparedQuerySources{Sources: []*interfaces.Resource{firstSource, &secondSource}, SQLBinding: sqlTestViewBinding}, nil
 	})
+	service.validate = func(_ context.Context, direct []*interfaces.Resource) error {
+		validated++
+		assert.Equal(t, []*interfaces.Resource{view}, direct)
+		return nil
+	}
 	expectRawQueryResources(resources, []string{view.ID}, view)
 	catalogs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 	statement := "SELECT `v`.`id` FROM (SELECT `h`.`id` FROM `hidden` AS `h` INNER JOIN `second` AS `s` ON (`h`.`id` = `s`.`id`)) AS `v`"

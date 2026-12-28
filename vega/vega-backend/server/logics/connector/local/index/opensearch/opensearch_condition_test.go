@@ -33,17 +33,30 @@ func TestOpenSearchConnectorConvertFilterConditionCurrent(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		query, err := connector.ConvertFilterConditionCurrent(condition)
+		query, err := connector.convertFilterConditionCurrent(condition)
 		require.NoError(t, err)
 		bounds := query["range"].(map[string]any)["created"].(map[string]any)
 		assert.Contains(t, bounds["gte"], "T00:00:00+08:00")
 		assert.Contains(t, bounds["lt"], "T00:00:00+08:00")
+		assert.Equal(t, indexDateQueryFormat, bounds["format"])
+	})
+	t.Run("uses the service calendar date with UTC bounds for pure dates", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
+		now := time.Date(2026, time.December, 24, 23, 30, 0, 0, time.UTC)
+		query, err := indexCurrentQuery(&filter_condition.CurrentCond{Lfield: field, Value: filter_condition.CurrentDay}, now)
+		require.NoError(t, err)
+		bounds := query["range"].(map[string]any)["day"].(map[string]any)
+		assert.Equal(t, "2026-12-25T00:00:00Z", bounds["gte"])
+		assert.Equal(t, "2026-12-26T00:00:00Z", bounds["lt"])
 	})
 	t.Run("invalid timezone returns configuration error", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Invalid/Zone") {
 			return
 		}
-		_, err := connector.ConvertFilterConditionCurrent(condition)
+		_, err := connector.convertFilterConditionCurrent(condition)
 		require.ErrorAs(t, err, new(*interfaces.ServerTimeZoneError))
 	})
 }
@@ -71,7 +84,7 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationMultiMatch, Value: "query"}
 					condition := &filter_condition.MultiMatchCond{Cfg: cfg, Fields: tc.fields, MatchType: matchType}
-					query, err := (&OpenSearchConnector{}).ConvertFilterConditionMultiMatch(condition)
+					query, err := (&OpenSearchConnector{}).convertFilterConditionMultiMatch(condition)
 					var invalid *interfaces.ConditionBuildError
 					require.ErrorAs(t, err, &invalid)
 					assert.Nil(t, query)
@@ -89,7 +102,7 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 			}
 			condition := &filter_condition.MultiMatchCond{Cfg: &interfaces.FilterCondCfg{Operation: filter_condition.OperationMultiMatch, Value: "query"},
 				Fields: fields, MatchType: matchType}
-			query, err := (&OpenSearchConnector{}).ConvertFilterConditionMultiMatch(condition)
+			query, err := (&OpenSearchConnector{}).convertFilterConditionMultiMatch(condition)
 			require.NoError(t, err)
 			multi := map[string]any{"query": "query", "fields": []string{"safe_source", "body_source.search", "question?mark", "中文"}}
 			if matchType != "" {
@@ -101,6 +114,31 @@ func TestOpenSearchConnectorConvertFilterConditionMultiMatch(t *testing.T) {
 }
 
 func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
+	t.Run("date comparisons use UTC calendar days", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		const want = "2026-12-24T00:00:00.000000000Z"
+		field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
+		fields := map[string]*interfaces.Property{"day": field}
+		for _, operation := range []string{"==", "!=", ">", ">=", "<", "<=", "in", "not_in", "range", "out_range", "between"} {
+			t.Run(operation, func(t *testing.T) {
+				var value any = "2026-12-24"
+				switch operation {
+				case "in", "not_in", "range", "out_range", "between":
+					value = []any{"2026-12-23", value}
+				}
+				cond, err := filter_condition.NewFilterCondition(t.Context(), osConstCfg("day", operation, value), fields)
+				require.NoError(t, err)
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
+				require.NoError(t, err)
+				encoded, err := json.Marshal(query)
+				require.NoError(t, err)
+				assert.Contains(t, string(encoded), want)
+				assert.Contains(t, string(encoded), indexDateQueryFormat)
+			})
+		}
+	})
 	t.Run("fixed date bounds and sets preserve precision", func(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
@@ -109,7 +147,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		date := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date}
 		datetime := &interfaces.Property{Name: "event", OriginalName: "event", Type: interfaces.DataType_Datetime}
 		text := &interfaces.Property{Name: "name", OriginalName: "name", Type: interfaces.DataType_String}
-		vector := &interfaces.Property{Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector}
+		vector := &interfaces.Property{Name: "embedding", OriginalName: "body_embedding", Type: interfaces.DataType_Vector}
 		cfg := &interfaces.FilterCondCfg{Operation: filter_condition.OperationAnd, SubConds: []*interfaces.FilterCondCfg{
 			{Field: "day", Operation: filter_condition.OperationEqual, Value: instantText},
 			{Field: "event", Operation: filter_condition.OperationRange, Value: []any{instantText, instantText}},
@@ -123,16 +161,17 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		fields := map[string]*interfaces.Property{"day": date, "event": datetime, "name": text, vector.Name: vector}
 		filter, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 		require.NoError(t, err)
-		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(filter, []*interfaces.Property{date, datetime, text, vector})
+		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(filter, []*interfaces.Property{date, datetime, text, vector}, nil)
 		require.NoError(t, err)
-		dateText := "2026-10-19T04:00:00.123456789Z"
 		must := query["bool"].(map[string]any)["must"].([]map[string]any)
-		assert.Equal(t, map[string]any{"day": map[string]any{"gte": dateText, "lte": dateText, "format": indexDateQueryFormat}}, must[0]["range"])
+		assert.Equal(t, map[string]any{"day": map[string]any{"gte": instantText, "lte": instantText, "format": indexDateQueryFormat}}, must[0]["range"])
 		assert.Equal(t, map[string]any{"event": map[string]any{"gte": instantText, "lte": instantText, "format": indexDateQueryFormat}}, must[1]["range"])
 		excluded := must[2]["bool"].(map[string]any)["must_not"].(map[string]any)["bool"].(map[string]any)["should"]
 		assert.Equal(t, []map[string]any{must[1]}, excluded)
 		assert.Equal(t, map[string]any{"name": "now"}, must[3]["term"])
-		knn := must[4]["knn"].(map[string]any)[vector.OriginalName].(map[string]any)
+		knnFields := must[4]["knn"].(map[string]any)
+		require.Contains(t, knnFields, vector.OriginalName)
+		knn := knnFields[vector.OriginalName].(map[string]any)
 		filtered := knn["filter"].(map[string]any)["bool"].(map[string]any)["must"].([]map[string]any)
 		assert.Equal(t, []map[string]any{{"range": map[string]any{"event": map[string]any{"gt": instantText, "format": indexDateQueryFormat}}}}, filtered)
 	})
@@ -161,7 +200,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 							return
 						}
 						require.NoError(t, err)
-						got, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field})
+						got, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field}, nil)
 						require.NoError(t, err)
 						wildcard := map[string]any{"wildcard": map[string]any{physical: tc.want}}
 						if operation == filter_condition.OperationLike {
@@ -172,7 +211,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 						assert.Equal(t, tc.pattern, cfg.Value)
 						if kind == interfaces.DataType_Text {
 							field.Features = nil
-							got, err = (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field})
+							got, err = (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field}, nil)
 							require.ErrorContains(t, err, "no keyword feature")
 							assert.Nil(t, got)
 						}
@@ -192,7 +231,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				cfg := &interfaces.FilterCondCfg{Operation: operation, Value: "hello", RemainCfg: map[string]any{"fields": []any{"*"}}}
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
-				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema)
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema, nil)
 				require.NoError(t, err)
 				encoded, err := jsoncodec.Marshal(query)
 				require.NoError(t, err)
@@ -220,7 +259,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				var rangeErr *interfaces.TemporalRangeError
-				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field})
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, []*interfaces.Property{field}, nil)
 				require.ErrorAs(t, err, &rangeErr)
 				assert.Nil(t, query)
 				assert.Equal(t, "nano_time", rangeErr.Field)
@@ -229,7 +268,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				assert.Equal(t, "day", rangeErr.Unit)
 			})
 		}
-		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(valid, []*interfaces.Property{field})
+		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(valid, []*interfaces.Property{field}, nil)
 		require.NoError(t, err)
 		assert.Contains(t, query, "range")
 	})
@@ -243,7 +282,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				}
 				cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("clock", "in", values), map[string]*interfaces.Property{"clock": field})
 				require.NoError(t, err)
-				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 				if size == 5000 {
 					require.NoError(t, err)
 					terms := query["terms"].(map[string]any)["clock"].([]any)
@@ -265,7 +304,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				}
 				cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("clock", op, value), map[string]*interfaces.Property{"clock": field})
 				require.NoError(t, err)
-				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 				require.NoError(t, err)
 				if op != "in" {
 					assert.Equal(t, map[string]any{"exists": map[string]any{"field": "clock"}}, query["bool"].(map[string]any)["filter"])
@@ -285,7 +324,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		} {
 			cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("clock", tc.op, "12:00:00.100"), map[string]*interfaces.Property{"clock": field})
 			require.NoError(t, err)
-			query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+			query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"range": map[string]any{"clock": map[string]any{tc.bound: tc.want}}}, query)
 			for _, source := range []string{"12:00:00.099999999", "12:00:00.1", "12:00:00.100", "12:00:00.100000000", "12:00:00.100000001"} {
@@ -309,7 +348,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		for _, literal := range []string{"12:00:00.1", "12:00:00.100", "12:00:00.100000000"} {
 			cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("clock", "==", literal), map[string]*interfaces.Property{"clock": field})
 			require.NoError(t, err)
-			query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+			query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"terms": map[string]any{"clock": []any{"12:00:00.1", "12:00:00.10", "12:00:00.100", "12:00:00.1000", "12:00:00.10000", "12:00:00.100000", "12:00:00.1000000", "12:00:00.10000000", "12:00:00.100000000"}}}, query)
 		}
@@ -324,7 +363,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		cfg := osConstCfg("created", "in", duplicates)
 		cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, fields)
 		require.NoError(t, err)
-		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+		query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 		require.NoError(t, err)
 		assert.Len(t, query["bool"].(map[string]any)["should"], 1)
 		values := make([]any, 600)
@@ -334,7 +373,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		composite := &interfaces.FilterCondCfg{Operation: "and", SubConds: []*interfaces.FilterCondCfg{osConstCfg("created", "in", values), osConstCfg("created", "not_in", values)}}
 		cond, err = filter_condition.NewFilterCondition(context.Background(), composite, fields)
 		require.NoError(t, err)
-		query, err = (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+		query, err = (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 		var conditionErr *interfaces.ConditionBuildError
 		require.ErrorAs(t, err, &conditionErr)
 		assert.Nil(t, query)
@@ -346,7 +385,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			cfg := osConstCfg("created", op, "2026-10-19T00:00:00Z")
 			cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"created": field})
 			require.NoError(t, err)
-			dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+			dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			encoded, err := json.Marshal(dsl)
 			require.NoError(t, err)
@@ -367,7 +406,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					}
 					cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("created", op, values), map[string]*interfaces.Property{"created": field})
 					require.NoError(t, err)
-					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 					clauses := size
 					if op == "not_in" {
 						clauses++ // 存在性约束也占用一条查询子句。
@@ -391,7 +430,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			for _, literal := range []any{"2026-10-19T00:00:00Z", json.Number("1792368000000"), "1792368000000"} {
 				cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("created", op, []any{literal, "2026-10-19T00:00:00.000000001Z"}), map[string]*interfaces.Property{"created": field})
 				require.NoError(t, err)
-				dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+				dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 				require.NoError(t, err)
 				if op == "not_in" {
 					dsl = dsl["bool"].(map[string]any)["must_not"].(map[string]any)
@@ -405,7 +444,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			// A set containing only an exact millisecond must also avoid the integer terms path.
 			cond, err := filter_condition.NewFilterCondition(context.Background(), osConstCfg("created", op, []any{"2026-10-19T00:00:00Z"}), map[string]*interfaces.Property{"created": field})
 			require.NoError(t, err)
-			dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+			dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, 1, countIndexRangeClauses(dsl))
 		}
@@ -455,7 +494,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				cfg := osConstCfg("created", tc.op, tc.value)
 				cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
-				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+				query, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, query)
 				assert.Equal(t, tc.value, cfg.Value)
@@ -482,10 +521,27 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			cfg := &interfaces.FilterCondCfg{Field: "created", Operation: tc.op, Value: tc.value}
 			cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"created": field})
 			require.NoError(t, err)
-			got, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+			got, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.value, cfg.Value)
+		}
+	})
+
+	t.Run("date constants are compared at UTC midnight regardless of mapping format", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		const bound = "2026-12-24T00:00:00.000000000Z"
+		for _, format := range []string{"", "epoch_millis", "strict_date"} {
+			field := &interfaces.Property{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date, Attributes: map[string]any{"format": format}}
+			cond, err := filter_condition.NewFilterCondition(t.Context(), osConstCfg("day", "==", "2026-12-24"), map[string]*interfaces.Property{"day": field})
+			require.NoError(t, err)
+			dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{"range": map[string]any{"day": map[string]any{
+				"gte": bound, "lte": bound, "format": indexDateQueryFormat,
+			}}}, dsl, "mapping format %q", format)
 		}
 	})
 
@@ -503,7 +559,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					cfg := &interfaces.FilterCondCfg{Field: "created", Operation: op, Value: value}
 					cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"created": field})
 					require.NoError(t, err)
-					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 					require.NoError(t, err)
 					encoded, err := json.Marshal(dsl)
 					require.NoError(t, err)
@@ -522,7 +578,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		cfg := &interfaces.FilterCondCfg{Field: "created", Operation: ">", Value: "2026-10-19T00:00:00.123456789Z"}
 		cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"created": field})
 		require.NoError(t, err)
-		dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+		dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"range": map[string]any{"created": map[string]any{"gt": "2026-10-19T00:00:00.123456789Z", "format": "strict_date_optional_time_nanos"}}}, dsl)
 	})
@@ -550,17 +606,17 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					cfg := &interfaces.FilterCondCfg{Field: "value", Operation: op, Value: value}
 					cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{"value": field})
 					require.NoError(t, err)
-					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field})
+					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 					require.NoError(t, err)
 					encoded, err := json.Marshal(dsl)
 					require.NoError(t, err)
 					switch kind {
+					case interfaces.DataType_Date:
+						assert.Contains(t, string(encoded), "2026-10-19T00:00:00.000000000Z")
 					case interfaces.DataType_Datetime:
 						assert.Contains(t, string(encoded), "2026-10-18T16:00:00.000000000Z")
 					case interfaces.DataType_Time:
 						assert.Contains(t, string(encoded), "14:30:00.123")
-					default:
-						assert.Contains(t, string(encoded), literal)
 					}
 					if expected == nil {
 						expected = dsl
@@ -582,6 +638,15 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			Type: interfaces.DataType_Text, Attributes: map[string]any{"path": "physical.title"}}
 		schema := []*interfaces.Property{target, alias}
 		fields := map[string]*interfaces.Property{target.Name: target, alias.Name: alias}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
+			target.OriginalName: {
+				Type: "text",
+				SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "raw", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}},
+				},
+			},
+		}
 		for _, operation := range []string{
 			filter_condition.OperationEqual, filter_condition.OperationNotEqual,
 			filter_condition.OperationIn, filter_condition.OperationNotIn,
@@ -599,7 +664,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 					ValueFrom: interfaces.ValueFrom_Const, Value: value}
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 				require.NoError(t, err)
-				dsl, err := conn.ConvertFilterCondition(condition, schema)
+				dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 				require.NoError(t, err)
 				encoded, err := jsoncodec.Marshal(dsl)
 				require.NoError(t, err)
@@ -620,7 +685,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 						ValueFrom: interfaces.ValueFrom_Const, Value: value}
 					condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 					require.NoError(t, err)
-					dsl, err := conn.ConvertFilterCondition(condition, schema)
+					dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 					var limitErr *interfaces.KeywordLimitError
 					require.ErrorAs(t, err, &limitErr)
 					assert.Nil(t, dsl)
@@ -635,7 +700,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				ValueFrom: interfaces.ValueFrom_Field, Value: alias.Name}
 			condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 			require.NoError(t, err)
-			dsl, err := conn.ConvertFilterCondition(condition, schema)
+			dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"script": map[string]any{"script": map[string]any{
 				"source": "doc.containsKey(params.left) && doc.containsKey(params.right) && doc[params.left].size() > 0 && doc[params.right].size() > 0 && doc[params.left].value == doc[params.right].value",
@@ -648,17 +713,200 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 				ValueFrom: interfaces.ValueFrom_Const, Value: "hello"}
 			condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 			require.NoError(t, err)
-			dsl, err := conn.ConvertFilterCondition(condition, schema)
+			dsl, err := conn.ConvertFilterCondition(condition, schema, mapping)
 			require.ErrorContains(t, err, "no keyword feature")
 			assert.Nil(t, dsl)
 		})
+	})
+	t.Run("subfield aliases use the target keyword limit", func(t *testing.T) {
+		conn := &OpenSearchConnector{}
+		target := &interfaces.Property{
+			Name: "title", OriginalName: "physical.title", Type: interfaces.DataType_Text, OriginalType: "text",
+			Features: []interfaces.PropertyFeature{
+				{FeatureName: "exact", FeatureType: interfaces.PropertyFeatureType_Keyword},
+				{FeatureName: "short", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true, Config: map[string]any{"ignore_above": 8}},
+				{FeatureName: "physical.title.exact", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true, Config: map[string]any{"ignore_above": 256}},
+			},
+		}
+		alias := &interfaces.Property{
+			Name: "title_exact_alias", OriginalName: "physical.alias", OriginalType: "alias",
+			Type: interfaces.DataType_String, Attributes: map[string]any{"path": "physical.title.exact"},
+		}
+		schema := []*interfaces.Property{target, alias}
+		fields := map[string]*interfaces.Property{target.Name: target, alias.Name: alias}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
+			target.OriginalName: {
+				Type: "text",
+				SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "short", Type: "keyword", Attributes: map[string]any{"ignore_above": 8}},
+					{Name: "exact", Type: "keyword", Attributes: map[string]any{"ignore_above": 256}},
+				},
+			},
+		}
+		atLimit := strings.Repeat("😀", 128)
+		aboveLimit := atLimit + "x"
+		for _, tc := range []struct {
+			name      string
+			operation string
+			value     any
+			want      map[string]any
+		}{
+			{"equal at limit", filter_condition.OperationEqual, atLimit, map[string]any{"term": map[string]any{alias.OriginalName: atLimit}}},
+			{"equal above limit", filter_condition.OperationEqual, aboveLimit, nil},
+			{"in with value above limit", filter_condition.OperationIn, []any{"short", aboveLimit}, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := &interfaces.FilterCondCfg{
+					Field: alias.Name, Operation: tc.operation, ValueFrom: interfaces.ValueFrom_Const, Value: tc.value,
+				}
+				cond, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+				require.NoError(t, err)
+
+				dsl, err := conn.ConvertFilterCondition(cond, schema, mapping)
+
+				if tc.want != nil {
+					require.NoError(t, err)
+					assert.Equal(t, tc.want, dsl)
+					return
+				}
+				var limitErr *interfaces.KeywordLimitError
+				require.ErrorAs(t, err, &limitErr)
+				assert.Equal(t, alias.Name, limitErr.Field)
+				assert.Equal(t, 256, limitErr.Limit)
+				assert.Nil(t, dsl)
+			})
+		}
+		t.Run("missing alias mapping fails validation", func(t *testing.T) {
+			condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+				Field: alias.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "abc",
+			}, fields)
+			require.NoError(t, err)
+			dsl, err := conn.ConvertFilterCondition(condition, schema, nil)
+			require.ErrorContains(t, err, "missing stored source index alias mapping")
+			assert.Nil(t, dsl)
+		})
+		t.Run("uses the supplied mapping without modifying it", func(t *testing.T) {
+			mapping := map[string]interfaces.IndexFieldMeta{
+				alias.OriginalName: {Type: "alias", Attributes: alias.Attributes},
+				target.OriginalName: {
+					Type: "text",
+					SubFields: []interfaces.IndexSubFieldMeta{
+						{Name: "exact", Type: "keyword", Attributes: map[string]any{"ignore_above": 4}},
+					},
+				},
+			}
+			cond, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+				Field: alias.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "abcde",
+			}, fields)
+			require.NoError(t, err)
+
+			children := []interfaces.FilterCondition{cond}
+			for _, tc := range []struct {
+				name      string
+				condition interfaces.FilterCondition
+			}{
+				{"direct", cond},
+				{"and", &filter_condition.AndCond{SubConds: children}},
+				{"or", &filter_condition.OrCond{SubConds: children}},
+				{"knn", &filter_condition.KnnVectorCond{
+					Cfg:             &interfaces.FilterCondCfg{Value: []any{0.5}},
+					FilterFieldName: "embedding",
+					SubConds:        children,
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dsl, err := conn.ConvertFilterCondition(tc.condition, schema, mapping)
+					var limitErr *interfaces.KeywordLimitError
+					require.ErrorAs(t, err, &limitErr)
+					assert.Equal(t, alias.Name, limitErr.Field)
+					assert.Equal(t, 4, limitErr.Limit)
+					assert.Nil(t, dsl)
+					assert.NotContains(t, mapping, "physical.title.exact")
+				})
+			}
+		})
+	})
+	t.Run("native keyword fields use their own ignore_above", func(t *testing.T) {
+		limited := &interfaces.Property{
+			Name: "code", OriginalName: "physical.code", Type: interfaces.DataType_String, OriginalType: "keyword",
+			Attributes: map[string]any{"ignore_above": json.Number("4")},
+		}
+		alias := &interfaces.Property{
+			Name: "code_alias", OriginalName: "physical.alias", Type: interfaces.DataType_String, OriginalType: "alias",
+			Attributes: map[string]any{"path": limited.OriginalName},
+		}
+		zeroLimit := &interfaces.Property{
+			Name: "empty_code", OriginalName: "physical.empty_code", Type: interfaces.DataType_String, OriginalType: "keyword",
+			Attributes: map[string]any{"ignore_above": json.Number("0")},
+		}
+		zeroLimitAlias := &interfaces.Property{
+			Name: "empty_code_alias", OriginalName: "physical.empty_code_alias", Type: interfaces.DataType_String, OriginalType: "alias",
+			Attributes: map[string]any{"path": zeroLimit.OriginalName},
+		}
+		withChild := &interfaces.Property{
+			Name: "reference", OriginalName: "physical.reference", Type: interfaces.DataType_String, OriginalType: "keyword",
+			Features: []interfaces.PropertyFeature{
+				{FeatureName: "short", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true, Config: map[string]any{"ignore_above": 1}},
+			},
+		}
+		schema := []*interfaces.Property{limited, alias, zeroLimit, zeroLimitAlias, withChild}
+		fields := map[string]*interfaces.Property{
+			limited.Name:        limited,
+			alias.Name:          alias,
+			zeroLimit.Name:      zeroLimit,
+			zeroLimitAlias.Name: zeroLimitAlias,
+			withChild.Name:      withChild,
+		}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			alias.OriginalName:          {Type: "alias", Attributes: alias.Attributes},
+			limited.OriginalName:        {Type: "keyword", Attributes: limited.Attributes},
+			zeroLimitAlias.OriginalName: {Type: "alias", Attributes: zeroLimitAlias.Attributes},
+			zeroLimit.OriginalName:      {Type: "keyword", Attributes: zeroLimit.Attributes},
+		}
+		connector := &OpenSearchConnector{}
+		for _, tc := range []struct {
+			name      string
+			field     *interfaces.Property
+			value     string
+			wantLimit *int
+		}{
+			{name: "root at limit", field: limited, value: "😀😀"},
+			{name: "root above limit", field: limited, value: "😀😀x", wantLimit: new(4)},
+			{name: "alias above limit", field: alias, value: "😀😀x", wantLimit: new(4)},
+			{name: "root at zero limit", field: zeroLimit, value: ""},
+			{name: "root above zero limit", field: zeroLimit, value: "x", wantLimit: new(0)},
+			{name: "alias above zero limit", field: zeroLimitAlias, value: "x", wantLimit: new(0)},
+			{name: "longer than unrelated child limit", field: withChild, value: "long-value"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := &interfaces.FilterCondCfg{
+					Field: tc.field.Name, Operation: filter_condition.OperationEqual,
+					ValueFrom: interfaces.ValueFrom_Const, Value: tc.value,
+				}
+				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
+				require.NoError(t, err)
+
+				dsl, err := connector.ConvertFilterCondition(condition, schema, mapping)
+				if tc.wantLimit != nil {
+					var limitErr *interfaces.KeywordLimitError
+					require.ErrorAs(t, err, &limitErr)
+					assert.Equal(t, tc.field.Name, limitErr.Field)
+					assert.Equal(t, *tc.wantLimit, limitErr.Limit)
+					assert.Nil(t, dsl)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, map[string]any{"term": map[string]any{tc.field.OriginalName: tc.value}}, dsl)
+			})
+		}
 	})
 	conn := &OpenSearchConnector{}
 	schema := opensearchConditionSchema()
 	t.Run("rejects numeric boolean predicates", func(t *testing.T) {
 		for _, operation := range []string{filter_condition.OperationTrue, filter_condition.OperationFalse} {
 			condition := mustOSCondition(t, osConstCfg("age", operation, nil))
-			got, err := conn.ConvertFilterCondition(condition, schema)
+			got, err := conn.ConvertFilterCondition(condition, schema, nil)
 			require.ErrorContains(t, err, "requires BOOLEAN")
 			assert.Nil(t, got)
 		}
@@ -771,7 +1019,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cond := mustOSCondition(t, tt.cfg)
 
-			got, err := conn.ConvertFilterCondition(cond, schema)
+			got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
@@ -790,7 +1038,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			},
 		})
 
-		got, err := conn.ConvertFilterCondition(andCond, schema)
+		got, err := conn.ConvertFilterCondition(andCond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -810,7 +1058,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			},
 		})
 
-		got, err = conn.ConvertFilterCondition(orCond, schema)
+		got, err = conn.ConvertFilterCondition(orCond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -835,7 +1083,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			RemainCfg: map[string]any{"fields": []any{"name", "body"}},
 		})
 
-		got, err := conn.ConvertFilterCondition(matchCond, schema)
+		got, err := conn.ConvertFilterCondition(matchCond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -858,7 +1106,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			},
 		})
 
-		got, err = conn.ConvertFilterCondition(multiMatchCond, schema)
+		got, err = conn.ConvertFilterCondition(multiMatchCond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -885,7 +1133,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 		}
 		cond := mustOSCondition(t, cfg)
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -914,7 +1162,7 @@ func TestOpenSearchConnectorConvertFilterCondition(t *testing.T) {
 			RemainCfg: map[string]any{"k": 50},
 		}
 
-		got, err := conn.ConvertFilterCondition(mustOSCondition(t, cfg), schema)
+		got, err := conn.ConvertFilterCondition(mustOSCondition(t, cfg), schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -960,7 +1208,7 @@ func TestOpenSearchConnectorConvertFilterConditionNotEqual(t *testing.T) {
 					cfg := osConstCfg(tc.field.Name, operation, tc.value)
 					cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, map[string]*interfaces.Property{tc.field.Name: tc.field})
 					require.NoError(t, err)
-					got, err := conn.ConvertFilterCondition(cond, []*interfaces.Property{tc.field})
+					got, err := conn.ConvertFilterCondition(cond, []*interfaces.Property{tc.field}, nil)
 					require.NoError(t, err)
 					// NULL 和缺失字段都没有索引值，必须在同一个子条件内排除。
 					assert.Equal(t, map[string]any{"bool": map[string]any{
@@ -982,7 +1230,7 @@ func TestOpenSearchConnectorConvertFilterConditionNotEqual(t *testing.T) {
 			}},
 		}}
 		cond := mustOSCondition(t, cfg)
-		got, err := conn.ConvertFilterCondition(cond, opensearchConditionSchema())
+		got, err := conn.ConvertFilterCondition(cond, opensearchConditionSchema(), nil)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bool": map[string]any{"must": []map[string]any{
 			{"range": map[string]any{"age": map[string]any{"gte": 18}}},
@@ -1018,7 +1266,7 @@ func TestOpenSearchConnectorConvertFilterConditionNotIn(t *testing.T) {
 			cfg := osConstCfg(tc.field.Name, "not_in", tc.values)
 			condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, map[string]*interfaces.Property{tc.field.Name: tc.field})
 			require.NoError(t, err)
-			got, err := conn.ConvertFilterCondition(condition, []*interfaces.Property{tc.field})
+			got, err := conn.ConvertFilterCondition(condition, []*interfaces.Property{tc.field}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{"bool": map[string]any{
 				"filter":   map[string]any{"exists": map[string]any{"field": tc.exactField}},
@@ -1036,7 +1284,7 @@ func TestOpenSearchConnectorConvertFilterConditionNotIn(t *testing.T) {
 				osConstCfg("name", "null", nil),
 			}},
 		}}
-		got, err := conn.ConvertFilterCondition(mustOSCondition(t, cfg), opensearchConditionSchema())
+		got, err := conn.ConvertFilterCondition(mustOSCondition(t, cfg), opensearchConditionSchema(), nil)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bool": map[string]any{"must": []map[string]any{
 			{"range": map[string]any{"age": map[string]any{"gte": 18}}},
@@ -1071,7 +1319,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 			cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, fields)
 			require.NoError(t, err)
 
-			got, err := conn.ConvertFilterCondition(cond, schema)
+			got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 			require.NoError(t, err)
 			operator := "=="
@@ -1108,7 +1356,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, fields)
 		require.NoError(t, err)
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{
@@ -1128,7 +1376,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].FeatureName = ""
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.keyword": "hello"}}, got)
@@ -1144,7 +1392,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 			IsNative:    true,
 		}
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.raw": "hello"}}, got)
@@ -1156,7 +1404,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].FeatureName = "body"
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"term": map[string]any{"body.body": "hello"}}, got)
@@ -1172,7 +1420,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 				OriginalName: "body",
 				Type:         interfaces.DataType_Text,
 			},
-		})
+		}, nil)
 		require.Error(t, err)
 		assert.Nil(t, got)
 		assert.ErrorContains(t, err, "no keyword feature")
@@ -1186,7 +1434,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].Config = map[string]any{"ignore_above": 256}
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1209,7 +1457,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 			Config:      map[string]any{"ignore_above": 5},
 		})
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1226,7 +1474,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema[1].OriginalName = "physical.body"
 		schema[1].Features[0].Config = map[string]any{"ignore_above": 256}
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1245,7 +1493,7 @@ func TestOpenSearchConnectorConvertFilterConditionEqual(t *testing.T) {
 		schema := opensearchConditionSchema()
 		schema[1].Features[0].Config = map[string]any{"ignore_above": int32(1)}
 
-		got, err := conn.ConvertFilterCondition(cond, schema)
+		got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 		require.Error(t, err)
 		assert.Nil(t, got)
@@ -1281,7 +1529,7 @@ func TestOpenSearchConnectorConvertFilterConditionOrderedFieldComparison(t *test
 			cond, err := filter_condition.NewFilterCondition(context.Background(), cfg, fields)
 			require.NoError(t, err)
 
-			got, err := conn.ConvertFilterCondition(cond, schema)
+			got, err := conn.ConvertFilterCondition(cond, schema, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, map[string]any{
@@ -1302,7 +1550,7 @@ func TestOpenSearchConnectorConvertFilterConditionAnd(t *testing.T) {
 		conn := &OpenSearchConnector{}
 		schema := opensearchConditionSchema()
 
-		got, err := conn.ConvertFilterConditionAnd(&filter_condition.EqualCond{}, schema)
+		got, err := conn.convertFilterConditionAnd(&filter_condition.EqualCond{}, schema, nil)
 		require.Error(t, err)
 		assert.Nil(t, got)
 		assert.ErrorContains(t, err, "condition is not")
@@ -1460,7 +1708,7 @@ func TestValidateKeywordValues(t *testing.T) {
 		} {
 			t.Run(typ+"/"+tc.name, func(t *testing.T) {
 				schema := []*interfaces.Property{{Name: "status", OriginalName: "status", Type: typ, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, Config: map[string]any{"ignore_above": 256}}}}}
-				err := validateKeywordValues("status", "status", tc.value, schema)
+				err := validateKeywordValues("status", "status", "status", tc.value, schema, nil)
 				if !tc.rejected {
 					require.NoError(t, err)
 					return
@@ -1495,7 +1743,7 @@ func TestOpenSearchConnectorConvertFilterConditionUnsignedFieldComparison(t *tes
 				condition, err := filter_condition.NewFilterCondition(t.Context(), cfg,
 					map[string]*interfaces.Property{"left": schema[0], "right": schema[1]})
 				require.NoError(t, err)
-				dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema)
+				dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema, nil)
 				require.NoError(t, err)
 				script := dsl["script"].(map[string]any)["script"].(map[string]any)
 				assert.Equal(t, map[string]any{"left": "physical.left", "right": "physical.right"}, script["params"])
@@ -1525,7 +1773,7 @@ func TestOpenSearchConnectorConvertFilterConditionTemporalFieldComparison(t *tes
 						ValueFrom: interfaces.ValueFrom_Field, Value: "end"}
 					condition, err := filter_condition.NewFilterCondition(t.Context(), cfg, fields)
 					require.NoError(t, err)
-					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema)
+					dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(condition, schema, nil)
 					require.NoError(t, err)
 					script := dsl["script"].(map[string]any)["script"].(map[string]any)
 					assert.Equal(t, map[string]any{"left": "physical.start", "right": "physical.end"}, script["params"])
@@ -1617,15 +1865,14 @@ func TestIndexBeforeQuery(t *testing.T) {
 						require.NoError(t, err)
 						want, err := time.Parse(time.RFC3339Nano, cutoffs[unit])
 						require.NoError(t, err)
-						if typ == interfaces.DataType_Date {
-							switch zone {
-							case "Asia/Shanghai":
-								want = want.Add(8 * time.Hour)
-							case "America/New_York":
-								want = want.Add(-4 * time.Hour)
-							}
-						} else if zone == "America/New_York" && (unit == "month" || unit == "week") {
+						if zone == "America/New_York" && (unit == "month" || unit == "week") {
 							want = want.Add(time.Hour)
+						}
+						if typ == interfaces.DataType_Date {
+							location, err := time.LoadLocation(zone)
+							require.NoError(t, err)
+							year, month, day := want.In(location).Date()
+							want = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
 						}
 						assert.Equal(t, map[string]any{"range": map[string]any{"physical.at": map[string]any{
 							"lt": want.Format(common.RFC3339FixedNanosLayout), "format": "strict_date_optional_time_nanos",
@@ -1768,7 +2015,7 @@ func TestOpenSearchConnectorTextKeywordOperations(t *testing.T) {
 			}
 			cond, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{Field: "body", Operation: op, ValueFrom: interfaces.ValueFrom_Const, Value: value}, map[string]*interfaces.Property{"body": field})
 			require.NoError(t, err)
-			got, err := conn.ConvertFilterCondition(cond, []*interfaces.Property{field})
+			got, err := conn.ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.NoError(t, err)
 			switch op {
 			case "prefix":
@@ -1783,7 +2030,7 @@ func TestOpenSearchConnectorTextKeywordOperations(t *testing.T) {
 				assert.Equal(t, map[string]any{"bool": map[string]any{"must_not": []map[string]any{{"term": map[string]any{"physical.body.raw": "hello"}}, {"term": map[string]any{"physical.body.raw": "world"}}}}}, got)
 			}
 			field.Features = nil
-			got, err = conn.ConvertFilterCondition(cond, []*interfaces.Property{field})
+			got, err = conn.ConvertFilterCondition(cond, []*interfaces.Property{field}, nil)
 			require.Error(t, err)
 			assert.Nil(t, got)
 			assert.Contains(t, err.Error(), "no keyword feature")
@@ -1800,7 +2047,7 @@ func TestOpenSearchConnectorConvertFilterConditionMixedTemporalFields(t *testing
 						schema := []*interfaces.Property{{Name: "left", OriginalName: "physical.left", Type: types[0]}, {Name: "right", OriginalName: "physical.right", Type: types[1]}}
 						cond, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{Field: "left", Operation: op, ValueFrom: interfaces.ValueFrom_Field, Value: "right"}, map[string]*interfaces.Property{"left": schema[0], "right": schema[1]})
 						require.NoError(t, err)
-						dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, schema)
+						dsl, err := (&OpenSearchConnector{}).ConvertFilterCondition(cond, schema, nil)
 						var buildErr *interfaces.ConditionBuildError
 						require.ErrorAs(t, err, &buildErr)
 						assert.Nil(t, dsl)

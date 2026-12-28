@@ -103,6 +103,12 @@ paths:
                     items:
                       type: object
                       additionalProperties: true
+                  effective_permissions:
+                    description: Effective access level of the caller for each property, keyed by property name. Absent when there is nothing to report.
+                    type: object
+                    additionalProperties:
+                      type: string
+                      enum: [none, schema, masked, full]
         '403': { description: "Caller permission is denied, or the managed proxy lacks resource permission (`OntologyQuery.Proxy.PermissionDenied`)." }
         '404': { description: The published object type or proxy mapping does not exist (`OntologyQuery.Proxy.MappingNotFound` for the latter). }
         '503': { description: "Proxy binding is invalid, disabled, pending, failed, or unavailable; see the stable `OntologyQuery.Proxy.*` error code." }
@@ -2286,9 +2292,6 @@ components:
         id:
           description: 数据来源ID
           type: string
-        name:
-          description: 名称。查看详情时返回。
-          type: string
     CypherProperty:
       description: |
         Cypher 逻辑属性在对象数据中的取值，仅在 include_logic_params=true 时返回：不是计算结果，而是计算所需的参数。
@@ -2395,6 +2398,34 @@ components:
           enum:
           - object_type
           type: string
+        status:
+          description: 对象类的索引信息。没有时省略。
+          type: object
+          properties:
+            incremental_key:
+              description: 增量同步使用的属性名
+              type: string
+            incremental_value:
+              description: 最近一次增量同步到达的位置
+              type: string
+            index:
+              description: 关联的索引名
+              type: string
+            index_available:
+              description: 旧版索引标志，不代表资源索引当前是否可用。
+              type: boolean
+            doc_count:
+              description: 索引中的文档数
+              type: integer
+              format: int64
+            storage_size:
+              description: 索引占用的存储字节数
+              type: integer
+              format: int64
+            update_time:
+              description: 索引信息的更新时间
+              type: integer
+              format: int64
     DataProperty:
       description: 数据属性
       required:
@@ -2420,6 +2451,13 @@ components:
         mapped_field:
           $ref: '#/components/schemas/ViewField'
           description: 属性映射到数据来源中的字段名
+        mask_rule:
+          $ref: '../bkn/object-type.yaml#/components/schemas/MaskRule'
+        condition_operations:
+          description: 该属性支持的过滤操作符。没有时省略。
+          type: array
+          items:
+            type: string
     ViewField:
       description: 视图字段信息
       required:
@@ -2514,6 +2552,17 @@ components:
           type: string
         value:
           description: 参数值。value_from=property 时为对象类的数据属性名称；value_from=const 时为常量值（任意 JSON 类型）；value_from=input 时不设置此字段
+        operation:
+          description: 随参数保存的操作符，Cypher 语句不使用。
+          type: string
+        comment:
+          description: 参数说明
+          type: string
+        required:
+          description: 随定义保存的标记，为 false 时省略。不论取值，没有默认值的 input 参数都必须传值。
+          type: boolean
+        default:
+          description: value_from 为 input 且调用方未传值时使用的默认值。
     PageTurnQueryWithCursor:
       description: 使用上一页返回的不透明游标继续分页查询，并沿用首屏的查询参数。
       required:
@@ -2864,6 +2913,17 @@ components:
           format: int64
         effective_permissions:
           $ref: '#/components/schemas/EffectivePermissions'
+        total_count:
+          description: 符合条件的对象总数。未取得总数时省略。
+          type: integer
+          format: int64
+        query_source:
+          description: Vega 实际查询来源；未执行资源查询时省略。
+          type: string
+          enum: [local_index, source]
+        row_filter_applied:
+          description: 行过滤策略缩小了本次查询范围时为 true，结果可能不完整；否则省略。
+          type: boolean
     ObjectInfo:
       description: 对象信息
       type: object

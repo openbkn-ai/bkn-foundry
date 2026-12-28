@@ -13,7 +13,7 @@ import "context"
 //go:generate mockgen -source ../interfaces/dataset_service.go -destination ../interfaces/mock/mock_dataset_service.go
 type DatasetService interface {
 	Create(ctx context.Context, res *Resource) error
-	Update(ctx context.Context, res *Resource) error
+	Update(ctx context.Context, res *Resource, previousSchema []*Property) error
 	Delete(ctx context.Context, res *Resource) error
 
 	ListDocuments(ctx context.Context, res *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)

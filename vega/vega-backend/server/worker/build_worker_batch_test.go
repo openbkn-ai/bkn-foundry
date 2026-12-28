@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,10 +21,12 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/build_task"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
@@ -47,15 +50,26 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
-		for _, kind := range []string{interfaces.DataType_Datetime, interfaces.DataType_Date, interfaces.DataType_Time} {
-			t.Run(kind, func(t *testing.T) {
-				field := &interfaces.Property{Name: "cursor", Type: kind, OriginalType: "timestamp without time zone"}
-				native := time.Date(2026, 10, 19, 14, 30, 0, 123456789, time.UTC)
-				original, err := buildBatchCursorFilter([]string{"cursor"}, []interfaces.KeyValue{{Key: "cursor", Value: native}})
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
+		instant := time.Date(2026, 10, 19, 14, 30, 0, 123456789, location)
+		for _, tc := range []struct {
+			kind  string
+			value any
+		}{
+			{interfaces.DataType_Date, "2026-10-19"},
+			{interfaces.DataType_Datetime, instant},
+			{interfaces.DataType_Timestamp, instant},
+			{interfaces.DataType_Time, "14:30:00.123456789"},
+		} {
+			t.Run(tc.kind, func(t *testing.T) {
+				field := &interfaces.Property{Name: "cursor", Type: tc.kind, OriginalType: "timestamp without time zone"}
+				keys := []interfaces.KeyValue{{Key: "cursor", Value: tc.value}}
+				original, err := buildBatchCursorFilter([]string{"cursor"}, keys)
 				require.NoError(t, err)
 				before, err := filter_condition.NewFilterCondition(context.Background(), original, map[string]*interfaces.Property{"cursor": field})
 				require.NoError(t, err)
-				mark, err := sync_checkpoint.EncodeBatch([]interfaces.KeyValue{{Key: "cursor", Value: native}})
+				mark, err := sync_checkpoint.EncodeBatch(keys)
 				require.NoError(t, err)
 				restored, err := sync_checkpoint.DecodeBatch(mark)
 				require.NoError(t, err)
@@ -67,7 +81,7 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 				beforeValue := before.(*filter_condition.OrCond).SubConds[0].(*filter_condition.AndCond).SubConds[0].(*filter_condition.GtCond).Value
 				afterValue := after.(*filter_condition.OrCond).SubConds[0].(*filter_condition.AndCond).SubConds[0].(*filter_condition.GtCond).Value
 				assert.Equal(t, beforeValue, afterValue)
-				assert.Equal(t, native, original.SubConds[0].SubConds[0].Value)
+				assert.Equal(t, tc.value, original.SubConds[0].SubConds[0].Value)
 			})
 		}
 	})
@@ -76,14 +90,16 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
 			return
 		}
+		location, err := common.ServerLocation()
+		require.NoError(t, err)
 		connector := &postgresql.PostgresqlConnector{}
 		for _, tc := range []struct {
 			kind, nativeType, sqlType, want string
-			cursor                          time.Time
+			cursor                          any
 		}{
-			{interfaces.DataType_Date, "date", "DATE", "2026-08-13", time.Date(2026, 8, 13, 0, 0, 0, 0, time.UTC)},
-			{interfaces.DataType_Timestamp, "timestamp without time zone", "TIMESTAMP", "2026-08-13T09:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, time.UTC)},
-			{interfaces.DataType_Timestamp, "timestamp with time zone", "TIMESTAMP", "2026-08-13T17:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, time.UTC)},
+			{interfaces.DataType_Date, "date", "DATE", "2026-08-13", "2026-08-13"},
+			{interfaces.DataType_Timestamp, "timestamp without time zone", "TIMESTAMP", "2026-08-13T09:00:00.123456+08:00", time.Date(2026, 8, 13, 9, 0, 0, 123456000, location)},
+			{interfaces.DataType_Timestamp, "timestamp with time zone", "", "2026-08-13T17:00:00.123456+08:00", time.Date(2026, 8, 13, 17, 0, 0, 123456000, location)},
 		} {
 			t.Run(tc.nativeType, func(t *testing.T) {
 				fields := []*interfaces.Property{
@@ -99,14 +115,19 @@ func TestBuildBatchCursorFilter(t *testing.T) {
 				require.NoError(t, sync_checkpoint.ValidateCursor(checkpoint, keys, fields))
 				for _, cursor := range [][]interfaces.KeyValue{values, checkpoint.Cursor} {
 					original := cursor[0].Value
-					params, err := buildBatchReadParams(t.Context(), connector, buildKeyFilterSchema(fields, keys), 20, false, nil, nil, keys, cursor)
+					params, err := buildBatchReadParams(t.Context(), buildKeyFilterSchema(fields, keys), 20, false, nil, nil, keys, cursor)
 					require.NoError(t, err)
 					filter, err := connector.ConvertFilterCondition(params.ActualFilterCond, fields, nil)
 					require.NoError(t, err)
 					sql, args, err := postgresql.ToSql(sb.Select(&sb.Column{Name: "id"}).Where(filter))
 					require.NoError(t, err)
-					assert.Contains(t, sql, `"cursor" > CAST($1 AS `+tc.sqlType+`)`)
-					assert.Contains(t, sql, `"cursor" = CAST($2 AS `+tc.sqlType+`)`)
+					after, equal := "$1", "$2"
+					if tc.sqlType != "" {
+						after = "CAST($1 AS " + tc.sqlType + ")"
+						equal = "CAST($2 AS " + tc.sqlType + ")"
+					}
+					assert.Contains(t, sql, `"cursor" > `+after)
+					assert.Contains(t, sql, `"cursor" = `+equal)
 					require.Len(t, args, 3)
 					for _, arg := range args[:2] {
 						if value, ok := arg.(time.Time); ok {
@@ -364,8 +385,12 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 			if test.connector == "oracle" {
 				resource = decimalWorkerTestResource("number", 0)
 				resource.SchemaDefinition = append(resource.SchemaDefinition,
-					&interfaces.Property{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "number(18,-2)"},
-					&interfaces.Property{Name: "tax", Type: interfaces.DataType_Decimal, OriginalType: "number(12,2)"},
+					&interfaces.Property{Name: "amount", OriginalName: "AMOUNT", Type: interfaces.DataType_Decimal, OriginalType: "number(18,-2)"},
+					&interfaces.Property{Name: "tax", OriginalName: "TAX", Type: interfaces.DataType_Decimal, OriginalType: "number(12,2)"},
+				)
+				resource.SourceMetadata["columns"] = append(resource.SourceMetadata["columns"].([]interfaces.TableColumnMeta),
+					interfaces.TableColumnMeta{Name: "AMOUNT", NumPrecision: 18, NumScale: -2},
+					interfaces.TableColumnMeta{Name: "TAX", NumPrecision: 12, NumScale: 2},
 				)
 			}
 			sourceRow := func(id int64) map[string]any {
@@ -543,10 +568,14 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		cf := vmock.NewMockConnectorFactory(ctrl)
 		mfs := vmock.NewMockModelFactoryService(ctrl)
 		worker := &batchBuildWorker{lim: lim, cf: cf, mfs: mfs}
-		resource := &interfaces.Resource{LocalIndexName: "index", SourceMetadata: map[string]any{"columns": "invalid metadata"}, SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+		resource := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryTable, LocalIndexName: "index",
+			SourceMetadata:   map[string]any{"columns": "invalid metadata"},
+			SchemaDefinition: []*interfaces.Property{{Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}},
+		}
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeFull, SyncedCount: 17}
 		err := worker.executeBuild(context.Background(), &interfaces.Catalog{ConnectorType: "mysql"}, resource, task)
-		require.Error(t, err)
+		require.ErrorContains(t, err, "invalid stored source column metadata")
 		assert.Equal(t, "index", resource.LocalIndexName)
 		assert.Empty(t, task.SyncedMark)
 		assert.EqualValues(t, 17, task.SyncedCount)
@@ -557,7 +586,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		bts := vmock.NewMockBuildTaskService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
-		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(38,0)"}}}
+		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 38, "scale": 0}}}}
 		mark := `{"mode":"batch","cursor":[{"key":"id","value":8000}]}`
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeFull, SyncedMark: mark, SyncedCount: 8000,
 			IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"}}}}
@@ -640,7 +669,7 @@ func TestBatchBuildWorkerExecuteBuild(t *testing.T) {
 		lim := vmock.NewMockLocalIndexManager(ctrl)
 		bts := vmock.NewMockBuildTaskService(ctrl)
 		cf := vmock.NewMockConnectorFactory(ctrl)
-		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, OriginalType: "decimal(12,2)"}}}
+		resource := &interfaces.Resource{LocalIndexName: "index", SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}, {Name: "amount", Type: interfaces.DataType_Decimal, Attributes: map[string]any{"precision": 12, "scale": 2}}}}
 		mark := `{"mode":"batch","cursor":[{"key":"id","value":8000}]}`
 		task := &interfaces.BuildTask{ID: "task", IndexName: "index", ExecuteType: interfaces.BuildTaskExecuteTypeIncremental, SyncedMark: mark, SyncedCount: 8000,
 			IndexConfig: &interfaces.BuildTaskIndexConfig{IndexConfigContract: interfaces.IndexConfigContract{PrimaryKeyFields: []string{"id"}, IncrementalFields: []string{"id"}}}}
@@ -1234,72 +1263,70 @@ func TestBatchBuildWorkerReconcileKeys(t *testing.T) {
 	}
 }
 
-func TestPrepareKeyIndexChanges(t *testing.T) {
-	t.Run("matches date keys across request and source spellings", func(t *testing.T) {
-		resource := workerTestResource()
-		resource.SchemaDefinition = []*interfaces.Property{
-			{Name: "trade_day", Type: interfaces.DataType_Date},
-			{Name: "close", Type: interfaces.DataType_String},
-		}
-		resource.IndexConfig.PrimaryKeyFields = []string{"trade_day"}
-		resource.IndexConfig.IncrementalFields = nil
-		keys := []map[string]any{
-			{"trade_day": "2024-01-01"},
-			// ValidateKeys turns an RFC3339 request into a time value.
-			{"trade_day": time.Date(2024, 1, 2, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))},
-		}
-		fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
-		params, requested, err := buildKeyReadParams(t.Context(), resource, keys, fieldMap)
-		require.NoError(t, err)
-		require.Len(t, params.FilterCondCfg.SubConds, 2)
-		assert.Equal(t, "2024-01-01", params.FilterCondCfg.SubConds[0].Value)
-		assert.Equal(t, "2024-01-02", params.FilterCondCfg.SubConds[1].Value)
-
-		source := time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("server", -5*3600))
-		documents, missing, err := prepareKeyIndexChanges(resource, requested, []map[string]any{{"trade_day": source, "close": "10.5"}}, nil)
-		require.NoError(t, err)
-
-		foundID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-01"}})
-		require.NoError(t, err)
-		missingID, err := generateDocumentID([]interfaces.KeyValue{{Key: "trade_day", Value: "2024-01-02"}})
-		require.NoError(t, err)
-		assert.Equal(t, map[string]map[string]any{foundID: {"trade_day": "2024-01-01", "close": "10.5"}}, documents)
-		assert.Equal(t, []string{missingID}, missing)
+func TestTemporalBuildKeysMatchSourceRowsAndCheckpoint(t *testing.T) {
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
+	loc, err := common.ServerLocation()
+	require.NoError(t, err)
+	first := time.Date(2026, 8, 13, 9, 0, 0, 123456000, loc)
+	second := first.Add(time.Microsecond)
+	const day = "2026-08-13"
+	primary := []string{"day", "created_at"}
+	resource := &interfaces.Resource{
+		Category: interfaces.ResourceCategoryTable,
+		SchemaDefinition: []*interfaces.Property{
+			{Name: "day", OriginalName: "day", OriginalType: "date", Type: interfaces.DataType_Date},
+			{Name: "created_at", OriginalName: "created_at", OriginalType: "timestamp without time zone", Type: interfaces.DataType_Timestamp},
+		},
+		IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: primary},
+	}
+	requested, err := build_task.ValidateKeys(resource, []map[string]any{
+		{"day": day, "created_at": "2026-08-13 09:00:00.123456"},
+		{"day": day, "created_at": "2026-08-13T01:00:00.123456Z"},
+		{"day": day, "created_at": "2026-08-13T09:00:00.123457+08:00"},
 	})
+	require.NoError(t, err)
+	require.Len(t, requested, 2)
+	payload, err := jsoncodec.Marshal(requested)
+	require.NoError(t, err)
+	var restored []map[string]any
+	require.NoError(t, jsoncodec.Unmarshal(payload, &restored))
+	requested, err = build_task.ValidateKeys(resource, restored)
+	require.NoError(t, err)
+	fields := buildKeyFilterSchema(resource.SchemaDefinition, primary)
+	params, ids, err := buildKeyReadParams(t.Context(), resource, requested, fields)
+	require.NoError(t, err)
+	require.NotNil(t, params.ActualFilterCond)
 
-	t.Run("matches zone-less datetime keys and stores the source reading", func(t *testing.T) {
-		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
-			return
-		}
-		resource := workerTestResource()
-		resource.SchemaDefinition = []*interfaces.Property{
-			{Name: "booked_at", OriginalType: "timestamp", Type: interfaces.DataType_Timestamp},
-			{Name: "close", Type: interfaces.DataType_String},
-		}
-		resource.IndexConfig.PrimaryKeyFields = []string{"booked_at"}
-		resource.IndexConfig.IncrementalFields = nil
-		// ValidateKeys writes datetime requests as server-zone wall clocks.
-		keys := []map[string]any{{"booked_at": "2024-01-02 03:04:05.12"}, {"booked_at": "2024-01-02 03:04:06"}}
-		fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, resource.IndexConfig.PrimaryKeyFields)
-		params, requested, err := buildKeyReadParams(t.Context(), resource, keys, fieldMap)
+	sourceIDs := make([]string, 0, 2)
+	marks := make([]string, 0, 2)
+	for _, value := range []time.Time{first, second} {
+		row := map[string]any{"day": day, "created_at": common.MillisTime{Time: value}}
+		tuple, err := extractKeyValues(primary, row)
 		require.NoError(t, err)
-		require.Len(t, params.FilterCondCfg.SubConds, 2)
-		assert.Equal(t, "2024-01-02 03:04:05.12", params.FilterCondCfg.SubConds[0].Value)
+		id, err := generateDocumentID(tuple)
+		require.NoError(t, err)
+		assert.Contains(t, ids, id)
+		sourceIDs = append(sourceIDs, id)
+		mark, err := sync_checkpoint.EncodeBatch(tuple)
+		require.NoError(t, err)
+		marks = append(marks, mark)
+		checkpoint, err := sync_checkpoint.DecodeBatch(mark)
+		require.NoError(t, err)
+		require.NoError(t, sync_checkpoint.ValidateCursor(checkpoint, primary, resource.SchemaDefinition))
+		resume, err := buildBatchReadParams(t.Context(), fields, 10, false, nil, nil, primary, checkpoint.Cursor)
+		require.NoError(t, err)
+		assert.Equal(t, value, resume.FilterCondCfg.SubConds[1].SubConds[1].Value)
+	}
+	assert.NotEqual(t, sourceIDs[0], sourceIDs[1])
+	assert.NotEqual(t, marks[0], marks[1])
 
-		// PostgreSQL returns timestamp without time zone as a wall clock carried in UTC.
-		source := time.Date(2024, 1, 2, 3, 4, 5, 120000000, time.UTC)
-		wallClock := func(nativeType string) bool { return nativeType == "timestamp" }
-		documents, missing, err := prepareKeyIndexChanges(resource, requested,
-			[]map[string]any{{"booked_at": source, "close": "10.5"}}, wallClock)
-		require.NoError(t, err)
-
-		foundID, err := generateDocumentID([]interfaces.KeyValue{{Key: "booked_at", Value: "2024-01-02 03:04:05.12"}})
-		require.NoError(t, err)
-		missingID, err := generateDocumentID([]interfaces.KeyValue{{Key: "booked_at", Value: "2024-01-02 03:04:06"}})
-		require.NoError(t, err)
-		assert.Equal(t, map[string]map[string]any{foundID: {"booked_at": "2024-01-02T03:04:05.12+08:00", "close": "10.5"}}, documents)
-		assert.Equal(t, []string{missingID}, missing)
-	})
+	row := map[string]any{"day": day, "created_at": common.MillisTime{Time: first}}
+	documents, missing, err := prepareKeyIndexChanges(resource, ids, []map[string]any{row})
+	require.NoError(t, err)
+	assert.Contains(t, documents, sourceIDs[0])
+	assert.Equal(t, []string{sourceIDs[1]}, missing)
 }
 
 func TestBatchBuildWorkerKeysFailsWithoutTableReadSession(t *testing.T) {
@@ -1405,8 +1432,20 @@ func decimalWorkerTestResource(nativeType string, scale int) *interfaces.Resourc
 
 func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDecimalType string, scale int, initialID, step int64) {
 	t.Helper()
+	if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+		return
+	}
 	const initialTimestamp = "2026-10-19T14:30:00Z"
-	const sourceTimestamp = "2026-10-19T14:31:00Z"
+	const sourceTimestamp = "2026-10-19T14:31:00.123456789Z"
+	initialTime, err := time.Parse(time.RFC3339Nano, initialTimestamp)
+	require.NoError(t, err)
+	initialTime, err = common.TimeInServerLocation(initialTime)
+	require.NoError(t, err)
+	sourceTime, err := time.Parse(time.RFC3339Nano, sourceTimestamp)
+	require.NoError(t, err)
+	localTime, err := common.TimeInServerLocation(sourceTime)
+	require.NoError(t, err)
+	sourceValue := common.MillisTime{Time: localTime}
 	ctrl := gomock.NewController(t)
 	lim := vmock.NewMockLocalIndexManager(ctrl)
 	bts := vmock.NewMockBuildTaskService(ctrl)
@@ -1461,7 +1500,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 				sourceID = []byte(text)
 			}
 		}
-		sourceRows[i] = map[string]any{"id": sourceID, "ingested_at": sourceTimestamp}
+		sourceRows[i] = map[string]any{"id": sourceID, "ingested_at": sourceValue}
 	}
 	queryCount := 0
 	connector.EXPECT().ExecuteQuery(gomock.Any(), resource, gomock.Any()).Times(2).DoAndReturn(
@@ -1486,12 +1525,19 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 				cursorID += 1000 * step
 			}
 			assert.Equal(t, cursorID, idCondition.Value)
-			cursorTime := params.FilterCondCfg.SubConds[0].SubConds[0].Value.(string)
+			wantTime := initialTime
+			if queryCount == 2 {
+				wantTime = sourceValue.Time
+			}
+			cursorTime, ok := params.FilterCondCfg.SubConds[0].SubConds[0].Value.(time.Time)
+			require.True(t, ok)
+			assert.Equal(t, wantTime, cursorTime)
+			assert.Equal(t, wantTime, params.FilterCondCfg.SubConds[1].SubConds[0].Value)
 			entries := make([]map[string]any, 0, params.Paging.Limit)
 			for i, row := range sourceRows {
-				rowTime := row["ingested_at"].(string)
+				rowTime := row["ingested_at"].(common.MillisTime).Time
 				rowID := initialID + (int64(i)+1)*step
-				if rowTime > cursorTime || rowTime == cursorTime && rowID > cursorID {
+				if rowTime.After(cursorTime) || rowTime.Equal(cursorTime) && rowID > cursorID {
 					entries = append(entries, row)
 					if len(entries) == params.Paging.Limit {
 						break
@@ -1516,6 +1562,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	lim.EXPECT().IndexDocuments(gomock.Any(), "current-index", gomock.Any()).Times(2).DoAndReturn(
 		func(ctx context.Context, indexName string, documents []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 			batchSizes = append(batchSizes, len(documents))
+			assert.Equal(t, sourceTime.UTC().Format(time.RFC3339Nano), documents[0].Document["ingested_at"])
 			if nativeDecimalType != "" {
 				for _, document := range documents {
 					id, ok := document.Document["id"].(int64)
@@ -1560,7 +1607,7 @@ func testBatchBuildWorkerIncrementalPages(t *testing.T, connectorType, nativeDec
 	require.NotNil(t, finalProgress.SyncedCount)
 	assert.EqualValues(t, 1500, *finalProgress.SyncedCount)
 	require.NotNil(t, finalProgress.SyncedMark)
-	assert.Equal(t, fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":%q},{"key":"id","value":%d}]}`, sourceTimestamp, initialID+1500*step), *finalProgress.SyncedMark)
+	assert.Equal(t, fmt.Sprintf(`{"mode":"batch","cursor":[{"key":"ingested_at","value":%q},{"key":"id","value":%d}]}`, "2026-10-19T22:31:00.123456789+08:00", initialID+1500*step), *finalProgress.SyncedMark)
 	require.NoError(t, mockDB.ExpectationsWereMet())
 }
 
@@ -1979,6 +2026,9 @@ func testFullResourceBuild(t *testing.T) {
 		{"unpaged API", "single", "", true},
 		{"query view", "query", "", true},
 		{"composite view", "composite", "", true},
+		{"time key API duplicate", "api", "duplicate primary key", false},
+		{"time key query duplicate", "query", "duplicate primary key", false},
+		{"time key composite preserves microseconds", "composite", "", true},
 		{"empty view", "empty", "", true},
 		{"duplicate across pages", "api", "duplicate primary key", false},
 		{"decimal notation for integer key", "api", "is not a valid integer", false},
@@ -1996,6 +2046,10 @@ func testFullResourceBuild(t *testing.T) {
 		{"definition changed", "query", "definition has changed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			temporal := strings.HasPrefix(tc.name, "time key ")
+			if temporal && !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+				return
+			}
 			ctrl := gomock.NewController(t)
 			lim, bts := vmock.NewMockLocalIndexManager(ctrl), vmock.NewMockBuildTaskService(ctrl)
 			rs, rds := vmock.NewMockResourceService(ctrl), vmock.NewMockResourceDataService(ctrl)
@@ -2005,6 +2059,9 @@ func testFullResourceBuild(t *testing.T) {
 			r.Enabled = true
 			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "line"}}
 			r.SchemaDefinition = append(r.SchemaDefinition, &interfaces.Property{Name: "line", Type: interfaces.DataType_String})
+			if temporal {
+				r.SchemaDefinition[0].Type = interfaces.DataType_Timestamp
+			}
 			if tc.name == "exponent notation for unsigned integer key" || tc.name == "unsigned integer key at max value" {
 				r.SchemaDefinition[0].Type = interfaces.DataType_UnsignedInteger
 			}
@@ -2094,6 +2151,20 @@ func testFullResourceBuild(t *testing.T) {
 				page.TotalCount = new(int64(0))
 				page.Entries = nil
 			}
+			if temporal {
+				second["line"] = first["line"]
+				secondTime := "2026-08-13T01:00:00.123456Z"
+				if tc.publish {
+					secondTime = "2026-08-13T01:00:00.123457Z"
+				}
+				rows := []map[string]any{first, second}
+				for i, value := range []string{"2026-08-13T09:00:00.123456+08:00", secondTime} {
+					parsed, recognized, err := common.ParseCalendarValue(value)
+					require.NoError(t, err)
+					require.True(t, recognized)
+					rows[i]["id"] = common.MillisTime{Time: parsed.Time}
+				}
+			}
 			var cursor string
 			if tc.kind != "single" && tc.kind != "empty" {
 				cursor = "next"
@@ -2144,10 +2215,15 @@ func testFullResourceBuild(t *testing.T) {
 				rds.EXPECT().QueryWithPaging(gomock.Any(), r, &interfaces.ResourceDataQueryParams{Paging: interfaces.PagingRequest{Cursor: cursor}}).Return(last, readErr)
 			}
 			var indexed []string
+			var indexedIDs []string
 			if tc.kind != "empty" {
 				lim.EXPECT().IndexDocuments(gomock.Any(), task.IndexName, gomock.Any()).DoAndReturn(func(ctx context.Context, name string, docs []interfaces.DocumentWrite) ([]interfaces.DocumentWriteResult, error) {
 					for _, doc := range docs {
 						indexed = append(indexed, doc.Document["line"].(string))
+						if temporal {
+							indexedIDs = append(indexedIDs, doc.ID)
+							assert.Contains(t, []any{"2026-08-13T01:00:00.123456Z", "2026-08-13T01:00:00.123457Z"}, doc.Document["id"])
+						}
 						if tc.name == "unsigned integer key at max value" {
 							assert.Equal(t, uint64(math.MaxUint64), doc.Document["id"])
 						}
@@ -2186,7 +2262,11 @@ func testFullResourceBuild(t *testing.T) {
 			if tc.publish {
 				assert.Equal(t, task.IndexName, r.LocalIndexName)
 				assert.Empty(t, r.SyncMark)
-				if tc.kind != "empty" {
+				if temporal {
+					assert.Equal(t, []string{"a", "a"}, indexed)
+					require.Len(t, indexedIDs, 2)
+					assert.NotEqual(t, indexedIDs[0], indexedIDs[1])
+				} else if tc.kind != "empty" {
 					assert.ElementsMatch(t, []string{"a", "b"}, indexed)
 				}
 				assert.EqualValues(t, len(indexed), total)
@@ -2203,15 +2283,47 @@ func testFullResourceBuild(t *testing.T) {
 	}
 }
 
+func TestPrepareKeyIndexChanges(t *testing.T) {
+	resource := workerTestResource()
+	resource.IndexConfig.PrimaryKeyFields = []string{"id"}
+	resource.SchemaDefinition = []*interfaces.Property{
+		{Name: "id", Type: interfaces.DataType_Integer},
+		{Name: "occurred", Type: interfaces.DataType_Timestamp},
+	}
+	first := time.Date(2026, time.January, 2, 3, 4, 5, 123_100_000, time.UTC)
+	second := first.Add(100 * time.Microsecond)
+	firstID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: int64(1)}})
+	require.NoError(t, err)
+	secondID, err := generateDocumentID([]interfaces.KeyValue{{Key: "id", Value: int64(2)}})
+	require.NoError(t, err)
+	require.NotEqual(t, firstID, secondID)
+	rows := []map[string]any{{"id": int64(1), "occurred": first}, {"id": int64(2), "occurred": second}}
+
+	documents, missing, err := prepareKeyIndexChanges(resource, map[string]struct{}{firstID: {}, secondID: {}}, rows)
+
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, map[string]map[string]any{
+		firstID:  {"id": int64(1), "occurred": common.MillisTime{Time: first}},
+		secondID: {"id": int64(2), "occurred": common.MillisTime{Time: second}},
+	}, documents)
+	for _, document := range documents {
+		encoded, err := jsoncodec.Marshal(document["occurred"])
+		require.NoError(t, err)
+		assert.Equal(t, `"2026-01-02T03:04:05.123Z"`, string(encoded))
+	}
+	assert.Equal(t, []map[string]any{{"id": int64(1), "occurred": first}, {"id": int64(2), "occurred": second}}, rows)
+}
+
 func TestNormalizeBatchBuildDocument(t *testing.T) {
 	schema := []*interfaces.Property{{Name: "json", Type: interfaces.DataType_Json}, {Name: "day", Type: interfaces.DataType_Date}}
 	resource := &interfaces.Resource{Category: interfaces.ResourceCategoryAPI, SchemaDefinition: schema}
 	doc := map[string]any{"json": "null", "day": "2026-01-01T02:00:00Z"}
-	require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
 	assert.Equal(t, "null", doc["json"])
 	assert.Equal(t, "2026-01-01", doc["day"])
 	resource.Category = interfaces.ResourceCategoryLogicalView
-	require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
+	require.NoError(t, normalizeBatchBuildDocument(doc, resource))
 	assert.Nil(t, doc["json"])
 
 	t.Run("API datetime values use the source instant for the index", func(t *testing.T) {
@@ -2223,24 +2335,48 @@ func TestNormalizeBatchBuildDocument(t *testing.T) {
 			SchemaDefinition: []*interfaces.Property{
 				{Name: "created_at", Type: interfaces.DataType_Datetime},
 				{Name: "updated_at", Type: interfaces.DataType_Timestamp},
+				{Name: "typed_timestamp", Type: interfaces.DataType_Timestamp},
 				{Name: "epoch_text", Type: interfaces.DataType_Datetime},
-				{Name: "epoch_max", Type: interfaces.DataType_Timestamp},
-				{Name: "epoch_max_text", Type: interfaces.DataType_Datetime},
 			},
 		}
 		doc := map[string]any{
-			"created_at":     "2026-11-04 13:14:15.123456789",
-			"updated_at":     "2026-11-04T13:14:15-04:00",
-			"epoch_text":     "2026",
-			"epoch_max":      json.Number("9223372036854775807"),
-			"epoch_max_text": "9223372036854775807",
+			"created_at":      "2026-11-04 13:14:15.123456789",
+			"updated_at":      "2026-11-04T13:14:15-04:00",
+			"typed_timestamp": common.MillisTime{Time: time.Date(2026, 11, 4, 13, 14, 15, 987654321, time.FixedZone("test", -4*60*60))},
+			"epoch_text":      "2026",
 		}
-		require.NoError(t, normalizeBatchBuildDocument(doc, resource, nil))
-		assert.Equal(t, "2026-11-04T05:14:15.123456789Z", doc["created_at"])
-		assert.Equal(t, "2026-11-04T17:14:15Z", doc["updated_at"])
-		assert.Equal(t, "1970-01-01T00:00:02.026Z", doc["epoch_text"])
-		assert.Equal(t, int64(math.MaxInt64), doc["epoch_max"])
-		assert.Equal(t, int64(math.MaxInt64), doc["epoch_max_text"])
+		require.NoError(t, normalizeBatchBuildDocument(doc, resource))
+		encoded, err := jsoncodec.Marshal(doc)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"created_at":"2026-11-04T05:14:15.123Z",
+			"updated_at":"2026-11-04T17:14:15Z",
+			"typed_timestamp":"2026-11-04T17:14:15.987Z",
+			"epoch_text":"1970-01-01T00:00:02.026Z"
+		}`, string(encoded))
+	})
+
+	t.Run("API date-time writes reject years outside RFC3339 range", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			kind  string
+			value any
+		}{
+			{name: "timestamp epoch number", kind: interfaces.DataType_Timestamp, value: json.Number("9223372036854775807")},
+			{name: "datetime epoch string", kind: interfaces.DataType_Datetime, value: "-9223372036854775808"},
+			{name: "offset crosses the lower UTC boundary", kind: interfaces.DataType_Datetime,
+				value: common.MillisTime{Time: time.Date(1, time.January, 1, 0, 0, 0, 0, time.FixedZone("test", 8*60*60))}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resource := &interfaces.Resource{
+					Category:         interfaces.ResourceCategoryAPI,
+					SchemaDefinition: []*interfaces.Property{{Name: "recorded_at", Type: tc.kind}},
+				}
+				doc := map[string]any{"recorded_at": tc.value}
+				require.ErrorContains(t, normalizeBatchBuildDocument(doc, resource), `API datetime field "recorded_at" is outside the RFC3339 year range`)
+				assert.Equal(t, tc.value, doc["recorded_at"])
+			})
+		}
 	})
 }
 

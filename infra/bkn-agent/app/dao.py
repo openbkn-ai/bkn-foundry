@@ -1121,6 +1121,24 @@ async def reserve_execution(
         return False
 
 
+async def project_conversation_threads(
+    session: AsyncSession, account_id: str, agent_id: str, project_id: str, conversation_id: str,
+) -> list[str]:
+    # Execution records survive thread deletion and bind even an interrupted
+    # first turn to its project conversation before the answer is saved in EE.
+    result = await session.execute(
+        select(TaskRow.f_parent_thread_id).where(
+            TaskRow.f_agent_id == agent_id,
+            TaskRow.f_account_id == account_id,
+            TaskRow.f_parent_thread_id.is_not(None),
+            TaskRow.f_input["subject"]["account_type"].as_string() == "user",
+            TaskRow.f_input["request"]["context"]["project_id"].as_string() == project_id,
+            TaskRow.f_input["request"]["turn_context"]["conversation_id"].as_string() == conversation_id,
+        ).distinct()
+    )
+    return list(result.scalars().all())
+
+
 async def execution_thread_input(
     session: AsyncSession, thread_id: str
 ) -> Optional[dict]:

@@ -26,7 +26,6 @@ import (
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/mariadb"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table/postgresql"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/remote"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
@@ -548,51 +547,6 @@ func TestConnectorFactoryValidateBuildSchema(t *testing.T) {
 		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"custom": connector}}
 		require.NoError(t, cf.ValidateBuildSchema("custom", resource))
 	})
-	t.Run("datetime keys need a zone-less source column", func(t *testing.T) {
-		resource := func(originalType string) *interfaces.Resource {
-			return &interfaces.Resource{
-				Category: interfaces.ResourceCategoryTable,
-				SchemaDefinition: []*interfaces.Property{
-					{Name: "id", Type: interfaces.DataType_Integer, OriginalType: "bigint"},
-					{Name: "booked_at", Type: interfaces.DataType_Timestamp, OriginalType: originalType},
-				},
-				IndexConfig: &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "booked_at"}},
-			}
-		}
-		mysql, pg := mariadb.NewMySQLConnector(), postgresql.NewPostgresqlConnector()
-		mysql.SetEnabled(true)
-		pg.SetEnabled(true)
-		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"mysql": mysql, "postgresql": pg}}
-		for _, test := range []struct {
-			connectorType, originalType string
-			zoneless                    bool
-		}{
-			{connectorType: "mysql", originalType: "datetime(6)", zoneless: true},
-			{connectorType: "mysql", originalType: "timestamp"},
-			{connectorType: "postgresql", originalType: "timestamp", zoneless: true},
-			{connectorType: "postgresql", originalType: "timestamp(3) without time zone", zoneless: true},
-			{connectorType: "postgresql", originalType: "timestamptz"},
-		} {
-			err := cf.ValidateBuildSchema(test.connectorType, resource(test.originalType))
-			if test.zoneless {
-				assert.NoError(t, err, "%s %s", test.connectorType, test.originalType)
-			} else {
-				assert.ErrorContains(t, err, "carries a time zone", "%s %s", test.connectorType, test.originalType)
-			}
-		}
-	})
-	t.Run("connectors without zone-less reporting reject datetime keys", func(t *testing.T) {
-		connector := vmock.NewMockTableConnector(gomock.NewController(t))
-		resource := &interfaces.Resource{
-			SchemaDefinition: []*interfaces.Property{{Name: "booked_at", Type: interfaces.DataType_Datetime, OriginalType: "datetime"}},
-			IndexConfig:      &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"booked_at"}},
-		}
-		connector.EXPECT().GetEnabled().Return(true)
-		connector.EXPECT().ValidateBuildSchema(resource).Return(nil)
-		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"custom-table": connector}}
-		assert.ErrorContains(t, cf.ValidateBuildSchema("custom-table", resource),
-			`connector custom-table does not support datetime primary keys`)
-	})
 }
 
 func TestConnectorFactoryValidateFilterCondition(t *testing.T) {
@@ -679,6 +633,33 @@ func TestConnectorFactoryValidateFilterCondition(t *testing.T) {
 		}
 	})
 
+	t.Run("validates an OpenSearch alias against saved mapping", func(t *testing.T) {
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{}, connectorRequiredEditions: map[string]licverify.Edition{}}
+		cf.RegisterCoreLocalConnectors()
+		cf.SetConnectorEnabled("opensearch", true)
+		alias := &interfaces.Property{
+			Name: "alias", OriginalName: "alias", OriginalType: "alias", Type: interfaces.DataType_String,
+			Attributes: map[string]any{"path": "title.keyword"},
+		}
+		source := &interfaces.Resource{
+			Category:         interfaces.ResourceCategoryIndex,
+			SchemaDefinition: []*interfaces.Property{alias},
+			SourceMetadata: map[string]any{"mapping": map[string]interfaces.IndexFieldMeta{
+				"alias": {Type: "alias", Attributes: alias.Attributes},
+				"title": {Type: "text", SubFields: []interfaces.IndexSubFieldMeta{
+					{Name: "keyword", Type: "keyword", Attributes: map[string]any{"ignore_above": 4}},
+				}},
+			}},
+		}
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: alias.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "longer",
+		}, map[string]*interfaces.Property{alias.Name: alias})
+		require.NoError(t, err)
+		var limitErr *interfaces.KeywordLimitError
+		require.ErrorAs(t, cf.ValidateFilterCondition("opensearch", condition, source), &limitErr)
+		assert.Equal(t, 4, limitErr.Limit)
+	})
+
 	t.Run("passes table schema and source column metadata without mutation", func(t *testing.T) {
 		for _, persisted := range []bool{false, true} {
 			t.Run(map[bool]string{false: "discovery metadata", true: "persisted JSON metadata"}[persisted], func(t *testing.T) {
@@ -711,16 +692,22 @@ func TestConnectorFactoryValidateFilterCondition(t *testing.T) {
 			})
 		}
 	})
-	t.Run("native index receives original schema without source table assumptions", func(t *testing.T) {
+	t.Run("native index receives original schema and field metadata", func(t *testing.T) {
 		connector := vmock.NewMockIndexConnector(gomock.NewController(t))
 		connector.EXPECT().GetEnabled().Return(true)
 		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"index": connector}}
 		field := &interfaces.Property{Name: "body", OriginalName: "native.body", OriginalType: "text", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Keyword, FeatureName: "native_keyword"}}}
-		source := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field}, SourceMetadata: map[string]any{"columns": "index metadata does not define table columns"}}
+		mapping := map[string]interfaces.IndexFieldMeta{
+			"native.body": {Name: "native.body", Type: "text", SubFields: []interfaces.IndexSubFieldMeta{{Name: "native_keyword", Type: "keyword"}}},
+		}
+		source := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata: map[string]any{"mapping": mapping, "columns": "index metadata does not define table columns"},
+		}
 		condition := &filter_condition.AndCond{}
 		before, err := json.Marshal(source)
 		require.NoError(t, err)
-		connector.EXPECT().ConvertFilterCondition(condition, gomock.Any()).DoAndReturn(func(got interfaces.FilterCondition, schema []*interfaces.Property) (map[string]any, error) {
+		connector.EXPECT().ConvertFilterCondition(condition, gomock.Any(), mapping).DoAndReturn(func(got interfaces.FilterCondition, schema []*interfaces.Property, _ map[string]interfaces.IndexFieldMeta) (map[string]any, error) {
 			assert.Same(t, condition, got)
 			require.Len(t, schema, 1)
 			assert.Same(t, field, schema[0])
@@ -733,6 +720,21 @@ func TestConnectorFactoryValidateFilterCondition(t *testing.T) {
 		after, err := json.Marshal(source)
 		require.NoError(t, err)
 		assert.JSONEq(t, string(before), string(after))
+	})
+	t.Run("ordinary OpenSearch filter rejects corrupt mapping", func(t *testing.T) {
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{}, connectorRequiredEditions: map[string]licverify.Edition{}}
+		cf.RegisterCoreLocalConnectors()
+		cf.SetConnectorEnabled("opensearch", true)
+		field := &interfaces.Property{Name: "status", OriginalName: "physical_status", OriginalType: "keyword", Type: interfaces.DataType_String}
+		source := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+			SourceMetadata: map[string]any{"mapping": "corrupt"},
+		}
+		condition, err := filter_condition.NewFilterCondition(t.Context(), &interfaces.FilterCondCfg{
+			Field: field.Name, Operation: filter_condition.OperationEqual, ValueFrom: interfaces.ValueFrom_Const, Value: "open",
+		}, map[string]*interfaces.Property{field.Name: field})
+		require.NoError(t, err)
+		require.ErrorContains(t, cf.ValidateFilterCondition("opensearch", condition, source), "invalid stored source index metadata")
 	})
 	t.Run("concurrent registry updates", func(t *testing.T) {
 		entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionCommunity))

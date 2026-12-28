@@ -350,9 +350,10 @@ func (r *restHandler) getResourceDataDoc(c *gin.Context, caller hydra.Visitor) {
 	}
 	entries := make([]map[string]any, 0, len(documents))
 	for _, document := range documents {
-		if document != nil {
-			entries = append(entries, document)
+		if document == nil {
+			continue
 		}
+		entries = append(entries, document)
 	}
 
 	oteltrace.AddHttpAttrs4Ok(span, http.StatusOK)

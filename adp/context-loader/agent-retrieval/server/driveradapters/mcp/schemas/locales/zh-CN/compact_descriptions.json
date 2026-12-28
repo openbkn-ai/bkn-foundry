@@ -1,0 +1,120 @@
+{
+  "*": {
+    "input_schema.properties.bkn_context.description": "照抄 bkn_start_interaction 返回的两个 ID",
+    "input_schema.properties.bkn_context.properties.conversation_id.description": null,
+    "input_schema.properties.bkn_context.properties.interaction_id.description": null,
+    "input_schema.properties.kn_id.description": "知识网络 ID，不要猜",
+    "input_schema.properties.kn_version.description": "版本：running（默认）、draft 或版本号",
+    "input_schema.properties.draft_revision.description": "只与 kn_version=draft 同用",
+    "input_schema.properties.branch.description": "分支，默认 main"
+  },
+  "query_object_instance": {
+    "description": "按条件查一个对象类的实例：过滤、排序、翻页。统计、分组和跨对象关联用 run_cypher。\n算子：字符串用 == != in not_in > >= < <= like not_like regex；数值和日期时间用 == != in not_in > >= < <= range out_range；exist、not_exist 用于任意类型，不带 value。match（全文）和 knn（向量，另传 limit_key=k 与 limit_value）只用于建了索引的属性：属性标 indexed 且对象类的 index_operations 含该算子，或属性的 condition_operations 含它。filterable=false 的属性不能写进条件。like 匹配完整值，「包含」写 %词%，_ 匹配一个字符，用 \\ 转义；regex 的「包含」写 .*词.*。是否区分大小写取决于数据源。\n结果或报错带 permission_guidance 时，回答必须给出其中的 message 和每个 request_permission_url，原样使用。没有它而被 403 拒绝、字段是 masked 或 schema、或要扩大行范围时，给出申请链接 /studio/knowledge-network/workspace/<kn_id>/object-types/<ot_id>/detail?requestPermission=<类别>&reason=<URL 编码的原因>&source=agent，类别：1 被拒绝，加 &operations=query_data；2 扩大行范围；3 字段，加 &properties=<逗号分隔的字段名>。结果为空不代表没有权限。",
+    "input_schema.properties.condition.description": "条件树：and、or 配 sub_conditions；比较配 field、value 和 value_from=const。只有 and 时用 filters",
+    "input_schema.properties.condition.properties.field.description": null,
+    "input_schema.properties.condition.properties.limit_key.description": "仅 knn",
+    "input_schema.properties.condition.properties.limit_value.description": "仅 knn：近邻数",
+    "input_schema.properties.condition.properties.operation.description": null,
+    "input_schema.properties.condition.properties.sub_conditions.description": "同结构的条件",
+    "input_schema.properties.condition.properties.value.description": "in、not_in 传数组；range、out_range 传 [min, max]，两端都算在区间内",
+    "input_schema.properties.condition.properties.value_from.description": null,
+    "input_schema.properties.filters.description": "按 and 组合的条件。要用 or、knn、exist、not_exist 时改用 condition；两者同传时以 condition 为准",
+    "input_schema.properties.filters.items.properties.field.description": null,
+    "input_schema.properties.filters.items.properties.op.description": null,
+    "input_schema.properties.filters.items.properties.value.description": "取值同 condition",
+    "input_schema.properties.cursor.description": "上一页返回的 cursor；其余参数与首页相同",
+    "input_schema.properties.paging_mode.description": "要翻页时，首页和续页都传 cursor",
+    "input_schema.properties.offset.description": "起始偏移",
+    "input_schema.properties.limit.description": "每页条数，默认 10，最大 10000",
+    "input_schema.properties.include_logic_params.description": "返回逻辑属性的计算参数",
+    "input_schema.properties.ot_id.description": "对象类 ID",
+    "input_schema.properties.properties.description": "只返回这些属性",
+    "input_schema.properties.sort.description": "按数组顺序比较。不传时顺序没有含义，问最近、最大等必须传",
+    "input_schema.properties.sort.items.properties.direction.description": null,
+    "input_schema.properties.sort.items.properties.field.description": null
+  },
+  "query_instance_subgraph": {
+    "description": "沿已知的关系路径取实例和它们之间的关联，支持多跳。每条路径各取一页起点，用 object_types[0] 的 offset 和 limit 翻页。条件的写法同 query_object_instance 的 condition，不支持 knn。",
+    "input_schema.properties.relation_type_paths.description": "每条路径：n 跳有 n+1 个 object_types 和 n 个 relation_types，按走过的顺序排列，可以逆着关系类的方向走",
+    "input_schema.properties.relation_type_paths.items.properties.limit.description": "返回的路径数上限",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.description": "没有条件的节点，condition 写 {\"operation\":\"and\",\"sub_conditions\":[]}",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.field.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.operation.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.sub_conditions.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.value.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.value_from.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.id.description": "对象类 ID",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.limit.description": "1-10000",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.offset.description": "跳过的起点数，仅用于首个节点",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.items.properties.direction.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.items.properties.field.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.description": "第 i 条边连接第 i 和第 i+1 个对象类。通常只写 relation_type_id，方向按相邻节点判断",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.direction.description": "仅当关系类两端是同一对象类且要反向走时写 backward",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.relation_type_id.description": "关系类 ID",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.source_object_type_id.description": "可省略；须等于第 i 个对象类",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.target_object_type_id.description": "可省略；须等于第 i+1 个对象类",
+    "input_schema.properties.include_logic_params.description": "返回逻辑属性的计算参数"
+  },
+  "get_kn_detail": {
+    "description": "获取知识网络的结构：概念组、对象类、关系类。**用 detail_level=compact**：返回 schema_complete=true 时结构已完整，直接写查询，不要再调 search_schema、get_object_types、get_relation_types 找对象类、属性或关系。\n已知问题属于哪个概念组时，第一次就传 concept_groups。网络太大时只返回导航：概念组、各类数量和 notice；再用 compact 调一次取所选部分：有概念组时选 1-3 个传 concept_groups，没有时从 object_type_names 挑出有关的传 object_types。选不出，或所选部分仍放不下时，才用 search_schema。search_schema 只查 main，其他分支用同一 branch 选范围，或经 execute_native_tool 调 get_object_types，不传 ids 分页列举。\nstatus=dangling 的对象类数据资源已不存在，不要查它的实例。",
+    "input_schema.properties.concept_groups.description": "概念组的 ID 或名称：只返回这些组的对象类和它们参与的关系类。可与 object_types 同传，取合集",
+    "input_schema.properties.detail_level.description": "compact（推荐）：完整结构的紧凑写法。brief：只有说明、概念组和数量。summary（默认）：加属性名和类型。full：全量，体积大。放不下时都只返回导航",
+    "input_schema.properties.object_types.description": "对象类的名称或 ID：只返回它们和它们参与的关系类"
+  },
+  "search_schema": {
+    "description": "按问题查找 Schema：对象类和关系类。\n**get_kn_detail 已返回 schema_complete=true 时，不要再用它找对象类、属性或关系。没找到时最多再不带范围检索一次，仍没有就是网络里没有这类数据：用现有数据给出最接近的结果，不要换词反复检索。**\n返回短写法：属性写作「属性名:类型」，括号里 indexed 表示支持对象类 index_operations 里的检索算子，not filterable 不能用来过滤，masked 是脱敏值，value hidden 只见字段名；关系写作「起点对象类-[关系类]->终点对象类」。名称已按 Cypher 写法给出。宽对象类只给与 query 相关的属性，其余列在 omitted_data_properties，经 execute_native_tool 调 get_object_types 带 fields 取。要数据源、属性说明、主键和标签时传 schema_brief=false。",
+    "input_schema.properties.enable_rerank.description": "重排关系类",
+    "input_schema.properties.enum_query.description": "查枚举项，用于只给了 enum_count 的枚举，如问「已撤销的申请」时传「已撤销」；多个词用空格隔开",
+    "input_schema.properties.field_scope.description": "宽对象类给多少属性：relevant 只给主键和相关属性，all 全部",
+    "input_schema.properties.include_columns.description": "返回物理列名，直接访问底层数据资源时才需要",
+    "input_schema.properties.max_concepts.description": "候选数上限",
+    "input_schema.properties.query.description": "问题或关键词",
+    "input_schema.properties.schema_brief.description": "false：另给数据源、属性说明、主键和标签",
+    "input_schema.properties.search_scope.description": "至少开启一种，默认全部",
+    "input_schema.properties.search_scope.properties.concept_groups.description": "概念组 ID；不存在时报错",
+    "input_schema.properties.search_scope.properties.include_object_types.description": null,
+    "input_schema.properties.search_scope.properties.include_relation_types.description": null
+  },
+  "search_instance": {
+    "description": "用一句自然语言召回实例，不需要先知道对象类和属性。语义和全文两路召回，返回最相关的实例行和这些对象类的精简定义，不必再查 Schema。只想了解结构用 search_schema；已知对象类和条件用 query_object_instance。没建索引的对象类不会出结果。",
+    "input_schema.properties.concept_groups.description": "限定概念组",
+    "input_schema.properties.exclude_object_types.description": "排除的对象类 ID，优先于 object_types",
+    "input_schema.properties.include_object_types.description": "附带对象类的精简定义，默认附带",
+    "input_schema.properties.max_instances_per_type.description": "每个对象类最多几条",
+    "input_schema.properties.max_object_types.description": "参与召回的对象类数上限",
+    "input_schema.properties.object_types.description": "只在这些对象类里召回，填 ID，不接受名称",
+    "input_schema.properties.query.description": "自然语言问题，整句传",
+    "input_schema.properties.rerank.description": "用模型逐条判断相关性并重排，能分辨「欠款」与「还款」；多一次模型调用，默认关"
+  },
+  "run_cypher": {
+    "input_schema.properties.explain.description": "true：不读数据，只返回逻辑计划。不必用它预先校验",
+    "input_schema.properties.object_properties.description": "返回的节点带哪些属性，如 {\"t\": [\"team_name\"]}；键是节点变量或它的返回别名，合计最多 128 个",
+    "input_schema.properties.parameters.description": "查询里 $name 的取值，如 {\"keys\": [6, 7, 8]}：字符串、数字、布尔值，或 IN 用的同类数组（最多 500 个，不含 null）。不能当标签、关系类型或属性名",
+    "input_schema.properties.query.description": "一条只读 Cypher。标签、关系用对象类、关系类的名称或 id，属性用逻辑属性名，不是物理列名。示例：MATCH (g:goal)-[:rel_goal_team]->(t:team) WITH t, count(*) AS n WHERE n > 100 RETURN t.name AS team, n ORDER BY n DESC LIMIT 10"
+  },
+  "list_knowledge_networks": {
+    "description": "列出可用的知识网络（kn_id、名称、描述）。只在不知道 kn_id 时用。",
+    "input_schema.properties.direction.description": "默认 desc",
+    "input_schema.properties.limit.description": "默认 20",
+    "input_schema.properties.name_pattern.description": "按名称模糊过滤",
+    "input_schema.properties.offset.description": "默认 0",
+    "input_schema.properties.sort.description": "默认 update_time"
+  },
+  "search_native_tools": {
+    "description": "按要做的事查找本入口没有直接公布的工具，返回最多 5 个候选及其用途、适用场景和参数签名。候选不能直接调用。带 ready 时，它就是最佳候选的参数 schema 和调用模板，照它调 execute_native_tool；没有 ready 时先调 describe_native_tool。",
+    "input_schema.properties.limit.description": "默认 3，最大 5",
+    "input_schema.properties.query.description": "要做的事，一句话"
+  },
+  "describe_native_tool": {
+    "description": "返回一个按需工具的用途、参数 schema、调用模板和输出字段提示。",
+    "input_schema.properties.include_output_schema.description": "另附完整的输出 schema，默认不附",
+    "input_schema.properties.name.description": "search_native_tools 返回的工具名"
+  },
+  "execute_native_tool": {
+    "description": "执行一个按需工具。arguments 按 ready 或 describe_native_tool 给出的参数 schema 填写，查询网络的工具要带 kn_id，不放 bkn_context。目标可能修改数据或调用外部系统，执行前先确认用户的意图。参数不合法时，错误里附正确的 schema 和出错字段，据此修正。",
+    "input_schema.properties.arguments.description": "目标工具的参数",
+    "input_schema.properties.name.description": "目标工具名"
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "*": {
+    "input_schema.properties.bkn_context.description": "Copy both IDs returned by bkn_start_interaction",
+    "input_schema.properties.bkn_context.properties.conversation_id.description": null,
+    "input_schema.properties.bkn_context.properties.interaction_id.description": null,
+    "input_schema.properties.kn_id.description": "Knowledge network ID; do not guess it",
+    "input_schema.properties.kn_version.description": "Version: running (default), draft or a version number",
+    "input_schema.properties.draft_revision.description": "Only with kn_version=draft",
+    "input_schema.properties.branch.description": "Branch, main by default"
+  },
+  "query_object_instance": {
+    "description": "Query the instances of one object type by condition: filter, sort, page. For counting, grouping and joining object types use run_cypher.\nOperators: strings take == != in not_in > >= < <= like not_like regex; numbers and dates take == != in not_in > >= < <= range out_range; exist and not_exist take any type and no value. match (full text) and knn (vector, also needs limit_key=k and limit_value) work only on indexed properties: the property is marked indexed and the object type's index_operations contain the operator, or the property's condition_operations contain it. A property with filterable=false cannot be used in a condition. like matches the whole value, so \"contains\" is %word%, _ matches one character and \\ escapes; for regex \"contains\" is .*word.*. The data source decides whether case matters.\nWhen a result or error carries permission_guidance, the answer must give its message and every request_permission_url, unchanged. Without it, when a 403 is returned, a property is masked or schema, or a wider row scope is needed, give the request link /studio/knowledge-network/workspace/<kn_id>/object-types/<ot_id>/detail?requestPermission=<kind>&reason=<URL-encoded reason>&source=agent, where kind is 1 for a refusal, with &operations=query_data; 2 for a wider row scope; 3 for properties, with &properties=<comma-separated names>. An empty result does not mean access is missing.",
+    "input_schema.properties.condition.description": "Condition tree: and, or with sub_conditions; a comparison takes field, value and value_from=const. When there is only an and, use filters",
+    "input_schema.properties.condition.properties.field.description": null,
+    "input_schema.properties.condition.properties.limit_key.description": "knn only",
+    "input_schema.properties.condition.properties.limit_value.description": "knn only: number of neighbours",
+    "input_schema.properties.condition.properties.operation.description": null,
+    "input_schema.properties.condition.properties.sub_conditions.description": "Conditions of the same shape",
+    "input_schema.properties.condition.properties.value.description": "in and not_in take an array; range and out_range take [min, max], an interval that includes both ends",
+    "input_schema.properties.condition.properties.value_from.description": null,
+    "input_schema.properties.filters.description": "Conditions joined by and. For or, knn, exist or not_exist use condition; when both are passed, condition wins",
+    "input_schema.properties.filters.items.properties.field.description": null,
+    "input_schema.properties.filters.items.properties.op.description": null,
+    "input_schema.properties.filters.items.properties.value.description": "Same values as in condition",
+    "input_schema.properties.cursor.description": "The cursor of the previous page; keep the other arguments of the first page",
+    "input_schema.properties.paging_mode.description": "To page, pass cursor on the first and every following page",
+    "input_schema.properties.offset.description": "Start offset",
+    "input_schema.properties.limit.description": "Rows per page, 10 by default, 10000 at most",
+    "input_schema.properties.include_logic_params.description": "Return the calculation parameters of logic properties",
+    "input_schema.properties.ot_id.description": "Object type ID",
+    "input_schema.properties.properties.description": "Return only these properties",
+    "input_schema.properties.sort.description": "Compared in array order. Without it the order has no meaning: always pass it for the latest, the largest and so on",
+    "input_schema.properties.sort.items.properties.direction.description": null,
+    "input_schema.properties.sort.items.properties.field.description": null
+  },
+  "query_instance_subgraph": {
+    "description": "Follow known relation paths and return the instances and the links between them, over one or more hops. Each path reads one page of starting instances; page with offset and limit on object_types[0]. Conditions are written like condition in query_object_instance, without knn.",
+    "input_schema.properties.relation_type_paths.description": "Each path: n hops take n+1 object_types and n relation_types, in the order they are walked; a relation type may be walked against its direction",
+    "input_schema.properties.relation_type_paths.items.properties.limit.description": "Maximum number of paths returned",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.description": "For a node without a condition write condition as {\"operation\":\"and\",\"sub_conditions\":[]}",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.field.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.operation.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.sub_conditions.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.value.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.condition.properties.value_from.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.id.description": "Object type ID",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.limit.description": "1-10000",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.offset.description": "Starting instances to skip, first node only",
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.items.properties.direction.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.object_types.items.properties.sort.items.properties.field.description": null,
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.description": "Edge i links object types i and i+1. relation_type_id is usually enough; the direction follows from the nodes",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.direction.description": "backward only when both ends of the relation type are the same object type and it is walked in reverse",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.relation_type_id.description": "Relation type ID",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.source_object_type_id.description": "Optional; must equal object type i",
+    "input_schema.properties.relation_type_paths.items.properties.relation_types.items.properties.target_object_type_id.description": "Optional; must equal object type i+1",
+    "input_schema.properties.include_logic_params.description": "Return the calculation parameters of logic properties"
+  },
+  "get_kn_detail": {
+    "description": "Get the structure of a knowledge network: concept groups, object types and relation types. **Use detail_level=compact**: when it answers schema_complete=true the structure is complete, so write the query directly and do not call search_schema, get_object_types or get_relation_types to look for object types, properties or relations.\nWhen you know which concept groups the question belongs to, pass concept_groups on the first call. A network that is too large answers with navigation only: concept groups, counts and a notice. Then call once more with compact and the part you need: when there are concept groups pick 1-3 and pass concept_groups; when there are none, pick the relevant names from object_type_names and pass object_types. Use search_schema only when you cannot tell which to pick, or when the part you picked still does not fit. search_schema reads main only; for another branch pick a part with the same branch, or run get_object_types through execute_native_tool and list by page without ids.\nAn object type with status=dangling has lost its data resource; do not query its instances.",
+    "input_schema.properties.concept_groups.description": "IDs or names of concept groups: return only their object types and the relation types these take part in. Can be combined with object_types; the union is returned",
+    "input_schema.properties.detail_level.description": "compact (recommended): the complete structure in a short layout. brief: descriptions, concept groups and counts only. summary (default): adds property names and types. full: everything, large. What does not fit comes back as navigation only",
+    "input_schema.properties.object_types.description": "Names or IDs of object types: return only these and the relation types they take part in"
+  },
+  "search_schema": {
+    "description": "Find schema by the question: object types and relation types.\n**When get_kn_detail has answered schema_complete=true, do not use this tool to look for object types, properties or relations. When nothing is found, search once more without a scope at most; if it is still missing, the network does not have that data: give the closest result the data allows, and do not search again in other words.**\nThe layout is short: a property is written \"name:type\", and in parentheses indexed means it takes the search operators in the object type's index_operations, not filterable that it cannot be filtered on, masked that the value is masked, value hidden that only the name is visible; a relation is written \"source object type-[relation type]->target object type\". Names are given as Cypher takes them. A wide object type gives only the properties the query is about and lists the others in omitted_data_properties; get them by running get_object_types through execute_native_tool with fields. For the data source, property descriptions, primary keys and tags pass schema_brief=false.",
+    "input_schema.properties.enable_rerank.description": "Rerank relation types",
+    "input_schema.properties.enum_query.description": "Search enum items, for an enum that shows only enum_count: for \"withdrawn requests\" pass \"withdrawn\"; separate words with spaces",
+    "input_schema.properties.field_scope.description": "How many properties a wide object type gives: relevant for the primary key and the relevant ones, all for all",
+    "input_schema.properties.include_columns.description": "Return physical column names, needed only to read the underlying data resource directly",
+    "input_schema.properties.max_concepts.description": "Maximum number of candidates",
+    "input_schema.properties.query.description": "Question or keywords",
+    "input_schema.properties.schema_brief.description": "false: adds the data source, property descriptions, primary keys and tags",
+    "input_schema.properties.search_scope.description": "At least one kind must be on; all are by default",
+    "input_schema.properties.search_scope.properties.concept_groups.description": "Concept group IDs; an unknown one is an error",
+    "input_schema.properties.search_scope.properties.include_object_types.description": null,
+    "input_schema.properties.search_scope.properties.include_relation_types.description": null
+  },
+  "search_instance": {
+    "description": "Recall instances with one natural-language sentence, without knowing object types or properties. Semantic and full-text recall run together and return the most relevant rows with the short definitions of their object types, so no schema lookup is needed afterwards. To see the structure only use search_schema; when the object type and conditions are known use query_object_instance. An object type without an index returns nothing.",
+    "input_schema.properties.concept_groups.description": "Limit to these concept groups",
+    "input_schema.properties.exclude_object_types.description": "Object type IDs to leave out; wins over object_types",
+    "input_schema.properties.include_object_types.description": "Add the short definitions of the object types, on by default",
+    "input_schema.properties.max_instances_per_type.description": "Maximum rows per object type",
+    "input_schema.properties.max_object_types.description": "Maximum number of object types searched",
+    "input_schema.properties.object_types.description": "Search only these object types; IDs, not names",
+    "input_schema.properties.query.description": "The question as one full sentence",
+    "input_schema.properties.rerank.description": "Let a model judge each row and reorder them, which tells a debt from a repayment; one more model call, off by default"
+  },
+  "run_cypher": {
+    "input_schema.properties.explain.description": "true: read no data, return the logical plan only. Not needed as a check before running",
+    "input_schema.properties.object_properties.description": "Properties to return with a node, such as {\"t\": [\"team_name\"]}; the key is the node variable or its alias in RETURN, 128 in total at most",
+    "input_schema.properties.parameters.description": "Values for $name in the query, such as {\"keys\": [6, 7, 8]}: strings, numbers, booleans, or an array of one type for IN (500 at most, no null). Not for labels, relationship types or property names",
+    "input_schema.properties.query.description": "One read-only Cypher statement. Labels and relationships take names or ids of object types and relation types; properties take logical names, not physical columns. Example: MATCH (g:goal)-[:rel_goal_team]->(t:team) WITH t, count(*) AS n WHERE n > 100 RETURN t.name AS team, n ORDER BY n DESC LIMIT 10"
+  },
+  "list_knowledge_networks": {
+    "description": "List the knowledge networks you can use (kn_id, name, description). Only when kn_id is unknown.",
+    "input_schema.properties.direction.description": "desc by default",
+    "input_schema.properties.limit.description": "20 by default",
+    "input_schema.properties.name_pattern.description": "Match part of the name",
+    "input_schema.properties.offset.description": "0 by default",
+    "input_schema.properties.sort.description": "update_time by default"
+  },
+  "search_native_tools": {
+    "description": "Find a tool this entry does not publish directly by what it should do. Returns up to 5 candidates with their purpose, when to use them and an argument signature. Candidates cannot be called directly. When ready is present it holds the best candidate's argument schema and a call template: follow it and call execute_native_tool. Without ready, call describe_native_tool first.",
+    "input_schema.properties.limit.description": "3 by default, 5 at most",
+    "input_schema.properties.query.description": "What should be done, in one sentence"
+  },
+  "describe_native_tool": {
+    "description": "Return one on-demand tool's purpose, argument schema, call template and hints about its output fields.",
+    "input_schema.properties.include_output_schema.description": "Add the complete output schema, off by default",
+    "input_schema.properties.name.description": "Tool name returned by search_native_tools"
+  },
+  "execute_native_tool": {
+    "description": "Run one on-demand tool. Fill arguments by the argument schema from ready or describe_native_tool; a tool that reads a network needs kn_id there; leave out bkn_context. The target may change data or call an external system, so confirm the user's intent first. When the arguments are invalid, the error carries the correct schema and the failing fields; correct them by it.",
+    "input_schema.properties.arguments.description": "Arguments of the target tool",
+    "input_schema.properties.name.description": "Target tool name"
+  }
+}

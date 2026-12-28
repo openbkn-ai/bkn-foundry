@@ -93,6 +93,11 @@ func (v *vegaBackendAccess) identity(ctx context.Context, resourceID, operation 
 func (v *vegaBackendAccess) GetResourceSchema(ctx context.Context,
 	resourceID string) (*interfaces.ResourceSchemaResponse, error) {
 	operation := interfaces.PermissionOperationViewDetail
+	// A data read that needs the schema of what it reads asks under its own binding.
+	if proxy, ok := interfaces.TrustedProxyContextFromContext(ctx); ok &&
+		proxy.Binding.Operation == interfaces.PermissionOperationQueryData {
+		operation = interfaces.PermissionOperationQueryData
+	}
 	var response interfaces.ResourceSchemaResponse
 	err := v.vega.GetResourceSchemaAs(ctx, resourceID, operation, v.identity(ctx, resourceID, operation), &response)
 	if refusal, ok := errors.AsType[*bkninterfaces.VegaRefusal](err); ok {

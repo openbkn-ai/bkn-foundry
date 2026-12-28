@@ -34,9 +34,11 @@ type mcpProfile struct {
 	// gateway registers search_native_tools, describe_native_tool and
 	// execute_native_tool over the long-tail targets.
 	gateway bool
-	// view rewrites how a published tool is described. Nil publishes the
-	// assembled definition as is.
-	view func(mcp.Tool) mcp.Tool
+	// view rewrites how a published tool is described in a locale. Nil
+	// publishes the assembled definition as is.
+	view func(locale string, tool mcp.Tool) mcp.Tool
+	// locale is the locale of the server the profile was applied to.
+	locale string
 	// textResults sends business results as text only, with the receipt in
 	// _meta (see compactResultMiddleware).
 	textResults bool
@@ -57,7 +59,7 @@ func (p mcpProfile) filter(_ context.Context, tools []mcp.Tool) []mcp.Tool {
 			}
 		}
 		if p.view != nil {
-			tool = p.view(tool)
+			tool = p.view(p.locale, tool)
 		}
 		out = append(out, tool)
 	}
@@ -160,14 +162,14 @@ func BuildCompactMCPInfoForLocale(endpoint, localeName string) (*MCPInfo, error)
 	tools := make([]MCPToolInfo, 0, len(compactProfile.published))
 	for _, tool := range info.Tools {
 		if compactProfile.publishes(tool.Name) || !isBusinessTool(tool.Name) {
-			tools = append(tools, compactInfoView(tool))
+			tools = append(tools, compactInfoView(localeName, tool))
 		}
 	}
 	locale := loadMCPLocaleBundle(localeName)
 	for _, key := range gatewayToolOrder {
 		meta := locale.ToolMeta(key)
 		input, output := tryLoadToolSchemas(locale, key)
-		tools = append(tools, compactInfoView(MCPToolInfo{
+		tools = append(tools, compactInfoView(localeName, MCPToolInfo{
 			Name: meta.Name, Title: meta.Title, Group: meta.Group, GroupTitle: meta.GroupTitle,
 			Order: meta.Order, Description: meta.Description, InputSchema: input, OutputSchema: output,
 		}))

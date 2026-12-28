@@ -139,9 +139,12 @@ func (tx *PolicyTransaction) RevokeObjectPermission(accessorID, resourceType, re
 		PolicySourceSystemDerived, AuthoritySourceSystem)
 }
 
-// AssignRole and RemoveRole update grouping policies inside the caller's
-// policy transaction, so role membership and its audit event can share one
-// commit boundary.
+// HasDirectRole checks the exact accessor binding in the transaction.
+func (tx *PolicyTransaction) HasDirectRole(accessorID, roleID string) (bool, error) {
+	return tx.enforcer.e.HasGroupingPolicy(accessorID, roleID)
+}
+
+// AssignRole updates grouping policies inside the caller's policy transaction.
 func (tx *PolicyTransaction) AssignRole(accessorID, roleID string) error {
 	_, err := tx.enforcer.e.AddGroupingPolicy(accessorID, roleID)
 	return err

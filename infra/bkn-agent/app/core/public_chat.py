@@ -13,7 +13,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+
+from app.core.turn_messages import internal_instruction
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.graph.message import add_messages
 
@@ -109,6 +111,8 @@ class PublicChat:
     # The last assistant message without tool calls. Text spoken before a tool
     # call is progress narration and streams as tokens, but is not the answer.
     final: str | None = None
+    # Whether the output limit still cut that answer short after the retries.
+    cut_short: bool = False
     # Network and user layers: appended instructions and the narrowed tool set
     # (None keeps every tool the shared definition loads).
     instructions: list[tuple[str, str]] = field(default_factory=list)
@@ -245,7 +249,7 @@ class PublicChat:
                 name = call.get("name") or message.name or "tool"
                 args = json.dumps(call.get("args") or {}, ensure_ascii=False)
                 out.append(
-                    HumanMessage(
+                    internal_instruction(
                         content=f"[Result of the tool call {name} {args}]\n"
                         + cls.text(message.content)
                     )
@@ -307,8 +311,12 @@ class PublicChat:
             if whole:
                 break
             logger.warning("[BknAgent] closing call gave no answer (%s)", "dsml" if reply.cut else "empty")
-            request = [*request, HumanMessage(content=_ANSWER_IN_WORDS)]
+            request = [*request, internal_instruction(content=_ANSWER_IN_WORDS)]
         self.final = reply.text or None
+        # Not asked again: the closing call runs in what is left of the turn's time.
+        self.cut_short = unfinished(final) == "length"
+        if self.cut_short:
+            logger.warning("[BknAgent] closing answer cut short (length) chars=%d", len(reply.text))
         saved = [*fills, *([AIMessage(content=reply.text)] if reply.text else [])]
         if saved:
             # A structured run extracts from the thread next; when it cannot be
@@ -376,7 +384,7 @@ class PublicChat:
                     limits.keep_tool_results,
                 )
             ),
-            HumanMessage(content=_REVIEW_INSTRUCTION.format(note=note)),
+            internal_instruction(content=_REVIEW_INSTRUCTION.format(note=note)),
         ]
         reply = None
         async for chunk in model.astream(request):
@@ -406,6 +414,7 @@ class PublicChat:
                 self.run_id,
             )
         self.final = text
+        self.cut_short = False
         return True
 
     async def review(
@@ -494,6 +503,7 @@ class PublicChat:
                     self.final = (
                         None if message.tool_calls else self.text(message.content)
                     )
+                    self.cut_short = unfinished(message) == "length"
                     for call in message.tool_calls:
                         if call["id"] in self.started_calls:
                             continue

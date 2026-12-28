@@ -354,3 +354,35 @@ func TestProxyResolution(t *testing.T) {
 		t.Fatalf("proxy on main err = %v", err)
 	}
 }
+
+// The directory answers "-" for an account it does not know. That is no name: a reader falls
+// back to the account's ID only while the name is empty.
+func TestGetAccountNamesKeepsUnknownAccountsUnnamed(t *testing.T) {
+	names := bmock.NewMockUserMgmtService(gomock.NewController(t))
+	access := &Access{ums: names}
+	accounts := []*interfaces.AccountInfo{{ID: "user-1", Type: "user"}, {ID: "user-gone", Type: "user"}, {ID: "app-1", Type: "app"}}
+	names.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, asked []*binterfaces.AccountInfo) error {
+			for i, account := range asked {
+				if account.ID != accounts[i].ID || account.Type != accounts[i].Type {
+					t.Errorf("asked for %#v, want %#v", account, accounts[i])
+				}
+				account.Name = map[string]string{"user-1": "Lin", "user-gone": "-", "app-1": "Nightly job"}[account.ID]
+			}
+			return nil
+		})
+	if err := access.GetAccountNames(callerContext(), accounts); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"Lin", "", "Nightly job"} {
+		if accounts[i].Name != want {
+			t.Errorf("name of %s = %q, want %q", accounts[i].ID, accounts[i].Name, want)
+		}
+	}
+
+	down := errors.New("directory is down")
+	names.EXPECT().GetAccountNames(gomock.Any(), gomock.Any()).Return(down)
+	if err := access.GetAccountNames(callerContext(), accounts); !errors.Is(err, down) {
+		t.Fatalf("error = %v, want %v", err, down)
+	}
+}

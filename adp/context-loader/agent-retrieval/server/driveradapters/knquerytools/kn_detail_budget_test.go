@@ -204,3 +204,18 @@ func TestGetKnDetailRESTReadsDefinitionsTheListingLeavesOut(t *testing.T) {
 		t.Fatalf("outline count = %v, want 40", last["data_property_count"])
 	}
 }
+
+// compact is the same answer on the REST route as over MCP.
+func TestGetKnDetailRESTCompact(t *testing.T) {
+	_, m := getKnDetailREST(t, restNetwork(2, 2), 2, `{"kn_id":"kn-1","detail_level":"compact"}`)
+	objectTypes, _ := m["object_types"].([]any)
+	if m["schema_complete"] != true || len(objectTypes) != 2 {
+		t.Fatalf("want the complete compact model, got %v", m)
+	}
+	if first, _ := objectTypes[0].(map[string]any); first["properties"] != "property_00:string, property_01:string" {
+		t.Fatalf("properties = %v", first["properties"])
+	}
+	if notice, _ := m["notice"].(string); !strings.Contains(notice, "schema_complete") {
+		t.Fatalf("notice must say the structure is complete, got %q", notice)
+	}
+}

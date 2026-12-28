@@ -19,6 +19,8 @@ def make_executor():
     executor.logger = MagicMock()
     executor.task_mgr = MagicMock()
     executor.history_mgr = MagicMock()
+    executor.script_selector = MagicMock()
+    executor.script_selector.get_legacy_init_recovery.return_value = {}
     executor._run_script = MagicMock()
     return executor
 
@@ -173,3 +175,16 @@ class TestFailureHandling:
         executor.task_mgr.record_version_done.assert_not_called()
         # 第一个脚本成功，record_script_done 应被调用一次
         executor.task_mgr.record_script_done.assert_called_once_with("svc", "1.1.0/01-a.sql")
+
+
+def test_recovery_history_failure_does_not_advance_checkpoint(tmp_path):
+    scripts = mk_scripts(tmp_path, "0.3.0", ["01-seed.sql"])
+    executor = make_executor()
+    executor.script_selector.get_legacy_init_recovery.return_value = {"01-seed.sql": "SELECT 1 AS applied"}
+    executor.operate_db = MagicMock()
+    executor.operate_db.fetch_one.return_value = {"applied": 1}
+    executor.history_mgr.record.side_effect = RuntimeError("history unavailable")
+    with pytest.raises(RuntimeError, match="history unavailable"):
+        executor._execute_upgrade_files("svc", [("0.3.0", scripts)], "0.3.0", "0.3.0/init.sql")
+    executor.task_mgr.record_script_done.assert_not_called()
+    executor._run_script.assert_not_called()

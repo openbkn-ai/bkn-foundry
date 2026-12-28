@@ -229,3 +229,11 @@ components:
           type: integer
           format: int64
           minimum: 1
+        grant_sync_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Highest grant synchronization generation this account accepted. The caller continues from it when a network ID is used again.
+        grant_snapshot_version:
+          type: string
+          description: Model version of the last grant snapshot this account accepted. Empty before the first synchronization.

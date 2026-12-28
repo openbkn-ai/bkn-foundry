@@ -176,3 +176,30 @@ def test_a_turn_without_an_answer_fails(monkeypatch, replies):
     assert events[-1][1]["error"]["code"] == "BknAgent.Model.NoAnswer"
     assert "result" not in [e for e, _ in events]
     _assert_nothing_shows_markup(seen)
+
+
+def _cut(text: str) -> AIMessage:
+    return AIMessage(content=text, response_metadata={"finish_reason": "length"})
+
+
+@pytest.mark.parametrize(
+    "replies, answer, reason",
+    [
+        # Cut on every try: the last reply is returned, marked.
+        [[_cut("证据：p1b20（页1，776")] * 3, "证据：p1b20（页1，776", "length"],
+        # The retry fits.
+        [[_cut("证据：p1b20（页1，776"), _written(ANSWER)], ANSWER, None],
+        # The loop gives no answer and the closing call's is cut.
+        [[_unparsed()] * 3 + [_cut("部分结论")], "部分结论", "length"],
+        [[_unparsed()] * 3 + [_written(ANSWER)], ANSWER, None],
+    ],
+)
+def test_an_answer_cut_by_the_output_limit_says_so(monkeypatch, replies, answer, reason):
+    """Regression: half a sentence was returned as a complete answer."""
+    seen = _execute(monkeypatch, replies)
+    events = seen["events"]
+    content = next(d for e, d in events if e == "result")["content"]
+    assert events[-1][1]["status"] == "succeeded", seen["text"]
+    assert content["answer"] == answer
+    assert content.get("incomplete_reason") == reason
+    assert ("incomplete_reason" in content) == (reason is not None)

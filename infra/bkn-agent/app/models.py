@@ -426,25 +426,21 @@ class ExecutionScope(BaseModel):
         "json_schema_extra": {
             "oneOf": [
                 {"required": ["kn_id"], "properties": {"kn_id": {"type": "string"}, "project_id": {"type": "null"}}},
-                {"required": ["project_id"], "properties": {"project_id": {"type": "string"}}, "not": {"required": ["kn_id"]}},
+                {"required": ["project_id"], "properties": {"project_id": {"type": "string"}, **{name: {"type": "null"} for name in ("kn_id", "purpose", "canvas", "workshop_task", "kn_version", "draft_revision")}}},
             ]
         },
     }
     kn_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
     project_id: Optional[str] = Field(default=None, min_length=1, max_length=128, pattern=_ID_PATTERN)
 
-    @model_validator(mode="before")
-    @classmethod
-    def _project_scope_fields(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("project_id") is not None:
-            if set(value) != {"project_id"}:
-                raise ValueError("a project scope contains only project_id")
-        return value
-
     @model_validator(mode="after")
     def _one_scope(self):
         if (self.kn_id is None) == (self.project_id is None):
             raise ValueError("exactly one execution scope is required")
+        if self.project_id is not None and any(value is not None for value in (
+            self.purpose, self.canvas, self.workshop_task, self.kn_version, self.draft_revision
+        )):
+            raise ValueError("project scope cannot contain knowledge network options")
         return self
 
     # Analysis is inference over backend-collected evidence, never a tool runner.

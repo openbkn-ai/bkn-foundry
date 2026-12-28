@@ -70,8 +70,8 @@ class ScriptSelector:
         选择 installed_version 之后待执行的升级脚本。
 
         last_script 是 task 表的断点（"<version>/<filename>"）。断点是已装版本下带编号的脚本时，
-        该版本中编号更大的脚本也会选出：开发版的同一版本目录会陆续追加脚本，已升到该版本的环境
-        否则永远不会执行它们。断点是 init.sql 或属于其他版本时，已装版本整体视为已完成。
+        该版本中编号更大的脚本也会选出。旧 init.sql 断点无法确定已包含的脚本，
+        仅当服务声明该版本的完整兼容检查时才选出同版本脚本。
 
         返回: (upgrade_files_list, max_version, has_scripts)
           - upgrade_files_list: [(version, [scripts]), ...]
@@ -87,12 +87,24 @@ class ScriptSelector:
 
         for version in versions:
             cmp = compare_version(version, installed_version)
-            if cmp < 0 or (cmp == 0 and resume_after is None):
+            if cmp < 0:
                 continue
-
+            recovering_init = cmp == 0 and last_script == f"{version}/init.sql"
+            recovery = self.get_legacy_init_recovery(service_name, version) if recovering_init else {}
             version_path = os.path.join(db_type_path, version)
             scripts = self._collect_scripts_from_dir(version_path)
-            if cmp == 0:
+            if cmp == 0 and resume_after is None and not recovery:
+                if recovering_init and scripts:
+                    self.logger.warning(f"[{service_name}] {version}/init.sql cannot identify included scripts; no legacy recovery checks declared")
+                continue
+            if recovery:
+                names = {os.path.basename(s) for s in scripts}
+                if names != set(recovery):
+                    raise ValueError(
+                        f"[{service_name}] {version} legacy init recovery must cover every numbered script; "
+                        f"undeclared={sorted(names - set(recovery))}, missing={sorted(set(recovery) - names)}"
+                    )
+            elif cmp == 0:
                 scripts = [s for s in scripts if extract_number(s) > resume_after]
 
             if scripts:
@@ -100,6 +112,24 @@ class ScriptSelector:
 
         has_scripts = len(upgrade_files_list) > 0
         return upgrade_files_list, max_version, has_scripts
+
+    def get_legacy_init_recovery(self, service_name: str, version: str) -> dict:
+        """Read opt-in checks from the service's shipped migration manifest."""
+        service = self.app_config.services.get(service_name)
+        checks = service.legacy_init_recovery.get(version, {}) if service else {}
+        if not isinstance(checks, dict):
+            raise ValueError(f"[{service_name}] {version} legacy init recovery must be a script-to-check mapping")
+        if not checks:
+            return checks
+        # The selector is also imported by tools that only scan migration
+        # paths. Load the SQL parser only for configured recovery checks.
+        import sqlparse
+
+        for filename, query in checks.items():
+            statements = sqlparse.parse(query) if isinstance(query, str) else ()
+            if len(statements) != 1 or statements[0].get_type() != "SELECT":
+                raise ValueError(f"[{service_name}] {version}/{filename} requires a single SELECT recovery check")
+        return checks
 
     @staticmethod
     def _resume_number(installed_version: str, last_script: str) -> Optional[int]:

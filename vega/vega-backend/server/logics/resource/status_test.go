@@ -136,8 +136,13 @@ func TestShouldIgnoreLocalIndexForCursorWithoutSortablePrimaryKey(t *testing.T) 
 		name     string
 		property *interfaces.Property
 		want     bool
+		withID   bool
 	}{
 		{name: "no configured primary key", want: true},
+		{name: "explicit document ID provides a unique sort without a primary key", withID: true},
+		{name: "millisecond timestamp is sortable but may tie", property: &interfaces.Property{Name: "observed", Type: interfaces.DataType_Timestamp}, want: true},
+		{name: "document ID breaks timestamp ties", property: &interfaces.Property{Name: "observed", Type: interfaces.DataType_Timestamp}, withID: true},
+		{name: "a public field named _id may shadow the document ID", property: &interfaces.Property{Name: interfaces.FieldID, Type: interfaces.DataType_Timestamp}, withID: true, want: true},
 		{name: "numeric primary key", property: &interfaces.Property{Name: "id", Type: interfaces.DataType_Integer}},
 		{name: "string primary key", property: &interfaces.Property{Name: "id", Type: interfaces.DataType_String}},
 		{
@@ -153,11 +158,15 @@ func TestShouldIgnoreLocalIndexForCursorWithoutSortablePrimaryKey(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			for _, category := range []string{interfaces.ResourceCategoryAPI, interfaces.ResourceCategoryLogicalView} {
 				res := &interfaces.Resource{Category: category, LogicalType: "query"}
+				request := *params
 				if tc.property != nil {
-					res.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id"}}
+					res.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{tc.property.Name}}
 					res.SchemaDefinition = []*interfaces.Property{tc.property}
 				}
-				assert.Equal(t, tc.want, ShouldIgnoreLocalIndex(res, params), category)
+				if tc.withID {
+					request.Sort = []*interfaces.SortField{{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION}}
+				}
+				assert.Equal(t, tc.want, ShouldIgnoreLocalIndex(res, &request), category)
 			}
 		})
 	}

@@ -47,6 +47,31 @@ func TestRoleDeletionAndIdentityCleanupShareTransaction(t *testing.T) {
 	}
 }
 
+func TestIdentityManagedRoleCannotBeEditedOrDeleted(t *testing.T) {
+	_, e, db := newTestServer(t)
+	svc := newAdminWriteServices(e, db)
+	id, err := svc.CreateRole(t.Context(), adminwrite.RoleSpec{Name: "Synced"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.RegisterCleanup(db, identity.Cleanup{ManagedRoles: func(tx *gorm.DB, ids []string) (map[string]bool, error) {
+		return map[string]bool{id: true}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	name := "Renamed"
+	if err := svc.UpdateRole(t.Context(), id, adminwrite.RolePatch{Name: &name}); !errors.Is(err, adminwrite.ErrImmutable) {
+		t.Fatalf("update error = %v", err)
+	}
+	if err := svc.DeleteRole(t.Context(), id); !errors.Is(err, adminwrite.ErrImmutable) {
+		t.Fatalf("delete error = %v", err)
+	}
+	var role model.Role
+	if err := db.First(&role, "id = ?", id).Error; err != nil || role.Name != "Synced" {
+		t.Fatalf("role changed: %+v, %v", role, err)
+	}
+}
+
 func TestAdminWriteRoleIdentifierIsUniqueAfterNormalization(t *testing.T) {
 	_, e, db := newTestServer(t)
 	svc := newAdminWriteServices(e, db)

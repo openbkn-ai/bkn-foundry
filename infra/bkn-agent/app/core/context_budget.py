@@ -23,8 +23,9 @@ import json
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
+from app.core.turn_messages import is_user_message
 from app.core.unfinished_answer import UnfinishedAnswer
 from app.models import AgentLimits
 
@@ -177,7 +178,7 @@ def budget_messages(
     later turn's input, so they become placeholders.
     """
     current = max(
-        (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)),
+        (i for i, m in enumerate(messages) if is_user_message(m)),
         default=-1,
     )
     calls = {
@@ -253,7 +254,7 @@ def earlier_result(messages: list, call: dict) -> ToolMessage | None:
     if call.get("name") not in READ_TOOLS:
         return None
     start = max(
-        (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1
+        (i for i, m in enumerate(messages) if is_user_message(m)), default=-1
     )
     turn = messages[start + 1 :]
     ids = {
@@ -318,7 +319,7 @@ class TurnSummarization(SummarizationMiddleware):
 
     def _determine_cutoff_index(self, messages: list) -> int:
         cutoff = super()._determine_cutoff_index(messages)
-        questions = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+        questions = [i for i, m in enumerate(messages) if is_user_message(m)]
         if not questions:
             return 0
         cutoff = min(cutoff, questions[-1])

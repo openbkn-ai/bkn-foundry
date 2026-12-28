@@ -78,6 +78,62 @@ func TestResolveVectorConditionsRejectsForcedSourceQueries(t *testing.T) {
 	}
 }
 
+func TestResolveVectorConditionsForNativeIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		fieldModel     string
+		dimension      int
+		wantModel      string
+		wantResolution bool
+	}{
+		{name: "uses native field model in preference to the default", fieldModel: "field-model", dimension: 2, wantModel: "field-model", wantResolution: true},
+		{name: "uses default model for a native vector with no features", dimension: 2, wantModel: "default-model", wantResolution: true},
+		{name: "rejects model output that disagrees with native mapping dimensions", dimension: 3, wantModel: "default-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			models := mock_interfaces.NewMockModelFactoryService(gomock.NewController(t))
+			model := &interfaces.SmallModel{ModelID: tc.wantModel}
+			field := &interfaces.Property{
+				Name: "embedding", OriginalName: "body_embedding", OriginalType: "knn_vector", Type: interfaces.DataType_Vector,
+				Attributes: map[string]any{"dimension": tc.dimension},
+			}
+			if tc.fieldModel != "" {
+				field.Features = []interfaces.PropertyFeature{{
+					FeatureType: interfaces.PropertyFeatureType_Vector,
+					Config:      map[string]any{"embedding_model": tc.fieldModel},
+				}}
+			}
+			resource := &interfaces.Resource{
+				Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{field},
+				IndexConfig: &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "default-model"},
+			}
+			text := &interfaces.FilterCondCfg{
+				Field: field.Name, Operation: filter_condition.OperationKnnVector, ValueFrom: interfaces.ValueFrom_Const, Value: "reading materials",
+			}
+			numericVector := []float32{0.91, 0.82, 0.73}[:tc.dimension]
+			numeric := &interfaces.FilterCondCfg{
+				Field: field.Name, Operation: filter_condition.OperationKnnVector, Value: numericVector,
+			}
+			root := &interfaces.FilterCondCfg{Operation: filter_condition.OperationAnd, SubConds: []*interfaces.FilterCondCfg{numeric, text}}
+			vector := []float32{0.1, 0.2}
+			models.EXPECT().GetModelByID(t.Context(), tc.wantModel).Return(model, nil)
+			models.EXPECT().GetVector(t.Context(), model, []string{"reading materials"}).Return([]*interfaces.VectorResp{{Vector: vector}}, nil)
+
+			err := (&resourceDataService{mfs: models}).resolveVectorConditions(t.Context(), resource, root, false)
+
+			assert.Equal(t, field.Name, text.Field)
+			assert.Equal(t, numericVector, numeric.Value)
+			if tc.wantResolution {
+				require.NoError(t, err)
+				assert.Equal(t, vector, text.Value)
+			} else {
+				require.ErrorContains(t, err, "dimension")
+				assert.Equal(t, "reading materials", text.Value)
+			}
+		})
+	}
+}
+
 func TestVectorFieldForReusesReferencedVectorField(t *testing.T) {
 	resource := &interfaces.Resource{
 		EntityMetadata:   interfaces.EntityMetadata{Name: "articles"},
@@ -126,7 +182,7 @@ func TestEmbeddingModelForIndexUsesReferencedVectorFieldOwner(t *testing.T) {
 		},
 	}
 
-	modelID, err := (&resourceDataService{}).embeddingModelForIndex(context.Background(), resource, "embedding")
+	modelID, err := embeddingModelForIndex(resource, "embedding")
 
 	require.NoError(t, err)
 	assert.Equal(t, "target-model", modelID)

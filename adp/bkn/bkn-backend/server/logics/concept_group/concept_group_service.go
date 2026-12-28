@@ -383,9 +383,15 @@ func (cgs *conceptGroupService) InsertDatasetDatas(ctx context.Context,
 	words := make([]string, 0, len(conceptGroups))
 	for _, original := range conceptGroups {
 		conceptGroup := &interfaces.ConceptGroup{
-			CGID: original.CGID, CGName: original.CGName, CommonInfo: original.CommonInfo,
-			KNID: original.KNID, Branch: original.Branch, Creator: original.Creator,
-			CreateTime: original.CreateTime, Updater: original.Updater, UpdateTime: original.UpdateTime,
+			CGID:       original.CGID,
+			CGName:     original.CGName,
+			CommonInfo: original.CommonInfo,
+			KNID:       original.KNID,
+			Branch:     original.Branch,
+			Creator:    original.Creator,
+			CreateTime: original.CreateTime,
+			Updater:    original.Updater,
+			UpdateTime: original.UpdateTime,
 			ModuleType: interfaces.MODULE_TYPE_CONCEPT_GROUP,
 		}
 		indexGroups = append(indexGroups, conceptGroup)

@@ -317,36 +317,8 @@ func buildBatchCursorFilter(keys []string, keyValues []interfaces.KeyValue) (*in
 	return &interfaces.FilterCondCfg{Operation: "or", SubConds: branches}, nil
 }
 
-// normalizeBatchCursorValues 保留纯日期和无时区源列的日历读数，兼容从旧 checkpoint 恢复的 RFC3339 载体。
-func normalizeBatchCursorValues(values []interfaces.KeyValue, fields map[string]*interfaces.Property,
-	connector interfaces.TableConnector) []interfaces.KeyValue {
-	cursor := slices.Clone(values)
-	for i, key := range cursor {
-		field := fields[key.Key]
-		if field == nil || !interfaces.DataType_HasDatePart(field.Type) {
-			continue
-		}
-		layout := time.DateOnly
-		if field.Type != interfaces.DataType_Date {
-			if field.OriginalType == "" || !connector.IsWallClockType(field.OriginalType) {
-				continue
-			}
-			layout = common.ISO8601DatetimeLayout
-		}
-		switch value := key.Value.(type) {
-		case time.Time:
-			cursor[i].Value = value.Format(layout)
-		case string:
-			if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
-				cursor[i].Value = parsed.Format(layout)
-			}
-		}
-	}
-	return cursor
-}
-
-// buildBatchReadParams converts the checkpoint into the filter for a new source query.
-func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnector, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
+// buildBatchReadParams builds a source query using keys from the previous batch or restored checkpoint.
+func buildBatchReadParams(ctx context.Context, fieldMap map[string]*interfaces.Property, limit int, needTotal bool,
 	sortFields []*interfaces.SortField, outputFields, effectiveCursorFields []string,
 	lastBatchKeyValues []interfaces.KeyValue) (*interfaces.ResourceDataQueryParams, error) {
 
@@ -358,8 +330,7 @@ func buildBatchReadParams(ctx context.Context, connector interfaces.TableConnect
 	}
 	// Add filter condition for batch fields if we have last values
 	if len(lastBatchKeyValues) > 0 {
-		cursor := normalizeBatchCursorValues(lastBatchKeyValues, fieldMap, connector)
-		filter, err := buildBatchCursorFilter(effectiveCursorFields, cursor)
+		filter, err := buildBatchCursorFilter(effectiveCursorFields, lastBatchKeyValues)
 		if err != nil {
 			return nil, err
 		}
@@ -476,30 +447,30 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	}
 	restartFromBeginning := buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull &&
 		(readResourceData || buildTaskInfo.SyncedMark == "")
-	var decimalSchema []*interfaces.Property
+	var targetSchema []*interfaces.Property
 	switch {
 	case restartFromBeginning:
 		schema, err := recreateManagedLocalIndex(ctx, bbw.lim, indexName, buildTaskInfo, resource)
 		if err != nil {
 			return fmt.Errorf("prepare local index failed: %w", err)
 		}
-		decimalSchema = schema
+		targetSchema = schema
 	case buildTaskInfo.ExecuteType == interfaces.BuildTaskExecuteTypeFull || isIncremental:
-		columns, err := local_index.TableColumnMetadata(resource)
-		if err != nil {
-			return err
-		}
 		if err := requireManagedLocalIndex(ctx, bbw.lim, indexName); err != nil {
 			return fmt.Errorf("prepare local index failed: %w", err)
 		}
-		decimalSchema, err = local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
+		var err error
+		targetSchema, err = local_index.PrepareIndexSchema(resource)
 		if err != nil {
+			return err
+		}
+		if err := local_index.ValidateIndexDecimalPrecision(targetSchema); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("prepare local index failed: unsupported batch build execute type %q", buildTaskInfo.ExecuteType)
 	}
-	validationResource := &interfaces.Resource{SchemaDefinition: decimalSchema}
+	validationResource := &interfaces.Resource{SchemaDefinition: targetSchema}
 
 	lastSyncedMark := buildTaskInfo.SyncedMark
 	if restartFromBeginning {
@@ -524,7 +495,8 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	primaryKeyFields := buildTaskInfo.IndexConfig.PrimaryKeyFields
 	incrementalFields := buildTaskInfo.IndexConfig.IncrementalFields
 	effectiveCursorFields := sync_checkpoint.EffectiveCursorFields(incrementalFields, primaryKeyFields)
-	fieldMap := buildKeyFilterSchema(decimalSchema, effectiveCursorFields)
+	// SQL cursor filters use the source column type, including its timezone semantics.
+	fieldMap := buildKeyFilterSchema(resource.SchemaDefinition, effectiveCursorFields)
 	var lastBatchKeyValues []interfaces.KeyValue
 	if lastSyncedMark != "" {
 		checkpoint, err := sync_checkpoint.DecodeBatch(lastSyncedMark)
@@ -540,7 +512,6 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	const batchSize = 1000
 	firstQuery := true
 	var tableConnector interfaces.TableConnector
-	var wallClockTypes func(string) bool
 	var streamConnector interfaces.TableReadSessionConnector
 	var scan *resourceBuildScan
 	if readResourceData {
@@ -562,7 +533,6 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 		if !ok {
 			return fmt.Errorf("connector is not a table connector")
 		}
-		wallClockTypes = tableConnector.IsWallClockType
 
 		if !isIncremental {
 			streamConnector, _ = tableConnector.(interfaces.TableReadSessionConnector)
@@ -593,6 +563,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 	hasEmbedding := len(embeddingConfig) > 0
 	pipeline := &embeddingPipeline{mfs: bbw.mfs}
 	outputFields := buildIndexableFieldNames(resource.SchemaDefinition)
+	temporalFields := buildTemporalFields(targetSchema)
 
 	syncedCount := buildTaskInfo.SyncedCount
 	for {
@@ -638,7 +609,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			if streamConnector != nil {
 				limit = 0 // 会话只执行一次数据查询，批大小由读取循环控制。
 			}
-			params, paramsErr := buildBatchReadParams(ctx, tableConnector, fieldMap, limit, firstQuery,
+			params, paramsErr := buildBatchReadParams(ctx, fieldMap, limit, firstQuery,
 				sortFields, outputFields, effectiveCursorFields, lastBatchKeyValues)
 			if paramsErr != nil {
 				return paramsErr
@@ -716,7 +687,6 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 						return err
 					}
 				}
-				canonicalizeTemporalKeys(keyValues, resource.SchemaDefinition, nil)
 				docID, err := generateDocumentID(keyValues)
 				if err != nil {
 					return err
@@ -729,7 +699,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 				} else if _, exists := indexDocuments[docID]; exists {
 					return fmt.Errorf("build document ID: duplicate primary key values %q", docID)
 				}
-				if err := normalizeBatchBuildDocument(doc, resource, wallClockTypes); err != nil {
+				if err := normalizeBatchBuildDocument(doc, resource); err != nil {
 					return fmt.Errorf("build document %q: %w", docID, err)
 				}
 				indexDocuments[docID] = doc
@@ -742,7 +712,7 @@ func (bbw *batchBuildWorker) executeBuild(ctx context.Context, catalog *interfac
 			}
 			logger.Infof("Indexing batch task %s: source rows=%d, vector fields=%s", buildTaskInfo.ID,
 				readRows, formatEmbeddingFields(embeddingConfig))
-			err = indexBuildDocuments(ctx, bbw.lim, indexName, indexDocuments)
+			err = indexBuildDocuments(ctx, bbw.lim, indexName, indexDocuments, temporalFields)
 			if err != nil {
 				return fmt.Errorf("index documents failed: %w", err)
 			}
@@ -844,11 +814,11 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 		return nil
 	}
 
-	rows, wallClockTypes, err := bbw.readKeyRows(ctx, catalog, resource, params, len(keys))
+	rows, err := bbw.readKeyRows(ctx, catalog, resource, params, len(keys))
 	if err != nil {
 		return err
 	}
-	documents, missing, err := prepareKeyIndexChanges(resource, requested, rows, wallClockTypes)
+	documents, missing, err := prepareKeyIndexChanges(resource, requested, rows)
 	if err != nil {
 		return err
 	}
@@ -884,7 +854,8 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 	}
 
 	if len(documents) > 0 {
-		if err := indexBuildDocuments(ctx, bbw.lim, indexName, documents); err != nil {
+		temporalFields := buildTemporalFields(resource.SchemaDefinition)
+		if err := indexBuildDocuments(ctx, bbw.lim, indexName, documents, temporalFields); err != nil {
 			return errors.New("could not write all found keys to the published index")
 		}
 	}
@@ -902,32 +873,31 @@ func (bbw *batchBuildWorker) reconcileKeys(ctx context.Context, catalog *interfa
 }
 
 func (bbw *batchBuildWorker) readKeyRows(ctx context.Context, catalog *interfaces.Catalog, resource *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams, limit int) ([]map[string]any, func(string) bool, error) {
+	params *interfaces.ResourceDataQueryParams, limit int) ([]map[string]any, error) {
 	connector, err := bbw.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
 	if err != nil {
-		return nil, nil, errors.New("could not initialize the source connector")
+		return nil, errors.New("could not initialize the source connector")
 	}
 	defer func() { _ = connector.Close(ctx) }()
 
 	source, ok := connector.(interfaces.TableReadSessionConnector)
-	tableConnector, isTable := connector.(interfaces.TableConnector)
-	if !ok || !isTable {
-		return nil, nil, errors.New("source connector does not support table read sessions")
+	if !ok {
+		return nil, errors.New("source connector does not support table read sessions")
 	}
 	if err := connector.Connect(ctx); err != nil {
-		return nil, nil, errors.New("could not connect to the source")
+		return nil, errors.New("could not connect to the source")
 	}
 	readCtx := context.WithoutCancel(ctx)
 	session, err := source.OpenTableRead(readCtx, resource, params)
 	if err != nil {
-		return nil, nil, errors.New("could not open a source key read session")
+		return nil, errors.New("could not open a source key read session")
 	}
 	page, readErr := session.ReadPage(readCtx, limit)
 	closeErr := session.Close()
 	if readErr != nil || closeErr != nil || page == nil || page.HasMore || len(page.Entries) > limit {
-		return nil, nil, errors.New("could not complete the source key read")
+		return nil, errors.New("could not complete the source key read")
 	}
-	return page.Entries, tableConnector.IsWallClockType, nil
+	return page.Entries, nil
 }
 
 func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
@@ -940,7 +910,6 @@ func buildKeyReadParams(ctx context.Context, resource *interfaces.Resource,
 		if err != nil {
 			return nil, nil, err
 		}
-		canonicalizeTemporalKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, err
@@ -973,13 +942,12 @@ func combineKeyConditions(operation string, conditions []*interfaces.FilterCondC
 	return &interfaces.FilterCondCfg{Operation: operation, SubConds: conditions}
 }
 
-func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any,
-	wallClockTypes func(string) bool) (map[string]map[string]any, []string, error) {
-	columns, err := local_index.TableColumnMetadata(resource)
-	if err != nil {
-		return nil, nil, errors.New("could not read source column metadata")
+func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]struct{}, rows []map[string]any) (
+	map[string]map[string]any, []string, error) {
+	schema, err := local_index.PrepareIndexSchema(resource)
+	if err == nil {
+		err = local_index.ValidateIndexDecimalPrecision(schema)
 	}
-	schema, err := local_index.DecimalIndexSchema(resource.SchemaDefinition, columns)
 	if err != nil {
 		return nil, nil, errors.New("could not prepare the index schema")
 	}
@@ -995,7 +963,6 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if err != nil {
 			return nil, nil, errors.New("source row is missing its primary key")
 		}
-		canonicalizeTemporalKeys(tuple, resource.SchemaDefinition, nil)
 		id, err := generateDocumentID(tuple)
 		if err != nil {
 			return nil, nil, errors.New("could not encode source primary key")
@@ -1008,10 +975,7 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 		if _, duplicate := documents[id]; duplicate {
 			return nil, nil, errors.New("source returned multiple rows with the same primary key")
 		}
-		if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
-			return nil, nil, errors.New("could not encode a source row for the local index")
-		}
-		if err := anchorWallClockDatetimes(document, resource.SchemaDefinition, wallClockTypes); err != nil {
+		if err := normalizeBatchDocumentFields(document, resource.SchemaDefinition); err != nil {
 			return nil, nil, errors.New("could not encode a source row for the local index")
 		}
 		documents[id] = document
@@ -1029,7 +993,12 @@ func prepareKeyIndexChanges(resource *interfaces.Resource, requested map[string]
 
 func normalizeAPIPrimaryKeys(keys []interfaces.KeyValue, document map[string]any, fields map[string]*interfaces.Property) error {
 	for i, key := range keys {
-		value, err := interfaces.NormalizeIndexKeyValue(key.Value, fields[key.Key].Type)
+		dataType := fields[key.Key].Type
+		if interfaces.DataType_HasDatePart(dataType) {
+			// HTTP 已解码日期和时间。extractKeyValues 已从 MillisTime 取出原始精度。
+			continue
+		}
+		value, err := interfaces.NormalizeIndexKeyValue(key.Value, dataType)
 		if err != nil {
 			return fmt.Errorf("normalize build key field %q: %w", key.Key, err)
 		}
@@ -1039,8 +1008,7 @@ func normalizeAPIPrimaryKeys(keys []interfaces.KeyValue, document map[string]any
 	return nil
 }
 
-// normalizeBatchBuildDocument 规范批量构建文档；wallClockTypes 由表连接器提供，用于识别无时区日期时间列。
-func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.Resource, wallClockTypes func(string) bool) error {
+func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.Resource) error {
 	if resource.Category == interfaces.ResourceCategoryAPI {
 		// HTTP 已解码 JSON 标量，不能将业务字符串当作 SQL 返回的原始 JSON 文本二次解析。
 		for _, prop := range resource.SchemaDefinition {
@@ -1050,39 +1018,42 @@ func normalizeBatchBuildDocument(document map[string]any, resource *interfaces.R
 			}
 			switch prop.Type {
 			case interfaces.DataType_Date, interfaces.DataType_Time:
-				document[prop.Name] = normalizeBuildTemporalValue(prop.Type, value, "")
+				document[prop.Name] = normalizeDateOrTime(prop.Type, value)
 			case interfaces.DataType_Datetime, interfaces.DataType_Timestamp:
-				millis, isMillis := common.NumberAsInt64(value)
-				if text, ok := value.(string); ok {
-					var err error
-					millis, err = strconv.ParseInt(text, 10, 64)
-					isMillis = err == nil
-				}
-				var instant time.Time
-				if isMillis {
-					instant = time.UnixMilli(millis)
-				} else {
-					parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value)
-					if err != nil {
-						return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
-					}
-					instant = parsed.(time.Time)
+				instant, err := parseAPIBuildDatetime(value)
+				if err != nil {
+					return fmt.Errorf("invalid API datetime field %q: %w", prop.Name, err)
 				}
 				instant = instant.UTC()
-				if instant.Year() < 0 || instant.Year() > 9999 {
-					// 超出 RFC3339 年份范围的值使用索引同样支持的毫秒时间戳。
-					document[prop.Name] = instant.UnixMilli()
-				} else {
-					document[prop.Name] = instant.Format(time.RFC3339Nano)
+				if instant.Year() < 1 || instant.Year() > 9999 {
+					return fmt.Errorf("API datetime field %q is outside the RFC3339 year range 0001 through 9999", prop.Name)
 				}
+				document[prop.Name] = common.MillisTime{Time: instant}
 			}
 		}
 		return nil
 	}
-	if err := normalizeBuildDocumentFields(document, resource.SchemaDefinition, nil); err != nil {
-		return err
+	return normalizeBatchDocumentFields(document, resource.SchemaDefinition)
+}
+
+func parseAPIBuildDatetime(value any) (time.Time, error) {
+	if instant, ok := value.(common.MillisTime); ok {
+		return instant.Time, nil
 	}
-	return anchorWallClockDatetimes(document, resource.SchemaDefinition, wallClockTypes)
+	millis, isMillis := common.NumberAsInt64(value)
+	if text, ok := value.(string); ok {
+		var err error
+		millis, err = strconv.ParseInt(text, 10, 64)
+		isMillis = err == nil
+	}
+	if isMillis {
+		return time.UnixMilli(millis), nil
+	}
+	parsed, err := filter_condition.ParseTemporalValue(interfaces.DataType_Datetime, value)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed.(time.Time), nil
 }
 
 func formatEmbeddingFields(config map[string]*interfaces.SmallModel) string {

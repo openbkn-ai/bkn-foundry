@@ -5,18 +5,18 @@
 package worker
 
 import (
-	"encoding/json"
 	"math"
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/filter_condition"
 )
 
-// normalizeBuildTemporalValue 只规范可识别的源端日期/日内时间。
+// normalizeDateOrTime 规范原生或文本形式的日期和日内时间。
 // MySQL 的有符号时长、超 24 小时 TIME 以及未知表示保留源值，不能当作非法 HTTP 常量拒绝构建。
-func normalizeBuildTemporalValue(fieldType string, value any, logicalType string) any {
+func normalizeDateOrTime(fieldType string, value any) any {
 	layout := time.DateOnly
 	if fieldType == interfaces.DataType_Time {
 		layout = common.TimeLayout
@@ -38,11 +38,15 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 		if native, err := time.Parse(time.RFC3339Nano, text); err == nil {
 			return native.Format(layout)
 		}
-		return value
 	}
-	number, ok := temporalInt64(value)
+	return value
+}
+
+// normalizeCDCDateOrTime 按消息声明解读 CDC 的日序数和日内时间。
+func normalizeCDCDateOrTime(fieldType string, value any, logicalType string) any {
+	number, ok := common.NumberAsInt64(value)
 	if !ok {
-		return value
+		return normalizeDateOrTime(fieldType, value)
 	}
 	if fieldType == interfaces.DataType_Date {
 		if (logicalType == "io.debezium.time.Date" || logicalType == "org.apache.kafka.connect.data.Date") && number >= math.MinInt64/86400 && number <= math.MaxInt64/86400 {
@@ -68,40 +72,27 @@ func normalizeBuildTemporalValue(fieldType string, value any, logicalType string
 	return value
 }
 
-// debeziumTimestampUnits 列出无时区日期时间的 CDC 逻辑类型及数值单位；数值是按 UTC 读出的墙上时间。
-var debeziumTimestampUnits = map[string]time.Duration{
-	"io.debezium.time.Timestamp":              time.Millisecond,
-	"org.apache.kafka.connect.data.Timestamp": time.Millisecond,
-	"io.debezium.time.MicroTimestamp":         time.Microsecond,
-	"io.debezium.time.NanoTimestamp":          time.Nanosecond,
-}
-
-// debeziumWallClock 把 CDC 无时区日期时间数值还原为以 UTC 承载的墙上时间；
-// 其他逻辑类型或非整数值返回 false，不猜测数字的时间单位。
-func debeziumWallClock(value any, logicalType string) (time.Time, bool) {
-	unit, known := debeziumTimestampUnits[logicalType]
-	if !known {
-		return time.Time{}, false
-	}
-	number, ok := temporalInt64(value)
+// normalizeCDCTimestamp 按消息声明的时间单位还原 CDC 时间戳。
+func normalizeCDCTimestamp(value any, logicalType string) any {
+	epoch, ok := common.NumberAsInt64(value)
 	if !ok {
-		return time.Time{}, false
+		return index.FormatDatetimeMillis(value, "")
 	}
-	switch unit {
-	case time.Millisecond:
-		return time.UnixMilli(number).UTC(), true
-	case time.Microsecond:
-		return time.UnixMicro(number).UTC(), true
-	default:
-		return time.Unix(0, number).UTC(), true
-	}
-}
 
-// temporalInt64 读取 CDC 消息中的整数，json.Number 不经过浮点数以免丢失精度。
-func temporalInt64(value any) (int64, bool) {
-	if precise, ok := value.(json.Number); ok {
-		number, err := precise.Int64()
-		return number, err == nil
+	var instant time.Time
+	switch logicalType {
+	case "io.debezium.time.Timestamp", "org.apache.kafka.connect.data.Timestamp":
+		instant = time.UnixMilli(epoch)
+	case "io.debezium.time.MicroTimestamp":
+		instant = time.UnixMicro(epoch)
+	case "io.debezium.time.NanoTimestamp":
+		instant = time.Unix(0, epoch)
+	default:
+		return value
 	}
-	return common.NumberAsInt64(value)
+	instant = instant.UTC()
+	if instant.Year() < 1 || instant.Year() > 9999 {
+		return value
+	}
+	return common.MillisTime{Time: instant}
 }

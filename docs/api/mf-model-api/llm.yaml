@@ -3,7 +3,7 @@ info:
   title: 模型调用 · 聊天补全 API
   version: 0.1.0
   description: Public HTTP contract derived from the current route signatures and Pydantic request models.
-    Internal /api/private routes are excluded. Dynamic controller results remain an open JSON schema.
+    Internal /api/private routes are excluded. Success schemas describe the objects the controllers build.
 paths:
   /chat/completions:
     post:
@@ -22,7 +22,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/ChatCompletionResponse'
             text/event-stream:
               schema:
                 type: string
@@ -343,6 +344,71 @@ components:
               type: string
             param: {}
             code: {}
+    ChatCompletionResponse:
+      type: object
+      additionalProperties: true
+      required:
+      - id
+      - object
+      - created
+      - model
+      - choices
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          description: '`chat.completion`.'
+        created:
+          type: integer
+          description: Unix time in seconds.
+        model:
+          type: string
+        choices:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            required:
+            - index
+            - message
+            properties:
+              index:
+                type: integer
+              message:
+                type: object
+                additionalProperties: true
+                required:
+                - role
+                properties:
+                  role:
+                    type: string
+                  content:
+                    type:
+                    - string
+                    - 'null'
+                  tool_calls:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+              finish_reason:
+                type:
+                - string
+                - 'null'
+        usage:
+          type: object
+          additionalProperties: true
+          properties:
+            prompt_tokens:
+              type: integer
+            completion_tokens:
+              type: integer
+            total_tokens:
+              type: integer
+          description: Token usage reported by the provider.
+      description: 'OpenAI-compatible completion for `stream: false`. Built by the model provider or the adapter
+        code; the gateway passes extra fields through.'
   securitySchemes:
     BearerAuth:
       type: http

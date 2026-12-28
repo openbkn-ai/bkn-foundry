@@ -519,6 +519,8 @@ func (c *PostgresqlConnector) fetchColumns(ctx context.Context, table *interface
 				column.NumScale = int((((typeModifier - 4) & 0x7ff) ^ 1024) - 1024)
 			}
 		case "time", "timetz", "timestamp", "timestamptz":
+			// PostgreSQL retains microseconds when no fractional precision is declared.
+			column.DatetimePrecision = 6
 			if typeModifier >= 0 {
 				column.DatetimePrecision = int(typeModifier)
 			}

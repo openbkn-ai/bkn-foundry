@@ -72,7 +72,7 @@ func TestResourceServiceUpdateSchemaValidation(t *testing.T) {
 		access.EXPECT().GetByID(gomock.Any(), nil, id).Return(stored, nil)
 		catalogs.EXPECT().CheckExistByID(gomock.Any(), stored.CatalogID).Return(true, nil)
 		access.EXPECT().Update(gomock.Any(), gomock.Not(nil), stored, int64(2)).Return(int64(1), nil)
-		datasets.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+		datasets.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
 		require.NoError(t, rs.Update(t.Context(), req))
 		assert.Equal(t, "renamed", stored.Name)
@@ -105,7 +105,7 @@ func TestResourceServiceUpdateSchemaValidation(t *testing.T) {
 		catalogs.EXPECT().CheckExistByID(gomock.Any(), stored.CatalogID).Return(true, nil)
 		expectResourceServiceTransaction(t, rs, true)
 		access.EXPECT().Update(gomock.Any(), gomock.Not(nil), stored, version).Return(int64(1), nil)
-		datasets.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+		datasets.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
 		require.NoError(t, rs.Update(t.Context(), req))
 		assert.Equal(t, "id", stored.SchemaDefinition[0].OriginalName)
@@ -173,7 +173,7 @@ func TestResourceServiceUpdateSchemaValidation(t *testing.T) {
 			permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 			access.EXPECT().GetByID(gomock.Any(), nil, id).Return(stored, nil)
 			access.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-			datasets.EXPECT().Update(gomock.Any(), gomock.Any()).Times(0)
+			datasets.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
 			failure := requireResourceHTTPError(t, rs.Update(t.Context(), req), tc.code)
 			assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)

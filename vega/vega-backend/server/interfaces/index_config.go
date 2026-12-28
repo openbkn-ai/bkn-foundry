@@ -10,19 +10,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"time"
 )
 
 // PRIMARY_KEY_TYPES are scalar types whose values have a stable document-ID
-// representation across the supported table connectors and sort exactly in the
-// index. Dates qualify because document IDs write them as YYYY-MM-DD. Datetime
-// and timestamp keys are admitted separately for table resources: their index
-// mapping sorts at millisecond precision, so they cannot order cursor pages.
+// representation across the supported table connectors.
 var PRIMARY_KEY_TYPES = map[string]struct{}{
 	DataType_Integer:         {},
 	DataType_UnsignedInteger: {},
 	DataType_String:          {},
 	DataType_Date:            {},
+	DataType_Datetime:        {},
+	DataType_Timestamp:       {},
 }
 
 // INCREMENTAL_FIELD_TYPES are scalar types supported by batch keyset sorting,
@@ -35,14 +33,6 @@ var INCREMENTAL_FIELD_TYPES = map[string]struct{}{
 	DataType_Time:            {},
 	DataType_Datetime:        {},
 	DataType_Timestamp:       {},
-}
-
-// ZonelessDatetimeKeyConnector is implemented by table connectors that admit
-// datetime and timestamp primary keys. Only columns the connector reports as
-// zone-less qualify: their values read the same in every session time zone, so
-// document IDs can use the wall clock. Connectors without it reject such keys.
-type ZonelessDatetimeKeyConnector interface {
-	IsZonelessDatetimeType(nativeType string) bool
 }
 
 func IndexConfig_IsPrimaryKeyType(dataType string) bool {
@@ -134,18 +124,7 @@ func NormalizeIndexKeyValue(value any, dataType string) (any, error) {
 		default:
 			return nil, fmt.Errorf("key value must be a JSON unsigned integer, got %T", value)
 		}
-	case DataType_Date, DataType_Time, DataType_Datetime:
-		text, ok := value.(string)
-		if !ok {
-			return nil, fmt.Errorf("key value must be a JSON string, got %T", value)
-		}
-		// time.Time 经 checkpoint JSON 往返会变成 RFC3339 字符串。在内部边界恢复载体，
-		// 供过滤层按源字段解释墙上时间；公共 API 的日期/时间格式要求保持不变。
-		if native, err := time.Parse(time.RFC3339Nano, text); err == nil {
-			return native, nil
-		}
-		return text, nil
-	case DataType_String, DataType_Timestamp:
+	case DataType_String, DataType_Date, DataType_Time, DataType_Datetime, DataType_Timestamp:
 		text, ok := value.(string)
 		if !ok {
 			return nil, fmt.Errorf("key value must be a JSON string, got %T", value)

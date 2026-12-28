@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 	osclient "github.com/opensearch-project/opensearch-go/v5"
@@ -69,17 +72,24 @@ func groupedPage(buckets, after string) string {
 
 func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 	t.Run("preserves two aliases of the same calendar field", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
 		conn, _, _ := groupedQueryConnector(t, []string{
-			groupedPage(`[{"key":{"0":1767225600000,"1":1767225600000},"doc_count":2},{"key":{"0":1767398400000,"1":1767225600000},"doc_count":1}]`,
-				`{"0":1767398400000,"1":1767225600000}`),
+			groupedPage(`[{"key":{"0":1767196800000,"1":1767196800000},"doc_count":2}]`, `{"0":1767196800000,"1":1767196800000}`),
+			groupedPage(`[{"key":{"0":1767369600000,"1":1767196800000},"doc_count":1}]`, `{"0":1767369600000,"1":1767196800000}`),
 			groupedPage(`[]`, ""),
 		}, func(body map[string]any) {
 			group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
-			sources := group["composite"].(map[string]any)["sources"]
+			composite := group["composite"].(map[string]any)
 			assert.Equal(t, []any{
-				map[string]any{"0": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "day", "missing_bucket": true}}},
-				map[string]any{"1": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "month", "missing_bucket": true}}},
-			}, sources)
+				map[string]any{"0": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "day", "missing_bucket": true, "time_zone": "Asia/Shanghai"}}},
+				map[string]any{"1": map[string]any{"date_histogram": map[string]any{"field": "created_at", "calendar_interval": "month", "missing_bucket": true, "time_zone": "Asia/Shanghai"}}},
+			}, composite["sources"])
+			if after, ok := composite["after"].(map[string]any); ok {
+				assert.IsType(t, json.Number(""), after["0"])
+				assert.Equal(t, json.Number("1767196800000"), after["1"])
+			}
 		})
 		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
 			{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime},
@@ -93,11 +103,176 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		}
 		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
 		require.NoError(t, err)
-		assert.Equal(t, []map[string]any{
-			{"created_day": json.Number("1767398400000"), "created_month": json.Number("1767225600000")},
-			{"created_day": json.Number("1767225600000"), "created_month": json.Number("1767225600000")},
-		}, result.Entries)
+		raw, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[
+			{"created_day":"2026-01-03","created_month":"2026-01"},
+			{"created_day":"2026-01-01","created_month":"2026-01"}
+		]`, string(raw))
 		assert.True(t, result.IsSorted)
+	})
+
+	t.Run("all temporal types return the Monday date across the year boundary", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "America/Los_Angeles") {
+			return
+		}
+		const key = `{"0":1766995200000,"1":1766995200000,"2":1766995200000}`
+		conn, _, _ := groupedQueryConnector(t, []string{
+			groupedPage(`[{"key":`+key+`,"doc_count":1}]`, key),
+			groupedPage(`[]`, ""),
+		}, nil)
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
+			{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+			{Name: "created_at", OriginalName: "created_at", Type: interfaces.DataType_Datetime},
+			{Name: "updated_at", OriginalName: "updated_at", Type: interfaces.DataType_Timestamp},
+		}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy: []*interfaces.GroupByItem{
+				{Property: "day", CalendarInterval: "week"},
+				{Property: "created_at", CalendarInterval: "week"},
+				{Property: "updated_at", CalendarInterval: "week"},
+			},
+		}
+		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+		require.NoError(t, err)
+		assert.Equal(t, []map[string]any{{"day": "2025-12-29", "created_at": "2025-12-29", "updated_at": "2025-12-29"}}, result.Entries)
+	})
+
+	t.Run("datetime and timestamp return calendar bucket labels", func(t *testing.T) {
+		const zone = "Asia/Shanghai"
+		if !testutil.RunInTimeZone(t, zone) {
+			return
+		}
+		location, err := time.LoadLocation(zone)
+		require.NoError(t, err)
+		buckets := []struct {
+			interval string
+			start    string
+			label    string
+		}{
+			{"minute", "2026-12-24 09:30:00", "2026-12-24 09:30"},
+			{"hour", "2026-12-24 09:00:00", "2026-12-24 09"},
+			{"day", "2026-12-24 00:00:00", "2026-12-24"},
+			{"week", "2026-12-21 00:00:00", "2026-12-21"},
+			{"month", "2026-12-01 00:00:00", "2026-12"},
+			{"quarter", "2026-10-01 00:00:00", "2026-Q4"},
+			{"year", "2026-01-01 00:00:00", "2026"},
+		}
+		keyValues := make(map[string]any, len(buckets))
+		want := make(map[string]any, len(buckets))
+		groups := make([]*interfaces.GroupByItem, 0, len(buckets))
+		for i, bucket := range buckets {
+			start, err := time.ParseInLocation(time.DateTime, bucket.start, location)
+			require.NoError(t, err)
+			if i == 0 {
+				keyValues[strconv.Itoa(i)] = start.UTC().Format(time.RFC3339Nano)
+			} else {
+				keyValues[strconv.Itoa(i)] = start.UnixMilli()
+			}
+			want[bucket.interval] = bucket.label
+			groups = append(groups, &interfaces.GroupByItem{
+				Property: "created_at", ResultAlias: bucket.interval, CalendarInterval: bucket.interval,
+			})
+		}
+		key, err := json.Marshal(keyValues)
+		require.NoError(t, err)
+		for _, fieldType := range []string{interfaces.DataType_Datetime, interfaces.DataType_Timestamp} {
+			t.Run(fieldType, func(t *testing.T) {
+				conn, _, _ := groupedQueryConnector(t, []string{
+					groupedPage(`[{"key":`+string(key)+`,"doc_count":1}]`, string(key)), groupedPage(`[]`, ""),
+				}, nil)
+				resource := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{
+					{Name: "created_at", OriginalName: "created_at", Type: fieldType},
+				}}
+				params := &interfaces.ResourceDataQueryParams{GroupBy: groups}
+				result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+				require.NoError(t, err)
+				assert.Equal(t, []map[string]any{want}, result.Entries)
+			})
+		}
+	})
+
+	t.Run("managed dates return calendar bucket labels", func(t *testing.T) {
+		const zone = "America/Los_Angeles"
+		if !testutil.RunInTimeZone(t, zone) {
+			return
+		}
+		for _, category := range []string{interfaces.ResourceCategoryDataset, interfaces.ResourceCategoryTable} {
+			for _, tc := range []struct {
+				interval string
+				start    string
+				label    string
+			}{
+				{"", "2026-01-01", "2026-01-01"},
+				{"minute", "2026-01-01", "2026-01-01 00:00"},
+				{"hour", "2026-01-01", "2026-01-01 00"},
+				{"day", "2026-01-01", "2026-01-01"},
+				{"week", "2025-12-29", "2025-12-29"},
+				{"month", "2026-12-01", "2026-12"},
+				{"quarter", "2026-10-01", "2026-Q4"},
+				{"year", "2026-01-01", "2026"},
+			} {
+				t.Run(category+" "+tc.interval, func(t *testing.T) {
+					bucket, err := time.Parse(time.DateOnly, tc.start)
+					require.NoError(t, err)
+					key := fmt.Sprintf(`{"0":%d}`, bucket.UnixMilli())
+					buckets := fmt.Sprintf(`[{"key":%s,"doc_count":1,"__vega_metric":{"value":1767225600000}}]`, key)
+					conn, _, _ := groupedQueryConnector(t, []string{groupedPage(buckets, key), groupedPage(`[]`, "")}, func(body map[string]any) {
+						group := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)
+						composite := group["composite"].(map[string]any)
+						if after, ok := composite["after"].(map[string]any); ok {
+							assert.Equal(t, json.Number(strconv.FormatInt(bucket.UnixMilli(), 10)), after["0"])
+						}
+						source := composite["sources"].([]any)[0].(map[string]any)["0"].(map[string]any)
+						if tc.interval == "" {
+							assert.Equal(t, map[string]any{"field": "day", "missing_bucket": true}, source["terms"])
+							return
+						}
+						assert.Equal(t, map[string]any{"field": "day", "calendar_interval": tc.interval, "missing_bucket": true}, source["date_histogram"])
+					})
+					resource := &interfaces.Resource{Category: category, SchemaDefinition: []*interfaces.Property{
+						{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+					}}
+					params := &interfaces.ResourceDataQueryParams{
+						GroupBy:     []*interfaces.GroupByItem{{Property: "day", CalendarInterval: tc.interval, ResultAlias: "bucket"}},
+						Aggregation: &interfaces.Aggregation{Property: "day", Aggr: "min", Alias: "first"},
+					}
+					result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+					require.NoError(t, err)
+					require.Len(t, result.Entries, 1)
+					assert.IsType(t, common.OnlyDate{}, result.Entries[0]["first"])
+					if tc.interval == "" {
+						assert.IsType(t, common.OnlyDate{}, result.Entries[0]["bucket"])
+					} else {
+						assert.Equal(t, tc.label, result.Entries[0]["bucket"])
+					}
+					raw, err := json.Marshal(result.Entries)
+					require.NoError(t, err)
+					assert.JSONEq(t, fmt.Sprintf(`[{"bucket":%q,"first":"2026-01-01"}]`, tc.label), string(raw))
+				})
+			}
+		}
+	})
+
+	t.Run("keeps out-of-range dates alongside ordinary date groups and metrics", func(t *testing.T) {
+		buckets := `[
+			{"key":{"0":1767225600000},"doc_count":1,"__vega_metric":{"value":1767225600000}},
+			{"key":{"0":253402300800000},"doc_count":1,"__vega_metric":{"value":253402300800000}}
+		]`
+		conn, _, _ := groupedQueryConnector(t, []string{groupedPage(buckets, `{"0":253402300800000}`), groupedPage(`[]`, "")}, nil)
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "day", OriginalName: "day", Type: interfaces.DataType_Date},
+		}}
+		params := &interfaces.ResourceDataQueryParams{
+			GroupBy:     []*interfaces.GroupByItem{{Property: "day", ResultAlias: "bucket"}},
+			Aggregation: &interfaces.Aggregation{Property: "day", Aggr: "min", Alias: "first"},
+		}
+
+		result, err := conn.ExecuteQuery(t.Context(), "orders", resource, params)
+		require.NoError(t, err)
+		raw, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"bucket":"2026-01-01","first":"2026-01-01"},{"bucket":253402300800000,"first":253402300800000}]`, string(raw))
 	})
 
 	t.Run("implicit count sorts NULL groups before applying offset and limit", func(t *testing.T) {
@@ -215,6 +390,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
    {"key":{"0":2,"value":null},"doc_count":1}
   ]`, `{"0":2,"value":null}`), "__vega_groups", "__distinct")
 		empty := strings.ReplaceAll(groupedPage(`[]`, ""), "__vega_groups", "__distinct")
+		empty = strings.Replace(empty, `"hits":{"total":{"value":6,"relation":"eq"}}`, `"terminated_early":true,"hits":{"hits":[]}`, 1)
 		conn, _, closed := groupedQueryConnector(t, []string{first, empty}, func(body map[string]any) {
 			sources := body["aggs"].(map[string]any)["__distinct"].(map[string]any)["composite"].(map[string]any)["sources"].([]any)
 			assert.Equal(t, map[string]any{"terms": map[string]any{"field": "group_key", "missing_bucket": true}}, sources[0].(map[string]any)["0"])
@@ -242,14 +418,20 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 	})
 	t.Run("HAVING precedes global metric sorting and offset limit", func(t *testing.T) {
 		for _, sortAlias := range []string{"total", "__value"} {
-			conn, searches, _ := groupedQueryConnector(t, []string{
-				groupedPage(`[{"key":{"0":null},"doc_count":3,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":1,"__vega_metric":{"value":10},"__vega_nonnull":{"value":1}}]`, `{"0":1}`),
-				groupedPage(`[{"key":{"0":2},"doc_count":1,"__vega_metric":{"value":30},"__vega_nonnull":{"value":1}},{"key":{"0":3},"doc_count":1,"__vega_metric":{"value":20},"__vega_nonnull":{"value":1}}]`, `{"0":3}`), groupedPage(`[]`, "")}, nil)
-			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}, Having: &interfaces.HavingClause{Field: "total", Operation: ">", Value: 5}, Sort: []*interfaces.SortField{{Field: sortAlias, Direction: "desc"}}, Paging: interfaces.PagingRequest{Offset: 1, Limit: 1}}
+			first := groupedPage(`[{"key":{"0":null},"doc_count":3,"__vega_metric":{"value":0},"__vega_nonnull":{"value":0}},{"key":{"0":1},"doc_count":1,"__vega_metric":{"value":10},"__vega_nonnull":{"value":1}}]`, `{"0":1}`)
+			next := `{"timed_out":false,"terminated_early":true,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[]},"aggregations":{"__vega_groups":{"buckets":[{"key":{"0":2},"doc_count":1,"__vega_metric":{"value":30},"__vega_nonnull":{"value":1}},{"key":{"0":3},"doc_count":1,"__vega_metric":{"value":20},"__vega_nonnull":{"value":1}}],"after_key":{"0":3}}}}`
+			counts := make([]any, 0, 3)
+			conn, searches, closed := groupedQueryConnector(t, []string{first, next, groupedPage(`[]`, "")}, func(body map[string]any) {
+				counts = append(counts, body["track_total_hits"])
+			})
+			params := &interfaces.ResourceDataQueryParams{NeedTotal: true, GroupBy: []*interfaces.GroupByItem{{Property: "key"}}, Aggregation: &interfaces.Aggregation{Property: "amount", Aggr: "sum", Alias: "total"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: 5}, Sort: []*interfaces.SortField{{Field: sortAlias, Direction: "desc"}}, Paging: interfaces.PagingRequest{Offset: 1, Limit: 1}}
 			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "key", OriginalName: "key", Type: interfaces.DataType_Integer}, {Name: "amount", OriginalName: "amount", Type: interfaces.DataType_Integer}}}, params)
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]any{{"key": json.Number("3"), "total": json.Number("20")}}, result.Entries)
+			assert.Equal(t, new(int64(6)), result.TotalCount)
+			assert.Equal(t, []any{true, false, false}, counts)
 			assert.Equal(t, 3, *searches)
+			assert.True(t, *closed)
 		}
 	})
 	t.Run("all NULL key remains a group and count-star HAVING uses documents", func(t *testing.T) {
@@ -306,9 +488,34 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "country"}}, Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min", Alias: "min_created"}, Having: &interfaces.HavingClause{Field: "__value", Operation: ">", Value: input}}
 			result, err := conn.ExecuteQuery(t.Context(), "orders", &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{Name: "country", OriginalName: "country", Type: interfaces.DataType_String}, {Name: "created", OriginalName: "created", Type: interfaces.DataType_Datetime, OriginalType: "date"}}}, params)
 			require.NoError(t, err)
-			assert.Equal(t, []map[string]any{{"country": "CN", "min_created": "2026-10-19T00:00:00.001123456+08:00"}}, result.Entries)
+			require.Len(t, result.Entries, 1)
+			assert.Equal(t, "CN", result.Entries[0]["country"])
+			minimum, ok := result.Entries[0]["min_created"].(common.MillisTime)
+			require.True(t, ok)
+			assert.Equal(t, "2026-10-19T00:00:00.001123456+08:00", minimum.Format(time.RFC3339Nano))
 			assert.Equal(t, input, params.Having.Value)
 		}
+	})
+	t.Run("Dataset date aggregates use the deployment time zone", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "Asia/Shanghai") {
+			return
+		}
+		conn, _, _ := groupedQueryConnector(t, []string{
+			groupedPage(`[{"key":{"0":"CN"},"doc_count":1,"__vega_metric":{"value":1704067200123}}]`, `{"0":"CN"}`),
+			groupedPage(`[]`, ""),
+		}, nil)
+		resource := &interfaces.Resource{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+			{Name: "country", Type: interfaces.DataType_String},
+			{Name: "created", Type: interfaces.DataType_Datetime},
+		}}
+		params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "country"}},
+			Aggregation: &interfaces.Aggregation{Property: "created", Aggr: "min", Alias: "first_created"}}
+		result, err := conn.ExecuteQuery(t.Context(), "dataset", resource, params)
+		require.NoError(t, err)
+		require.Len(t, result.Entries, 1)
+		raw, err := json.Marshal(result.Entries)
+		require.NoError(t, err)
+		assert.JSONEq(t, `[{"country":"CN","first_created":"2024-01-01T08:00:00.123+08:00"}]`, string(raw))
 	})
 	t.Run("decimal HAVING uses declared scale", func(t *testing.T) {
 		for _, operation := range []string{"sum", "min", "max"} {
@@ -320,11 +527,14 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 		}
 	})
 	t.Run("calendar sources include NULL without synthesizing empty dates", func(t *testing.T) {
+		if !testutil.RunInTimeZone(t, "UTC") {
+			return
+		}
 		for _, operation := range []string{"count_distinct", "sum", ""} {
 			conn, _, _ := groupedQueryConnector(t, []string{groupedPage(`[{"key":{"0":null,"1":null},"doc_count":1,"__vega_metric":{"value":0},"__vega_nonnull":{"value":1}},{"key":{"0":1767225600000,"1":1767398400000},"doc_count":2,"__vega_metric":{"value":0},"__vega_nonnull":{"value":2}}]`, `{"0":1767225600000,"1":1767398400000}`), groupedPage(`[]`, "")}, func(body map[string]any) {
 				sources := body["aggs"].(map[string]any)["__vega_groups"].(map[string]any)["composite"].(map[string]any)["sources"].([]any)
 				for i, name := range []string{"month", "day"} {
-					assert.Equal(t, map[string]any{"date_histogram": map[string]any{"field": name, "calendar_interval": name, "missing_bucket": true}}, sources[i].(map[string]any)[fmt.Sprint(i)])
+					assert.Equal(t, map[string]any{"date_histogram": map[string]any{"field": name, "calendar_interval": name, "missing_bucket": true, "time_zone": "UTC"}}, sources[i].(map[string]any)[fmt.Sprint(i)])
 				}
 			})
 			params := &interfaces.ResourceDataQueryParams{GroupBy: []*interfaces.GroupByItem{{Property: "month", CalendarInterval: "month"}, {Property: "day", CalendarInterval: "day"}}}
@@ -335,7 +545,7 @@ func TestOpenSearchConnectorExecuteGroupedQuery(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, result.Entries, 2)
 			assert.Nil(t, result.Entries[0]["day"])
-			assert.Equal(t, json.Number("1767398400000"), result.Entries[1]["day"])
+			assert.Equal(t, "2026-01-03", result.Entries[1]["day"])
 			if operation != "" {
 				assert.Equal(t, json.Number("0"), result.Entries[1]["__value"])
 			}

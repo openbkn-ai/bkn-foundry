@@ -544,6 +544,7 @@ func TestConceptSyncer_handleConceptGroups(t *testing.T) {
 }
 
 func TestConceptSyncer_insertDatasetDataForKN(t *testing.T) {
+	t.Setenv("TZ", "Asia/Shanghai")
 	Convey("Test insertDatasetDataForKN", t, func() {
 		ctx := context.Background()
 		mockCtrl := gomock.NewController(t)
@@ -588,6 +589,8 @@ func TestConceptSyncer_insertDatasetDataForKN(t *testing.T) {
 			actionType := &interfaces.ActionType{}
 			actionType.Parameters = []interfaces.Parameter{{Value: "3"}, {Value: []any{1, 2, 3}}}
 			fullKN := *kn
+			fullKN.CreateTime = 1760445296123
+			fullKN.UpdateTime = 1760445296450
 			fullKN.ConceptGroups = []*interfaces.ConceptGroup{{}}
 			fullKN.ObjectTypes = []*interfaces.ObjectType{{}}
 			fullKN.RelationTypes = []*interfaces.RelationType{{}}
@@ -609,6 +612,8 @@ func TestConceptSyncer_insertDatasetDataForKN(t *testing.T) {
 				So(written, ShouldNotContainKey, field)
 			}
 			So(written["id"], ShouldEqual, "kn1")
+			So(written["create_time"], ShouldEqual, "2025-10-14T20:34:56.123+08:00")
+			So(written["update_time"], ShouldEqual, "2025-10-14T20:34:56.45+08:00")
 			So(fullKN.ActionTypes, ShouldHaveLength, 1)
 		})
 	})

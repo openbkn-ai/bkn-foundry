@@ -1409,6 +1409,23 @@ components:
           type: array
           items:
             type: string
+        mask_rule:
+          $ref: "./object-type.yaml#/components/schemas/MaskRule"
+        aliases:
+          description: BKN spec 3.0 property declaration. Other names of the property. Empty is none.
+          type: array
+          items:
+            type: string
+        semantic:
+          description: |
+            BKN spec 3.0 property declaration. What the property means. One of event_time, end_time,
+            valid_from, valid_to, location, latitude, longitude, status, severity.
+          type: string
+        required:
+          description: BKN spec 3.0 property declaration. Every instance has a value.
+          type: boolean
+        constraints:
+          $ref: "./object-type.yaml#/components/schemas/PropertyConstraints"
     ViewField:
       description: View field information
       required:
@@ -1490,6 +1507,26 @@ components:
           type: string
         value:
           description: Parameter value. When value_from is property, the object type data property name; when it is const, the constant; when it is input, omit this field.
+        type:
+          description: Parameter type
+          type: string
+        source:
+          description: Parameter source
+          type: string
+        operation:
+          description: Operator kept with the parameter. A Cypher statement does not use it.
+          type: string
+        if_system_generate:
+          description: Whether the system generates the value. Kept with the definition.
+          type: boolean
+        comment:
+          description: Parameter description
+          type: string
+        required:
+          description: Kept with the definition. An input without a default must be given whatever this says. Omitted when false.
+          type: boolean
+        default:
+          description: Value used when value_from is input and the caller gives none.
     override:
       oneOf:
         - type: object

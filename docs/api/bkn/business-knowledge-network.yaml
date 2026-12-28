@@ -728,6 +728,39 @@ components:
           type: array
         value_types:
           type: array
+        id:
+          description: Business knowledge network ID
+          type: string
+        name:
+          description: Business knowledge network name
+          type: string
+        tags:
+          description: Tags used for business identification
+          type: array
+          items:
+            type: string
+        comment:
+          description: Comment
+          type: string
+        icon:
+          description: Icon
+          type: string
+        color:
+          description: Color
+          type: string
+        branch:
+          description: Ignored. The branch is taken from the `branch` query parameter (main when omitted).
+          type: string
+        skill_content:
+          description: The network's SKILL.md body.
+          type: string
+        mcp_ignore_local_index:
+          description: >-
+            Whether the Context Loader (MCP) answers exact instance queries of this network from the
+            source databases instead of the local index.
+          type: boolean
+        risk_types:
+          type: array
     ID:
       description: id
       required:
@@ -970,6 +1003,30 @@ components:
             object_types_total:
               type: integer
             relation_types_total:
+              type: integer
+            concept_groups_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            action_types_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            risk_types_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            metrics_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            skills_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            functions_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            apis_total:
+              description: Not calculated on this face; always `0`.
+              type: integer
+            mcp_tools_total:
+              description: Not calculated on this face; always `0`.
               type: integer
         operations:
           description: Operation code list that the current caller can execute on this concept group.

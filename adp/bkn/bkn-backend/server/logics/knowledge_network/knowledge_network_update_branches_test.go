@@ -25,6 +25,7 @@ import (
 // Basic information belongs to the network: an update writes it to every branch, so the
 // network's concept document of every branch must carry it too (#3096).
 func Test_knowledgeNetworkService_UpdateKN_RewritesOtherBranchDocuments(t *testing.T) {
+	t.Setenv("TZ", "UTC")
 	Convey("UpdateKN rewrites the network document of the other branches", t, func() {
 		ctx := context.Background()
 		mockCtrl := gomock.NewController(t)
@@ -118,7 +119,7 @@ func Test_knowledgeNetworkService_UpdateKN_RewritesOtherBranchDocuments(t *testi
 			So(written, ShouldContainKey, docID("draft"))
 			doc := written[docID("draft")]
 			So(doc["name"], ShouldEqual, "renamed")
-			So(fmt.Sprint(doc["create_time"]), ShouldEqual, "1700000000000")
+			So(doc["create_time"], ShouldEqual, "2023-11-14T22:13:20Z")
 			creator, err := json.Marshal(doc["creator"])
 			So(err, ShouldBeNil)
 			So(string(creator), ShouldContainSubstring, `"creator-draft"`)

@@ -299,6 +299,8 @@ type ConceptGroup struct {
 	ObjectTypeIDs []string        `json:"object_type_ids,omitempty"`
 	ObjectTypes   []*ObjectType   `json:"object_types,omitempty"`
 	RelationTypes []*RelationType `json:"relation_types,omitempty"`
+	// ObjectTypeCount stands for ObjectTypeIDs on a compact navigation shell.
+	ObjectTypeCount int `json:"object_type_count,omitzero"`
 }
 
 type KnCondValueFrom string
@@ -368,19 +370,42 @@ type KnowledgeNetworkDetail struct {
 	// On every other answer the arrays are the count, so repeating it would be noise.
 	ObjectTypeCount   int `json:"object_type_count,omitzero"`
 	RelationTypeCount int `json:"relation_type_count,omitzero"`
+	// ObjectTypeNames appears on a navigation shell for the object types that none of its
+	// concept groups leads to, so that a caller can ask for them by name (see KnDetailScope).
+	ObjectTypeNames []string `json:"object_type_names,omitempty"`
+	// NotFound lists what a scoped request named and the network does not have.
+	NotFound []string `json:"not_found,omitempty"`
 	// Notice appears whenever the answer carries less than the level asked for: on the
-	// navigation shell, and on an outline (see FitWithin).
+	// navigation shell, and on an outline (see FitWithin). On a compact answer it says the
+	// model is complete and how to read it.
 	Notice string `json:"notice,omitempty"`
 	// DanglingObjectTypeIDs lists the object types answered with Status "dangling", in
 	// listing order: their bound resource no longer exists.
 	DanglingObjectTypeIDs []string `json:"dangling_object_type_ids,omitempty"`
 
+	// Scoped marks an answer narrowed to a KnDetailScope.
+	Scoped bool `json:"-"`
+
 	navigationShell bool
+	// labels are the names a query can use across the whole network, kept by NarrowTo.
+	labels *conceptLabels
+	// compact is the concept model as detail_level=compact answers it, in place of the arrays.
+	compact *compactModel
 }
 
-// MarshalJSON marks concept lists omitted by the navigation shell as null.
+// MarshalJSON marks concept lists omitted by the navigation shell as null, and writes the
+// compact model in their place when there is one.
 func (d KnowledgeNetworkDetail) MarshalJSON() ([]byte, error) {
 	type detail KnowledgeNetworkDetail
+	if d.compact != nil {
+		return jsoncodec.Marshal(struct {
+			detail
+			SchemaComplete bool                `json:"schema_complete"`
+			ConceptGroups  []*ConceptGroup     `json:"concept_groups"`
+			ObjectTypes    []compactObjectType `json:"object_types"`
+			RelationTypes  []string            `json:"relation_types"`
+		}{detail(d), true, d.compact.conceptGroups, d.compact.objectTypes, d.compact.relationTypes})
+	}
 	if !d.navigationShell {
 		return jsoncodec.Marshal(detail(d))
 	}
@@ -426,9 +451,9 @@ func (d *KnowledgeNetworkDetail) NeedsNavigationShell() bool {
 // counts.
 //
 // This is the drill-down the tool description already prescribes at any size: pick
-// concept groups here, then call search_schema with them as its scope. Callers who
-// paged such a list would be scanning a knowledge model in name order, which is why
-// the answer narrows instead of paginating.
+// concept groups here, or object types by name where no group leads to them, then ask
+// for the structure of that scope. Callers who paged such a list would be scanning a
+// knowledge model in name order, which is why the answer narrows instead of paginating.
 //
 // It runs before the per-object-type authorization reads and the metric counts, not
 // after: those cost one downstream call per object type of a list this answer is not
@@ -439,8 +464,10 @@ func (d *KnowledgeNetworkDetail) ReduceToNavigationShell() {
 	}
 	d.ObjectTypeCount = len(d.ObjectTypes)
 	d.RelationTypeCount = len(d.RelationTypes)
+	d.ObjectTypeNames = d.shellObjectTypeNames()
 	d.ObjectTypes = nil
 	d.RelationTypes = nil
+	d.compact = nil
 	d.navigationShell = true
 }
 
@@ -448,12 +475,19 @@ func (d *KnowledgeNetworkDetail) ReduceToNavigationShell() {
 //
 // The shell tells a caller to narrow by concept groups, because that is the
 // drill-down the tool prescribes. A network that defines none -- the 1000-object
-// network of #1877 is one -- would be told to pick from an empty field, so it is
-// pointed straight at search_schema instead, which recalls by meaning and needs
-// no scope.
+// network of #1877 is one -- would be told to pick from an empty field, so its caller
+// picks from the object type names instead. Where the names do not fit either, it is
+// pointed at search_schema, which recalls by meaning and needs no scope.
 func (d *KnowledgeNetworkDetail) NavigationShellNoticeKey() string {
-	if d != nil && len(d.ConceptGroups) > 0 {
+	switch {
+	case d == nil:
+		return "KnDetailNavigationShellNoGroups"
+	case d.Scoped:
+		return "KnDetailScopeTooLarge"
+	case len(d.ConceptGroups) > 0:
 		return "KnDetailNavigationShell"
+	case len(d.ObjectTypeNames) > 0:
+		return "KnDetailNavigationShellNames"
 	}
 	return "KnDetailNavigationShellNoGroups"
 }
@@ -490,6 +524,9 @@ const (
 //     few concepts a caller actually drills into. The tool schema has described comment as
 //     full-only since the progressive disclosure work; this is the behaviour catching up.
 //
+// Compact is written from the same trimmed model, before the display names go (see
+// newCompactModel); a network answered with its navigation shell has nothing to write.
+//
 // Concept group comments stay: choosing 1-3 relevant groups is what the summary is for,
 // and their names alone do not carry enough to choose by. Tags stay everywhere, because a
 // tag such as requires_confirmation changes how a caller may use the concept.
@@ -521,6 +558,17 @@ func (d *KnowledgeNetworkDetail) Slim(level string) {
 	OmitRelationDeclarations(d.RelationTypes)
 	if level == DetailLevelFull {
 		return
+	}
+	if level == DetailLevelBrief {
+		// A few KB is what brief promises, whatever the size of the network.
+		d.ObjectTypeNames = nil
+	}
+	if level == DetailLevelCompact {
+		if d.navigationShell {
+			d.countGroupMembers()
+		} else {
+			d.compact = newCompactModel(d)
+		}
 	}
 	for _, o := range d.ObjectTypes {
 		if o == nil {

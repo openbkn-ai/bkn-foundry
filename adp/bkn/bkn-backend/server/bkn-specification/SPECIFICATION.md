@@ -1726,18 +1726,19 @@ BKN 包只携带对工具的**引用**，不携带工具的实现：
 ### 14.1 导入
 
 导入以定义为单位按 `(网络, 类型, id)` 新增或覆盖。BKN 文件不能表达删除；
-删除定义需调用相应的删除接口。
+删除定义需调用相应的删除接口，或用 `import_mode=replace` 导入完整的归档，归档里没有的定义会被删除。
 
 上传接口的参数：
 
 | 参数 | 取值 | 缺省 |
 |------|------|------|
 | `branch` | 分支名 | `main` |
-| `import_mode` | `normal`、`ignore`、`overwrite` | `overwrite` |
+| `import_mode` | `normal`、`ignore`、`overwrite`、`replace` | `overwrite` |
 | `strict_mode` | 布尔 | `false` |
 | `binding_policy` | `preserve`、`detach` | `preserve` |
 
-各导入模式下已存在定义如何处理、归档中缺失的定义是否会被删除，以 bkn-backend 接口文档为准。
+`overwrite` 不删除归档中缺失的定义，但会按归档重设归档内对象类所属的概念分组：归档没有把它列进某个分组时，
+它会离开那个分组；归档不含 `concept_groups/` 时，它会离开所有分组。各导入模式的完整规则以 bkn-backend 接口文档为准。
 
 ### 14.2 导出
 

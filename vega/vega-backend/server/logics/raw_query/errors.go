@@ -127,6 +127,40 @@ func sqlSourceReadError(ctx context.Context, err error) error {
 	return sqlBuilderExecutionError(ctx, err)
 }
 
+// rawDSLViewExecutionError hides details from the physical index and rewritten DSL.
+func rawDSLViewExecutionError(ctx context.Context, err error) error {
+	if errors.Is(err, interfaces.ErrQueryPageSessionExpired) {
+		return query_control.CursorNotFoundError(ctx)
+	}
+	var forbidden *interfaces.SourceReadForbiddenError
+	if errors.As(err, &forbidden) {
+		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Resource_SourceReadForbidden)
+	}
+	var invalid *interfaces.RawAggregationValidationError
+	if errors.As(err, &invalid) {
+		return sqlBuilderQueryInvalid(ctx, "invalid DSL view aggregation")
+	}
+	var sourceInvalid *interfaces.SourceQueryInvalidParameterError
+	if errors.As(err, &sourceInvalid) {
+		return sqlBuilderQueryInvalid(ctx, "invalid source query parameter")
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+		WithErrorDetails("query execution failed")
+}
+
+func rawDSLViewFixedFilterError(ctx context.Context, err error) error {
+	var forbidden *interfaces.SourceReadForbiddenError
+	if errors.As(err, &forbidden) {
+		return rawDSLViewExecutionError(ctx, err)
+	}
+	var temporal *interfaces.TemporalRangeError
+	if _, invalid := interfaces.RequestSideQueryError(err); invalid || errors.As(err, &temporal) {
+		return sqlBuilderQueryInvalid(ctx, "stored view filter_condition is incompatible with the source")
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+		WithErrorDetails("DSL view fixed filter could not be prepared")
+}
+
 func sqlBuilderCursorChanged(ctx context.Context) error {
 	return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_ExecuteFailed).WithErrorDetails("cursor source metadata changed; start a new query")
 }

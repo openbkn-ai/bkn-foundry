@@ -408,6 +408,7 @@ paths:
                                 schema: {type: [object, boolean]}
                                 result_rows: {type: string}
                                 result_total: {type: string}
+                                headers: {type: object, additionalProperties: true}
                   api_preview:
                     description: API 预览观察结果及下一步操作。
                     type: object
@@ -904,13 +905,6 @@ components:
             全文与向量查询统一按这份 Schema 校验，不再使用源字段开关。
             投影不写回存储。原生 Index 使用自身 Schema；索引不可用或强制走源端时使用源 Schema。
             其他类型、算子、已发布特征范围和查询通道限制继续生效。
-        api_name:
-          description: |
-            只读。字段的英文短名（snake_case，`^[a-z][a-z0-9_]{0,39}$`），可作机器标识；
-            由语义理解任务生成，只写一次，已有值之后不再覆盖。Resource 创建/更新请求
-            不采纳该只读字段；discover 刷新不以外部请求值改写。尚未生成时不返回该字段。
-          type: string
-          readOnly: true
         display_name:
           description: |
             显示名。Dataset 创建或更新时去除首尾空白后校验并保存；省略或去空白后为空时
@@ -944,12 +938,20 @@ components:
             $ref: "#/components/schemas/PropertyFeature"
         attributes:
           description: |
-            connector-specific 扩展属性。Dataset 的 decimal 字段必须通过 precision 和 scale
-            声明小数定义，或提供完整的 original_type（如 decimal(12,2)）。
+            connector-specific 扩展属性。创建 Dataset 或新增 `datetime`、`timestamp` 字段时，
+            `datetime_precision` 表示小数秒位数，取值为 0–9 的整数，省略时按 3 处理。
+            0–3 位使用 `date` 和 `strict_date_optional_time`，4–9 位使用 `date_nanos`
+            和 `strict_date_optional_time_nanos`。纯 `date` 使用 `strict_date`。
+            可省略 `format` 由服务端补齐，也可显式提供与字段精度相符的格式。
+            更新已有字段时，`datetime_precision` 和 `format` 沿用已保存的声明，
+            原来省略的属性继续省略。
+            源表的 `datetime_precision` 来自探查结果。刷新探查会更新字段的源端精度，并保留已有的 `format`。
+            历史源表字段缺少精度属性时，构建和查询本地索引可从已保存的源列元数据补齐。
+            Dataset 的 decimal 字段必须通过 precision 和 scale 声明小数定义。
             要求 precision >= 1，允许 scale > precision。scale <= 0 时映射为 long（coerce=false），
             按源声明检查整数性、定标与 int64 范围后精确编码，不经过浮点数；
             scale > 0 时使用 scaled_float，scaling_factor=10^scale，因子必须为有限正 double（scale <= 308）。
-            不因声明 precision 较大禁止建索引；源表优先采用探查结果中的 num_precision/num_scale。
+            不因声明 precision 较大禁止建索引；源表的 precision 和 scale 由探查结果中的 num_precision 和 num_scale 提供。
             缺失或非法定义在建索引前拒绝；写入时检查实际值是否满足声明、缩放后是否在
             signed long 范围内，以及编码/解码后按声明 scale 恢复是否无损。
             超范围、超小数位或发生精度损失的值被拒绝，不静默舍入金额。
@@ -1040,13 +1042,6 @@ components:
         catalog_id:
           description: 所属 catalog ID
           type: string
-        api_name:
-          description: |
-            只读。资源的英文短名（snake_case，`^[a-z][a-z0-9_]{0,39}$`），可作机器标识；
-            由语义理解任务生成，只写一次：库里已有值时更新不会覆盖，请求里传入的值
-            不会被采纳。尚未生成时不返回该字段。
-          type: string
-          readOnly: true
         name:
           description: 资源名称，必填，最大长度 255
           type: string
@@ -1682,10 +1677,9 @@ components:
         primary_key_fields:
           description: |
             Required for full and incremental builds. The fields must identify a unique source row. For tables, fields absent from incremental_fields are appended to the internal batch cursor.
+            Vega date, datetime, and timestamp fields can be used as single or composite primary keys for table, API, query view, and composite view builds.
+            Local-index cursor sorting can include millisecond date-time values. A unique sort key is required to break ties.
             Decimal table fields with a positive precision and a nonpositive scale are eligible. Their key values use the signed 64-bit integer representation.
-            Date fields are eligible and identify documents by their YYYY-MM-DD calendar day.
-            Datetime and timestamp fields are eligible on table resources only and identify documents by the source column's wall-clock reading.
-            The source column must carry no time zone (MySQL/MariaDB DATETIME, PostgreSQL timestamp without time zone); build-task creation rejects other columns.
           type: array
           items:
             type: string

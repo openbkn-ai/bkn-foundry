@@ -6,9 +6,12 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/openbkn-ai/bkn-foundry/adp/context-loader/agent-retrieval/server/interfaces"
 )
@@ -247,5 +250,26 @@ func TestGetObjectTypesByIDCostsOneSchemaReadPerObjectType(t *testing.T) {
 		if got, _ := resultToMap(t, result)["object_types"].([]any); len(got) != n {
 			t.Fatalf("%d ids: got %d object types back", n, len(got))
 		}
+	}
+}
+
+// A model carries every listed page in its context for all later steps, so a listing gives it
+// ids and names only, many to a page. A program that asks for JSON gets the whole entries.
+func TestGetObjectTypesListsNamesForAModel(t *testing.T) {
+	setAsideObjectPageBound(t, 6000)
+	bkn := &listingBknBackend{total: 60, comment: strings.Repeat("c", 100)}
+	model := callObjectTypesRaw(t, bkn, map[string]any{"kn_id": "kn-001", "limit": 60})
+	text := model.Content[0].(mcp.TextContent).Text
+	if !strings.Contains(text, "object_types[#60]{id,name}:") || strings.Contains(text, "ccc") || strings.Contains(text, "data_source") {
+		t.Errorf("a model's page = %.300s, want 60 ids with names and nothing else", text)
+	}
+	structured, _ := json.Marshal(model.StructuredContent)
+	if strings.Contains(string(structured), "data_source") {
+		t.Errorf("structuredContent = %.300s, want no data_source: null would say the type is unbound", structured)
+	}
+
+	program := callObjectTypesRaw(t, bkn, map[string]any{"kn_id": "kn-001", "limit": 60, "response_format": "json"})
+	if text := program.Content[0].(mcp.TextContent).Text; !strings.Contains(text, "data_source") || !strings.Contains(text, "next_offset") {
+		t.Errorf("a program's page = %.300s, want whole entries, cut at the size bound", text)
 	}
 }
