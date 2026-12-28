@@ -183,6 +183,9 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 // prepareNewResource 按类别准备并初始化记录；HTTP 基础字段和公开 Dataset 类型规则仍由请求层负责。
 // 内部物理资源保留连接器给出的源 Schema，不执行用户建模的默认值或能力校验。
 func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+	if err := validateNewResourceFeatureConfigs(ctx, req); err != nil {
+		return nil, err
+	}
 	metadata := req.EntityMetadata
 	if metadata.ID == "" {
 		metadata.ID = uuid.NewV7().String()
@@ -223,7 +226,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 			}
 		}
 		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
-		if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
+		if err := validatePropertyFeatures(ctx, res); err != nil {
 			return nil, err
 		}
 		if err := validateKeywordConfig(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
@@ -249,10 +252,10 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		if err := ValidateIndexConfigKeyFields(ctx, res, res.IndexConfig); err != nil {
 			return nil, err
 		}
-		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
+		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category, true); err != nil {
 			return nil, err
 		}
-		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+		if err := rs.validateIndexConfigAnalyzers(ctx, res); err != nil {
 			return nil, err
 		}
 		res.SchemaDefinition = slices.Clone(res.SchemaDefinition)
@@ -282,7 +285,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 		if UsesResourceDataForIndexBuild(res) {
 			res.IndexConfig = req.IndexConfig
 		}
-		if err := rs.prepareResourceIndex(ctx, res); err != nil {
+		if err := rs.prepareResourceIndex(ctx, res, req.SchemaDefinition != nil); err != nil {
 			return nil, err
 		}
 	}
@@ -1061,7 +1064,7 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 			return err
 		}
 	}
-	if err := rs.prepareResourceIndex(ctx, res); err != nil {
+	if err := rs.prepareResourceIndex(ctx, res, req.SchemaDefinition != nil); err != nil {
 		return err
 	}
 	currentFingerprint := ""
@@ -1776,8 +1779,13 @@ func (rs *resourceService) InternalUpdateDiscoveryMetadata(ctx context.Context,
 		if property == nil {
 			continue
 		}
-		if stored := storedProperties[property.OriginalName]; stored != nil && stored.Filterable != nil {
-			property.Filterable = stored.Filterable
+		if stored := storedProperties[property.OriginalName]; stored != nil {
+			if stored.Filterable != nil {
+				property.Filterable = stored.Filterable
+			}
+			if current.Category == interfaces.ResourceCategoryIndex {
+				property.Features = preserveIndexFeatureOrder(stored.Features, property.Features)
+			}
 		}
 		property.SetDefaultFilterable()
 	}
@@ -1999,13 +2007,14 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context, res 
 }
 
 func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema []*interfaces.Property,
-	indexConfig *interfaces.ResourceIndexConfig, category string) error {
+	indexConfig *interfaces.ResourceIndexConfig, category string, schemaSubmitted bool) error {
 	defaultEmbeddingModelID := ""
 	if indexConfig != nil {
 		defaultEmbeddingModelID = strings.TrimSpace(indexConfig.DefaultEmbeddingModel)
 	}
 	models := map[string]*interfaces.SmallModel{}
 	for _, prop := range schema {
+		nativeVector := category == interfaces.ResourceCategoryIndex && IsPhysicalIndexVector(prop)
 		for i := range prop.Features {
 			feature := &prop.Features[i]
 			if feature.FeatureType != interfaces.PropertyFeatureType_Vector {
@@ -2030,6 +2039,17 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 			if modelID == "" {
 				modelID = defaultEmbeddingModelID
 			}
+			var sourceDimension int64
+			if nativeVector {
+				if modelID == "" {
+					continue
+				}
+				var known bool
+				sourceDimension, known = indexVectorDimension(prop)
+				if !known {
+					return unsupportedResourceUpdateError(ctx, fmt.Sprintf("source vector field %q dimension is missing or invalid", fieldName))
+				}
+			}
 			if modelID == "" {
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 					WithErrorDetails(fmt.Sprintf("embedding model is required for vector field %q; set config.embedding_model or index_config.default_embedding_model", fieldName))
@@ -2046,6 +2066,22 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 
 				models[modelID] = model
 			}
+			if nativeVector {
+				if int64(model.EmbeddingDim) != sourceDimension {
+					return unsupportedResourceUpdateError(ctx, fmt.Sprintf(
+						"embedding model %q dimension %d for field %q must match source vector dimension %d",
+						modelID, model.EmbeddingDim, fieldName, sourceDimension))
+				}
+				continue
+			}
+			// 沿用已保存 Schema 时，旧维度由当前生效模型重新计算。
+			if supplied, exists := feature.Config["dimension"]; schemaSubmitted && exists {
+				dimension, valid := positiveIntegerConfigValue(supplied)
+				if !valid || dimension != int64(model.EmbeddingDim) {
+					return featureConfigError(ctx, fieldName, feature.FeatureType, "dimension",
+						fmt.Sprintf("must match the effective embedding model dimension (%d)", model.EmbeddingDim))
+				}
+			}
 			if feature.Config == nil {
 				feature.Config = map[string]any{}
 			}
@@ -2056,7 +2092,7 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 	// its referenced vector field remains private. EE preparation validates the
 	// reference against the complete source schema before reaching this point.
 	if category != interfaces.ResourceCategoryLogicalView {
-		if err := ValidateVectorFeatureReferences(schema); err != nil {
+		if err := validateVectorFeatureReferences(schema, category == interfaces.ResourceCategoryIndex); err != nil {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 				WithErrorDetails(err.Error())
 		}
@@ -2064,14 +2100,15 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 	return nil
 }
 
-func (rs *resourceService) validateIndexConfigAnalyzers(ctx context.Context, schema []*interfaces.Property, indexConfig *interfaces.ResourceIndexConfig) error {
+func (rs *resourceService) validateIndexConfigAnalyzers(ctx context.Context, res *interfaces.Resource) error {
 	defaultAnalyzer := ""
-	if indexConfig != nil {
-		defaultAnalyzer = strings.TrimSpace(indexConfig.DefaultFulltextAnalyzer)
+	if res.IndexConfig != nil {
+		defaultAnalyzer = strings.TrimSpace(res.IndexConfig.DefaultFulltextAnalyzer)
 	}
-	for _, prop := range schema {
+	for _, prop := range res.SchemaDefinition {
 		for _, feature := range prop.Features {
-			if feature.FeatureType != interfaces.PropertyFeatureType_Fulltext {
+			if feature.FeatureType != interfaces.PropertyFeatureType_Fulltext ||
+				res.Category == interfaces.ResourceCategoryIndex && feature.IsNative {
 				continue
 			}
 			analyzer := strings.TrimSpace(fulltextAnalyzerConfigValue(feature.Config))
@@ -2148,7 +2185,7 @@ func fulltextAnalyzerConfigValue(config map[string]any) string {
 	return value
 }
 
-func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interfaces.Resource) error {
+func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interfaces.Resource, schemaSubmitted bool) error {
 	readResourceData := UsesResourceDataForIndexBuild(res)
 	if readResourceData {
 		if err := validateFullOnlyConfig(ctx, res.IndexConfig); err != nil {
@@ -2159,7 +2196,7 @@ func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interf
 		}
 		AddDefaultStringAndTextFeatures(res.SchemaDefinition, res.IndexConfig)
 	}
-	if err := validatePropertyFeatures(ctx, res.SchemaDefinition); err != nil {
+	if err := validatePropertyFeatures(ctx, res); err != nil {
 		return err
 	}
 	if readResourceData || res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryDataset {
@@ -2179,7 +2216,7 @@ func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interf
 	}
 	// Derived views inherit features from the source schema.
 	if readResourceData || res.Category != interfaces.ResourceCategoryLogicalView {
-		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category); err != nil {
+		if err := rs.validateIndexConfigModels(ctx, res.SchemaDefinition, res.IndexConfig, res.Category, schemaSubmitted); err != nil {
 			return err
 		}
 		if readResourceData && res.Category == interfaces.ResourceCategoryLogicalView {
@@ -2188,7 +2225,7 @@ func (rs *resourceService) prepareResourceIndex(ctx context.Context, res *interf
 					WithErrorDetails(err.Error())
 			}
 		}
-		if err := rs.validateIndexConfigAnalyzers(ctx, res.SchemaDefinition, res.IndexConfig); err != nil {
+		if err := rs.validateIndexConfigAnalyzers(ctx, res); err != nil {
 			return err
 		}
 	}
@@ -2313,8 +2350,8 @@ func unsupportedResourceUpdateError(ctx context.Context, details string) error {
 		WithErrorDetails(details)
 }
 
-func validatePropertyFeatures(ctx context.Context, schema []*interfaces.Property) error {
-	for _, property := range schema {
+func validatePropertyFeatures(ctx context.Context, res *interfaces.Resource) error {
+	for _, property := range res.SchemaDefinition {
 		seenTypes := make(map[string]struct{}, len(property.Features))
 		seenNames := make(map[string]struct{}, len(property.Features))
 		for _, feature := range property.Features {
@@ -2328,7 +2365,7 @@ func validatePropertyFeatures(ctx context.Context, schema []*interfaces.Property
 				}
 				seenNames[feature.FeatureName] = struct{}{}
 			}
-			if feature.FeatureType == "" {
+			if feature.FeatureType == "" || res.Category == interfaces.ResourceCategoryIndex && isNativeTextFeature(feature) {
 				continue
 			}
 			if _, exists := seenTypes[feature.FeatureType]; exists {
@@ -2625,7 +2662,11 @@ func applyMutableSchemaFields(current, requested []*interfaces.Property, categor
 			currentProp.DisplayName = requestedProp.DisplayName
 			currentProp.Description = requestedProp.Description
 			currentProp.Filterable = requestedProp.Filterable
-			currentProp.Features = requestedProp.Features
+			features := requestedProp.Features
+			if category == interfaces.ResourceCategoryIndex {
+				features = preserveIndexFeatureOrder(currentProp.Features, features)
+			}
+			currentProp.Features = features
 			continue
 		}
 		if category == interfaces.ResourceCategoryDataset {

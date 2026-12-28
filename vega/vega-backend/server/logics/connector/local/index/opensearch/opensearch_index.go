@@ -10,10 +10,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/openbkn-ai/bkn-foundry/comm-go/jsoncodec"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
 
 // Create index
@@ -81,6 +83,10 @@ func (c *OpenSearchConnector) UpdateIndex(ctx context.Context, indexName string,
 	if !exist {
 		return fmt.Errorf("index %s not exist", indexName)
 	}
+	properties, err = c.preserveExistingVectorMethods(ctx, indexName, properties)
+	if err != nil {
+		return err
+	}
 	// Build the properties mapping
 	mappings := map[string]any{
 		"properties": properties,
@@ -97,6 +103,36 @@ func (c *OpenSearchConnector) UpdateIndex(ctx context.Context, indexName string,
 	}
 	_, err = c.client.Indices.PutMapping(ctx, &updateReq)
 	return err
+}
+
+// Existing vector fields retain their immutable method when Vega's default changes.
+func (c *OpenSearchConnector) preserveExistingVectorMethods(ctx context.Context, indexName string, properties map[string]any) (map[string]any, error) {
+	updated := maps.Clone(properties)
+	var index *interfaces.IndexMeta
+	for name, value := range properties {
+		field, _ := value.(map[string]any)
+		if field["type"] != "knn_vector" || field["method"] == nil {
+			continue
+		}
+		if index == nil {
+			index = &interfaces.IndexMeta{Name: indexName}
+			if err := c.fetchMappings(ctx, index); err != nil {
+				return nil, err
+			}
+		}
+		existing := index.Mapping[name]
+		if existing.Type != "knn_vector" {
+			continue
+		}
+		field = maps.Clone(field)
+		if method, ok := existing.Attributes["method"]; ok {
+			field["method"] = method
+		} else {
+			delete(field, "method")
+		}
+		updated[name] = field
+	}
+	return updated, nil
 }
 
 // Delete a Dataset.

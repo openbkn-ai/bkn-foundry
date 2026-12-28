@@ -267,13 +267,13 @@ func expectResourceServiceTransaction(t *testing.T, rs *resourceService, commit 
 }
 
 func TestValidatePropertyFeaturesRejectsDuplicateFeatureTypes(t *testing.T) {
-	err := validatePropertyFeatures(context.Background(), []*interfaces.Property{{
+	err := validatePropertyFeatures(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{
 		Name: "code",
 		Features: []interfaces.PropertyFeature{
 			{FeatureType: interfaces.PropertyFeatureType_Keyword},
 			{FeatureType: interfaces.PropertyFeatureType_Keyword},
 		},
-	}})
+	}}})
 
 	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Contains(t, httpErr.ErrorDetails, `property "code" has more than one "keyword" feature`)
@@ -290,21 +290,21 @@ func TestValidatePropertyFeaturesRejectsDefaultFeatureNameCollision(t *testing.T
 	}}
 	AddDefaultStringAndTextFeatures(schema, nil)
 
-	err := validatePropertyFeatures(context.Background(), schema)
+	err := validatePropertyFeatures(context.Background(), &interfaces.Resource{SchemaDefinition: schema})
 
 	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Contains(t, httpErr.ErrorDetails, `property "body" has more than one feature named "keyword"`)
 }
 
 func TestValidatePropertyFeaturesRejectsQualifiedFeatureName(t *testing.T) {
-	err := validatePropertyFeatures(context.Background(), []*interfaces.Property{{
+	err := validatePropertyFeatures(context.Background(), &interfaces.Resource{SchemaDefinition: []*interfaces.Property{{
 		Name: "title",
 		Type: interfaces.DataType_Text,
 		Features: []interfaces.PropertyFeature{{
 			FeatureName: "title.keyword",
 			FeatureType: interfaces.PropertyFeatureType_Keyword,
 		}},
-	}})
+	}}})
 
 	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Contains(t, httpErr.ErrorDetails, `feature name "title.keyword" must be relative to property "title"`)
@@ -380,16 +380,16 @@ func TestResourceServicePrepareResourceIndex(t *testing.T) {
 			if kind == "api" {
 				r.Category = interfaces.ResourceCategoryAPI
 			}
-			require.NoError(t, rs.prepareResourceIndex(t.Context(), r))
+			require.NoError(t, rs.prepareResourceIndex(t.Context(), r, false))
 			require.Empty(t, FieldsWithoutRequiredDefaultFeatures(r.SchemaDefinition))
 			assert.Nil(t, r.IndexConfig)
 			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"id", "line"}}
-			require.NoError(t, rs.prepareResourceIndex(t.Context(), r))
+			require.NoError(t, rs.prepareResourceIndex(t.Context(), r, false))
 			r.IndexConfig.IncrementalFields = []string{"id"}
-			err := rs.prepareResourceIndex(t.Context(), r)
+			err := rs.prepareResourceIndex(t.Context(), r, false)
 			assert.NotNil(t, requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_IncrementalFields))
 			r.IndexConfig = &interfaces.ResourceIndexConfig{PrimaryKeyFields: []string{"private"}}
-			err = rs.prepareResourceIndex(t.Context(), r)
+			err = rs.prepareResourceIndex(t.Context(), r, false)
 			assert.NotNil(t, requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_PrimaryKeyFields))
 		})
 	}
@@ -1277,6 +1277,8 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 		{Name: "title", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext}}},
 		{Name: "summary", Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: map[string]any{"analyzer": "english"}}}},
 	}
+	res := &interfaces.Resource{Category: interfaces.ResourceCategoryTable, SchemaDefinition: schema,
+		IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"}}
 
 	t.Run("accepts defaults and field overrides in the capability snapshot", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -1285,7 +1287,7 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "english").Return(true, nil)
 		rs := &resourceService{lim: lim}
 
-		err := rs.validateIndexConfigAnalyzers(context.Background(), schema, &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"})
+		err := rs.validateIndexConfigAnalyzers(context.Background(), res)
 		require.NoError(t, err)
 	})
 
@@ -1296,7 +1298,7 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "english").Return(false, nil)
 		rs := &resourceService{lim: lim}
 
-		err := rs.validateIndexConfigAnalyzers(context.Background(), schema, &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"})
+		err := rs.validateIndexConfigAnalyzers(context.Background(), res)
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_Analyzer)
 		assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 		assert.Contains(t, httpErr.ErrorDetails, "english")
@@ -1309,7 +1311,7 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "standard").Return(false, &interfaces.IndexCapabilitiesUnavailableError{Cause: errors.New("connection refused")})
 		rs := &resourceService{lim: lim}
 
-		err := rs.validateIndexConfigAnalyzers(context.Background(), schema, &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"})
+		err := rs.validateIndexConfigAnalyzers(context.Background(), res)
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_IndexCapability_InternalError_Unavailable)
 		assert.Equal(t, http.StatusServiceUnavailable, httpErr.HTTPCode)
 		assert.Contains(t, httpErr.ErrorDetails, "connection refused")
@@ -1321,7 +1323,7 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "standard").Return(false, errors.New("unexpected validation failure"))
 		rs := &resourceService{lim: lim}
 
-		err := rs.validateIndexConfigAnalyzers(context.Background(), schema, &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "standard"})
+		err := rs.validateIndexConfigAnalyzers(context.Background(), res)
 		httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InternalError)
 		assert.Equal(t, http.StatusInternalServerError, httpErr.HTTPCode)
 		assert.Contains(t, httpErr.ErrorDetails, "unexpected validation failure")
@@ -1341,8 +1343,86 @@ func TestValidateIndexConfigAnalyzers(t *testing.T) {
 			},
 		}}
 
-		require.NoError(t, rs.validateIndexConfigAnalyzers(context.Background(), multiFeatureSchema, nil))
+		require.NoError(t, rs.validateIndexConfigAnalyzers(context.Background(), &interfaces.Resource{SchemaDefinition: multiFeatureSchema}))
 	})
+}
+
+func TestPrepareResourceIndexNativeFeatures(t *testing.T) {
+	for _, schemaSubmitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("submit schema %t", schemaSubmitted), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			lim := vmock.NewMockLocalIndexManager(ctrl)
+			rs := &resourceService{lim: lim}
+			res := &interfaces.Resource{
+				Category: interfaces.ResourceCategoryIndex, SchemaDefinition: nativeIndexFeatureTestSchema(),
+				IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "unused"},
+			}
+			if schemaSubmitted {
+				req := &interfaces.UpdateResourceRequest{SchemaDefinition: nativeIndexFeatureTestSchema()}
+				require.NoError(t, validateResourceUpdateSchema(t.Context(), res, req))
+				res.SchemaDefinition = applyMutableSchemaFields(res.SchemaDefinition, req.SchemaDefinition, res.Category)
+			}
+			want := nativeIndexFeatureTestSchema()[0].Features
+			require.NoError(t, rs.prepareResourceIndex(t.Context(), res, schemaSubmitted))
+			assert.Equal(t, want, res.SchemaDefinition[0].Features)
+		})
+	}
+
+	t.Run("validates a business analyzer on a source index", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		lim := vmock.NewMockLocalIndexManager(ctrl)
+		lim.EXPECT().ValidateAnalyzer(gomock.Any(), "managed_default").Return(false, nil)
+		rs := &resourceService{lim: lim}
+		res := &interfaces.Resource{
+			Category: interfaces.ResourceCategoryIndex, SchemaDefinition: nativeIndexFeatureTestSchema(),
+			IndexConfig: &interfaces.ResourceIndexConfig{DefaultFulltextAnalyzer: "managed_default"},
+		}
+		req := &interfaces.UpdateResourceRequest{SchemaDefinition: nativeIndexFeatureTestSchema()}
+		field := req.SchemaDefinition[0]
+		field.Features = append(field.Features, interfaces.PropertyFeature{
+			FeatureName: "business_search", FeatureType: interfaces.PropertyFeatureType_Fulltext, IsNative: true,
+		})
+		require.NoError(t, validateResourceUpdateSchema(t.Context(), res, req))
+		assert.False(t, field.Features[len(field.Features)-1].IsNative)
+		res.SchemaDefinition = applyMutableSchemaFields(res.SchemaDefinition, req.SchemaDefinition, res.Category)
+		err := rs.prepareResourceIndex(t.Context(), res, true)
+		assert.Contains(t, requireResourceHTTPError(t, err, verrors.VegaBackend_Resource_InvalidParameter_Analyzer).ErrorDetails, "managed_default")
+	})
+}
+
+func TestResourceServiceUpdateNativeIndexDefaults(t *testing.T) {
+	for _, schemaSubmitted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("submit schema %t", schemaSubmitted), func(t *testing.T) {
+			rs, access, permissions, _, _, catalogs, builds := newTestService(t)
+			expectResourceServiceTransaction(t, rs, true)
+			res := &interfaces.Resource{
+				EntityMetadata: interfaces.EntityMetadata{ID: "source-index", Name: "source index"},
+				Category:       interfaces.ResourceCategoryIndex, CatalogID: "catalog", UpdateTime: 1,
+				SchemaDefinition: nativeIndexFeatureTestSchema(),
+				IndexConfig:      &interfaces.ResourceIndexConfig{DefaultKeywordIgnoreAbove: new(256)},
+			}
+			storedFeatures := res.SchemaDefinition[0].Features
+			storedFeatures[0], storedFeatures[1] = storedFeatures[1], storedFeatures[0]
+			want := slices.Clone(storedFeatures)
+			res.SchemaDefinition[0].Filterable = new(false)
+			req := &interfaces.UpdateResourceRequest{EntityMetadata: res.EntityMetadata, ExpectedUpdateTime: res.UpdateTime,
+				IndexConfig: &interfaces.ResourceIndexConfig{DefaultKeywordIgnoreAbove: new(512)}}
+			if schemaSubmitted {
+				req.SchemaDefinition = nativeIndexFeatureTestSchema()
+				req.SchemaDefinition[0].Filterable = new(false)
+			}
+
+			permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			access.EXPECT().GetByID(gomock.Any(), nil, res.ID).Return(res, nil)
+			builds.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+			catalogs.EXPECT().CheckExistByID(gomock.Any(), res.CatalogID).Return(true, nil)
+			access.EXPECT().Update(gomock.Any(), gomock.Not(nil), res, req.ExpectedUpdateTime).Return(int64(1), nil)
+
+			require.NoError(t, rs.Update(t.Context(), req))
+			assert.Equal(t, 512, *res.IndexConfig.DefaultKeywordIgnoreAbove)
+			assert.Equal(t, want, res.SchemaDefinition[0].Features)
+		})
+	}
 }
 
 func requireResourceHTTPError(t *testing.T, err error, wantCode string) *httperrors.HTTPError {
@@ -1377,11 +1457,242 @@ func TestResourceServiceValidateIndexConfigModelsRejectsReferencedVectorConfig(t
 		},
 	}
 
-	err := rs.validateIndexConfigModels(context.Background(), schema, nil, interfaces.ResourceCategoryTable)
+	err := rs.validateIndexConfigModels(context.Background(), schema, nil, interfaces.ResourceCategoryTable, false)
 
 	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	assert.Contains(t, httpErr.ErrorDetails, `vector feature on field "content" that references "embedding" must not define config`)
+}
+
+func TestResourceServiceValidateIndexConfigModelsDimension(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		config         map[string]any
+		schemaSupplied bool
+		wantError      bool
+	}{
+		{name: "new model supplies its dimension", config: map[string]any{"embedding_model": "new-model", "dimension": json.Number("768")}, schemaSupplied: true},
+		{name: "omitted dimension is derived", config: map[string]any{"embedding_model": "new-model"}, schemaSupplied: true},
+		{name: "old dimension cannot be sent with a new model", config: map[string]any{"embedding_model": "new-model", "dimension": 512}, schemaSupplied: true, wantError: true},
+		{name: "stored dimension is recomputed after a default model change", config: map[string]any{"dimension": 512}},
+		{name: "supplied dimension must match the inherited model", config: map[string]any{"embedding_model": "", "dimension": 512}, schemaSupplied: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			models := vmock.NewMockModelFactoryService(gomock.NewController(t))
+			models.EXPECT().GetModelByID(gomock.Any(), "new-model").Return(&interfaces.SmallModel{EmbeddingDim: 768}, nil)
+			rs := &resourceService{mfs: models}
+			schema := []*interfaces.Property{{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+				{FeatureName: "embedding", FeatureType: interfaces.PropertyFeatureType_Vector, Config: tc.config},
+			}}}
+			err := rs.validateIndexConfigModels(t.Context(), schema, &interfaces.ResourceIndexConfig{
+				DefaultEmbeddingModel: "new-model",
+			}, interfaces.ResourceCategoryDataset, tc.schemaSupplied)
+			if tc.wantError {
+				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+				assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+				assert.Contains(t, httpErr.ErrorDetails, "effective embedding model dimension (768)")
+				assert.Equal(t, 512, schema[0].Features[0].Config["dimension"])
+				return
+			}
+			require.NoError(t, err)
+			assert.EqualValues(t, 768, schema[0].Features[0].Config["dimension"])
+		})
+	}
+}
+
+func TestResourceServiceValidateIndexConfigModelsNativeVector(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		dimension any
+		features  []interfaces.PropertyFeature
+		def       string
+		model     string
+		modelDim  int
+		wantErr   string
+	}{
+		{
+			name:      "does not bind an unconfigured field to the default",
+			dimension: 768, def: "model-512",
+		},
+		{
+			name:     "accepts an empty binding without a default or dimension",
+			features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": ""}}},
+		},
+		{
+			name:      "accepts same dimension and retains business model without a dimension copy",
+			dimension: json.Number("768"), def: "other", model: "new", modelDim: 768,
+			features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": "new"}}},
+		},
+		{
+			name:      "rejects a different model dimension",
+			dimension: float64(768), model: "new", modelDim: 512, wantErr: "dimension 512",
+			features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": "new"}}},
+		},
+		{
+			name:      "checks the inherited default for an existing binding",
+			dimension: 768, def: "default", model: "default", modelDim: 512, wantErr: "dimension 512",
+			features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": ""}}},
+		},
+		{
+			name:      "requires known physical dimension for a bound model",
+			dimension: "768", wantErr: "dimension is missing or invalid",
+			features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": "new"}}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			models := vmock.NewMockModelFactoryService(gomock.NewController(t))
+			if tt.model != "" {
+				models.EXPECT().GetModelByID(gomock.Any(), tt.model).Return(&interfaces.SmallModel{EmbeddingDim: tt.modelDim}, nil)
+			}
+			rs := &resourceService{mfs: models}
+			field := &interfaces.Property{
+				Name: "profile.embedding", OriginalName: "profile.embedding", Type: interfaces.DataType_Vector, OriginalType: "knn_vector",
+				Attributes: map[string]any{"dimension": tt.dimension}, Features: tt.features,
+			}
+			err := rs.validateIndexConfigModels(t.Context(), []*interfaces.Property{field},
+				&interfaces.ResourceIndexConfig{DefaultEmbeddingModel: tt.def}, interfaces.ResourceCategoryIndex, true)
+			if tt.wantErr != "" {
+				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+				assert.Contains(t, httpErr.ErrorDetails, "profile.embedding")
+				assert.Contains(t, httpErr.ErrorDetails, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if len(field.Features) != 0 {
+				assert.NotContains(t, field.Features[0].Config, "dimension")
+			}
+			assert.Equal(t, tt.dimension, field.Attributes["dimension"])
+		})
+	}
+
+	t.Run("accepts reference to a physical vector with no feature", func(t *testing.T) {
+		rs := &resourceService{}
+		schema := []*interfaces.Property{
+			{Name: "content", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{{
+				FeatureType: interfaces.PropertyFeatureType_Vector, RefProperty: "embedding",
+			}}},
+			{Name: "embedding", Type: interfaces.DataType_Vector, OriginalType: "knn_vector", Attributes: map[string]any{"dimension": 768}},
+		}
+		require.NoError(t, rs.validateIndexConfigModels(t.Context(), schema, nil, interfaces.ResourceCategoryIndex, true))
+		require.ErrorContains(t, rs.validateIndexConfigModels(t.Context(), schema, nil, interfaces.ResourceCategoryTable, true), "own positive integer dimension")
+	})
+}
+
+func TestResourceServiceUpdateNativeIndexVectorBinding(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy binding %t", legacy), func(t *testing.T) {
+			stored := &interfaces.Resource{
+				EntityMetadata: interfaces.EntityMetadata{ID: "source-index", Name: "source index"},
+				Category:       interfaces.ResourceCategoryIndex, CatalogID: "catalog", UpdateTime: 1,
+				SchemaDefinition: []*interfaces.Property{{
+					Name: "profile.embedding", OriginalName: "profile.embedding", Type: interfaces.DataType_Vector, OriginalType: "knn_vector",
+					Attributes: map[string]any{"dimension": 768}, Filterable: new(false),
+				}},
+			}
+			if legacy {
+				stored.SchemaDefinition[0].Features = []interfaces.PropertyFeature{{
+					FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+					Config: map[string]any{"embedding_model": "old", "dimension": 512},
+				}}
+			}
+			want := []interfaces.PropertyFeature{{
+				FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector,
+				Config: map[string]any{"embedding_model": "new"},
+			}}
+			for _, first := range []bool{true, false} {
+				rs, access, permissions, _, _, catalogs, builds := newTestService(t)
+				expectResourceServiceTransaction(t, rs, true)
+				models := vmock.NewMockModelFactoryService(gomock.NewController(t))
+				models.EXPECT().GetModelByID(gomock.Any(), "new").Return(&interfaces.SmallModel{EmbeddingDim: 768}, nil)
+				rs.mfs = models
+				requested := deepcopy.Copy(stored.SchemaDefinition).([]*interfaces.Property)
+				if first {
+					binding := want[0]
+					binding.Config = maps.Clone(binding.Config)
+					if legacy {
+						binding.IsNative = true
+						binding.Config["dimension"] = 512
+					}
+					requested[0].Features = []interfaces.PropertyFeature{binding}
+					builds.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+				}
+				req := &interfaces.UpdateResourceRequest{
+					EntityMetadata: stored.EntityMetadata, ExpectedUpdateTime: stored.UpdateTime, SchemaDefinition: requested,
+				}
+				permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				access.EXPECT().GetByID(gomock.Any(), nil, stored.ID).Return(stored, nil)
+				catalogs.EXPECT().CheckExistByID(gomock.Any(), stored.CatalogID).Return(true, nil)
+				access.EXPECT().Update(gomock.Any(), gomock.Not(nil), stored, req.ExpectedUpdateTime).Return(int64(1), nil)
+
+				require.NoError(t, rs.Update(t.Context(), req))
+				assert.Equal(t, 768, stored.SchemaDefinition[0].Attributes["dimension"])
+				assert.Equal(t, want, stored.SchemaDefinition[0].Features)
+			}
+		})
+	}
+}
+
+func TestResourceServiceCreateChecksDimensionAfterAPIFieldRename(t *testing.T) {
+	api := vmock.NewMockAPIResourceService(gomock.NewController(t))
+	previous := GetAPIResourceService()
+	SetAPIResourceService(api)
+	t.Cleanup(func() { SetAPIResourceService(previous) })
+	api.EXPECT().PrepareCreate(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, candidate *interfaces.Resource, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+			field := *req.SchemaDefinition[0]
+			field.Name = "_score_source"
+			candidate.SchemaDefinition = []*interfaces.Property{&field}
+			candidate.APIEffectType = req.APIEffectType
+			candidate.APIDefinition = req.APIDefinition
+			return candidate, nil
+		})
+	models := vmock.NewMockModelFactoryService(gomock.NewController(t))
+	models.EXPECT().GetModelByID(gomock.Any(), "model").Return(&interfaces.SmallModel{EmbeddingDim: 768}, nil)
+	rs := &resourceService{mfs: models}
+	req := &interfaces.CreateResourceRequest{
+		Category:      interfaces.ResourceCategoryAPI,
+		APIEffectType: interfaces.APIEffectRead,
+		APIDefinition: &interfaces.APIDefinition{},
+		SchemaDefinition: []*interfaces.Property{{Name: "_score", OriginalName: "_score", Type: interfaces.DataType_Vector,
+			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector,
+				Config: map[string]any{"embedding_model": "model", "dimension": 512}}},
+		}},
+	}
+	_, err := rs.prepareNewResource(t.Context(), req)
+	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+	assert.Contains(t, httpErr.ErrorDetails, `field "_score_source"`)
+	assert.Contains(t, httpErr.ErrorDetails, "effective embedding model dimension (768)")
+}
+
+func TestResourceServiceUpdateRecomputesVectorDimensionWithoutSchema(t *testing.T) {
+	rs, resources, permissions, _, _, catalogs, buildTasks := newTestService(t)
+	expectResourceServiceTransaction(t, rs, true)
+	models := vmock.NewMockModelFactoryService(gomock.NewController(t))
+	rs.mfs = models
+	models.EXPECT().GetModelByID(gomock.Any(), "new-model").Return(&interfaces.SmallModel{EmbeddingDim: 768}, nil)
+	current := &interfaces.Resource{
+		EntityMetadata: interfaces.EntityMetadata{ID: "r1", Name: "vectors"},
+		Category:       interfaces.ResourceCategoryTable,
+		CatalogID:      "cat1",
+		IndexConfig:    &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "old-model"},
+		SchemaDefinition: []*interfaces.Property{{Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector,
+			Features: []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector,
+				Config: map[string]any{"dimension": 512}}},
+		}},
+	}
+	permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+	buildTasks.EXPECT().InternalList(gomock.Any(), gomock.Any()).Return(nil, nil)
+	catalogs.EXPECT().CheckExistByID(gomock.Any(), "cat1").Return(true, nil)
+	resources.EXPECT().GetByID(gomock.Any(), nil, current.ID).Return(current, nil)
+	resources.EXPECT().Update(gomock.Any(), gomock.Not(nil), current, int64(0)).DoAndReturn(
+		func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
+			assert.Equal(t, 768, got.SchemaDefinition[0].Features[0].Config["dimension"])
+			return 1, nil
+		})
+	require.NoError(t, rs.Update(t.Context(), &interfaces.UpdateResourceRequest{
+		EntityMetadata: current.EntityMetadata,
+		IndexConfig:    &interfaces.ResourceIndexConfig{DefaultEmbeddingModel: "new-model"},
+	}))
 }
 
 func TestResourceServiceValidateIndexConfigModelsLogicalViewHiddenVectorReference(t *testing.T) {
@@ -1398,17 +1709,17 @@ func TestResourceServiceValidateIndexConfigModelsLogicalViewHiddenVectorReferenc
 	// The EE view preparation has already checked the reference against the full
 	// source schema. The target may be omitted from the public view schema.
 	require.NoError(t, rs.validateIndexConfigModels(context.Background(), schema, nil,
-		interfaces.ResourceCategoryLogicalView))
+		interfaces.ResourceCategoryLogicalView, false))
 
 	err := rs.validateIndexConfigModels(context.Background(), schema, nil,
-		interfaces.ResourceCategoryTable)
+		interfaces.ResourceCategoryTable, false)
 	httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
 	assert.Contains(t, httpErr.ErrorDetails, "references invalid vector field")
 
 	schema[0].Features[0].Config = map[string]any{"embedding_model": "invalid"}
 	err = rs.validateIndexConfigModels(context.Background(), schema, nil,
-		interfaces.ResourceCategoryLogicalView)
+		interfaces.ResourceCategoryLogicalView, false)
 	httpErr = requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
 	assert.Contains(t, httpErr.ErrorDetails, "must not define config")
 }
@@ -4839,6 +5150,33 @@ func TestResolveIndexPublicPropertyNames(t *testing.T) {
 }
 
 func TestResourceServiceInternalUpdateDiscoveryMetadata(t *testing.T) {
+	t.Run("index refresh preserves the active keyword subfield", func(t *testing.T) {
+		rs, ra, _, _, _, _, _ := newTestService(t)
+		expectResourceServiceTransaction(t, rs, true)
+		current := &interfaces.Resource{
+			EntityMetadata: interfaces.EntityMetadata{ID: "source-index"}, Category: interfaces.ResourceCategoryIndex,
+			UpdateTime: 42, SchemaDefinition: nativeIndexFeatureTestSchema(),
+		}
+		refreshed := *current
+		refreshed.SchemaDefinition = nativeIndexFeatureTestSchema()
+		field := refreshed.SchemaDefinition[0]
+		raw, folded, search := field.Features[0], field.Features[1], field.Features[2]
+		folded.Config["ignore_above"] = 512
+		added := interfaces.PropertyFeature{
+			FeatureName: "exact", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true,
+		}
+		field.Features = []interfaces.PropertyFeature{added, folded, raw, search}
+
+		ra.EXPECT().GetByID(gomock.Any(), gomock.Not(nil), current.ID).Return(current, nil)
+		ra.EXPECT().UpdateDiscoveryMetadata(gomock.Any(), gomock.Not(nil), &refreshed, int64(42)).
+			DoAndReturn(func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) (int64, error) {
+				assert.Equal(t, []interfaces.PropertyFeature{raw, folded, search, added}, got.SchemaDefinition[0].Features)
+				return 1, nil
+			})
+
+		require.NoError(t, rs.InternalUpdateDiscoveryMetadata(t.Context(), nil, &refreshed, 42))
+	})
+
 	for _, tc := range []struct {
 		label, savedOriginalName string
 	}{
@@ -5976,7 +6314,7 @@ func TestResourceServiceCreateFilterabilityCapability(t *testing.T) {
 				rs.lim = lim
 				rs.mfs = vmock.NewMockModelFactoryService(gomock.NewController(t))
 				property := &interfaces.Property{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
-					{FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: map[string]any{"index": false}},
+					{FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: map[string]any{"analyzer": "standard"}},
 					{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": "model"}},
 				}}
 				if explicit {
@@ -5986,7 +6324,7 @@ func TestResourceServiceCreateFilterabilityCapability(t *testing.T) {
 				lim.EXPECT().ValidateFilterability(gomock.Any()).DoAndReturn(func(schema []*interfaces.Property) error {
 					require.NotNil(t, schema[0].Filterable)
 					assert.True(t, *schema[0].Filterable)
-					assert.Equal(t, false, schema[0].Features[0].Config["index"])
+					assert.Equal(t, "standard", schema[0].Features[0].Config["analyzer"])
 					return interfaces.NewConditionBuildError("field body does not support filterable=true")
 				})
 				req := &interfaces.CreateResourceRequest{CatalogID: "cat1", Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{property}}

@@ -207,13 +207,16 @@ func TestInitKeepsDatasetWhenSchemaAndEmbeddingModelIDMatch(t *testing.T) {
 
 func TestBKNConceptDatasetRequest(t *testing.T) {
 	Convey("Dataset request keeps the global template immutable\n", t, func() {
-		request := bknConceptDatasetRequest(nil, "text-embedding-v4")
+		request := bknConceptDatasetRequest(interfaces.GetBKNConceptSchemaDefinition(768, true), "text-embedding-v4")
 
 		So(request, ShouldNotEqual, interfaces.BKN_CONCEPT_DATASET)
 		So(request.Builtin, ShouldBeTrue)
 		So(request.IndexConfig.DefaultFulltextAnalyzer, ShouldEqual, "standard")
 		So(request.IndexConfig.DefaultEmbeddingModel, ShouldEqual, "text-embedding-v4")
 		So(interfaces.BKN_CONCEPT_DATASET.IndexConfig.DefaultEmbeddingModel, ShouldEqual, "")
+		vector := request.SchemaDefinition[len(request.SchemaDefinition)-1]
+		So(vector.Name, ShouldEqual, "_vector")
+		So(vector.Features[0].Config, ShouldResemble, map[string]any{"dimension": 768})
 	})
 }
 
@@ -462,6 +465,20 @@ func Test_datasetRebuildReason(t *testing.T) {
 
 		Convey("健康的数据集不重建", func() {
 			So(datasetRebuildReason(healthy, schema, "model-1"), ShouldEqual, "")
+		})
+
+		Convey("The historical vector method does not trigger a concept dataset rebuild", func() {
+			expected := interfaces.GetBKNConceptSchemaDefinition(768, true)
+			legacy := *healthy
+			legacy.SchemaDefinition = interfaces.GetBKNConceptSchemaDefinition(768, true)
+			config := legacy.SchemaDefinition[len(legacy.SchemaDefinition)-1].Features[0].Config
+			config["method"] = map[string]any{
+				"name": "hnsw", "engine": "lucene", "space_type": "cosinesimil",
+				"parameters": map[string]any{"ef_construction": 256, "m": 48},
+			}
+			So(datasetRebuildReason(&legacy, expected, "model-1"), ShouldEqual, "")
+			config["dimension"] = 512
+			So(datasetRebuildReason(&legacy, expected, "model-1"), ShouldEqual, "schema changed")
 		})
 
 		Convey("托管索引名为空要重建", func() {

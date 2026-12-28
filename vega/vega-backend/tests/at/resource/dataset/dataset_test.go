@@ -7,9 +7,12 @@
 package dataset
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +22,8 @@ import (
 	"vega-backend-tests/at/setup"
 	"vega-backend-tests/testutil"
 )
+
+const embeddingModelEnv = "VEGA_TEST_EMBEDDING_MODEL_ID"
 
 // ========== 辅助函数 ==========
 
@@ -39,15 +44,14 @@ func buildDatasetResourcePayload() map[string]any {
 		"status":            "active",
 		"source_identifier": "at_db",
 		"schema_definition": []map[string]any{
-			{"name": "id", "type": "keyword", "display_name": "ID", "original_name": "id", "description": "唯一标识符"},
-			{"name": "@timestamp", "type": "long", "display_name": "时间戳", "original_name": "@timestamp", "description": "事件发生时间"},
+			{"name": "id", "type": "string", "display_name": "ID", "original_name": "id", "description": "唯一标识符"},
+			{"name": "recorded_at", "type": "integer", "display_name": "时间戳", "original_name": "recorded_at", "description": "事件发生时间"},
 			{"name": "name", "type": "text", "display_name": "名称", "original_name": "name", "description": "用户名称", "features": []map[string]any{
 				{
 					"name":         "keyword_name",
 					"display_name": "关键词名称",
 					"feature_type": "keyword",
 					"description":  "用户名称的关键词表示",
-					"ref_property": "name",
 					"is_default":   true,
 					"is_native":    true,
 					"config": map[string]any{
@@ -59,7 +63,6 @@ func buildDatasetResourcePayload() map[string]any {
 					"display_name": "全文名称",
 					"feature_type": "fulltext",
 					"description":  "用户名称的全文表示",
-					"ref_property": "name",
 					"is_default":   true,
 					"is_native":    true,
 					"config": map[string]any{
@@ -71,29 +74,52 @@ func buildDatasetResourcePayload() map[string]any {
 			{"name": "email", "type": "text", "display_name": "邮箱", "original_name": "email", "description": "用户邮箱"},
 			{"name": "active", "type": "boolean", "display_name": "是否激活", "original_name": "active", "description": "用户是否激活"},
 			{"name": "tags", "type": "string", "display_name": "标签", "original_name": "tags", "description": "用户标签"},
-			{"name": "content", "type": "vector", "display_name": "内容向量", "original_name": "content", "description": "用户内容向量", "features": []map[string]any{
-				{
-					"name":         "content",
-					"display_name": "内容向量",
-					"feature_type": "vector",
-					"description":  "用户内容向量",
-					"ref_property": "content",
-					"is_default":   true,
-					"is_native":    true,
-					"config": map[string]any{
-						"dimension": 768,
-						"method": map[string]any{
-							"name":   "hnsw",
-							"engine": "lucene",
-							"parameters": map[string]any{
-								"ef_construction": 256,
-							},
-						},
-					},
-				},
-			}},
+			{"name": "content", "type": "text", "display_name": "用户内容", "original_name": "content"},
 		},
 	}
+}
+
+func datasetVectorField(name, modelID string) map[string]any {
+	return map[string]any{
+		"name": name,
+		"type": "vector",
+		"features": []map[string]any{{
+			"name":         name,
+			"feature_type": "vector",
+			"config":       map[string]any{"embedding_model": modelID},
+		}},
+	}
+}
+
+func datasetVectorDimension(client *testutil.HTTPClient, resourceID, fieldName string) int {
+	resp := client.GET("/api/vega-backend/v1/resources/" + resourceID)
+	So(resp.StatusCode, ShouldEqual, http.StatusOK)
+	var result struct {
+		Entries []struct {
+			Schema []struct {
+				Name     string `json:"name"`
+				Features []struct {
+					Type   string `json:"feature_type"`
+					Config struct {
+						Dimension int `json:"dimension"`
+					} `json:"config"`
+				} `json:"features"`
+			} `json:"schema_definition"`
+		} `json:"entries"`
+	}
+	So(json.Unmarshal(resp.RawBody, &result), ShouldBeNil)
+	So(result.Entries, ShouldHaveLength, 1)
+	for _, field := range result.Entries[0].Schema {
+		if field.Name != fieldName {
+			continue
+		}
+		for _, feature := range field.Features {
+			if feature.Type == "vector" {
+				return feature.Config.Dimension
+			}
+		}
+	}
+	return 0
 }
 
 // buildDatasetResourcePayloadWithName 构建指定名称的dataset资源payload
@@ -120,10 +146,10 @@ func extractFromEntriesResponse(resp testutil.HTTPResponse) map[string]any {
 // buildDatasetDocumentPayload 构建dataset文档payload
 func buildDatasetDocumentPayload() map[string]any {
 	return map[string]any{
-		"@timestamp": int(time.Now().UnixMilli()),
-		"name":       "Test User",
-		"age":        30,
-		"content":    generateVector(768),
+		"recorded_at": time.Now().UnixMilli(),
+		"name":        "Test User",
+		"age":         30,
+		"content":     "Test content",
 	}
 }
 
@@ -136,22 +162,13 @@ func generateVector(dims int) []float64 {
 	return vector
 }
 
-// createTestCatalog 创建测试用的catalog并返回其ID，同时设置清理函数
-func createTestCatalog(client *testutil.HTTPClient, t *testing.T) string {
-	// 创建测试用的catalog
-	catalogPayload := map[string]any{
-		"name":        generateUniqueName("test-dataset-catalog"),
-		"description": "测试dataset catalog",
-		"tags":        []string{"test", "dataset", "catalog"},
-		"type":        "mariadb",
-		"connector_config": map[string]any{
-			"host":     "localhost",
-			"port":     3306,
-			"username": "root",
-			"password": "password",
-			"database": "test",
-		},
-	}
+// createTestCatalog 按 AT 配置创建启用的目录并返回其 ID。
+func createTestCatalog(client *testutil.HTTPClient, config setup.MariaDBConfig) string {
+	catalogPayload := helpers.NewMariaDBCatalogBuilder(config).BuildCreatePayload()
+	catalogPayload["name"] = generateUniqueName("test-dataset-catalog")
+	catalogPayload["description"] = "测试dataset catalog"
+	catalogPayload["tags"] = []string{"test", "dataset", "catalog"}
+	catalogPayload["enabled"] = true
 	catalogResp := client.POST("/api/vega-backend/v1/catalogs", catalogPayload)
 	So(catalogResp.StatusCode, ShouldEqual, http.StatusCreated)
 	So(catalogResp.Body["id"], ShouldNotBeEmpty)
@@ -196,7 +213,7 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 		t.Logf("✓ AT测试环境就绪，VEGA Manager: %s", config.VegaBackend.BaseURL)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// ========== 正向测试（DS101-DS120） ==========
@@ -251,20 +268,19 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 			}
 		})
 
-		Convey("DS105: 创建dataset资源 - 包含object类型字段", func() {
-			// 构建带有object类型字段的payload
+		Convey("DS105: 创建dataset资源 - JSON 字段保存对象", func() {
 			payload := map[string]any{
 				"catalog_id":        catalogID,
 				"name":              generateUniqueName("test-dataset-object-field"),
 				"category":          "dataset",
 				"connector_type":    "mariadb",
-				"description":       "测试包含object类型字段的数据集",
+				"description":       "测试包含 JSON 字段的数据集",
 				"tags":              []string{"test", "dataset", "object"},
 				"source_identifier": "at_db",
 				"schema_definition": []map[string]any{
-					{"name": "id", "type": "keyword"},
+					{"name": "id", "type": "string"},
 					{"name": "name", "type": "text"},
-					{"name": "user_info", "type": "object"},
+					{"name": "user_info", "type": "json"},
 				},
 			}
 
@@ -284,7 +300,7 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 			So(resource["id"], ShouldEqual, resourceID)
 			So(resource["name"], ShouldEqual, payload["name"])
 
-			// 写入包含object类型数据的文档
+			// 写入包含 JSON 对象的文档
 			docPayload := map[string]any{
 				"id":   "obj-123",
 				"name": "Test Object User",
@@ -315,7 +331,7 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 				"category":          "dataset",
 				"source_identifier": "at_db",
 				"schema_definition": []map[string]any{
-					{"name": "id", "type": "keyword"},
+					{"name": "id", "type": "string"},
 					{"name": "name", "type": "text"},
 					{"name": "address.a", "type": "text"},
 					{"name": "address.b", "type": "text"},
@@ -355,7 +371,7 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 			So(len(ids), ShouldBeGreaterThan, 0)
 			//docID := ids[0].(string)
 
-			// 通过 keyword 类型的 id 查询验证写入的文档
+			// 通过字符串 id 的等值查询验证写入的文档
 			client.SetHeader("X-HTTP-Method-Override", "GET")
 			getDocResp := client.POST("/api/vega-backend/v1/resources/"+resourceID+"/data", map[string]any{
 				"offset": 0,
@@ -420,6 +436,10 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 		})
 
 		Convey("DS108: 测试 VEGA 类型与 OpenSearch 类型的转换", func() {
+			modelID := strings.TrimSpace(os.Getenv(embeddingModelEnv))
+			if modelID == "" {
+				So(fmt.Errorf("请通过 %s 指定验收环境中已登记的 embedding 模型 ID", embeddingModelEnv), ShouldBeNil)
+			}
 			// 构建包含各种类型的 dataset 资源
 			payload := map[string]any{
 				"catalog_id":        catalogID,
@@ -433,41 +453,24 @@ func TestDatasetResourceCreateAndQuery(t *testing.T) {
 					{"name": "id", "type": "integer", "display_name": "整数ID", "original_name": "id", "description": "整数类型"},
 					{"name": "uid", "type": "unsigned integer", "display_name": "无符号整数", "original_name": "uid", "description": "无符号整数类型"},
 					{"name": "score", "type": "float", "display_name": "浮点数", "original_name": "score", "description": "浮点数类型"},
-					{"name": "price", "type": "decimal", "display_name": "小数", "original_name": "price", "description": "小数类型"},
+					{"name": "price", "type": "decimal", "display_name": "小数", "original_name": "price", "description": "小数类型",
+						"attributes": map[string]any{"precision": 10, "scale": 2}},
 					{"name": "name", "type": "string", "display_name": "字符串", "original_name": "name", "description": "字符串类型"},
 					{"name": "created_at", "type": "datetime", "display_name": "日期时间", "original_name": "created_at", "description": "日期时间类型"},
 					{"name": "event_time", "type": "time", "display_name": "时间", "original_name": "event_time", "description": "时间类型"},
 					{"name": "metadata", "type": "json", "display_name": "JSON", "original_name": "metadata", "description": "JSON类型"},
 					{"name": "location", "type": "point", "display_name": "地理位置", "original_name": "location", "description": "地理位置点类型"},
 					{"name": "area", "type": "shape", "display_name": "地理形状", "original_name": "area", "description": "地理形状类型"},
-					{"name": "embedding", "type": "vector", "display_name": "向量", "original_name": "embedding", "description": "向量类型", "features": []map[string]any{
-						{
-							"name":         "embedding",
-							"display_name": "向量",
-							"feature_type": "vector",
-							"description":  "向量类型",
-							"ref_property": "embedding",
-							"is_default":   true,
-							"is_native":    true,
-							"config": map[string]any{
-								"dimension": 768,
-								"method": map[string]any{
-									"name":   "hnsw",
-									"engine": "lucene",
-									"parameters": map[string]any{
-										"ef_construction": 256,
-									},
-								},
-							},
-						},
-					}},
+					datasetVectorField("embedding", modelID),
 				},
 			}
 
 			// 创建 dataset 资源
 			createResp := client.POST("/api/vega-backend/v1/resources", payload)
 			So(createResp.StatusCode, ShouldEqual, http.StatusCreated)
-			resourceIDs = append(resourceIDs, createResp.Body["id"].(string))
+			resourceID := createResp.Body["id"].(string)
+			resourceIDs = append(resourceIDs, resourceID)
+			So(datasetVectorDimension(client, resourceID, "embedding"), ShouldBeGreaterThan, 0)
 		})
 
 		// ========== 反向测试（DS121-DS127） ==========
@@ -517,7 +520,7 @@ func TestDatasetResourceUpdate(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		createDataset := func() (string, map[string]any) {
@@ -603,7 +606,7 @@ func TestDatasetResourceDelete(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// ========== 删除测试（DS401-DS410） ==========
@@ -649,7 +652,7 @@ func TestDatasetDocumentsCreate(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -663,22 +666,22 @@ func TestDatasetDocumentsCreate(t *testing.T) {
 		// 构建批量创建文档的payload
 		documentsPayload := []map[string]any{
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 1",
-				"age":        25,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 1",
+				"age":         25,
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 2",
-				"age":        35,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 2",
+				"age":         35,
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 3",
-				"age":        40,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 3",
+				"age":         40,
+				"content":     "Test content",
 			},
 		}
 		client.SetHeader("X-HTTP-Method-Override", "POST")
@@ -706,7 +709,7 @@ func TestDatasetDocumentsList(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -720,33 +723,33 @@ func TestDatasetDocumentsList(t *testing.T) {
 		// 先创建一些文档
 		documentsPayload := []map[string]any{
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"id":         "doc1",
-				"name":       "User 1",
-				"age":        25,
-				"email":      "user1@example.com",
-				"active":     true,
-				"tags":       []string{"tag1", "tag2"},
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"id":          "doc1",
+				"name":        "User 1",
+				"age":         25,
+				"email":       "user1@example.com",
+				"active":      true,
+				"tags":        []string{"tag1", "tag2"},
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli() + 1000,
-				"id":         "doc2",
-				"name":       "User 2",
-				"age":        30,
-				"email":      "user2@example.com",
-				"active":     false,
-				"tags":       []string{"tag2", "tag3"},
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli() + 1000,
+				"id":          "doc2",
+				"name":        "User 2",
+				"age":         30,
+				"email":       "user2@example.com",
+				"active":      false,
+				"tags":        []string{"tag2", "tag3"},
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli() + 2000,
-				"id":         "doc3",
-				"name":       "Admin User",
-				"age":        35,
-				"email":      "admin@example.com",
-				"active":     true,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli() + 2000,
+				"id":          "doc3",
+				"name":        "Admin User",
+				"age":         35,
+				"email":       "admin@example.com",
+				"active":      true,
+				"content":     "Test content",
 			},
 		}
 		client.SetHeader("X-HTTP-Method-Override", "POST")
@@ -759,7 +762,7 @@ func TestDatasetDocumentsList(t *testing.T) {
 			"end":   time.Now().UnixMilli() + (24 * 3600 * 1000),
 			"sort": []map[string]any{
 				{
-					"field":     "@timestamp",
+					"field":     "recorded_at",
 					"direction": "asc",
 				},
 			},
@@ -1134,47 +1137,6 @@ func TestDatasetDocumentsList(t *testing.T) {
 			}, 1)
 		})
 
-		// 测试vector查询
-		Convey("DD102.32: vector查询 (vector)", func() {
-			testFilterQuery(map[string]any{
-				"operation":  "knn_vector",
-				"field":      "content",
-				"value":      generateVector(768),
-				"value_from": "const",
-				"k":          3,
-			}, 1)
-		})
-
-		Convey("DD102.32.1: vector查询带过滤条件", func() {
-			query := make(map[string]any)
-			for k, v := range baseQuery {
-				query[k] = v
-			}
-			query["filter_condition"] = map[string]any{
-				"operation":  "knn_vector",
-				"field":      "content",
-				"value":      generateVector(768),
-				"value_from": "const",
-				"k":          3,
-				"sub_conditions": []map[string]any{
-					{
-						"operation":  "false",
-						"field":      "active",
-						"value_from": "const",
-					},
-				},
-			}
-
-			client.SetHeader("X-HTTP-Method-Override", "GET")
-			resp := client.POST("/api/vega-backend/v1/resources/"+resourceID+"/data", query)
-			client.RemoveHeader("X-HTTP-Method-Override")
-			So(resp.StatusCode, ShouldEqual, http.StatusOK)
-
-			entries := resp.Body["entries"].([]any)
-			So(entries, ShouldHaveLength, 1)
-			So(entries[0].(map[string]any)["active"], ShouldBeFalse)
-		})
-
 		// 测试AND里面嵌套OR查询
 		Convey("DD102.33: AND里面嵌套OR查询 (and with nested or)", func() {
 			testFilterQuery(map[string]any{
@@ -1232,6 +1194,83 @@ func TestDatasetDocumentsList(t *testing.T) {
 	})
 }
 
+// TestDatasetDocumentsVectorQuery 验证真实向量字段的查询和向量条件内的过滤。
+func TestDatasetDocumentsVectorQuery(t *testing.T) {
+	modelID := strings.TrimSpace(os.Getenv(embeddingModelEnv))
+	if modelID == "" {
+		t.Fatalf("请通过 %s 指定验收环境中已登记的 embedding 模型 ID", embeddingModelEnv)
+	}
+
+	Convey("DD102.32: Dataset 向量查询", t, func() {
+		config, err := setup.LoadTestConfig()
+		So(err, ShouldBeNil)
+		client := testutil.NewHTTPClient(config.VegaBackend.BaseURL)
+		So(client.CheckHealth(), ShouldBeNil)
+
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
+		var resourceIDs []string
+		Reset(func() { deleteTestResourceAndCatalog(client, t, resourceIDs, catalogID) })
+
+		payload := map[string]any{
+			"catalog_id": catalogID,
+			"name":       generateUniqueName("test-dataset-vector-query"),
+			"category":   "dataset",
+			"schema_definition": []map[string]any{
+				{"name": "active", "type": "boolean"},
+				datasetVectorField("embedding", modelID),
+			},
+		}
+		created := client.POST("/api/vega-backend/v1/resources", payload)
+		So(created.StatusCode, ShouldEqual, http.StatusCreated)
+		resourceID := created.Body["id"].(string)
+		resourceIDs = append(resourceIDs, resourceID)
+		dimension := datasetVectorDimension(client, resourceID, "embedding")
+		So(dimension, ShouldBeGreaterThan, 0)
+
+		dataURL := "/api/vega-backend/v1/resources/" + resourceID + "/data"
+		client.SetHeader("X-HTTP-Method-Override", "POST")
+		documents := client.POST(dataURL, []map[string]any{
+			{"active": true, "embedding": generateVector(dimension)},
+			{"active": false, "embedding": generateVector(dimension)},
+			{"active": true, "embedding": generateVector(dimension)},
+		})
+		client.RemoveHeader("X-HTTP-Method-Override")
+		So(documents.StatusCode, ShouldEqual, http.StatusCreated)
+		So(documents.Body["ids"], ShouldHaveLength, 3)
+
+		queryVector := func(subConditions []map[string]any) []any {
+			client.SetHeader("X-HTTP-Method-Override", "GET")
+			defer client.RemoveHeader("X-HTTP-Method-Override")
+			resp := client.POST(dataURL, map[string]any{
+				"paging": map[string]any{"mode": "single", "limit": 10},
+				"filter_condition": map[string]any{
+					"operation":      "knn_vector",
+					"field":          "embedding",
+					"value":          generateVector(dimension),
+					"value_from":     "const",
+					"k":              3,
+					"sub_conditions": subConditions,
+				},
+			})
+			So(resp.StatusCode, ShouldEqual, http.StatusOK)
+			entries, ok := resp.Body["entries"].([]any)
+			So(ok, ShouldBeTrue)
+			return entries
+		}
+
+		Convey("返回最近向量", func() {
+			So(queryVector(nil), ShouldNotBeEmpty)
+		})
+		Convey("DD102.32.1: 在向量查询中应用过滤条件", func() {
+			entries := queryVector([]map[string]any{
+				{"operation": "false", "field": "active", "value_from": "const"},
+			})
+			So(entries, ShouldHaveLength, 1)
+			So(entries[0].(map[string]any)["active"], ShouldBeFalse)
+		})
+	})
+}
+
 // TestDatasetDocumentGet 测试获取dataset文档
 func TestDatasetDocumentGet(t *testing.T) {
 	Convey("DD103: 获取dataset文档", t, func() {
@@ -1244,7 +1283,7 @@ func TestDatasetDocumentGet(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1296,7 +1335,7 @@ func TestDatasetDocumentUpdate(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1324,12 +1363,8 @@ func TestDatasetDocumentUpdate(t *testing.T) {
 			{
 				"id": docID,
 				"document": map[string]any{
-					"title":   "Updated Test Document",
-					"content": generateVector(768),
-					"metadata": map[string]any{
-						"author":     "Updated Test User",
-						"updated_at": "2024-01-02T00:00:00Z",
-					},
+					"name":    "Updated Test User",
+					"content": "Updated Test Document",
 				},
 			},
 		}
@@ -1356,7 +1391,7 @@ func TestDatasetDocumentDelete(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1400,7 +1435,7 @@ func TestDatasetDocumentDeleteByQuery(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1414,22 +1449,22 @@ func TestDatasetDocumentDeleteByQuery(t *testing.T) {
 		// 先创建多个文档（使用批量创建接口）
 		documentsPayload := []map[string]any{
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 1",
-				"age":        25,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 1",
+				"age":         25,
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 2",
-				"age":        35,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 2",
+				"age":         35,
+				"content":     "Test content",
 			},
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "User 3",
-				"age":        40,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "User 3",
+				"age":         40,
+				"content":     "Test content",
 			},
 		}
 		client.SetHeader("X-HTTP-Method-Override", "POST")
@@ -1487,7 +1522,7 @@ func TestDatasetDocumentsSearchAfter(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1502,10 +1537,10 @@ func TestDatasetDocumentsSearchAfter(t *testing.T) {
 		documentsPayload := []map[string]any{}
 		for i := 1; i <= 5; i++ {
 			documentsPayload = append(documentsPayload, map[string]any{
-				"@timestamp": time.Now().UnixMilli() + int64(i),
-				"name":       fmt.Sprintf("User %d", i),
-				"age":        20 + i,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli() + int64(i),
+				"name":        fmt.Sprintf("User %d", i),
+				"age":         20 + i,
+				"content":     "Test content",
 			})
 		}
 		client.SetHeader("X-HTTP-Method-Override", "POST")
@@ -1578,7 +1613,7 @@ func TestDatasetDocumentsSourceFilter(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// 创建测试用的catalog
-		catalogID := createTestCatalog(client, t)
+		catalogID := createTestCatalog(client, config.TargetMariaDB)
 		resourceIDs := []string{}
 
 		// 创建测试用的dataset resource
@@ -1592,10 +1627,10 @@ func TestDatasetDocumentsSourceFilter(t *testing.T) {
 		// 先创建文档（使用批量创建接口）
 		documentsPayload := []map[string]any{
 			{
-				"@timestamp": time.Now().UnixMilli(),
-				"name":       "Test User",
-				"age":        30,
-				"content":    generateVector(768),
+				"recorded_at": time.Now().UnixMilli(),
+				"name":        "Test User",
+				"age":         30,
+				"content":     "Test content",
 			},
 		}
 		client.SetHeader("X-HTTP-Method-Override", "POST")

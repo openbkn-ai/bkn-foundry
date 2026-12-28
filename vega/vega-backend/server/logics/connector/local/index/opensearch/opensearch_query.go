@@ -38,6 +38,17 @@ const singleHavingGroup = "__vega_single_group"
 
 var errSearchTimedOut = errors.New("index search timed out")
 
+type docValueFields struct {
+	resource      *interfaces.Resource
+	keywordFields map[string]*interfaces.Property
+	sourceFields  map[string]interfaces.IndexFieldMeta
+}
+
+type docValueField struct {
+	name   string
+	native *interfaces.Property
+}
+
 func searchShardsComplete(shards opensearchapi.ShardStatistics) bool {
 	return shards.Failed == 0 && shards.Total > 0 && shards.Successful == shards.Total
 }
@@ -380,13 +391,19 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 
 		// Determine the aggregation function and alias
 		aggAlias := params.AggregateOutputAlias()
+		docValues := &docValueFields{
+			resource:      res,
+			keywordFields: params.IndexKeywordFields,
+			sourceFields:  fields,
+		}
 		var metricBody map[string]any
 		if params.Aggregation != nil {
 			name := params.Aggregation.Property
-			aggField, err := c.exactMatchPublicName(name, res.SchemaDefinition)
+			field, err := c.resolveDocValueField(name, docValues)
 			if err != nil {
 				return nil, fmt.Errorf("resolve aggregation field %q: %w", name, err)
 			}
+			aggField := field.name
 			aggFunc := params.Aggregation.Aggr
 
 			switch aggFunc {
@@ -431,7 +448,7 @@ func (c *OpenSearchConnector) ExecuteQuery(ctx context.Context, indexName string
 		}
 
 		if len(params.GroupBy) > 0 {
-			return c.executeGroupedQuery(ctx, indexName, res, params, query, metricBody)
+			return c.executeGroupedQuery(ctx, indexName, params, query, metricBody, docValues)
 		}
 		if err := validateAggregateSortFields(params.Sort, nil, aggAlias); err != nil {
 			return nil, err
@@ -564,16 +581,21 @@ func (c *OpenSearchConnector) buildDocumentQuery(res *interfaces.Resource, param
 
 	// Handle sorting
 	if params != nil && len(params.Sort) > 0 {
+		docValues := &docValueFields{
+			resource:      res,
+			keywordFields: params.IndexKeywordFields,
+			sourceFields:  fields,
+		}
 		sort := make([]map[string]any, 0, len(params.Sort))
 		for _, s := range params.Sort {
 			resolvedField := s.Field
 			// 文档元字段仅用于排序，不作为普通 schema 字段放行过滤或聚合。
 			if !interfaces.IsReservedPublicFieldName(s.Field) || findPropertyByName(s.Field, res.SchemaDefinition) != nil {
-				var err error
-				resolvedField, err = c.exactMatchPublicName(s.Field, res.SchemaDefinition)
+				field, err := c.resolveDocValueField(s.Field, docValues)
 				if err != nil {
 					return nil, fmt.Errorf("resolve sort field %q: %w", s.Field, err)
 				}
+				resolvedField = field.name
 				if resolvedField == interfaces.FieldScore {
 					return nil, interfaces.NewConditionBuildError("OpenSearch cannot sort field %q by its business _score value", s.Field)
 				}
@@ -764,12 +786,68 @@ func findPropertyByName(name string, schemaDefinition []*interfaces.Property) *i
 	return nil
 }
 
-func (c *OpenSearchConnector) exactMatchPublicName(name string, schemaDefinition []*interfaces.Property) (string, error) {
-	prop := findPropertyByName(name, schemaDefinition)
+// resolveDocValueField 绑定结构化查询的排序或聚合字段，校验原生索引的实际目标。
+func (c *OpenSearchConnector) resolveDocValueField(name string, fields *docValueFields) (docValueField, error) {
+	schema := fields.resource.SchemaDefinition
+	prop := findPropertyByName(name, schema)
 	if prop == nil {
-		return "", interfaces.NewConditionBuildError("field %q not found in schema", name)
+		return docValueField{}, interfaces.NewConditionBuildError("field %q not found in schema", name)
 	}
-	return c.exactMatchName(prop.OriginalName, schemaDefinition)
+	if fields.keywordFields != nil {
+		if target := fields.keywordFields[name]; target != nil {
+			return docValueField{name: target.OriginalName}, nil
+		}
+		if prop.Type == interfaces.DataType_Text {
+			return docValueField{}, missingKeywordFieldError(prop.OriginalName)
+		}
+		return docValueField{name: prop.OriginalName}, nil
+	}
+	field, err := c.exactMatchName(prop.OriginalName, schema)
+	if err != nil || fields.resource.Category != interfaces.ResourceCategoryIndex {
+		return docValueField{name: field}, err
+	}
+	target, err := fields.nativeProperty(field)
+	if err != nil {
+		return docValueField{}, err
+	}
+	if target != nil && target.OriginalType == "keyword" && target.Attributes["doc_values"] == false {
+		return docValueField{}, interfaces.NewConditionBuildError("field %q has doc values disabled", name)
+	}
+	return docValueField{name: field, native: target}, nil
+}
+
+// nativeProperty 将已绑定的物理名称或 alias 的 path 解析为源端字段属性。
+func (fields *docValueFields) nativeProperty(field string) (*interfaces.Property, error) {
+	schema := fields.resource.SchemaDefinition
+	if property := exactMatchProperty(field, schema); property != nil {
+		if property.OriginalType != "alias" {
+			return property, nil
+		}
+		field, _ = property.Attributes["path"].(string)
+	}
+	for i := strings.LastIndexByte(field, '.'); i > 0; i = strings.LastIndexByte(field[:i], '.') {
+		parent := exactMatchProperty(field[:i], schema)
+		if parent == nil || parent.OriginalName != field[:i] || parent.OriginalType == "alias" {
+			continue
+		}
+		// 原生物理子字段以探查快照为准，同次查询复用解析结果。
+		if fields.sourceFields == nil {
+			sourceFields, err := index.FieldMetadata(fields.resource)
+			if err != nil {
+				return nil, err
+			}
+			if sourceFields == nil {
+				sourceFields = make(map[string]interfaces.IndexFieldMeta)
+			}
+			fields.sourceFields = sourceFields
+		}
+		for _, sub := range fields.sourceFields[parent.OriginalName].SubFields {
+			if sub.Name == field[i+1:] {
+				return &interfaces.Property{OriginalName: field, OriginalType: sub.Type, Attributes: sub.Attributes}, nil
+			}
+		}
+	}
+	return nil, nil //nolint:nilnil // 无已发布的物理字段属性时沿用原有查询行为。
 }
 
 type documentPropertyProjection struct {

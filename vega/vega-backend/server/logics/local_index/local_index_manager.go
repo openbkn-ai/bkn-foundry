@@ -267,7 +267,7 @@ func cloneIndexCapabilities(capabilities interfaces.IndexCapabilities) *interfac
 }
 
 func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName string, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
-	queryResource, err := lim.resourceForQuery(res)
+	queryResource, request, err := lim.prepareIndexQuery(res, params)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName strin
 			break
 		}
 	}
-	result, err := lim.lic.ExecuteQuery(ctx, indexName, queryResource, params)
+	result, err := lim.lic.ExecuteQuery(ctx, indexName, queryResource, request)
 	if err != nil {
 		return nil, err
 	}
@@ -306,19 +306,9 @@ func (lim *localIndexManager) ListDocuments(ctx context.Context, indexName strin
 
 func (lim *localIndexManager) OpenDocumentRead(ctx context.Context, indexName string, resource *interfaces.Resource,
 	params *interfaces.ResourceDataQueryParams, keepAlive time.Duration) (interfaces.QueryPageSession, error) {
-	queryResource, err := lim.resourceForQuery(resource)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateQueryFields(queryResource.SchemaDefinition, params); err != nil {
-		return nil, err
-	}
-	reader, ok := lim.lic.(interfaces.IndexReadSessionConnector)
-	if !ok {
-		return nil, fmt.Errorf("local index connector does not support snapshot pagination")
-	}
 	request := params
-	if (resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView) &&
+	if resource != nil && params != nil &&
+		(resource.Category == interfaces.ResourceCategoryAPI || resource.Category == interfaces.ResourceCategoryLogicalView) &&
 		!cursorSortIncludesDocumentID(resource, params.Sort) {
 		copy := *params
 		copy.Sort = slices.Clone(params.Sort)
@@ -328,6 +318,17 @@ func (lim *localIndexManager) OpenDocumentRead(ctx context.Context, indexName st
 			}
 		}
 		request = &copy
+	}
+	queryResource, request, err := lim.prepareIndexQuery(resource, request)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateQueryFields(queryResource.SchemaDefinition, params); err != nil {
+		return nil, err
+	}
+	reader, ok := lim.lic.(interfaces.IndexReadSessionConnector)
+	if !ok {
+		return nil, fmt.Errorf("local index connector does not support snapshot pagination")
 	}
 	session, err := reader.OpenIndexRead(ctx, indexName, queryResource, request, keepAlive)
 	if err != nil {
@@ -434,7 +435,11 @@ func (lim *localIndexManager) schemaForQuery(schema []*interfaces.Property) ([]*
 			if seen[name] {
 				continue
 			}
-			fieldMeta := &interfaces.IndexFieldMeta{Name: name, Type: sub.Type, Attributes: sub.Attributes}
+			fieldMeta := &interfaces.IndexFieldMeta{
+				Name:       name,
+				Type:       sub.Type,
+				Attributes: sub.Attributes,
+			}
 			filterable := lim.lic.IsFilterable(fieldMeta)
 			result = append(result, &interfaces.Property{Name: name, OriginalName: name, OriginalType: sub.Type,
 				Type: lim.lic.MapType(sub.Type), Attributes: sub.Attributes, Filterable: &filterable})
@@ -454,18 +459,93 @@ func (lim *localIndexManager) resourceForQuery(resource *interfaces.Resource) (*
 	if resource == nil {
 		return nil, interfaces.NewConditionBuildError("resource is required for local index queries")
 	}
+	prepared, err := PrepareIndexSchema(resource)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := lim.schemaForQuery(prepared)
+	if err != nil {
+		return nil, err
+	}
 	cloned := *resource
-	schema, err := resourceIndexSchema(resource)
-	if err != nil {
-		return nil, err
-	}
-	schema, err = lim.SchemaForQuery(schema)
-	if err != nil {
-		return nil, err
-	}
 	cloned.SchemaDefinition = schema
 
 	return &cloned, nil
+}
+
+// prepareIndexQuery 将结构化查询的字段引用绑定到该次投影得到的物理属性。
+func (lim *localIndexManager) prepareIndexQuery(resource *interfaces.Resource,
+	params *interfaces.ResourceDataQueryParams) (*interfaces.Resource, *interfaces.ResourceDataQueryParams, error) {
+	var targets map[string]string
+	if resource != nil {
+		targets = indexKeywordTargets(params, resource.SchemaDefinition)
+	}
+	queryResource, err := lim.resourceForQuery(resource)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(targets) == 0 {
+		return queryResource, params, nil
+	}
+	projected := make(map[string]*interfaces.Property, len(queryResource.SchemaDefinition))
+	for _, property := range queryResource.SchemaDefinition {
+		projected[property.Name] = property
+	}
+	bindings := make(map[string]*interfaces.Property, len(targets))
+	for name, target := range targets {
+		bindings[name] = projected[target]
+	}
+	request := *params
+	request.IndexKeywordFields = bindings
+	return queryResource, &request, nil
+}
+
+// indexKeywordTargets 从源 schema 选择请求引用的 keyword 目标，沿用建索引时的子字段命名。
+func indexKeywordTargets(params *interfaces.ResourceDataQueryParams, schema []*interfaces.Property) map[string]string {
+	if params == nil {
+		return nil
+	}
+	references := make(map[string]struct{})
+	// 聚合排序引用结果列，只有文档排序需要绑定源字段。
+	if len(params.GroupBy) == 0 && params.Aggregation == nil && params.Having == nil {
+		for _, sort := range params.Sort {
+			if sort != nil {
+				references[sort.Field] = struct{}{}
+			}
+		}
+	}
+	for _, group := range params.GroupBy {
+		if group != nil {
+			references[group.Property] = struct{}{}
+		}
+	}
+	if params.Aggregation != nil {
+		references[params.Aggregation.Property] = struct{}{}
+	}
+	if len(references) == 0 {
+		return nil
+	}
+	targets := make(map[string]string, len(references))
+	for _, property := range schema {
+		if property == nil || !isQueryableFieldType(property.Type) {
+			continue
+		}
+		if _, referenced := references[property.Name]; !referenced {
+			continue
+		}
+		for _, feature := range property.Features {
+			if feature.FeatureType != interfaces.PropertyFeatureType_Keyword {
+				continue
+			}
+			target := property.Name
+			if property.Type == interfaces.DataType_Text {
+				target = indexSubfieldName(property.Name, feature.FeatureName, interfaces.LocalIndexKeywordSubfieldName)
+			}
+			targets[property.Name] = target
+			break
+		}
+	}
+	return targets
 }
 
 // normalizeQueryJSONValues 保持 JSON 文本输出契约。API、Dataset 和聚合结果保持原值。

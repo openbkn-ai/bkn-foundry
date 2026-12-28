@@ -91,8 +91,14 @@ func ValidateKnnValue(field *interfaces.Property, value any) error {
 		return nil
 	}
 	actual := vector.Len()
-	if expected, known := common.NumberAsInt64(field.Attributes["dimension"]); known && expected > 0 && int64(actual) != expected {
-		return interfaces.NewConditionBuildError("condition [knn_vector] field '%s': query vector has dimension %d; index requires dimension %d", field.Name, actual, expected)
+	if expected, known := common.NumberAsInt64(field.Attributes["dimension"]); known && expected > 0 {
+		if int64(actual) != expected {
+			return interfaces.NewConditionBuildError("condition [knn_vector] field '%s': query vector has dimension %d; index requires dimension %d", field.Name, actual, expected)
+		}
+		if field.Type == interfaces.DataType_Vector && field.OriginalType == "knn_vector" {
+			// 源端维度已知时，历史 Feature 中的维度副本不再参与判断。
+			return nil
+		}
 	}
 	for _, feature := range field.Features {
 		if feature.FeatureType != interfaces.PropertyFeatureType_Vector {

@@ -34,10 +34,14 @@
 
 ## 运行测试
 
+运行包含向量字段的类型转换测试（DS108）或向量查询测试（DD102.32）时，将 `VEGA_TEST_EMBEDDING_MODEL_ID` 设置为验收环境中已登记的 embedding 模型 ID。向量查询使用资源保存后返回的维度生成测试数据。
+
 ```bash
 cd tests
 # 运行所有 dataset 测试
 go test -v ./at/resource/dataset/...
 # 运行指定用例
 go test -v ./at/resource/dataset/... -run TestDatasetDocumentsList
+# 运行向量查询用例
+go test -v ./at/resource/dataset/... -run TestDatasetDocumentsVectorQuery
 ```

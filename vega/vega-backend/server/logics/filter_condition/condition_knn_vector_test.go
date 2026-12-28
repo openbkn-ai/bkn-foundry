@@ -71,6 +71,16 @@ func TestKnnVectorCondNew(t *testing.T) {
 }
 
 func TestValidateKnnValue(t *testing.T) {
+	t.Run("physical index dimension remains authoritative after rescan", func(t *testing.T) {
+		field := &interfaces.Property{
+			Name: "profile.embedding", Type: interfaces.DataType_Vector, OriginalType: "knn_vector",
+			Attributes: map[string]any{"dimension": json.Number("2")},
+			Features:   []interfaces.PropertyFeature{{FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"dimension": 3}}},
+		}
+		require.NoError(t, ValidateKnnValue(field, []float32{0.1, 0.2}))
+		require.ErrorContains(t, ValidateKnnValue(field, []float32{0.1, 0.2, 0.3}), "index requires dimension 2")
+	})
+
 	for _, tc := range []struct {
 		name    string
 		value   any
