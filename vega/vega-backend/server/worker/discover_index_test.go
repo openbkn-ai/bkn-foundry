@@ -375,6 +375,74 @@ func TestEnrichIndexMetadataSynchronizesFieldDescriptions(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestEnrichIndexMetadataPreservesPhysicalVectorBindings(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	rs := vmock.NewMockResourceService(ctrl)
+	connector := vmock.NewMockIndexConnector(ctrl)
+	resource := &interfaces.Resource{
+		EntityMetadata:   interfaces.EntityMetadata{ID: "index-1"},
+		Category:         interfaces.ResourceCategoryIndex,
+		SourceIdentifier: "documents",
+		SchemaDefinition: []*interfaces.Property{
+			{
+				Name: "profile.embedding", OriginalName: "profile.embedding", Type: interfaces.DataType_Vector, OriginalType: "knn_vector",
+				Attributes: map[string]any{"dimension": 512},
+				Features: []interfaces.PropertyFeature{{
+					FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+					Config: map[string]any{"embedding_model": "model-1", "dimension": 512},
+				}},
+			},
+			{
+				Name: "owned_vector", OriginalName: "owned_vector", Type: interfaces.DataType_Vector, OriginalType: "knn_vector",
+				Features: []interfaces.PropertyFeature{{
+					FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": ""},
+				}},
+			},
+			{
+				Name: "title", OriginalName: "title", Type: interfaces.DataType_Text, OriginalType: "text",
+				Features: []interfaces.PropertyFeature{{
+					FeatureName: "encoded", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+					Config: map[string]any{"dimension": 256},
+				}},
+			},
+		},
+	}
+	connector.EXPECT().GetIndexMeta(gomock.Any(), &interfaces.IndexMeta{Name: "documents"}).
+		DoAndReturn(func(_ context.Context, metadata *interfaces.IndexMeta) error {
+			metadata.Mapping = map[string]interfaces.IndexFieldMeta{
+				"profile.embedding": {Name: "profile.embedding", Type: "knn_vector", Attributes: map[string]any{"dimension": 768}},
+				"owned_vector":      {Name: "owned_vector", Type: "knn_vector", Attributes: map[string]any{"dimension": 512}},
+				"title": {Name: "title", Type: "text", SubFields: []interfaces.IndexSubFieldMeta{{
+					Name: "encoded", Type: "knn_vector", Attributes: map[string]any{"dimension": 384},
+				}}},
+			}
+			return nil
+		})
+	connector.EXPECT().MapType("knn_vector").Return(interfaces.DataType_Vector).Times(2)
+	connector.EXPECT().MapType("text").Return(interfaces.DataType_Text)
+	rs.EXPECT().InternalUpdateDiscoveryMetadata(gomock.Any(), nil, resource, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ *sql.Tx, got *interfaces.Resource, _ int64) error {
+			require.Len(t, got.SchemaDefinition, 3)
+			owned, binding, title := got.SchemaDefinition[0], got.SchemaDefinition[1], got.SchemaDefinition[2]
+			assert.Equal(t, []interfaces.PropertyFeature{{
+				FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": ""},
+			}}, owned.Features)
+			assert.Equal(t, 768, binding.Attributes["dimension"])
+			assert.Equal(t, []interfaces.PropertyFeature{{
+				FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, Config: map[string]any{"embedding_model": "model-1"},
+			}}, binding.Features)
+			assert.Equal(t, []interfaces.PropertyFeature{{
+				FeatureName: "encoded", DisplayName: "encoded", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+				Config: map[string]any{"dimension": 384},
+			}}, title.Features)
+			return nil
+		})
+
+	require.NoError(t, (&DiscoverTaskWorker{rs: rs}).enrichIndexMetadata(t.Context(), &interfaces.DiscoverTask{}, connector,
+		[]indexDiscoverItem{{resource: resource, indexMeta: &interfaces.IndexMeta{Name: "documents"}}},
+		&interfaces.DiscoverResult{}, &discoverTaskReconcileProgress{lastProgress: 95}))
+}
+
 func TestEnrichIndexMetadataPreservesNativeKeywordConfigAndAliases(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	rs := vmock.NewMockResourceService(ctrl)

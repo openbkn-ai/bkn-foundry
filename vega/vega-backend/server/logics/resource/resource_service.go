@@ -2014,6 +2014,7 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 	}
 	models := map[string]*interfaces.SmallModel{}
 	for _, prop := range schema {
+		nativeVector := category == interfaces.ResourceCategoryIndex && IsPhysicalIndexVector(prop)
 		for i := range prop.Features {
 			feature := &prop.Features[i]
 			if feature.FeatureType != interfaces.PropertyFeatureType_Vector {
@@ -2038,6 +2039,17 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 			if modelID == "" {
 				modelID = defaultEmbeddingModelID
 			}
+			var sourceDimension int64
+			if nativeVector {
+				if modelID == "" {
+					continue
+				}
+				var known bool
+				sourceDimension, known = indexVectorDimension(prop)
+				if !known {
+					return unsupportedResourceUpdateError(ctx, fmt.Sprintf("source vector field %q dimension is missing or invalid", fieldName))
+				}
+			}
 			if modelID == "" {
 				return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 					WithErrorDetails(fmt.Sprintf("embedding model is required for vector field %q; set config.embedding_model or index_config.default_embedding_model", fieldName))
@@ -2053,6 +2065,14 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 				}
 
 				models[modelID] = model
+			}
+			if nativeVector {
+				if int64(model.EmbeddingDim) != sourceDimension {
+					return unsupportedResourceUpdateError(ctx, fmt.Sprintf(
+						"embedding model %q dimension %d for field %q must match source vector dimension %d",
+						modelID, model.EmbeddingDim, fieldName, sourceDimension))
+				}
+				continue
 			}
 			// 沿用已保存 Schema 时，旧维度由当前生效模型重新计算。
 			if supplied, exists := feature.Config["dimension"]; schemaSubmitted && exists {
@@ -2072,7 +2092,7 @@ func (rs *resourceService) validateIndexConfigModels(ctx context.Context, schema
 	// its referenced vector field remains private. EE preparation validates the
 	// reference against the complete source schema before reaching this point.
 	if category != interfaces.ResourceCategoryLogicalView {
-		if err := ValidateVectorFeatureReferences(schema); err != nil {
+		if err := validateVectorFeatureReferences(schema, category == interfaces.ResourceCategoryIndex); err != nil {
 			return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_RequestBody).
 				WithErrorDetails(err.Error())
 		}

@@ -130,3 +130,47 @@ func TestUpdateIndexUsesSuppliedDateFormats(t *testing.T) {
 	require.NoError(t, (&OpenSearchConnector{client: client}).UpdateIndex(t.Context(), "dataset-1", properties))
 	assert.Equal(t, []string{"HEAD /dataset-1", "PUT /dataset-1/_mapping"}, requests)
 }
+
+func TestUpdateIndexPreservesExistingVectorMethod(t *testing.T) {
+	const oldMethod = `{"name":"hnsw","engine":"lucene","parameters":{"ef_construction":256}}`
+	const newMethod = `{"name":"hnsw","engine":"lucene","space_type":"cosinesimil","parameters":{"ef_construction":256,"m":48}}`
+	properties := map[string]any{
+		"existing_vector": map[string]any{"type": "knn_vector", "dimension": 3, "method": json.RawMessage(newMethod)},
+		"new_vector":      map[string]any{"type": "knn_vector", "dimension": 4, "method": json.RawMessage(newMethod)},
+	}
+	var requests []string
+	client, err := newTestOpenSearchClient(t, opensearch.Config{Transport: datasetTransport(func(r *http.Request) (*http.Response, error) {
+		request := r.Method + " " + r.URL.Path
+		requests = append(requests, request)
+		var body string
+		switch request {
+		case "HEAD /dataset-1":
+		case "GET /dataset-1/_mapping":
+			body = `{"dataset-1":{"mappings":{"properties":{"existing_vector":{"type":"knn_vector","dimension":3,"method":` + oldMethod + `}}}}}`
+		case "PUT /dataset-1/_mapping":
+			var mapping struct {
+				Properties map[string]struct {
+					Dimension int             `json:"dimension"`
+					Method    json.RawMessage `json:"method"`
+				} `json:"properties"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&mapping))
+			assert.JSONEq(t, oldMethod, string(mapping.Properties["existing_vector"].Method))
+			assert.JSONEq(t, newMethod, string(mapping.Properties["new_vector"].Method))
+			assert.Equal(t, 3, mapping.Properties["existing_vector"].Dimension)
+			assert.Equal(t, 4, mapping.Properties["new_vector"].Dimension)
+			body = `{"acknowledged":true}`
+		default:
+			t.Fatalf("unexpected request: %s", request)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})})
+	require.NoError(t, err)
+	require.NoError(t, (&OpenSearchConnector{client: client}).UpdateIndex(t.Context(), "dataset-1", properties))
+	assert.Equal(t, []string{"HEAD /dataset-1", "GET /dataset-1/_mapping", "PUT /dataset-1/_mapping"}, requests)
+	assert.Equal(t, json.RawMessage(newMethod), properties["existing_vector"].(map[string]any)["method"])
+}

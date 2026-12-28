@@ -196,6 +196,51 @@ func TestValidateResourceUpdateSchemaRenamesIndexVectorFeature(t *testing.T) {
 	assert.Equal(t, stored.SchemaDefinition[0].Features[0].Config, field.Features[0].Config)
 }
 
+func TestValidateResourceUpdateSchemaNativeVector(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		original   string
+		sent       any
+		wantErr    bool
+		wantNative bool
+		wantDim    bool
+	}{
+		{name: "strips legacy dimension on round trip", original: "knn_vector", sent: json.Number("512")},
+		{name: "strips a matching physical dimension", original: "knn_vector", sent: json.Number("768")},
+		{name: "rejects source dimension override", original: "knn_vector", sent: json.Number("1024"), wantErr: true},
+		{name: "preserves existing alias behavior", original: "alias", sent: json.Number("768"), wantNative: true, wantDim: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			field := func(dimension any) *interfaces.Property {
+				return &interfaces.Property{
+					Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector, OriginalType: tt.original,
+					Attributes: map[string]any{"dimension": 768},
+					Features: []interfaces.PropertyFeature{{
+						FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+						Config: map[string]any{"embedding_model": "model", "dimension": dimension},
+					}},
+				}
+			}
+			old := field(512)
+			stored := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{old}}
+			next := field(tt.sent)
+			req := &interfaces.UpdateResourceRequest{SchemaDefinition: []*interfaces.Property{next}}
+			err := validateResourceUpdateSchema(t.Context(), stored, req)
+			if tt.wantErr {
+				httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+				assert.Contains(t, httpErr.ErrorDetails, "dimension")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantNative, next.Features[0].IsNative)
+			_, hasDimension := next.Features[0].Config["dimension"]
+			assert.Equal(t, tt.wantDim, hasDimension)
+			assert.Equal(t, 768, next.Attributes["dimension"])
+			assert.Equal(t, 512, old.Features[0].Config["dimension"])
+		})
+	}
+}
+
 func TestValidateResourceUpdateSchemaRenamedPropertyReference(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex} {
 		t.Run(category, func(t *testing.T) {

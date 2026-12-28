@@ -350,7 +350,8 @@ func defaultVectorMethod() map[string]any {
 	return map[string]any{
 		"name":       "hnsw",
 		"engine":     "lucene",
-		"parameters": map[string]any{"ef_construction": 256},
+		"space_type": "cosinesimil",
+		"parameters": map[string]any{"ef_construction": 256, "m": 48},
 	}
 }
 

@@ -61,6 +61,11 @@ func validateFeatureConfigs(ctx context.Context, category string, current, reque
 			if saved != nil {
 				savedConfig = saved.Config
 			}
+			if isIndex && IsPhysicalIndexVector(old) && feature.FeatureType == interfaces.PropertyFeatureType_Vector && feature.RefProperty == "" {
+				if err := normalizeIndexVectorBinding(ctx, old, feature, savedConfig); err != nil {
+					return err
+				}
+			}
 			if err := validateFeatureConfig(ctx, category, property.Name, *feature, savedConfig); err != nil {
 				return err
 			}
@@ -100,6 +105,36 @@ func isNativeTextFeature(feature interfaces.PropertyFeature) bool {
 
 func isTextFeatureType(featureType string) bool {
 	return featureType == interfaces.PropertyFeatureType_Keyword || featureType == interfaces.PropertyFeatureType_Fulltext
+}
+
+// IsPhysicalIndexVector 标识源索引中直接探查为 knn_vector 的属性。
+func IsPhysicalIndexVector(prop *interfaces.Property) bool {
+	return prop != nil && prop.Type == interfaces.DataType_Vector && prop.OriginalType == "knn_vector"
+}
+
+func indexVectorDimension(prop *interfaces.Property) (int64, bool) {
+	dimension, known := common.NumberAsInt64(prop.Attributes["dimension"])
+	return dimension, known && dimension > 0
+}
+
+func normalizeIndexVectorBinding(ctx context.Context, prop *interfaces.Property, feature *interfaces.PropertyFeature, saved map[string]any) error {
+	feature.IsNative = false
+	supplied, exists := feature.Config["dimension"]
+	if !exists {
+		return nil
+	}
+	physical, known := indexVectorDimension(prop)
+	requested, valid := common.NumberAsInt64(supplied)
+	legacy, hasLegacy := saved["dimension"]
+	matchesPhysical := known && valid && requested == physical
+	matchesLegacy := hasLegacy && common.JSONNumbersEqual(legacy, supplied)
+	if !matchesPhysical && !matchesLegacy {
+		return featureConfigError(ctx, prop.Name, feature.FeatureType, "dimension", "cannot override the source index dimension")
+	}
+	// 历史客户端可以原样回传旧副本，后续仅以探查的属性维度为准。
+	feature.Config = maps.Clone(feature.Config)
+	delete(feature.Config, "dimension")
+	return nil
 }
 
 // preserveIndexFeatureOrder 维持原生 Index 的查询子字段优先级，新特征排在已有特征之后。
@@ -314,6 +349,10 @@ func IsFeatureRefPropertyTypeSupported(propertyType string, featureType string) 
 
 // ValidateVectorFeatureReferences 校验向量引用只声明目标字段，模型和维度由目标字段自身配置拥有。
 func ValidateVectorFeatureReferences(props []*interfaces.Property) error {
+	return validateVectorFeatureReferences(props, false)
+}
+
+func validateVectorFeatureReferences(props []*interfaces.Property, isIndex bool) error {
 	propsByName := make(map[string]*interfaces.Property, len(props))
 	for _, prop := range props {
 		if prop != nil {
@@ -341,7 +380,7 @@ func ValidateVectorFeatureReferences(props []*interfaces.Property) error {
 			if !exists || refProp.Type != interfaces.DataType_Vector {
 				return fmt.Errorf("vector feature on field %q references invalid vector field %q", prop.Name, feature.RefProperty)
 			}
-			_, ok := ownVectorDimension(refProp)
+			_, ok := ownVectorDimension(refProp, isIndex)
 			if !ok {
 				return fmt.Errorf("referenced vector field %q must define its own positive integer dimension", refProp.Name)
 			}
@@ -350,7 +389,10 @@ func ValidateVectorFeatureReferences(props []*interfaces.Property) error {
 	return nil
 }
 
-func ownVectorDimension(prop *interfaces.Property) (int64, bool) {
+func ownVectorDimension(prop *interfaces.Property, isIndex bool) (int64, bool) {
+	if isIndex && IsPhysicalIndexVector(prop) {
+		return indexVectorDimension(prop)
+	}
 	for _, feature := range prop.Features {
 		if feature.FeatureType == interfaces.PropertyFeatureType_Vector {
 			return positiveIntegerConfigValue(feature.Config["dimension"])

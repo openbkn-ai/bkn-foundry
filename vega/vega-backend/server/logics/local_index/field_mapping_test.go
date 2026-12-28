@@ -189,7 +189,13 @@ func TestBuildFieldMappings(t *testing.T) {
 		assert.Equal(t, map[string]any{"type": "object", "enabled": false}, properties["payload"])
 		assert.Equal(t, map[string]any{"type": "geo_point"}, properties["location"])
 		assert.Equal(t, 100.0, properties["amount"].(map[string]any)["scaling_factor"])
-		assert.Equal(t, map[string]any{"type": "knn_vector", "dimension": 3, "method": defaultVectorMethod()}, properties["embedding"])
+		wantVectorMethod := map[string]any{
+			"name":       "hnsw",
+			"engine":     "lucene",
+			"space_type": "cosinesimil",
+			"parameters": map[string]any{"ef_construction": 256, "m": 48},
+		}
+		assert.Equal(t, map[string]any{"type": "knn_vector", "dimension": 3, "method": wantVectorMethod}, properties["embedding"])
 
 		title := properties["title"].(map[string]any)
 		assert.Equal(t, "keyword", title["type"])
@@ -199,7 +205,7 @@ func TestBuildFieldMappings(t *testing.T) {
 		assert.Equal(t, "text", body["type"])
 		assert.Equal(t, "hanlp_index", body["analyzer"])
 		assert.Equal(t, map[string]any{"type": "keyword", "ignore_above": 256}, body["fields"].(map[string]any)["user-defined-keyword-name"])
-		assert.Equal(t, map[string]any{"type": "knn_vector", "dimension": 768, "method": defaultVectorMethod()}, properties["body_vector"])
+		assert.Equal(t, map[string]any{"type": "knn_vector", "dimension": 768, "method": wantVectorMethod}, properties["body_vector"])
 		assert.NotContains(t, properties, "summary_vector")
 		assert.NotContains(t, properties, "embedding_vector")
 	})

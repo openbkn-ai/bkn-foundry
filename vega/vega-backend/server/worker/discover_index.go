@@ -297,7 +297,7 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 			if existing, ok := existingProperties[originalName]; ok {
 				property.DisplayName = existing.DisplayName
 				property.Description = resolveSourceDescription(existing.Description, existing.OriginalDescription, field.Description)
-				property.Features = mergeIndexFeatures(existing.Features, property.Features)
+				property.Features = mergeIndexFeatures(existing, property)
 			}
 			props = append(props, property)
 		}
@@ -352,14 +352,29 @@ func (dtw *DiscoverTaskWorker) enrichIndexMetadata(ctx context.Context, task *in
 }
 
 // mergeIndexFeatures preserves business features and refreshes native features from the source mapping.
-func mergeIndexFeatures(existing, native []interfaces.PropertyFeature) []interfaces.PropertyFeature {
-	features := make([]interfaces.PropertyFeature, 0, len(existing)+len(native))
-	for _, feature := range existing {
-		if !feature.IsNative {
-			features = append(features, feature)
+func mergeIndexFeatures(existing, discovered *interfaces.Property) []interfaces.PropertyFeature {
+	features := make([]interfaces.PropertyFeature, 0, len(existing.Features)+len(discovered.Features))
+	physicalVector := resourcelogic.IsPhysicalIndexVector(existing) && resourcelogic.IsPhysicalIndexVector(discovered)
+	for _, feature := range existing.Features {
+		vectorBinding := physicalVector && feature.FeatureType == interfaces.PropertyFeatureType_Vector &&
+			(feature.RefProperty == "" || feature.RefProperty == existing.Name)
+		if feature.IsNative {
+			// 旧客户端曾把物理向量字段的模型绑定误标为探查特征。源端多字段仍按新 mapping 刷新。
+			_, hasModelBinding := feature.Config["embedding_model"].(string)
+			if !vectorBinding || !hasModelBinding || slices.ContainsFunc(discovered.Features, func(native interfaces.PropertyFeature) bool {
+				return native.FeatureType == feature.FeatureType && native.FeatureName == feature.FeatureName
+			}) {
+				continue
+			}
+			feature.IsNative = false
 		}
+		if _, copiedDimension := feature.Config["dimension"]; vectorBinding && copiedDimension {
+			feature.Config = maps.Clone(feature.Config)
+			delete(feature.Config, "dimension")
+		}
+		features = append(features, feature)
 	}
-	features = append(features, native...)
+	features = append(features, discovered.Features...)
 	if len(features) == 0 {
 		return nil
 	}
