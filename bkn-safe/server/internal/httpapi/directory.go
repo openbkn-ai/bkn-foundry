@@ -219,16 +219,17 @@ func registerAdminReads(g *gin.RouterGroup, dir *directory.Service, e *authz.Enf
 // the platform's contact list. The page size is capped for the same reason.
 func registerOwnerVisibleDirectoryReads(g *gin.RouterGroup, dir *directory.Service, e *authz.Enforcer) {
 	// GET /users — list/search users (paginated), or ?account= for an exact
-	// login lookup. Query: ?search=&offset=&limit= | ?account=
+	// login lookup. Query: ?search=&offset=&limit=&exclude_app_accounts=true | ?account=
 	// -> { users:[{id,account,name,email,enabled,account_type}], total }
 	g.GET("/users", func(c *gin.Context) {
 		if !requireAdminDirectoryPermission(c, e, "admin-user", "view") {
 			return
 		}
 		ctx := c.Request.Context()
+		excludeAppAccounts := c.Query("exclude_app_accounts") == "true"
 		if acct := c.Query("account"); acct != "" {
 			u, err := dir.FindUserByAccount(ctx, acct)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+			if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && excludeAppAccounts && u.AccountType == string(model.AccountTypeApp)) {
 				c.JSON(http.StatusOK, gin.H{"users": []directory.UserSummary{}, "total": 0})
 				return
 			}
@@ -249,13 +250,14 @@ func registerOwnerVisibleDirectoryReads(g *gin.RouterGroup, dir *directory.Servi
 			return
 		}
 		users, total, err := dir.ListUsers(ctx, directory.UserListFilter{
-			Search:         c.Query("search"),
-			Enabled:        parseOptionalBool(c.Query("enabled")),
-			DepartmentID:   ownerDirectorySliceFilter(c, c.Query("department_id")),
-			IncludeSubtree: c.Query("include_subtree") == "true" && !isOwnerDirectoryRead(c),
-			RoleID:         ownerDirectoryRoleFilter(c, c.Query("role_id")),
-			Offset:         ownerDirectoryOffset(c, atoiDefault(c.Query("offset"), 0)),
-			Limit:          ownerDirectoryLimit(c, atoiDefault(c.Query("limit"), 0)),
+			ExcludeAppAccounts: excludeAppAccounts,
+			Search:             c.Query("search"),
+			Enabled:            parseOptionalBool(c.Query("enabled")),
+			DepartmentID:       ownerDirectorySliceFilter(c, c.Query("department_id")),
+			IncludeSubtree:     c.Query("include_subtree") == "true" && !isOwnerDirectoryRead(c),
+			RoleID:             ownerDirectoryRoleFilter(c, c.Query("role_id")),
+			Offset:             ownerDirectoryOffset(c, atoiDefault(c.Query("offset"), 0)),
+			Limit:              ownerDirectoryLimit(c, atoiDefault(c.Query("limit"), 0)),
 		})
 		if err != nil {
 			serverError(c, err)
