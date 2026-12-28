@@ -28,12 +28,14 @@ import (
 
 func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		fieldType  string
-		category   string
-		sortable   bool
-		capsStatus int
-		denyPIT    bool
+		name               string
+		fieldType          string
+		category           string
+		sortable           bool
+		capsStatus         int
+		denyPIT            bool
+		explicitDocumentID bool
+		sortValues         []any
 	}{
 		{name: "document ID is sortable", sortable: true, capsStatus: http.StatusOK},
 		{name: "document ID fielddata is disabled", capsStatus: http.StatusOK},
@@ -45,6 +47,26 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 		{name: "Table timestamp cursor without document ID fielddata", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Timestamp, capsStatus: http.StatusOK},
 		{name: "Table keyword cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_String},
 		{name: "Table long cursor", category: interfaces.ResourceCategoryTable, fieldType: interfaces.DataType_Integer},
+		{name: "Dataset date cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Date, sortable: true, capsStatus: http.StatusOK},
+		{name: "Dataset datetime cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Datetime, sortable: true, capsStatus: http.StatusOK},
+		{
+			name:       "Dataset timestamp cursor with adjacent nanoseconds and equal values",
+			category:   interfaces.ResourceCategoryDataset,
+			fieldType:  interfaces.DataType_Timestamp,
+			sortable:   true,
+			capsStatus: http.StatusOK,
+			sortValues: []any{
+				json.Number("1798200000123457002"),
+				json.Number("1798200000123457001"),
+				json.Number("1798200000123456001"),
+				json.Number("1798200000123456001"),
+			},
+		},
+		{name: "Dataset timestamp cursor without document ID fielddata", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Timestamp, capsStatus: http.StatusOK},
+		{name: "Dataset timestamp cursor with explicit document ID sort", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Timestamp, explicitDocumentID: true},
+		{name: "Dataset keyword cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_String},
+		{name: "Dataset long cursor", category: interfaces.ResourceCategoryDataset, fieldType: interfaces.DataType_Integer},
+		{name: "LogicalView timestamp cursor", category: interfaces.ResourceCategoryLogicalView, fieldType: interfaces.DataType_Timestamp, sortable: true, capsStatus: http.StatusOK, explicitDocumentID: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const millis = "1798012800123"
@@ -54,18 +76,30 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 				category = interfaces.ResourceCategoryAPI
 				fieldType = interfaces.DataType_Timestamp
 			}
-			firstValue, secondValue := any(json.Number(millis)), any(json.Number(millis))
-			switch fieldType {
-			case interfaces.DataType_String:
-				firstValue, secondValue = "beta", "alpha"
-			case interfaces.DataType_Integer:
-				firstValue, secondValue = json.Number("2"), json.Number("1")
+			sortValues := test.sortValues
+			if sortValues == nil {
+				switch fieldType {
+				case interfaces.DataType_String:
+					sortValues = []any{"beta", "alpha"}
+				case interfaces.DataType_Integer:
+					sortValues = []any{json.Number("2"), json.Number("1")}
+				default:
+					sortValues = []any{json.Number(millis), json.Number(millis)}
+				}
 			}
+			ids := make([]string, len(sortValues))
+			withDocumentID := test.capsStatus != 0 || test.explicitDocumentID
 			wantSort := []any{map[string]any{"recorded": map[string]any{"order": interfaces.DESC_DIRECTION}}}
-			firstAfter, lastAfter := []any{firstValue}, []any{secondValue}
-			if test.capsStatus != 0 {
+			if withDocumentID {
 				wantSort = append(wantSort, map[string]any{"_id": map[string]any{"order": interfaces.ASC_DIRECTION}})
-				firstAfter, lastAfter = append(firstAfter, "a"), append(lastAfter, "b")
+			}
+			pageSortValues := make([][]any, len(sortValues))
+			for i, value := range sortValues {
+				ids[i] = strconv.Itoa(i + 1)
+				pageSortValues[i] = []any{value}
+				if withDocumentID {
+					pageSortValues[i] = append(pageSortValues[i], ids[i])
+				}
 			}
 			var caps, pits, searches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,22 +129,25 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
+					page := int(searches.Add(1)) - 1
+					if !assert.Less(t, page, len(ids)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
 					assert.Equal(t, wantSort, query["sort"])
-					id, after := "a", firstAfter
-					if searches.Add(1) == 1 {
+					if page == 0 {
 						assert.Equal(t, true, query["track_total_hits"])
 						assert.NotContains(t, query, "search_after")
 					} else {
 						assert.Equal(t, false, query["track_total_hits"])
-						assert.Equal(t, firstAfter, query["search_after"])
-						id, after = "b", lastAfter
+						assert.Equal(t, pageSortValues[page-1], query["search_after"])
 					}
-					sortJSON, err := json.Marshal(after)
+					sortJSON, err := json.Marshal(pageSortValues[page])
 					if !assert.NoError(t, err) {
 						w.WriteHeader(http.StatusInternalServerError)
 						return
 					}
-					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":2,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":%s}]}}`, completeSearchMetadata, id, sortJSON)
+					_, _ = fmt.Fprintf(w, `{%s,"hits":{"total":{"value":%d,"relation":"eq"},"hits":[{"_id":%q,"_source":{},"sort":%s}]}}`, completeSearchMetadata, len(ids), ids[page], sortJSON)
 				case "/_search/point_in_time":
 					assert.Equal(t, http.MethodDelete, r.Method)
 					_, _ = io.WriteString(w, `{"pits":[{"pit_id":"snapshot","successful":true}]}`)
@@ -127,12 +164,12 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 				{Name: "recorded", OriginalName: "recorded", Type: fieldType},
 			}}
 			sort := []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}
-			if category == interfaces.ResourceCategoryAPI {
+			if category == interfaces.ResourceCategoryAPI || test.explicitDocumentID {
 				sort = append(sort, &interfaces.SortField{Field: interfaces.FieldID, Direction: interfaces.ASC_DIRECTION})
 			}
 			params := &interfaces.ResourceDataQueryParams{Sort: sort, NeedTotal: fieldType == interfaces.DataType_Datetime}
 			session, err := connector.OpenIndexRead(t.Context(), "events", resource, params, time.Minute)
-			if category == interfaces.ResourceCategoryTable {
+			if category == interfaces.ResourceCategoryTable || (category == interfaces.ResourceCategoryDataset && !test.explicitDocumentID) {
 				assert.Equal(t, []*interfaces.SortField{{Field: "recorded", Direction: interfaces.DESC_DIRECTION}}, params.Sort)
 			}
 			if test.capsStatus == http.StatusOK && !test.sortable {
@@ -158,19 +195,23 @@ func TestOpenSearchIndexReadSessionDocumentIDSort(t *testing.T) {
 			}
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, session.Close()) })
-			for _, id := range []string{"a", "b"} {
+			for i, id := range ids {
 				page, err := session.ReadPage(t.Context(), 1)
 				require.NoError(t, err)
 				require.Len(t, page.Entries, 1)
 				assert.Equal(t, id, page.Entries[0][interfaces.FieldID])
-				assert.Equal(t, id == "a", page.HasMore)
+				assert.Equal(t, i < len(ids)-1, page.HasMore)
 				if params.NeedTotal {
-					assert.Equal(t, new(int64(2)), page.TotalCount)
+					assert.Equal(t, new(int64(len(ids))), page.TotalCount)
 				} else {
 					assert.Nil(t, page.TotalCount)
 				}
 			}
-			assert.EqualValues(t, len(wantSort)-1, caps.Load())
+			wantCaps := 0
+			if test.capsStatus != 0 {
+				wantCaps = 1
+			}
+			assert.EqualValues(t, wantCaps, caps.Load())
 			assert.EqualValues(t, 1, pits.Load())
 		})
 	}
