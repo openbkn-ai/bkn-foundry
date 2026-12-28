@@ -20,13 +20,14 @@ const (
 
 // UserListFilter is the admin user-list query (pagination + optional filters).
 type UserListFilter struct {
-	Search         string
-	Enabled        *bool
-	DepartmentID   string
-	IncludeSubtree bool
-	RoleID         string
-	Offset         int
-	Limit          int
+	Search             string
+	Enabled            *bool
+	ExcludeAppAccounts bool
+	DepartmentID       string
+	IncludeSubtree     bool
+	RoleID             string
+	Offset             int
+	Limit              int
 }
 
 // UserSummary is the admin list view of a user.
@@ -76,6 +77,9 @@ func (s *Service) ListUsers(ctx context.Context, filter UserListFilter) ([]UserS
 	}
 	if filter.Enabled != nil {
 		q = q.Where("enabled = ?", *filter.Enabled)
+	}
+	if filter.ExcludeAppAccounts {
+		q = q.Where("account_type <> ?", model.AccountTypeApp)
 	}
 	if filter.DepartmentID != "" {
 		deptIDs, err := s.departmentScopeIDs(ctx, filter.DepartmentID, filter.IncludeSubtree)

@@ -848,6 +848,9 @@ func registerMeObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, 
 			// expected user-directory 404 into a misleading "deleted user" label.
 			identity := identities[policy.AccessorID]
 			entry["accessor_type"] = identity.kind
+			if identity.accountType != "" {
+				entry["accessor_account_type"] = identity.accountType
+			}
 			if identity.account != "" {
 				entry["accessor_account"] = identity.account
 			}
@@ -886,7 +889,8 @@ func registerMeObjectGrants(g *gin.RouterGroup, e *authz.Enforcer, db *gorm.DB, 
 		}
 		enabled := true
 		users, _, err := dir.ListUsers(c.Request.Context(), directory.UserListFilter{
-			Search: search,
+			Search:             search,
+			ExcludeAppAccounts: true,
 			// A disabled account cannot log in, so granting it access is a grant
 			// that does nothing; keep it out of the picker.
 			Enabled: &enabled,
@@ -1001,9 +1005,10 @@ func populateGrantCreators(c *gin.Context, db *gorm.DB, entries []gin.H) error {
 }
 
 type grantAccessorIdentity struct {
-	kind    string
-	account string
-	name    string
+	kind        string
+	account     string
+	accountType model.AccountType
+	name        string
 }
 
 // grantAccessorIdentities resolves the two subject types Casbin stores in an
@@ -1030,7 +1035,9 @@ func grantAccessorIdentities(c *gin.Context, db *gorm.DB, ids []string) (map[str
 	userIDs := make(map[string]struct{}, len(users))
 	for _, user := range users {
 		userIDs[user.ID] = struct{}{}
-		out[user.ID] = grantAccessorIdentity{kind: "user", account: user.Account, name: user.Name}
+		out[user.ID] = grantAccessorIdentity{
+			kind: "user", account: user.Account, accountType: user.AccountType, name: user.Name,
+		}
 	}
 	var roles []model.Role
 	if err := db.WithContext(c.Request.Context()).Model(&model.Role{}).
