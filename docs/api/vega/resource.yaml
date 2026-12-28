@@ -778,7 +778,8 @@ components:
         - `VegaBackend.LogicalView.InvalidParameter.LogicDefinition`：逻辑视图草稿定义无效，例如来源不在目标目录
         - `VegaBackend.Resource.InvalidParameter.*`：具体字段非法
         - `VegaBackend.Resource.QueryTimeOutOfRange`：相对时间边界超出当前索引字段支持范围；metadata 包含 field、field_type、interval 和 unit
-        - `VegaBackend.Resource.Duplicated.FieldFeatureType`：同一字段存在多个相同类型的特征
+        - `VegaBackend.Resource.Duplicated.FieldFeatureType`：同一字段提交了多个相同类型的特征，
+          原生 Index 中名称不同的探查 `keyword` 或 `fulltext` 子字段可具有相同类型。
         - `VegaBackend.Resource.CategoryNotCreatable`：尝试通过 API 创建非 `dataset` 类资源
         - `VegaBackend.Dataset.*`：dataset 创建时 `schema_definition` 为空 / 字段名 / 长度 / 重复 / 类型 / 特征校验失败
       content:
@@ -966,7 +967,8 @@ components:
       description: |
         字段特性（决定字段在索引/查询/向量化中的行为）。vector Feature 只允许出现在
         `string`、`text` 或 `vector` 类型字段上：前两者生成 `<field>_vector` 派生字段，
-        后者直接使用字段自身。Dataset 不支持 `ref_property`。
+        后者直接使用字段自身。支持引用的源资源（如 Table）可通过 `ref_property` 复用向量字段。
+        Dataset 和 API 不开放 `ref_property` 配置。
       type: object
       required:
         - feature_type
@@ -992,23 +994,36 @@ components:
         description:
           type: string
         ref_property:
-          description: 关联到的字段名；仅 Discover 等资源使用，Dataset 不支持此字段
+          description: 关联到的字段名，适用于支持字段引用的源资源（如 Table）。
           type: string
         is_default:
           type: boolean
         is_native:
+          description: 原生 Index 的 keyword 和 fulltext 探查标记以服务端已保存的特征为准。
           type: boolean
         config:
           description: |
-            `feature_type=keyword` 时，`ignore_above` 必须是 1–8191 的整数；省略时继承
+            新建 Feature 时按类型开放配置键。托管 `keyword` 支持 `ignore_above`，托管 `fulltext`
+            支持 `analyzer`，`vector` 支持 `embedding_model` 和可选的 `dimension`。提交未开放的
+            键（如 `doc_values`）会返回 400。原生 Index 中同一字段可以保留多个名称不同的同类探查
+            `keyword` 或 `fulltext` 子字段。更新时按已保存的特征类型和名称匹配，原样回传
+            `ignore_above`、`analyzer` 等探查值。
+            保存与重新探查沿用仍存在的 Feature 的相对顺序，新 Feature 排在后面，以维持查询子字段优先级。
+            源端分词器只由源索引使用，本地索引能力校验适用于托管配置。
+
+            更新并保留已有 Feature 时，必须显式回传其已保存的配置键，`dimension` 除外。
+            开放键沿用新建的值校验。未开放的配置键只能按已保存的值原样回传，不可新增、修改或省略。
+
+            `ignore_above` 为 1–8191 的整数。新建时省略该键，使用资源默认配置
             `index_config.default_keyword_ignore_above`，资源默认值为 256。
-            构建托管本地索引时，`feature_type=fulltext` 可通过 `analyzer` 指定字段分词器，
-            省略时继承 `index_config.default_fulltext_analyzer`。两处均省略时，Vega 省略 mapping 的
-            `analyzer`，由 OpenSearch 使用索引默认分词器。索引未设置 `analysis.analyzer.default`
-            时使用 `standard`。
-            特性配置。`feature_type=vector` 时，`embedding_model` 为模型管理服务中的
-            embedding `model_id`；省略时继承 `index_config.default_embedding_model`。服务端在
-            创建/更新时查询模型登记信息并写入只读 `dimension`，调用方不应指定它。
+            构建托管本地索引时，`analyzer` 指定字段分词器，`embedding_model` 为模型管理服务中的
+            embedding `model_id`。新建时省略或提交空字符串，分别继承 `index_config.default_fulltext_analyzer`
+            或 `index_config.default_embedding_model`。更新时将已有的字段级覆盖恢复为继承默认值，需显式提交
+            空字符串。Dataset 的物理 mapping 仅使用字段级 `analyzer`。mapping 省略 `analyzer` 时，OpenSearch
+            使用索引默认分词器。索引未设置 `analysis.analyzer.default` 时使用 `standard`。
+
+            `dimension` 由生效的 embedding 模型决定。省略时由服务端写入模型登记的维度，显式
+            提交时必须为与登记值一致的正整数，否则返回 400。生效模型变化时重新计算维度。
           type: object
           additionalProperties: true
     Resource:

@@ -5,6 +5,7 @@
 package resource
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,6 +19,182 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
+
+func TestValidateResourceCreateSchemaFeatureConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, featureType string
+		config            map[string]any
+		wantError         string
+	}{
+		{name: "keyword length", featureType: "keyword", config: map[string]any{"ignore_above": 32}},
+		{name: "fulltext analyzer", featureType: "fulltext", config: map[string]any{"analyzer": "standard"}},
+		{name: "vector model and dimension", featureType: "vector", config: map[string]any{"embedding_model": "model", "dimension": 768}},
+		{name: "keyword mapping override", featureType: "keyword", config: map[string]any{"doc_values": false}, wantError: "doc_values"},
+		{name: "key from another feature", featureType: "fulltext", config: map[string]any{"ignore_above": 32}, wantError: "ignore_above"},
+		{name: "invalid analyzer value", featureType: "fulltext", config: map[string]any{"analyzer": nil}, wantError: "analyzer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &interfaces.CreateResourceRequest{Category: interfaces.ResourceCategoryDataset, SchemaDefinition: []*interfaces.Property{
+				{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{
+					{FeatureName: "search", FeatureType: tc.featureType, Config: tc.config},
+				}},
+			}}
+			err := ValidateResourceCreateSchema(t.Context(), req)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Contains(t, httpErr.ErrorDetails, tc.wantError)
+		})
+	}
+}
+
+func TestValidateResourceUpdateSchemaFeatureConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, category, featureType string
+		before, after               map[string]any
+		wantError                   string
+	}{
+		{name: "round trip native config", category: interfaces.ResourceCategoryIndex, featureType: "keyword",
+			before: map[string]any{"doc_values": false, "ignore_above": 32},
+			after:  map[string]any{"doc_values": false, "ignore_above": json.Number("32")}},
+		{name: "changes a readonly key", category: interfaces.ResourceCategoryIndex, featureType: "keyword",
+			before: map[string]any{"doc_values": false}, after: map[string]any{"doc_values": true}, wantError: "doc_values"},
+		{name: "omits a readonly key", category: interfaces.ResourceCategoryIndex, featureType: "keyword",
+			before: map[string]any{"doc_values": false}, wantError: "doc_values"},
+		{name: "nulls a readonly key", category: interfaces.ResourceCategoryIndex, featureType: "keyword",
+			before: map[string]any{"doc_values": false}, after: map[string]any{"doc_values": nil}, wantError: "doc_values"},
+		{name: "omits an editable key", category: interfaces.ResourceCategoryDataset, featureType: "fulltext",
+			before: map[string]any{"analyzer": "standard"}, wantError: "analyzer"},
+		{name: "explicitly inherits the default", category: interfaces.ResourceCategoryDataset, featureType: "fulltext",
+			before: map[string]any{"analyzer": "standard"}, after: map[string]any{"analyzer": ""}},
+		{name: "revalidates an unchanged editable value", category: interfaces.ResourceCategoryDataset, featureType: "fulltext",
+			before: map[string]any{"analyzer": 42}, after: map[string]any{"analyzer": 42}, wantError: "analyzer"},
+		{name: "preserves a native analyzer", category: interfaces.ResourceCategoryIndex, featureType: "fulltext",
+			before: map[string]any{"analyzer": "custom_source_analyzer"}, after: map[string]any{"analyzer": "custom_source_analyzer"}},
+		{name: "keeps legacy values and edits a supported key", category: interfaces.ResourceCategoryTable, featureType: "keyword",
+			before: map[string]any{"ignore_above": 32, "legacy": []any{6, "value"}},
+			after:  map[string]any{"ignore_above": 64, "legacy": []any{json.Number("6"), "value"}}},
+		{name: "adds a key outside the allowlist", category: interfaces.ResourceCategoryTable, featureType: "keyword",
+			before: map[string]any{"ignore_above": 32},
+			after:  map[string]any{"ignore_above": 32, "normalizer": "lowercase"}, wantError: "normalizer"},
+		{name: "omits the model-derived dimension", category: interfaces.ResourceCategoryDataset, featureType: "vector",
+			before: map[string]any{"embedding_model": "old-model", "dimension": 512}, after: map[string]any{"embedding_model": "new-model"}},
+		{name: "submits the new model dimension on a native index", category: interfaces.ResourceCategoryIndex, featureType: "vector",
+			before: map[string]any{"embedding_model": "old-model", "dimension": 512},
+			after:  map[string]any{"embedding_model": "new-model", "dimension": 768}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			field := func(config map[string]any) *interfaces.Property {
+				return &interfaces.Property{Name: "body", OriginalName: "body", Type: interfaces.DataType_Text,
+					Features: []interfaces.PropertyFeature{{FeatureType: tc.featureType, FeatureName: "search", Config: config}}}
+			}
+			stored := &interfaces.Resource{Category: tc.category, SchemaDefinition: []*interfaces.Property{field(tc.before)}}
+			req := &interfaces.UpdateResourceRequest{SchemaDefinition: []*interfaces.Property{field(tc.after)}}
+			err := validateResourceUpdateSchema(t.Context(), stored, req)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				return
+			}
+			httpErr := requireResourceHTTPError(t, err, verrors.VegaBackend_InvalidParameter_RequestBody)
+			assert.Equal(t, http.StatusBadRequest, httpErr.HTTPCode)
+			assert.Contains(t, httpErr.ErrorDetails, tc.wantError)
+		})
+	}
+}
+
+func nativeIndexFeatureTestSchema() []*interfaces.Property {
+	return []*interfaces.Property{{
+		Name: "title", OriginalName: "title", Type: interfaces.DataType_Text,
+		Features: []interfaces.PropertyFeature{
+			{FeatureName: "raw", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true, Config: map[string]any{"doc_values": false}},
+			{FeatureName: "folded", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true, Config: map[string]any{"doc_values": true, "ignore_above": 10000}},
+			{FeatureName: "search", FeatureType: interfaces.PropertyFeatureType_Fulltext, IsNative: true, Config: map[string]any{"analyzer": "source_custom"}},
+			{FeatureName: "search_folded", FeatureType: interfaces.PropertyFeatureType_Fulltext, IsNative: true, Config: map[string]any{"analyzer": "source_custom_folded"}},
+		},
+	}}
+}
+
+func TestValidateResourceUpdateSchemaNativeIndexFeatures(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		edit       func(*interfaces.Property)
+		wantCode   string
+		wantDetail string
+	}{
+		{name: "round trips distinct source configs and restores persisted flags", edit: func(field *interfaces.Property) {
+			field.Features[0], field.Features[1] = field.Features[1], field.Features[0]
+			field.Features[0].IsNative = false
+		}},
+		{name: "rejects changing the second mapping to the first", edit: func(field *interfaces.Property) {
+			field.Features[1].Config["doc_values"] = false
+		}, wantCode: verrors.VegaBackend_InvalidParameter_RequestBody, wantDetail: `config key "doc_values" cannot be set or changed`},
+		{name: "rejects omitting a native key", edit: func(field *interfaces.Property) {
+			delete(field.Features[1].Config, "ignore_above")
+		}, wantCode: verrors.VegaBackend_InvalidParameter_RequestBody, wantDetail: `config key "ignore_above" must be included`},
+		{name: "rejects taking source config to a new subfield name", edit: func(field *interfaces.Property) {
+			field.Features[1].FeatureName = "new_keyword"
+		}, wantCode: verrors.VegaBackend_InvalidParameter_RequestBody, wantDetail: `config key "doc_values" cannot be set or changed`},
+		{name: "rejects taking source config to a new field binding", edit: func(field *interfaces.Property) {
+			field.OriginalName = "other_title"
+		}, wantCode: verrors.VegaBackend_InvalidParameter_RequestBody, wantDetail: `config key "doc_values" cannot be set or changed`},
+		{name: "rejects reusing a native name", edit: func(field *interfaces.Property) {
+			field.Features = append(field.Features, field.Features[0])
+		}, wantCode: verrors.VegaBackend_Dataset_Duplicated_FieldFeatureName, wantDetail: "raw"},
+		{name: "native flag cannot bypass the business feature limit", edit: func(field *interfaces.Property) {
+			field.Features = append(field.Features,
+				interfaces.PropertyFeature{FeatureName: "business", FeatureType: interfaces.PropertyFeatureType_Keyword},
+				interfaces.PropertyFeature{FeatureName: "other", FeatureType: interfaces.PropertyFeatureType_Keyword, IsNative: true},
+			)
+		}, wantCode: verrors.VegaBackend_Resource_Duplicated_FieldFeatureType, wantDetail: `more than one "keyword" feature`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stored := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: nativeIndexFeatureTestSchema()}
+			req := &interfaces.UpdateResourceRequest{SchemaDefinition: nativeIndexFeatureTestSchema()}
+			test.edit(req.SchemaDefinition[0])
+
+			err := validateResourceUpdateSchema(t.Context(), stored, req)
+			if test.wantCode != "" {
+				httpErr := requireResourceHTTPError(t, err, test.wantCode)
+				assert.Contains(t, httpErr.ErrorDetails, test.wantDetail)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, req.SchemaDefinition[0].Features[0].IsNative)
+		})
+	}
+}
+
+func TestValidateResourceUpdateSchemaNativeDefaultFeatureNames(t *testing.T) {
+	stored := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: nativeIndexFeatureTestSchema()}
+	stored.SchemaDefinition[0].Features[0].FeatureName = interfaces.LocalIndexKeywordSubfieldName
+	stored.SchemaDefinition[0].Features[2].FeatureName = interfaces.LocalIndexFulltextSubfieldName
+	req := &interfaces.UpdateResourceRequest{SchemaDefinition: nativeIndexFeatureTestSchema()}
+	req.SchemaDefinition[0].Features[0].FeatureName = ""
+	req.SchemaDefinition[0].Features[2].FeatureName = ""
+
+	require.NoError(t, validateResourceUpdateSchema(t.Context(), stored, req))
+	assert.Equal(t, stored.SchemaDefinition[0].Features, req.SchemaDefinition[0].Features)
+}
+
+func TestValidateResourceUpdateSchemaRenamesIndexVectorFeature(t *testing.T) {
+	stored := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: []*interfaces.Property{{
+		Name: "embedding", OriginalName: "embedding", Type: interfaces.DataType_Vector,
+		Features: []interfaces.PropertyFeature{{
+			FeatureName: "vector", FeatureType: interfaces.PropertyFeatureType_Vector, IsNative: true,
+			Config: map[string]any{"embedding_model": "model", "space_type": "l2"},
+		}},
+	}}}
+	field := *stored.SchemaDefinition[0]
+	field.Features = append([]interfaces.PropertyFeature(nil), field.Features...)
+	field.Features[0].FeatureName = "renamed"
+	req := &interfaces.UpdateResourceRequest{SchemaDefinition: []*interfaces.Property{&field}}
+
+	require.NoError(t, validateResourceUpdateSchema(t.Context(), stored, req))
+	assert.Equal(t, stored.SchemaDefinition[0].Features[0].Config, field.Features[0].Config)
+}
 
 func TestValidateResourceUpdateSchemaRenamedPropertyReference(t *testing.T) {
 	for _, category := range []string{interfaces.ResourceCategoryTable, interfaces.ResourceCategoryIndex} {

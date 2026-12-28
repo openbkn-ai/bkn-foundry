@@ -204,6 +204,20 @@ func TestBuildFieldMappings(t *testing.T) {
 		assert.NotContains(t, properties, "embedding_vector")
 	})
 
+	t.Run("inherits the index analyzer when the saved override is empty", func(t *testing.T) {
+		config := map[string]any{"analyzer": "", "search_analyzer": "standard"}
+		feature := interfaces.PropertyFeature{FeatureName: "fulltext", FeatureType: interfaces.PropertyFeatureType_Fulltext, Config: config}
+		properties, err := buildTestIndexMappings([]*interfaces.Property{
+			{Name: "title", Type: interfaces.DataType_String, Features: []interfaces.PropertyFeature{feature}},
+			{Name: "body", Type: interfaces.DataType_Text, Features: []interfaces.PropertyFeature{feature}},
+		})
+		require.NoError(t, err)
+		title := properties["title"].(map[string]any)
+		assert.Equal(t, map[string]any{"type": "text", "search_analyzer": "standard"}, title["fields"].(map[string]any)["fulltext"])
+		assert.Equal(t, map[string]any{"type": "text", "search_analyzer": "standard"}, properties["body"])
+		assert.Equal(t, map[string]any{"analyzer": "", "search_analyzer": "standard"}, config)
+	})
+
 	t.Run("preserves JSON enabled attributes without adding defaults", func(t *testing.T) {
 		properties, err := buildTestIndexMappings([]*interfaces.Property{
 			{Name: "legacy", Type: interfaces.DataType_Json},

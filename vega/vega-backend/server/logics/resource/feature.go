@@ -7,13 +7,166 @@
 package resource
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 )
+
+// validateFeatureConfigs 校验客户端提交的配置，保留可原样回传的探查属性和历史配置。
+func validateFeatureConfigs(ctx context.Context, category string, current, requested []*interfaces.Property) error {
+	if len(requested) == 0 {
+		return nil
+	}
+	isIndex := category == interfaces.ResourceCategoryIndex
+	previous := make(map[string]*interfaces.Property, len(current))
+	for _, property := range current {
+		if property != nil {
+			previous[property.Name] = property
+		}
+	}
+	for _, property := range requested {
+		if property == nil {
+			continue
+		}
+		old := previous[property.Name]
+		if isIndex && old != nil && old.OriginalName != property.OriginalName {
+			old = nil
+		}
+		for i := range property.Features {
+			feature := &property.Features[i]
+			matchSourceText := isIndex && isTextFeatureType(feature.FeatureType)
+			saved := savedFeatureForUpdate(old, *feature, matchSourceText)
+			if matchSourceText {
+				// 探查标记由已保存的字段绑定和特征名称决定。
+				feature.IsNative = saved != nil && saved.IsNative
+				if isNativeTextFeature(*feature) {
+					ref := saved.RefProperty
+					if ref == property.Name {
+						ref = ""
+					}
+					if feature.RefProperty != ref {
+						return unsupportedResourceUpdateError(ctx, fmt.Sprintf("field %q native feature %q cannot change ref_property", property.Name, feature.FeatureName))
+					}
+				}
+			}
+			var savedConfig map[string]any
+			if saved != nil {
+				savedConfig = saved.Config
+			}
+			if err := validateFeatureConfig(ctx, category, property.Name, *feature, savedConfig); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func savedFeatureForUpdate(property *interfaces.Property, feature interfaces.PropertyFeature, matchSourceText bool) *interfaces.PropertyFeature {
+	if property == nil {
+		return nil
+	}
+	name := schemaFeatureNameWithDefault(feature)
+	var business *interfaces.PropertyFeature
+	for i := range property.Features {
+		candidate := &property.Features[i]
+		if candidate.FeatureType != feature.FeatureType {
+			continue
+		}
+		if !matchSourceText {
+			return candidate
+		}
+		if candidate.IsNative {
+			if candidate.FeatureName == name {
+				return candidate
+			}
+		} else if business == nil {
+			business = candidate
+		}
+	}
+	return business
+}
+
+func isNativeTextFeature(feature interfaces.PropertyFeature) bool {
+	return feature.IsNative && isTextFeatureType(feature.FeatureType)
+}
+
+func isTextFeatureType(featureType string) bool {
+	return featureType == interfaces.PropertyFeatureType_Keyword || featureType == interfaces.PropertyFeatureType_Fulltext
+}
+
+// preserveIndexFeatureOrder 维持原生 Index 的查询子字段优先级，新特征排在已有特征之后。
+func preserveIndexFeatureOrder(stored, next []interfaces.PropertyFeature) []interfaces.PropertyFeature {
+	if len(stored) == 0 || len(next) < 2 {
+		return next
+	}
+	type featureKey struct {
+		kind string
+		name string
+	}
+	positions := make(map[featureKey]int, len(next))
+	for i, feature := range next {
+		positions[featureKey{feature.FeatureType, feature.FeatureName}] = len(stored) + i
+	}
+	for i, feature := range stored {
+		positions[featureKey{feature.FeatureType, feature.FeatureName}] = i
+	}
+	ordered := slices.Clone(next)
+	slices.SortStableFunc(ordered, func(left, right interfaces.PropertyFeature) int {
+		return cmp.Compare(positions[featureKey{left.FeatureType, left.FeatureName}],
+			positions[featureKey{right.FeatureType, right.FeatureName}])
+	})
+	return ordered
+}
+
+func validateFeatureConfig(ctx context.Context, category, field string, feature interfaces.PropertyFeature, saved map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(saved)) {
+		if feature.FeatureType == interfaces.PropertyFeatureType_Vector && key == "dimension" {
+			// 模型派生维度在解析有效模型时校验和写入。
+			continue
+		}
+		if _, supplied := feature.Config[key]; !supplied {
+			return featureConfigError(ctx, field, feature.FeatureType, key, "must be included when updating an existing feature")
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(feature.Config)) {
+		value := feature.Config[key]
+		switch {
+		case feature.FeatureType == interfaces.PropertyFeatureType_Keyword && key == "ignore_above" &&
+			category != interfaces.ResourceCategoryIndex:
+			if limit, ok := positiveIntegerConfigValue(value); !ok || limit > interfaces.MaxKeywordIgnoreAbove {
+				return featureConfigError(ctx, field, feature.FeatureType, key,
+					fmt.Sprintf("must be an integer between 1 and %d", interfaces.MaxKeywordIgnoreAbove))
+			}
+		case feature.FeatureType == interfaces.PropertyFeatureType_Fulltext && key == "analyzer" &&
+			category != interfaces.ResourceCategoryIndex,
+			feature.FeatureType == interfaces.PropertyFeatureType_Vector && key == "embedding_model":
+			if _, ok := value.(string); !ok {
+				return featureConfigError(ctx, field, feature.FeatureType, key, "must be a string")
+			}
+		case feature.FeatureType == interfaces.PropertyFeatureType_Vector && key == "dimension":
+			if _, ok := positiveIntegerConfigValue(value); !ok {
+				return featureConfigError(ctx, field, feature.FeatureType, key, "must be a positive integer")
+			}
+		default:
+			if old, exists := saved[key]; !exists || !common.JSONNumbersEqual(old, value) {
+				return featureConfigError(ctx, field, feature.FeatureType, key, "cannot be set or changed")
+			}
+		}
+	}
+	return nil
+}
+
+func featureConfigError(ctx context.Context, field, featureType, key, detail string) error {
+	return unsupportedResourceUpdateError(ctx, fmt.Sprintf("field %q %s feature config key %q %s", field, featureType, key, detail))
+}
 
 // IsFeatureSupported reports whether a Property type can generate a Feature type.
 func IsFeatureSupported(propertyType string, featureType string) bool {

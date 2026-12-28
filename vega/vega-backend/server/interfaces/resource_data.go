@@ -104,6 +104,9 @@ type ResourceDataQueryParams struct {
 
 	FullIndexBuild bool `json:"-"` // Uses the source read rules for an internal full index build.
 
+	// IndexKeywordFields binds logical names to physical Properties for a managed index query.
+	IndexKeywordFields map[string]*Property `json:"-"`
+
 	// Aggregate query related fields
 	Aggregation *Aggregation   `json:"aggregation,omitempty"` // Aggregation metric
 	GroupBy     []*GroupByItem `json:"group_by,omitempty"`    // Grouping dimension

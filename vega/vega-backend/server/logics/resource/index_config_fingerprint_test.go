@@ -76,6 +76,29 @@ func TestIndexConfigFingerprint(t *testing.T) {
 		cloned.Fields[0].Decimal.Scale = 4
 		assert.Equal(t, 2, contract.Fields[0].Decimal.Scale)
 	})
+	t.Run("source index text subfields stay outside the managed contract", func(t *testing.T) {
+		res := &interfaces.Resource{Category: interfaces.ResourceCategoryIndex, SchemaDefinition: nativeIndexFeatureTestSchema()}
+		field := res.SchemaDefinition[0]
+		field.Features = append(field.Features, interfaces.PropertyFeature{
+			FeatureName: "business_search", FeatureType: interfaces.PropertyFeatureType_Fulltext,
+			Config: map[string]any{"analyzer": "standard"},
+		})
+		contract, err := BuildIndexConfigContract(res)
+		require.NoError(t, err)
+		require.Len(t, contract.Fields[0].Features, 1)
+		assert.Equal(t, "business_search", contract.Fields[0].Features[0].Name)
+		original, err := IndexConfigFingerprint(contract)
+		require.NoError(t, err)
+
+		field.Features[2].Config["analyzer"] = "refreshed_source_analyzer"
+		refreshed, err := ResourceIndexConfigFingerprint(res)
+		require.NoError(t, err)
+		assert.Equal(t, original, refreshed)
+
+		field.Features[len(field.Features)-1].FeatureName = "search"
+		_, err = ResourceIndexConfigFingerprint(res)
+		require.ErrorContains(t, err, `more than one feature named "search"`)
+	})
 	base := fingerprintTestResource(false)
 	contract, err := BuildIndexConfigContract(base)
 	require.NoError(t, err)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/index"
 )
 
 func TestOpenSearchSubFieldFeatures(t *testing.T) {
@@ -268,7 +269,7 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 					SubFields: []interfaces.IndexSubFieldMeta{{
 						Name:       "keyword",
 						Type:       "keyword",
-						Attributes: map[string]any{"ignore_above": 256},
+						Attributes: map[string]any{"ignore_above": 256, "doc_values": false},
 					}},
 				},
 			}
@@ -286,6 +287,10 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 			assert.Equal(t, interfaces.DataType_Text, field.Type)
 			assert.Equal(t, "text", field.OriginalType)
 			assert.Equal(t, map[string]any{"analyzer": "standard"}, field.Attributes)
+			fields, err := index.FieldMetadata(updated)
+			require.NoError(t, err)
+			require.Len(t, fields["title"].SubFields, 1)
+			assert.Equal(t, false, fields["title"].SubFields[0].Attributes["doc_values"])
 			assert.Equal(t, []interfaces.PropertyFeature{{
 				FeatureName: "fulltext",
 				FeatureType: interfaces.PropertyFeatureType_Fulltext,
@@ -294,7 +299,7 @@ func TestEnrichIndexMetadataPreservesBusinessMetadata(t *testing.T) {
 				DisplayName: "keyword",
 				FeatureType: interfaces.PropertyFeatureType_Keyword,
 				IsNative:    true,
-				Config:      map[string]any{"ignore_above": 256},
+				Config:      map[string]any{"ignore_above": 256, "doc_values": false},
 			}}, field.Features)
 			return nil
 		})
