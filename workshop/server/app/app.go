@@ -27,7 +27,6 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel"
-	_ "go.uber.org/automaxprocs"
 
 	"github.com/openbkn-ai/bkn-foundry/workshop/server/common"
 	"github.com/openbkn-ai/bkn-foundry/workshop/server/drivenadapters/auth"
