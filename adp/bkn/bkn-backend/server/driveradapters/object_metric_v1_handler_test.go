@@ -6,6 +6,7 @@
 package driveradapters
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,12 +35,14 @@ func TestObjectMetricRoutesFinishDirectWrites(t *testing.T) {
 
 	for _, tc := range []struct {
 		name          string
+		path          string
 		query         string
 		status        int
 		wantPublishes int
 		wantRevision  string
 	}{
 		{name: "direct", status: http.StatusCreated, wantPublishes: 1, wantRevision: "7"},
+		{name: "direct, internal", path: "/api/bkn-backend/in/v1", status: http.StatusCreated, wantPublishes: 1, wantRevision: "7"},
 		{name: "explicit draft", query: "?branch=draft", status: http.StatusCreated, wantRevision: "7"},
 		{name: "validation error", status: http.StatusBadRequest},
 	} {
@@ -66,7 +69,7 @@ func TestObjectMetricRoutesFinishDirectWrites(t *testing.T) {
 			})
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost,
-				"/api/bkn-backend/v1/knowledge-networks/kn1/object-metrics"+tc.query, nil))
+				cmp.Or(tc.path, "/api/bkn-backend/v1")+"/knowledge-networks/kn1/object-metrics"+tc.query, nil))
 
 			if response.Code != tc.status || response.Body.String() != fmt.Sprintf(`{"status":%d}`, tc.status) {
 				t.Errorf("response = %d %q, want status %d and JSON body", response.Code, response.Body.String(), tc.status)
