@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -87,6 +88,18 @@ func TestPeopleSearch(t *testing.T) {
 	}
 	if json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Entries) != directory.MaxPeople {
 		t.Fatalf("limit: %d entries", len(body.Entries))
+	}
+	// Accounts the policy has locked take no place in the answer.
+	locked := &testAccountPolicy{deadlines: map[string]time.Time{}}
+	for i := range 10 {
+		locked.deadlines[fmt.Sprintf("many-%02d", i)] = time.Now().Add(-time.Hour)
+	}
+	if err := db.Use(locked); err != nil {
+		t.Fatal(err)
+	}
+	w = do(t, r, http.MethodGet, "/api/safe/v1/people?q=many&limit=10", nil)
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Entries) != 10 || body.Entries[0].ID != "many-10" {
+		t.Fatalf("locked accounts: %s", w.Body.String())
 	}
 }
 
