@@ -226,3 +226,16 @@ def test_professional_serves_all_but_the_enterprise_builtins(monkeypatch, enterp
             assert await listed(client) == ["studio_smart_qa", *PAID]
 
     asyncio.run(run())
+
+
+def test_an_agent_goes_back_to_the_default_model_with_null_as_with_an_empty_string(monkeypatch):
+    async def run():
+        async with environment(monkeypatch) as (client, factory, _calls):
+            url = f"{ADMIN}/studio_smart_qa"
+            for default in (None, ""):
+                for model in ("some-model", default):
+                    response = await client.put(url, json={"model": model}, headers=AUTH)
+                    assert response.status_code == 200, response.text
+                    assert response.json()["model"] == (model or None)
+
+    asyncio.run(run())
