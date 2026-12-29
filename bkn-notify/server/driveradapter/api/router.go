@@ -76,6 +76,10 @@ func New(opts Options) http.Handler {
 	authed.POST("/restore", user.byIDs(user.restore))
 	authed.POST("/purge", user.purge)
 
+	channels := r.Group(UserPrefix+"/settings/channels", limitBody(maxUserBody), authenticate(opts.Inbox, false))
+	channels.GET("", user.channelSettings)
+	channels.PUT("", user.setChannelMode)
+
 	internal := internalHandlers{publishing: opts.Publishing, metrics: opts.Metrics}
 	in := r.Group(InternalPrefix+"/notifications", limitBody(maxInternalBody))
 	in.POST("", internal.publish)

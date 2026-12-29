@@ -40,7 +40,62 @@ security:
   - BearerAuth: []
 tags:
   - name: Notifications
+  - name: Settings
 paths:
+  /settings/channels:
+    get:
+      tags: [Settings]
+      operationId: listMyChannelSettings
+      summary: My reminder channels outside the platform
+      description: |
+        One entry per channel. A channel is off until its user turns it on.
+        With `todo` it gets todo reminders and notifications whose publisher
+        named the channel; with `all`, every notification. The setting applies
+        to every publishing service.
+      responses:
+        '200':
+          $ref: '#/components/responses/ChannelSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Settings]
+      operationId: setMyChannelMode
+      summary: Set the mode of one channel
+      description: |
+        Allowed also for a channel that is not available now. The language of
+        this request (`Accept-Language`, Chinese or English) is stored with the
+        channel and its messages are written in it; without one the stored
+        language stays, and a channel that has none uses the deployment's
+        `NOTIFY_DEFAULT_LOCALE`.
+      parameters:
+        - name: Accept-Language
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, mode]
+              properties:
+                channel:
+                  $ref: '#/components/schemas/Channel'
+                mode:
+                  $ref: '#/components/schemas/ChannelMode'
+      responses:
+        '200':
+          $ref: '#/components/responses/ChannelSettings'
+        '400':
+          $ref: '#/components/responses/InvalidParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /me/notifications:
     get:
       tags: [Notifications]
@@ -293,6 +348,31 @@ components:
       schema:
         type: string
   schemas:
+    Channel:
+      type: string
+      enum: [email, feishu]
+    ChannelMode:
+      type: string
+      enum: ['off', todo, all]
+    ChannelSetting:
+      type: object
+      required: [channel, mode, available, reason]
+      properties:
+        channel:
+          $ref: '#/components/schemas/Channel'
+        mode:
+          $ref: '#/components/schemas/ChannelMode'
+        available:
+          type: boolean
+          description: Whether a message on this channel can reach the caller.
+        reason:
+          type: string
+          nullable: true
+          enum: [not_configured, no_address, no_mapping, lookup_failed, null]
+          description: |
+            Why it cannot: the deployment has no settings for the channel, the
+            account has no email address, it has no Feishu account mapping, or
+            the contact details could not be read just now.
     ID:
       type: string
       pattern: '^[1-9][0-9]*$'
@@ -474,6 +554,21 @@ components:
                 type: string
                 enum: [required, too_long, too_many, charset, namespace, link, duplicate, conflict, malformed]
   responses:
+    ChannelSettings:
+      description: Every channel.
+      headers:
+        x-trace-id:
+          $ref: '#/components/headers/TraceID'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [entries]
+            properties:
+              entries:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChannelSetting'
     Updated:
       description: The number of notifications changed.
       headers:

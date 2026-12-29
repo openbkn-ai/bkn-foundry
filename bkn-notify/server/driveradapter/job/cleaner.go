@@ -47,6 +47,7 @@ func (c *Cleaner) runOnce(ctx context.Context) {
 	c.Metrics.Add(metrics.CleanedRows, float64(result.Notifications), "notification")
 	c.Metrics.Add(metrics.CleanedRows, float64(result.Keys), "key")
 	c.Metrics.Add(metrics.CleanedRows, float64(result.MergeLocks), "merge_lock")
+	c.Metrics.Add(metrics.CleanedRows, float64(result.Deliveries), "outbound")
 	if err != nil {
 		if ctx.Err() != nil {
 			return

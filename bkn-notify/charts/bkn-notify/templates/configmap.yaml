@@ -23,3 +23,13 @@ data:
   NOTIFY_SUMMARY_TOKEN_CACHE_TTL: {{ .Values.config.summaryTokenCacheTTL | quote }}
   NOTIFY_METRIC_SOURCES: {{ join "," .Values.config.metricSources | quote }}
   NOTIFY_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  {{- with .Values.outbound }}
+  NOTIFY_STUDIO_URL: {{ .studioUrl | quote }}
+  NOTIFY_DEFAULT_LOCALE: {{ .defaultLocale | default "zh-CN" | quote }}
+  NOTIFY_SMTP_HOST: {{ .email.host | quote }}
+  NOTIFY_SMTP_PORT: {{ .email.port | toString | quote }}
+  NOTIFY_SMTP_USER: {{ .email.user | quote }}
+  NOTIFY_SMTP_FROM: {{ .email.from | quote }}
+  NOTIFY_FEISHU_APP_ID: {{ .feishu.appId | quote }}
+  NOTIFY_FEISHU_BASE_URL: {{ .feishu.baseUrl | quote }}
+  {{- end }}

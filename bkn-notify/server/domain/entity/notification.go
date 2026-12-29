@@ -62,6 +62,9 @@ type Publication struct {
 	Link          string
 	Actions       []Action
 	TodoReminder  bool
+	// Channels names the outbound channels the publisher asks for. It adds to a
+	// recipient's "todo" setting and never turns on a channel that is off.
+	Channels []Channel
 }
 
 // PublishResult counts what a publication wrote.
@@ -133,4 +136,5 @@ type CleanResult struct {
 	Notifications int64
 	Keys          int64
 	MergeLocks    int64
+	Deliveries    int64
 }
