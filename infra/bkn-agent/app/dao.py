@@ -411,7 +411,7 @@ async def update_shared_agent(
     if not row:
         return None
     if "model" in changes:
-        row.f_model = changes["model"]
+        row.f_model = changes["model"] or ""  # null: the platform default, too
     if "limits" in changes:
         row.f_limits = changes["limits"]
     if "status" in changes:
