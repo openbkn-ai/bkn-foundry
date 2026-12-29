@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/domain/entity"
-	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/locale"
+	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/domain/entity/locale"
 	"github.com/openbkn-ai/bkn-foundry/bkn-notify/server/port/driven"
 )
 
