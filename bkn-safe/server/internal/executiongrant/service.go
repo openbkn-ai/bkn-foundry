@@ -45,6 +45,7 @@ var (
 	ErrInvalid   = errors.New("invalid execution grant")
 	ErrForbidden = errors.New("execution grant denied")
 	ErrConflict  = errors.New("execution grant conflicts with an existing or revoked one")
+	ErrNotFound  = errors.New("standing grant not found")
 	// grant ids carry no underscore: it separates the id from the secret.
 	grantIDPattern = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 	idPattern      = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)
@@ -152,6 +153,12 @@ func (s *Service) delegator(ctx context.Context, id, kn string) (*model.User, er
 // credential cannot be shown again. A caller that lost the answer goes on
 // without one, or issues for a new run.
 func (s *Service) Issue(ctx context.Context, r IssueRequest) (*Issued, error) {
+	return s.issue(ctx, r, nil)
+}
+
+// issue is Issue, also for a run of a standing grant, whose expiry the
+// credential never outlives.
+func (s *Service) issue(ctx context.Context, r IssueRequest, standing *model.StandingGrant) (*Issued, error) {
 	if len(r.ID) == 0 || len(r.ID) > 64 || !grantIDPattern.MatchString(r.ID) || !valid(r.ProjectID, 128) || !valid(r.RunID, 128) ||
 		!valid(r.DelegatorID, 64) || !valid(r.KnID, 128) || !valid(r.AgentID, 128) ||
 		r.TTLSeconds <= 0 || time.Duration(r.TTLSeconds)*time.Second > MaxTTL {
@@ -167,6 +174,13 @@ func (s *Service) Issue(ctx context.Context, r IssueRequest) (*Issued, error) {
 	expires := s.now().Add(time.Duration(r.TTLSeconds) * time.Second).UTC()
 	g := model.ExecutionGrant{ID: r.ID, ProjectID: r.ProjectID, RunID: r.RunID, DelegatorID: r.DelegatorID, KnID: r.KnID,
 		AgentID: r.AgentID, SecretHash: hash(secret), ExpiresAt: expires, Status: StatusActive}
+	if standing != nil {
+		g.StandingGrantID = standing.ID
+		if expires.After(standing.ExpiresAt) {
+			expires = standing.ExpiresAt.UTC()
+			g.ExpiresAt = expires
+		}
+	}
 	claim := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&g)
 	if claim.Error != nil {
 		return nil, claim.Error
@@ -179,8 +193,8 @@ func (s *Service) Issue(ctx context.Context, r IssueRequest) (*Issued, error) {
 
 // Verify resolves a credential to the delegator it acts for. It fails when the
 // credential is malformed or unknown, the grant is revoked or expired, the
-// secret does not match, or the delegator is disabled or may no longer view the
-// network.
+// secret does not match, the standing grant it was made from is revoked, or the
+// delegator is disabled or may no longer view the network.
 func (s *Service) Verify(ctx context.Context, credential string) (*Verified, error) {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(credential), Prefix)
 	if !ok {
@@ -200,6 +214,17 @@ func (s *Service) Verify(ctx context.Context, credential string) (*Verified, err
 	if g.Status != StatusActive || !s.now().Before(g.ExpiresAt) || g.SecretHash == "" ||
 		subtle.ConstantTimeCompare([]byte(hash(secret)), []byte(g.SecretHash)) != 1 {
 		return nil, ErrForbidden
+	}
+	// Read at every use rather than copied to the credentials on revoke, so an
+	// exchange racing a revoke cannot leave a working one behind.
+	if g.StandingGrantID != "" {
+		standing, err := s.standing(ctx, g.StandingGrantID)
+		if err != nil {
+			return nil, err
+		}
+		if standing.Status != StatusActive {
+			return nil, ErrForbidden
+		}
 	}
 	user, err := s.delegator(ctx, g.DelegatorID, g.KnID)
 	if err != nil {

@@ -11,6 +11,9 @@ info:
     delegator is enabled and may still view_detail the network, and services
     downstream check the delegator's live permissions as usual. Only the
     secret's hash is stored. Never route these paths through the gateway.
+    A standing grant covers work scheduled for later: issued while the person is
+    signed in, it holds no secret, calls nothing and is only exchanged for
+    execution grants.
 paths:
   /api/safe/in/v1/execution-grants:
     post:
@@ -59,6 +62,74 @@ paths:
         '204': {description: Revoked}
         '400': {description: Invalid request}
         '409': {description: The grant belongs to another project or run}
+  /api/safe/in/v1/standing-grants:
+    post:
+      summary: Record a standing grant for one delegator, network and Agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StandingIssue'
+      responses:
+        '201':
+          description: Recorded. There is no credential.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  expires_at: {type: string, format: date-time}
+        '400': {description: Invalid request, or a lifetime over 90 days}
+        '403': {description: Delegator unknown, disabled, not a person, or may not view the network}
+        '409': {description: The id is already used, or was revoked before issue}
+        '503': {description: Authorization or storage dependency unavailable}
+  /api/safe/in/v1/standing-grants/{id}/execution-grants:
+    post:
+      summary: Exchange a standing grant for the credential of one run
+      description: >-
+        The delegator, network and Agent are those of the standing grant. The
+        delegator is checked again. The credential never outlives the standing
+        grant and otherwise behaves like any execution grant.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, project_id, run_id, ttl_seconds]
+              properties:
+                id: {type: string, maxLength: 64, pattern: '^[A-Za-z0-9.:-]+$'}
+                project_id: {type: string, maxLength: 128}
+                run_id: {type: string, maxLength: 128}
+                ttl_seconds: {type: integer, minimum: 1, maximum: 3600}
+      responses:
+        '201':
+          description: Issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issued'
+        '400': {description: Invalid request, or a lifetime over one hour}
+        '403': {description: The standing grant is revoked or expired, or the delegator is no longer allowed}
+        '404': {description: Unknown standing grant}
+        '409': {description: The id or the run already has a grant}
+        '503': {description: Authorization or storage dependency unavailable}
+  /api/safe/in/v1/standing-grants/{id}:
+    delete:
+      summary: Revoke a standing grant and every credential made from it
+      description: >-
+        Idempotent. Revoking an id not issued yet leaves a tombstone, so a late
+        issue cannot bring it back.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Revoked}
+        '400': {description: Invalid request}
+        '503': {description: Storage dependency unavailable}
   /api/safe/v1/execution-grants/introspect:
     post:
       summary: Verify a credential
@@ -107,6 +178,16 @@ components:
         kn_id: {type: string, maxLength: 128}
         agent_id: {type: string, maxLength: 128}
         ttl_seconds: {type: integer, minimum: 1, maximum: 21600}
+    StandingIssue:
+      type: object
+      required: [id, delegator_id, kn_id, agent_id, purpose_id, ttl_seconds]
+      properties:
+        id: {type: string, maxLength: 64, pattern: '^[A-Za-z0-9.:-]+$'}
+        delegator_id: {type: string, maxLength: 64}
+        kn_id: {type: string, maxLength: 128}
+        agent_id: {type: string, maxLength: 128}
+        purpose_id: {type: string, maxLength: 128, description: 'What the grant is for, such as a schedule id'}
+        ttl_seconds: {type: integer, minimum: 1, maximum: 7776000}
     Issued:
       type: object
       properties:
