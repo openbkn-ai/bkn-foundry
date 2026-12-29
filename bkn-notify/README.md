@@ -11,6 +11,14 @@ user API. The design is in bkn-docs:
 | Internal | `/api/notify/in/v1` | Cluster only; callers are not authenticated | [internal.yaml](../docs/api/bkn-notify/internal.yaml) |
 
 Notification types are listed in [kinds.md](../docs/api/bkn-notify/kinds.md).
+The service can also remind recipients by email or Feishu. Each user turns a
+configured channel on for themselves (`/api/notify/v1/settings/channels`, off
+by default; todo reminders or everything). A publish queues the sends in its
+transaction, and a worker in every replica claims them, skips what was read or
+closed meanwhile, retries after 1, 5, 30 minutes and 2 hours, and sums up what
+exceeds 20 messages per user and channel an hour. Only the fallback title and a
+link leave the platform. Addresses are read from bkn-safe at send time.
+
 The tables come from `migrations/bkn-notify`, run by data-migrator. The
 supported database is MariaDB 10.10 or later: the search lowers text by a
 `uca1400` collation, as the platform's bkn-agent migrations already require,
@@ -36,10 +44,13 @@ server/
   port/driver/          what the adapters that drive the service call
   port/driven/          what the service needs: store, token verifier
   driveradapter/api/    HTTP (gin)
-  driveradapter/job/    daily cleanup
+  driveradapter/job/    daily cleanup, outbound sender
   driveradapter/metrics/ Prometheus counters at /metrics
   drivenadapter/mariadb/ store on MariaDB
   drivenadapter/memory/ store in memory, for tests
+  drivenadapter/smtp/   email channel
+  drivenadapter/feishu/ Feishu channel
+  drivenadapter/safe/   recipients' addresses from bkn-safe
   drivenadapter/token/  Hydra and bkn-safe API key introspection, summary cache
 ```
 
@@ -65,6 +76,12 @@ Environment variables; the chart sets them from `values.yaml`.
 | `NOTIFY_CLEAN_INTERVAL`, `NOTIFY_CLEAN_BATCH` | `24h`, `1000` | |
 | `NOTIFY_METRIC_SOURCES` | first-release sources | other sources are counted as `other` |
 | `NOTIFY_LOG_LEVEL` | `info` | |
+| `NOTIFY_STUDIO_URL` | | public Studio address; no channel is available without it |
+| `NOTIFY_DEFAULT_LOCALE` | `zh-CN` | language of outbound messages (`zh-CN` or `en-US`) for a user whose settings hold none; saving a setting stores the request's `Accept-Language` |
+| `NOTIFY_SMTP_HOST`, `NOTIFY_SMTP_FROM` | | both needed for email |
+| `NOTIFY_SMTP_PORT`, `NOTIFY_SMTP_USER`, `NOTIFY_SMTP_PASSWORD` | `587` | 465 speaks TLS at once, other ports use STARTTLS when offered; no user, no authentication |
+| `NOTIFY_FEISHU_APP_ID`, `NOTIFY_FEISHU_APP_SECRET` | | both needed for Feishu |
+| `NOTIFY_FEISHU_BASE_URL` | `https://open.feishu.cn` | |
 
 ## Tests
 

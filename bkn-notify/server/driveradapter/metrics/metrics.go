@@ -4,7 +4,8 @@
 // Conditions. See LICENSE-OPENBKN.txt in the repository root for the full text.
 
 // Package metrics counts publishes, closes, validation failures and cleanup,
-// and serves the counters in the Prometheus text format, as bkn-safe does.
+// follows the outbound sends, and serves it all in the Prometheus text format,
+// as bkn-safe does.
 package metrics
 
 import (
@@ -42,6 +43,10 @@ const (
 	ValidationErrors = "bkn_notify_validation_failures_total"
 	CleanRuns        = "bkn_notify_clean_runs_total"
 	CleanedRows      = "bkn_notify_cleaned_rows_total"
+	OutboundSends    = "bkn_notify_outbound_sends_total"
+	OutboundSeconds  = "bkn_notify_outbound_delivery_seconds_total"
+	// OutboundPending is a gauge.
+	OutboundPending = "bkn_notify_outbound_pending"
 )
 
 // New returns a registry that keeps the given sources as label values.
@@ -58,7 +63,10 @@ func New(knownSources []string) *Registry {
 	r.define(ClosedRows, "Notifications closed by source.", "source")
 	r.define(ValidationErrors, "Rejected internal requests by source, field and reason.", "source", "field", "reason")
 	r.define(CleanRuns, "Cleanup runs by result (ok, error).", "result")
-	r.define(CleanedRows, "Rows deleted by cleanup by table (notification, key, merge_lock).", "table")
+	r.define(CleanedRows, "Rows deleted by cleanup by table (notification, key, merge_lock, outbound).", "table")
+	r.define(OutboundSends, "Outbound sends by channel and result (sent, merged, retried, failed, cancelled).", "channel", "result")
+	r.define(OutboundSeconds, "Seconds from publication to message, added up over the sent ones, by channel.", "channel")
+	r.define(OutboundPending, "Outbound sends not ended yet, by channel.", "channel")
 	return r
 }
 
@@ -85,6 +93,15 @@ func (r *Registry) Add(name string, delta float64, labelValues ...string) {
 	c.values[strings.Join(labelValues, "\x00")] += delta
 }
 
+// Set gives a gauge its value.
+func (r *Registry) Set(name string, value float64, labelValues ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.counters[name]; ok && len(labelValues) == len(c.labels) {
+		c.values[strings.Join(labelValues, "\x00")] = value
+	}
+}
+
 // Value returns a counter's value, for tests.
 func (r *Registry) Value(name string, labelValues ...string) float64 {
 	r.mu.Lock()
@@ -109,7 +126,11 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	var out strings.Builder
 	for _, name := range names {
 		c := r.counters[name]
-		fmt.Fprintf(&out, "# HELP %s %s\n# TYPE %s counter\n", name, c.help, name)
+		kind := "gauge"
+		if strings.HasSuffix(name, "_total") {
+			kind = "counter"
+		}
+		fmt.Fprintf(&out, "# HELP %s %s\n# TYPE %s %s\n", name, c.help, name, kind)
 		keys := make([]string, 0, len(c.values))
 		for key := range c.values {
 			keys = append(keys, key)

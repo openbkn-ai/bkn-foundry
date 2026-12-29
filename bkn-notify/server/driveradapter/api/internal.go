@@ -26,6 +26,7 @@ type publishRequest struct {
 	Link          string            `json:"link"`
 	Actions       []entity.Action   `json:"actions"`
 	TodoReminder  bool              `json:"todo_reminder"`
+	Channels      []entity.Channel  `json:"channels"`
 }
 
 type publishResponse struct {
@@ -79,6 +80,7 @@ func (h internalHandlers) publish(c *gin.Context) {
 		Link:          body.Link,
 		Actions:       body.Actions,
 		TodoReminder:  body.TodoReminder,
+		Channels:      body.Channels,
 	})
 	h.metrics.Add(metrics.PublishRequests, 1, source, h.result(source, err))
 	if err != nil {

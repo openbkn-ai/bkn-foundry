@@ -497,3 +497,45 @@ func TestMetricsEndpoint(t *testing.T) {
 		t.Fatalf("metrics: %s", rec.Body.String())
 	}
 }
+
+func TestChannelSettings(t *testing.T) {
+	f := newFixture(t)
+	const path = "/api/notify/v1/settings/channels"
+	expectError(t, f.do(t, http.MethodGet, path, "", nil), http.StatusUnauthorized, "UNAUTHORIZED")
+	body := expectStatus(t, f.do(t, http.MethodPut, path, "alice-token",
+		map[string]any{"channel": "email", "mode": "todo"}), http.StatusOK)
+	got, _ := json.Marshal(body["entries"])
+	want := `[{"available":false,"channel":"email","mode":"todo","reason":"not_configured"},` +
+		`{"available":false,"channel":"feishu","mode":"off","reason":"not_configured"}]`
+	if string(got) != want {
+		t.Fatalf("entries %s", got)
+	}
+	expectError(t, f.do(t, http.MethodPut, path, "alice-token",
+		map[string]any{"channel": "sms", "mode": "all"}), http.StatusBadRequest, "INVALID_PARAMETER")
+}
+
+func TestPublishRejectsUnknownChannel(t *testing.T) {
+	f := newFixture(t)
+	body := publishBody("k1", "alice")
+	body["channels"] = []string{"sms"}
+	expectError(t, f.do(t, http.MethodPost, publishPath, "", body), http.StatusBadRequest, "INVALID_PARAMETER")
+}
+
+func TestChannelSettingStoresTheRequestLanguage(t *testing.T) {
+	for header, want := range map[string]string{
+		"": "", "en-US": "en-US", "zh-CN,zh;q=0.9,en;q=0.8": "zh-CN", "fr, en;q=0.5": "en-US", "fr": "",
+	} {
+		f := newFixture(t)
+		req := httptest.NewRequest(http.MethodPut, "/api/notify/v1/settings/channels",
+			strings.NewReader(`{"channel":"email","mode":"all"}`))
+		req.Header.Set("Authorization", "Bearer alice-token")
+		req.Header.Set("Accept-Language", header)
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		expectStatus(t, rec, http.StatusOK)
+		got, err := f.store.ChannelLocale(context.Background(), "alice", entity.ChannelEmail)
+		if err != nil || got != want {
+			t.Errorf("%q: stored %q, %v; want %q", header, got, err, want)
+		}
+	}
+}

@@ -35,13 +35,20 @@ type Store struct {
 	nextID        uint64
 	notifications map[uint64]*entity.Notification
 	keys          map[keyID]*keyRecord
+
+	nextDeliveryID uint64
+	deliveries     map[uint64]*entity.Delivery
+	settings       map[settingID]entity.ChannelMode
+	locales        map[settingID]string
 }
 
 var _ driven.Store = (*Store)(nil)
 
 // New returns an empty store.
 func New() *Store {
-	return &Store{notifications: map[uint64]*entity.Notification{}, keys: map[keyID]*keyRecord{}}
+	return &Store{notifications: map[uint64]*entity.Notification{}, keys: map[keyID]*keyRecord{},
+		deliveries: map[uint64]*entity.Delivery{}, settings: map[settingID]entity.ChannelMode{},
+		locales: map[settingID]string{}}
 }
 
 // Notification returns a copy of one stored notification, for tests.
@@ -148,6 +155,11 @@ func (tx *keyTx) Supersede(_ context.Context, replaced map[uint64]uint64) error 
 	for old, id := range replaced {
 		if n, ok := tx.store.notifications[old]; ok {
 			n.SupersededBy = id
+		}
+		for _, d := range tx.store.deliveries {
+			if d.NotificationID == old && d.Status == entity.DeliveryPending {
+				d.NotificationID = id
+			}
 		}
 	}
 	return nil
@@ -373,6 +385,15 @@ func (s *Store) DeleteExpired(_ context.Context, now time.Time, batch int) (enti
 		if record.expireAt.Before(now) {
 			delete(s.keys, id)
 			result.Keys++
+		}
+	}
+	for id, d := range s.deliveries {
+		if result.Deliveries == int64(batch) {
+			break
+		}
+		if d.ExpireAt.Before(now) {
+			delete(s.deliveries, id)
+			result.Deliveries++
 		}
 	}
 	return result, nil

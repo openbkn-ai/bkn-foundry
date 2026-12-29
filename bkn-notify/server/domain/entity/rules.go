@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -86,6 +87,14 @@ func (p Publication) Validate() error {
 	if p.Link != "" {
 		if err := ValidateLink(p.Link); err != nil {
 			return invalid("link", ReasonLink)
+		}
+	}
+	if len(p.Channels) > len(Channels) {
+		return invalid("channels", ReasonTooMany)
+	}
+	for _, channel := range p.Channels {
+		if !slices.Contains(Channels, channel) {
+			return invalid("channels", ReasonMalformed)
 		}
 	}
 	return validateActions(p.Actions)

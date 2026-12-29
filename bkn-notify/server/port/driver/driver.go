@@ -32,6 +32,16 @@ type Inbox interface {
 	Delete(ctx context.Context, caller entity.Caller, ids []uint64) (int64, error)
 	Restore(ctx context.Context, caller entity.Caller, ids []uint64) (int64, error)
 	Purge(ctx context.Context, caller entity.Caller, selection entity.Selection) (int64, error)
+	ChannelSettings(ctx context.Context, caller entity.Caller) ([]entity.ChannelSetting, error)
+	SetChannelMode(ctx context.Context, caller entity.Caller, channel entity.Channel,
+		mode entity.ChannelMode, locale string) ([]entity.ChannelSetting, error)
+}
+
+// Delivering sends notifications outside the platform.
+type Delivering interface {
+	SendDue(ctx context.Context) ([]entity.DeliveryResult, error)
+	// Backlog counts the sends of each channel that have not ended.
+	Backlog(ctx context.Context) (map[entity.Channel]int, error)
 }
 
 // Cleaning removes expired notifications and key records.
