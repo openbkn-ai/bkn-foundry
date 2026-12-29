@@ -60,6 +60,8 @@ def test_every_builtin_agent_belongs_to_one_edition():
         "cypher_generation",
         "catalog-semantic-understanding",
         "resource-semantic-understanding",
+        "global_assistant",
+        "assistant_worker",
     }
     assert COMMUNITY_AGENT_IDS | PROFESSIONAL_AGENT_IDS == set(BUILTIN_AGENT_IDS)
     assert not COMMUNITY_AGENT_IDS & PROFESSIONAL_AGENT_IDS

@@ -240,6 +240,7 @@ async def open_session(
     profile: str | None = None,
     kn_version: str | None = None,
     draft_revision: int | None = None,
+    authorization: str | None = None,
 ) -> Optional[ContextLoaderSession]:
     """Handshake and load the tools. Returns None when the credential is missing
     or the handshake fails, and the caller decides whether that is fatal.
@@ -253,8 +254,10 @@ async def open_session(
     Without it every turn mints a new one, so a five-turn conversation is stored
     as five unrelated single-turn sessions — persisted data that cannot be
     repaired afterwards.
+
+    authorization opens the session as somebody other than the current caller.
     """
-    authorization = _credential()
+    authorization = authorization or _credential()
     if not authorization:
         logger.warning(
             "[ContextLoader] the caller forwarded no Authorization header; "
@@ -351,6 +354,36 @@ async def open_session(
         session.interaction_id,
     )
     return session
+
+
+async def call_as(
+    authorization: str | None, name: str, args: dict, *, question: str, agent_name: str | None = None
+) -> str:
+    """One tool call as this user rather than the current caller, in an interaction of
+    its own. ToolException: it was refused or never sent. Any other error leaves open
+    whether it went through."""
+    session = (
+        await open_session(question, agent_name=agent_name, authorization=authorization)
+        if authorization
+        else None
+    )
+    tool = next(iter(session.tools({name})), None) if session else None
+    result = None
+    try:
+        if tool is None:
+            raise ToolException(f"{name} could not be reached with the user's sign-in; it was not run.")
+        content, _ = await tool.coroutine(**args)
+        result = content if isinstance(content, str) else "".join(
+            block.get("text", "") for block in content if isinstance(block, dict)
+        )
+        return result
+    finally:
+        await close_session(
+            session,
+            outcome="completed" if result else "failed",
+            answer=result or None,
+            reason=None if result else "the call did not succeed",
+        )
 
 
 def _parse_owner(raw: Any) -> dict[str, str] | None:

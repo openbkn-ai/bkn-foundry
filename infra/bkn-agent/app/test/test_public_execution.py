@@ -22,6 +22,7 @@ from app import dao, observability, public_auth
 from app.auth import Account
 from app.core.context_loader import _MCP_RECEIPT_TRUST_TOKEN
 from app.core.public_chat import PublicChat, project
+from app.core.turn_messages import attached_files
 from app.db import get_session
 from app.main import app
 from app.model_manager import ResolvedModel
@@ -551,6 +552,8 @@ def test_tool_scope_keeps_calls_on_the_run_network_and_drops_unscoped_code(monke
         # network all the same: the call never leaves it.
         assert await guarded[0].ainvoke({"kn_id": "network-2"}) == "ok"
         assert calls == [{"kn_id": "network-1"}, {"kn_id": "network-1"}]
+        # A run without a network has nothing to hold the tool to: it is not offered.
+        assert PublicChat("run", None).guard_tools([scoped]) == []
 
     asyncio.run(run())
 
@@ -2319,6 +2322,40 @@ def test_closing_answer_joins_the_run_copy_when_the_thread_is_unreadable():
     assert copy[-1].content == "Closing answer"
 
 
+@pytest.mark.parametrize("out_of_steps", [True, False])
+def test_the_closing_call_is_told_why_it_is_made(out_of_steps):
+    """The user is told the reason: "out of calls" must not be said when a reply was too long."""
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessageChunk, HumanMessage
+
+    from app.core.agent_settings import shared_limits
+
+    asked = []
+
+    class Graph:
+        async def aget_state(self, cfg):
+            return SimpleNamespace(values={"messages": [HumanMessage("Question")]})
+
+        async def aupdate_state(self, cfg, values):
+            pass
+
+    class Model:
+        async def astream(self, request):
+            asked.append(request[0].content)
+            yield AIMessageChunk("Closing answer")
+
+    public = PublicChat("run-1", "network-1")
+    public.out_of_steps = out_of_steps
+
+    async def run():
+        return [text async for text in public.finalize(Graph(), {}, Model(), "System", shared_limits(SimpleNamespace(limits=None)))]
+
+    assert asyncio.run(run()) == ["Closing answer"]
+    assert ("are used up" in asked[0]) is out_of_steps
+    assert ("No limit on the number of calls was reached" in asked[0]) is not out_of_steps
+
+
 @pytest.fixture
 def reviewing_provider():
     """A built-in provider whose check calls any answer saying 8 cases wrong:
@@ -2967,6 +3004,11 @@ def test_summarization_never_folds_the_current_question_away():
     summary = summarizer._build_new_messages("summary")[0]
     assert summarizer._determine_cutoff_index([summary] + _turn(*[100] * 10)) == 0
 
+    # The files and the page that came with the question stay with it.
+    files = attached_files([{"name": "a.txt", "text": "What the question is about"}])
+    assert summarizer._determine_cutoff_index([files] + _turn(*[100] * 10)) == 0
+    assert summarizer._determine_cutoff_index(earlier + [files] + _turn(*[100] * 10)) == len(earlier)
+
 
 def test_summary_input_keeps_the_question_despite_large_tool_results():
     summarizer = _summarizer()
@@ -3109,6 +3151,10 @@ def test_terminal_names_the_real_failure(monkeypatch):
                 "code": "ModelFactory.Down",
                 "message": "数据库不可用",
             }
+            # Read again later it says the same.
+            run_id = parse_sse(response.text)[0][1]["run_id"]
+            kept = await client.get(f"{URL}/{run_id}", headers={**AUTH, "Accept-Language": "zh-CN"})
+            assert kept.json()["error"] == terminal["error"]
 
     asyncio.run(run())
 
@@ -4041,3 +4087,14 @@ def test_project_chat_scope_and_continuation(monkeypatch, professional_edition):
     finally:
         builtin_tools.unregister(provider.name)
         extension.reset()
+
+
+def test_steps_that_wait_are_told_in_the_order_they_were_called():
+    from langgraph.types import Interrupt
+
+    public = PublicChat("run", None)
+    called = [{"name": "save", "args": {}, "id": id_} for id_ in ("b", "a")]
+    list(public.updates({"model": {"messages": [AIMessage("", id="m", tool_calls=called)]}}))
+    for id_ in ("a", "b"):
+        list(public.updates({"__interrupt__": (Interrupt(value={"item_id": id_}, id=f"i-{id_}"),)}))
+    assert [item.value["item_id"] for item in public.interrupts] == ["b", "a"]

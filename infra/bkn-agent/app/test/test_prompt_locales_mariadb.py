@@ -58,7 +58,7 @@ def test_claim_locale_migration_on_mariadb(upgrade):
                 return result
         fresh, selected = selected_migrations(upgrade if upgrade != "fresh" else "0.0.0")
         if upgrade == "fresh":
-            assert fresh[1] == "0.3.0"
+            assert fresh[1] == "0.3.1"
             apply(Path(fresh[0]))
         else:
             apply(MIGRATIONS / upgrade / "init.sql")
@@ -67,7 +67,7 @@ def test_claim_locale_migration_on_mariadb(upgrade):
                     cursor.execute("SELECT f_localized_content FROM t_agent_prompt_version LIMIT 0")
                 with pytest.raises(pymysql.err.OperationalError, match="doesn.t exist"):
                     cursor.execute("SELECT f_agent_id FROM t_agent FORCE INDEX (ix_agent_prompt_id_agent_id) LIMIT 0")
-            assert selected[1:] == ["0.3.0", True]
+            assert selected[1:] == ["0.3.1", True]
             for _, paths in selected[0]:
                 for path in paths:
                     apply(Path(path))
@@ -99,7 +99,7 @@ def test_claim_locale_migration_on_mariadb(upgrade):
                 # paths. Unchanged historical heads preserve NULL.
                 has_explicit_source = upgrade == "fresh" or agent_id in {
                     "graph_explorer", "studio_smart_qa", "analysis_writer", "eval_assistant",
-                    "resource-semantic-understanding", "whatif_planner", "whatif_builder", "whatif_game",
+                    "global_assistant", "assistant_worker", "resource-semantic-understanding", "whatif_planner", "whatif_builder", "whatif_game",
                 }
                 assert source_language == (expected if has_explicit_source else None), agent_id
                 cursor.execute("SELECT f_prompt_version FROM t_agent_version WHERE f_agent_id=%s AND f_initial=1", (agent_id,))

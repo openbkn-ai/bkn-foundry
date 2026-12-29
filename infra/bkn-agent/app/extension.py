@@ -131,6 +131,13 @@ class StructuredExecution:
 
 
 PROJECT_CHAT_AGENT_ID = "bkn-project-assistant"
+ASSISTANT_AGENT_ID = "global_assistant"
+# What the assistant sends out when no other Agent fits the goal.
+ASSISTANT_WORKER_AGENT_ID = "assistant_worker"
+APP_BUILDER_AGENT_ID = "workshop_app_builder"
+# Agents that run only through their own entry point, which checks what the
+# general chat, task and thread routes do not know about: they answer as missing there.
+OWN_ENTRY_AGENT_IDS = frozenset({PROJECT_CHAT_AGENT_ID, ASSISTANT_AGENT_ID, APP_BUILDER_AGENT_ID})
 
 
 @dataclass(frozen=True)
@@ -172,6 +179,36 @@ class Registry:
         if execution.agent_id != PROJECT_CHAT_AGENT_ID or execution.agent_id in _project_chats:
             raise ValueError(f"unsupported or duplicate project Chat Agent {execution.agent_id}")
         _project_chats[execution.agent_id] = execution
+
+    def add_task_adapter(self, adapter: Any) -> None:
+        """A kind of work the assistant can start (``app.assistant.registry.TaskAdapter``)."""
+        from app.assistant import registry
+
+        registry.add_task_adapter(adapter, paid=True)
+
+    def add_notification_kinds(self, kinds: list[Any]) -> None:
+        """bkn-notify kinds that say how such work ended (``registry.NotificationKind``)."""
+        from app.assistant import registry
+
+        registry.add_notification_kinds(kinds, paid=True)
+
+    def add_subagent(self, spec: Any, *, name: str | None = None) -> None:
+        """An Agent the assistant can send out (``app.assistant.registry.SubAgentSpec``)."""
+        from app.assistant import registry
+
+        registry.add_subagent(spec, name=name, paid=True)
+
+    def add_condition(self, condition: Any) -> None:
+        """Something a schedule can watch (``app.assistant.registry.Condition``)."""
+        from app.assistant import registry
+
+        registry.add_condition(condition, paid=True)
+
+    def add_api_catalog(self, name: str, catalog: Any) -> None:
+        """Platform APIs the assistant can call (``app.assistant.apis.Catalog``)."""
+        from app.assistant import registry
+
+        registry.add_api_catalog(name, catalog, paid=True)
 
     def add_error_messages(
         self, *, en_us: dict[str, dict], zh_cn: dict[str, dict]
@@ -219,6 +256,7 @@ def load() -> None:
 def reset() -> None:
     """Forget every registration (a failed load, or a test). Routes already
     added to an app stay there; they answer through Agents no longer served."""
+    from app.assistant import registry
     from app.core import builtin_tools
 
     global _mounts, _loaded
@@ -229,6 +267,7 @@ def reset() -> None:
     _providers.clear()
     _structured.clear()
     _project_chats.clear()
+    registry.reset_paid()
     _loaded = False
 
 

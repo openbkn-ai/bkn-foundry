@@ -15,7 +15,9 @@ from app.auth import Account, Delegation
 from app.commons import locale
 from app.config import config
 from app.errors import err
-from app.extension import PROJECT_CHAT_AGENT_ID, enterprise, professional
+from app.extension import (
+    APP_BUILDER_AGENT_ID, ASSISTANT_AGENT_ID, ASSISTANT_WORKER_AGENT_ID, PROJECT_CHAT_AGENT_ID, enterprise, professional,
+)
 
 
 async def _post(url: str, **kwargs) -> dict:
@@ -199,6 +201,8 @@ CORE_BUILTIN_AGENT_IDS = (
     "cypher_generation",
     "catalog-semantic-understanding",
     "resource-semantic-understanding",
+    ASSISTANT_AGENT_ID,
+    ASSISTANT_WORKER_AGENT_ID,
 )
 
 # Agents an edition seeds through its own migrations: the Agents behind
@@ -228,20 +232,24 @@ EDITION_RESERVED_AGENT_IDS = (
     "bkn-project-document-extraction",
     "bkn-project-document-ask",
     PROJECT_CHAT_AGENT_ID,
+    "ontology_optimizer",
+    APP_BUILDER_AGENT_ID,
 )
 
 # Every built-in Agent id, core first. The protections and the System Admin
 # list use this; an id that is not seeded in a deployment is skipped.
 BUILTIN_AGENT_IDS = CORE_BUILTIN_AGENT_IDS + EDITION_RESERVED_AGENT_IDS
 
-# Built-in Agents behind Community features: Smart QA, Cypher generation and
-# Vega's semantic understanding.
+# Built-in Agents behind Community features: Smart QA, Cypher generation,
+# Vega's semantic understanding, the global assistant and its worker.
 COMMUNITY_AGENT_IDS = frozenset(
     {
         "studio_smart_qa",
         "cypher_generation",
         "catalog-semantic-understanding",
         "resource-semantic-understanding",
+        ASSISTANT_AGENT_ID,
+        ASSISTANT_WORKER_AGENT_ID,
     }
 )
 
@@ -255,8 +263,8 @@ COMMUNITY_AGENT_IDS = frozenset(
 PROFESSIONAL_AGENT_IDS = frozenset(BUILTIN_AGENT_IDS) - COMMUNITY_AGENT_IDS
 
 # The Agents behind Enterprise features, the what-if stages, the Workshop task
-# analysis and business provenance: below Enterprise they answer as missing on
-# every route as well.
+# analysis and app builder, and business provenance: below Enterprise they
+# answer as missing on every route as well.
 ENTERPRISE_AGENT_IDS = frozenset(
     {
         "whatif_planner",
@@ -265,6 +273,7 @@ ENTERPRISE_AGENT_IDS = frozenset(
         "task_analysis_assistant",
         "business_provenance_claim_attribution",
         "business_provenance_optimizer",
+        APP_BUILDER_AGENT_ID,
     }
 )
 

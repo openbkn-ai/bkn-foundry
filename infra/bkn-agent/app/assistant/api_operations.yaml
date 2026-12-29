@@ -1,0 +1,369 @@
+# The platform APIs the assistant can call, for scripts/build_api_catalog.py.
+#
+# A GET of these documents comes along on its own unless `left_out` matches its path.
+# A POST that only reads is named under `reads`. An operation that writes is named under
+# `writes` with its title on the confirmation card, in Chinese and English: the user
+# confirms each call. After the titles, where needed: `names`, the GET that has the name of
+# what a field holds the id of; `partial`, for a PUT that leaves what is not sent as it is;
+# `note`, what the document does not say; `body` and `example`, which of several to take;
+# `takes`, the only fields of the body there are for the assistant; `set`, those always sent
+# like this; `whole`, those the card shows to
+# their end, with their label: a field, one inside another as `outer.inner`, or "" for the whole
+# body; `seconds`, how long to wait where 30 are too few; `without`,
+# parameters there are not for the assistant; `of`, the GET of what the path ends on where that
+# has another path; `tells`, the fields of it the card shows; `warns`, a line of its own there.
+# `called` has for every operation, those that come along too, at least three ways users speak
+# of it when they do not know the platform's words: the assistant finds it by them. For one that
+# reads, its name in Chinese comes first; one that writes has its title for that.
+# What stays out, whatever the documents say:
+# - publishing a network or a version of it: that is the user's own step on its page;
+# - who may do what, sign-in, approvals, and anything that carries a password or a key;
+# - the user's sign-in for code the assistant wrote to run once: with it, it could do all that is
+#   left out here. A tool or an action may have it; its card says so;
+# - files, streams, and the services' own bookkeeping;
+# - what one of the assistant's own tools or tasks does with a better card: change_network
+#   deletes and groups, start_task starts builds, scans and evaluations.
+documents:
+  - docs/api/bkn/bkn.yaml
+  - docs/api/bkn/business-knowledge-network.yaml
+  - docs/api/bkn/concept-group.yaml
+  - docs/api/bkn/object-type.yaml
+  - docs/api/bkn/relation-type.yaml
+  - docs/api/bkn/risk-types.yaml
+  - docs/api/bkn/value-types.yaml
+  - docs/api/vega/build-schedule.yaml
+  - docs/api/vega/build-task.yaml
+  - docs/api/vega/catalog-health-check-schedule.yaml
+  - docs/api/vega/catalog.yaml
+  - docs/api/vega/connector-type.yaml
+  - docs/api/vega/discover-schedule.yaml
+  - docs/api/vega/discover-task.yaml
+  - docs/api/vega/index-capabilities.yaml
+  - docs/api/vega/resource-data.yaml
+  - docs/api/vega/resource.yaml
+  - docs/api/vega/semantic-understanding-task.yaml
+  - docs/api/mf-model-manager/large-model.yaml
+  - docs/api/mf-model-manager/llm.yaml
+  - docs/api/mf-model-manager/model-quota.yaml
+  - docs/api/mf-model-manager/small-model.yaml
+  - docs/api/bkn-notify/notifications.yaml
+  - docs/api/bkn-safe/capabilities.yaml
+  - docs/api/bkn-safe/object-grants.yaml
+  - docs/api/bkn-safe/self-service.yaml
+  - docs/api/bkn-agent/bkn-agent.yaml
+left_out:
+  - /health$
+  - ^/api/bkn-backend/v1/resources$
+  # Of this service only how the assistant and the Agents work for the user.
+  - ^/api/(v1|bkn-agent/v1/(?!me/assistant/settings$|me/agents/|networks/))
+  - /llm-api-doc$
+  - /user-quota/remain-check$
+  - ^/api/safe/v1/admin/policies$
+  - ^/api/safe/v1/me/(authorization-registry|knowledge-network-grants|permissions)$
+reads:
+  - POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/validation
+  - POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/concept-groups/validation
+  - POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/validation
+  - POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types/validation
+  - POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-type-paths
+  - POST /api/vega-backend/v1/catalogs/{id}/test-connection
+  - POST /api/vega-backend/v1/resources/preview
+writes:
+  POST /api/bkn-backend/v1/knowledge-networks: [新建知识网络, Create a knowledge network]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}: ['修改知识网络（名称、说明、SKILL 使用说明）', 'Change a knowledge network (name, description, SKILL text)', {note: 'skill_content is the SKILL text, which agents follow with this network.'}]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types: [新建对象类, Create object types, {body: ReqObjectTypes}]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}: [修改对象类, Change an object type]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}: [修改对象类的属性, Change properties of an object type]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types: [新建关系类, Create relation types, {body: ReqRelationTypes}]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types/{rt_id}: [修改关系类, Change a relation type]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types: [新建风险类, Create risk types, {body: RiskTypeCreateRequest}]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types/{rt_id}: [修改风险类, Change a risk type]
+  DELETE /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types/{rt_ids}: [删除风险类, Delete risk types]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types: [新建值类型, Create value types]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}: [修改值类型, Change a value type]
+  DELETE /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}: [删除值类型, Delete a value type]
+
+  DELETE /api/vega-backend/v1/catalogs/{id}: [删除数据连接, Delete a catalog]
+  POST /api/vega-backend/v1/catalogs/{id}/enable: [启用数据连接, Enable a catalog]
+  POST /api/vega-backend/v1/catalogs/{id}/disable: [停用数据连接, Disable a catalog]
+  PUT /api/vega-backend/v1/catalogs/{id}/health-check-schedule: [修改数据连接的健康检查计划, Change the health check schedule of a catalog]
+  POST /api/vega-backend/v1/resources: [新建数据资源, Create a data resource]
+  PUT /api/vega-backend/v1/resources/{id}: [修改数据资源, Change a data resource]
+  DELETE /api/vega-backend/v1/resources/{id}: [删除数据资源, Delete data resources]
+  POST /api/vega-backend/v1/resources/{id}/enable: [启用数据资源, Enable a data resource]
+  POST /api/vega-backend/v1/resources/{id}/disable: [停用数据资源, Disable a data resource]
+  POST /api/vega-backend/v1/resources/{id}/data: [向数据集写入数据, Add rows to a dataset, {body: Document}]
+  PUT /api/vega-backend/v1/resources/{id}/data: [批量替换数据集中的数据, Replace rows of a dataset]
+  PUT /api/vega-backend/v1/resources/{id}/data/{docid}: [替换数据集中的一条数据, Replace a row of a dataset]
+  DELETE /api/vega-backend/v1/resources/{id}/data/{docid}: [删除数据集中的数据, Delete rows of a dataset]
+  DELETE /api/vega-backend/v1/build-tasks/{id}: [删除索引构建任务, Delete index build tasks]
+  POST /api/vega-backend/v1/build-tasks/{id}/start: [启动索引构建任务, Start an index build task]
+  POST /api/vega-backend/v1/build-tasks/{id}/stop: [停止索引构建任务, Stop an index build task]
+  POST /api/vega-backend/v1/build-schedules: [新建索引构建计划, Create an index build schedule]
+  PUT /api/vega-backend/v1/build-schedules/{id}: [修改索引构建计划, Change an index build schedule]
+  DELETE /api/vega-backend/v1/build-schedules/{id}: [删除索引构建计划, Delete an index build schedule]
+  POST /api/vega-backend/v1/build-schedules/{id}/enable: [启用索引构建计划, Enable an index build schedule]
+  POST /api/vega-backend/v1/build-schedules/{id}/disable: [停用索引构建计划, Disable an index build schedule]
+  POST /api/vega-backend/v1/discover-schedules: [新建数据扫描计划, Create a discovery schedule]
+  PUT /api/vega-backend/v1/discover-schedules/{id}: [修改数据扫描计划, Change a discovery schedule]
+  DELETE /api/vega-backend/v1/discover-schedules/{id}: [删除数据扫描计划, Delete a discovery schedule]
+  POST /api/vega-backend/v1/discover-schedules/{id}/enable: [启用数据扫描计划, Enable a discovery schedule]
+  POST /api/vega-backend/v1/discover-schedules/{id}/disable: [停用数据扫描计划, Disable a discovery schedule]
+  DELETE /api/vega-backend/v1/discover-tasks/{id}: [删除数据扫描任务, Delete discovery tasks]
+  POST /api/vega-backend/v1/connector-types/{type}/enable: [启用连接器类型, Enable a connector type]
+  POST /api/vega-backend/v1/connector-types/{type}/disable: [停用连接器类型, Disable a connector type]
+  POST /api/vega-backend/v1/semantic-understanding-tasks: [发起语义理解, Start a semantic understanding]
+  POST /api/vega-backend/v1/semantic-understanding-tasks/{id}/apply: [应用语义理解结果, Apply the result of a semantic understanding]
+  DELETE /api/vega-backend/v1/semantic-understanding-tasks/{id}: [删除语义理解任务, Delete semantic understanding tasks]
+
+  POST /api/mf-model-manager/v1/llm/default/edit: [设置默认大模型, Set the default large model, {names: {model_id: "/api/mf-model-manager/v1/llm/get?model_id={id}"}}]
+  POST /api/mf-model-manager/v1/llm/delete: [删除大模型, Delete large models, {note: 'Body: {"model_ids": ["..."]}.', names: {model_ids: "/api/mf-model-manager/v1/llm/get?model_id={id}"}}]
+  POST /api/mf-model-manager/v1/small-model/set-default: [设置默认小模型, Set the default small model, {note: 'Body: {"model_id": "..."}.', names: {model_id: "/api/mf-model-manager/v1/small-model/get?model_id={id}"}}]
+  POST /api/mf-model-manager/v1/small-model/delete: [删除小模型, Delete small models, {note: 'Body: {"model_ids": ["..."]}.', names: {model_ids: "/api/mf-model-manager/v1/small-model/get?model_id={id}"}}]
+  POST /api/mf-model-manager/v1/model-quota: [设置模型配额, Set the quota of a model, {names: {model_id: "/api/mf-model-manager/v1/llm/get?model_id={id}"}}]
+  POST /api/mf-model-manager/v1/model-quota/{conf_id}: [修改模型配额, Change the quota of a model]
+
+  PUT /api/notify/v1/settings/channels: [修改站外提醒渠道的设置, Change a reminder channel outside the platform]
+  POST /api/notify/v1/me/notifications/read: [将通知标为已读, Mark notifications read, {note: 'All of them: {"all": true, "until_id": "<the id of the newest, from GET /api/notify/v1/me/notifications>"}.', names: {ids: "/api/notify/v1/me/notifications?filter=all&limit=100"}}]
+  POST /api/notify/v1/me/notifications/unread: [将通知标为未读, Mark notifications unread, {names: {ids: "/api/notify/v1/me/notifications?filter=all&limit=100"}}]
+  POST /api/notify/v1/me/notifications/delete: [将通知移入回收站, Move notifications to the trash, {names: {ids: "/api/notify/v1/me/notifications?filter=all&limit=100"}}]
+  POST /api/notify/v1/me/notifications/restore: [恢复回收站中的通知, Restore notifications from the trash, {names: {ids: "/api/notify/v1/me/notifications?filter=trash&limit=100"}}]
+  POST /api/notify/v1/me/notifications/purge: [彻底删除通知, Delete notifications for good, {names: {ids: "/api/notify/v1/me/notifications?filter=trash&limit=100"}}]
+
+  PUT /api/safe/v1/me: [修改个人信息, Change your own profile, {partial: true}]
+
+  PATCH /api/bkn-agent/v1/me/assistant/settings: [修改助手设置, Change the settings of the assistant]
+  PUT /api/bkn-agent/v1/me/agents/{agent_id}/setting: [修改 Agent 的个人设置, Change your own setting of an Agent, {note: &agents 'agent_id: studio_smart_qa (智能问答), eval_assistant (评测助手), cypher_generation (Cypher 生成), graph_explorer (图谱探索), analysis_writer (分析报告) or task_analysis_assistant (任务分析).'}]
+  DELETE /api/bkn-agent/v1/me/agents/{agent_id}/setting: [清除 Agent 的个人设置, Clear your own setting of an Agent, {note: *agents}]
+  PUT /api/bkn-agent/v1/networks/{kn_id}/agents/{agent_id}/setting: [修改 Agent 在知识网络中的设置, Change the setting of an Agent for a knowledge network, {note: *agents}]
+  DELETE /api/bkn-agent/v1/networks/{kn_id}/agents/{agent_id}/setting: [清除 Agent 在知识网络中的设置, Clear the setting of an Agent for a knowledge network, {note: *agents}]
+
+# What the assistant leaves to the user, so that a search says so at once: what it is, in
+# Chinese and English, and the page for it (app/assistant/pages.py).
+called:
+  GET /api/bkn-backend/v1/bkns/{kn_id}/check: [检查知识网络定义, 体检一下模型, 查配置错误, 参数有没有放错]
+  GET /api/bkn-backend/v1/knowledge-networks: [查看知识网络列表, 有哪些业务图谱, 业务模型清单, 我建过哪些网]
+  POST /api/bkn-backend/v1/knowledge-networks: [建业务模型, 搭业务图谱, 建个本体, 新开一套]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}: [查看知识网络详情, 业务模型概况, 图谱基本信息, 这张网的内容]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}: [改业务模型名, 改说明, 给 AI 的指引, 编辑网络]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/concept-groups: [查看概念组列表, 业务分类, 有哪些板块, 模型分组清单]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/concept-groups/validation: [校验概念组依赖, 检查分组配置, 导入前检查, 分组引用对吗, 查缺内容]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/concept-groups/{group_id}: [查看概念组详情, 这组包含什么, 板块内容, 分组明细]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types: [查看对象类列表, 有哪些业务对象, 实体清单, 模型里管什么]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types: [建业务实体, 加张主数据, 定义客户订单, 加类东西]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/validation: [校验对象类依赖, 检查实体配置, 导入前检查, 字段映射对吗, 批量自查]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_ids}: [查看对象类详情, 对象有哪些字段, 属性定义, 这类东西结构]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}: [改业务实体, 换数据来源, 改主键, 编辑对象]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ob_id}/data_properties/{property_names}: [改字段, 调列设置, 字段可搜索, 改属性名]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/mapping-schema: [查看对象类可映射的字段, 对应哪些列, 数据表字段, 配置取数来源]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/object-types/{ot_ids}/sample-data: [查看对象类示例数据, 看几条样本, 实际长啥样, 核对取数对不对]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/overview-graph: [查看知识网络概览图, 关系全景图, 画出业务结构, 整体脉络]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-type-paths: [探索概念的关联路径, 怎么连到一起, 谁和谁有关, 顺藤摸瓜, 查关系链]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types: [查看关系类列表, 对象怎么关联, 有哪些联系, 关联清单]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types: [连两个对象, 定义关联, 谁属于谁, 建联系]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types/validation: [校验关系类依赖, 检查关联配置, 两端在不在, 导入前检查, 连接对吗]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types/{rt_ids}: [查看关系类详情, 两者怎么挂钩, 关联条件, 连接字段]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/relation-types/{rt_id}: [改关联方式, 调两端对象, 改连接字段, 编辑联系]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types: [查看风险类列表, 有哪些隐患, 预警种类, 风险清单]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types: [定义一种风险, 加预警类型, 登记隐患种类]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types/{rt_ids}: [查看风险类详情, 风险说明, 隐患定义, 这类风险指什么]
+  DELETE /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types/{rt_ids}: [移除隐患分类, 去掉风险种类, 不要这类预警]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/risk-types/{rt_id}: [改风险定义, 调预警项, 更新隐患, 编辑风险]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/validation: [校验知识网络依赖, 整体体检, 导入前全查, 模型有错吗, 完整性检查]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types: [查看值类型列表, 取值规范清单, 有哪些数据格式, 字段类型表]
+  POST /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types: [定义字段格式, 加数据类型, 单位枚举, 导入取值规范]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}: [查看值类型详情, 这格式啥要求, 允许填什么, 取值范围]
+  PUT /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}: [改字段格式, 调取值范围, 改数据规范, 改枚举]
+  DELETE /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}: [移除字段格式, 去掉取值规范, 删掉数值种类]
+  GET /api/bkn-backend/v1/knowledge-networks/{kn_id}/value-types/{vt_id}/references: [查看引用值类型的属性, 哪些字段在用, 改格式影响谁, 为啥删不掉]
+
+  POST /api/mf-model-manager/v1/llm/default/edit: [换首选 AI, 指定常用模型, 取消默认模型, 主力模型]
+  POST /api/mf-model-manager/v1/llm/delete: [移除 AI 模型, 下掉模型, 清理配置, 不用这个了]
+  GET /api/mf-model-manager/v1/llm/get: [查看大模型详情, AI 模型配置, 接的哪个模型, 模型参数]
+  GET /api/mf-model-manager/v1/llm/list: [查看大模型列表, 有哪些 AI, 可用模型, 模型清单]
+  GET /api/mf-model-manager/v1/llm/monitor/list: [查看大模型监控列表, 各模型用量, 调用情况明细, 谁用得多]
+  GET /api/mf-model-manager/v1/llm/monitor/overview: [查看大模型监控总览, AI 花费统计, 一段时间用量, 调用趋势]
+  POST /api/mf-model-manager/v1/model-quota: [限制用量, 调用额度, token 上限, 费用控制]
+  GET /api/mf-model-manager/v1/model-quota/list: [查看模型配额列表, 各模型限额, 额度分配清单, 用量上限]
+  GET /api/mf-model-manager/v1/model-quota/{conf_id}: [查看模型配额详情, 这模型限多少, 额度设置, 还能用多少]
+  POST /api/mf-model-manager/v1/model-quota/{conf_id}: [调整额度, 加量, 改限额, 改单价]
+  POST /api/mf-model-manager/v1/small-model/delete: [移除向量模型, 删重排模型, 清理小型 AI, 下掉模型]
+  GET /api/mf-model-manager/v1/small-model/get: [查看小模型详情, 向量模型配置, 排序模型参数, 辅助模型信息]
+  GET /api/mf-model-manager/v1/small-model/get_default: [查看默认小模型, 系统默认用哪个, 缺省向量模型, 预设选项]
+  GET /api/mf-model-manager/v1/small-model/list: [查看小模型列表, 向量模型清单, 排序模型有哪些, 辅助模型]
+  POST /api/mf-model-manager/v1/small-model/set-default: [首选向量模型, 指定常用, 换默认重排, 主力小型 AI]
+  GET /api/mf-model-manager/v1/user-quota/list: [查看用户配额列表, 每人能用多少, 个人额度, 人员限额]
+
+  GET /api/notify/v1/me/notifications: [查看我的通知列表, 站内消息, 最新提醒, 谁找我]
+  POST /api/notify/v1/me/notifications/delete: [删消息, 清掉提醒, 扔掉通知, 不想看了]
+  POST /api/notify/v1/me/notifications/purge: [清空回收站, 永久删消息, 删干净, 无法找回]
+  POST /api/notify/v1/me/notifications/read: [全部已读, 消红点, 看过了, 清未读]
+  POST /api/notify/v1/me/notifications/restore: [找回消息, 误删还原, 捞回来, 撤销删除]
+  GET /api/notify/v1/me/notifications/summary: [统计我的未读通知数, 几条没看, 小红点数字, 消息提示量]
+  POST /api/notify/v1/me/notifications/unread: [待会再看, 重新提醒我, 留个记号, 改回没读]
+  GET /api/bkn-agent/v1/me/assistant/settings: [查看助手设置, 助手偏好, 哪些操作不用问我, 自动记忆开着吗, 回答下面的用量]
+  PATCH /api/bkn-agent/v1/me/assistant/settings: [别每次都问我, 直接执行不用确认, 都要先问我, 别自动记, 不显示用量, 自动打开页面, 改你的配置]
+  GET /api/bkn-agent/v1/me/agents/{agent_id}/setting: [查看 Agent 的个人设置, 我给智能问答的要求, 我的附加指令, 我的问答偏好]
+  PUT /api/bkn-agent/v1/me/agents/{agent_id}/setting: [给智能问答加要求, 我的附加指令, 限制它用的工具, 我的回答风格]
+  DELETE /api/bkn-agent/v1/me/agents/{agent_id}/setting: [恢复默认问答, 去掉我的附加指令, 不要我的定制]
+  GET /api/bkn-agent/v1/me/agents/{agent_id}/config: [查看 Agent 的生效配置, 现在用什么模型, 实际能用哪些工具, 问答配置总览]
+  GET /api/bkn-agent/v1/networks/{kn_id}/agents/{agent_id}/setting: [查看 Agent 在知识网络中的设置, 这个网络的问答要求, 网络的附加指令, 大家共用的设置]
+  PUT /api/bkn-agent/v1/networks/{kn_id}/agents/{agent_id}/setting: [给这个网络的问答加要求, 网络的附加指令, 所有人问答都照此, 限制这里的工具]
+  DELETE /api/bkn-agent/v1/networks/{kn_id}/agents/{agent_id}/setting: [恢复网络的默认问答, 去掉网络的附加指令, 不要这里的定制]
+  GET /api/notify/v1/settings/channels: [查看站外提醒渠道, 发到哪提醒我, 消息推送设置, 手机能收到吗]
+  PUT /api/notify/v1/settings/channels: [邮件提醒开关, 飞书推送, 通知方式, 别老发我]
+
+  GET /api/safe/v1/admin/object-grants: [查看全部对象授权, 谁被单独授权, 权限清单, 盘点访问权]
+  GET /api/safe/v1/capabilities: [查看平台版本与可用功能, 买的哪个版本, 许可证还有效吗, 有哪些功能]
+  GET /api/safe/v1/me: [查看我的账号与角色, 我是谁, 我的账号, 我是什么角色]
+  PUT /api/safe/v1/me: [改我的资料, 换邮箱, 改显示名, 改手机号]
+  GET /api/safe/v1/me/grantable-roles: [查看可授权的角色, 能分给哪个岗, 可选角色, 共享给角色]
+  GET /api/safe/v1/me/grantable-users: [查看可授权的用户, 能分给谁, 可选同事, 共享给人]
+  GET /api/safe/v1/me/object-grants: [查看资源授权给了谁, 这东西谁能看, 协作人员, 共享名单]
+
+  GET /api/vega-backend/v1/build-schedules: [查看索引构建计划列表, 定时建索引清单, 定期更新安排, 检索排期]
+  POST /api/vega-backend/v1/build-schedules: [定时建索引, 自动更新搜索, 定期刷新, 排个同步]
+  GET /api/vega-backend/v1/build-schedules/{id}: [查看索引构建计划详情, 多久更新一次, 排期设置, 定时配置]
+  PUT /api/vega-backend/v1/build-schedules/{id}: [改更新频率, 调定时时间, 换同步周期, 改排期]
+  DELETE /api/vega-backend/v1/build-schedules/{id}: [删掉定时建索引, 撤掉检索排期, 不要这个更新计划]
+  POST /api/vega-backend/v1/build-schedules/{id}/disable: [暂停定时更新, 别再自动跑, 关掉排期, 停自动刷新]
+  POST /api/vega-backend/v1/build-schedules/{id}/enable: [恢复定时更新, 打开排期, 重新自动跑, 开启刷新]
+  GET /api/vega-backend/v1/build-tasks: [查看索引构建任务列表, 建索引记录, 检索更新进度, 跑批清单]
+  GET /api/vega-backend/v1/build-tasks/{id}: [查看索引构建任务详情, 这次建到哪, 失败原因, 同步范围]
+  DELETE /api/vega-backend/v1/build-tasks/{id}: [清掉建索引记录, 移除检索处理单, 删掉跑批记录]
+  POST /api/vega-backend/v1/build-tasks/{id}/start: [开始建索引, 让数据可搜, 继续跑, 失败重来]
+  POST /api/vega-backend/v1/build-tasks/{id}/stop: [中止建索引, 暂停同步, 别跑了, 停下处理]
+  GET /api/vega-backend/v1/catalogs: [查看数据连接列表, 接了哪些系统, 数据源清单, 数据库有哪些]
+  GET /api/vega-backend/v1/catalogs/stats/by-connector-type: [按连接器类型统计数据连接, 各类库多少个, 数据源分布, 接入数量]
+  GET /api/vega-backend/v1/catalogs/{id}: [查看数据连接详情, 连接配置, 库地址账号, 这个源的信息]
+  DELETE /api/vega-backend/v1/catalogs/{id}: [移除数据源, 去掉这个数据库, 取消系统对接]
+  POST /api/vega-backend/v1/catalogs/{id}/disable: [断开数据库, 暂停接入, 关掉数据源, 先别用]
+  POST /api/vega-backend/v1/catalogs/{id}/enable: [恢复数据库, 打开数据源, 重新接入, 恢复使用]
+  GET /api/vega-backend/v1/catalogs/{id}/health-check-schedule: [查看数据连接的健康检查计划, 多久测一次通不通, 巡检设置, 自动探活安排]
+  PUT /api/vega-backend/v1/catalogs/{id}/health-check-schedule: [多久测一次, 监控数据库, 定时探活, 自动巡检]
+  GET /api/vega-backend/v1/catalogs/{id}/health-status: [查看数据连接健康状态, 连得上吗, 数据库挂没挂, 最近是否正常]
+  POST /api/vega-backend/v1/catalogs/{id}/test-connection: [测试数据连接连通性, 数据库连得上吗, 账号密码对吗, 检查数据源, 试一下能通]
+  GET /api/vega-backend/v1/connector-types: [查看连接器类型列表, 支持哪些数据库, 能接什么系统, 对接种类]
+  GET /api/vega-backend/v1/connector-types/{type}: [查看连接器类型详情, 数据源类型, 能接哪种库, 接入方式说明, 驱动信息]
+  POST /api/vega-backend/v1/connector-types/{type}/disable: [禁用某类库, 不让接这种, 关闭接入方式, 下掉驱动]
+  POST /api/vega-backend/v1/connector-types/{type}/enable: [开放某类库, 允许接这种, 打开接入方式, 恢复驱动]
+  GET /api/vega-backend/v1/discover-schedules: [查看数据扫描计划列表, 定时扫描, 扫描任务排期, 自动同步表, 有哪些定时]
+  POST /api/vega-backend/v1/discover-schedules: [定时扫库, 自动发现新表, 定期同步表, 排个扫描]
+  GET /api/vega-backend/v1/discover-schedules/{id}: [查看数据扫描计划详情, 这个定时设置, 多久扫一次, 下次何时跑, 扫描排期]
+  PUT /api/vega-backend/v1/discover-schedules/{id}: [改扫描时间, 调扫库频率, 换扫描方式, 改排期]
+  DELETE /api/vega-backend/v1/discover-schedules/{id}: [删掉定时扫描, 撤掉扫描排期, 不要这个扫表计划]
+  POST /api/vega-backend/v1/discover-schedules/{id}/disable: [暂停定时扫, 关掉自动发现, 别再扫库, 停排期]
+  POST /api/vega-backend/v1/discover-schedules/{id}/enable: [恢复定时扫, 打开自动发现, 重新排期, 开启扫库]
+  GET /api/vega-backend/v1/discover-tasks: [查看数据扫描任务列表, 扫描记录, 同步历史, 扫表进度, 有没有失败]
+  GET /api/vega-backend/v1/discover-tasks/{id}: [查看数据扫描任务详情, 这次扫描结果, 为啥扫失败, 扫到哪了, 同步进度]
+  DELETE /api/vega-backend/v1/discover-tasks/{id}: [清掉扫描记录, 移除盘点记录, 删掉扫表历史]
+  GET /api/vega-backend/v1/index-capabilities: [查看可用的全文分词器, 分词方式, 中文分词, 搜索切词, 全文检索配置]
+  GET /api/vega-backend/v1/resources: [查看数据资源列表, 有哪些表, 数据清单, 接进来的数据, 查数据目录]
+  POST /api/vega-backend/v1/resources: [登记一张表, 加数据集, 建视图, 接入新数据]
+  POST /api/vega-backend/v1/resources/preview: [预览数据资源草稿样例, 先看几行, 抽样看看, 字段对不对, 保存前试看]
+  GET /api/vega-backend/v1/resources/{id}: [查看数据资源详情, 看表结构, 查几张表信息, 字段定义, 表的详细信息]
+  PUT /api/vega-backend/v1/resources/{id}: [改表信息, 改字段定义, 调视图, 改表说明]
+  DELETE /api/vega-backend/v1/resources/{id}: [移除数据表, 撤掉数据集, 删掉登记的表]
+  POST /api/vega-backend/v1/resources/{id}/data: [往表里加记录, 批量录入数据, 追加几行]
+  PUT /api/vega-backend/v1/resources/{id}/data: [整批覆盖数据, 批量更新记录, 覆盖导入]
+  GET /api/vega-backend/v1/resources/{id}/data/{docid}: [查看数据集中的单条数据, 看某条记录, 查单条数据, 按编号查内容, 打开那几条]
+  PUT /api/vega-backend/v1/resources/{id}/data/{docid}: [改一条记录, 覆盖这行, 更新单条, 按编号写入]
+  DELETE /api/vega-backend/v1/resources/{id}/data/{docid}: [删掉几条记录, 清除表里内容, 去掉错误数据]
+  POST /api/vega-backend/v1/resources/{id}/disable: [这张表别用, 屏蔽数据, 下线表, 暂停使用]
+  POST /api/vega-backend/v1/resources/{id}/enable: [恢复这张表, 放开使用, 重新上线, 打开数据]
+  GET /api/vega-backend/v1/semantic-understanding-tasks: [查看语义理解任务列表, AI 读表记录, 字段解释任务, 智能识别进度, 表含义分析]
+  POST /api/vega-backend/v1/semantic-understanding-tasks: [AI 读表, 识别字段含义, 自动写说明, 看懂数据]
+  GET /api/vega-backend/v1/semantic-understanding-tasks/{id}: [查看语义理解任务详情, 这次识别结果, AI 猜的含义, 为啥识别失败, 分析进度]
+  DELETE /api/vega-backend/v1/semantic-understanding-tasks/{id}: [清掉解读记录, 移除字段识别单, 删掉分析历史]
+  POST /api/vega-backend/v1/semantic-understanding-tasks/{id}/apply: [采纳 AI 说明, 写入字段注释, 确认识别, 套用建议]
+
+theirs:
+  - [新建数据连接或修改其地址、账号和密码, 'Create a data source connection, change its address, account, password or credentials', data-connect]
+  - [新增模型或修改其地址和密钥, 'Add a model, change its address or key', model-resources.models]
+  - [设置用户的模型配额, 'Set the model quota of a user', model-resources.quotas]
+  - [新建、停用或删除用户，重置用户密码, 'Create, disable or delete users, reset the password of a user', system.users]
+  - [设置用户的角色、设为管理员, 'Change the role of a user, make a user an admin or administrator', system.roles]
+  - [授予或收回权限, 'Grant or revoke permissions, authorization, access rights', system.authorizations]
+  - [申请、批准或拒绝权限申请, 'Request access, approve or reject a permission request', account.permission-requests]
+  - [修改自己的登录密码, 'Change your own sign-in password', account.security]
+  - [新建或撤销个人 API Key, 'Create or revoke your own API keys', account.api-keys]
+  - [新建或撤销应用的 API Key, 'Create or revoke API keys of an application', api-keys]
+  - [导入或更换许可证, 'Import or replace the licence', system.license]
+  - [修改平台的访问地址, 'Change the access address of the platform', system.access-addresses]
+  - [修改平台 Agent 的模型和提示词, 'Change the model and prompt of a platform Agent', system.agent-config]
+
+# What a card in Chinese calls the fields and their fixed values; those in English go by
+# their own names. A field without a name (~) only says what a change is based on, and is not shown.
+words:
+  fields: {
+    # What a thing is.
+    name: 名称, display_name: 显示名称, title: 标题, comment: 说明, description: 说明, tags: 标签, icon: 图标, color: 颜色,
+    type: 类型, kind: 种类, category: 分类, status: 状态, enabled: 启用, scope: 范围, mode: 方式, language: 语言, aliases: 别名,
+    id: 编号, ids: 编号, _id: 编号, all: 全部, until_id: ~, default: 默认值, value: 取值, unit: 单位, reason: 原因, content: 内容,
+    entries: 条目, parameters: 参数, variables: 变量, properties: 属性, attributes: 属性, features: 特性, text: 内容,
+    display: 显示为, deprecated: 已弃用, field: 字段, operation: 运算符, operator: 运算符, creator: 创建人, updater: 修改人,
+    # Networks and types.
+    kn_id: 知识网络, object_types: 对象类, relation_types: 关系类, risk_types: 风险类, value_types: 值类型, concept_groups: 概念分组,
+    object_type_id: 对象类, owner_object_type_id: 所属对象类, source_object_type_id: 起点对象类, target_object_type_id: 终点对象类,
+    relation_type_id: 关系类, action_type_id: 行动类, metric_id: 指标, object_key: 对象, event_type: 事件类, module_type: 类型,
+    data_source: 数据来源, data_properties: 属性, logic_properties: 逻辑属性, primary_keys: 主键, display_key: 显示字段,
+    incremental_key: 增量字段, mapping_rules: 关联字段, mapped_field: 来源字段, source_property: 起点属性, target_property: 终点属性,
+    source_mapping_rules: 起点关联字段, target_mapping_rules: 终点关联字段, source_condition: 起点条件, target_condition: 终点条件,
+    backing_data_source: 中间表, condition: 条件, condition_operations: 可用的筛选方式, analysis_dimensions: 分析维度,
+    reverse_name: 反向名称, cardinality: 数量对应, characteristics: 特性, importance: 主次, fallback_for: 替补的关系, verification: 核实情况,
+    lifecycle: 生命周期, replaced_by: 替代者, constraints: 约束, required: 必填, unique: 唯一, semantic: 语义, crs: 坐标系,
+    base_type: 基础类型, value_type: 值类型, enum: 可选值, range: 取值范围, length: 长度, pattern: 格式, min: 最小, max: 最大,
+    mask_rule: 脱敏规则, granularity: 精度, keep_start: 保留开头位数, keep_end: 保留末尾位数, local_keep_start: 保留账号开头位数,
+    preserve_domain: 保留域名, replacement: 替换为, step: 步长, skill_content: 使用说明, mcp_ignore_local_index: 接入查询不走本地索引,
+    import_mode: 同名时, strict_mode: 严格检查, validate_dependency: 检查依赖, binding_policy: 导入时的数据绑定,
+    confirm_clear_declarations: 允许清空已有声明,
+    # Data connections, resources and their index.
+    catalog_id: 数据连接, resource_id: 数据资源, source_identifier: 来源标识, source_metadata: 来源信息, schema: 模式, logical_type: 视图类型,
+    logical_view_definition: 视图定义, schema_definition: 字段定义, original_name: 原名称, original_type: 原类型, original_description: 原说明,
+    filterable: 可筛选, api_definition: 接口定义, api_validation: 接口校验, api_effect_type: 接口用途, request: 请求, response: 响应,
+    paging: 分页, paging_rule: 分页规则, success_rule: 成功条件, filter_condition: 筛选条件, built_in: 内置,
+    index_config: 索引设置, default_embedding_model: 默认向量模型, default_fulltext_analyzer: 默认分词器,
+    default_keyword_ignore_above: 关键字长度上限, incremental_fields: 增量字段, primary_key_fields: 主键字段,
+    cron: 执行时间, cron_expr: 执行时间, cron_expression: 执行时间, schedule: 计划, start_time: 开始时间, end_time: 结束时间, timezone: 时区,
+    execute_type: 构建方式, strategy: 扫描方式, reset: 从头执行, dry_run: 只检查不删除, ignore_missing: 跳过已不存在的,
+    only_if_stale: 仅限已失效的, return_result: 返回结果, apply_mode: 应用方式, confidence_threshold: 置信度下限,
+    include_sample_rows: 参考样例数据, sample_policy: 样例设置, max_rows: 最多行数, masked: 脱敏,
+    # Models, reminders and the user.
+    model_id: 模型, model_ids: 模型, billing_type: 计费方式, price_type: 计价单位, currency_type: 币种, num_type: 数量单位,
+    input_tokens: 输入额度, output_tokens: 输出额度, referprice_in: 输入单价, referprice_out: 输出单价,
+    channel: 渠道, follow_navigation: 自动打开相关页面, auto_memory: 自动记录偏好, show_usage: 显示用量, unasked: 可直接执行的操作,
+    agent_id: Agent, instruction: 附加指令, allowed_tools: 可用工具, limits: 上限, max_turns: 最多轮次, max_tool_calls: 最多工具调用,
+    timeout_s: 超时（秒）, max_output_tokens: 单次输出上限, summarize_after_tokens: 压缩对话的长度,
+    keep_tool_results: 保留的工具结果, schema_result_chars: 结构结果长度, data_result_chars: 数据结果长度, single_structured_call: 一次生成结构化结果, email: 邮箱, telephone: 电话, property_names: 属性,
+    # What a change is based on.
+    branch: ~, revision: ~, expected_update_time: ~, update_time: ~, updated_at: ~,
+  }
+  values:
+    agent_id: {studio_smart_qa: 智能问答, eval_assistant: 评测助手, cypher_generation: Cypher 生成, graph_explorer: 图谱探索, analysis_writer: 分析报告,
+      task_analysis_assistant: 任务分析}
+    apply_mode: {dry_run: 只试算, fill_empty: 只填空缺, force: 覆盖已有}
+    api_effect_type: {read: 只读}
+    base_type: &types {string: 文本, text: 长文本, keyword: 关键字, integer: 整数, unsigned integer: 非负整数, float: 浮点数, decimal: 小数, boolean: 是否,
+      date: 日期, time: 时间, datetime: 日期时间, timestamp: 时间戳, object: 对象, array: 列表, vector: 向量, binary: 二进制}
+    binding_policy: {preserve: 保留, detach: 解除}
+    cardinality: {one_to_one: 一对一, one_to_many: 一对多, many_to_one: 多对一, many_to_many: 多对多}
+    category: {dataset: 数据集, logical_view: 逻辑视图, api: 接口}
+    channel: {email: 邮件, feishu: 飞书}
+    characteristics: {symmetric: 对称, transitive: 可传递}
+    execute_type: {full: 全量, incremental: 增量}
+    granularity: {year: 年, month: 月, day: 日, hour: 小时}
+    import_mode: {normal: 报错, ignore: 跳过, overwrite: 覆盖}
+    importance: {primary: 主要, secondary: 次要}
+    kind: {object_type: 对象类, relation_type: 关系类, action_type: 行动类, metric: 指标, resource: 数据资源, fixed: 固定替换, partial: 部分隐藏, email: 邮箱, round: 取整, date_granularity: 日期精度}
+    language: {zh-CN: 中文, en-US: 英文}
+    logical_type: {derived: 结构化视图, query: 查询视图, composite: 复合视图}
+    mode: {'off': 关闭, todo: 仅待办, all: 全部, inherit: 沿用默认, enabled: 启用, disabled: 停用}
+    operation: {and: 且, or: 或, in: 属于, not_in: 不属于, like: 包含, not_like: 不包含, regex: 匹配格式, match: 全文匹配, knn: 语义相近}
+    scope: {resource: 数据资源}
+    status: {active: 在用, deprecated: 已弃用}
+    strategy: {full_sync: 完整同步, create_only: 只新增, cleanup_only: 只清理, count_only: 只统计行数}
+    type: {<<: *types, resource: 数据资源, cypher: Cypher 查询, direct: 直接关联, indirect: 经中间表关联, filtered_cross_join: 按条件关联}
+    unasked: {remember: 记录记忆, forget: 删除记忆, create_schedule: 创建提醒和摘要, manage_schedules: 管理定时任务, send_message: 给自己发消息,
+      start_task: 启动可撤销的任务, dispatch_subagents: 分派修改草稿的子 Agent}
+    value_from: {property: 属性, input: 输入, const: 固定值}
+    verification: {confirmed: 已核实, unconfirmed: 未核实}

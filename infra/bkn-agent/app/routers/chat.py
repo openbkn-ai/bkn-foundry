@@ -7,7 +7,7 @@ from app.core import llm
 from app.core.graph import stream_chat
 from app.db import get_session
 from app.errors import bad_request, not_found
-from app.extension import PROJECT_CHAT_AGENT_ID
+from app.extension import OWN_ENTRY_AGENT_IDS
 from app.models import ChatRequest
 from app.public_auth import get_served_agent
 
@@ -34,7 +34,7 @@ async def chat(
     account: Account = Depends(get_account),
     session: AsyncSession = Depends(get_session),
 ):
-    if req.agent_id == PROJECT_CHAT_AGENT_ID:
+    if req.agent_id in OWN_ENTRY_AGENT_IDS:
         raise not_found("agent", req.agent_id)
     agent = await get_served_agent(session, req.agent_id)
     if not agent:

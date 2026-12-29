@@ -9,7 +9,8 @@ import hashlib
 import logging
 import json
 import uuid
-from typing import Annotated, Any
+from dataclasses import dataclass
+from typing import Annotated, Any, Awaitable, Callable
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import dao
 from app import extension
+from app.assistant import usage
 from app.auth import Account
 from app.commons.i18n import build_error_content
 from app.config import config
@@ -31,7 +33,7 @@ from app.core.public_chat import PublicChat
 from app.db import SessionLocal, get_session
 from app.errors import err, not_found
 from app.model_manager import resolve_authorized_model
-from app.models import AgentSetting, ChatRequest, ExecutionOut, ExecutionRequest
+from app.models import AgentOut, AgentSetting, ChatRequest, ExecutionOut, ExecutionRequest
 from app.public_auth import (
     PUBLIC_AGENT_IDS,
     authorize_execution,
@@ -62,11 +64,11 @@ def _identity(account: Account) -> dict:
     return {"account_id": account.account_id, "account_type": account.account_type}
 
 
-def _failure(code: str | None, upstream: dict | None = None) -> dict:
+def failure_of(code: str | None) -> dict:
     """The terminal error: the code's own localized text, and the upstream's
-    error when it gave one (live stream only; GET returns the code and text).
-    A structured execution keeps a rejected result's failure as JSON: its code
-    with the stage, field and reason of the check that failed."""
+    error when it gave one. A failure that says more than its code is kept as
+    JSON: with the upstream's error, or, of a structured execution's rejected
+    result, with the stage, field and reason of the check that failed."""
     diagnostic = None
     if code and code.startswith("{"):
         try:
@@ -80,8 +82,8 @@ def _failure(code: str | None, upstream: dict | None = None) -> dict:
     error = {"code": code, "detail": build_error_content(code)["detail"]}
     if diagnostic:
         error.update({key: diagnostic[key] for key in ("stage", "field", "reason") if isinstance(diagnostic.get(key), str)})
-    if upstream:
-        error["upstream"] = upstream
+        if isinstance(diagnostic.get("upstream"), dict):
+            error["upstream"] = diagnostic["upstream"]
     return error
 
 
@@ -96,7 +98,7 @@ def _decode(task) -> ExecutionOut:
         thread_id=task.parent_thread_id,
         status=status,
         result=data if status == "succeeded" else None,
-        error=_failure(task.failure_detail) if status == "failed" else None,
+        error=failure_of(task.failure_detail) if status == "failed" else None,
     )
 
 
@@ -388,6 +390,10 @@ async def _execute_impl(
     previous = await dao.get_task(session, run_id, account_id=account.account_id)
     if previous:
         return _replay(previous, fingerprint, account, protocol)
+    # What other services run for the user with an execution credential is not the user's own use.
+    counted = account.account_type == "user" and account.delegation is None
+    if counted:
+        await usage.check_limit(session, account)
     thread_id = req.thread_id or str(uuid.uuid4())
     if req.thread_id:
         row = await dao.get_thread_row(session, thread_id)
@@ -485,171 +491,276 @@ async def _execute_impl(
     if structured:
         public.invalid_code = structured.invalid_code
 
-    async def events():
-        _active[run_id] = asyncio.current_task()
-        status, output, failure = "failed", None, "cancelled"
-        upstream = None
-        stream = None
-        proposal = None
-        fragment = None
-        try:
-            timeout_s = (
-                agent.limits.timeout_s
-                if agent.limits and agent.limits.timeout_s
-                else config.DEFAULT_TIMEOUT_S
-            )
-            async with asyncio.timeout(timeout_s), SessionLocal() as execution_session:
-                yield public.event(
-                    "meta", {"thread_id": thread_id, "agent_id": agent.agent_id}
-                )
-                if not await dao.begin_execution(execution_session, run_id):
-                    yield public.event("terminal", {"status": "cancelled"})
-                    return
-                # load_tools builds this run's built-in tools from it.
-                builtin_tools.set_current(run)
-                stream = await stream_chat(
-                    execution_session,
-                    agent,
-                    ChatRequest(
-                        agent_id=agent.agent_id,
-                        thread_id=thread_id,
-                        message=req.message,
-                        response_format=structured.schema(design) if structured else None,
-                    ),
-                    account.account_id,
-                    account.account_type,
-                    public=public,
-                    **({"system_extension": structured.instructions(design)} if structured else {}),
-                )
-                async for event in stream:
-                    # Old graph emits done/error after its own cleanup; public
-                    # protocol owns persistence and emits exactly one terminal.
-                    if event.startswith("event: done\n"):
-                        status, failure = "succeeded", None
-                    elif event.startswith("event: error\n"):
-                        status = "failed"
-                        data = json.loads(event.split("data: ", 1)[1])
-                        failure = (
-                            structured.failure(structured.schema_error())
-                            if structured and data["code"] == structured.invalid_code
-                            else data["code"]
-                        )
-                        upstream = data.get("upstream")
-                    elif structured and event.startswith("event: structured\n"):
-                        data = json.loads(event.split("data: ", 1)[1])
-                        try:
-                            proposal = structured.validate(data["content"], design)
-                        except structured.error as error:
-                            model = build_chat_model(
-                                agent.model,
-                                streaming=False,
-                                max_output_tokens=agent.limits.max_output_tokens if agent.limits else None,
-                            )
-                            proposal = await structured.repair(model, data["content"], design, error)
-                        public.final = structured.summary(proposal)
-                    elif not event.startswith("event: meta\n"):
-                        yield event
-            if status == "succeeded":
-                if structured and proposal is None:
-                    raise ValueError(f"{structured.agent_id} did not return its {structured.result_key}")
-                if run is not None:
-                    try:
-                        fragment = provider.result(run)
-                    except ValueError:
-                        logger.exception("public execution %s returned an invalid %s", run_id, provider.result_key)
-                        raise err(500, "BknAgent.Execution.ResultInvalid")
-                answer = public.final if public.final is not None else "".join(public.answer)
-                output = json.dumps(
-                    {
-                        "answer": answer,
-                        # A structured summary is written here, not by the model.
-                        **({"incomplete_reason": "length"} if public.cut_short and not structured else {}),
-                        "context": request_data["context"],
-                        **({"interaction_id": public.interaction_id} if public.interaction_id else {}),
-                        "prompt_version": public.prompt_version,
-                        "usage": public.usage or None,
-                        # Built from the source-text blocks this run's tools
-                        # returned, never written by the model.
-                        "citations": public.citations(answer),
-                        **({structured.result_key: proposal} if structured else {}),
-                        **({provider.result_key: fragment} if run is not None else {}),
-                    },
-                    ensure_ascii=False,
-                )
-        except asyncio.CancelledError:
-            # An explicit cancel can still send its terminal. On disconnect the
-            # transport may refuse it; the persisted state remains authoritative.
-            status, failure = "failed", "cancelled"
-        except TimeoutError:
-            status = "failed"
-            failure = "BknAgent.Chat.Timeout"
-        except (structured.error if structured else _NeverRaised) as exc:
-            status = "failed"
-            failure = structured.failure(exc)
-            logger.warning(
-                "%s rejected run_id=%s failure=%s", structured.result_key, run_id, failure
-            )
-        except HTTPException as exc:
-            status = "failed"
-            failure = (
-                exc.detail.get("code", "BknAgent.Execution.Failed")
-                if isinstance(exc.detail, dict)
-                else "BknAgent.Execution.Failed"
-            )
-        except Exception:
-            logger.exception("public execution %s failed outside the chat loop", run_id)
-            status = "failed"
-            failure = "BknAgent.Execution.Failed"
-        finally:
-            # The tool loop is over. A later stop cannot interrupt the terminal
-            # commit; its response may remain running until GET observes it.
-            _active.pop(run_id, None)
+    async def on_stored(status: str):
+        if public.usage:
+            async with SessionLocal() as counting:
+                await usage.record(counting, account, source="page", model=agent.model or "", usage=public.usage)
 
-            # A fresh session is required: the stream may have disconnected or
-            # the original session may be in a failed transaction.
-            async def finish():
-                try:
+    return _response(turn_events(Turn(
+        run_id=run_id,
+        thread_id=thread_id,
+        agent=agent,
+        account=account,
+        message=req.message,
+        context=request_data["context"],
+        public=public,
+        run=run,
+        structured=structured,
+        design=design,
+        on_stored=on_stored if counted else None,
+    )))
+
+
+@dataclass
+class Turn:
+    """One admitted turn: its record is reserved and its thread claimed. The
+    entry points check their own requests; from here on they share one path."""
+
+    run_id: str
+    thread_id: str
+    agent: AgentOut
+    account: Account
+    message: str
+    # What the result repeats of the request's scope.
+    context: dict
+    public: PublicChat
+    run: builtin_tools.Run | None = None
+    structured: extension.StructuredExecution | None = None
+    design: Any = None
+    # Added to the Agent's own prompt; a structured turn has its own.
+    system_extension: str | None = None
+    # Takes the record into running; False when something ended it first.
+    begin: Callable[[AsyncSession, str], Awaitable[bool]] = dao.begin_execution
+    # An entry point whose runs can wait for the user: stores what the run waits
+    # for and returns what to keep on its record and the events that say it.
+    on_pause: Callable[[], Awaitable[tuple[dict, list[str]]]] | None = None
+    # Called with the outcome once it is stored, paused included.
+    on_stored: Callable[[str], Awaitable[None]] | None = None
+
+
+async def turn_events(turn: Turn):
+    run_id, thread_id, agent, account = turn.run_id, turn.thread_id, turn.agent, turn.account
+    public, run, structured, design = turn.public, turn.run, turn.structured, turn.design
+    extension_text = structured.instructions(design) if structured else turn.system_extension
+    provider = run.provider if run else None
+    _active[run_id] = asyncio.current_task()
+    status, output, failure = "failed", None, "cancelled"
+    stream = None
+    proposal = None
+    fragment = None
+    paused, pause_events = None, []
+    try:
+        timeout_s = (
+            agent.limits.timeout_s
+            if agent.limits and agent.limits.timeout_s
+            else config.DEFAULT_TIMEOUT_S
+        )
+        async with asyncio.timeout(public.time_left(timeout_s)), SessionLocal() as execution_session:
+            yield public.event(
+                "meta", {"thread_id": thread_id, "agent_id": agent.agent_id}
+            )
+            if not await turn.begin(execution_session, run_id):
+                yield public.event("terminal", {"status": "cancelled"})
+                return
+            # load_tools builds this run's built-in tools from it.
+            builtin_tools.set_current(run)
+            stream = await stream_chat(
+                execution_session,
+                agent,
+                ChatRequest(
+                    agent_id=agent.agent_id,
+                    thread_id=thread_id,
+                    message=turn.message,
+                    response_format=structured.schema(design) if structured else None,
+                ),
+                account.account_id,
+                account.account_type,
+                public=public,
+                **({"system_extension": extension_text} if extension_text else {}),
+            )
+            async for event in stream:
+                # Old graph emits done/error after its own cleanup; public
+                # protocol owns persistence and emits exactly one terminal.
+                if event.startswith("event: done\n"):
+                    status, failure = "succeeded", None
+                elif event.startswith("event: paused\n") and turn.on_pause:
+                    status, failure = "paused", None
+                elif event.startswith("event: error\n"):
+                    status = "failed"
+                    data = json.loads(event.split("data: ", 1)[1])
+                    if structured and data["code"] == structured.invalid_code:
+                        failure = structured.failure(structured.schema_error())
+                    elif data.get("upstream"):
+                        failure = json.dumps(
+                            {"code": data["code"], "upstream": data["upstream"]}, ensure_ascii=False
+                        )
+                    else:
+                        failure = data["code"]
+                elif structured and event.startswith("event: structured\n"):
+                    data = json.loads(event.split("data: ", 1)[1])
                     try:
-                        if stream is not None:
-                            await stream.aclose()
-                    finally:
-                        async with SessionLocal() as cleanup_session:
+                        proposal = structured.validate(data["content"], design)
+                    except structured.error as error:
+                        model = build_chat_model(
+                            agent.model,
+                            streaming=False,
+                            max_output_tokens=agent.limits.max_output_tokens if agent.limits else None,
+                        )
+                        proposal = await structured.repair(model, data["content"], design, error)
+                    public.final = structured.summary(proposal)
+                elif not event.startswith("event: meta\n"):
+                    yield event
+        if status == "paused":
+            paused, pause_events = await turn.on_pause()
+            paused["usage"] = public.usage
+            paused["spent"] = public.spending()
+        if status == "succeeded":
+            if structured and proposal is None:
+                raise ValueError(f"{structured.agent_id} did not return its {structured.result_key}")
+            if run is not None:
+                try:
+                    fragment = provider.result(run)
+                except ValueError:
+                    logger.exception("public execution %s returned an invalid %s", run_id, provider.result_key)
+                    raise err(500, "BknAgent.Execution.ResultInvalid")
+            answer = public.final if public.final is not None else "".join(public.answer)
+            output = json.dumps(
+                {
+                    "answer": answer,
+                    # A structured summary is written here, not by the model.
+                    **({"incomplete_reason": "length"} if public.cut_short and not structured else {}),
+                    "context": turn.context,
+                    **({"interaction_id": public.interaction_id} if public.interaction_id else {}),
+                    "prompt_version": public.prompt_version,
+                    "usage": public.usage or None,
+                    # Built from the source-text blocks this run's tools
+                    # returned, never written by the model.
+                    "citations": public.citations(answer),
+                    **({structured.result_key: proposal} if structured else {}),
+                    **({provider.result_key: fragment} if run is not None else {}),
+                },
+                ensure_ascii=False,
+            )
+    except asyncio.CancelledError:
+        # An explicit cancel can still send its terminal. On disconnect the
+        # transport may refuse it; the persisted state remains authoritative.
+        status, failure = "failed", "cancelled"
+    except TimeoutError:
+        status = "failed"
+        failure = "BknAgent.Chat.Timeout"
+    except (structured.error if structured else _NeverRaised) as exc:
+        status = "failed"
+        failure = structured.failure(exc)
+        logger.warning(
+            "%s rejected run_id=%s failure=%s", structured.result_key, run_id, failure
+        )
+    except HTTPException as exc:
+        status = "failed"
+        failure = (
+            exc.detail.get("code", "BknAgent.Execution.Failed")
+            if isinstance(exc.detail, dict)
+            else "BknAgent.Execution.Failed"
+        )
+    except Exception:
+        logger.exception("public execution %s failed outside the chat loop", run_id)
+        status = "failed"
+        failure = "BknAgent.Execution.Failed"
+    finally:
+        # The tool loop is over. A later stop cannot interrupt the terminal
+        # commit; its response may remain running until GET observes it.
+        _active.pop(run_id, None)
+
+        # A fresh session is required: the stream may have disconnected or
+        # the original session may be in a failed transaction.
+        async def finish():
+            try:
+                try:
+                    if stream is not None:
+                        await stream.aclose()
+                finally:
+                    async with SessionLocal() as cleanup_session:
+                        if status == "paused":
+                            await dao.pause_execution(cleanup_session, run_id, paused)
+                        else:
                             await dao.finish_execution(
                                 cleanup_session, run_id, status, output, failure
                             )
-                finally:
-                    _active.pop(run_id, None)
-                    _thread_claims.discard(thread_id)
+                    if turn.on_stored:
+                        try:
+                            await turn.on_stored(status)
+                        except Exception:
+                            # Bookkeeping; the run's own record is already stored.
+                            logger.exception("public execution %s could not be counted", run_id)
+            finally:
+                _active.pop(run_id, None)
+                _thread_claims.discard(thread_id)
 
-            # Starlette cancels the streaming scope on disconnect. Shield the
-            # DB commit in this same task/context, without detached cleanup jobs.
-            with anyio.CancelScope(shield=True):
-                await finish()
-        if status == "succeeded":
-            if structured:
-                yield public.event(structured.result_key, {"content": proposal})
-            yield public.event(
-                "usage",
-                {"available": bool(public.usage), "usage": public.usage or None},
-            )
-            yield public.event("result", {"content": json.loads(output)})
+        # Starlette cancels the streaming scope on disconnect. Shield the
+        # DB commit in this same task/context, without detached cleanup jobs.
+        with anyio.CancelScope(shield=True):
+            await finish()
+    if status == "succeeded":
+        if structured:
+            yield public.event(structured.result_key, {"content": proposal})
         yield public.event(
-            "terminal",
-            {
-                "status": "succeeded"
-                if status == "succeeded"
-                else "cancelled"
-                if failure == "cancelled"
-                else "failed",
-                **(
-                    {"error": _failure(failure, upstream)}
-                    if failure and failure != "cancelled"
-                    else {}
-                ),
-            },
+            "usage",
+            {"available": bool(public.usage), "usage": public.usage or None},
         )
+        yield public.event("result", {"content": json.loads(output)})
+    for event in pause_events:
+        yield event
+    yield public.event(
+        "terminal",
+        {
+            "status": status
+            if status in ("succeeded", "paused")
+            else "cancelled"
+            if failure == "cancelled"
+            else "failed",
+            **(
+                {"error": failure_of(failure)}
+                if failure and failure != "cancelled"
+                else {}
+            ),
+        },
+    )
 
-    return _response(events())
+
+# Kept so that a task nobody awaits is not collected.
+_driven: set[asyncio.Task] = set()
+
+
+def detached(events):
+    """The events of a run that is driven in a task of its own: a reader that leaves does not end it."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def drive():
+        try:
+            async for event in events:
+                queue.put_nowait(event)
+        except Exception:
+            logger.exception("a detached run broke off")
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(drive())
+    _driven.add(task)
+    task.add_done_callback(_driven.discard)
+
+    async def read():
+        while (event := await queue.get()) is not None:
+            yield event
+
+    return read()
+
+
+async def shutdown() -> None:
+    """End the detached runs as cancelled."""
+    for task in _driven:
+        # Only one still in its turn: what stores the outcome is not interrupted.
+        if task in _active.values() and not task.cancelling():
+            task.cancel()
+    await asyncio.gather(*_driven, return_exceptions=True)
 
 
 def _provider_context(req: ExecutionRequest, provider):
@@ -675,8 +786,9 @@ class _HeartbeatResponse(StreamingResponse):
     """An event stream that writes an SSE comment line whenever it has been quiet for
     `config.SSE_HEARTBEAT_S`. A model thinking or a tool running can send nothing for minutes,
     and a proxy closes a connection that stays quiet for its read timeout; a closed connection
-    cancels the run. The events are still read in this task, so a cancel, the run's timeout and a
-    disconnect reach the generator as before; the beat only writes between them."""
+    cancels the run, unless it is `detached`. The events are still read in this task, so a cancel,
+    the run's timeout and a disconnect reach the generator as before; the beat only writes between
+    them."""
 
     async def stream_response(self, send):
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})

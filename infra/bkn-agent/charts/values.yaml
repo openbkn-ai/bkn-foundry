@@ -70,6 +70,41 @@ runtime:
   # Left empty, a what-if answers that the sandbox is unavailable.
   whatifSandboxUrl: ""
   defaultModel: ""
+  # The global assistant reads and starts work through these services' public
+  # routes with the user's own credential.
+  bknBackendBase: "http://bkn-backend-svc:13014/api/bkn-backend/v1"
+  vegaBackendBase: "http://vega-backend-svc:13014/api/vega-backend/v1"
+  # In-app notifications of the assistant's background work, reminders and
+  # messages go to bkn-notify; empty turns them off.
+  notifyUrl: "http://bkn-notify:8080"
+  # Limits of the global assistant.
+  assistant:
+    # The time zone in which its days begin, for daily usage and daily limits.
+    timezone: "Asia/Shanghai"
+    # Tokens one user may use a day, all of the assistant's work together; 0 for no limit.
+    # An administrator can change it and give single users another one in Studio.
+    dailyTokens: 0
+    # Agents it runs in the background: at a time for one user, at a time in all, a user's a
+    # day, in one request, and the tokens of one run.
+    runsPerUser: 3
+    runsTotal: 6
+    runsPerDay: 50
+    runsPerRequest: 5
+    runTokens: 500000
+    # Seconds an answer waits for the Agents it sent out before it leaves them in the background.
+    dispatchWaitS: 45
+    schedulesPerUser: 10
+    # Seconds at least between two runs of one schedule: of an Agent, and of improving a network.
+    subagentMinIntervalS: 3600
+    optimizeMinIntervalS: 86400
+    messagesPerDay: 50
+    # Turn these off only when something is wrong with them: watching events and goals,
+    # and improving networks in the background.
+    eventsEnabled: true
+    optimizerEnabled: true
+    # The model that takes memories out of a conversation; empty for the assistant's own.
+    memoryModel: ""
+    retentionDays: 365
   checkpointerBackend: "mysql"
   # Table creation belongs in migrations/bkn-agent/ (core-data-migrator).
   # For now, enable this flag once on the first startup to create the three
