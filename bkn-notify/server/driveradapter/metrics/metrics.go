@@ -66,7 +66,7 @@ func New(knownSources []string) *Registry {
 	r.define(CleanedRows, "Rows deleted by cleanup by table (notification, key, merge_lock, outbound).", "table")
 	r.define(OutboundSends, "Outbound sends by channel and result (sent, merged, retried, failed, cancelled).", "channel", "result")
 	r.define(OutboundSeconds, "Seconds from publication to message, added up over the sent ones, by channel.", "channel")
-	r.define(OutboundPending, "Outbound sends not ended yet, by channel.", "channel")
+	r.define(OutboundPending, "Outbound sends not ended yet, by channel. Every replica reports the same total: use max, not sum.", "channel")
 	return r
 }
 

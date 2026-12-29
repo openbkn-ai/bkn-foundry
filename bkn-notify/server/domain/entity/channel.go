@@ -36,6 +36,7 @@ const (
 	UnavailableNotConfigured = "not_configured"
 	UnavailableNoAddress     = "no_address"
 	UnavailableNoMapping     = "no_mapping"
+	UnavailableLookupFailed  = "lookup_failed"
 )
 
 // ChannelSetting is one channel as its user sees it. Reason is empty while the

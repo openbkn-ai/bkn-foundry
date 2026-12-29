@@ -45,6 +45,12 @@ func (f *fakeChannel) Send(_ context.Context, _ string, m entity.Message) error 
 	return nil
 }
 
+type brokenDirectory struct{}
+
+func (brokenDirectory) Contacts(context.Context, []string) (map[string]entity.Contact, error) {
+	return nil, errors.New("bkn-safe is down")
+}
+
 type directory map[string]entity.Contact
 
 func (d directory) Contacts(_ context.Context, ids []string) (map[string]entity.Contact, error) {
@@ -306,6 +312,11 @@ func TestChannelSettingsSayWhyUnavailable(t *testing.T) {
 	got, err = svc.ChannelSettings(context.Background(), caller("u1"))
 	if err != nil || !got[0].Available || got[1].Reason != entity.UnavailableNoMapping {
 		t.Fatalf("settings %+v, %v", got, err)
+	}
+	svc.Directory = brokenDirectory{}
+	got, err = svc.SetChannelMode(context.Background(), caller("u1"), entity.ChannelEmail, entity.ModeAll, "")
+	if err != nil || got[0].Mode != entity.ModeAll || got[0].Reason != entity.UnavailableLookupFailed {
+		t.Fatalf("settings without the directory %+v, %v", got, err)
 	}
 }
 

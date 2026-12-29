@@ -80,17 +80,18 @@ func (s *Service) enqueue(ctx context.Context, tx driven.KeyTx, publication enti
 }
 
 // ChannelSettings returns every channel with the caller's mode and whether it
-// can reach them.
+// can reach them. Without the directory the modes can still be read and changed.
 func (s *Service) ChannelSettings(ctx context.Context, caller entity.Caller) ([]entity.ChannelSetting, error) {
 	modes, err := s.Store.ChannelModes(ctx, caller.AccountID)
 	if err != nil {
 		return nil, err
 	}
 	var contact entity.Contact
+	var lookupErr error
 	if len(s.Channels) > 0 {
-		contacts, err := s.Directory.Contacts(ctx, []string{caller.AccountID})
-		if err != nil {
-			return nil, fmt.Errorf("look up contact: %w", err)
+		var contacts map[string]entity.Contact
+		if contacts, lookupErr = s.Directory.Contacts(ctx, []string{caller.AccountID}); lookupErr != nil {
+			slog.WarnContext(ctx, "contact lookup failed", "error", lookupErr)
 		}
 		contact = contacts[caller.AccountID]
 	}
@@ -103,6 +104,8 @@ func (s *Service) ChannelSettings(ctx context.Context, caller entity.Caller) ([]
 		switch channel := s.channel(name); {
 		case channel == nil:
 			setting.Reason = entity.UnavailableNotConfigured
+		case lookupErr != nil:
+			setting.Reason = entity.UnavailableLookupFailed
 		case channel.Address(contact) != "":
 			setting.Available = true
 		case name == entity.ChannelFeishu:
