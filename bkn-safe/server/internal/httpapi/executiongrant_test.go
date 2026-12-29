@@ -87,3 +87,50 @@ func TestExecutionGrantHTTPIssueIntrospectRevoke(t *testing.T) {
 		t.Fatalf("issue without permission status=%d", w.Code)
 	}
 }
+
+func TestStandingGrantHTTPExchangeAndRevoke(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	db.Create(&model.User{ID: "owner", Account: "owner", Name: "Owner", Enabled: true, AccountType: model.AccountTypeOther})
+	p := &networkPermission{allowed: true}
+	r := gin.New()
+	registerExecutionGrants(r, executiongrant.New(db, p))
+	const standing = "/api/safe/in/v1/standing-grants"
+	issue := executiongrant.StandingRequest{ID: "standing-1", DelegatorID: "owner", KnID: "kn-1", AgentID: "studio_smart_qa",
+		PurposeID: "schedule-1", TTLSeconds: 7776000}
+	w := do(t, r, http.MethodPost, standing, issue)
+	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "bex_") {
+		t.Fatalf("issue status=%d body=%s", w.Code, w.Body.String())
+	}
+	issue.ID, issue.TTLSeconds = "standing-2", 7776001
+	if w = do(t, r, http.MethodPost, standing, issue); w.Code != http.StatusBadRequest {
+		t.Fatalf("over 90 days status=%d", w.Code)
+	}
+	exchange := executiongrant.ExchangeRequest{ID: "run-1", ProjectID: "assistant", RunID: "run-1", TTLSeconds: 3600}
+	w = do(t, r, http.MethodPost, standing+"/standing-1/execution-grants", exchange)
+	var issued executiongrant.Issued
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &issued) != nil {
+		t.Fatalf("exchange status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w = do(t, r, http.MethodPost, standing+"/unknown/execution-grants", exchange); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown status=%d", w.Code)
+	}
+	for _, id := range []string{"standing-1", "standing-1", "never-issued"} {
+		if w = do(t, r, http.MethodDelete, standing+"/"+id, nil); w.Code != http.StatusNoContent {
+			t.Fatalf("revoke %s status=%d", id, w.Code)
+		}
+	}
+	exchange.ID, exchange.RunID = "run-2", "run-2"
+	if w = do(t, r, http.MethodPost, standing+"/standing-1/execution-grants", exchange); w.Code != http.StatusForbidden {
+		t.Fatalf("exchange after revoke status=%d", w.Code)
+	}
+	w = do(t, r, http.MethodPost, "/api/safe/v1/execution-grants/introspect", map[string]string{"token": issued.Credential})
+	if w.Body.String() != `{"active":false}` {
+		t.Fatalf("introspect after revoke %s", w.Body.String())
+	}
+}

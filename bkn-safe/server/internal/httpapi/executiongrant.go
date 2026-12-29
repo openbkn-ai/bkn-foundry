@@ -12,12 +12,42 @@ import (
 )
 
 // registerExecutionGrants mounts issue and revoke for the service that runs a
-// background execution, and the introspection its credential is verified with.
+// background execution, the standing grants a schedule exchanges for them, and
+// the introspection a credential is verified with.
 // All are ClusterIP-only and tokenless, like /build-grants and the AppKey
 // introspection: never route them through the gateway.
 func registerExecutionGrants(r *gin.Engine, service *executiongrant.Service) {
-	group := r.Group("/api/safe/in/v1/execution-grants")
-	group.Use(func(c *gin.Context) { c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10); c.Next() })
+	limit := func(c *gin.Context) { c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10); c.Next() }
+	group := r.Group("/api/safe/in/v1/execution-grants", limit)
+	standing := r.Group("/api/safe/in/v1/standing-grants", limit)
+	standing.POST("", func(c *gin.Context) {
+		var req executiongrant.StandingRequest
+		if !bind(c, &req) {
+			return
+		}
+		issued, err := service.IssueStanding(c.Request.Context(), req)
+		if writeExecutionGrantError(c, err) {
+			return
+		}
+		c.JSON(http.StatusCreated, issued)
+	})
+	standing.POST("/:id/execution-grants", func(c *gin.Context) {
+		var req executiongrant.ExchangeRequest
+		if !bind(c, &req) {
+			return
+		}
+		issued, err := service.Exchange(c.Request.Context(), c.Param("id"), req)
+		if writeExecutionGrantError(c, err) {
+			return
+		}
+		c.JSON(http.StatusCreated, issued)
+	})
+	standing.DELETE("/:id", func(c *gin.Context) {
+		if writeExecutionGrantError(c, service.RevokeStanding(c.Request.Context(), c.Param("id"))) {
+			return
+		}
+		c.Status(http.StatusNoContent)
+	})
 	group.POST("", func(c *gin.Context) {
 		var req executiongrant.IssueRequest
 		if !bind(c, &req) {
@@ -82,6 +112,8 @@ func writeExecutionGrantError(c *gin.Context, err error) bool {
 		status = http.StatusForbidden
 	case errors.Is(err, executiongrant.ErrConflict):
 		status = http.StatusConflict
+	case errors.Is(err, executiongrant.ErrNotFound):
+		status = http.StatusNotFound
 	}
 	// Never echo the request, the credential or a dependency's answer.
 	replyPublicError(c, status)

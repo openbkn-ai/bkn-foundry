@@ -20,6 +20,24 @@ type ExecutionGrant struct {
 	SecretHash  string    `gorm:"size:64"`
 	ExpiresAt   time.Time `gorm:"index"`
 	Status      string    `gorm:"size:16;not null;index"`
+	// StandingGrantID is the standing grant this credential was made from, if
+	// any; the credential ends when that grant is revoked.
+	StandingGrantID string `gorm:"size:64"`
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// StandingGrant records that a person, while signed in, allowed later runs of
+// one Agent on one knowledge network. It holds no secret and calls nothing: it
+// is only exchanged for execution grants. A revoked one stays as a tombstone.
+type StandingGrant struct {
+	ID          string `gorm:"primaryKey;size:64"`
+	DelegatorID string `gorm:"size:64"`
+	KnID        string `gorm:"size:128"`
+	AgentID     string `gorm:"size:128"`
+	PurposeID   string `gorm:"size:128"`
+	ExpiresAt   time.Time
+	Status      string `gorm:"size:16;not null"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
