@@ -6,6 +6,7 @@
 3. 生命周期工具不暴露给模型
 """
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.tools import StructuredTool
@@ -372,7 +373,7 @@ def test_setup_failure_still_finishes_interaction(monkeypatch):
         model = ""
 
     with pytest.raises(RuntimeError):
-        asyncio.run(graph.stream_chat(None, _Agent(), _Req(), "acct", "user"))
+        asyncio.run(graph.stream_chat(AsyncMock(), _Agent(), _Req(), "acct", "user"))
 
     assert closed, "setup 失败后必须调 close_session，否则交互永久 active"
     assert closed[0][1]["outcome"] == "failed"
@@ -677,7 +678,7 @@ def test_task_and_chat_propagate_session_owner_to_real_evidence(monkeypatch, mod
                 monkeypatch.setattr(graph, "load_tools", no_tools)
                 monkeypatch.setattr(graph, "build_chat_model", lambda *_a, **_k: object())
                 req = SimpleNamespace(thread_id="thread_owner",message="input",skills=[],prompt_override=None,prompt_vars={},response_format=None)
-                stream = await graph.stream_chat(None, agent, req, "acct", "user")
+                stream = await graph.stream_chat(AsyncMock(), agent, req, "acct", "user")
                 assert "event: meta" in await anext(stream)
                 await stream.aclose()
                 assert "thread_owner" not in graph._busy_threads

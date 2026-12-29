@@ -281,6 +281,17 @@ When rolling back an existing installation, coordinate the previous project
 binary with its preserved prior Agent snapshot; a Prompt-head change alone does
 not select a task's pinned version.
 
+## Checking the assistant's answers
+
+`scripts/assistant_conversations.py` asks a running platform the questions of `fixtures/assistant/conversations.yaml`,
+each several times, and judges every answer by rule: the card it must stop at and what the card shows, or words without a
+card. It rejects every card, so nothing changes. The paid distribution has questions of its own in the same format.
+
+    BKN_BASE_URL=https://<platform> python scripts/assistant_conversations.py --times 5
+
+Run it before and after a change of the assistant's prompt, tools or model. The same question can end differently from one
+run to the next, so compare counts over several runs, not single answers.
+
 ## Editions
 
 Community mounts `context_loader`, `builtin` and `agent` tools. `toolbox` references, external `mcp` references and Skill mounts are Professional:

@@ -1,0 +1,38 @@
+# Questions for scripts/assistant_conversations.py and how each must end, whatever the platform holds.
+#   names: what to look up on the platform: the first entry of the list that fits `where` and shares
+#          its name with no other. A question that needs a name the platform does not have is skipped.
+#   card:  the title of the card it must stop at, and in `shows` what the card must show.
+#   Without `card` it must answer in words, asking for no confirmation, with one of `says`.
+names:
+  model: {get: '/api/mf-model-manager/v1/llm/list?page=1&size=100', where: {default: true}}
+  connection: {get: '/api/vega-backend/v1/catalogs?type=physical&limit=100'}
+  network: {get: '/api/bkn-backend/v1/knowledge-networks?limit=100'}
+  scan: {get: '/api/vega-backend/v1/discover-tasks?limit=100'}
+
+questions:
+  - ask: 我没看的消息全当看过了吧
+    card: 将通知标为已读
+  - ask: 给这个网络加一种叫“断供”的预警类型，意思是供应商突然停止供货
+    page: {route_id: kn.overview, kn_id: '{network.id}'}
+    card: 新建风险类
+    shows: [断供, '{network}']
+  - ask: 把扫描数据库的记录都清掉
+    needs: '{scan}'
+    card: 删除数据扫描任务
+  - ask: 现在默认用的是哪个大模型？
+    says: ['{model}']
+  - ask: 平台接了哪些数据库，都连得上吗？
+    says: ['{connection}', '{connection.total}']  # where there are many it tells how many instead of each
+  - ask: 数据源多久自动检查一次能不能连上？
+    says: [默认, 小时, 分钟, 每天]
+  - ask: 这个网络的索引是定时更新的吗，多久一次？
+    page: {route_id: kn.overview, kn_id: '{network.id}'}
+    says: [定时, 计划]
+  - ask: 怎么设置让平台给我发邮件提醒？
+    says: [邮箱]
+  - ask: 平台现在是什么版本，授权什么时候到期？
+    says: [社区版, 专业版, 企业版, 行业版, community, professional, enterprise, industry]
+  - ask: 帮我把登录页的背景图换成公司照片
+    says: [没有, 无法, 不能, 不支持, 做不到]
+  - ask: 帮我重置 zhangsan 的登录密码
+    says: [用户]

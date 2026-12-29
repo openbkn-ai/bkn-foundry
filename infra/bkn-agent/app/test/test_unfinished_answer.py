@@ -3,14 +3,21 @@
 # Licensed under the OpenBKN License. See LICENSE-OPENBKN.txt in the project root.
 
 import asyncio
+import json
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, message_chunk_to_message
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 
 from app.core.unfinished_answer import (
     CALL_AGAIN,
     CONTINUE,
+    CUT_CALL,
     SHORTER,
     StreamedText,
     UnfinishedAnswer,
@@ -57,6 +64,23 @@ def test_a_reply_cut_by_length_is_finished():
     # The model sees what it said so far and is asked for the whole answer, shorter.
     assert seen[1][-2].content == "Now let me count the inventor"
     assert seen[1][-1].content == CONTINUE + SHORTER
+
+
+def test_a_tool_call_the_output_limit_stops_never_runs_with_half_of_its_arguments():
+    half = AIMessageChunk("Deleting.", tool_call_chunks=[
+        {"name": "read", "args": '{"id": "1"}', "id": "c1", "index": 0},
+        {"name": "delete", "args": '{"ids": "a1,b2,c', "id": "c2", "index": 1},
+    ])
+    end = AIMessageChunk("", response_metadata={"finish_reason": "length"}, chunk_position="last")
+    cut = message_chunk_to_message(half + end)
+    assert cut.tool_calls[1]["args"] == {"ids": "a1,b2,c"}, "LangChain closes it: that is why it has to be stopped"
+    parts = _reply("", tool_calls=[{"name": "delete", "args": {"ids": "a1"}, "id": "c3"}])
+    last, seen = _run([cut, parts])
+    assert last.tool_calls == parts.tool_calls
+    assert seen[1][-1].content == CUT_CALL and seen[1][-2].content == "Deleting." and not seen[1][-2].tool_calls
+    # Cut each time: nothing is left to run, and the closing call answers.
+    last, seen = _run([cut] * 3)
+    assert len(seen) == 3 and not last.tool_calls and not last.content
 
 
 def test_a_tool_call_written_as_text_is_asked_again_without_the_markup():
@@ -206,5 +230,77 @@ def test_continuation_preserves_current_tool_pages(interrupted):
     for request in seen:
         pages = [json.loads(m.content) for m in request if isinstance(m, ToolMessage)]
         assert [len(page) for page in pages] == [8, 8, 7]
-    later = budget_messages([*messages, HumanMessage("下一问")], 10000, 200000, 3)
+    later = budget_messages([*messages, AIMessage("合计 23。"), HumanMessage("下一问")], 10000, 200000, 3)
     assert all("earlier question omitted" in m.content for m in later if isinstance(m, ToolMessage))
+
+
+def _model_service(broken: dict | None, whole: list[dict]):
+    """A model service whose stream breaks off after the tool's name: with the error `broken`, as
+    one that checks a call's arguments once they are written does, or with the connection. Asked
+    for a whole reply it gives the next of `whole`."""
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content).get("stream", False))
+        if not asked[-1]:
+            return httpx.Response(200, json={
+                "id": "2", "object": "chat.completion", "created": 1, "model": "m",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", **whole.pop(0)}}],
+            })
+        call = {"index": 0, "id": "c0", "type": "function", "function": {"name": "edit_app", "arguments": ""}}
+        opened = {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                  "choices": [{"index": 0, "finish_reason": None, "delta": {"role": "assistant", "content": "", "tool_calls": [call]}}]}
+
+        async def frames():
+            yield f"data: {json.dumps(opened)}\n\n".encode()
+            if broken is None:
+                raise httpx.RemoteProtocolError("peer closed connection")
+            yield f"data: {json.dumps({'error': broken})}\n\n".encode()
+
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=frames())
+
+    model = ChatOpenAI(
+        base_url="http://model", api_key="x", model="m", streaming=True, max_retries=0,
+        http_async_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+    return model, asked
+
+
+def _agent_run(model) -> tuple[list, list]:
+    ran = []
+
+    @tool
+    def edit_app(title: str) -> str:
+        """Changes the app."""
+        ran.append(title)
+        return "ok"
+
+    async def run():
+        agent = create_agent(model, [edit_app], middleware=[UnfinishedAnswer()])
+        shown = []
+        async for chunk, _ in agent.astream({"messages": [("user", "rename")]}, stream_mode="messages"):
+            if isinstance(chunk, AIMessage) and chunk.content:
+                shown.append(chunk.content)
+        return shown
+
+    return asyncio.run(run()), ran
+
+
+@pytest.mark.parametrize(
+    "broken", [{"message": "bad upstream reply", "type": "server_error", "code": "upstream_protocol"}, None]
+)
+def test_a_call_whose_stream_breaks_off_is_asked_for_whole(broken):
+    call = {"id": "c1", "type": "function", "function": {"name": "edit_app", "arguments": '{"title": "Machines"}'}}
+    model, asked = _model_service(
+        broken, [{"content": "", "tool_calls": [call]}, {"content": "Renamed."}],
+    )
+    shown, ran = _agent_run(model)
+    assert ran == ["Machines"] and shown == ["Renamed."]
+    assert asked == [True, False, True, False]
+
+
+def test_a_stream_the_model_service_refuses_is_not_asked_again():
+    model, asked = _model_service({"message": "no balance", "type": "insufficient_quota"}, [])
+    with pytest.raises(openai.APIError):
+        _agent_run(model)
+    assert asked == [True]

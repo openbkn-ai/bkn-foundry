@@ -12,7 +12,7 @@ default_rendered="$(helm template bkn-agent "${chart_dir}")"
 no_admin_rendered="$(helm template bkn-agent "${chart_dir}" \
     --set publicIngress.adminAgentsEnabled=false)"
 
-expected_paths=$'/api/bkn-agent/v1/metric-design/executions\n/api/bkn-agent/v1/executions\n/api/bkn-agent/v1/me/agents\n/api/bkn-agent/v1/whatif\n/api/bkn-agent/v1/networks'
+expected_paths=$'/api/bkn-agent/v1/metric-design/executions\n/api/bkn-agent/v1/business-knowledge/executions\n/api/bkn-agent/v1/handling-inputs/executions\n/api/bkn-agent/v1/app-builder/executions\n/api/bkn-agent/v1/executions\n/api/bkn-agent/v1/me/agents\n/api/bkn-agent/v1/me/assistant\n/api/bkn-agent/v1/whatif\n/api/bkn-agent/v1/networks'
 admin_path='/api/bkn-agent/v1/admin/agents'
 
 rendered_paths() {

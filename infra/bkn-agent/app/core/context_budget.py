@@ -25,7 +25,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.core.turn_messages import is_user_message
+from app.core.turn_messages import is_instruction, is_user_message
 from app.core.unfinished_answer import UnfinishedAnswer
 from app.models import AgentLimits
 
@@ -173,7 +173,10 @@ def budget_messages(
     result and several small ones stay visible together, but beyond the latest
     one no result is kept past QUESTION_RESULT_CHARS in total, so fewer than keep
     may remain. A dropped result says whether the model ever saw it: it did only
-    if the result was kept in the first request after it arrived. Earlier
+    if the result was kept in the first request after it arrived. Results an
+    earlier question ended on without a reply (it was stopped, or waited for the
+    user, who asked something else) count with the current one: no answer
+    summarizes them, and they may say that a step was or was not run. Earlier
     questions keep their answers; their raw tool results would only grow every
     later turn's input, so they become placeholders.
     """
@@ -181,6 +184,7 @@ def budget_messages(
         (i for i, m in enumerate(messages) if is_user_message(m)),
         default=-1,
     )
+    current = max((i for i, m in enumerate(messages[: max(current, 0)]) if isinstance(m, AIMessage)), default=current)
     calls = {
         call["id"]: call
         for m in messages
@@ -322,7 +326,11 @@ class TurnSummarization(SummarizationMiddleware):
         questions = [i for i, m in enumerate(messages) if is_user_message(m)]
         if not questions:
             return 0
-        cutoff = min(cutoff, questions[-1])
+        # What is said right before a question belongs to it: the page, the day, attached files.
+        start = questions[-1]
+        while start and is_instruction(messages[start - 1]):
+            start -= 1
+        cutoff = min(cutoff, start)
         # Only an earlier summary before the question: nothing new to fold in.
         earlier = messages[:cutoff]
         if all(m.additional_kwargs.get("lc_source") == "summarization" for m in earlier):
@@ -339,18 +347,37 @@ class TurnSummarization(SummarizationMiddleware):
         return super()._trim_messages_for_summary(stubbed)
 
 
-def context_middleware(limits: AgentLimits, summary_model) -> list[AgentMiddleware]:
-    """Middleware for one public execution, from the merged limits."""
+class ToolResultCap(ToolResultBudget):
+    """Cap each result and nothing else: a result is sent the same in every later request."""
+
+    def _request(self, request):
+        return request.override(
+            messages=[
+                cap_tool_message(m, self.data_chars, self.schema_chars) if isinstance(m, ToolMessage) else m
+                for m in request.messages
+            ]
+        )
+
+
+def context_middleware(
+    limits: AgentLimits, summary_model, append_only_after: int | None = None
+) -> list[AgentMiddleware]:
+    """Middleware for one public execution, from the merged limits.
+
+    With append_only_after, earlier results are not replaced (see PublicChat) and the
+    summary starts at that many tokens.
+    """
+    summarize_after = append_only_after or limits.summarize_after_tokens
     return [
         TurnSummarization(
             summary_model,
-            trigger=("tokens", limits.summarize_after_tokens),
+            trigger=("tokens", summarize_after),
             keep=("messages", 20),
-            trim_tokens_to_summarize=limits.summarize_after_tokens,
+            trim_tokens_to_summarize=summarize_after,
         ),
         RepeatedReadCache(),
         UnfinishedAnswer(),
-        ToolResultBudget(
+        (ToolResultCap if append_only_after else ToolResultBudget)(
             limits.data_result_chars,
             limits.schema_result_chars,
             limits.keep_tool_results,

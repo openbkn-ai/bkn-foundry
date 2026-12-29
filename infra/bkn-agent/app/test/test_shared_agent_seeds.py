@@ -11,9 +11,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.assistant import tools as assistant_tools
 from app.models import AgentLimits, AgentSpec, PromptSpec
 from app.public_auth import BUILTIN_AGENT_IDS, CORE_BUILTIN_AGENT_IDS, EDITION_RESERVED_AGENT_IDS
 
+# The seeded assistant mounts it; the app registers it with the assistant's routes.
+assistant_tools.register()
 ROOT = Path(__file__).resolve().parents[4]
 MIGRATIONS = ROOT / "migrations/bkn-agent/mariadb"
 STUDIO = MIGRATIONS / "0.2.1/01-seed-studio-smart-qa.sql"
@@ -88,6 +91,8 @@ SMART_QA_V8 = MIGRATIONS / "0.3.0/08-studio-smart-qa-cite-block-ids-v8.sql"
 SMART_QA_V9 = MIGRATIONS / "0.3.0/09-studio-smart-qa-all-spellings-v9.sql"
 # Studio smart Q&A v10: the standard name is a spelling too, a shared abbreviation is checked against the other term, and a count after dropping comes from the query.
 SMART_QA_V10 = MIGRATIONS / "0.3.0/10-studio-smart-qa-shared-spellings-v10.sql"
+# The global assistant: its tables and its Agent.
+GLOBAL_ASSISTANT = MIGRATIONS / "0.3.1/01-global-assistant.sql"
 # The official v6 bodies, which a fresh install no longer seeds.
 SMART_QA_V6_BODIES = {
     language: (Path(__file__).parents[1] / "testdata" / f"studio_smart_qa_v6_{language}.txt").read_text(encoding="utf-8").rstrip("\n")
@@ -392,6 +397,7 @@ def test_fresh_install_and_upgrade_have_identical_defaults_and_preserve_upgrade_
         apply(upgraded, SMART_QA_V8)
         apply(upgraded, SMART_QA_V9)
         apply(upgraded, SMART_QA_V10)
+        apply(upgraded, GLOBAL_ASSISTANT)
         # Fresh installs initialize current defaults directly; upgrades retain
         # historical Prompt/Agent versions while resolving the same defaults.
         # An upgrade keeps the Agents an edition now seeds; the core compares without them.
@@ -519,6 +525,27 @@ def test_name_collision_does_not_change_existing_agent():
         assert db.execute("SELECT COUNT(*) FROM t_agent").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("path", [GLOBAL_ASSISTANT, MIGRATIONS / "0.3.1/init.sql"])
+def test_the_assistant_takes_a_free_name_and_its_tables_a_character_set(path):
+    with database() as db:
+        db.executemany(
+            "INSERT INTO t_agent(f_agent_id,f_name) VALUES(?,?)", [("mine-1", "全局助手"), ("mine-2", "助手子Agent")]
+        )
+        if path == GLOBAL_ASSISTANT:  # An upgraded database has these columns already.
+            for column in ("f_source_language", "f_localized_content"):
+                db.execute(f"ALTER TABLE t_agent_prompt_version ADD COLUMN {column} TEXT")
+        apply(db, path)
+        apply(db, path)
+        names = dict(db.execute("SELECT f_agent_id, f_name FROM t_agent"))
+        assert (names["mine-1"], names["mine-2"]) == ("全局助手", "助手子Agent")
+        assert names["global_assistant"] == "全局助手 (global_assistant)"
+        assert names["assistant_worker"] == "助手子Agent (assistant_worker)"
+        versioned = {row[0] for row in db.execute("SELECT f_agent_id FROM t_agent_version")}
+        assert {"global_assistant", "assistant_worker"} <= versioned
+    tables = [each for each in statements(path) if each.lower().startswith("create table")]
+    assert tables and all("charset = utf8mb4" in each.lower() for each in tables)
+
+
 def test_sql_defaults_match_the_previous_agent_and_prompt_definitions():
     expected = {
         # Frozen from the former JSON definitions after normal AgentSpec/PromptSpec validation.
@@ -574,7 +601,7 @@ print(json.dumps([selector.find_init_sql('bkn-agent'),selector.select_upgrade_sc
 
 def test_shared_migrator_selects_new_snapshot_and_all_upgrade_deltas():
     fresh, upgrade = selected_migrations("0.2.0")
-    assert fresh == [str(MIGRATIONS / "0.3.0/init.sql"), "0.3.0"]
+    assert fresh == [str(MIGRATIONS / "0.3.1/init.sql"), "0.3.1"]
     assert upgrade == [
         [
             [
@@ -624,8 +651,9 @@ def test_shared_migrator_selects_new_snapshot_and_all_upgrade_deltas():
             ],
             ["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]],
             ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]],
+            ["0.3.1", [str(GLOBAL_ASSISTANT)]],
         ],
-        "0.3.0",
+        "0.3.1",
         True,
     ]
 
@@ -762,7 +790,8 @@ def test_030_snapshot_is_the_022_one_with_the_task_progress_column_without_the_a
         old.execute("UPDATE t_agent_prompt SET f_current_version=10 WHERE f_prompt_id='studio_smart_qa_prompt' AND f_current_version=2")
         old.execute("UPDATE t_agent_version SET f_prompt_version=10 WHERE f_agent_id='studio_smart_qa' AND f_prompt_version=2")
         assert snapshot(fresh) == [core_rows(rows) for rows in snapshot(old)]
-        assert {row[0] for row in snapshot(fresh)[0]} == set(CORE_BUILTIN_AGENT_IDS)
+        # The global assistant comes with 0.3.1.
+        assert {row[0] for row in snapshot(fresh)[0]} == set(CORE_BUILTIN_AGENT_IDS) - {"global_assistant", "assistant_worker"}
 
 
 def test_fresh_snapshot_is_the_021_one_without_the_agents_an_edition_seeds():
@@ -1009,7 +1038,7 @@ def test_real_migrator_selected_cross_version_chain_preserves_semantic_agents(re
             )
         ]
         _, upgrade = selected_migrations(schema_version)
-        assert upgrade[1] == "0.3.0"
+        assert upgrade[1] == "0.3.1"
         for _, paths in upgrade[0]:
             for path in paths:
                 apply(db, Path(path))
@@ -1630,17 +1659,22 @@ def test_semantic_upgrade_versions_serialize_through_settings_api(monkeypatch):
 
 def test_installed_021_selects_only_the_022_and_030_deltas():
     _, upgrade = selected_migrations("0.2.1")
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]]], "0.3.0", True]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]], ["0.3.1", [str(GLOBAL_ASSISTANT)]]], "0.3.1", True]
 
 
 def test_installed_022_selects_only_the_030_deltas():
     _, upgrade = selected_migrations("0.2.2")
-    assert upgrade == [[["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]]], "0.3.0", True]
+    assert upgrade == [[["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]], ["0.3.1", [str(GLOBAL_ASSISTANT)]]], "0.3.1", True]
 
 
-def test_installed_030_selects_nothing_more():
-    _, repeated = selected_migrations("0.3.0")
-    assert repeated == [[], "0.3.0", False]
+def test_installed_030_selects_only_the_global_assistant():
+    _, upgrade = selected_migrations("0.3.0")
+    assert upgrade == [[["0.3.1", [str(GLOBAL_ASSISTANT)]]], "0.3.1", True]
+
+
+def test_installed_031_selects_nothing_more():
+    _, repeated = selected_migrations("0.3.1")
+    assert repeated == [[], "0.3.1", False]
 
 
 def v4_semantic_prompt():
@@ -4744,8 +4778,8 @@ def test_smart_qa_english_values_v6_does_not_take_over_an_operator_version():
 
 def test_eval_assistant_delta_preserves_existing_defaults():
     fresh, upgrade = selected_migrations("0.2.1")
-    assert fresh == [str(MIGRATIONS / "0.3.0/init.sql"), "0.3.0"]
-    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]]], "0.3.0", True]
+    assert fresh == [str(MIGRATIONS / "0.3.1/init.sql"), "0.3.1"]
+    assert upgrade == [[["0.2.2", [str(GRAPH_EXPLORER_V2), str(ANALYSIS_WRITER), str(EVAL_ASSISTANT), str(SEMANTIC_DROP_API_NAME), str(GRAPH_EXPLORER_V2_CRLF), str(SMART_QA_V2)]], ["0.3.0", [str(TASK_PROGRESS), str(SMART_QA_V3), str(CYPHER_GENERATION_V2), str(SMART_QA_V4), str(SMART_QA_V5), str(SMART_QA_V6), str(SMART_QA_V7), str(SMART_QA_V8), str(SMART_QA_V9), str(SMART_QA_V10)]], ["0.3.1", [str(GLOBAL_ASSISTANT)]]], "0.3.1", True]
     with database() as db:
         apply(db, MIGRATIONS / "0.2.1/init.sql")
         assert db.execute("SELECT COUNT(*) FROM t_agent WHERE f_agent_id='eval_assistant'").fetchone()[0] == 0

@@ -384,6 +384,108 @@ error_messages = {
         "detail": "这个对话的历史记录过大，已无法读取。请新建对话后再提问。",
         "solution": "新建对话后重新提问；把问题拆小可以减少一轮查询的数据量。",
     },
+    "BknAgent.Assistant.TaskNotCancellable": {
+        "code": "BknAgent.Assistant.TaskNotCancellable",
+        "description": "该任务无法取消。",
+        "detail": "任务已结束，或执行它的服务不支持停止。",
+        "solution": "打开任务查看当前状态。",
+    },
+    "BknAgent.Assistant.TaskNotUndoable": {
+        "code": "BknAgent.Assistant.TaskNotUndoable",
+        "description": "无法撤销。",
+        "detail_template": "已超过可撤销的时间，或该操作已不能撤回。{reason}",
+        "solution": "请到对应页面处理。",
+    },
+    "BknAgent.Assistant.TaskStateChanged": {
+        "code": "BknAgent.Assistant.TaskStateChanged",
+        "description": "任务现在的状态不能这样做",
+        "detail_template": "{reason}",
+        "solution": "请刷新任务，查看当前状态。",
+    },
+    "BknAgent.Assistant.TaskCallFailed": {
+        "code": "BknAgent.Assistant.TaskCallFailed",
+        "description": "执行方没有完成该操作。",
+        "detail_template": "{reason}",
+        "solution": "请稍后再试。",
+    },
+    "BknAgent.Assistant.UserOnly": {
+        "code": "BknAgent.Assistant.UserOnly",
+        "description": "助手只对登录用户开放",
+        "detail": "应用账号不能使用助手。",
+        "solution": "请登录后使用，或使用自己的 AppKey。",
+    },
+    "BknAgent.Assistant.LevelNotAllowed": {
+        "code": "BknAgent.Assistant.LevelNotAllowed",
+        "description": "该操作不能设为直接执行",
+        "detail_template": "操作 {tool} 始终需要先确认，或不存在。",
+        "solution": "请从设置返回的 can_be_unasked 中选择。",
+    },
+    "BknAgent.Assistant.DailyLimit": {
+        "code": "BknAgent.Assistant.DailyLimit",
+        "description": "助手今天的 token 额度已用完",
+        "detail_template": "每个用户每天可用 {limit} token，今天的已用完。",
+        "solution": "请明天再试，或请管理员提高额度。",
+    },
+    "BknAgent.Assistant.RunsLimit": {
+        "code": "BknAgent.Assistant.RunsLimit",
+        "description": "今天的后台运行次数已用完",
+        "detail_template": "每个用户每天可用 {limit} 次后台运行，今天的已用完。",
+        "solution": "请明天再试，或请管理员提高上限。",
+    },
+    "BknAgent.Assistant.UsageRange": {
+        "code": "BknAgent.Assistant.UsageRange",
+        "description": "用量的时间范围无效",
+        "detail": "开始日期不能晚于结束日期，范围最多 400 天。",
+        "solution": "请换一个时间范围。",
+    },
+    "BknAgent.Assistant.ScheduleRejected": {
+        "code": "BknAgent.Assistant.ScheduleRejected",
+        "description": "定时任务不能这样操作。",
+        "detail_template": "{reason}",
+        "solution": "请查看定时任务后重试。",
+    },
+    "BknAgent.Approval.Expired": {
+        "code": "BknAgent.Approval.Expired",
+        "description": "这次确认已失效",
+        "detail": "确认已超时，或对话已经继续。没有执行任何操作。",
+        "solution": "请重新告诉助手要做什么。",
+    },
+    "BknAgent.Approval.Decided": {
+        "code": "BknAgent.Approval.Decided",
+        "description": "已经决定过了",
+        "detail": "这次确认已经做过决定，每次确认只能决定一次。",
+        "solution": "请打开对话查看结果。",
+    },
+    "BknAgent.Approval.Invalid": {
+        "code": "BknAgent.Approval.Invalid",
+        "description": "决定的内容无效",
+        "detail": "卡片上的每一项都需要一个决定，并且只能修改标明可改的参数。",
+        "solution": "请刷新卡片后重新决定。",
+    },
+    "BknAgent.Memory.Length": {
+        "code": "BknAgent.Memory.Length",
+        "description": "记忆为空或过长",
+        "detail_template": "每条记忆为 1 到 {limit} 个字符。",
+        "solution": "请缩短为一句话。",
+    },
+    "BknAgent.Memory.Sensitive": {
+        "code": "BknAgent.Memory.Sensitive",
+        "description": "这项内容不能记住",
+        "detail": "内容像是密钥、密码、证件号或手机号，这类内容不会保存。",
+        "solution": "请去掉这部分内容。",
+    },
+    "BknAgent.Memory.Scope": {
+        "code": "BknAgent.Memory.Scope",
+        "description": "记忆的范围无效",
+        "detail": "知识网络或项目范围需要对应的 id，全局范围不带 id。",
+        "solution": "请修正范围后重试。",
+    },
+    "BknAgent.Memory.Full": {
+        "code": "BknAgent.Memory.Full",
+        "description": "记忆数量已达上限",
+        "detail_template": "明确要求记住的内容最多保留 {limit} 条。",
+        "solution": "请先删除不再需要的记忆。",
+    },
 }
 
 # Resource labels used by the shared not_found() envelope.
@@ -395,4 +497,14 @@ resource_names = {
     "thread": "thread",
     "agent_default_prompt": "agent 默认提示词",
     "prompt_override": "覆写",
+    "memory": "记忆",
+    "approval": "确认",
+    "message": "消息",
+    "feedback": "标记",
+    "schedule": "定时任务",
 }
+
+# How a secret is named and given in a sentence, for app.core.sensitive: parts of its pattern.
+secret_words = "密码|口令|密钥|令牌"
+secret_is = "是|为|："
+clause_ends = "，。；"

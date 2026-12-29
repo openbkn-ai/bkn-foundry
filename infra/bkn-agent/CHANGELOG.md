@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The global assistant (#3816), under `/api/bkn-agent/v1/me/assistant`: conversations beside any Studio page, steps that change something held back until the user confirms them, background tasks, sub-agents, schedules, messages between users, history, memory, usage and quotas. Runs wait for the user or for outside work in a checkpoint and survive a restart. The platform's APIs are called with the user's own rights through a catalogue built from the OpenAPI documents (`scripts/build_api_catalog.py`); publishing, permissions and credentials are left to the user. The paid distribution registers its task adapters, notification kinds, sub-agents and optimizer tools through `app.assistant.registry`. Schedules need bkn-safe with standing grants, and reminders outside the platform need bkn-notify with channels. `0.3.1/01-global-assistant.sql` adds the tables and the Agent.
+
 ### Fixed
 
 - A public execution whose answer the output limit still cuts short after the retries says so: `result.content.incomplete_reason` is `length`. The execution still ends `succeeded` with the text it has, and used to look like a complete answer. The closing call, which is not asked again, is covered too. The field is absent from a complete answer.

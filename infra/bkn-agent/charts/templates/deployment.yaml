@@ -88,6 +88,46 @@ spec:
               value: {{ .Values.runtime.whatifSandboxUrl | quote }}
             - name: BKN_AGENT_DEFAULT_MODEL
               value: {{ .Values.runtime.defaultModel | quote }}
+            - name: BKN_BACKEND_BASE
+              value: {{ .Values.runtime.bknBackendBase | quote }}
+            - name: VEGA_BACKEND_BASE
+              value: {{ .Values.runtime.vegaBackendBase | quote }}
+            - name: BKN_NOTIFY_URL
+              value: {{ .Values.runtime.notifyUrl | quote }}
+            {{- with .Values.runtime.assistant }}
+            - name: BKN_AGENT_ASSISTANT_TIMEZONE
+              value: {{ .timezone | quote }}
+            - name: BKN_AGENT_ASSISTANT_DAILY_TOKENS
+              value: {{ .dailyTokens | int64 | quote }}
+            - name: BKN_AGENT_ASSISTANT_RUNS_PER_USER
+              value: {{ .runsPerUser | quote }}
+            - name: BKN_AGENT_ASSISTANT_RUNS_TOTAL
+              value: {{ .runsTotal | quote }}
+            - name: BKN_AGENT_ASSISTANT_RUNS_PER_DAY
+              value: {{ .runsPerDay | quote }}
+            - name: BKN_AGENT_ASSISTANT_RUNS_PER_REQUEST
+              value: {{ .runsPerRequest | quote }}
+            - name: BKN_AGENT_ASSISTANT_RUN_TOKENS
+              value: {{ .runTokens | int64 | quote }}
+            - name: BKN_AGENT_ASSISTANT_DISPATCH_WAIT_S
+              value: {{ .dispatchWaitS | quote }}
+            - name: BKN_AGENT_ASSISTANT_SCHEDULES_PER_USER
+              value: {{ .schedulesPerUser | quote }}
+            - name: BKN_AGENT_ASSISTANT_SUBAGENT_MIN_INTERVAL_S
+              value: {{ .subagentMinIntervalS | quote }}
+            - name: BKN_AGENT_ASSISTANT_OPTIMIZE_MIN_INTERVAL_S
+              value: {{ .optimizeMinIntervalS | quote }}
+            - name: BKN_AGENT_ASSISTANT_MESSAGES_PER_DAY
+              value: {{ .messagesPerDay | quote }}
+            - name: BKN_AGENT_ASSISTANT_EVENTS_ENABLED
+              value: {{ .eventsEnabled | quote }}
+            - name: BKN_AGENT_ASSISTANT_OPTIMIZER_ENABLED
+              value: {{ .optimizerEnabled | quote }}
+            - name: BKN_AGENT_ASSISTANT_MEMORY_MODEL
+              value: {{ .memoryModel | quote }}
+            - name: BKN_AGENT_ASSISTANT_RETENTION_DAYS
+              value: {{ .retentionDays | quote }}
+            {{- end }}
             - name: CHECKPOINTER_BACKEND
               value: {{ .Values.runtime.checkpointerBackend | quote }}
             - name: CHECKPOINTER_ALLOW_RUNTIME_DDL

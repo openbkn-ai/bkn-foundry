@@ -19,7 +19,7 @@ ContextVar for that request, never off a module global.
 import contextvars
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from pydantic import BaseModel
 
@@ -76,6 +76,9 @@ class Provider:
     # tool-free rewrite, which is checked again; the last call sees the answer
     # the run returns, so result() can report what still disagrees.
     review: Callable[[Run, str, str], str | None] | None = None
+    # How far each tool may act on its own (app.core.autonomy.ToolPolicy), for an
+    # entry point that applies it. A tool without one asks the user first.
+    policies: Mapping[str, Any] = field(default_factory=dict)
 
 
 _providers: dict[str, Provider] = {}

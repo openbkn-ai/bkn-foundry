@@ -376,6 +376,108 @@ error_messages = {
         "detail": "This conversation's history has grown too large to read. Start a new conversation and ask again.",
         "solution": "Start a new conversation and ask again; splitting a question reduces how much one turn reads.",
     },
+    "BknAgent.Assistant.TaskNotCancellable": {
+        "code": "BknAgent.Assistant.TaskNotCancellable",
+        "description": "This task cannot be cancelled.",
+        "detail": "It has ended, or the service running it has no way to stop it.",
+        "solution": "Open the task to see how it stands.",
+    },
+    "BknAgent.Assistant.TaskNotUndoable": {
+        "code": "BknAgent.Assistant.TaskNotUndoable",
+        "description": "This cannot be undone.",
+        "detail_template": "It is too late, or the start can no longer be taken back. {reason}",
+        "solution": "Change it on its own page.",
+    },
+    "BknAgent.Assistant.TaskStateChanged": {
+        "code": "BknAgent.Assistant.TaskStateChanged",
+        "description": "This cannot be done with the task as it is now.",
+        "detail_template": "{reason}",
+        "solution": "Reload the task and look at its current state.",
+    },
+    "BknAgent.Assistant.TaskCallFailed": {
+        "code": "BknAgent.Assistant.TaskCallFailed",
+        "description": "The service could not do this.",
+        "detail_template": "{reason}",
+        "solution": "Try again later.",
+    },
+    "BknAgent.Assistant.UserOnly": {
+        "code": "BknAgent.Assistant.UserOnly",
+        "description": "The assistant serves signed-in users only.",
+        "detail": "An application account cannot use the assistant.",
+        "solution": "Sign in, or use an AppKey of your own.",
+    },
+    "BknAgent.Assistant.LevelNotAllowed": {
+        "code": "BknAgent.Assistant.LevelNotAllowed",
+        "description": "This cannot be done without asking.",
+        "detail_template": "{tool} always asks first, or there is no such tool.",
+        "solution": "Choose from can_be_unasked of the settings.",
+    },
+    "BknAgent.Assistant.DailyLimit": {
+        "code": "BknAgent.Assistant.DailyLimit",
+        "description": "Today's token limit of the assistant is used up.",
+        "detail_template": "The assistant may use {limit} tokens a day for each user; today's are used up.",
+        "solution": "Try again tomorrow, or ask an administrator to raise the limit.",
+    },
+    "BknAgent.Assistant.RunsLimit": {
+        "code": "BknAgent.Assistant.RunsLimit",
+        "description": "Today's background runs are used up.",
+        "detail_template": "Each user has {limit} background runs a day, and today's are used up.",
+        "solution": "Try again tomorrow, or ask an administrator to raise the limit.",
+    },
+    "BknAgent.Assistant.UsageRange": {
+        "code": "BknAgent.Assistant.UsageRange",
+        "description": "The usage period is not valid.",
+        "detail": "The first day must not be after the last, and a period covers at most 400 days.",
+        "solution": "Choose another period.",
+    },
+    "BknAgent.Assistant.ScheduleRejected": {
+        "code": "BknAgent.Assistant.ScheduleRejected",
+        "description": "This cannot be done with the schedule.",
+        "detail_template": "{reason}",
+        "solution": "Check the schedule and try again.",
+    },
+    "BknAgent.Approval.Expired": {
+        "code": "BknAgent.Approval.Expired",
+        "description": "This confirmation no longer holds.",
+        "detail": "It ran out, or the conversation went on without it. Nothing was run.",
+        "solution": "Ask the assistant again.",
+    },
+    "BknAgent.Approval.Decided": {
+        "code": "BknAgent.Approval.Decided",
+        "description": "This was already decided.",
+        "detail": "The confirmation was already decided; a decision is taken once.",
+        "solution": "Open the conversation to see the outcome.",
+    },
+    "BknAgent.Approval.Invalid": {
+        "code": "BknAgent.Approval.Invalid",
+        "description": "The decision is not valid.",
+        "detail": "Every step on the card needs one decision, and only the arguments marked as editable can be changed.",
+        "solution": "Reload the card and decide again.",
+    },
+    "BknAgent.Memory.Length": {
+        "code": "BknAgent.Memory.Length",
+        "description": "The memory is empty or too long.",
+        "detail_template": "A memory takes 1 to {limit} characters.",
+        "solution": "Shorten it to one sentence.",
+    },
+    "BknAgent.Memory.Sensitive": {
+        "code": "BknAgent.Memory.Sensitive",
+        "description": "This cannot be remembered.",
+        "detail": "It looks like a credential, an identity card number or a phone number, which are never stored.",
+        "solution": "Leave that part out.",
+    },
+    "BknAgent.Memory.Scope": {
+        "code": "BknAgent.Memory.Scope",
+        "description": "The scope of the memory is not valid.",
+        "detail": "A network or project scope needs its id, and the global scope takes none.",
+        "solution": "Correct the scope and try again.",
+    },
+    "BknAgent.Memory.Full": {
+        "code": "BknAgent.Memory.Full",
+        "description": "There are too many memories.",
+        "detail_template": "At most {limit} memories you asked for are kept.",
+        "solution": "Delete some that are no longer needed.",
+    },
 }
 
 # Resource labels used by the shared not_found() envelope.
@@ -387,4 +489,9 @@ resource_names = {
     "thread": "thread",
     "agent_default_prompt": "agent default prompt",
     "prompt_override": "prompt override",
+    "memory": "memory",
+    "approval": "confirmation",
+    "message": "message",
+    "feedback": "mark",
+    "schedule": "schedule",
 }

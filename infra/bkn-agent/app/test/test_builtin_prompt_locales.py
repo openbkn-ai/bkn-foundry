@@ -73,7 +73,7 @@ def add_legacy_smart_qa(db):
 METRIC_DESIGNER_RELEASE = "0.2.2"
 
 
-def official_database(*, legacy_initial=False, release="0.3.0"):
+def official_database(*, legacy_initial=False, release="0.3.1"):
     db = seeds.database()
     seeds.apply(db, seeds.MIGRATIONS / release / "init.sql")
     if legacy_initial:
@@ -137,7 +137,7 @@ def test_official_locale_migration_preserves_versions_and_is_idempotent():
     "agent_id", ["resource-semantic-understanding", "object_metric_designer"]
 )
 def test_source_language_migration_preserves_unmarked_legacy_data(agent_id):
-    release = METRIC_DESIGNER_RELEASE if agent_id == "object_metric_designer" else "0.3.0"
+    release = METRIC_DESIGNER_RELEASE if agent_id == "object_metric_designer" else "0.3.1"
     with official_database(release=release) as db:
         row = db.execute(
             "SELECT v.* FROM t_agent a JOIN t_agent_prompt p ON p.f_prompt_id=a.f_prompt_id "
@@ -235,7 +235,7 @@ async def localized_database(*, legacy_initial=False, legacy_metric=False):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     async with factory() as session:
-        release = METRIC_DESIGNER_RELEASE if legacy_metric else "0.3.0"
+        release = METRIC_DESIGNER_RELEASE if legacy_metric else "0.3.1"
         with official_database(legacy_initial=legacy_initial, release=release) as db:
             if legacy_metric:
                 db.execute(

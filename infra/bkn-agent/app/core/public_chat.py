@@ -15,9 +15,10 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
-from app.core.turn_messages import internal_instruction
+from app.core.turn_messages import attached_files, internal_instruction, is_user_message, user_message
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.graph.message import add_messages
+from langgraph.types import Command
 
 from app.commons.i18n import build_error_content
 from app.core.checkpoint import ThreadUnreadable
@@ -32,9 +33,15 @@ logger = logging.getLogger(__name__)
 # Appended to the system prompt for the closing call when the tool loop ran
 # out of steps or ended without an answer.
 _FINALIZE_INSTRUCTION = (
-    "The tool-step limit was reached or no final answer was produced. Using only "
+    "{why} Using only "
     "the information already obtained, answer the user now in the conversation's "
     "language without calling tools. State plainly what remains unknown."
+)
+# The user is told this, so it has to be what happened.
+_OUT_OF_STEPS = "The steps or the time of this run are used up."
+_NOT_FINISHED = (
+    "Your last reply was not a finished one; a tool call in it, if any, did not run. No limit on the "
+    "number of calls was reached."
 )
 
 # Added when the closing call wrote a tool call as text, or nothing at all.
@@ -53,6 +60,10 @@ _REVIEW_INSTRUCTION = (
     "of what was retrieved, say which part. Keep everything else as it was, do not call "
     "tools, and do not mention this check."
 )
+
+
+class PausePointLost(Exception):
+    """The saved thread no longer waits at the step this run was to continue from."""
 
 
 class NoAnswer(Exception):
@@ -86,6 +97,10 @@ def _declared_types(prop: Any) -> set[str]:
     return types - {"null"}
 
 
+# A continued run gets at least this long, however much its first part used: the
+# step the user just approved still has to run and be reported.
+_RESUME_MIN_S = 60.0
+
 # A rewrite with less time than this left is not started.
 _REVIEW_MIN_S = 5.0
 
@@ -113,6 +128,8 @@ class PublicChat:
     final: str | None = None
     # Whether the output limit still cut that answer short after the retries.
     cut_short: bool = False
+    # Whether the rounds, the tokens or the time ran out before that answer.
+    out_of_steps: bool = False
     # Network and user layers: appended instructions and the narrowed tool set
     # (None keeps every tool the shared definition loads).
     instructions: list[tuple[str, str]] = field(default_factory=list)
@@ -148,6 +165,112 @@ class PublicChat:
     # and every update it streamed, combined as the graph combines them. Read
     # when the saved thread no longer reads back (ThreadUnreadable).
     thread: list = field(default_factory=list)
+    # Tool wrappers of the entry point, outside every other one.
+    middleware: list = field(default_factory=list)
+    # The same, next to the model: they see each reply before a call that does not parse is dropped.
+    inner_middleware: list = field(default_factory=list)
+    # Tools the entry point built for this run beside those the Agent mounts. They
+    # must hold themselves to the run's network.
+    extra_tools: list = field(default_factory=list)
+    # Save the thread at every step: what was done stays when the client leaves or the process dies.
+    saves_each_step: bool = False
+    # What goes in instead of the message when the thread already holds it: such a run
+    # starts over from what was saved.
+    carry_on: str | None = None
+    # What the model is told before the user's message (the page, memories). It
+    # goes in only when it differs from the last one the thread holds.
+    context_block: str | None = None
+    # Files that came with the message, as {"name", "text"}.
+    files: list[dict] = field(default_factory=list)
+    # Set for a surface whose history only grows, so that a request starts with the same
+    # bytes as the one before: earlier tool results stay, and the older part is summarized
+    # once past this many tokens, by summary_model or the Agent's own.
+    append_only_after: int | None = None
+    summary_model: str = ""
+    # Where this run stopped for the user, as the graph reported it.
+    interrupts: list = field(default_factory=list)
+    # What this part's tools changed, as resource keys, told once after the tool that did.
+    changed: list[dict] = field(default_factory=list)
+    # A continued run: what each waiting step gets, by its item_id, or the interrupt's
+    # own id where it names none.
+    resume: dict[str, Any] | None = None
+    # Results of calls an earlier run left open, by call id, where known.
+    fills: dict[str, ToolMessage] = field(default_factory=dict)
+    # What the parts of this run before a pause used: model rounds, tool calls
+    # and seconds. A pause must not hand out the limits again.
+    spent: dict[str, float] = field(default_factory=dict)
+    rounds: int = 0
+    # The tool call cap's own counter, and the cap this part started with.
+    calls_left: dict = field(default_factory=dict)
+    calls_cap: int | None = None
+    started_at: float = field(default_factory=time.monotonic)
+
+    def time_left(self, timeout_s: float) -> float:
+        used = self.spent.get("seconds", 0)
+        return max(timeout_s - used, min(timeout_s, _RESUME_MIN_S)) if used else timeout_s
+
+    def turns_left(self, max_turns: int) -> int:
+        return max(int(max_turns - self.spent.get("rounds", 0)), 1)
+
+    def cap_calls(self, max_tool_calls: int | None, counter: dict) -> None:
+        """Continue the tool call count where the run paused."""
+        self.calls_left, self.calls_cap = counter, max_tool_calls
+        if max_tool_calls is not None:
+            counter["left"] = max(int(counter["left"] - self.spent.get("tool_calls", 0)), 0)
+
+    def spending(self) -> dict:
+        """What the run has used in all, to store when it pauses."""
+        calls = self.spent.get("tool_calls", 0)
+        if self.calls_cap is not None:
+            calls = self.calls_cap - self.calls_left.get("left", self.calls_cap)
+        return {
+            "rounds": int(self.spent.get("rounds", 0)) + self.rounds,
+            "tool_calls": int(calls),
+            "seconds": round(self.spent.get("seconds", 0) + time.monotonic() - self.started_at, 1),
+        }
+
+    def begin(self, state, message: str) -> dict | Command:
+        """The graph input this run starts with, given the saved thread."""
+        history = state.values.get("messages", [])
+        # Earlier questions' replies and tool calls come back in
+        # summarization's update; not this run's.
+        self.remember(history)
+        if self.resume is not None:
+            keys = {
+                item.id: item.value.get("item_id") or item.id
+                for item in state.interrupts
+                if isinstance(item.value, dict)
+            }
+            decided = {id_: self.resume[key] for id_, key in keys.items() if key in self.resume}
+            if not decided:
+                raise PausePointLost()
+            # Their results are still to come, and this run reports them.
+            self.finished_calls -= {call.tool_call_id for call in self.interrupted_messages(history)}
+            self.record(history)
+            return Command(resume=decided)
+        turn: list = []
+        if state.interrupts:
+            # A new message drops the paused step with the results of the calls
+            # that finished beside the waiting one; they go in again here.
+            for message_ in reversed(history):
+                if not isinstance(message_, ToolMessage):
+                    break
+                turn.insert(0, message_)
+        turn += [self.fills.get(fill.tool_call_id, fill) for fill in self.interrupted_messages(history)]
+        if self.files:
+            turn.append(attached_files(self.files))
+        if self.context_block:
+            last = next(
+                (m for m in reversed(history) if m.type == "human" and not is_user_message(m)), None
+            )
+            if last is None or last.content != self.context_block:
+                turn.append(internal_instruction(self.context_block))
+        if self.carry_on and history:
+            turn.append(internal_instruction(self.carry_on))
+        else:
+            turn.append(user_message(message, self.run_id, [one["name"] for one in self.files]))
+        self.record([*history, *turn])
+        return {"messages": turn}
 
     def shown(self, message_id: str | None, text: str) -> str:
         """What to stream of a reply's next text: a tool call written as text is left out."""
@@ -285,7 +408,10 @@ class PublicChat:
             ]
         )
         request = [
-            SystemMessage(content=f"{system_prompt}\n\n{_FINALIZE_INSTRUCTION}"),
+            SystemMessage(
+                content=f"{system_prompt}\n\n"
+                + _FINALIZE_INSTRUCTION.format(why=_OUT_OF_STEPS if self.out_of_steps else _NOT_FINISHED)
+            ),
             *sent,
         ]
         # A reply with markup or without text is asked for once more. What came before
@@ -486,8 +612,21 @@ class PublicChat:
                 value = message.usage_metadata.get(key)
                 if isinstance(value, int):
                     self.usage[key] = self.usage.get(key, 0) + value
+            cached = (message.usage_metadata.get("input_token_details") or {}).get("cache_read")
+            if isinstance(cached, int):
+                self.usage["cached_tokens"] = self.usage.get("cached_tokens", 0) + cached
 
     def updates(self, update: dict):
+        if waits := update.get("__interrupt__"):
+            self.interrupts.extend(waits)
+            # Tools of one round stop in any order; the user reads their steps as they were called.
+            called = [
+                call["id"] for message in self.thread if isinstance(message, AIMessage) for call in message.tool_calls
+            ]
+            at = {id_: index for index, id_ in enumerate(called)}
+            self.interrupts.sort(
+                key=lambda item: at.get(item.value.get("item_id"), -1) if isinstance(item.value, dict) else -1
+            )
         for state in update.values():
             if not isinstance(state, dict):
                 continue
@@ -500,6 +639,7 @@ class PublicChat:
                     if message.id:
                         self.seen_messages.add(message.id)
                     self.count_usage(message)
+                    self.rounds += 1
                     self.final = (
                         None if message.tool_calls else self.text(message.content)
                     )
@@ -565,6 +705,9 @@ class PublicChat:
                             **({"progress": progress} if progress else {}),
                         },
                     )
+                    if self.changed:
+                        yield self.event("resource_changed", {"resources": self.changed})
+                        self.changed = []
 
     def builtin_progress(self, tool_name: str | None) -> dict | None:
         """What a built-in tool's provider planned since the last tool result,
@@ -626,7 +769,8 @@ class PublicChat:
                     tool.handle_tool_error = True
                     guarded.append(tool)
                 continue
-            if self.project_id is not None:
+            # Without a network there is nothing to hold a scoped tool to.
+            if self.project_id is not None or self.kn_id is None:
                 continue
             # Only the Context Loader wrapper carries this unforgeable local
             # receipt marker; an arbitrary MCP/toolbox schema is not a boundary.
@@ -742,13 +886,17 @@ def classify_failure(exc: BaseException) -> tuple[str, dict | None]:
     them on tells the caller what actually failed. Credentials are removed and
     the text is bounded; stack traces and addresses are never included.
     """
+    import httpx
     import openai
 
     if isinstance(exc, NoAnswer):
         return "BknAgent.Model.NoAnswer", None
     if isinstance(exc, ThreadUnreadable):
         return "BknAgent.Thread.Unreadable", None
-    if isinstance(exc, openai.APIConnectionError):
+    if isinstance(exc, PausePointLost):
+        return "BknAgent.Approval.Expired", None
+    # The client wraps a connection it cannot open, not one lost in the middle of a stream.
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError)):
         return "BknAgent.Model.Unavailable", None
     if isinstance(exc, openai.APIStatusError):
         body = exc.body if isinstance(exc.body, dict) else {}
