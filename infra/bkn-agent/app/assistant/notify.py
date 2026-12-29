@@ -35,6 +35,7 @@ _NOT_REACHED = {
     "not_configured": "the administrator has not set it up",
     "no_address": "the user's account has no address for it",
     "no_mapping": "the user's account is not linked to it",
+    "lookup_failed": "the user's contact details could not be read just now",
 }
 
 # Held so that a send is not collected while it runs.
