@@ -168,7 +168,7 @@ async def _extract(account: Account, thread_id: str, new: int) -> None:
         page = await _page(session, account, thread_id)
         written = [m for m in await read_thread_messages(thread_id) if m.role == "user"][-new:]
         earlier = await _earlier(session, account, thread_id)
-        refused = await _refused(session, [*earlier, *(m.run_id for m in written)])
+        refused = await _refused(session, account, [*earlier, *(m.run_id for m in written)])
     said = [m.content for m in written if m.run_id not in refused]
     earlier = [message for run_id, message in earlier.items() if run_id not in refused]
     if not agent or not said:
@@ -248,12 +248,16 @@ async def _earlier(session, account: Account, thread_id: str) -> dict[str, str]:
     return {run_id: message for run_id, message in rows.all()[::-1] if message}
 
 
-async def _refused(session, run_ids: list[str]) -> set[str]:
+async def _refused(session, account: Account, run_ids: list[str]) -> set[str]:
     """The runs whose card to remember something was not approved: their messages must not become a memory either."""
-    rows = await session.execute(select(ApprovalRow).where(ApprovalRow.f_run_id.in_(run_ids)))
+    # By account too: f_run_id has no index.
+    rows = await session.execute(
+        select(ApprovalRow).where(ApprovalRow.f_account_id == account.account_id, ApprovalRow.f_run_id.in_(run_ids))
+    )
     return {
-        row.f_run_id for row in rows.scalars()
-        if any(item["tool"] == "remember" and item["state"] != "done" for item in row.f_items)
+        row.f_run_id for row in rows.scalars() for item in row.f_items
+        if item["tool"] == "remember"
+        and (row.f_decisions or {}).get(item["item_id"], {}).get("type", "reject") == "reject"
     }
 
 
