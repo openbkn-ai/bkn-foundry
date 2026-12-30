@@ -36,7 +36,7 @@ from contextvars import ContextVar
 from typing import Any, Optional
 from uuid import uuid4
 
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from app import observability

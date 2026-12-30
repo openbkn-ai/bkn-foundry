@@ -9,7 +9,7 @@ import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, ToolException
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 
 from app import auth
@@ -773,6 +773,13 @@ def test_every_call_is_named_as_one_of_its_own():
     for _ in range(2):
         asyncio.run(name_call(request, handler))
     assert len(set(sent)) == 2
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer expired"])
+def test_a_call_the_sign_in_cannot_make_is_said_not_to_have_run(monkeypatch, authorization):
+    monkeypatch.setattr(context_loader, "open_session", AsyncMock(return_value=None))
+    with pytest.raises(ToolException, match="it was not run"):
+        asyncio.run(context_loader.call_as(authorization, "execute_action", {}, question="q"))
 
 
 def test_open_session_passes_the_network_version_to_the_client(monkeypatch):
