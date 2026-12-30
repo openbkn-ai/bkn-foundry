@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from fastapi import HTTPException
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 from sqlalchemy import select
@@ -2975,16 +2976,12 @@ def test_repeated_read_cache_answers_without_calling_the_tool():
     assert reply.tool_call_id == "again" and reply.content == "r" * 10
 
 
-def _summarizer():
-    from langchain_core.language_models.fake_chat_models import (
-        FakeMessagesListChatModel,
-    )
-
+def _summarizer(model=None):
     from app.core.context_budget import TurnSummarization
 
-    model = FakeMessagesListChatModel(responses=[AIMessage(content="summary")])
     return TurnSummarization(
-        model, trigger=("tokens", 10), keep=("messages", 2), trim_tokens_to_summarize=4000
+        model or FakeMessagesListChatModel(responses=[AIMessage(content="summary")]),
+        trigger=("tokens", 10), keep=("messages", 2), trim_tokens_to_summarize=4000
     )
 
 
@@ -3019,6 +3016,74 @@ def test_summary_input_keeps_the_question_despite_large_tool_results():
     )
     assert trimmed and trimmed[0].content == "list every material"
     assert all(len(m.content) < 200 for m in trimmed if isinstance(m, ToolMessage))
+
+
+def test_a_failed_summary_leaves_the_conversation_as_it_is():
+    from langchain_core.messages import HumanMessage
+
+    class Away(FakeMessagesListChatModel):
+        async def _agenerate(self, *args, **kwargs):
+            asked.append(1)
+            raise RuntimeError("model unavailable")
+
+    asked = []
+    messages = [
+        HumanMessage(content="first"), AIMessage(content="First answer " * 20),
+        HumanMessage(content="now"),
+    ]
+    for model in (Away(responses=[]), FakeMessagesListChatModel(responses=[AIMessage(content=" ")])):
+        summarizer = _summarizer(model)
+        # LangChain made the error text the summary and dropped the messages for good.
+        assert asyncio.run(summarizer.abefore_model({"messages": messages}, None)) is None
+        # The next step of the same question does not ask again.
+        assert asyncio.run(summarizer.abefore_model({"messages": messages}, None)) is None
+    assert len(asked) == 1
+
+    update = asyncio.run(_summarizer().abefore_model({"messages": messages}, None))
+    assert "summary" in update["messages"][1].content and update["messages"][-1].content == "now"
+
+
+def _append_only(messages):
+    from app.core.context_budget import ToolResultCap
+
+    return ToolResultCap(60000, 60000, keep=3)._request(_Request(messages)).messages
+
+
+def test_an_append_only_question_keeps_its_results_under_the_total():
+    from app.core.context_budget import QUESTION_RESULT_CHARS
+
+    messages = _turn(*[30000] * 12)
+    shown = _append_only(messages)
+    results = [m for m in shown if isinstance(m, ToolMessage)]
+    full = [m for m in results if len(m.content) == 30000]
+    assert sum(len(m.content) for m in results) <= QUESTION_RESULT_CHARS
+    assert full and full == results[-len(full):], "the newest stay"
+    assert all("Earlier tool result omitted" in m.content for m in results[: -len(full)])
+    # What is saved keeps the full result.
+    assert all(len(m.content) == 30000 for m in messages if isinstance(m, ToolMessage))
+
+
+def test_an_append_only_question_rarely_changes_what_was_already_sent():
+    messages = _turn(*[10000] * 60)
+    steps = [i for i, m in enumerate(messages) if isinstance(m, AIMessage)]
+    sent = [[m.content for m in _append_only(messages[:i])] for i in steps]
+    changed = sum(later[: len(before)] != before for before, later in zip(sent, sent[1:]))
+    # 600,000 characters: cleared in blocks, not one result at every step.
+    assert 0 < changed <= 10
+
+
+def test_an_append_only_question_says_which_results_were_never_shown():
+    calls = [{"id": f"c{i}", "name": "run_cypher", "args": {"i": i}} for i in range(4)]
+    results = [ToolMessage(content="r" * 60000, tool_call_id=c["id"], name=c["name"]) for c in calls]
+    # A short result, such as what a step created, costs less than the note that would replace it.
+    results[0].content = "created m-1"
+    asked = [_turn()[0], AIMessage(content="", tool_calls=calls)]
+    shown = [m.content for m in _append_only(asked + results)[2:]]
+    assert shown[0] == "created m-1" and shown[-1] == "r" * 60000
+    assert "you have not seen it" in shown[1] and "you have not seen it" in shown[2]
+    # It stays one the model did not see, also after later steps.
+    later = _append_only(asked + results + [AIMessage(content="", tool_calls=[{**calls[0], "id": "c9"}])])
+    assert [m.content for m in later[2:6]] == shown
 
 
 def _status_error(status, body):

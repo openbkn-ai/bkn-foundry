@@ -32,6 +32,7 @@ from app.assistant.tables import ApprovalRow, AssistantThreadRow, MemoryRow
 from app.auth import Account
 from app.config import config
 from app.core import builtin_tools
+from app.core.agent_settings import shared_limits
 from app.core.autonomy import AutonomyPolicy, Change
 from app.core.checkpoint import ThreadUnreadable
 from app.core.graph import read_thread_messages, thread_in_use
@@ -46,8 +47,6 @@ tools.register()
 
 _PROTOCOL = "assistant-execution-v1"
 _TITLE_CHARS = 30
-# A longer conversation has its older part summarized, unless the Agent's limits say otherwise.
-_SUMMARIZE_AFTER_TOKENS = 24000
 _FILES_CHARS = 30000
 _RECORD_CHARS = 2000
 
@@ -371,9 +370,7 @@ async def _turn(
     public.builtin_run = run
     # A turn can take a minute or two; closing the page must not lose the question.
     public.saves_each_step = True
-    public.append_only_after = (
-        agent.limits and agent.limits.summarize_after_tokens
-    ) or _SUMMARIZE_AFTER_TOKENS
+    public.append_only_after = shared_limits(agent).summarize_after_tokens
     public.summary_model = config.ASSISTANT_MEMORY_MODEL
 
     async def on_change(change: Change):

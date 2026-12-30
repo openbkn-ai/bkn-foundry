@@ -17,17 +17,22 @@ Three layers, all driven by the merged AgentLimits:
 - TurnSummarization (LangChain's SummarizationMiddleware) rewrites earlier
   questions into a summary once the context grows past a token threshold; this
   one does change the saved thread. The current question is never summarized.
+
+A surface whose history only grows gets ToolResultCap instead of ToolResultBudget.
 """
 
 import json
+import logging
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage, get_buffer_string
 
 from app.core.turn_messages import is_instruction, is_user_message
 from app.core.unfinished_answer import UnfinishedAnswer
 from app.models import AgentLimits
+
+logger = logging.getLogger("bkn-agent.context-budget")
 
 # Schema and discovery results are large but bounded; they get the wider cap.
 SCHEMA_TOOLS = frozenset(
@@ -62,6 +67,8 @@ _EARLIER_TURN = (
 )
 
 _SUMMARY_STUB = "[Tool result omitted; the answer that follows summarizes it.]"
+
+_NOT_AGAIN = "A call that changed something was carried out; do not repeat it."
 
 _ARGS_CHARS = 300
 
@@ -113,7 +120,7 @@ def cleared_placeholder(call: dict | None, size: int) -> str:
     return (
         f"[Earlier tool result omitted to save context: {_call_label(call)}, about "
         f"{size} characters. Use what you already drew from it; running the identical "
-        "call again returns the same data.]"
+        f"call again returns the same data. {_NOT_AGAIN}]"
     )
 
 
@@ -133,7 +140,7 @@ def unseen_placeholder(call: dict | None, size: int) -> str:
         "not fit this question's context budget together with the newer results, so "
         "you have not seen it. Repeating the identical call returns the same data; "
         "query again with fewer columns or a narrower filter, or make the calls one "
-        "at a time.]"
+        f"at a time. {_NOT_AGAIN}]"
     )
 
 
@@ -319,7 +326,34 @@ class TurnSummarization(SummarizationMiddleware):
     question itself from the saved thread. Its summary input must also start at a
     question inside the trim window; with raw tool results in the way none does,
     and the summary degrades to a fixed "too long" line.
+
+    A summary that fails leaves the messages as they are, and the next question tries
+    again. LangChain would save the error text in their place.
     """
+
+    _failed = False  # One instance serves one execution.
+
+    async def abefore_model(self, state, runtime):
+        if self._failed:
+            return None
+        try:
+            return await super().abefore_model(state, runtime)
+        except Exception as e:
+            self._failed = True
+            logger.warning("earlier questions were not summarized: %s", e)
+            return None
+
+    async def _acreate_summary(self, messages_to_summarize: list) -> str:
+        trimmed = self._trim_messages_for_summary(messages_to_summarize)
+        if not trimmed:
+            raise ValueError("the conversation is too long to summarize")
+        reply = await self.model.ainvoke(
+            self.summary_prompt.format(messages=get_buffer_string(trimmed, format="xml")).rstrip(),
+            config={"metadata": {"lc_source": "summarization"}},
+        )
+        if not (summary := reply.text.strip()):
+            raise ValueError("the model returned an empty summary")
+        return summary
 
     def _determine_cutoff_index(self, messages: list) -> int:
         cutoff = super()._determine_cutoff_index(messages)
@@ -347,15 +381,44 @@ class TurnSummarization(SummarizationMiddleware):
         return super()._trim_messages_for_summary(stubbed)
 
 
+def append_only_messages(messages: list, data_chars: int, schema_chars: int) -> list:
+    """The copy of messages the model receives when its history should only grow.
+
+    Every result is capped and sent the same in later requests, so that a request starts
+    with the bytes of the one before. Past QUESTION_RESULT_CHARS in total the oldest are
+    replaced until half of that is left: the start changes once in many steps, not at
+    each. The latest result always stays, and one shorter than its note.
+    """
+    calls = {call["id"]: call for m in messages if isinstance(m, AIMessage) for call in m.tool_calls}
+    out = list(messages)
+    shown: list[tuple[int, int]] = []  # index and size, oldest first
+    total, answered = 0, -1
+    for i, m in enumerate([*messages, None]):
+        if isinstance(m, ToolMessage):
+            out[i] = cap_tool_message(m, data_chars, schema_chars)
+            size = min(len(_text_of(m.content)), _limit_of(m, data_chars, schema_chars))
+            if size > len(cleared_placeholder(calls.get(m.tool_call_id), size)):
+                shown.append((i, size))
+                total += size
+        elif m is None or isinstance(m, AIMessage):  # a request was sent, or is about to be
+            if total > QUESTION_RESULT_CHARS:
+                while len(shown) > 1 and total > QUESTION_RESULT_CHARS // 2:
+                    index, size = shown.pop(0)
+                    total -= size
+                    old = messages[index]
+                    describe = cleared_placeholder if index < answered else unseen_placeholder
+                    note = describe(calls.get(old.tool_call_id), len(_text_of(old.content)))
+                    out[index] = old.model_copy(update={"content": note, "artifact": None})
+            answered = i
+    return out
+
+
 class ToolResultCap(ToolResultBudget):
-    """Cap each result and nothing else: a result is sent the same in every later request."""
+    """Cap the results of a history that only grows (see append_only_messages)."""
 
     def _request(self, request):
         return request.override(
-            messages=[
-                cap_tool_message(m, self.data_chars, self.schema_chars) if isinstance(m, ToolMessage) else m
-                for m in request.messages
-            ]
+            messages=append_only_messages(request.messages, self.data_chars, self.schema_chars)
         )
 
 
@@ -364,8 +427,8 @@ def context_middleware(
 ) -> list[AgentMiddleware]:
     """Middleware for one public execution, from the merged limits.
 
-    With append_only_after, earlier results are not replaced (see PublicChat) and the
-    summary starts at that many tokens.
+    With append_only_after, results are replaced only when together they are too long
+    (see PublicChat), and the summary starts at that many tokens.
     """
     summarize_after = append_only_after or limits.summarize_after_tokens
     return [
