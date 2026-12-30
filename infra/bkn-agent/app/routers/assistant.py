@@ -31,7 +31,7 @@ from app.assistant.paging import page as paged
 from app.assistant.tables import ApprovalRow, AssistantThreadRow, MemoryRow
 from app.auth import Account
 from app.config import config
-from app.core import builtin_tools
+from app.core import builtin_tools, llm
 from app.core.agent_settings import shared_limits
 from app.core.autonomy import AutonomyPolicy, Change
 from app.core.checkpoint import ThreadUnreadable
@@ -39,6 +39,7 @@ from app.core.graph import read_thread_messages, thread_in_use
 from app.core.public_chat import PublicChat
 from app.errors import err, not_found
 from app.extension import ASSISTANT_AGENT_ID
+from app.model_manager import resolve_authorized_model
 from app.models import ExecutionOut, TaskRow, ThreadMessage
 from app.routers import executions, threads
 
@@ -66,6 +67,14 @@ class AssistantMessage(Body):
     )
     files: list[AttachedFile] = Field(
         default_factory=list, max_length=5, description=f"At most {_FILES_CHARS} characters of text together."
+    )
+    model_id: str | None = Field(
+        default=None, min_length=1, max_length=64,
+        description="A large model the user may use, for this message only; without it the one administrators set.",
+    )
+    thinking: Literal["enabled", "disabled"] | None = Field(
+        default=None,
+        description="Whether the model thinks before every step or never; without it as it does by default.",
     )
 
     @model_validator(mode="after")
@@ -360,6 +369,7 @@ async def _turn(
     before: dict | None = None,
     decided: approvals.Decided | None = None,
     addressed: str | None = None,
+    window: int | None = None,
 ) -> executions.Turn:
     """One part of a run: from the user's message, or from where it paused."""
     before = before or {}
@@ -384,7 +394,7 @@ async def _turn(
     public.builtin_run = run
     # A turn can take a minute or two; closing the page must not lose the question.
     public.saves_each_step = True
-    public.append_only_after = memory.summarize_after(settings, shared_limits(agent).summarize_after_tokens)
+    public.append_only_after = memory.summarize_after(settings, shared_limits(agent).summarize_after_tokens, window)
     if settings["instructions"]:
         public.instructions = [("user", settings["instructions"])]
     public.summary_model = config.ASSISTANT_MEMORY_MODEL
@@ -450,6 +460,11 @@ async def _turn(
     )
 
 
+def _stream(turn: executions.Turn, thinking: str | None) -> StreamingResponse:
+    events = llm.with_thinking_mode(executions.turn_events(turn), thinking or "")
+    return executions._response(executions.detached(events))
+
+
 def _claim(thread_id: str) -> None:
     if thread_id in executions._thread_claims or thread_in_use(thread_id):
         raise err(409, "BknAgent.Thread.Busy", thread_id=thread_id)
@@ -513,11 +528,18 @@ async def execute(req: AssistantMessage, account: User, session: Session):
     # Before anything that takes a connection of its own: a request holding one
     # while it waits for another exhausts the pool when many arrive together.
     await session.commit()
+    window = None
+    if req.model_id:
+        chosen = await resolve_authorized_model(req.model_id)
+        if chosen.model_type not in ("llm", "rlm"):
+            raise err(400, "BknAgent.Execution.Unsupported")
+        agent = agent.model_copy(update={"model": chosen.model_name})
+        window = chosen.context_tokens
     memories = await memory.for_context(account, req.page.kn_id, req.page.project_id)
     thread_id = req.thread_id or str(uuid.uuid4())
     turn = await _turn(
         run_id=run_id, thread_id=thread_id, agent=agent, account=account, message=req.message,
-        page=req.page, settings=settings, addressed=req.agent,
+        page=req.page, settings=settings, addressed=req.agent, window=window,
     )
     turn.public.files = [one.model_dump() for one in req.files]
     turn.public.context_block = _context_block(
@@ -548,6 +570,7 @@ async def execute(req: AssistantMessage, account: User, session: Session):
                     "request": {**request, "files": [one.name for one in req.files], "context": turn.context},
                     "fingerprint": fingerprint,
                     "agent_snapshot": agent.model_dump(mode="json"),
+                    "window": window,
                     "agent_version": version.f_version if version else None,
                 },
                 account.account_id,
@@ -582,7 +605,7 @@ async def execute(req: AssistantMessage, account: User, session: Session):
     except BaseException:
         executions._thread_claims.discard(thread_id)
         raise
-    return executions._response(executions.detached(executions.turn_events(turn)))
+    return _stream(turn, req.thinking)
 
 
 def _checked_decisions(row: ApprovalRow, given: dict[str, Decision]) -> dict:
@@ -646,6 +669,7 @@ async def resume(run_id: str, req: AssistantResume, account: User, session: Sess
         settings=await memory.settings(session, account),
         before=before,
         decided=approvals.Decided(row) if row else None,
+        window=task.input.get("window"),
     )
     if row is None and req.record:
         show(turn.run, "pages", {"call_id": req.client_action_id, "record": req.record}, key="call_id")
@@ -663,7 +687,7 @@ async def resume(run_id: str, req: AssistantResume, account: User, session: Sess
     except BaseException:
         executions._thread_claims.discard(turn.thread_id)
         raise
-    return executions._response(executions.detached(executions.turn_events(turn)))
+    return _stream(turn, task.input["request"].get("thinking"))
 
 
 @router.get("/executions/{run_id}", response_model=AssistantExecution)

@@ -234,8 +234,10 @@ async def settings(session, account: Account) -> dict:
     return {**DEFAULT_SETTINGS, **((row.f_attrs or {}) if row else {})}
 
 
-def summarize_after(settings: dict, shared: int) -> int:
-    return int(shared * SUMMARIZE[settings["summarize"]])
+def summarize_after(settings: dict, shared: int, window: int | None = None) -> int:
+    """`window`: what the model the user chose can read at once; the answer needs room in it too."""
+    after = int(shared * SUMMARIZE[settings["summarize"]])
+    return min(after, int(window * 0.7)) if window else after
 
 
 async def take_doubts(session, account: Account) -> list[tuple[MemoryRow, str]]:

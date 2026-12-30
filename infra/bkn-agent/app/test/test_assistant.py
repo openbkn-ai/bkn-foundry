@@ -18,8 +18,10 @@ from app import db
 from app.assistant import memory, usage
 from app.assistant.tables import ApprovalRow, AssistantThreadRow, MemoryRow
 from app.config import config
-from app.core import graph
+from app.core import graph, llm
 from app.core.sensitive import holds_credential, holds_personal_number
+from app.errors import err
+from app.model_manager import ResolvedModel
 from app.models import AgentRow, TaskRow
 from app.routers import assistant_quota
 from app.test.test_public_execution import AUTH, environment, parse_sse
@@ -89,7 +91,7 @@ class Client:
         self.model.replies = [AIMessage(content=r) if isinstance(r, str) else r for r in replies]
         self.model.asked = []
 
-    async def say(self, message, *, thread_id=None, page=None, request_id=None, headers=AUTH):
+    async def say(self, message, *, thread_id=None, page=None, request_id=None, headers=AUTH, **more):
         self.sent += 1
         response = await self.http.post(
             f"{ROOT}/executions",
@@ -98,6 +100,7 @@ class Client:
                 "client_request_id": request_id or f"request-{self.sent}",
                 **({"thread_id": thread_id} if thread_id else {}),
                 **({"page": page} if page else {}),
+                **more,
             },
             headers=headers,
         )
@@ -709,6 +712,51 @@ async def test_personal_instructions_and_when_to_summarize_apply_to_the_next_que
     assert (cleared["instructions"], cleared["summarize"]) == ("", "default")
     for refused in ({"instructions": "x" * 1001}, {"instructions": "password=Abcd1234efgh"}, {"summarize": "never"}):
         assert (await change(**refused)).status_code == 400
+
+
+@assistant_test
+async def test_the_model_and_the_thinking_of_a_message_last_until_it_is_answered(client, monkeypatch):
+    built, after = [], []
+
+    def build(model, **kwargs):
+        if kwargs.get("streaming") is not False:
+            built.append((model, kwargs.get("thinking") or llm.current_thinking_mode()))
+        return client.model
+
+    async def resolve(model_id):
+        if model_id == "hidden":
+            raise err(403, "BknAgent.Execution.Forbidden")
+        return ResolvedModel(model_id, "vu" if model_id == "eyes" else "llm", f"name of {model_id}", 40_000)
+
+    middleware = graph.context_middleware
+    monkeypatch.setattr(graph, "build_chat_model", build)
+    monkeypatch.setattr(graph, "context_middleware", lambda *a: after.append(a[2]) or middleware(*a))
+    monkeypatch.setattr("app.routers.assistant.resolve_authorized_model", resolve)
+
+    client.script(calls(call("remember", content="Answers go in a table")))
+    asked = await client.say("Remember it", model_id="deep", thinking="enabled")
+    assert asked.outcome == "paused"
+    card = asked["interrupt"]
+    client.script("Noted.")
+    done = await client.resume(
+        asked.run_id, approval_id=card["approval_id"],
+        decisions={item["item_id"]: {"type": "approve"} for item in card["items"]},
+    )
+    assert done.outcome == "succeeded", done.response.text
+    assert set(built) == {("name of deep", "enabled")} and len(built) == 2
+    # A smaller window than the shared limit asks for: summarized while it still fits.
+    assert after == [28_000, 28_000]
+    used = await client.get("/usage", group_by="model")
+    assert [entry["model"] for entry in used["entries"]] == ["name of deep"]
+
+    built.clear()
+    client.script("Hi.")
+    await client.say("Hello", thread_id=asked.thread_id)
+    assert built == [("cheap", "")] and after[-1] == 60_000
+
+    assert (await client.say("Hello", model_id="hidden")).status_code == 403
+    assert (await client.say("Hello", model_id="eyes")).status_code == 400
+    assert (await client.say("Hello", thinking="always")).status_code == 400
 
 
 @assistant_test
