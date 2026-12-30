@@ -44,6 +44,11 @@ func newQueryResourceServiceMock(ctrl *gomock.Controller, resourceID string, que
 	return resources
 }
 
+func expectSourceCatalog(catalogs *mock_interfaces.MockCatalogService, catalogID string, catalog *interfaces.Catalog, queries int) {
+	catalogs.EXPECT().InternalGetByID(gomock.Any(), catalogID, false).Return(catalog, nil).Times(queries)
+	catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil).Times(queries)
+}
+
 // These fixtures exercise query orchestration, not connector schema projection.
 // Cases that verify projected capabilities provide explicit manager responses.
 func newResourceDataLocalIndexManagerMock(ctrl *gomock.Controller) *mock_interfaces.MockLocalIndexManager {
@@ -348,6 +353,7 @@ func TestQuerySourcePageSearchPrerequisitesPrecedeOutputFields(t *testing.T) {
 					}
 					params := &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: &ignore, OutputFields: []string{"id", "_score"}, FilterCondCfg: condition}
 					models := mock_interfaces.NewMockModelFactoryService(ctrl)
+					catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 					rowsResult, err := (&resourceDataService{cs: catalogs, mfs: models, lim: newResourceDataLocalIndexManagerMock(ctrl)}).QuerySourcePage(context.Background(), resource, params, nil, catalog)
 					var rows []map[string]any
 					var total *int64
@@ -389,6 +395,9 @@ func TestQuerySourcePageInvalidOutputFields(t *testing.T) {
 					resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
 				}
 				catalog := &interfaces.Catalog{Enabled: true}
+				if !managedIndex {
+					catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
+				}
 				params := &interfaces.ResourceDataQueryParams{OutputFields: fields}
 				page, err := rds.QuerySourcePage(context.Background(), resource, params, nil, catalog)
 				var rows []map[string]any
@@ -428,8 +437,9 @@ func TestQuerySourcePageClassifiesOutputFieldErrors(t *testing.T) {
 			resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "resource"}, Enabled: true, CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{{Name: "value", Type: interfaces.DataType_String}}}
 			catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "mariadb"}
 			if !tc.stored {
-				catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(catalog, nil)
+				catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", false).Return(catalog, nil)
 			}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(connector, nil)
 			connector.EXPECT().Connect(gomock.Any()).Return(nil)
 			connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -475,6 +485,7 @@ func TestQuerySourcePageClassifiesOutputFieldErrors(t *testing.T) {
 			ValueFrom: interfaces.ValueFrom_Const, Value: "example"}
 		params := &interfaces.ResourceDataQueryParams{FilterCondCfg: fixed, FixedFilterCondCfg: fixed}
 		catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}
+		catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 		factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
 		connector.EXPECT().Connect(gomock.Any()).Return(nil)
 		connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -589,6 +600,7 @@ func TestQuerySourcePageProjectsAggregateOutput(t *testing.T) {
 					factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 					connector := mock_interfaces.NewMockTableConnector(ctrl)
 					rds.cf = factory
+					catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 					factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(connector, nil)
 					connector.EXPECT().Connect(gomock.Any()).Return(nil)
 					connector.EXPECT().Close(gomock.Any()).Return(nil)
@@ -1333,16 +1345,18 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 				service := &resourceDataService{rs: resources, cs: catalogs, cf: connectors}
 				const internalDetail = "private connector diagnostic"
 				var lookupSpan trace.SpanContext
-				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
+				catalog := &interfaces.Catalog{ID: resource.CatalogID, Enabled: true, ConnectorType: "mysql"}
+				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).
 					DoAndReturn(func(lookupCtx context.Context, _ string, _ bool) (*interfaces.Catalog, error) {
 						lookupSpan = trace.SpanContextFromContext(lookupCtx)
 						if phase == "catalog lookup" {
 							return nil, httperrors.NewHTTPError(lookupCtx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
 								WithErrorDetails(internalDetail)
 						}
-						return &interfaces.Catalog{ID: resource.CatalogID, Enabled: true, ConnectorType: "mysql"}, nil
+						return catalog, nil
 					})
 				if phase == "connector creation" {
+					catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 					connectors.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).
 						Return(nil, fmt.Errorf("%s: %w", internalDetail, factory.ErrConnectorUnavailable))
 				}
@@ -1454,8 +1468,9 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 				factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 				source := mock_interfaces.NewMockTableConnector(ctrl)
 				service := &resourceDataService{rs: rs, cs: catalogs, cf: factory}
-				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
-					Return(&interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}, nil).AnyTimes()
+				catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}
+				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil).AnyTimes()
+				catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil).AnyTimes()
 				var sourceCalls int
 				factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).
 					DoAndReturn(func(context.Context, string, map[string]any) (interfaces.Connector, error) {
@@ -1498,8 +1513,7 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 				resources := mock_interfaces.NewMockResourceService(ctrl)
 				resources.EXPECT().GetAuthorizedResource(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(resource, nil)
 				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
-				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
-					Return(&interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, nil)
+				expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, 1)
 				factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 				connector := mock_interfaces.NewMockIndexConnector(ctrl)
 				factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil)
@@ -1539,7 +1553,7 @@ func TestResourceDataServiceQueryByID(t *testing.T) {
 				rs := mock_interfaces.NewMockResourceService(ctrl)
 				rs.EXPECT().GetAuthorizedResource(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(resource, nil)
 				catalogs := mock_interfaces.NewMockCatalogService(ctrl)
-				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Times(0)
+				catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Times(0)
 				service := &resourceDataService{rs: rs, cs: catalogs}
 
 				result, resourceCategory, err := service.QueryByID(t.Context(), resource.ID, params)
@@ -1616,6 +1630,7 @@ func TestQuerySourcePageReportsExecutedSort(t *testing.T) {
 			service := &resourceDataService{cs: catalogs, cf: factory}
 			params := &interfaces.ResourceDataQueryParams{Sort: tc.sort}
 			catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(source, nil)
 			source.EXPECT().Connect(gomock.Any()).Return(nil)
 			source.EXPECT().Close(gomock.Any()).Return(nil)
@@ -1650,7 +1665,11 @@ func TestResourceDataIndexQueriesPreserveExecutedSort(t *testing.T) {
 				Sort:        []*interfaces.SortField{{Field: "total", Direction: interfaces.ASC_DIRECTION}},
 			}
 			indexed := &interfaces.ResourceDataQueryResult{Entries: []map[string]any{{"total": int64(2)}}}
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, category != interfaces.ResourceCategoryTable).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, nil)
+			catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil)
+			if category == interfaces.ResourceCategoryIndex {
+				catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
+			}
 			if category == interfaces.ResourceCategoryTable {
 				resource.LocalIndexName = "orders-index"
 				resource.LocalIndexStatus = interfaces.ResourceLocalIndexStatusAvailable
@@ -1890,7 +1909,11 @@ func TestResourceDataServiceQuery(t *testing.T) {
 						RemainCfg: map[string]any{"fields": []any{"title"}}}
 					params := &interfaces.ResourceDataQueryParams{FilterCondCfg: cfg}
 					resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, !route.indexed).Return(&interfaces.Catalog{Enabled: true}, nil)
+					catalog := &interfaces.Catalog{Enabled: true}
+					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil)
+					if !route.indexed {
+						catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
+					}
 					result, err := (&resourceDataService{rs: resources, cs: catalogs, cf: connectors, lim: indexes}).QueryWithPaging(t.Context(), resource, params)
 					var httpErr *httperrors.HTTPError
 					require.ErrorAs(t, err, &httpErr)
@@ -2102,7 +2125,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 						params.FixedFilterCondCfg = cfg
 					}
 					resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true}, nil)
+					expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true}, 1)
 					result, err := (&resourceDataService{rs: resources, cs: catalogs, cf: connectors, lim: indexes}).QueryWithPaging(t.Context(), resource, params)
 					var httpErr *httperrors.HTTPError
 					require.ErrorAs(t, err, &httpErr)
@@ -2243,7 +2266,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 						params.IgnoreLocalIndex = new(true)
 					}
 					resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true}, nil)
+					expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true}, 1)
 					result, err := (&resourceDataService{rs: resources, cs: catalogs, lim: indexes, cf: connectors}).QueryWithPaging(t.Context(), resource, params)
 					var httpErr *httperrors.HTTPError
 					require.ErrorAs(t, err, &httpErr)
@@ -2459,8 +2482,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			Field: "title", Operation: filter_condition.OperationEqual, Value: "protected",
 		}}
 		resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-		catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).
-			Return(&interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, nil)
+		expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}, 1)
 		result, err := (&resourceDataService{rs: resources, cs: catalogs, cf: connectors, lim: indexes}).QueryWithPaging(t.Context(), resource, params)
 		var httpErr *httperrors.HTTPError
 		require.ErrorAs(t, err, &httpErr)
@@ -2530,7 +2552,11 @@ func TestResourceDataServiceQuery(t *testing.T) {
 						params.FilterCondCfg = &interfaces.FilterCondCfg{Field: "blocked_vector", Operation: "knn_vector", Value: []float32{1, 2}}
 					}
 					resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, !indexed).Return(&interfaces.Catalog{Enabled: true}, nil)
+					catalog := &interfaces.Catalog{Enabled: true}
+					catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil)
+					if !indexed {
+						catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
+					}
 					rows := []map[string]any{{"blocked": "still returned"}}
 					if shouldSucceed {
 						if indexed {
@@ -2606,7 +2632,11 @@ func TestResourceDataServiceQuery(t *testing.T) {
 				SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
 			params := &interfaces.ResourceDataQueryParams{Aggregation: &interfaces.Aggregation{Property: "id", Aggr: "count_distinct", AllowApproximate: tc.allow}, IgnoreLocalIndex: tc.ignore}
 			resources.EXPECT().CheckResourcePermission(gomock.Any(), resource.ID, interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, tc.wantSource).Return(&interfaces.Catalog{Enabled: true}, nil)
+			catalog := &interfaces.Catalog{Enabled: true}
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, false).Return(catalog, nil)
+			if tc.wantSource {
+				catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
+			}
 			rows := []map[string]any{{"__value": int64(15020)}}
 			if tc.wantSource {
 				connectors.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(source, nil)
@@ -2685,7 +2715,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 			CatalogID:      "catalog-1",
 			Category:       interfaces.ResourceCategoryTable,
 		}
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
+		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", false).
 			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: false}, nil)
 
 		_, err := rds.queryWithCursor(context.Background(), resource, &interfaces.ResourceDataQueryParams{}, nil)
@@ -2808,6 +2838,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		params := &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: &ignoreLocalIndex, BinaryMode: &binaryMode}
 
 		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}
+		mockCS.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -2839,6 +2870,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		binaryMode := interfaces.BinaryModeContent
 		params := &interfaces.ResourceDataQueryParams{BinaryMode: &binaryMode, OutputFields: []string{"blob"}}
 		catalog := &interfaces.Catalog{Enabled: true}
+		mockCS.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -2967,6 +2999,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		assert.ErrorContains(t, failure, `"missing"`)
 
 		catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}
+		mockCS.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 		mockLVS.EXPECT().QueryWithPaging(gomock.Any(), resource, params).
 			DoAndReturn(func(ctx context.Context, gotResource *interfaces.Resource,
 				gotParams *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -2996,8 +3029,7 @@ func TestResourceDataServiceQuery(t *testing.T) {
 		downstream := httperrors.NewHTTPError(context.Background(), http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
 			WithErrorDetails("text field body has no keyword feature; re-save the resource configuration")
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockLVS.EXPECT().QueryWithPaging(gomock.Any(), resource, gomock.Any()).Return(nil, downstream)
 
 		_, err := rds.queryWithCursor(context.Background(), resource, params, nil)
@@ -3184,7 +3216,8 @@ func TestTableSourceCursorRetainsReadSession(t *testing.T) {
 			columns := []interfaces.ColumnInfo{{Name: "id", Type: interfaces.DataType_Integer}}
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(connector, nil)
 			gomock.InOrder(
-				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil),
+				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
+				cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil),
 				base.EXPECT().Connect(gomock.Any()).Return(nil),
 				opener.EXPECT().OpenTableRead(readCtx, resource, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ *interfaces.Resource, params *interfaces.ResourceDataQueryParams) (interfaces.QueryPageSession, error) {
@@ -3402,10 +3435,11 @@ func TestIndexCursorRetainsReadSession(t *testing.T) {
 			if tc.catalogChanged {
 				nextCatalog.UpdateTime++
 			}
-			initialCatalog := cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, fromNativeIndex).Return(catalog, nil)
+			initialCatalog := cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil)
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).After(initialCatalog).Return(&nextCatalog, nil)
 			var open *gomock.Call
 			if fromNativeIndex {
+				cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 				resource.SourceIdentifier = "events"
 				base := mock_interfaces.NewMockIndexConnector(ctrl)
 				reader := mock_interfaces.NewMockIndexReadSessionConnector(ctrl)
@@ -3649,12 +3683,17 @@ func TestResourceDataServiceQuerySourcePageNativeFixedVector(t *testing.T) {
 	}
 	vector := []float32{0.1, 0.2}
 	rows := []map[string]any{{"similarity": vector}}
-	catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}
+	storedConfig := interfaces.ConnectorConfig{"password": "ENC:fixture"}
+	executionConfig := interfaces.ConnectorConfig{"password": "fixture"}
+	catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch", ConnectorCfg: storedConfig}
+	executionCatalog := *catalog
+	executionCatalog.ConnectorCfg = executionConfig
 	gomock.InOrder(
+		catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(&executionCatalog, nil),
 		models.EXPECT().GetModelByID(gomock.Any(), model.ModelID).Return(model, nil),
 		models.EXPECT().GetVector(gomock.Any(), model, []string{"travel guide"}).
 			Return([]*interfaces.VectorResp{{Vector: vector}}, nil),
-		factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil),
+		factory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", executionConfig).Return(connector, nil),
 		connector.EXPECT().Connect(gomock.Any()).Return(nil),
 		connector.EXPECT().ExecuteQuery(gomock.Any(), source.SourceIdentifier, source, gomock.Any()).
 			DoAndReturn(func(_ context.Context, _ string, _ *interfaces.Resource, query *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
@@ -3670,6 +3709,7 @@ func TestResourceDataServiceQuerySourcePageNativeFixedVector(t *testing.T) {
 	result, err := service.QuerySourcePage(ctx, source, params, nil, catalog)
 	require.NoError(t, err)
 	assert.Equal(t, rows, result.Entries)
+	assert.Equal(t, "ENC:fixture", catalog.ConnectorCfg["password"])
 }
 
 func TestResourceDataServiceQuerySourcePageNativeFixedVectorErrors(t *testing.T) {
@@ -3701,6 +3741,7 @@ func TestResourceDataServiceQuerySourcePageNativeFixedVectorErrors(t *testing.T)
 				FixedFilterCondCfg: fixed, FilterCondCfg: fixed,
 			}
 			catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "opensearch"}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			if tc.modelID != "" {
 				models.EXPECT().GetModelByID(gomock.Any(), tc.modelID).Return(nil, errors.New("private model endpoint unavailable"))
 			}
@@ -3720,6 +3761,38 @@ func TestResourceDataServiceQuerySourcePageNativeFixedVectorErrors(t *testing.T)
 				assert.Equal(t, verrors.VegaBackend_Resource_InternalError, failure.ErrorCode)
 				assert.NotContains(t, failure.Error(), "private model endpoint")
 			}
+		})
+	}
+}
+
+func TestQuerySourcePageCredentialFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cause  *httperrors.HTTPError
+		status int
+	}{
+		{"invalid stored credentials", httperrors.NewHTTPError(t.Context(), http.StatusBadRequest,
+			verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted), http.StatusInternalServerError},
+		{"unavailable table connector", httperrors.NewHTTPError(t.Context(), http.StatusServiceUnavailable,
+			verrors.VegaBackend_Resource_InternalError), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
+			connectors := mock_interfaces.NewMockConnectorFactory(ctrl)
+			service := &resourceDataService{cs: catalogs, cf: connectors}
+			catalog := &interfaces.Catalog{ID: "catalog", Enabled: true, ConnectorType: "mysql"}
+			source := &interfaces.Resource{CatalogID: catalog.ID, Category: interfaces.ResourceCategoryTable}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).
+				Return(nil, tc.cause.WithErrorDetails("private credential diagnostic"))
+
+			page, err := service.QuerySourcePage(t.Context(), source, &interfaces.ResourceDataQueryParams{}, nil, catalog)
+			assert.Nil(t, page)
+			var failure *httperrors.HTTPError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.status, failure.HTTPCode)
+			assert.Equal(t, verrors.VegaBackend_Resource_InternalError, failure.ErrorCode)
+			assert.NotContains(t, failure.ErrorDetails, "private credential diagnostic")
 		})
 	}
 }
@@ -3827,7 +3900,10 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 							SchemaDefinition: []*interfaces.Property{{Name: "created", Type: interfaces.DataType_Datetime}}}
 						catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "index"}
 						if mode != "internal" {
-							catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", category != interfaces.ResourceCategoryTable).Return(catalog, nil)
+							catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", false).Return(catalog, nil)
+						}
+						if category == interfaces.ResourceCategoryIndex {
+							catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 						}
 						temporal := interfaces.NewTemporalRangeError("created", "date_nanos", 2147483647, "day")
 						var cause error = temporal
@@ -3898,7 +3974,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resource := &interfaces.Resource{EntityMetadata: interfaces.EntityMetadata{ID: "mapper-cursor-table"}, CatalogID: "catalog", Enabled: true, Category: interfaces.ResourceCategoryTable,
 			LocalIndexName: "index", LocalIndexStatus: interfaces.ResourceLocalIndexStatusAvailable,
 			SchemaDefinition: []*interfaces.Property{{Name: "id", Type: interfaces.DataType_Integer}}}
-		catalogs.EXPECT().InternalGetByID(gomock.Any(), "catalog", true).Return(&interfaces.Catalog{Enabled: true}, nil).Times(2)
+		expectSourceCatalog(catalogs, "catalog", &interfaces.Catalog{Enabled: true}, 2)
 		connectors.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(connector, nil).Times(2)
 		connector.EXPECT().Connect(gomock.Any()).Return(nil).Times(2)
 		connector.EXPECT().Close(gomock.Any()).Return(nil).Times(2)
@@ -3947,8 +4023,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -3974,8 +4049,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "mariadb"}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "mariadb", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4000,8 +4074,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4025,8 +4098,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 		cause := fmt.Errorf("failed to build filter query: %w", interfaces.NewConditionBuildError("text field body has no keyword feature"))
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4050,8 +4122,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4074,8 +4145,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "test-table"}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true, ConnectorType: "test-table"}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4096,8 +4166,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4116,8 +4185,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4137,8 +4205,7 @@ func TestQueryClassifiesUnsupportedOperations(t *testing.T) {
 		resources := newQueryResourceServiceMock(ctrl, resource.ID, 1)
 		rds := &resourceDataService{rs: resources, cs: mockCS, cf: mockCF}
 
-		mockCS.EXPECT().InternalGetByID(gomock.Any(), "catalog-1", true).
-			Return(&interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, nil)
+		expectSourceCatalog(mockCS, "catalog-1", &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: "catalog-1"}, Enabled: true}, 1)
 		mockCF.EXPECT().CreateConnectorInstance(gomock.Any(), gomock.Any(), gomock.Any()).Return(mockConn, nil)
 		mockConn.EXPECT().Connect(gomock.Any()).Return(nil)
 		mockConn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4222,6 +4289,7 @@ func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 			params := &interfaces.ResourceDataQueryParams{IgnoreLocalIndex: &ignore, NeedTotal: true,
 				FilterCondCfg: &interfaces.FilterCondCfg{Field: "wide", Operation: op, Value: bounds}}
 			catalog := &interfaces.Catalog{Enabled: true, ConnectorType: "test-table"}
+			cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			cf.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(conn, nil)
 			conn.EXPECT().Connect(gomock.Any()).Return(nil)
 			conn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4284,6 +4352,7 @@ func TestResourceDataServiceQueryLargeInteger(t *testing.T) {
 					})
 				} else {
 					conn := mock_interfaces.NewMockTableConnector(ctrl)
+					cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 					cf.EXPECT().CreateConnectorInstance(gomock.Any(), "test-table", gomock.Any()).Return(conn, nil)
 					conn.EXPECT().Connect(gomock.Any()).Return(nil)
 					conn.EXPECT().Close(gomock.Any()).Return(nil)
@@ -4505,6 +4574,7 @@ func TestQuerySourcePageTemporalConfigurationErrors(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 		catalog := &interfaces.Catalog{Enabled: true}
+		catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 		svc := &resourceDataService{cs: catalogs}
 		field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
 		source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{field}}
@@ -4553,6 +4623,7 @@ func TestQuerySourcePageRejectsInvalidTemporalValues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			catalogs := mock_interfaces.NewMockCatalogService(gomock.NewController(t))
 			catalog := &interfaces.Catalog{Enabled: true}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			svc := &resourceDataService{cs: catalogs}
 			source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable,
 				SchemaDefinition: []*interfaces.Property{{Name: "created", Type: tc.fieldType}}}
@@ -4588,6 +4659,7 @@ func TestQuerySourcePageHavingTemporalErrors(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			catalog := &interfaces.Catalog{Enabled: true}
+			catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil)
 			svc := &resourceDataService{cs: catalogs}
 			field := &interfaces.Property{Name: "created", Type: interfaces.DataType_Datetime}
 			source := &interfaces.Resource{CatalogID: "catalog", Category: interfaces.ResourceCategoryTable, SchemaDefinition: []*interfaces.Property{field}}
@@ -4656,15 +4728,17 @@ func TestResourceDataServiceQuerySourcePageKeywordLimit(t *testing.T) {
 
 func TestResourceDataSourceRejectsMismatchedConnectorBeforeConnect(t *testing.T) {
 	ctrl := gomock.NewController(t)
+	catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 	factory := mock_interfaces.NewMockConnectorFactory(ctrl)
 	connector := mock_interfaces.NewMockIndexConnector(ctrl)
 	catalog := &interfaces.Catalog{ID: "catalog", Enabled: true, ConnectorType: "fixture"}
 	resource := &interfaces.Resource{ID: "table", CatalogID: catalog.ID, Category: interfaces.ResourceCategoryTable}
 	gomock.InOrder(
+		catalogs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil),
 		factory.EXPECT().CreateConnectorInstance(gomock.Any(), catalog.ConnectorType, catalog.ConnectorCfg).Return(connector, nil),
 		connector.EXPECT().Close(gomock.Any()).Return(nil),
 	)
-	service := &resourceDataService{cf: factory}
+	service := &resourceDataService{cs: catalogs, cf: factory}
 
 	result, err := service.QuerySourcePage(t.Context(), resource, &interfaces.ResourceDataQueryParams{}, nil, catalog)
 
@@ -4721,7 +4795,7 @@ func TestResourceDataScoreRequiresBusinessProjection(t *testing.T) {
 			catalogs := mock_interfaces.NewMockCatalogService(ctrl)
 			resource := &interfaces.Resource{ID: "orders", Category: category, Enabled: true, CatalogID: "catalog", SchemaDefinition: []*interfaces.Property{{Name: "id"}}}
 			service := &resourceDataService{rs: newQueryResourceServiceMock(ctrl, resource.ID, 1), cs: catalogs, cf: mock_interfaces.NewMockConnectorFactory(ctrl)}
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true}, nil)
+			expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true}, 1)
 			params := &interfaces.ResourceDataQueryParams{OutputFields: []string{interfaces.FieldScore}}
 			result, err := service.QueryWithPaging(t.Context(), resource, params)
 			var httpErr *httperrors.HTTPError
@@ -4761,7 +4835,7 @@ func TestTableSourceScoreSortAndProjection(t *testing.T) {
 			case "no sort":
 				params.Sort = nil
 			}
-			catalogs.EXPECT().InternalGetByID(gomock.Any(), resource.CatalogID, true).Return(&interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}, nil).Times(2)
+			expectSourceCatalog(catalogs, resource.CatalogID, &interfaces.Catalog{Enabled: true, ConnectorType: "mysql"}, 2)
 			factory.EXPECT().CreateConnectorInstance(gomock.Any(), "mysql", gomock.Any()).Return(source, nil).Times(2)
 			source.EXPECT().Connect(gomock.Any()).Return(nil).Times(2)
 			source.EXPECT().Close(gomock.Any()).Return(nil).Times(2)

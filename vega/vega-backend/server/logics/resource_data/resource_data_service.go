@@ -180,8 +180,7 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 	// configuration, not to expose the Catalog itself. A public Catalog read
 	// would incorrectly require catalog:view_detail and prevent a direct
 	// Resource grant from being usable.
-	decryptCatalog := !readsFromLocalIndex && !isRetainedPhysicalSource(res, cursor, readsFromLocalIndex)
-	catalog, err := rds.cs.InternalGetByID(ctx, res.CatalogID, decryptCatalog)
+	catalog, err := rds.cs.InternalGetByID(ctx, res.CatalogID, false)
 	if err != nil {
 		var catalogErr *httperrors.HTTPError
 		localCatalogMissing := readsFromLocalIndex && errors.As(err, &catalogErr) && catalogErr.ErrorCode == verrors.VegaBackend_Catalog_NotFound
@@ -271,10 +270,14 @@ func (rds *resourceDataService) queryCatalogPage(ctx context.Context, res *inter
 		if err := rds.ensureSourceConnectorAvailable(ctx, catalog); err != nil {
 			return nil, err
 		}
-		// 续页沿用已打开的连接，单独校验同一份 Catalog 快照的凭据。
-		if _, err := rds.cs.PrepareCatalogForExecution(ctx, catalog); err != nil {
+	}
+	if !readsFromLocalIndex {
+		// 新查询使用解密后的副本建连，续页校验凭据后沿用已打开的连接。
+		executionCatalog, err := rds.cs.PrepareCatalogForExecution(ctx, catalog)
+		if err != nil {
 			return nil, resourceDataCatalogError(ctx, err)
 		}
+		catalog = executionCatalog
 	}
 
 	maxConcurrentQueries := int64(0)
