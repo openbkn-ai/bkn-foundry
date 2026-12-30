@@ -17,7 +17,7 @@ from urllib.parse import quote
 from langchain_core.tools import StructuredTool, ToolException
 from pydantic import BaseModel, Field
 
-from app.assistant import registry, tasks
+from app.assistant import memory, registry, tasks
 from app.assistant.common import account_of, came_across, rests_on, text, tool
 from app.assistant.i18n import tr
 from app.assistant.pages import link_to
@@ -646,6 +646,9 @@ def build(run: builtin_tools.Run) -> list[StructuredTool]:
                 _version(run, kn_id),
             )
         answer = {key: found[key] for key in ("name", "comment", "not_found") if found.get(key)} | version
+        if decided := await memory.decisions(account_of(run), kn_id):
+            answer["decided_by_user"] = decided
+            answer["note_on_decisions"] = "Suggest none of what they took back, unless they ask for it."
         if check:
             url = f"{config.BKN_BACKEND_BASE}/bkns/{quote(kn_id, safe='')}/check"
             problems = await _call(run, "GET", url)

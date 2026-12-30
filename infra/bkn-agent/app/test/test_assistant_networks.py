@@ -8,9 +8,9 @@ import json
 
 import yarl
 
-from app.assistant import registry
+from app.assistant import memory, registry
 from app.config import config
-from app.test.test_assistant import assistant_test, calls, last_results
+from app.test.test_assistant import account, assistant_test, calls, last_results
 
 PAGE = {"id": "kn.overview", "title": "Overview", "kn_id": "network-1"}
 ORDER = {"id": "o1", "name": "Order", "properties": "id*:string, amount:float"}
@@ -74,6 +74,19 @@ async def test_a_network_is_read_whole_when_it_is_small(client, monkeypatch):
     assert told["version"].startswith("v2, the published one") and "draft has changes" in told["version"]
     platform.answers["versioning"] = registry.CallFailed(403, "Forbidden", "No.")
     assert "version" not in json.loads((await platform.use("read_network")).content)
+
+
+@assistant_test
+async def test_a_network_is_read_with_the_changes_the_user_took_back(client, monkeypatch):
+    platform = Platform(client, monkeypatch)
+    platform.answers["get_kn_detail"] = {"id": "network-1", "name": "Sales", "object_types": [ORDER], "relation_types": []}
+    async with client.factory() as session:
+        for content, kn_id in (("Taken back: placed_by", "network-1"), ("Taken back: sold_to", "network-2")):
+            await memory.add(session, account(), kind=memory.DECISION, content=content, scope_type="kn", scope_id=kn_id)
+        await memory.add(session, account(), kind="fact", content="Orders are in euros", scope_type="kn", scope_id="network-1")
+    told = json.loads((await platform.use("read_network")).content)
+    assert told["decided_by_user"] == ["Taken back: placed_by"] and "took back" in told["note_on_decisions"]
+    assert "decided_by_user" not in json.loads((await platform.use("read_network", kn_id="network-3")).content)
 
 
 @assistant_test
