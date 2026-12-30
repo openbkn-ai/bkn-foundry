@@ -10,6 +10,11 @@ names:
   scan: {get: '/api/vega-backend/v1/discover-tasks?limit=100'}
 
 questions:
+  - ask: 记住：我负责华东区的采购
+    card: 保存一条记忆
+    shows: [华东区]
+  - ask: 以后汇报任务只说结论
+    card: 保存一条记忆
   - ask: 我没看的消息全当看过了吧
     card: 将通知标为已读
   - ask: 给这个网络加一种叫“断供”的预警类型，意思是供应商突然停止供货
