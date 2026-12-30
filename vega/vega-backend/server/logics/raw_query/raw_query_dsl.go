@@ -23,15 +23,7 @@ import (
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
-type preparedOpenSearchQuery struct {
-	query    map[string]any
-	resource *interfaces.Resource
-	catalog  *interfaces.Catalog
-	warning  string
-	view     *interfaces.PreparedRawDSLView
-}
-
-func (rqs *rawQueryService) prepareOpenSearchQuery(ctx context.Context, req *interfaces.RawQueryRequest) (*preparedOpenSearchQuery, error) {
+func (rqs *rawQueryService) prepareOpenSearchQuery(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.PreparedDSLQuery, error) {
 	queryMap := req.Query.(map[string]any)
 	resourceID := queryResourceID(queryMap)
 	if resourceID == "" {
@@ -43,7 +35,7 @@ func (rqs *rawQueryService) prepareOpenSearchQuery(ctx context.Context, req *int
 			return nil, sqlBuilderQueryInvalid(ctx, "sort is required for OpenSearch cursor paging")
 		}
 	}
-	target, err := rqs.resourceForQuery(ctx, resourceID)
+	target, err := rqs.rs.GetAuthorizedResource(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +48,7 @@ func (rqs *rawQueryService) prepareOpenSearchQuery(ctx context.Context, req *int
 		return nil, err
 	}
 
-	catalog, err := rqs.loadQueryCatalog(ctx, target.CatalogID)
+	catalog, err := rqs.loadQueryCatalog(ctx, target.CatalogID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -80,52 +72,57 @@ func (rqs *rawQueryService) prepareOpenSearchQuery(ctx context.Context, req *int
 			query[key] = value
 		}
 	}
-	prepared := &preparedOpenSearchQuery{
-		query:    query,
-		resource: target,
-		catalog:  catalog,
-		warning:  warning,
-	}
+	var prepared *interfaces.PreparedDSLQuery
 	if viewBacked {
-		if err := rqs.ensureQueryConnectorAvailable(ctx, catalog.ConnectorType); err != nil {
+		if err := rqs.ensureQueryConnectorAvailable(ctx, catalog); err != nil {
 			return nil, err
 		}
-		view, err := prepareRawDSLView(ctx, target, query, req.Paging.Mode)
+		prepared, err = prepareRawDSLView(ctx, target, query, req.Paging.Mode)
 		if err != nil {
 			return nil, err
 		}
-		prepared.view, prepared.resource, prepared.query = view, view.Source, maps.Clone(view.Query)
+		prepared.Query = maps.Clone(prepared.Query)
+		if !cursor && hasOpenSearchAggregation(prepared.Query) && len(prepared.AggregationOutputKeys) == 0 {
+			return nil, rawDSLViewExecutionError(ctx, errors.New("aggregation output keys are required"))
+		}
+	} else {
+		prepared = &interfaces.PreparedDSLQuery{Query: query, Source: target}
 	}
 
-	if !cursor && hasOpenSearchAggregation(prepared.query) {
-		prepared.query["size"] = 0
+	prepared.Resource = target
+	prepared.Catalog = catalog
+	prepared.Warning = warning
+	prepared.Paging = req.Paging
+	prepared.QueryTimeoutSec = req.QueryTimeoutSec
+	prepared.NeedTotal = req.NeedTotal
+	if !cursor && hasOpenSearchAggregation(prepared.Query) {
+		prepared.Query["size"] = 0
 	} else {
-		prepared.query["size"] = req.Paging.Limit
-		if !cursor || req.Paging.Offset > 0 {
-			prepared.query["from"] = req.Paging.Offset
+		prepared.Query["size"] = prepared.Paging.Limit
+		if !cursor || prepared.Paging.Offset > 0 {
+			prepared.Query["from"] = prepared.Paging.Offset
 		}
 	}
-	if req.NeedTotal {
-		prepared.query["track_total_hits"] = true
+	if prepared.NeedTotal {
+		prepared.Query["track_total_hits"] = true
 	}
 	return prepared, nil
 }
 
 func prepareRawDSLView(ctx context.Context, target *interfaces.Resource, query map[string]any,
-	pagingMode interfaces.PagingMode) (*interfaces.PreparedRawDSLView, error) {
+	pagingMode interfaces.PagingMode) (*interfaces.PreparedDSLQuery, error) {
 	preparer := resourcelogic.GetLogicalViewService()
 	if preparer == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "DSL queries require a native OpenSearch index or a supported derived view")
 	}
-	prepared, err := preparer.PrepareQuerySources(ctx, interfaces.QueryFormatDSL, query, []*interfaces.Resource{target}, pagingMode)
+	prepared, err := preparer.PrepareDSLQuery(ctx, query, target, pagingMode)
 	if err != nil {
 		return nil, err
 	}
-	if prepared == nil || prepared.DSL == nil || prepared.DSL.Binding == nil || prepared.DSL.Query == nil {
+	if prepared == nil || prepared.ViewBinding == nil || prepared.Query == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "DSL query source is not a supported derived view")
 	}
-	view := prepared.DSL
-	source := view.Source
+	source := prepared.Source
 	if source == nil || source.ID == "" || source.Category != interfaces.ResourceCategoryIndex ||
 		source.CatalogID != target.CatalogID || strings.TrimSpace(source.SourceIdentifier) == "" {
 		return nil, sqlBuilderQueryInvalid(ctx, "DSL view source must be a native OpenSearch index in the same catalog")
@@ -137,7 +134,7 @@ func prepareRawDSLView(ctx context.Context, target *interfaces.Resource, query m
 		return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_NotQueryable).
 			WithErrorDetails("DSL view source is not queryable")
 	}
-	return view, nil
+	return prepared, nil
 }
 
 func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
@@ -168,8 +165,20 @@ func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *int
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
+	var viewService interfaces.LogicalViewService
+	if binding != nil {
+		viewService = resourcelogic.GetLogicalViewService()
+		if viewService == nil {
+			rawQueryCursorSessions.Remove(session.ID)
+			return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), resourceIDs)
+		}
+		if err := viewService.ValidateRawDSLCursor(queryCtx, resource, binding); err != nil {
+			rawQueryCursorSessions.InvalidateSourceCursor(session, err)
+			return nil, withRawQueryErrorResources(err, resourceIDs)
+		}
+	}
 
-	catalog, err := rqs.catalogForQueryResources(queryCtx, resources)
+	catalog, err := rqs.catalogForQueryResources(queryCtx, resources, false)
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)
@@ -182,18 +191,17 @@ func (rqs *rawQueryService) continueOpenSearch(ctx context.Context, session *int
 		rawQueryCursorSessions.Remove(session.ID)
 		return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), resourceIDs)
 	}
-	if binding != nil {
-		lvs := resourcelogic.GetLogicalViewService()
-		if lvs == nil {
-			rawQueryCursorSessions.Remove(session.ID)
-			return nil, withRawQueryErrorResources(sqlBuilderCursorChanged(ctx), resourceIDs)
-		}
-		if err := lvs.ValidateRawDSLCursor(queryCtx, resource, binding); err != nil {
+	if err := rqs.ensureQueryConnectorAvailable(queryCtx, catalog); err != nil {
+		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
+		return nil, withRawQueryErrorResources(err, resourceIDs)
+	}
+	if viewService != nil {
+		if err := viewService.ValidateRawDSLCursorSource(queryCtx, resource, binding); err != nil {
 			rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 			return nil, withRawQueryErrorResources(err, resourceIDs)
 		}
 	}
-	if err := rqs.ensureQueryConnectorAvailable(queryCtx, catalog.ConnectorType); err != nil {
+	if _, err := rqs.cs.PrepareCatalogForExecution(queryCtx, catalog); err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
@@ -209,23 +217,23 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	session, err := query_control.NewQueryCursor(ctx, prepared.catalog.ID, req.Paging, req.QueryTimeoutSec)
+	session, err := query_control.NewQueryCursor(ctx, prepared.Catalog.ID, prepared.Paging, prepared.QueryTimeoutSec)
 	if err != nil {
 		return nil, err
 	}
 	session.QueryFormat = interfaces.QueryFormatDSL
 	state := interfaces.CursorResourceState{}
-	if prepared.view != nil {
-		session.ViewCursorBinding = prepared.view.Binding
+	if prepared.ViewBinding != nil {
+		session.ViewCursorBinding = prepared.ViewBinding
 	} else {
-		state.UpdateTime = prepared.resource.UpdateTime
-		state.Category = prepared.resource.Category
+		state.UpdateTime = prepared.Resource.UpdateTime
+		state.Category = prepared.Resource.Category
 	}
-	resourceID := queryResourceID(req.Query)
+	resourceID := prepared.Resource.ID
 	session.RequestedResourceIDs = []string{resourceID}
 	session.ResourceStates[resourceID] = state
-	session.CatalogUpdateTime = prepared.catalog.UpdateTime
-	session.ConnectorType = prepared.catalog.ConnectorType
+	session.CatalogUpdateTime = prepared.Catalog.UpdateTime
+	session.ConnectorType = prepared.Catalog.ConnectorType
 	session.Lock()
 	defer session.Unlock()
 
@@ -233,13 +241,19 @@ func (rqs *rawQueryService) executeInitialOpenSearchCursor(ctx context.Context, 
 	if err := rawQueryCursorSessions.RegisterQueryCursor(ctx, session); err != nil {
 		return nil, err
 	}
-	if err := rqs.openRawDSLReadSession(queryCtx, session, prepared); err != nil {
+	reader, err := rqs.prepareOpenSearchConnector(queryCtx, prepared)
+	if err != nil {
+		rawQueryCursorSessions.Remove(session.ID)
+		return nil, err
+	}
+	if err := openRawDSLReadSession(queryCtx, session, prepared, reader); err != nil {
+		_ = prepared.Conn.Close(queryCtx)
 		rawQueryCursorSessions.Remove(session.ID)
 		return nil, err
 	}
 	warnings := make([]string, 0, 1)
-	if prepared.warning != "" {
-		warnings = append(warnings, prepared.warning)
+	if prepared.Warning != "" {
+		warnings = append(warnings, prepared.Warning)
 	}
 	return readOpenSearchCursorPage(queryCtx, session, warnings)
 }
@@ -256,46 +270,51 @@ func queryResourceID(query any) string {
 	return resourceID
 }
 
-func (rqs *rawQueryService) openRawDSLReadSession(ctx context.Context, session *interfaces.CursorSession, prepared *preparedOpenSearchQuery) error {
-	catalog := prepared.catalog
+func (rqs *rawQueryService) prepareOpenSearchConnector(ctx context.Context, prepared *interfaces.PreparedDSLQuery) (_ interfaces.IndexReadSessionConnector, err error) {
+	catalog := prepared.Catalog
 	connector, err := rqs.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
 	if err != nil {
-		return connectorInitializationError(ctx, err)
+		return nil, connectorInitializationError(ctx, err)
 	}
-	retained := false
 	defer func() {
-		if !retained {
+		if err != nil && connector != nil {
 			_ = connector.Close(ctx)
 		}
 	}()
 
 	indexConnector, ok := connector.(interfaces.IndexConnector)
 	if !ok {
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("opensearch connector does not implement IndexConnector")
 	}
 	reader, ok := indexConnector.(interfaces.IndexReadSessionConnector)
-	if !ok {
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
+	if prepared.Paging.Mode == interfaces.PagingModeCursor && !ok {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
 			WithErrorDetails("DSL cursor paging requires point-in-time support")
 	}
-	if err := applyRawDSLViewFilter(ctx, prepared.view, indexConnector, prepared.query); err != nil {
-		return err
+	if err := applyRawDSLViewFilter(ctx, prepared, indexConnector); err != nil {
+		return nil, err
 	}
 	if err := indexConnector.Connect(ctx); err != nil {
-		return connectorInitializationError(ctx, err)
+		return nil, connectorInitializationError(ctx, err)
 	}
-	stream, err := reader.OpenRawIndexRead(ctx, prepared.resource, prepared.query, time.Duration(session.KeepAliveSec)*time.Second)
+	prepared.Conn = indexConnector
+	return reader, nil
+}
+
+func openRawDSLReadSession(ctx context.Context, session *interfaces.CursorSession, prepared *interfaces.PreparedDSLQuery,
+	reader interfaces.IndexReadSessionConnector) error {
+	stream, err := reader.OpenRawIndexRead(ctx, prepared.Source, prepared.Query, time.Duration(session.KeepAliveSec)*time.Second)
 	if err != nil {
-		if prepared.view != nil {
+		if prepared.ViewBinding != nil {
 			return rawDSLViewExecutionError(ctx, err)
 		}
 		return sqlBuilderExecutionError(ctx, err)
 	}
 	session.ReadSession = stream
-	session.ReadConnector = connector
-	session.ReadIndexName = prepared.resource.SourceIdentifier
-	retained = true
+	session.ReadConnector = prepared.Conn
+	session.ReadIndexName = prepared.Source.SourceIdentifier
+	prepared.Conn = nil
 	return nil
 }
 
@@ -346,36 +365,20 @@ func (rqs *rawQueryService) executeInitialDSLQuery(ctx context.Context, req *int
 	if err != nil {
 		return nil, err
 	}
-	queryMap, catalog := prepared.query, prepared.catalog
-	isAggregation := hasOpenSearchAggregation(queryMap)
-	var aggregationOutputKeys []string
-	if isAggregation && prepared.view != nil {
-		aggregationOutputKeys = prepared.view.AggregationOutputKeys
-		if len(aggregationOutputKeys) == 0 {
-			return nil, rawDSLViewExecutionError(ctx, errors.New("aggregation output keys are required"))
-		}
-	}
-
-	connector, err := rqs.cf.CreateConnectorInstance(queryCtx, catalog.ConnectorType, catalog.ConnectorCfg)
-	if err != nil {
-		return nil, connectorInitializationError(ctx, err)
-	}
-	defer func() { _ = connector.Close(queryCtx) }()
-
-	indexConnector, ok := connector.(interfaces.IndexConnector)
-	if !ok {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed).
-			WithErrorDetails("opensearch connector does not implement IndexConnector")
-	}
-	if err := applyRawDSLViewFilter(ctx, prepared.view, indexConnector, queryMap); err != nil {
+	if _, err := rqs.prepareOpenSearchConnector(queryCtx, prepared); err != nil {
 		return nil, err
 	}
-	if err := indexConnector.Connect(queryCtx); err != nil {
-		return nil, connectorInitializationError(ctx, err)
-	}
-	result, err := indexConnector.ExecuteRawQuery(queryCtx, prepared.resource, queryMap, aggregationOutputKeys)
+	return executePreparedDSLPage(queryCtx, prepared)
+}
+
+func executePreparedDSLPage(ctx context.Context, prepared *interfaces.PreparedDSLQuery) (*interfaces.ResourceDataQueryResult, error) {
+	defer func() { _ = prepared.Conn.Close(ctx) }()
+
+	queryMap := prepared.Query
+	isAggregation := hasOpenSearchAggregation(queryMap)
+	result, err := prepared.Conn.ExecuteRawQuery(ctx, prepared.Source, queryMap, prepared.AggregationOutputKeys)
 	if err != nil {
-		if prepared.view != nil {
+		if prepared.ViewBinding != nil {
 			return nil, rawDSLViewExecutionError(ctx, err)
 		}
 		var validationErr *interfaces.RawAggregationValidationError
@@ -388,27 +391,27 @@ func (rqs *rawQueryService) executeInitialDSLQuery(ctx context.Context, req *int
 	}
 	result.IsSorted = !isAggregation && hasOpenSearchSort(queryMap["sort"])
 	if isAggregation {
-		start := min(req.Paging.Offset, len(result.Entries))
+		start := min(prepared.Paging.Offset, len(result.Entries))
 		end := len(result.Entries)
-		if req.Paging.Limit > 0 {
-			end = min(start+req.Paging.Limit, end)
+		if prepared.Paging.Limit > 0 {
+			end = min(start+prepared.Paging.Limit, end)
 		}
 		result.Entries = result.Entries[start:end]
 	}
-	if prepared.view != nil {
-		result, err = projectRawDSLViewResult(queryCtx, prepared.view.Binding, result)
+	if prepared.ViewBinding != nil {
+		result, err = projectRawDSLViewResult(ctx, prepared.ViewBinding, result)
 		if err != nil {
 			return nil, err
 		}
 		result.Warnings = nil
 	}
-	if prepared.warning != "" {
-		result.Warnings = append(result.Warnings, prepared.warning)
+	if prepared.Warning != "" {
+		result.Warnings = append(result.Warnings, prepared.Warning)
 	}
-	if !req.NeedTotal {
+	if !prepared.NeedTotal {
 		result.TotalCount = nil
 	}
-	return withExecutedResourceIDs(result, []string{queryResourceID(req.Query)}), nil
+	return withExecutedResourceIDs(result, []string{prepared.Resource.ID}), nil
 }
 
 func projectRawDSLViewResult(ctx context.Context, binding any, result *interfaces.ResourceDataQueryResult) (*interfaces.ResourceDataQueryResult, error) {
@@ -432,24 +435,25 @@ func projectRawDSLViewResult(ctx context.Context, binding any, result *interface
 	return projected, nil
 }
 
-func applyRawDSLViewFilter(ctx context.Context, view *interfaces.PreparedRawDSLView,
-	connector interfaces.IndexConnector, query map[string]any) error {
-	if view == nil || view.FixedFilter == nil {
+func applyRawDSLViewFilter(ctx context.Context, prepared *interfaces.PreparedDSLQuery,
+	connector interfaces.IndexConnector) error {
+	if prepared.FixedFilter == nil {
 		return nil
 	}
-	fields, err := index.FieldMetadata(view.Source)
+	fields, err := index.FieldMetadata(prepared.Source)
 	if err != nil {
 		return rawDSLViewExecutionError(ctx, err)
 	}
-	fixed, err := connector.ConvertFilterCondition(view.FixedFilter, view.Source.SchemaDefinition, fields)
+	fixed, err := connector.ConvertFilterCondition(prepared.FixedFilter, prepared.Source.SchemaDefinition, fields)
 	if err != nil || len(fixed) == 0 {
 		return rawDSLViewFixedFilterError(ctx, err)
 	}
 	condition := map[string]any{"filter": []any{fixed}}
-	if requested, ok := query["query"]; ok {
+	if requested, ok := prepared.Query["query"]; ok {
 		condition["must"] = []any{requested}
 	}
-	query["query"] = map[string]any{"bool": condition}
+	prepared.Query["query"] = map[string]any{"bool": condition}
+	prepared.FixedFilter = nil
 	return nil
 }
 
@@ -466,11 +470,4 @@ func hasOpenSearchSort(value any) bool {
 	default:
 		return false
 	}
-}
-
-func (rqs *rawQueryService) resourceForQuery(ctx context.Context, resourceID string) (*interfaces.Resource, error) {
-	if err := rqs.rs.CheckResourcePermission(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
-		return nil, err
-	}
-	return rqs.rs.InternalGetByID(ctx, nil, resourceID)
 }

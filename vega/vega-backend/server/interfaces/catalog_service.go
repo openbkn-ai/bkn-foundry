@@ -55,6 +55,11 @@ type CatalogService interface {
 	// CheckCatalogPermission checks bkn-safe permission for a catalog ID. When
 	// getCatalog is true, it also returns the existing, non-sensitive catalog.
 	CheckCatalogPermission(ctx context.Context, catalogID string, ops []string, getCatalog bool) (bool, *Catalog, error)
+	// GetAuthorizedCatalog returns the authorized internal snapshot, optionally with execution credentials.
+	GetAuthorizedCatalog(ctx context.Context, catalogID string, ops []string, decryptSensitiveFields bool) (*Catalog, error)
+
+	// PrepareCatalogForExecution decrypts credentials on a copy of the supplied snapshot without reloading it.
+	PrepareCatalogForExecution(ctx context.Context, catalog *Catalog) (*Catalog, error)
 
 	// InternalGetByID retrieves a catalog for internal use. Connector settings are
 	// returned as stored when decryptSensitiveFields is false.

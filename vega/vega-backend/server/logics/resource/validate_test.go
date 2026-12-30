@@ -433,7 +433,7 @@ func TestResourceServiceUpdateSchemaValidation(t *testing.T) {
 		permissions.EXPECT().CheckPermission(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		access.EXPECT().GetByID(gomock.Any(), nil, id).Return(stored, nil)
 		views.EXPECT().ValidateRequest(gomock.Any(), draft).Return(failure)
-		views.EXPECT().Prepare(gomock.Any(), gomock.Any()).Times(0)
+		views.EXPECT().Prepare(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 		access.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
 
 		require.ErrorIs(t, rs.Update(t.Context(), req), failure)

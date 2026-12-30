@@ -72,18 +72,18 @@ func (mr *MockAPIResourceServiceMockRecorder) PrepareUpdate(ctx, res, req any) *
 }
 
 // Preview mocks base method.
-func (m *MockAPIResourceService) Preview(ctx context.Context, res *interfaces.Resource, req *interfaces.CreateResourceRequest) (*interfaces.ResourcePreview, error) {
+func (m *MockAPIResourceService) Preview(ctx context.Context, res *interfaces.Resource, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.ResourcePreview, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Preview", ctx, res, req)
+	ret := m.ctrl.Call(m, "Preview", ctx, res, req, catalog)
 	ret0, _ := ret[0].(*interfaces.ResourcePreview)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Preview indicates an expected call of Preview.
-func (mr *MockAPIResourceServiceMockRecorder) Preview(ctx, res, req any) *gomock.Call {
+func (mr *MockAPIResourceServiceMockRecorder) Preview(ctx, res, req, catalog any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockAPIResourceService)(nil).Preview), ctx, res, req)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preview", reflect.TypeOf((*MockAPIResourceService)(nil).Preview), ctx, res, req, catalog)
 }
 
 // Query mocks base method.

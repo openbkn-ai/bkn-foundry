@@ -41,6 +41,21 @@ func (m *MockRawQueryService) EXPECT() *MockRawQueryServiceMockRecorder {
 	return m.recorder
 }
 
+// ContinueResourceSQL mocks base method.
+func (m *MockRawQueryService) ContinueResourceSQL(ctx context.Context, resource *interfaces.Resource, cursor string) (*interfaces.ResourceDataQueryResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ContinueResourceSQL", ctx, resource, cursor)
+	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ContinueResourceSQL indicates an expected call of ContinueResourceSQL.
+func (mr *MockRawQueryServiceMockRecorder) ContinueResourceSQL(ctx, resource, cursor any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContinueResourceSQL", reflect.TypeOf((*MockRawQueryService)(nil).ContinueResourceSQL), ctx, resource, cursor)
+}
+
 // Execute mocks base method.
 func (m *MockRawQueryService) Execute(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
@@ -57,16 +72,30 @@ func (mr *MockRawQueryServiceMockRecorder) Execute(ctx, req any) *gomock.Call {
 }
 
 // InternalExecuteSQL mocks base method.
-func (m *MockRawQueryService) InternalExecuteSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
+func (m *MockRawQueryService) InternalExecuteSQL(ctx context.Context, query *interfaces.PreparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalExecuteSQL", ctx, req)
+	ret := m.ctrl.Call(m, "InternalExecuteSQL", ctx, query)
 	ret0, _ := ret[0].(*interfaces.ResourceDataQueryResult)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // InternalExecuteSQL indicates an expected call of InternalExecuteSQL.
-func (mr *MockRawQueryServiceMockRecorder) InternalExecuteSQL(ctx, req any) *gomock.Call {
+func (mr *MockRawQueryServiceMockRecorder) InternalExecuteSQL(ctx, query any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalExecuteSQL", reflect.TypeOf((*MockRawQueryService)(nil).InternalExecuteSQL), ctx, req)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalExecuteSQL", reflect.TypeOf((*MockRawQueryService)(nil).InternalExecuteSQL), ctx, query)
+}
+
+// RunSQLDraft mocks base method.
+func (m *MockRawQueryService) RunSQLDraft(ctx context.Context, draft *interfaces.SQLViewDraft) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RunSQLDraft", ctx, draft)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RunSQLDraft indicates an expected call of RunSQLDraft.
+func (mr *MockRawQueryServiceMockRecorder) RunSQLDraft(ctx, draft any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunSQLDraft", reflect.TypeOf((*MockRawQueryService)(nil).RunSQLDraft), ctx, draft)
 }

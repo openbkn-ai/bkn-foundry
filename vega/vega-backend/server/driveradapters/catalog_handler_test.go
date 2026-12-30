@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -37,7 +36,7 @@ func setupCatalogHandlerTest(t *testing.T) (*gin.Engine, *vmock.MockCatalogServi
 
 	cs := vmock.NewMockCatalogService(mockCtrl)
 	dts := vmock.NewMockDiscoverTaskService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, cs, nil, nil, nil, nil, dts, nil, nil)
+	handler := MockNewRestHandler(nil, cs, nil, nil, nil, nil, dts, nil, nil)
 	handler.RegisterPublic(engine)
 	return engine, cs, dts
 }
@@ -56,7 +55,7 @@ func setupCatalogHandlerWithResourceTest(
 	cs := vmock.NewMockCatalogService(mockCtrl)
 	dts := vmock.NewMockDiscoverTaskService(mockCtrl)
 	rs := vmock.NewMockResourceService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, cs, rs, nil, nil, nil, dts, nil, nil)
+	handler := MockNewRestHandler(nil, cs, rs, nil, nil, nil, dts, nil, nil)
 	handler.RegisterPublic(engine)
 	return engine, cs, dts, rs
 }
@@ -481,7 +480,7 @@ func Test_CatalogRestHandler_DeleteCatalog(t *testing.T) {
 
 		cs := vmock.NewMockCatalogService(ctrl)
 		dts := vmock.NewMockDiscoverTaskService(ctrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, cs, nil, nil, nil, nil, dts, nil, nil)
+		handler := MockNewRestHandler(nil, cs, nil, nil, nil, nil, dts, nil, nil)
 		handler.RegisterPublic(engine)
 
 		cs.EXPECT().GetDeletionImpact(gomock.Any(), "catalog-1").Return(&interfaces.CatalogDeletionImpact{

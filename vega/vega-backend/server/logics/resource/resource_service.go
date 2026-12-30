@@ -99,14 +99,14 @@ func NewResourceService(appSetting *common.AppSetting, datasetService interfaces
 // resource itself. Resource inheritance and operation requirements belong to
 // bkn-safe; Vega does not translate or supplement that decision.
 func (rs *resourceService) checkResourcePermission(ctx context.Context,
-	resourceID string, builtin bool, op string) error {
+	resourceID string, builtin bool, ops []string) error {
 	if builtin && !interfaces.IsBuiltinAdmin(ctx) {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, httperrors.PublicError_Forbidden).
 			WithErrorDetails("built-in resources are restricted to the built-in administrator")
 	}
 	return rs.ps.CheckPermission(ctx, interfaces.PermissionResource{
 		Type: interfaces.AUTH_RESOURCE_TYPE_RESOURCE, ID: resourceID,
-	}, []string{op})
+	}, ops)
 }
 
 // Preview 按草稿类别选择预览实现。名称和保存版本在写入时校验。
@@ -134,8 +134,15 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Create resource")
 	defer span.End()
 
-	allowed, parentCatalog, err := rs.cs.CheckCatalogPermission(ctx, req.CatalogID,
-		[]string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}, true)
+	operations := []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}
+	var parentCatalog *interfaces.Catalog
+	var err error
+	allowed := true
+	if req.Category == interfaces.ResourceCategoryLogicalView {
+		parentCatalog, err = rs.cs.GetAuthorizedCatalog(ctx, req.CatalogID, operations, false)
+	} else {
+		allowed, parentCatalog, err = rs.cs.CheckCatalogPermission(ctx, req.CatalogID, operations, true)
+	}
 	if err != nil {
 		span.SetStatus(codes.Error, "Check catalog permission failed")
 		var httpErr *httperrors.HTTPError
@@ -171,7 +178,7 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_CategoryNotCreatable).
 			WithErrorDetails("only dataset, logical_view and api resources can be created by users; other physical resources require discovery")
 	}
-	res, err := rs.InternalCreate(ctx, req)
+	res, err := rs.createWithCatalog(ctx, req, parentCatalog)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +189,7 @@ func (rs *resourceService) Create(ctx context.Context, req *interfaces.CreateRes
 
 // prepareNewResource 按类别准备并初始化记录；HTTP 基础字段和公开 Dataset 类型规则仍由请求层负责。
 // 内部物理资源保留连接器给出的源 Schema，不执行用户建模的默认值或能力校验。
-func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.Resource, error) {
 	if err := validateNewResourceFeatureConfigs(ctx, req); err != nil {
 		return nil, err
 	}
@@ -270,7 +277,7 @@ func (rs *resourceService) prepareNewResource(ctx context.Context, req *interfac
 			return nil, err
 		}
 	case interfaces.ResourceCategoryLogicalView:
-		prepared, err := PrepareLogicalView(ctx, req)
+		prepared, err := PrepareLogicalView(ctx, req, catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -392,23 +399,104 @@ func (rs *resourceService) CheckResourcePermission(ctx context.Context, resource
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "ResourceService.CheckResourcePermission")
 	defer span.End()
 
-	if resourceID == "" {
-		return httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID).
-			WithErrorDetails("resource_id is required")
+	_, _, err := rs.authorizeResourceSummaries(ctx, []string{resourceID}, []string{op})
+	return err
+}
+
+func (rs *resourceService) GetAuthorizedResource(ctx context.Context, resourceID string, ops ...string) (*interfaces.Resource, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "ResourceService.GetAuthorizedResource")
+	defer span.End()
+
+	if len(ops) == 0 || slices.Contains(ops, "") {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
+			WithErrorDetails("resource operations are required")
 	}
-	res, err := rs.ra.GetByID(ctx, nil, resourceID)
+	resources, err := rs.getAuthorizedResources(ctx, []string{resourceID}, ops)
 	if err != nil {
-		span.SetStatus(codes.Error, "Get resource failed")
-		return httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
-			verrors.VegaBackend_Resource_InternalError_GetFailed).WithErrorDetails(err.Error())
+		return nil, err
 	}
-	if res == nil {
-		span.SetStatus(codes.Error, "Resource not found")
-		return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound).
-			WithErrorDetails(fmt.Sprintf("resource %s not found", resourceID))
+	return resources[resourceID], nil
+}
+
+func (rs *resourceService) GetAuthorizedResources(ctx context.Context, ids []string, op string) (map[string]*interfaces.Resource, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "ResourceService.GetAuthorizedResources")
+	defer span.End()
+
+	if op == "" {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
+			WithErrorDetails("a resource operation is required")
+	}
+	return rs.getAuthorizedResources(ctx, ids, []string{op})
+}
+
+func (rs *resourceService) getAuthorizedResources(ctx context.Context, ids, ops []string) (map[string]*interfaces.Resource, error) {
+	if len(ids) == 0 {
+		return map[string]*interfaces.Resource{}, nil
+	}
+	authorizedIDs, summaries, err := rs.authorizeResourceSummaries(ctx, ids, ops)
+	if err != nil {
+		return nil, err
 	}
 
-	return rs.checkResourcePermission(ctx, res.ID, res.Builtin, op)
+	resources, err := rs.ra.GetByIDs(ctx, authorizedIDs)
+	if err != nil {
+		otellog.LogError(ctx, "Get authorized resources failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+			verrors.VegaBackend_Resource_InternalError_GetFailed)
+	}
+	authorized := make(map[string]*interfaces.Resource, len(authorizedIDs))
+	for _, id := range authorizedIDs {
+		res := resources[id]
+		if res == nil || res.ID != id {
+			return nil, resourceNotFoundForAuthorization(ctx, id)
+		}
+		summary := summaries[id]
+		if res.CatalogID != summary.CatalogID || res.Builtin != summary.Builtin || res.Category != summary.Category ||
+			res.CreateTime != summary.CreateTime || res.UpdateTime != summary.UpdateTime {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_UpdateConflict).
+				WithErrorDetails("resource changed during authorization")
+		}
+		completeResourceMetadata(res)
+		authorized[id] = res
+	}
+	return authorized, nil
+}
+
+// authorizeResourceSummaries checks access before the stored schemas are decoded.
+func (rs *resourceService) authorizeResourceSummaries(ctx context.Context, ids, ops []string) (
+	[]string, map[string]*interfaces.ResourceSummary, error) {
+	if slices.Contains(ids, "") {
+		return nil, nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_InvalidParameter_ID).
+			WithErrorDetails("resource_id is required")
+	}
+	summaries, err := rs.ra.GetSummariesByIDs(ctx, ids)
+	if err != nil {
+		otellog.LogError(ctx, "Get resource summaries failed", err)
+		return nil, nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError,
+			verrors.VegaBackend_Resource_InternalError_GetFailed)
+	}
+	checked := make(map[string]struct{}, len(ids))
+	authorizedIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, alreadyChecked := checked[id]; alreadyChecked {
+			continue
+		}
+		summary := summaries[id]
+		if summary == nil || summary.ID != id {
+			return nil, nil, resourceNotFoundForAuthorization(ctx, id)
+		}
+		if err := rs.checkResourcePermission(ctx, id, summary.Builtin, ops); err != nil {
+			return nil, nil, err
+		}
+		checked[id] = struct{}{}
+		authorizedIDs = append(authorizedIDs, id)
+	}
+	return authorizedIDs, summaries, nil
+}
+
+func resourceNotFoundForAuthorization(ctx context.Context, id string) error {
+	return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_NotFound).
+		WithErrorDetails(fmt.Sprintf("resource %s not found", id))
 }
 
 func (rs *resourceService) InternalGetByID(ctx context.Context, tx *sql.Tx, id string) (*interfaces.Resource, error) {
@@ -419,9 +507,7 @@ func (rs *resourceService) InternalGetByID(ctx context.Context, tx *sql.Tx, id s
 	if err != nil {
 		return nil, err
 	}
-	decodeResourceLogicFields(res)
-	completeResourceFilterability(res)
-	populateResourceColumnCount(res)
+	completeResourceMetadata(res)
 	return res, nil
 }
 
@@ -440,12 +526,16 @@ func (rs *resourceService) InternalGetByIDs(ctx context.Context, ids []string) (
 		return nil, err
 	}
 	for _, res := range resourcesByID {
-		decodeResourceLogicFields(res)
-		completeResourceFilterability(res)
-		populateResourceColumnCount(res)
+		completeResourceMetadata(res)
 	}
 	span.SetStatus(codes.Ok, "")
 	return resourcesByID, nil
+}
+
+func completeResourceMetadata(res *interfaces.Resource) {
+	decodeResourceLogicFields(res)
+	completeResourceFilterability(res)
+	populateResourceColumnCount(res)
 }
 
 // InternalGetByCatalogID is used by the server to internally read the complete resource information under the directory without performing permission filtering.
@@ -1096,13 +1186,15 @@ func (rs *resourceService) Update(ctx context.Context, req *interfaces.UpdateRes
 		}
 	}
 
-	// Check if the catalog exists
-	exists, err := rs.cs.CheckExistByID(ctx, res.CatalogID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Catalog_NotFound)
+	// Logical view preparation has already loaded the catalog.
+	if res.Category != interfaces.ResourceCategoryLogicalView {
+		exists, err := rs.cs.CheckExistByID(ctx, res.CatalogID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Catalog_NotFound)
+		}
 	}
 
 	// Apply updates
@@ -1832,10 +1924,22 @@ func (rs *resourceService) InternalUpdateDiscoveryMetadata(ctx context.Context,
 
 // InternalCreate 为已授权内部流程准备资源并管理完整创建事务；失败先回滚，再尽力清理外部副作用。
 func (rs *resourceService) InternalCreate(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.Resource, error) {
+	var catalog *interfaces.Catalog
+	if req.Category == interfaces.ResourceCategoryLogicalView {
+		var err error
+		catalog, err = rs.cs.InternalGetByID(ctx, req.CatalogID, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rs.createWithCatalog(ctx, req, catalog)
+}
+
+func (rs *resourceService) createWithCatalog(ctx context.Context, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.Resource, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "ResourceService.InternalCreate")
 	defer span.End()
 
-	res, err := rs.prepareNewResource(ctx, req)
+	res, err := rs.prepareNewResource(ctx, req, catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -1980,7 +2084,11 @@ func (rs *resourceService) validateResourceUpdateScope(ctx context.Context, res 
 		if lvs == nil {
 			return false, nil, logicalViewServiceUnavailable(ctx)
 		}
-		prepared, err := prepareLogicalView(ctx, lvs, logicalViewUpdateDraft(res, req))
+		catalog, err := rs.cs.InternalGetByID(ctx, res.CatalogID, false)
+		if err != nil {
+			return false, nil, err
+		}
+		prepared, err := prepareLogicalView(ctx, lvs, logicalViewUpdateDraft(res, req), catalog)
 		if err != nil {
 			return false, nil, err
 		}

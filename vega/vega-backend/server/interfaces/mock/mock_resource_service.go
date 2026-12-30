@@ -100,6 +100,41 @@ func (mr *MockResourceServiceMockRecorder) DeleteByIDs(ctx, ids, ignoreMissing, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteByIDs", reflect.TypeOf((*MockResourceService)(nil).DeleteByIDs), ctx, ids, ignoreMissing, onlyIfStale)
 }
 
+// GetAuthorizedResource mocks base method.
+func (m *MockResourceService) GetAuthorizedResource(ctx context.Context, resourceID string, ops ...string) (*interfaces.Resource, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, resourceID}
+	for _, a := range ops {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "GetAuthorizedResource", varargs...)
+	ret0, _ := ret[0].(*interfaces.Resource)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetAuthorizedResource indicates an expected call of GetAuthorizedResource.
+func (mr *MockResourceServiceMockRecorder) GetAuthorizedResource(ctx, resourceID any, ops ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, resourceID}, ops...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAuthorizedResource", reflect.TypeOf((*MockResourceService)(nil).GetAuthorizedResource), varargs...)
+}
+
+// GetAuthorizedResources mocks base method.
+func (m *MockResourceService) GetAuthorizedResources(ctx context.Context, ids []string, op string) (map[string]*interfaces.Resource, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAuthorizedResources", ctx, ids, op)
+	ret0, _ := ret[0].(map[string]*interfaces.Resource)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetAuthorizedResources indicates an expected call of GetAuthorizedResources.
+func (mr *MockResourceServiceMockRecorder) GetAuthorizedResources(ctx, ids, op any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAuthorizedResources", reflect.TypeOf((*MockResourceService)(nil).GetAuthorizedResources), ctx, ids, op)
+}
+
 // GetByID mocks base method.
 func (m *MockResourceService) GetByID(ctx context.Context, id string) (*interfaces.Resource, error) {
 	m.ctrl.T.Helper()

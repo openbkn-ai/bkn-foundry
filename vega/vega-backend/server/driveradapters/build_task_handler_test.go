@@ -22,7 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -39,7 +38,7 @@ func setupBuildTaskHandlerTest(t *testing.T) (*gin.Engine, *vmock.MockBuildTaskS
 
 	bts := vmock.NewMockBuildTaskService(mockCtrl)
 	rs := vmock.NewMockResourceService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, bts, nil, nil, nil, nil, nil)
+	handler := MockNewRestHandler(nil, nil, rs, bts, nil, nil, nil, nil, nil)
 	handler.RegisterPublic(engine)
 	return engine, bts, rs
 }
@@ -290,7 +289,7 @@ func Test_BuildTaskRestHandler_ListBuildTasks(t *testing.T) {
 		t.Cleanup(mockCtrl.Finish)
 
 		bts := vmock.NewMockBuildTaskService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, nil, bts, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, nil, bts, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 		return engine, bts
 	}
@@ -385,7 +384,7 @@ func Test_BuildTaskRestHandler_DeleteBuildTasks(t *testing.T) {
 		t.Cleanup(mockCtrl.Finish)
 
 		bts := vmock.NewMockBuildTaskService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, nil, bts, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, nil, bts, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		bts.EXPECT().DeleteByIDs(gomock.Any(), []string{"t1", "t2"}, true).Return(nil)

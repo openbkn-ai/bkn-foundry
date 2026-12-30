@@ -24,17 +24,16 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/raw_query"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/testutil"
 )
 
-func setupRawQueryHandlerTest(t *testing.T) *gin.Engine {
+func setupRawQueryHandlerTest(t *testing.T, service interfaces.RawQueryService) *gin.Engine {
 	t.Helper()
 
 	engine := gin.New()
 	engine.Use(gin.Recovery())
 
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler := &restHandler{rqs: service}
 	handler.RegisterPublic(engine)
 	return engine
 }
@@ -75,11 +74,7 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 					Paging:        &interfaces.PagingResponse{NextCursor: new("cursor-1"), ExpiresAtSec: new(int64(10))},
 				}, nil
 			})
-		engine := setupRawQueryHandlerTest(t)
-		patches := gomonkey.ApplyFunc(raw_query.NewRawQueryService, func(*common.AppSetting) interfaces.RawQueryService {
-			return service
-		})
-		defer patches.Reset()
+		engine := setupRawQueryHandlerTest(t, service)
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"query_format":"sql","query":"select 1","need_total":true}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -110,11 +105,7 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 					Entries: []map[string]any{},
 				}, nil
 			})
-		engine := setupRawQueryHandlerTest(t)
-		patches := gomonkey.ApplyFunc(raw_query.NewRawQueryService, func(*common.AppSetting) interfaces.RawQueryService {
-			return service
-		})
-		defer patches.Reset()
+		engine := setupRawQueryHandlerTest(t, service)
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"query_format":"sql","query":"select 1"}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -127,7 +118,7 @@ func Test_RawQueryRestHandler_RawQuery(t *testing.T) {
 	})
 
 	t.Run("rejects invalid query timeout", func(t *testing.T) {
-		engine := setupRawQueryHandlerTest(t)
+		engine := setupRawQueryHandlerTest(t, nil)
 
 		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"query_format":"sql","query":"select 1","query_timeout_sec":3601}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -144,7 +135,7 @@ func TestRestHandlerCloseCursor(t *testing.T) {
 	restoreGinMode := setGinMode()
 	defer restoreGinMode()
 
-	engine := setupRawQueryHandlerTest(t)
+	engine := setupRawQueryHandlerTest(t, nil)
 	const path = "/api/vega-backend/in/v1/resources/cursors/cursor-1"
 	patches := gomonkey.ApplyFunc(query_control.CloseCursorSession, func(ctx context.Context, cursor string) error {
 		assert.Equal(t, interfaces.AccountInfo{ID: "account-a", Type: "user"}, ctx.Value(interfaces.ACCOUNT_INFO_KEY))

@@ -6,7 +6,11 @@
 
 package interfaces
 
-import "context"
+import (
+	"context"
+
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
+)
 
 //go:generate mockgen -source ../interfaces/logical_view_service.go -destination ../interfaces/mock/mock_logical_view_service.go
 type LogicalViewService interface {
@@ -17,13 +21,14 @@ type LogicalViewService interface {
 	PreviewLogicalView(ctx context.Context, req *CreateResourceRequest) (*ResourcePreview, error)
 
 	// Prepare resolves the sources and returns the validated view without modifying req.
+	// The caller supplies the loaded catalog with its sensitive fields still encrypted.
 	// A successful call returns a non-nil result with a valid definition and a
 	// non-empty schema containing only non-nil properties.
 	// For views with inferred output, it compares req.SchemaDefinition by count, name, type,
 	// and order, and returns SchemaMismatch on a difference.
 	// The returned schema includes the validated display names, descriptions, and
 	// filterability supplied in the request.
-	Prepare(ctx context.Context, req *CreateResourceRequest) (*PreparedLogicalView, error)
+	Prepare(ctx context.Context, req *CreateResourceRequest, catalog *Catalog) (*PreparedLogicalView, error)
 
 	// DescribeLogicalView projects an already-authorized Resource for presentation.
 	// It performs no I/O or entitlement checks and does not mutate the Resource.
@@ -41,17 +46,32 @@ type LogicalViewService interface {
 	// text is preserved.
 	QueryWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 
-	// PrepareQuerySources 根据查询格式展开视图并检查视图策略和字段可见性。
-	// resources 是已授权的直接引用资源。SQL 查询传入已绑定直引表元数据的
-	// *sqlbuilder.SelectBuilder，并在原查询中为每处视图引用构造独立子查询。
-	// DSL 查询传入 map[string]any，pagingMode 用于绑定游标首屏的相对日期。
-	PrepareQuerySources(ctx context.Context, format QueryFormat, query any, resources []*Resource, pagingMode PagingMode) (*PreparedQuerySources, error)
+	// PrepareSQLQuery expands views using the authorized direct resources and returns the stored Catalog snapshot.
+	PrepareSQLQuery(ctx context.Context, query *sb.SelectBuilder, resources []*Resource) (*PreparedSQLQuery, error)
 
-	// ValidateSQLCursor 用首屏绑定和已重新鉴权的资源复核视图许可和依赖。
+	// PrepareDSLQuery binds the published fields and sets FixedFilter for the caller to merge using its IndexConnector.
+	PrepareDSLQuery(ctx context.Context, query map[string]any, resource *Resource, pagingMode PagingMode) (*PreparedDSLQuery, error)
+
+	// ValidateSQLCursor 根据首屏绑定复核已授权的视图及其许可，不读取 Catalog 或物理来源。
 	ValidateSQLCursor(ctx context.Context, resources []*Resource, binding any) error
 
-	// ValidateRawDSLCursor rechecks an authorized view and its source using the first-page binding.
+	// ValidateSQLCursorSources 在确认 Catalog 版本和连接器状态后，使用同一份 Catalog 快照复核视图依赖。
+	ValidateSQLCursorSources(ctx context.Context, resources []*Resource, binding any, catalog *Catalog) error
+
+	// NormalizeSQLViewData converts a saved view's result in place before the cursor advances.
+	NormalizeSQLViewData(ctx context.Context, view *Resource, result *ResourceDataQueryResult) error
+
+	// ApplySQLViewProbe checks the probe result and prepares an optional follow-up.
+	// Returning a nil statement with no error completes the draft.
+	ApplySQLViewProbe(ctx context.Context, draft *SQLViewDraft, result *ResourceDataQueryResult, queryErr error) (*PreparedSQLQuery, error)
+
+	// FinishSQLViewDraft checks the follow-up result and fills the preview when requested.
+	FinishSQLViewDraft(ctx context.Context, draft *SQLViewDraft, result *ResourceDataQueryResult, queryErr error) error
+
+	// ValidateRawDSLCursor rechecks the authorized view using the first-page binding.
 	ValidateRawDSLCursor(ctx context.Context, view *Resource, binding any) error
+	// ValidateRawDSLCursorSource rechecks the bound index after the catalog and connector checks.
+	ValidateRawDSLCursorSource(ctx context.Context, view *Resource, binding any) error
 
 	// ProjectRawDSLResult returns the published rows and columns without changing the source result.
 	ProjectRawDSLResult(ctx context.Context, binding any, result *ResourceDataQueryResult) (*ResourceDataQueryResult, error)

@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
@@ -220,7 +219,7 @@ func setupResourceHandlerTest(t *testing.T) (*gin.Engine, *vmock.MockCatalogServ
 
 	cs := vmock.NewMockCatalogService(mockCtrl)
 	rs := vmock.NewMockResourceService(mockCtrl)
-	handler := MockNewRestHandler(&common.AppSetting{}, nil, cs, rs, nil, nil, nil, nil, nil, nil)
+	handler := MockNewRestHandler(nil, cs, rs, nil, nil, nil, nil, nil, nil)
 	handler.RegisterPublic(engine)
 	return engine, cs, rs
 }
@@ -239,7 +238,7 @@ func Test_ResourceRestHandler_ListResources(t *testing.T) {
 		t.Cleanup(mockCtrl.Finish)
 
 		rs := vmock.NewMockResourceService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, rs, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 		return engine, rs
 	}
@@ -349,7 +348,7 @@ func Test_ResourceRestHandler_SetResourceEnabled(t *testing.T) {
 		t.Cleanup(mockCtrl.Finish)
 
 		rs := vmock.NewMockResourceService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, nil, nil, rs, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(nil, nil, rs, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 		return engine, rs
 	}

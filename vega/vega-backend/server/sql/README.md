@@ -64,9 +64,9 @@ Parser 使用 `JoinedTable` 保留括号与连接边界，资源准备递归绑�
 
 ## 派生 View 来源
 
-Raw Query 直接引用 View 时，通过已注册的 `LogicalViewService.PrepareQuerySources` 将 SQL 格式、解析后的查询和已授权的直引资源交给 EE。
-EE 负责 View 来源限制、调用公共字段绑定、公开字段隔离、独立子查询构造和专属依赖复核；
-返回新增的物理来源与 `SQLQueryCursorValidator`，Core 负责通用物理来源校验、同 Catalog 检查、执行及游标资源管理。
+Raw Query 直接引用 View 时，通过已注册的 `LogicalViewService.PrepareSQLQuery` 将解析后的 SQL 树和已授权的直接引用资源交给 EE。
+EE 校验 View 的来源与字段权限，为各处视图引用构造独立子查询，再用 `PreparedSQLQuery` 返回展开后的查询、物理表、Catalog 快照和游标绑定。
+Core 校验物理来源和 Catalog，从该快照准备连接器并执行查询。请求结束时由 Core 关闭连接器，流式查询则移交给游标。续页先重新鉴权并由 EE 复核视图许可和定义。Core 加载一份新的 Catalog 快照，确认版本及连接器状态后，EE 和 Core 复核物理依赖。最后 Core 使用同一份快照校验凭据，再沿用游标持有的连接读取结果。
 未安装对应 EE 能力时明确拒绝 View 来源。
 
 View 始终保留独立子查询及固定过滤，SELECT 层次优化由源数据库决定。

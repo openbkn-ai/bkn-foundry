@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	vmock "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/mock"
 )
@@ -35,7 +34,7 @@ func TestAuthResourceRestHandlerListAuthorizationResourcesByIn(t *testing.T) {
 
 		as := vmock.NewMockAuthService(mockCtrl)
 		cs := vmock.NewMockCatalogService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, as, cs, nil, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(as, cs, nil, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		cs.EXPECT().ListAuthResourceEntries(gomock.Any(), gomock.Any()).
@@ -68,7 +67,7 @@ func TestAuthResourceRestHandlerListAuthorizationResourcesByIn(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		t.Cleanup(mockCtrl.Finish)
 
-		handler := MockNewRestHandler(&common.AppSetting{}, vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/authorization-resources?resource_type=connector-type", nil)
@@ -88,7 +87,7 @@ func TestAuthResourceRestHandlerListAuthorizationResourcesByIn(t *testing.T) {
 		t.Cleanup(mockCtrl.Finish)
 
 		cts := vmock.NewMockConnectorTypeService(mockCtrl)
-		handler := MockNewRestHandler(&common.AppSetting{}, vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, cts, nil, nil, nil)
+		handler := MockNewRestHandler(vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, cts, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		cts.EXPECT().ListAuthResourceEntries(gomock.Any(), gomock.Any()).
@@ -111,7 +110,7 @@ func TestAuthResourceRestHandlerListAuthorizationResourcesByIn(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		t.Cleanup(mockCtrl.Finish)
 
-		handler := MockNewRestHandler(&common.AppSetting{}, vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/in/v1/authorization-resources?resource_type=resource&sort=update_time", nil)
@@ -130,7 +129,7 @@ func TestAuthResourceRestHandlerListAuthorizationResourcesByIn(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		t.Cleanup(mockCtrl.Finish)
 
-		handler := MockNewRestHandler(&common.AppSetting{}, vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
+		handler := MockNewRestHandler(vmock.NewMockAuthService(mockCtrl), nil, nil, nil, nil, nil, nil, nil, nil)
 		handler.RegisterPublic(engine)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/vega-backend/v1/auth-resources?resource_type=catalog", nil)

@@ -20,7 +20,9 @@ type ResourceDataService interface {
 	QueryLocalIndexWithPaging(ctx context.Context, resource *Resource, params *ResourceDataQueryParams) (*ResourceDataQueryResult, error)
 	// QuerySourcePage 为已授权的视图执行一页物理资源查询。session 为 nil 时读取单页。
 	// 调用方负责授权、游标生命周期管理及执行错误的 HTTP 映射。
-	QuerySourcePage(ctx context.Context, resource *Resource, params *ResourceDataQueryParams, session *CursorSession) (*ResourceDataQueryResult, error)
+	// 调用方传入未解密的 Catalog 快照。源端查询在建连前解密副本，续页在校验绑定后验证凭据并沿用读会话。
+	// 查询本地索引不解密 Catalog。
+	QuerySourcePage(ctx context.Context, resource *Resource, params *ResourceDataQueryParams, session *CursorSession, catalog *Catalog) (*ResourceDataQueryResult, error)
 	// ResolveNativeIndexVectorConditions 将已授权原生索引的文本向量条件原地转换为数值向量。
 	ResolveNativeIndexVectorConditions(ctx context.Context, source *Resource, cfg *FilterCondCfg) error
 }

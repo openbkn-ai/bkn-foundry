@@ -7,7 +7,6 @@ package raw_query
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -115,7 +114,14 @@ func TestRawQueryServiceExecuteInitialDSLView(t *testing.T) {
 				outputKeys = []string{"group", "count"}
 				row = map[string]any{"group": "open", "count": 1}
 			}
+			prepared := &interfaces.PreparedDSLQuery{
+				Source: source, Query: rewritten, AggregationOutputKeys: outputKeys, ViewBinding: binding, FixedFilter: fixedFilter,
+			}
 			execute := func(_ context.Context, _ *interfaces.Resource, query map[string]any, _ []string) (*interfaces.ResourceDataQueryResult, error) {
+				assert.Same(t, view, prepared.Resource)
+				assert.Same(t, catalog, prepared.Catalog)
+				assert.Same(t, connector, prepared.Conn)
+				assert.Nil(t, prepared.FixedFilter)
 				assert.Equal(t, map[string]any{"bool": map[string]any{
 					"must": []any{rewrittenQuery}, "filter": []any{fixed},
 				}}, query["query"])
@@ -138,10 +144,8 @@ func TestRawQueryServiceExecuteInitialDSLView(t *testing.T) {
 			}
 			gomock.InOrder(
 				cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
-				preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL, callerDSL, []*interfaces.Resource{view}, interfaces.PagingModeSingle).
-					Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-						Source: source, Query: rewritten, AggregationOutputKeys: outputKeys, FixedFilter: fixedFilter, Binding: binding,
-					}}, nil),
+				preparer.EXPECT().PrepareDSLQuery(gomock.Any(), callerDSL, view, interfaces.PagingModeSingle).
+					Return(prepared, nil),
 				cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).Return(connector, nil),
 				connector.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition, mapping).Return(fixed, nil),
 				connector.EXPECT().Connect(gomock.Any()).Return(nil),
@@ -192,10 +196,10 @@ func TestRawQueryServiceRejectsMissingViewAggregationOutputKeys(t *testing.T) {
 	expectRawQueryResource(rs, view.ID, view)
 	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 	cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-	preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL, callerDSL, []*interfaces.Resource{view}, interfaces.PagingModeSingle).
-		Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-			Source: source, Query: rewritten, Binding: rawDSLTestBinding{viewID: view.ID},
-		}}, nil)
+	preparer.EXPECT().PrepareDSLQuery(gomock.Any(), callerDSL, view, interfaces.PagingModeSingle).
+		Return(&interfaces.PreparedDSLQuery{
+			Source: source, Query: rewritten, ViewBinding: rawDSLTestBinding{viewID: view.ID},
+		}, nil)
 
 	result, err := svc.Execute(t.Context(), &interfaces.RawQueryRequest{
 		QueryFormat: interfaces.QueryFormatDSL,
@@ -285,10 +289,10 @@ func TestRawQueryServiceOpenSearchRequestErrors(t *testing.T) {
 				callerSort = []any{"status"}
 				preparer := mockRawDSLViewPreparer(t, gomock.NewController(t))
 				cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-				preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL, map[string]any{"sort": callerSort}, []*interfaces.Resource{view}, tc.mode).
-					Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-						Source: source, Query: map[string]any{"sort": []any{"source_status"}}, Binding: rawDSLTestBinding{viewID: view.ID},
-					}}, nil)
+				preparer.EXPECT().PrepareDSLQuery(gomock.Any(), map[string]any{"sort": callerSort}, view, tc.mode).
+					Return(&interfaces.PreparedDSLQuery{
+						Source: source, Query: map[string]any{"sort": []any{"source_status"}}, ViewBinding: rawDSLTestBinding{viewID: view.ID},
+					}, nil)
 			}
 			expectRawQueryResource(rs, target.ID, target)
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
@@ -334,7 +338,7 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 	expectRawQueryResource(rs, view.ID, view)
 	expectRawQueryResources(rs, []string{view.ID}, view)
 	expectRawQueryResources(rs, []string{view.ID}, view)
-	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil).Times(3)
+	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 	ctx := compileTestContext()
 	binding := rawDSLTestBinding{viewID: view.ID}
 	fixedFilter := &filter_condition.EqualCond{}
@@ -356,15 +360,17 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 		}},
 	}
 	total := int64(3)
+	prepared := &interfaces.PreparedDSLQuery{
+		Source: source, Query: map[string]any{"sort": []any{"source_status"}, "query": boundRange},
+		ViewBinding: binding, FixedFilter: fixedFilter,
+	}
+	connector := &cursorIndexConnector{base, opener}
 	gomock.InOrder(
 		cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
-		preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL, callerDSL, []*interfaces.Resource{view}, interfaces.PagingModeCursor).
-			Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-				Source: source, Query: map[string]any{"sort": []any{"source_status"}, "query": boundRange},
-				FixedFilter: fixedFilter, Binding: binding,
-			}}, nil),
+		preparer.EXPECT().PrepareDSLQuery(gomock.Any(), callerDSL, view, interfaces.PagingModeCursor).
+			Return(prepared, nil),
 		cf.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
-			Return(&cursorIndexConnector{base, opener}, nil),
+			Return(connector, nil),
 		base.EXPECT().ConvertFilterCondition(fixedFilter, source.SchemaDefinition, nil).Return(fixed, nil),
 		base.EXPECT().Connect(gomock.Any()).Return(nil),
 		opener.EXPECT().OpenRawIndexRead(gomock.Any(), source, expectedOpenQuery, 60*time.Second).Return(session, nil),
@@ -373,7 +379,10 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 		}, nil),
 		preparer.EXPECT().ProjectRawDSLResult(gomock.Any(), binding, gomock.Any()).DoAndReturn(projectRawDSLTestResult),
 		preparer.EXPECT().ValidateRawDSLCursor(gomock.Any(), view, binding).Return(nil),
+		cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
 		cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+		preparer.EXPECT().ValidateRawDSLCursorSource(gomock.Any(), view, binding).Return(nil),
+		cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil),
 		session.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{
 			Entries: []map[string]any{{"source_status": "pending"}}, HasMore: true, TotalCount: &total,
 		}, nil),
@@ -393,6 +402,9 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 	token := *first.Paging.NextCursor
 	cursor, err := rawQueryCursorSessions.Acquire(ctx, token)
 	require.NoError(t, err)
+	assert.Same(t, connector, cursor.ReadConnector)
+	assert.Nil(t, prepared.Conn)
+	assert.Nil(t, prepared.FixedFilter)
 	assert.Equal(t, binding, cursor.ViewCursorBinding)
 	rawQueryCursorSessions.Release(cursor)
 
@@ -410,16 +422,32 @@ func TestRawQueryServiceOpenSearchViewCursor(t *testing.T) {
 
 func TestRawQueryServiceContinueOpenSearch(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		availability interfaces.ConnectorAvailability
-		status       int
-		code         string
+		name                  string
+		availability          interfaces.ConnectorAvailability
+		unreadableCredentials bool
+		sourceUnavailable     bool
+		status                int
+		code                  string
 	}{
 		{
 			name:         "connector disabled",
 			availability: interfaces.ConnectorAvailability{Available: true},
 			status:       http.StatusConflict,
 			code:         verrors.VegaBackend_Connector_Disabled,
+		},
+		{
+			name:                  "connector disabled with unreadable credentials",
+			availability:          interfaces.ConnectorAvailability{Available: true},
+			unreadableCredentials: true,
+			status:                http.StatusConflict,
+			code:                  verrors.VegaBackend_Connector_Disabled,
+		},
+		{
+			name:              "connector disabled while source metadata is unavailable",
+			availability:      interfaces.ConnectorAvailability{Available: true},
+			sourceUnavailable: true,
+			status:            http.StatusConflict,
+			code:              verrors.VegaBackend_Connector_Disabled,
 		},
 		{
 			name:         "connector unavailable for current edition",
@@ -450,15 +478,37 @@ func TestRawQueryServiceContinueOpenSearch(t *testing.T) {
 			require.NoError(t, rawQueryCursorSessions.RegisterQueryCursor(ctx, session))
 
 			expectRawQueryResources(rs, []string{view.ID}, view)
-			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
-			preparer.EXPECT().ValidateRawDSLCursor(gomock.Any(), view, binding).Return(nil)
-			cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(tc.availability)
-			gomock.InOrder(
+			if tc.unreadableCredentials {
+				credentialErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Catalog_InvalidParameter_SensitiveFieldNotEncrypted)
+				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(nil, credentialErr).AnyTimes()
+			}
+			var calls []any
+			if tc.sourceUnavailable {
+				expectRawQueryResources(rs, []string{view.ID}, view)
+				sourceErr := httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Query_ExecuteFailed)
+				calls = append(calls,
+					preparer.EXPECT().ValidateRawDSLCursor(gomock.Any(), view, binding).Return(nil),
+					cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
+					cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+					preparer.EXPECT().ValidateRawDSLCursorSource(gomock.Any(), view, binding).Return(sourceErr),
+				)
+			}
+			calls = append(calls,
+				preparer.EXPECT().ValidateRawDSLCursor(gomock.Any(), view, binding).Return(nil),
+				cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil),
+				cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(tc.availability),
 				reader.EXPECT().Close().Return(nil),
 				connector.EXPECT().Close(gomock.Any()).Return(nil),
 			)
+			gomock.InOrder(calls...)
+			req := &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: session.ID}}
+			if tc.sourceUnavailable {
+				result, err := svc.Execute(ctx, req)
+				assert.Nil(t, result)
+				assertHTTPError(t, err, http.StatusInternalServerError)
+			}
 
-			result, err := svc.Execute(ctx, &interfaces.RawQueryRequest{Paging: interfaces.PagingRequest{Cursor: session.ID}})
+			result, err := svc.Execute(ctx, req)
 			assert.Nil(t, result)
 			var failure *httperrors.HTTPError
 			require.ErrorAs(t, err, &failure)
@@ -617,13 +667,13 @@ func TestPrepareOpenSearchViewQuery(t *testing.T) {
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
 			available := cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).
 				Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-			call := preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL, map[string]any{}, []*interfaces.Resource{view}, interfaces.PagingModeSingle).After(available)
+			call := preparer.EXPECT().PrepareDSLQuery(gomock.Any(), map[string]any{}, view, interfaces.PagingModeSingle).After(available)
 			if tc.rejectAtPreparer {
 				call.Return(nil, sqlBuilderQueryInvalid(t.Context(), tc.wantDetail))
 			} else {
-				call.Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-					Source: source, Query: map[string]any{}, Binding: rawDSLTestBinding{viewID: view.ID},
-				}}, nil)
+				call.Return(&interfaces.PreparedDSLQuery{
+					Source: source, Query: map[string]any{}, ViewBinding: rawDSLTestBinding{viewID: view.ID},
+				}, nil)
 			}
 
 			_, err := svc.Execute(t.Context(), &interfaces.RawQueryRequest{
@@ -647,7 +697,6 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 		ValueFrom: interfaces.ValueFrom_Const, Value: "travel",
 	}, map[string]*interfaces.Property{field.Name: field})
 	require.NoError(t, err)
-	view := &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}
 
 	t.Run("corrupt mapping fails before fixed filter conversion", func(t *testing.T) {
 		source := &interfaces.Resource{
@@ -656,7 +705,7 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 		}
 		connector := vmock.NewMockIndexConnector(gomock.NewController(t))
 		query := map[string]any{}
-		err := applyRawDSLViewFilter(t.Context(), &interfaces.PreparedRawDSLView{Source: source, FixedFilter: condition}, connector, query)
+		err := applyRawDSLViewFilter(t.Context(), &interfaces.PreparedDSLQuery{Source: source, Query: query, FixedFilter: condition}, connector)
 		var failure *httperrors.HTTPError
 		require.ErrorAs(t, err, &failure)
 		assert.Equal(t, http.StatusInternalServerError, failure.HTTPCode)
@@ -667,7 +716,7 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 
 	t.Run("text field lost the keyword feature", func(t *testing.T) {
 		query := map[string]any{}
-		err := applyRawDSLViewFilter(t.Context(), view, &opensearch.OpenSearchConnector{}, query)
+		err := applyRawDSLViewFilter(t.Context(), &interfaces.PreparedDSLQuery{Source: source, Query: query, FixedFilter: condition}, &opensearch.OpenSearchConnector{})
 		var failure *httperrors.HTTPError
 		require.ErrorAs(t, err, &failure)
 		assert.Equal(t, http.StatusBadRequest, failure.HTTPCode)
@@ -696,8 +745,8 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 		}, map[string]*interfaces.Property{alias.Name: alias})
 		require.NoError(t, err)
 		query := map[string]any{}
-		err = applyRawDSLViewFilter(t.Context(), &interfaces.PreparedRawDSLView{Source: source, FixedFilter: fixed},
-			&opensearch.OpenSearchConnector{}, query)
+		err = applyRawDSLViewFilter(t.Context(), &interfaces.PreparedDSLQuery{Source: source, Query: query, FixedFilter: fixed},
+			&opensearch.OpenSearchConnector{})
 		assertHTTPError(t, err, http.StatusBadRequest)
 		assert.Empty(t, query)
 	})
@@ -722,7 +771,8 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 			connector := vmock.NewMockIndexConnector(gomock.NewController(t))
 			connector.EXPECT().ConvertFilterCondition(condition, source.SchemaDefinition, nil).Return(nil, tc.cause)
 			query := map[string]any{}
-			err := applyRawDSLViewFilter(t.Context(), view, connector, query)
+			prepared := &interfaces.PreparedDSLQuery{Source: source, Query: query, FixedFilter: condition}
+			err := applyRawDSLViewFilter(t.Context(), prepared, connector)
 			var failure *httperrors.HTTPError
 			require.ErrorAs(t, err, &failure)
 			assert.Equal(t, tc.status, failure.HTTPCode)
@@ -730,6 +780,7 @@ func TestApplyRawDSLViewFilter(t *testing.T) {
 			assert.NotContains(t, failure.Error(), field.OriginalName)
 			assert.Empty(t, failure.Metadata)
 			assert.Empty(t, query)
+			assert.Same(t, condition, prepared.FixedFilter)
 		})
 	}
 }
@@ -760,10 +811,8 @@ func TestRawQueryServiceExecuteInitialDSLQuery(t *testing.T) {
 		mockRS := vmock.NewMockResourceService(ctrl)
 		svc := &rawQueryService{cs: mockCS, rs: mockRS}
 
-		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).
-			Return(nil).Times(4)
-		mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").DoAndReturn(
-			func(ctx context.Context, _ *sql.Tx, _ string) (*interfaces.Resource, error) {
+		mockRS.EXPECT().GetAuthorizedResource(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).DoAndReturn(
+			func(ctx context.Context, _ string, _ ...string) (*interfaces.Resource, error) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Resource{
@@ -916,8 +965,8 @@ func TestRawQueryServicePrepareOpenSearchQuery(t *testing.T) {
 		svc := &rawQueryService{rs: mockRS}
 		permissionErr := httperrors.NewHTTPError(context.Background(), http.StatusForbidden, httperrors.PublicError_Forbidden)
 
-		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).
-			Return(permissionErr)
+		mockRS.EXPECT().GetAuthorizedResource(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).
+			Return(nil, permissionErr)
 
 		_, err := svc.prepareOpenSearchQuery(context.Background(), &interfaces.RawQueryRequest{
 			Query: map[string]any{
@@ -943,8 +992,7 @@ func TestRawQueryServicePrepareOpenSearchQuery(t *testing.T) {
 			"size":         999,
 		}
 
-		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-		mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").Return(&interfaces.Resource{
+		mockRS.EXPECT().GetAuthorizedResource(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(&interfaces.Resource{
 			EntityMetadata:   interfaces.EntityMetadata{ID: "resource-1"},
 			Enabled:          true,
 			CatalogID:        "catalog-1",
@@ -968,15 +1016,18 @@ func TestRawQueryServicePrepareOpenSearchQuery(t *testing.T) {
 		})
 
 		require.NoError(t, err)
-		assert.Equal(t, "events", prepared.resource.SourceIdentifier)
-		assert.Equal(t, "catalog-1", prepared.catalog.ID)
-		assert.Empty(t, prepared.warning)
-		assert.Equal(t, []any{"timestamp"}, prepared.query["sort"])
-		assert.Equal(t, 25, prepared.query["size"])
-		assert.Equal(t, 50, prepared.query["from"])
-		assert.Equal(t, true, prepared.query["track_total_hits"])
-		assert.NotContains(t, prepared.query, "resource_id")
-		assert.NotContains(t, prepared.query, "search_after")
+		assert.Equal(t, "events", prepared.Source.SourceIdentifier)
+		assert.Same(t, prepared.Resource, prepared.Source)
+		assert.Nil(t, prepared.Conn)
+		assert.Nil(t, prepared.FixedFilter)
+		assert.Equal(t, "catalog-1", prepared.Catalog.ID)
+		assert.Empty(t, prepared.Warning)
+		assert.Equal(t, []any{"timestamp"}, prepared.Query["sort"])
+		assert.Equal(t, 25, prepared.Query["size"])
+		assert.Equal(t, 50, prepared.Query["from"])
+		assert.Equal(t, true, prepared.Query["track_total_hits"])
+		assert.NotContains(t, prepared.Query, "resource_id")
+		assert.NotContains(t, prepared.Query, "search_after")
 		assert.Equal(t, clientSearchAfter, requestQuery["search_after"])
 	})
 }
@@ -1013,9 +1064,8 @@ func TestRawQueryServiceExecuteInitialOpenSearchCursor(t *testing.T) {
 		mockRS := vmock.NewMockResourceService(ctrl)
 		svc := &rawQueryService{cs: mockCS, rs: mockRS}
 
-		mockRS.EXPECT().CheckResourcePermission(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).Return(nil)
-		mockRS.EXPECT().InternalGetByID(gomock.Any(), nil, "resource-1").DoAndReturn(
-			func(ctx context.Context, _ *sql.Tx, _ string) (*interfaces.Resource, error) {
+		mockRS.EXPECT().GetAuthorizedResource(gomock.Any(), "resource-1", interfaces.OPERATION_TYPE_QUERY_DATA).DoAndReturn(
+			func(ctx context.Context, _ string, _ ...string) (*interfaces.Resource, error) {
 				_, hasDeadline := ctx.Deadline()
 				assert.True(t, hasDeadline)
 				return &interfaces.Resource{
@@ -1115,11 +1165,11 @@ func TestRawQueryServiceExecuteInitialOpenSearchCursor(t *testing.T) {
 				preparer := mockRawDSLViewPreparer(t, gomock.NewController(t))
 				cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).
 					Return(interfaces.ConnectorAvailability{Available: true, Enabled: true})
-				preparer.EXPECT().PrepareQuerySources(gomock.Any(), interfaces.QueryFormatDSL,
-					map[string]any{"sort": sort}, []*interfaces.Resource{view}, interfaces.PagingModeCursor).
-					Return(&interfaces.PreparedQuerySources{DSL: &interfaces.PreparedRawDSLView{
-						Source: source, Query: map[string]any{"sort": []any{"source_status"}}, Binding: rawDSLTestBinding{viewID: view.ID},
-					}}, nil)
+				preparer.EXPECT().PrepareDSLQuery(gomock.Any(),
+					map[string]any{"sort": sort}, view, interfaces.PagingModeCursor).
+					Return(&interfaces.PreparedDSLQuery{
+						Source: source, Query: map[string]any{"sort": []any{"source_status"}}, ViewBinding: rawDSLTestBinding{viewID: view.ID},
+					}, nil)
 			}
 			expectRawQueryResource(rs, target.ID, target)
 			cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
@@ -1151,7 +1201,8 @@ func TestRawQueryServiceOpenSearchReadSession(t *testing.T) {
 	catalog := &interfaces.Catalog{EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID}, Enabled: true, ConnectorType: "opensearch"}
 	expectRawQueryResource(rs, resource.ID, resource)
 	expectRawQueryResources(rs, []string{resource.ID}, resource)
-	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil).Times(2)
+	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+	cs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, false).Return(catalog, nil)
 	ctrl := gomock.NewController(t)
 	base := vmock.NewMockIndexConnector(ctrl)
 	opener := vmock.NewMockIndexReadSessionConnector(ctrl)
@@ -1166,6 +1217,7 @@ func TestRawQueryServiceOpenSearchReadSession(t *testing.T) {
 			Entries: []map[string]any{{"id": int64(1)}}, HasMore: true, TotalCount: &total,
 		}, nil),
 		cf.EXPECT().GetConnectorAvailability(catalog.ConnectorType).Return(interfaces.ConnectorAvailability{Available: true, Enabled: true}),
+		cs.EXPECT().PrepareCatalogForExecution(gomock.Any(), catalog).Return(catalog, nil),
 		session.EXPECT().ReadPage(gomock.Any(), 1).Return(&interfaces.QueryPage{
 			Entries: []map[string]any{{"id": int64(2)}}, TotalCount: &total,
 		}, nil),
@@ -1196,7 +1248,7 @@ func TestRawQueryServiceOpenSearchReadSession(t *testing.T) {
 	assert.Nil(t, last.Paging.NextCursor)
 }
 
-func TestRawQueryServiceOpenRawDSLReadSession(t *testing.T) {
+func TestRawQueryServiceInitialOpenSearchCursorReleasesFailedConnector(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		connectErr error
@@ -1205,29 +1257,42 @@ func TestRawQueryServiceOpenRawDSLReadSession(t *testing.T) {
 		{name: "PIT opening fails"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			withoutLogicalViewService(t)
+			svc, resources, catalogs, factory := mysqlRawServices(t)
+			resource := builderTestResource()
+			resource.Category = interfaces.ResourceCategoryIndex
+			resource.SourceIdentifier = "events"
+			catalog := &interfaces.Catalog{
+				EntityMetadata: interfaces.EntityMetadata{ID: resource.CatalogID},
+				ConnectorType:  "opensearch",
+				Enabled:        true,
+			}
+			expectRawQueryResource(resources, resource.ID, resource)
+			catalogs.EXPECT().InternalGetByID(gomock.Any(), catalog.ID, true).Return(catalog, nil)
+
 			ctrl := gomock.NewController(t)
 			base := vmock.NewMockIndexConnector(ctrl)
 			opener := vmock.NewMockIndexReadSessionConnector(ctrl)
-			expectIndexConnectorClose(base)
-			base.EXPECT().Connect(gomock.Any()).Return(tc.connectErr)
+			factory.EXPECT().CreateConnectorInstance(gomock.Any(), catalog.ConnectorType, catalog.ConnectorCfg).
+				DoAndReturn(func(context.Context, string, interfaces.ConnectorConfig) (interfaces.Connector, error) {
+					assert.Equal(t, 1, rawQueryCursorSessions.ActiveCount())
+					return &cursorIndexConnector{base, opener}, nil
+				})
+			connect := base.EXPECT().Connect(gomock.Any()).Return(tc.connectErr)
 			if tc.connectErr == nil {
-				opener.EXPECT().OpenRawIndexRead(gomock.Any(), gomock.Any(), gomock.Any(), time.Minute).
-					Return(nil, errors.New("PIT unavailable"))
+				connect = opener.EXPECT().OpenRawIndexRead(gomock.Any(), resource, gomock.Any(), time.Minute).
+					After(connect).Return(nil, errors.New("PIT unavailable"))
 			}
+			base.EXPECT().Close(gomock.Any()).After(connect).Return(nil)
 
-			connectorFactory := vmock.NewMockConnectorFactory(ctrl)
-			connectorFactory.EXPECT().CreateConnectorInstance(gomock.Any(), "opensearch", gomock.Any()).
-				Return(&cursorIndexConnector{base, opener}, nil)
-			svc := &rawQueryService{cf: connectorFactory}
-			session := &interfaces.CursorSession{KeepAliveSec: 60}
-			err := svc.openRawDSLReadSession(t.Context(), session, &preparedOpenSearchQuery{
-				catalog:  &interfaces.Catalog{ConnectorType: "opensearch"},
-				resource: &interfaces.Resource{SourceIdentifier: "events"},
-				query:    map[string]any{"sort": []any{"timestamp"}, "size": 1},
+			result, err := svc.Execute(compileTestContext(), &interfaces.RawQueryRequest{
+				QueryFormat: interfaces.QueryFormatDSL,
+				Query:       map[string]any{"resource_id": resource.ID, "sort": []any{"timestamp"}},
+				Paging:      interfaces.PagingRequest{Mode: interfaces.PagingModeCursor, Limit: 1, KeepAliveSec: 60},
 			})
 			assertHTTPError(t, err, http.StatusInternalServerError)
-			assert.Nil(t, session.ReadSession)
-			assert.Empty(t, session.ID)
+			assert.Nil(t, result)
+			assert.Zero(t, rawQueryCursorSessions.ActiveCount())
 		})
 	}
 }

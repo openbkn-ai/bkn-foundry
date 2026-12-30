@@ -8,12 +8,14 @@ package raw_query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/mohae/deepcopy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
+	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
@@ -132,11 +134,10 @@ func (rqs *rawQueryService) executeInitialSQLQuery(ctx context.Context, req *int
 	if err != nil {
 		return nil, err
 	}
-	return rqs.executePreparedSQL(ctx, prepared, &interfaces.SQLExecutionRequest{
-		Paging:          req.Paging,
-		NeedTotal:       req.NeedTotal,
-		QueryTimeoutSec: req.QueryTimeoutSec,
-	})
+	prepared.Paging = req.Paging
+	prepared.NeedTotal = req.NeedTotal
+	prepared.QueryTimeoutSec = req.QueryTimeoutSec
+	return rqs.executePreparedSQL(ctx, prepared, nil)
 }
 
 func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
@@ -164,9 +165,92 @@ func (rqs *rawQueryService) executeCursorContinuation(ctx context.Context,
 	}
 }
 
+func (rqs *rawQueryService) queryResources(ctx context.Context, resourceIDs []string) ([]*interfaces.Resource, []string, error) {
+	if len(resourceIDs) == 0 {
+		return nil, nil, fmt.Errorf("no resource ids provided")
+	}
+
+	resourcesByID, err := rqs.rs.GetAuthorizedResources(ctx, resourceIDs, interfaces.OPERATION_TYPE_QUERY_DATA)
+	if err != nil {
+		return nil, nil, err
+	}
+	resources := make([]*interfaces.Resource, 0, len(resourceIDs))
+	for _, resourceID := range resourceIDs {
+		resource := resourcesByID[resourceID]
+		if resource == nil || resource.ID != resourceID {
+			return nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_ResourceNotFound).
+				WithErrorDetails(fmt.Sprintf("resource %s not found", resourceID))
+		}
+		resources = append(resources, resource)
+	}
+
+	// Disabled or stale resources are rejected; deprecated resources produce warnings.
+	warnings, err := resourcelogic.EnsureResourcesQueryable(ctx, resources)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return resources, warnings, nil
+}
+
+func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resources []*interfaces.Resource, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
+	catalogID, err := querySourcesCatalogID(resources)
+	if err != nil {
+		return nil, multiCatalogQueryError(ctx)
+	}
+	return rqs.loadQueryCatalog(ctx, catalogID, decryptSensitiveFields)
+}
+
+func (rqs *rawQueryService) loadQueryCatalog(ctx context.Context, catalogID string, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
+	// Resource authorization covers the query. The internal catalog load still enforces its lifecycle.
+	catalog, err := rqs.cs.InternalGetByID(ctx, catalogID, decryptSensitiveFields)
+	if err != nil {
+		return nil, err
+	}
+	if catalog == nil {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_CatalogNotFound).
+			WithErrorDetails(fmt.Sprintf("catalog %s not found", catalogID))
+	}
+	if err := ensureCatalogEnabled(ctx, catalog); err != nil {
+		return nil, err
+	}
+
+	return catalog, nil
+}
+
+func multiCatalogQueryError(ctx context.Context) error {
+	localizedText, err := i18n.Render(i18n.GetLanguageByCtx(ctx), "VegaBackend.Validation.Detail.MultiCatalogJoinNotSupported", nil)
+	if err != nil {
+		logger.Errorf("localized message rendering failed: %v", err)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusNotImplemented, verrors.VegaBackend_Query_MultiCatalogNotSupported).
+		WithErrorDetails(localizedText)
+}
+
+func querySourcesCatalogID(resources []*interfaces.Resource) (string, error) {
+	if len(resources) == 0 {
+		return "", nil
+	}
+	catalogID := resources[0].CatalogID
+	for _, source := range resources[1:] {
+		if source.CatalogID != catalogID {
+			return "", errSQLSourcesAcrossCatalogs
+		}
+	}
+	return catalogID, nil
+}
+
+func ensureCatalogEnabled(ctx context.Context, catalog *interfaces.Catalog) error {
+	if catalog != nil && !catalog.Enabled {
+		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Catalog_IsDisabled).
+			WithErrorDetails("catalog is disabled")
+	}
+	return nil
+}
+
 // prepareSQLQuery is the shared SQL preparation pipeline for both single and
 // cursor execution. SQL uses the shared parser and the Catalog selects the renderer.
-func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces.RawQueryRequest) (*preparedSQLQuery, error) {
+func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces.RawQueryRequest) (*interfaces.PreparedSQLQuery, error) {
 	var parsed *sb.SelectBuilder
 	if builder, ok := req.Query.(*sb.SelectBuilder); ok {
 		// 字段绑定和视图展开会原地改写树；每次执行和游标各自持有一份。
@@ -196,15 +280,15 @@ func (rqs *rawQueryService) prepareSQLQuery(ctx context.Context, req *interfaces
 	}
 	for _, resource := range resources {
 		if resource.Category == interfaces.ResourceCategoryLogicalView {
-			prepared, err := rqs.prepareExtendedSQLBuilder(ctx, parsed, resourceIDs, resources, warnings, req.Paging.Mode)
+			prepared, err := rqs.prepareExtendedSQLBuilder(ctx, parsed, resources, warnings)
 			return prepared, withRawQueryErrorResources(err, resourceIDs)
 		}
 	}
-	catalog, err := rqs.catalogForQueryResources(ctx, resources)
+	catalog, err := rqs.catalogForQueryResources(ctx, resources, true)
 	if err != nil {
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
-	prepared, err := rqs.prepareSQLBuilder(ctx, parsed, catalog, resourceIDs, warnings)
+	prepared, err := rqs.prepareSQLBuilder(ctx, parsed, catalog, resources, warnings)
 	return prepared, withRawQueryErrorResources(err, resourceIDs)
 }
 
@@ -225,61 +309,47 @@ func queryExecutionContext(ctx context.Context, queryTimeoutSec int) (context.Co
 
 // prepareSQLBuilder 复用已授权的资源集，补齐源端标识及字段名；SQL 生成由目标连接器负责。
 func (rqs *rawQueryService) prepareSQLBuilder(ctx context.Context, query *sb.SelectBuilder, catalog *interfaces.Catalog,
-	ids []string, warnings []string) (*preparedSQLQuery, error) {
+	sources []*interfaces.Resource, warnings []string) (*interfaces.PreparedSQLQuery, error) {
 	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
 		return nil, sqlBuilderQueryForbidden(ctx)
 	}
-	resources := make(map[string]*interfaces.Resource)
-	states := make(map[string]interfaces.CursorResourceState)
-	for _, table := range sqlBuilderTables(query) {
-		resource := resources[table.ResourceID]
-		if resource == nil {
-			var err error
-			resource, err = rqs.rs.InternalGetByID(ctx, nil, table.ResourceID)
-			if err != nil {
-				return nil, err
-			}
-			if resource == nil {
-				return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_ResourceNotFound)
-			}
-			if resource.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-				return nil, sqlBuilderQueryForbidden(ctx)
-			}
-			if _, err := resourcelogic.EnsureResourceQueryable(ctx, resource); err != nil {
-				return nil, err
-			}
-			if resource.Category != interfaces.ResourceCategoryTable {
-				return nil, sqlBuilderQueryInvalid(ctx, "SQL queries currently only support physical table resources")
-			}
-			if resource.CatalogID != catalog.ID {
-				return nil, sqlBuilderCursorChanged(ctx)
-			}
-			resources[table.ResourceID] = resource
-			states[table.ResourceID] = interfaces.CursorResourceState{
-				UpdateTime: resource.UpdateTime,
-				Category:   resource.Category,
-			}
+	if catalog.Category != interfaces.ConnectorCategoryTable {
+		return nil, sqlBuilderQueryInvalid(ctx, "SQL queries require a table catalog")
+	}
+	resources := make(map[string]*interfaces.Resource, len(sources))
+	for _, resource := range sources {
+		if resource.Category != interfaces.ResourceCategoryTable {
+			return nil, sqlBuilderQueryInvalid(ctx, "SQL queries currently only support physical table resources")
 		}
-		bindSQLTableMetadata(table, resource)
+		if resource.CatalogID != catalog.ID {
+			return nil, sqlBuilderCursorChanged(ctx)
+		}
+		resources[resource.ID] = resource
+	}
+	for _, table := range sqlBuilderTables(query) {
+		bindSQLTableMetadata(table, resources[table.ResourceID])
 	}
 	if err := binding.BindColumns(query, resources); err != nil {
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
+	connector, err := rqs.createSQLTableConnector(ctx, catalog)
+	if err != nil {
+		return nil, err
+	}
 
-	return &preparedSQLQuery{
-		catalogID:      catalog.ID,
-		catalog:        catalog,
-		resourceIDs:    ids,
-		warnings:       warnings,
-		builder:        query,
-		resourceStates: states,
-		publicColumns:  publicSQLColumns(resources),
+	return &interfaces.PreparedSQLQuery{
+		Query:     query,
+		Resources: sources,
+		Sources:   sources,
+		Catalog:   catalog,
+		Conn:      connector,
+		Warnings:  warnings,
 	}, nil
 }
 
 // prepareExtendedSQLBuilder 将业务来源准备交给可选扩展，执行器只绑定其声明的物理来源。
-func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query *sb.SelectBuilder, ids []string,
-	direct []*interfaces.Resource, warnings []string, pagingMode interfaces.PagingMode) (*preparedSQLQuery, error) {
+func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query *sb.SelectBuilder,
+	direct []*interfaces.Resource, warnings []string) (*interfaces.PreparedSQLQuery, error) {
 	declared := make(map[string]*interfaces.Resource, len(direct))
 	for _, resource := range direct {
 		if resource.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
@@ -294,6 +364,9 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 				WithMetadata(map[string]any{"reason": unsupportedViewSQLSource})
 		}
 	}
+	if _, err := querySourcesCatalogID(direct); err != nil {
+		return nil, boundSQLPreparationHTTPError(ctx, err, true)
+	}
 	preparer := resourcelogic.GetLogicalViewService()
 	if preparer == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "logical View SQL query preparation is unavailable")
@@ -304,7 +377,7 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 			bindSQLTableMetadata(table, resource)
 		}
 	}
-	prepared, err := preparer.PrepareQuerySources(ctx, interfaces.QueryFormatSQL, query, direct, pagingMode)
+	prepared, err := preparer.PrepareSQLQuery(ctx, query, direct)
 	if err != nil {
 		// 扩展负责参数诊断的脱敏；保留公开字段及原因，其他来源故障仍统一脱敏。
 		var failure *httperrors.HTTPError
@@ -313,8 +386,16 @@ func (rqs *rawQueryService) prepareExtendedSQLBuilder(ctx context.Context, query
 		}
 		return nil, sqlSourceReadError(ctx, err)
 	}
-	if prepared == nil || prepared.SQLBinding == nil {
+	if prepared == nil || prepared.Query == nil || prepared.ViewBinding == nil {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL source extension returned invalid query metadata")
 	}
-	return rqs.prepareSQLWithBoundSources(ctx, query, ids, declared, prepared.Sources, warnings, prepared.SQLBinding, true)
+	prepared.Resources = direct
+	prepared.Warnings = warnings
+	if err := bindPreparedSQL(ctx, prepared, declared, true); err != nil {
+		return nil, err
+	}
+	if err := rqs.prepareSQLViewConnector(ctx, prepared); err != nil {
+		return nil, err
+	}
+	return prepared, nil
 }

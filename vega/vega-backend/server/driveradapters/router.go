@@ -39,6 +39,7 @@ import (
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/discover_task"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/local_index"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/proxy_authorization"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/raw_query"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource_data"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/semantic_understanding_task"
@@ -57,22 +58,24 @@ type restHandler struct {
 	auditRecorder      operationAuditRecorder
 	auditTelemetry     *operationaudit.PublishTelemetry
 	proxyAuditRecorder proxyReadAuditRecorder
-	as                 interfaces.AuthService
-	bts                interfaces.BuildTaskService
-	bss                interfaces.BuildScheduleService
-	cs                 interfaces.CatalogService
-	cts                interfaces.ConnectorTypeService
-	ds                 interfaces.DatasetService
-	dss                interfaces.DiscoverScheduleService
-	dts                interfaces.DiscoverTaskService
-	hcss               interfaces.CatalogHealthCheckScheduleService
-	lim                interfaces.LocalIndexManager
-	rds                interfaces.ResourceDataService
-	rs                 interfaces.ResourceService
-	pas                interfaces.ProxyAuthorizationService
-	suts               interfaces.SemanticUnderstandingTaskService
-	ums                interfaces.UserMgmtService
 	ready              atomic.Bool
+
+	as   interfaces.AuthService
+	bts  interfaces.BuildTaskService
+	bss  interfaces.BuildScheduleService
+	cs   interfaces.CatalogService
+	cts  interfaces.ConnectorTypeService
+	ds   interfaces.DatasetService
+	dss  interfaces.DiscoverScheduleService
+	dts  interfaces.DiscoverTaskService
+	hcss interfaces.CatalogHealthCheckScheduleService
+	lim  interfaces.LocalIndexManager
+	pas  interfaces.ProxyAuthorizationService
+	rds  interfaces.ResourceDataService
+	rqs  interfaces.RawQueryService
+	rs   interfaces.ResourceService
+	suts interfaces.SemanticUnderstandingTaskService
+	ums  interfaces.UserMgmtService
 }
 
 // NewRestHandler creates a new RestHandler.
@@ -86,9 +89,10 @@ func NewRestHandler(appSetting *common.AppSetting, auditRecorder operationAuditR
 	dss := discover_schedule.NewDiscoverScheduleService(appSetting, dts)
 	hcss := catalog_health_check_schedule.NewCatalogHealthCheckScheduleService(appSetting)
 	lim := local_index.NewLocalIndexManager(appSetting)
-	rds := resource_data.NewResourceDataService(appSetting)
-	rs := resource.NewResourceService(appSetting, ds)
 	pas := proxy_authorization.NewProxyAuthorizationService(appSetting, logics.PAA)
+	rds := resource_data.NewResourceDataService(appSetting)
+	rqs := raw_query.NewRawQueryService(appSetting)
+	rs := resource.NewResourceService(appSetting, ds)
 	bts := build_task.NewBuildTaskService(appSetting, rs)
 	bss := build_schedule.NewBuildScheduleService(appSetting, bts, rs)
 	suts := semantic_understanding_task.NewSemanticUnderstandingTaskService(appSetting)
@@ -108,9 +112,10 @@ func NewRestHandler(appSetting *common.AppSetting, auditRecorder operationAuditR
 		dts:            dts,
 		hcss:           hcss,
 		lim:            lim,
-		rds:            rds,
-		rs:             rs,
 		pas:            pas,
+		rds:            rds,
+		rqs:            rqs,
+		rs:             rs,
 		suts:           suts,
 		ums:            ums,
 	}

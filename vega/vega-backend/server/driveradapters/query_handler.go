@@ -114,8 +114,7 @@ func (r *restHandler) rawQuery(c *gin.Context, caller hydra.Visitor) ([]string, 
 		req.QueryTimeoutSec = 60
 	}
 
-	qs := raw_query.NewRawQueryService(r.appSetting)
-	resp, err := qs.Execute(ctx, &req)
+	resp, err := r.rqs.Execute(ctx, &req)
 	var resourceIDs []string
 	if resp != nil {
 		resourceIDs = resp.ResourceIDs

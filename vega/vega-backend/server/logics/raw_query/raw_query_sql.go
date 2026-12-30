@@ -12,14 +12,11 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/mohae/deepcopy"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/httperrors"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/i18n"
-	"github.com/openbkn-ai/bkn-foundry/comm-go/logger"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/otellog"
 	"github.com/openbkn-ai/bkn-foundry/comm-go/otel/oteltrace"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/common"
@@ -27,24 +24,13 @@ import (
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
 	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
+	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/factory"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/connector/local/table"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/query_control"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
 const rawQueryTotalCountColumn = "_raw_query_total_count"
-
-type preparedSQLQuery struct {
-	catalogID      string
-	catalog        *interfaces.Catalog
-	resourceIDs    []string
-	builder        *sb.SelectBuilder
-	resourceStates map[string]interfaces.CursorResourceState
-	warnings       []string
-	viewBinding    any
-	// publicColumns maps a physical column name to its public field name; ambiguous names map to "".
-	publicColumns map[string]string
-}
 
 type rawSQLBuildOptions struct {
 	offset     int
@@ -54,42 +40,113 @@ type rawSQLBuildOptions struct {
 	publicColumns map[string]string
 }
 
-// InternalExecuteSQL executes SQL whose columns and view dependencies the caller has resolved.
-func (rqs *rawQueryService) InternalExecuteSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
+// InternalExecuteSQL executes the first page of a bound resource data query.
+func (rqs *rawQueryService) InternalExecuteSQL(ctx context.Context, prepared *interfaces.PreparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
 	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "SQLQueryExecute")
 	defer span.End()
 
-	if req == nil {
-		return nil, sqlBuilderQueryInvalid(ctx, "SQL execution request is required")
+	if prepared == nil {
+		return nil, sqlBuilderQueryInvalid(ctx, "prepared SQL query is required")
 	}
-	execution := *req
-	if execution.Paging.Cursor != "" {
-		return rqs.continueResourceSQL(ctx, &execution)
-	}
-	if execution.Query == nil {
-		return nil, sqlBuilderQueryInvalid(ctx, "bound SQL query is required")
-	}
-	if err := execution.Paging.ValidateInitial(); err != nil {
-		return nil, sqlBuilderQueryInvalid(ctx, err.Error())
-	}
-	execution.Paging = execution.Paging.Normalized()
-	// Binding updates table metadata, and a cursor may retain the tree across requests.
-	execution.Query = deepcopy.Copy(execution.Query).(*sb.SelectBuilder)
-
-	queryCtx, cancel := queryExecutionContext(ctx, execution.QueryTimeoutSec)
-	defer cancel()
-	prepared, err := rqs.prepareSQLExecution(queryCtx, &execution)
+	execution := *prepared
+	release, err := rqs.prepareInitialSQLExecution(ctx, &execution, true)
 	if err != nil {
 		return nil, err
 	}
-	if rqs.cl != nil {
-		release, err := rqs.acquireResourceSQLPermit(ctx, prepared.catalog)
-		if err != nil {
-			return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
-		}
-		defer release()
+	defer release()
+
+	if err := rqs.prepareSQLViewConnector(ctx, &execution); err != nil {
+		return nil, withRawQueryErrorResources(err, sqlResourceIDs(execution.Resources))
 	}
-	return rqs.executePreparedSQL(ctx, prepared, &execution)
+	return rqs.executePreparedSQL(ctx, &execution, execution.Resources[0])
+}
+
+// RunSQLDraft runs a probe and an optional follow-up with one connector.
+func (rqs *rawQueryService) RunSQLDraft(ctx context.Context, draft *interfaces.SQLViewDraft) error {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "SQLDraftExecute")
+	defer span.End()
+
+	if draft == nil {
+		return sqlBuilderQueryInvalid(ctx, "SQL view draft is required")
+	}
+	probe := draft.Probe
+	if err := requireSQLExecutionSources(ctx, probe); err != nil {
+		return err
+	}
+	if probe.Paging.Mode == interfaces.PagingModeCursor || probe.Paging.Cursor != "" {
+		return sqlBuilderQueryInvalid(ctx, "draft SQL execution requires single-page paging")
+	}
+	service := resourcelogic.GetLogicalViewService()
+	if service == nil {
+		return httperrors.NewHTTPError(ctx, http.StatusNotImplemented, httperrors.PublicError_NotImplemented).
+			WithErrorDetails("logical view service is unavailable")
+	}
+
+	execution := *probe
+	if err := rqs.prepareSQLViewConnector(ctx, &execution); err != nil {
+		return err
+	}
+	defer closePreparedSQL(ctx, &execution)
+
+	probeResult, probeErr := rqs.executeSQLDraftStatement(ctx, execution)
+	followUp, err := service.ApplySQLViewProbe(ctx, draft, probeResult, probeErr)
+	if err != nil {
+		return err
+	}
+	if followUp == nil {
+		return probeErr
+	}
+	execution.Query = followUp.Query
+	execution.Paging = followUp.Paging
+	execution.QueryTimeoutSec = followUp.QueryTimeoutSec
+	result, queryErr := rqs.executeSQLDraftStatement(ctx, execution)
+	if err := service.FinishSQLViewDraft(ctx, draft, result, queryErr); err != nil {
+		return err
+	}
+	return queryErr
+}
+
+func (rqs *rawQueryService) executeSQLDraftStatement(ctx context.Context, statement interfaces.PreparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
+	release, err := rqs.prepareInitialSQLExecution(ctx, &statement, false)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return rqs.executePreparedSQLPage(ctx, &statement, false)
+}
+
+func (rqs *rawQueryService) prepareInitialSQLExecution(ctx context.Context,
+	prepared *interfaces.PreparedSQLQuery, resourceData bool) (func(), error) {
+	if prepared.Query == nil {
+		return nil, sqlBuilderQueryInvalid(ctx, "bound SQL query is required")
+	}
+	if prepared.Paging.Cursor != "" {
+		return nil, sqlBuilderQueryInvalid(ctx, "prepared SQL query requires initial paging")
+	}
+	if err := prepared.Paging.ValidateInitial(); err != nil {
+		return nil, sqlBuilderQueryInvalid(ctx, err.Error())
+	}
+	prepared.Paging = prepared.Paging.Normalized()
+	// Binding updates table metadata, and a cursor may retain the tree across requests.
+	prepared.Query = deepcopy.Copy(prepared.Query).(*sb.SelectBuilder)
+
+	queryCtx, cancel := queryExecutionContext(ctx, prepared.QueryTimeoutSec)
+	if err := rqs.prepareSQLExecution(queryCtx, prepared, resourceData); err != nil {
+		cancel()
+		return nil, err
+	}
+	if rqs.cl == nil {
+		return cancel, nil
+	}
+	release, err := rqs.acquireResourceSQLPermit(ctx, prepared.Catalog)
+	if err != nil {
+		cancel()
+		return nil, withRawQueryErrorResources(err, sqlResourceIDs(prepared.Resources))
+	}
+	return func() {
+		release()
+		cancel()
+	}, nil
 }
 
 func (rqs *rawQueryService) acquireResourceSQLPermit(ctx context.Context, catalog *interfaces.Catalog) (query_control.ReleaseFunc, error) {
@@ -105,83 +162,121 @@ func (rqs *rawQueryService) acquireResourceSQLPermit(ctx context.Context, catalo
 	return release, nil
 }
 
-func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, req *interfaces.SQLExecutionRequest) (*preparedSQLQuery, error) {
-	sources := req.Sources
-	draft := req.ResourceDataResourceID == ""
-	var ids, warnings []string
-	var publicSources map[string]*interfaces.Resource
-	if draft {
-		if req.Paging.Mode == interfaces.PagingModeCursor || len(sources) == 0 {
-			return nil, sqlBuilderQueryInvalid(ctx, "draft SQL execution requires physical sources and single-page paging")
+func requireSQLExecutionSources(ctx context.Context, prepared *interfaces.PreparedSQLQuery) error {
+	if prepared == nil || len(prepared.Sources) == 0 || prepared.Catalog == nil {
+		return sqlBuilderQueryInvalid(ctx, "SQL execution requires prepared physical sources and a catalog")
+	}
+	return nil
+}
+
+func (rqs *rawQueryService) prepareSQLExecution(ctx context.Context, prepared *interfaces.PreparedSQLQuery, resourceData bool) error {
+	if err := requireSQLExecutionSources(ctx, prepared); err != nil {
+		return err
+	}
+	if resourceData {
+		if len(prepared.Resources) != 1 || prepared.Resources[0] == nil || prepared.Resources[0].ID == "" || prepared.ViewBinding == nil {
+			return sqlBuilderQueryInvalid(ctx, "resource data SQL execution requires a view binding")
 		}
-		direct := req.DraftSources
-		if len(direct) == 0 {
-			direct = sources
-		}
-		publicSources = make(map[string]*interfaces.Resource, len(req.DraftSources))
-		for _, source := range direct {
-			if source == nil || source.ID == "" {
-				return nil, sqlBuilderQueryInvalid(ctx, "draft SQL execution received an invalid source")
-			}
-			ids = append(ids, source.ID)
-		}
-		for _, source := range req.DraftSources {
-			if source.Category == interfaces.ResourceCategoryTable {
-				publicSources[source.ID] = source
-			}
-		}
-		var err error
-		warnings, err = resourcelogic.EnsureResourcesQueryable(ctx, direct)
+		requested := prepared.Resources[0]
+		ids := []string{requested.ID}
+		direct, warnings, err := rqs.queryResources(ctx, ids)
 		if err != nil {
-			return nil, withRawQueryErrorResources(err, ids)
+			return withRawQueryErrorResources(err, ids)
 		}
-	} else {
-		if req.ViewBinding == nil {
-			return nil, sqlBuilderQueryInvalid(ctx, "resource data SQL execution requires a view binding")
-		}
-		ids = []string{req.ResourceDataResourceID}
-		direct, directWarnings, err := rqs.queryResources(ctx, ids)
-		if err != nil {
-			return nil, withRawQueryErrorResources(err, ids)
-		}
-		revisionChanged := direct[0].UpdateTime != req.ResourceDataUpdateTime
-		if direct[0].ID != req.ResourceDataResourceID || revisionChanged && !req.FullIndexBuild {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
+		revisionChanged := direct[0].UpdateTime != requested.UpdateTime
+		if direct[0].ID != requested.ID || revisionChanged && !prepared.FullIndexBuild {
+			return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged).
 				WithErrorDetails("resource changed before query execution")
 		}
 		if direct[0].Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-			return nil, sqlBuilderQueryForbidden(ctx)
+			return sqlBuilderQueryForbidden(ctx)
 		}
 		if revisionChanged {
-			if err := validateSQLViewCursor(ctx, direct, req.ViewBinding); err != nil {
-				return nil, sqlSourceReadError(ctx, err)
+			service := resourcelogic.GetLogicalViewService()
+			if service == nil {
+				return sqlSourceReadError(ctx, sqlBuilderCursorChanged(ctx))
+			}
+			if err := service.ValidateSQLCursor(ctx, direct, prepared.ViewBinding); err != nil {
+				return sqlSourceReadError(ctx, err)
 			}
 		}
-		warnings = directWarnings
+		prepared.Warnings = warnings
+	} else {
+		if prepared.Paging.Mode == interfaces.PagingModeCursor {
+			return sqlBuilderQueryInvalid(ctx, "draft SQL execution requires single-page paging")
+		}
+		if len(prepared.Resources) == 0 {
+			return sqlBuilderQueryInvalid(ctx, "draft SQL execution requires authorized resources")
+		}
+		for _, source := range prepared.Resources {
+			if source == nil || source.ID == "" {
+				return sqlBuilderQueryInvalid(ctx, "draft SQL execution received an invalid source")
+			}
+		}
+		warnings, err := resourcelogic.EnsureResourcesQueryable(ctx, prepared.Resources)
+		if err != nil {
+			return withRawQueryErrorResources(err, sqlResourceIDs(prepared.Resources))
+		}
+		prepared.Warnings = warnings
 	}
-
-	prepared, err := rqs.prepareSQLWithBoundSources(ctx, req.Query, ids, nil, sources, warnings, req.ViewBinding, false)
-	if err != nil {
-		return nil, withRawQueryErrorResources(err, ids)
-	}
-	if draft {
-		prepared.publicColumns = publicSQLColumns(publicSources)
-	}
-	return prepared, nil
+	return withRawQueryErrorResources(bindPreparedSQL(ctx, prepared, nil, false), sqlResourceIDs(prepared.Resources))
 }
 
-func (rqs *rawQueryService) executePreparedSQL(ctx context.Context, prepared *preparedSQLQuery, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
-	if req.Paging.Mode == interfaces.PagingModeCursor {
-		return rqs.executePreparedSQLCursor(ctx, req, prepared)
+func sqlResourceIDs(resources []*interfaces.Resource) []string {
+	ids := make([]string, 0, len(resources))
+	for _, resource := range resources {
+		ids = append(ids, resource.ID)
 	}
+	return ids
+}
 
-	var totalCount *int64
-	if req.NeedTotal {
-		options := &rawSQLBuildOptions{
-			countQuery:    rawSQLCountQuery(prepared.builder, req.ResourceDataResourceID != ""),
-			publicColumns: prepared.publicColumns,
+func sqlResourceStates(sources []*interfaces.Resource) map[string]interfaces.CursorResourceState {
+	states := make(map[string]interfaces.CursorResourceState, len(sources))
+	for _, source := range sources {
+		states[source.ID] = interfaces.CursorResourceState{UpdateTime: source.UpdateTime, Category: source.Category}
+	}
+	return states
+}
+
+func closePreparedSQL(ctx context.Context, prepared *interfaces.PreparedSQLQuery) {
+	if prepared.Conn != nil {
+		_ = prepared.Conn.Close(ctx)
+		prepared.Conn = nil
+	}
+}
+
+func (rqs *rawQueryService) executePreparedSQL(ctx context.Context, prepared *interfaces.PreparedSQLQuery,
+	view *interfaces.Resource) (*interfaces.ResourceDataQueryResult, error) {
+	defer closePreparedSQL(ctx, prepared)
+	if prepared.Paging.Mode == interfaces.PagingModeCursor {
+		return rqs.executePreparedSQLCursor(ctx, prepared, view)
+	}
+	result, err := rqs.executePreparedSQLPage(ctx, prepared, view != nil)
+	if err != nil {
+		return nil, err
+	}
+	if view != nil {
+		if err := resourcelogic.NormalizeSQLViewData(ctx, view, result); err != nil {
+			return nil, err
 		}
-		counted, countErr := rqs.executeSQLBuilder(ctx, prepared.catalog, prepared.builder, options, req.QueryTimeoutSec)
+	}
+	return result, nil
+}
+
+func (rqs *rawQueryService) executePreparedSQLPage(ctx context.Context, prepared *interfaces.PreparedSQLQuery,
+	resourceData bool) (*interfaces.ResourceDataQueryResult, error) {
+	ids := sqlResourceIDs(prepared.Resources)
+	var publicColumns map[string]string
+	if !resourceData && prepared.ViewBinding == nil {
+		publicColumns = publicSQLColumns(prepared.Resources)
+	}
+	var totalCount *int64
+	if prepared.NeedTotal {
+		options := &rawSQLBuildOptions{
+			countQuery:    rawSQLCountQuery(prepared.Query, resourceData),
+			publicColumns: publicColumns,
+		}
+		counted, countErr := executeSQLBuilder(ctx, prepared, options, prepared.QueryTimeoutSec)
 		var total int64
 		if countErr == nil {
 			total, countErr = rawQueryTotalCount(counted)
@@ -189,78 +284,77 @@ func (rqs *rawQueryService) executePreparedSQL(ctx context.Context, prepared *pr
 		switch {
 		case countErr == nil:
 			totalCount = &total
-		case req.ResourceDataResourceID == "":
-			return nil, withRawQueryErrorResources(countErr, prepared.resourceIDs)
+		case !resourceData:
+			return nil, withRawQueryErrorResources(countErr, ids)
 		default:
 			otellog.LogWarn(ctx, "Resource row count is unavailable")
 		}
 	}
-	options := &rawSQLBuildOptions{offset: req.Paging.Offset, limit: req.Paging.Limit, publicColumns: prepared.publicColumns}
-	result, err := rqs.executeSQLBuilder(ctx, prepared.catalog, prepared.builder, options, req.QueryTimeoutSec)
+	options := &rawSQLBuildOptions{offset: prepared.Paging.Offset, limit: prepared.Paging.Limit, publicColumns: publicColumns}
+	result, err := executeSQLBuilder(ctx, prepared, options, prepared.QueryTimeoutSec)
 	if err != nil {
-		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
+		return nil, withRawQueryErrorResources(err, ids)
 	}
 	result.Paging = &interfaces.PagingResponse{}
 	result.TotalCount = totalCount
-	result.IsSorted = hasExplicitSQLOrder(prepared.builder)
-	result.Warnings = append(result.Warnings, prepared.warnings...)
-	return withExecutedResourceIDs(result, prepared.resourceIDs), nil
+	result.IsSorted = hasExplicitSQLOrder(prepared.Query)
+	result.Warnings = append(result.Warnings, prepared.Warnings...)
+	return withExecutedResourceIDs(result, ids), nil
 }
 
-func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, req *interfaces.SQLExecutionRequest,
-	prepared *preparedSQLQuery) (*interfaces.ResourceDataQueryResult, error) {
-	session, err := query_control.NewQueryCursor(ctx, prepared.catalogID, req.Paging, req.QueryTimeoutSec)
+func (rqs *rawQueryService) executePreparedSQLCursor(ctx context.Context, prepared *interfaces.PreparedSQLQuery,
+	view *interfaces.Resource) (*interfaces.ResourceDataQueryResult, error) {
+	ids := sqlResourceIDs(prepared.Resources)
+	session, err := query_control.NewQueryCursor(ctx, prepared.Catalog.ID, prepared.Paging, prepared.QueryTimeoutSec)
 	if err != nil {
-		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
+		return nil, withRawQueryErrorResources(err, ids)
 	}
 	session.Lock()
 	defer session.Unlock()
-	session.SQLQuery = prepared.builder
-	session.RequestedResourceIDs = slices.Clone(prepared.resourceIDs)
-	session.ResourceStates = prepared.resourceStates
-	if id := req.ResourceDataResourceID; id != "" {
+	session.SQLQuery = prepared.Query
+	session.RequestedResourceIDs = ids
+	session.ResourceStates = sqlResourceStates(prepared.Sources)
+	if view != nil {
 		session.EntryPoint = interfaces.CursorEntryPointResourceData
-		session.ResourceStates[id] = interfaces.CursorResourceState{
-			UpdateTime: req.ResourceDataUpdateTime,
+		session.ResourceStates[view.ID] = interfaces.CursorResourceState{
+			UpdateTime: view.UpdateTime,
 			Category:   interfaces.ResourceCategoryLogicalView,
 		}
 	}
-	session.ViewCursorBinding = prepared.viewBinding
-	session.CatalogUpdateTime = prepared.catalog.UpdateTime
-	session.ConnectorType = prepared.catalog.ConnectorType
-	session.PageOffset = req.Paging.Offset
-	session.NeedTotal = req.NeedTotal
+	session.ViewCursorBinding = prepared.ViewBinding
+	session.CatalogUpdateTime = prepared.Catalog.UpdateTime
+	session.ConnectorType = prepared.Catalog.ConnectorType
+	session.PageOffset = prepared.Paging.Offset
+	session.NeedTotal = prepared.NeedTotal
 	if err := rawQueryCursorSessions.RegisterQueryCursor(ctx, session); err != nil {
-		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
+		return nil, withRawQueryErrorResources(err, ids)
 	}
 
-	if err := rqs.openSQLBuilderCursor(ctx, session, prepared.catalog); err != nil {
+	if err := openSQLBuilderCursor(ctx, session, prepared); err != nil {
 		rawQueryCursorSessions.Remove(session.ID)
-		return nil, withRawQueryErrorResources(err, prepared.resourceIDs)
+		return nil, withRawQueryErrorResources(err, ids)
 	}
-	result, err := rqs.executeSQLCursorPage(ctx, session, prepared.warnings)
-	if err != nil {
-		// The client has not received this token, so it cannot retry this
-		// session. Do not retain it until idle expiry.
-		rawQueryCursorSessions.Remove(session.ID)
-	}
-	return result, withRawQueryErrorResources(err, prepared.resourceIDs)
+	result, err := rqs.executeSQLCursorPage(ctx, session, prepared.Warnings, view)
+	return result, withRawQueryErrorResources(err, ids)
 }
 
-func (rqs *rawQueryService) continueResourceSQL(ctx context.Context, req *interfaces.SQLExecutionRequest) (*interfaces.ResourceDataQueryResult, error) {
-	if req.ResourceDataResourceID == "" || req.Paging != (interfaces.PagingRequest{Cursor: req.Paging.Cursor}) ||
-		req.Query != nil || len(req.Sources) != 0 || req.QueryTimeoutSec != 0 || req.NeedTotal || req.FullIndexBuild ||
-		req.ViewBinding != nil {
+// ContinueResourceSQL resumes the cursor bound to the current resource snapshot.
+func (rqs *rawQueryService) ContinueResourceSQL(ctx context.Context, resource *interfaces.Resource,
+	cursor string) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "SQLQueryExecute")
+	defer span.End()
+
+	if resource == nil || resource.ID == "" || cursor == "" {
 		return nil, sqlBuilderQueryInvalid(ctx, "SQL continuation requires only the resource binding and cursor")
 	}
-	session, err := rawQueryCursorSessions.Acquire(ctx, req.Paging.Cursor)
+	session, err := rawQueryCursorSessions.Acquire(ctx, cursor)
 	if err == nil {
 		defer rawQueryCursorSessions.Release(session)
 	}
-	if err := query_control.ValidateStructuredCursorBinding(ctx, session, req.ResourceDataResourceID, err); err != nil {
+	if err := query_control.ValidateStructuredCursorBinding(ctx, session, resource.ID, err); err != nil {
 		return nil, err
 	}
-	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, req.ResourceDataResourceID, req.ResourceDataUpdateTime); err != nil {
+	if err := rawQueryCursorSessions.ValidateCursorResourceBinding(ctx, session, resource.ID, resource.UpdateTime); err != nil {
 		return nil, withRawQueryErrorResources(err, session.RequestedResourceIDs)
 	}
 	if session.QueryParams != nil {
@@ -278,73 +372,96 @@ func (rqs *rawQueryService) continueSQL(ctx context.Context, session *interfaces
 
 	resourceIDs := session.RequestedResourceIDs
 	var catalog *interfaces.Catalog
+	var resources []*interfaces.Resource
 	var warnings []string
 	var err error
 	if session.ViewCursorBinding != nil {
-		catalog, warnings, err = rqs.prepareSQLCursorSources(queryCtx, session, resourceIDs)
+		catalog, resources, warnings, err = rqs.prepareSQLViewCursor(queryCtx, session)
 	} else {
-		catalog, warnings, err = rqs.checkSameDataSource(queryCtx, resourceIDs)
+		catalog, resources, warnings, err = rqs.checkSameDataSource(queryCtx, resourceIDs)
+		if err == nil {
+			err = validateSQLCursorCatalog(queryCtx, session, catalog)
+		}
 	}
 	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
-	if catalog.ID != session.CatalogID {
-		rawQueryCursorSessions.Remove(session.ID)
-		return nil, withRawQueryErrorResources(cursorCatalogChanged(ctx), resourceIDs)
+	err = rqs.validateSQLBuilderCursor(queryCtx, session, catalog, resources)
+	if err == nil && session.ViewCursorBinding == nil {
+		err = rqs.ensureQueryConnectorAvailable(queryCtx, catalog)
 	}
-	if err := rqs.validateSQLBuilderCursor(queryCtx, session, catalog); err != nil {
+	if err == nil {
+		// 校验同一份 Catalog 快照的凭据，读页仍使用游标中的连接。
+		_, err = rqs.cs.PrepareCatalogForExecution(queryCtx, catalog)
+		if err != nil && session.ViewCursorBinding != nil {
+			err = sqlSourceReadError(queryCtx, err)
+		}
+	}
+	if err != nil {
 		rawQueryCursorSessions.InvalidateSourceCursor(session, err)
 		return nil, withRawQueryErrorResources(err, resourceIDs)
 	}
-	if session.EntryPoint == interfaces.CursorEntryPointResourceData && rqs.cl != nil {
-		release, err := rqs.acquireResourceSQLPermit(ctx, catalog)
-		if err != nil {
-			return nil, withRawQueryErrorResources(err, resourceIDs)
+	var view *interfaces.Resource
+	if session.EntryPoint == interfaces.CursorEntryPointResourceData {
+		view = resources[0]
+		if rqs.cl != nil {
+			release, err := rqs.acquireResourceSQLPermit(ctx, catalog)
+			if err != nil {
+				return nil, withRawQueryErrorResources(err, resourceIDs)
+			}
+			defer release()
 		}
-		defer release()
 	}
-	result, err := rqs.executeSQLCursorPage(queryCtx, session, warnings)
+	result, err := rqs.executeSQLCursorPage(queryCtx, session, warnings, view)
 	return result, withRawQueryErrorResources(err, resourceIDs)
 }
 
-func validateSQLViewCursor(ctx context.Context, direct []*interfaces.Resource, binding any) error {
+func (rqs *rawQueryService) prepareSQLViewCursor(ctx context.Context, session *interfaces.CursorSession) (
+	*interfaces.Catalog, []*interfaces.Resource, []string, error) {
+	direct, warnings, err := rqs.queryResources(ctx, session.RequestedResourceIDs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	service := resourcelogic.GetLogicalViewService()
 	if service == nil {
-		return sqlBuilderCursorChanged(ctx)
+		return nil, nil, nil, sqlSourceReadError(ctx, sqlBuilderCursorChanged(ctx))
 	}
-	return service.ValidateSQLCursor(ctx, direct, binding)
-}
-
-func (rqs *rawQueryService) prepareSQLCursorSources(ctx context.Context, session *interfaces.CursorSession, resourceIDs []string) (*interfaces.Catalog, []string, error) {
-	direct, warnings, err := rqs.queryResources(ctx, resourceIDs)
+	if err := service.ValidateSQLCursor(ctx, direct, session.ViewCursorBinding); err != nil {
+		return nil, nil, nil, sqlSourceReadError(ctx, err)
+	}
+	catalog, err := rqs.cs.InternalGetByID(ctx, session.CatalogID, false)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := validateSQLViewCursor(ctx, direct, session.ViewCursorBinding); err != nil {
-		return nil, nil, sqlSourceReadError(ctx, err)
-	}
-	catalog, err := rqs.cs.InternalGetByID(ctx, session.CatalogID, true)
-	if err != nil {
-		return nil, nil, sqlSourceReadError(ctx, err)
+		return nil, nil, nil, sqlSourceReadError(ctx, err)
 	}
 	if catalog == nil {
-		return nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_CatalogNotFound).
+		return nil, nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_CatalogNotFound).
 			WithErrorDetails("query source catalog is unavailable")
 	}
 	if err := ensureCatalogEnabled(ctx, catalog); err != nil {
-		return nil, nil, sqlSourceReadError(ctx, err)
+		return nil, nil, nil, sqlSourceReadError(ctx, err)
 	}
-	if err := rqs.ensureQueryConnectorAvailable(ctx, catalog.ConnectorType); err != nil {
-		return nil, nil, err
+	if err := validateSQLCursorCatalog(ctx, session, catalog); err != nil {
+		return nil, nil, nil, err
 	}
-	return catalog, warnings, nil
+	if err := rqs.ensureQueryConnectorAvailable(ctx, catalog); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := service.ValidateSQLCursorSources(ctx, direct, session.ViewCursorBinding, catalog); err != nil {
+		return nil, nil, nil, sqlSourceReadError(ctx, err)
+	}
+	return catalog, direct, warnings, nil
 }
 
-func (rqs *rawQueryService) ensureQueryConnectorAvailable(ctx context.Context, connectorType string) error {
+func (rqs *rawQueryService) ensureQueryConnectorAvailable(ctx context.Context, catalog *interfaces.Catalog) error {
 	availability := interfaces.ConnectorAvailability{}
 	if rqs.cf != nil {
-		availability = rqs.cf.GetConnectorAvailability(connectorType)
+		availability = rqs.cf.GetConnectorAvailability(catalog.ConnectorType)
+		// 未注册的 Table 连接器没有最低许可等级，返回与 SQL 初次执行相同的错误。
+		if catalog.Category == interfaces.ConnectorCategoryTable && !availability.Available && availability.RequiredEdition == "" {
+			return httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails("source connector is unavailable")
+		}
 	}
 	if !availability.Available {
 		return httperrors.NewHTTPError(ctx, http.StatusForbidden, verrors.VegaBackend_Connector_EntitlementDenied).
@@ -357,7 +474,7 @@ func (rqs *rawQueryService) ensureQueryConnectorAvailable(ctx context.Context, c
 }
 
 func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *interfaces.CursorSession,
-	warnings []string) (*interfaces.ResourceDataQueryResult, error) {
+	warnings []string, view *interfaces.Resource) (*interfaces.ResourceDataQueryResult, error) {
 	if session.PageOffset > math.MaxInt-session.PageLimit {
 		rawQueryCursorSessions.Remove(session.ID)
 		return nil, sqlBuilderQueryInvalid(ctx, "cursor paging offset exceeds the supported range")
@@ -368,15 +485,25 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 		return nil, sqlBuilderExecutionError(ctx, err)
 	}
 
-	result := &interfaces.ResourceDataQueryResult{
-		IsSorted: hasExplicitSQLOrder(session.SQLQuery),
-		Columns:  page.Columns,
-		Entries:  page.Entries,
-		Warnings: warnings,
-	}
+	totalCount := session.TotalCount
 	if page.TotalCount != nil {
-		session.TotalCount = page.TotalCount
+		totalCount = page.TotalCount
 	}
+	result := &interfaces.ResourceDataQueryResult{
+		IsSorted:   hasExplicitSQLOrder(session.SQLQuery),
+		Columns:    page.Columns,
+		Entries:    page.Entries,
+		Warnings:   warnings,
+		TotalCount: totalCount,
+	}
+	if view != nil {
+		if err := resourcelogic.NormalizeSQLViewData(ctx, view, result); err != nil {
+			// The source page has been consumed. A retry would skip it.
+			rawQueryCursorSessions.Remove(session.ID)
+			return nil, err
+		}
+	}
+	session.TotalCount = totalCount
 	if page.HasMore {
 		session.PageOffset += session.PageLimit
 		result.Paging = rawQueryCursorSessions.ExtendCursor(session)
@@ -384,7 +511,6 @@ func (rqs *rawQueryService) executeSQLCursorPage(ctx context.Context, session *i
 		result.Paging = &interfaces.PagingResponse{}
 		rawQueryCursorSessions.Finish(session.ID)
 	}
-	result.TotalCount = session.TotalCount
 	return withExecutedResourceIDs(result, session.RequestedResourceIDs), nil
 }
 
@@ -427,134 +553,46 @@ func rawQueryTotalCount(result *interfaces.ResourceDataQueryResult) (int64, erro
 }
 
 // checkSameDataSource verifies that all resource IDs belong to one catalog and are queryable.
-// It returns the catalog, warnings for deprecated resources, and any validation error.
-func (rqs *rawQueryService) checkSameDataSource(ctx context.Context, resourceIDs []string) (*interfaces.Catalog, []string, error) {
+// It returns the Catalog snapshot before credential validation, and any warnings for deprecated resources.
+func (rqs *rawQueryService) checkSameDataSource(ctx context.Context,
+	resourceIDs []string) (*interfaces.Catalog, []*interfaces.Resource, []string, error) {
 	resources, warnings, err := rqs.queryResources(ctx, resourceIDs)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	catalog, err := rqs.catalogForQueryResources(ctx, resources)
+	catalog, err := rqs.catalogForQueryResources(ctx, resources, false)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return catalog, warnings, nil
+	return catalog, resources, warnings, nil
 }
 
-func (rqs *rawQueryService) queryResources(ctx context.Context, resourceIDs []string) ([]*interfaces.Resource, []string, error) {
-	if len(resourceIDs) == 0 {
-		return nil, nil, fmt.Errorf("no resource ids provided")
-	}
-
-	for _, resourceID := range resourceIDs {
-		if err := rqs.rs.CheckResourcePermission(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
-			return nil, nil, err
-		}
-	}
-	resourcesByID, err := rqs.rs.InternalGetByIDs(ctx, resourceIDs)
+func bindPreparedSQL(ctx context.Context, prepared *interfaces.PreparedSQLQuery,
+	declared map[string]*interfaces.Resource, viewSQL bool) error {
+	physical, err := bindPhysicalSQL(ctx, prepared.Query, declared, prepared.Sources)
 	if err != nil {
-		return nil, nil, err
+		return boundSQLPreparationHTTPError(ctx, err, viewSQL)
 	}
-	resources := make([]*interfaces.Resource, 0, len(resourceIDs))
-	for _, resourceID := range resourceIDs {
-		if resource, ok := resourcesByID[resourceID]; ok {
-			resources = append(resources, resource)
-		}
+	catalog := prepared.Catalog
+	if catalog == nil || catalog.ID == "" || catalog.ID != physical[0].CatalogID {
+		return sqlBuilderQueryInvalid(ctx, "prepared SQL source catalog does not match the physical sources")
 	}
-	if len(resources) != len(resourceIDs) {
-		resourceMap := make(map[string]bool)
-		for _, r := range resources {
-			resourceMap[r.ID] = true
-		}
-		for _, id := range resourceIDs {
-			if !resourceMap[id] {
-				return nil, nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_ResourceNotFound).
-					WithErrorDetails(fmt.Sprintf("resource %s not found", id))
-			}
-		}
-	}
-
-	// Disabled or stale resources are rejected; deprecated resources produce warnings.
-	warnings, err := resourcelogic.EnsureResourcesQueryable(ctx, resources)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return resources, warnings, nil
-}
-
-func (rqs *rawQueryService) catalogForQueryResources(ctx context.Context, resources []*interfaces.Resource) (*interfaces.Catalog, error) {
-	catalogID, err := sqlSourcesCatalogID(resources)
-	if err != nil {
-		localizedText, renderErr := i18n.Render(i18n.GetLanguageByCtx(ctx), "VegaBackend.Validation.Detail.MultiCatalogJoinNotSupported", nil)
-		if renderErr != nil {
-			logger.Errorf("localized message rendering failed: %v", renderErr)
-		}
-		return nil, httperrors.NewHTTPError(ctx, http.StatusNotImplemented, verrors.VegaBackend_Query_MultiCatalogNotSupported).
-			WithErrorDetails(localizedText)
-	}
-	return rqs.loadQueryCatalog(ctx, catalogID)
-}
-
-func sqlSourcesCatalogID(resources []*interfaces.Resource) (string, error) {
-	if len(resources) == 0 {
-		return "", nil
-	}
-	catalogID := resources[0].CatalogID
-	for _, source := range resources[1:] {
-		if source.CatalogID != catalogID {
-			return "", errSQLSourcesAcrossCatalogs
-		}
-	}
-	return catalogID, nil
-}
-
-func (rqs *rawQueryService) loadQueryCatalog(ctx context.Context, catalogID string) (*interfaces.Catalog, error) {
-	// Resource authorization covers the query. The internal catalog load still enforces its lifecycle.
-	catalog, err := rqs.cs.InternalGetByID(ctx, catalogID, true)
-	if err != nil {
-		return nil, err
-	}
-	if catalog == nil {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Query_CatalogNotFound).
-			WithErrorDetails(fmt.Sprintf("catalog %s not found", catalogID))
+	if catalog.Category != interfaces.ConnectorCategoryTable {
+		return sqlBuilderQueryInvalid(ctx, "SQL queries require a table catalog")
 	}
 	if err := ensureCatalogEnabled(ctx, catalog); err != nil {
-		return nil, err
+		return sqlSourceReadError(ctx, err)
 	}
-
-	return catalog, nil
-}
-
-func ensureCatalogEnabled(ctx context.Context, catalog *interfaces.Catalog) error {
-	if catalog != nil && !catalog.Enabled {
-		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Catalog_IsDisabled).
-			WithErrorDetails("catalog is disabled")
+	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
+		return sqlBuilderQueryForbidden(ctx)
 	}
+	prepared.Sources = physical
 	return nil
 }
 
-func (rqs *rawQueryService) prepareSQLWithBoundSources(ctx context.Context, query *sb.SelectBuilder, ids []string,
-	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string,
-	viewBinding any, viewSQL bool) (*preparedSQLQuery, error) {
-	prepared, err := prepareBoundSQL(ctx, query, ids, declared, sources, warnings)
-	if err != nil {
-		return nil, boundSQLPreparationHTTPError(ctx, err, viewSQL)
-	}
-	catalog, err := rqs.loadQueryCatalog(ctx, prepared.catalogID)
-	if err != nil {
-		return nil, sqlSourceReadError(ctx, err)
-	}
-	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
-		return nil, sqlBuilderQueryForbidden(ctx)
-	}
-	prepared.catalog = catalog
-	prepared.viewBinding = viewBinding
-	return prepared, nil
-}
-
-// prepareBoundSQL validates and binds the declared physical sources before looking up their catalog.
-func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
-	declared map[string]*interfaces.Resource, sources []*interfaces.Resource, warnings []string) (*preparedSQLQuery, error) {
+// bindPhysicalSQL validates and binds the declared physical sources.
+func bindPhysicalSQL(ctx context.Context, query *sb.SelectBuilder,
+	declared map[string]*interfaces.Resource, sources []*interfaces.Resource) ([]*interfaces.Resource, error) {
 	if declared == nil {
 		declared = make(map[string]*interfaces.Resource, len(sources))
 	}
@@ -578,41 +616,33 @@ func prepareBoundSQL(ctx context.Context, query *sb.SelectBuilder, ids []string,
 		declared[resource.ID] = resource
 	}
 	physical := make([]*interfaces.Resource, 0, len(declared))
-	states := make(map[string]interfaces.CursorResourceState, len(declared))
+	bound := make(map[string]bool, len(declared))
 	for _, table := range sqlBuilderTables(query) {
 		resource := declared[table.ResourceID]
 		if resource == nil || resource.Category != interfaces.ResourceCategoryTable {
 			return nil, invalidBoundSQLSourceError("SQL query contains an undeclared physical source")
 		}
-		if _, exists := states[resource.ID]; !exists {
+		if !bound[resource.ID] {
 			physical = append(physical, resource)
-			states[resource.ID] = interfaces.CursorResourceState{
-				UpdateTime: resource.UpdateTime,
-				Category:   resource.Category,
-			}
+			bound[resource.ID] = true
 		}
 		bindSQLTableMetadata(table, resource)
 	}
 	if len(physical) == 0 {
 		return nil, invalidBoundSQLSourceError("SQL query requires a physical source")
 	}
-	catalogID, err := sqlSourcesCatalogID(physical)
-	if err != nil {
+	if _, err := querySourcesCatalogID(physical); err != nil {
 		return nil, err
 	}
-
-	return &preparedSQLQuery{
-		catalogID:      catalogID,
-		resourceIDs:    ids,
-		builder:        query,
-		resourceStates: states,
-		warnings:       warnings,
-	}, nil
+	return physical, nil
 }
 
-func publicSQLColumns(resources map[string]*interfaces.Resource) map[string]string {
+func publicSQLColumns(resources []*interfaces.Resource) map[string]string {
 	publicColumns := make(map[string]string)
 	for _, resource := range resources {
+		if resource.Category != interfaces.ResourceCategoryTable {
+			continue
+		}
 		for _, field := range resource.SchemaDefinition {
 			if field == nil || field.Name == "" {
 				continue
@@ -651,9 +681,43 @@ func bindSQLTableMetadata(table *sb.Table, resource *interfaces.Resource) {
 	}
 }
 
+func (rqs *rawQueryService) createSQLTableConnector(ctx context.Context, catalog *interfaces.Catalog) (interfaces.TableConnector, error) {
+	instance, err := rqs.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
+	if err != nil {
+		if errors.Is(err, factory.ErrConnectorUnavailable) {
+			return nil, httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
+				WithErrorDetails("source connector is unavailable")
+		}
+		return nil, connectorInitializationError(ctx, err)
+	}
+	conn, ok := instance.(interfaces.TableConnector)
+	if !ok {
+		if instance != nil {
+			_ = instance.Close(ctx)
+		}
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("source connector is not a table connector")
+	}
+	return conn, nil
+}
+
+func (rqs *rawQueryService) prepareSQLViewConnector(ctx context.Context, prepared *interfaces.PreparedSQLQuery) error {
+	catalog, err := rqs.cs.PrepareCatalogForExecution(ctx, prepared.Catalog)
+	if err != nil {
+		return sqlSourceReadError(ctx, err)
+	}
+	connector, err := rqs.createSQLTableConnector(ctx, catalog)
+	if err != nil {
+		return sqlSourceReadError(ctx, err)
+	}
+	prepared.Conn = connector
+	return nil
+}
+
 // executeSQLBuilder 将读取窗口合并到临时查询根节点，保留基础 Builder 的逻辑 LIMIT 和排序。
-func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *interfaces.Catalog, query *sb.SelectBuilder,
+func executeSQLBuilder(ctx context.Context, prepared *interfaces.PreparedSQLQuery,
 	options *rawSQLBuildOptions, timeoutSec int) (*interfaces.ResourceDataQueryResult, error) {
+	query := prepared.Query
 	read := query
 	if options != nil {
 		if options.countQuery != nil {
@@ -679,17 +743,7 @@ func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *inte
 			read = &page
 		}
 	}
-	connector, err := rqs.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
-	if err != nil {
-		return nil, connectorInitializationError(ctx, err)
-	}
-	defer func() { _ = connector.Close(ctx) }()
-
-	executor, ok := connector.(interfaces.TableConnector)
-	if !ok {
-		return nil, sqlBuilderQueryInvalid(ctx, "connector is not a table connector")
-	}
-	result, err := table.ExecuteSQLBuilder(context.WithoutCancel(ctx), executor, read, time.Duration(timeoutSec)*time.Second)
+	result, err := table.ExecuteSQLBuilder(context.WithoutCancel(ctx), prepared.Conn, read, time.Duration(timeoutSec)*time.Second)
 	if err != nil {
 		if options != nil {
 			nameUnknownColumn(err, options.publicColumns)
@@ -700,8 +754,7 @@ func (rqs *rawQueryService) executeSQLBuilder(ctx context.Context, catalog *inte
 }
 
 // openSQLBuilderCursor 准备合并首屏偏移的查询，并打开表读会话。
-func (rqs *rawQueryService) openSQLBuilderCursor(ctx context.Context,
-	session *interfaces.CursorSession, catalog *interfaces.Catalog) error {
+func openSQLBuilderCursor(ctx context.Context, session *interfaces.CursorSession, prepared *interfaces.PreparedSQLQuery) error {
 	query := session.SQLQuery
 	if session.PageOffset < 0 {
 		return sqlBuilderQueryInvalid(ctx, "paging offset must not be negative")
@@ -716,24 +769,11 @@ func (rqs *rawQueryService) openSQLBuilderCursor(ctx context.Context,
 		remaining := *query.LimitPart - min(offset, *query.LimitPart)
 		read.LimitPart = &remaining
 	}
-	connector, err := rqs.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
-	if err != nil {
-		return connectorInitializationError(ctx, err)
-	}
-
-	executor, ok := connector.(interfaces.TableConnector)
+	reader, ok := prepared.Conn.(interfaces.TableReadSessionConnector)
 	if !ok {
-		_ = connector.Close(ctx)
-		return sqlBuilderQueryInvalid(ctx, "connector is not a table connector")
-	}
-
-	reader, ok := executor.(interfaces.TableReadSessionConnector)
-	if !ok {
-		_ = connector.Close(ctx)
 		return sqlBuilderQueryInvalid(ctx, "connector does not support SQL cursor reads")
 	}
 
-	session.ReadConnector = connector
 	isResourceData := session.EntryPoint == interfaces.CursorEntryPointResourceData
 	var count *sb.SelectBuilder
 	if session.NeedTotal {
@@ -745,6 +785,8 @@ func (rqs *rawQueryService) openSQLBuilderCursor(ctx context.Context,
 	if err != nil {
 		return sqlBuilderExecutionError(ctx, err)
 	}
+	session.ReadConnector = prepared.Conn
+	prepared.Conn = nil
 	session.ReadSession = stream
 	if session.NeedTotal {
 		if _, countErr := stream.ReadTotal(readCtx); countErr != nil {
@@ -789,21 +831,35 @@ func rawSQLCountQuery(query *sb.SelectBuilder, forResourceData bool) *sb.SelectB
 	).FromSelect(query, "_raw_query_total")
 }
 
-func (rqs *rawQueryService) validateSQLBuilderCursor(ctx context.Context, session *interfaces.CursorSession, catalog *interfaces.Catalog) error {
+func validateSQLCursorCatalog(ctx context.Context, session *interfaces.CursorSession, catalog *interfaces.Catalog) error {
+	if catalog.ID != session.CatalogID {
+		return cursorCatalogChanged(ctx)
+	}
 	if catalog.Builtin && !interfaces.IsBuiltinAdmin(ctx) {
 		return sqlBuilderQueryForbidden(ctx)
 	}
 	if catalog.ConnectorType != session.ConnectorType || catalog.UpdateTime != session.CatalogUpdateTime {
 		return sqlBuilderCursorChanged(ctx)
 	}
+	return nil
+}
+
+func (rqs *rawQueryService) validateSQLBuilderCursor(ctx context.Context, session *interfaces.CursorSession,
+	catalog *interfaces.Catalog, authorized []*interfaces.Resource) error {
+	resources := make(map[string]*interfaces.Resource, len(authorized))
+	for _, resource := range authorized {
+		resources[resource.ID] = resource
+	}
 	for _, table := range sqlBuilderTables(session.SQLQuery) {
 		state, exists := session.ResourceStates[table.ResourceID]
-		resource, err := rqs.rs.InternalGetByID(ctx, nil, table.ResourceID)
-		if err != nil {
-			if session.ViewCursorBinding != nil {
+		resource := resources[table.ResourceID]
+		// Saved views can bind hidden physical tables outside the directly authorized set.
+		if session.ViewCursorBinding != nil {
+			var err error
+			resource, err = rqs.rs.InternalGetByID(ctx, nil, table.ResourceID)
+			if err != nil {
 				return sqlSourceReadError(ctx, err)
 			}
-			return err
 		}
 		if !exists || resource == nil || resource.CatalogID != catalog.ID || resource.Category != state.Category ||
 			resource.UpdateTime != state.UpdateTime || resource.SourceIdentifier != table.SourceIdentifier {
