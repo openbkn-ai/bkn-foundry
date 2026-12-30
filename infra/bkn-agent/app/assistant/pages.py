@@ -211,6 +211,10 @@ DESTINATIONS = {
     "knowledge-base": Destination(f"document knowledge bases ({PAGES['knowledge-base']})", (), "professional"),
     "knowledge-base.connections": Destination("connections knowledge bases read documents from", (), "professional"),
     "app-center": Destination(f"apps the user can open ({PAGES['app-center']})", (), "enterprise"),
+    "app-center.app": Destination(
+        "one app as its users see it", ("app_id",), "enterprise",
+        "answers from the app's own data, filters it and moves between its pages",
+    ),
     "execution-factory": Destination(
         f"toolboxes, functions, MCP servers and Skills ({PAGES['execution-factory']})", (), "professional"
     ),

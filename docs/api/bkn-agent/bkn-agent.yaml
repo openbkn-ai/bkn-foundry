@@ -4233,6 +4233,25 @@ components:
           maxItems: 5
           title: Files
           description: At most 30000 characters of text together.
+        model_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+            minLength: 1
+          - type: 'null'
+          title: Model Id
+          description: A large model the user may use, for this message only; without
+            it the one administrators set.
+        thinking:
+          anyOf:
+          - type: string
+            enum:
+            - enabled
+            - disabled
+          - type: 'null'
+          title: Thinking
+          description: Whether the model thinks before every step or never; without
+            it as it does by default.
       additionalProperties: false
       type: object
       required:
