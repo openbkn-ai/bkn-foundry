@@ -6769,6 +6769,27 @@ components:
           type: array
           title: Can Be Unasked
           description: Tools `unasked` can name; any other change always asks first.
+        instructions:
+          type: string
+          title: Instructions
+          description: How the user wants every answer; empty when only the shared
+            Prompt applies.
+        summarize:
+          type: string
+          enum:
+          - earlier
+          - default
+          - later
+          title: Summarize
+          description: When the earlier part of a long conversation is summarized;
+            default follows what administrators set.
+        summarize_after_tokens:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Summarize After Tokens
+          description: The context length, in tokens, each choice of `summarize` stands
+            for.
       type: object
       required:
       - follow_navigation
@@ -6776,6 +6797,9 @@ components:
       - show_usage
       - unasked
       - can_be_unasked
+      - instructions
+      - summarize
+      - summarize_after_tokens
       title: Settings
     SettingsChange:
       properties:
@@ -6805,6 +6829,26 @@ components:
           title: Unasked
           description: All tools that may change something without asking first; []
             so that every change asks. GET names the ones there are in can_be_unasked.
+        instructions:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Instructions
+          description: 'How the user wants every answer: tone, form of address, length,
+            format. Replaces the whole text; "" removes it.'
+        summarize:
+          anyOf:
+          - type: string
+            enum:
+            - earlier
+            - default
+            - later
+          - type: 'null'
+          title: Summarize
+          description: 'When the earlier part of a long conversation is summarized:
+            earlier uses fewer tokens, later keeps more details, default follows what
+            administrators set.'
       additionalProperties: false
       type: object
       title: SettingsChange

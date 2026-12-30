@@ -28,7 +28,12 @@ MAX_DECISIONS = 200
 # About 500 tokens of Chinese text.
 CONTEXT_CHARS = 700
 
-DEFAULT_SETTINGS = {"follow_navigation": False, "auto_memory": True, "show_usage": True, "unasked": []}
+DEFAULT_SETTINGS = {
+    "follow_navigation": False, "auto_memory": True, "show_usage": True, "unasked": [],
+    "instructions": "", "summarize": "default",
+}
+# When a long conversation is summarized, against what administrators set for everyone.
+SUMMARIZE = {"earlier": 0.5, "default": 1, "later": 2}
 
 
 def _mine(account: Account) -> list:
@@ -63,6 +68,10 @@ def checked(content: str) -> str:
     content = " ".join(content.split())
     if not content or len(content) > MAX_CHARS:
         raise err(400, "BknAgent.Memory.Length", limit=MAX_CHARS)
+    return not_sensitive(content)
+
+
+def not_sensitive(content: str) -> str:
     if holds_credential(content) or holds_personal_number(content):
         raise err(400, "BknAgent.Memory.Sensitive")
     return content
@@ -223,6 +232,10 @@ async def used(session, memory_ids: list[str]) -> None:
 async def settings(session, account: Account) -> dict:
     row = await session.get(MemoryRow, _settings_id(account))
     return {**DEFAULT_SETTINGS, **((row.f_attrs or {}) if row else {})}
+
+
+def summarize_after(settings: dict, shared: int) -> int:
+    return int(shared * SUMMARIZE[settings["summarize"]])
 
 
 async def take_doubts(session, account: Account) -> list[tuple[MemoryRow, str]]:

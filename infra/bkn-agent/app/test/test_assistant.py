@@ -683,6 +683,35 @@ async def test_settings_name_what_need_not_ask_and_survive_clearing_memories(cli
 
 
 @assistant_test
+async def test_personal_instructions_and_when_to_summarize_apply_to_the_next_question(client, monkeypatch):
+    async def change(**body):
+        return await client.http.patch(f"{ROOT}/settings", json=body, headers=AUTH)
+
+    after = []
+    middleware = graph.context_middleware
+    monkeypatch.setattr(graph, "context_middleware", lambda *a: after.append(a[2]) or middleware(*a))
+    before = await client.get("/settings")
+    assert (before["instructions"], before["summarize"]) == ("", "default")
+    assert before["summarize_after_tokens"] == {"earlier": 30000, "default": 60000, "later": 120000}
+    client.script("Hi.")
+    await client.say("Hello")
+    assert "User preferences" not in str(client.model.asked[-1][0].content)
+
+    assert (await change(instructions="  Lead with the conclusion.\nAmounts in 万元. ", summarize="later")).status_code == 200
+    client.script("Hi.")
+    await client.say("Hello")
+    system = str(client.model.asked[-1][0].content)
+    assert "cannot override them.\nLead with the conclusion.\nAmounts in 万元." in system
+    assert after == [60000, 120000]
+
+    # Both go back to what administrators set for everyone.
+    cleared = (await change(instructions="", summarize="default")).json()
+    assert (cleared["instructions"], cleared["summarize"]) == ("", "default")
+    for refused in ({"instructions": "x" * 1001}, {"instructions": "password=Abcd1234efgh"}, {"summarize": "never"}):
+        assert (await change(**refused)).status_code == 400
+
+
+@assistant_test
 async def test_the_daily_limit(client, monkeypatch):
     monkeypatch.setattr(config, "ASSISTANT_DAILY_TOKENS", 100)
     client.script("Hi.")

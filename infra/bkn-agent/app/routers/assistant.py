@@ -230,6 +230,11 @@ class Settings(BaseModel):
     show_usage: bool
     unasked: list[str] = Field(description="Tools that change something without asking first.")
     can_be_unasked: list[str] = Field(description="Tools `unasked` can name; any other change always asks first.")
+    instructions: str = Field(description="How the user wants every answer; empty when only the shared Prompt applies.")
+    summarize: Literal["earlier", "default", "later"] = Field(
+        description="When the earlier part of a long conversation is summarized; default follows what administrators set."
+    )
+    summarize_after_tokens: dict[str, int] = Field(description="The context length, in tokens, each choice of `summarize` stands for.")
 
 
 class SettingsChange(Body):
@@ -240,6 +245,15 @@ class SettingsChange(Body):
         default=None, max_length=100,
         description="All tools that may change something without asking first; [] so that every change asks. "
         "GET names the ones there are in can_be_unasked.",
+    )
+    instructions: str | None = Field(
+        default=None, max_length=1000,
+        description="How the user wants every answer: tone, form of address, length, format. Replaces the whole text; \"\" removes it.",
+    )
+    summarize: Literal["earlier", "default", "later"] | None = Field(
+        default=None,
+        description="When the earlier part of a long conversation is summarized: earlier uses fewer tokens, "
+        "later keeps more details, default follows what administrators set.",
     )
 
 
@@ -370,7 +384,9 @@ async def _turn(
     public.builtin_run = run
     # A turn can take a minute or two; closing the page must not lose the question.
     public.saves_each_step = True
-    public.append_only_after = shared_limits(agent).summarize_after_tokens
+    public.append_only_after = memory.summarize_after(settings, shared_limits(agent).summarize_after_tokens)
+    if settings["instructions"]:
+        public.instructions = [("user", settings["instructions"])]
     public.summary_model = config.ASSISTANT_MEMORY_MODEL
 
     async def on_change(change: Change):
@@ -903,14 +919,22 @@ async def delete_memories(account: User, session: Session, source: Literal["expl
     return Response(status_code=204)
 
 
-def _settings_out(settings: dict) -> dict:
+async def _settings_out(session: AsyncSession, settings: dict) -> dict:
     can = tools.can_be_unasked()
-    return {**settings, "unasked": sorted(can.intersection(settings["unasked"])), "can_be_unasked": sorted(can)}
+    shared = shared_limits(await _agent(session)).summarize_after_tokens
+    return {
+        **settings,
+        "unasked": sorted(can.intersection(settings["unasked"])),
+        "can_be_unasked": sorted(can),
+        "summarize_after_tokens": {
+            choice: memory.summarize_after({"summarize": choice}, shared) for choice in memory.SUMMARIZE
+        },
+    }
 
 
 @router.get("/settings", response_model=Settings)
 async def get_settings(account: User, session: Session):
-    return _settings_out(await memory.settings(session, account))
+    return await _settings_out(session, await memory.settings(session, account))
 
 
 @router.patch("/settings", response_model=Settings)
@@ -919,9 +943,11 @@ async def change_settings(req: SettingsChange, account: User, session: Session):
     if wrong := sorted(set(req.unasked or ()) - tools.can_be_unasked()):
         raise err(400, "BknAgent.Assistant.LevelNotAllowed", tool=wrong[0])
     changes = req.model_dump(exclude_none=True)
+    if req.instructions is not None:
+        changes["instructions"] = memory.not_sensitive(req.instructions.strip())
     if req.unasked is not None:
         observability.record_fact("assistant.autonomy.changed", tools=",".join(sorted(req.unasked)))
-    return _settings_out(await memory.change_settings(session, account, changes))
+    return await _settings_out(session, await memory.change_settings(session, account, changes))
 
 
 @router.get("/usage", response_model=UsageReport)

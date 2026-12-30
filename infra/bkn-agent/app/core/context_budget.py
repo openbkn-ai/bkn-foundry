@@ -68,7 +68,7 @@ _EARLIER_TURN = (
 
 _SUMMARY_STUB = "[Tool result omitted; the answer that follows summarizes it.]"
 
-_NOT_AGAIN = "A call that changed something was carried out; do not repeat it."
+_NOT_AGAIN = "If the call changed something, it was carried out; do not repeat it then."
 
 _ARGS_CHARS = 300
 
