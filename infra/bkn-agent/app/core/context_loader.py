@@ -32,6 +32,7 @@ where it can be seen."""
 import json
 import logging
 import re
+from collections.abc import Collection
 from contextvars import ContextVar
 from typing import Any, Optional
 from uuid import uuid4
@@ -120,11 +121,18 @@ def mcp_url(profile: Optional[str] = None) -> str:
     return f"{base}/mcp-compact/" if profile == "compact" else f"{base}/mcp/"
 
 
-async def _own_call(request, handler):
-    """Name each call as one of its own. Unnamed, the same read made again in one run (by the
+def _own_reads(reads: Collection[str]):
+    """Name each read as a call of its own. Unnamed, the same read made again in one run (by the
     model after a change, or by code) is taken for a replay of the first and answered with an
-    error instead of the data."""
-    return await handler(request.override(headers={_CLIENT_INVOCATION_ID_HEADER: str(uuid4())}))
+    error instead of the data. A write stays unnamed, so that one sent again after a timeout can
+    still be recognised."""
+
+    async def name_read(request, handler):
+        if request.name in reads:
+            request = request.override(headers={_CLIENT_INVOCATION_ID_HEADER: str(uuid4())})
+        return await handler(request)
+
+    return name_read
 
 
 def _client(
@@ -133,6 +141,7 @@ def _client(
     profile: Optional[str] = None,
     kn_version: Optional[str] = None,
     draft_revision: Optional[int] = None,
+    reads: Collection[str] = (),
 ) -> MultiServerMCPClient:
     headers = locale.internal_request_headers(
         {"Authorization": authorization, **observability.outbound_headers()}
@@ -154,7 +163,7 @@ def _client(
                 "timeout": config.CONTEXT_LOADER_MCP_TIMEOUT_S,
             }
         },
-        tool_interceptors=[_own_call],
+        tool_interceptors=[_own_reads(reads)],
     )
 
 
@@ -277,8 +286,9 @@ async def open_session(
         )
         return None
 
+    reads: set[str] = set()
     client = _client(
-        authorization, host_conversation_key, profile, kn_version, draft_revision
+        authorization, host_conversation_key, profile, kn_version, draft_revision, reads=reads
     )
     try:
         tools = await client.get_tools()
@@ -295,6 +305,10 @@ async def open_session(
         return None
 
     by_name = {getattr(t, "name", ""): t for t in tools}
+    # The server says of each tool whether it only reads.
+    reads.update(
+        name for name, t in by_name.items() if (getattr(t, "metadata", None) or {}).get("readOnlyHint")
+    )
     start = by_name.get("bkn_start_interaction")
     if start is None:
         logger.warning(
