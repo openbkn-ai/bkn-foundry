@@ -219,6 +219,15 @@ async def for_context(account: Account, kn_id: str | None, project_id: str | Non
         ]
 
 
+async def decisions(account: Account, kn_id: str) -> list[str]:
+    """What the user decided last about changes to a network's ontology, the newest first."""
+    decided = filters(account, kind=DECISION, scope_type="kn", scope_id=kn_id)
+    async with db.SessionLocal() as session:
+        return list(await session.scalars(
+            select(MemoryRow.f_content).where(*decided).order_by(MemoryRow.f_create_time.desc()).limit(10)
+        ))
+
+
 async def used(session, memory_ids: list[str]) -> None:
     if memory_ids:
         await session.execute(
