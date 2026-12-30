@@ -16,7 +16,8 @@ from app.commons import locale
 from app.config import config
 from app.errors import err
 from app.extension import (
-    APP_BUILDER_AGENT_ID, ASSISTANT_AGENT_ID, ASSISTANT_WORKER_AGENT_ID, PROJECT_CHAT_AGENT_ID, enterprise, professional,
+    APP_BUILDER_AGENT_ID, ASSISTANT_AGENT_ID, ASSISTANT_WORKER_AGENT_ID, PAGE_AGENT_ID, PROJECT_CHAT_AGENT_ID, enterprise,
+    professional,
 )
 
 
@@ -234,6 +235,7 @@ EDITION_RESERVED_AGENT_IDS = (
     PROJECT_CHAT_AGENT_ID,
     "ontology_optimizer",
     APP_BUILDER_AGENT_ID,
+    PAGE_AGENT_ID,
 )
 
 # Every built-in Agent id, core first. The protections and the System Admin
@@ -263,8 +265,8 @@ COMMUNITY_AGENT_IDS = frozenset(
 PROFESSIONAL_AGENT_IDS = frozenset(BUILTIN_AGENT_IDS) - COMMUNITY_AGENT_IDS
 
 # The Agents behind Enterprise features, the what-if stages, the Workshop task
-# analysis and app builder, and business provenance: below Enterprise they
-# answer as missing on every route as well.
+# analysis, app builder and page Agent, and business provenance: below Enterprise
+# they answer as missing on every route as well.
 ENTERPRISE_AGENT_IDS = frozenset(
     {
         "whatif_planner",
@@ -274,6 +276,7 @@ ENTERPRISE_AGENT_IDS = frozenset(
         "business_provenance_claim_attribution",
         "business_provenance_optimizer",
         APP_BUILDER_AGENT_ID,
+        PAGE_AGENT_ID,
     }
 )
 

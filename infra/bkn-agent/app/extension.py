@@ -135,9 +135,13 @@ ASSISTANT_AGENT_ID = "global_assistant"
 # What the assistant sends out when no other Agent fits the goal.
 ASSISTANT_WORKER_AGENT_ID = "assistant_worker"
 APP_BUILDER_AGENT_ID = "workshop_app_builder"
+# Answers questions about a Workshop page, in its chat and for its custom components.
+PAGE_AGENT_ID = "workshop_page_agent"
 # Agents that run only through their own entry point, which checks what the
 # general chat, task and thread routes do not know about: they answer as missing there.
-OWN_ENTRY_AGENT_IDS = frozenset({PROJECT_CHAT_AGENT_ID, ASSISTANT_AGENT_ID, APP_BUILDER_AGENT_ID})
+OWN_ENTRY_AGENT_IDS = frozenset(
+    {PROJECT_CHAT_AGENT_ID, ASSISTANT_AGENT_ID, APP_BUILDER_AGENT_ID, PAGE_AGENT_ID}
+)
 
 
 @dataclass(frozen=True)
