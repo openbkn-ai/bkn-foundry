@@ -201,8 +201,8 @@ called:
   POST /api/notify/v1/me/notifications/restore: [找回消息, 误删还原, 捞回来, 撤销删除]
   GET /api/notify/v1/me/notifications/summary: [统计我的未读通知数, 几条没看, 小红点数字, 消息提示量]
   POST /api/notify/v1/me/notifications/unread: [待会再看, 重新提醒我, 留个记号, 改回没读]
-  GET /api/bkn-agent/v1/me/assistant/settings: [查看助手设置, 助手偏好, 哪些操作不用问我, 自动记忆开着吗, 回答下面的用量]
-  PATCH /api/bkn-agent/v1/me/assistant/settings: [别每次都问我, 直接执行不用确认, 都要先问我, 别自动记, 不显示用量, 自动打开页面, 改你的配置]
+  GET /api/bkn-agent/v1/me/assistant/settings: [查看助手设置, 助手偏好, 我的个性化要求, 哪些操作不用问我, 自动记忆开着吗, 回答下面的用量]
+  PATCH /api/bkn-agent/v1/me/assistant/settings: [别每次都问我, 直接执行不用确认, 都要先问我, 别自动记, 不显示用量, 自动打开页面, 改你的配置, 换个语气, 以后怎么称呼我, 晚点再压缩对话]
   GET /api/bkn-agent/v1/me/agents/{agent_id}/setting: [查看 Agent 的个人设置, 我给智能问答的要求, 我的附加指令, 我的问答偏好]
   PUT /api/bkn-agent/v1/me/agents/{agent_id}/setting: [给智能问答加要求, 我的附加指令, 限制它用的工具, 我的回答风格]
   DELETE /api/bkn-agent/v1/me/agents/{agent_id}/setting: [恢复默认问答, 去掉我的附加指令, 不要我的定制]
@@ -332,6 +332,7 @@ words:
     model_id: 模型, model_ids: 模型, billing_type: 计费方式, price_type: 计价单位, currency_type: 币种, num_type: 数量单位,
     input_tokens: 输入额度, output_tokens: 输出额度, referprice_in: 输入单价, referprice_out: 输出单价,
     channel: 渠道, follow_navigation: 自动打开相关页面, auto_memory: 自动记录偏好, show_usage: 显示用量, unasked: 可直接执行的操作,
+    instructions: 个性化要求, summarize: 长对话压缩,
     agent_id: Agent, instruction: 附加指令, allowed_tools: 可用工具, limits: 上限, max_turns: 最多轮次, max_tool_calls: 最多工具调用,
     timeout_s: 超时（秒）, max_output_tokens: 单次输出上限, summarize_after_tokens: 压缩对话的长度,
     keep_tool_results: 保留的工具结果, schema_result_chars: 结构结果长度, data_result_chars: 数据结果长度, single_structured_call: 一次生成结构化结果, email: 邮箱, telephone: 电话, property_names: 属性,
@@ -362,6 +363,7 @@ words:
     scope: {resource: 数据资源}
     status: {active: 在用, deprecated: 已弃用}
     strategy: {full_sync: 完整同步, create_only: 只新增, cleanup_only: 只清理, count_only: 只统计行数}
+    summarize: {earlier: 较早, default: 跟随全局, later: 较晚}
     type: {<<: *types, resource: 数据资源, cypher: Cypher 查询, direct: 直接关联, indirect: 经中间表关联, filtered_cross_join: 按条件关联}
     unasked: {remember: 记录记忆, forget: 删除记忆, create_schedule: 创建提醒和摘要, manage_schedules: 管理定时任务, send_message: 给自己发消息,
       start_task: 启动可撤销的任务, dispatch_subagents: 分派修改草稿的子 Agent}
