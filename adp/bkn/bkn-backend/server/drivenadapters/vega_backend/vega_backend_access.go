@@ -434,6 +434,30 @@ func dependencyKindForStatus(status int) interfaces.DependencyErrorKind {
 	}
 }
 
+// HasResourceNamed looks a name up in a catalog. Vega's name filter finds every name that contains
+// the given one, so the names are compared here.
+func (vba *vegaBackendAccess) HasResourceNamed(ctx context.Context, catalogID, name string) (bool, error) {
+	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Find resource by name")
+	defer span.End()
+	span.SetAttributes(attr.Key("catalog_id").String(catalogID))
+	httpURL := vba.resourceBaseURL(false)
+	traceRequest(span, http.MethodGet, httpURL)
+	var found resourceEntries
+	if _, err := vba.call(ctx, span, "HasResourceNamed", false, func(headers map[string]string) (int, []byte, error) {
+		return vba.httpClient.GetNoUnmarshal(ctx, httpURL, url.Values{
+			"catalog_id": []string{catalogID}, "name": []string{name}, "limit": []string{"-1"},
+		}, headers)
+	}, &found, http.StatusOK); err != nil {
+		return false, err
+	}
+	for _, resource := range found.Entries {
+		if resource.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (vba *vegaBackendAccess) CreateResource(ctx context.Context, req *interfaces.VegaResource) error {
 	ctx, span := oteltrace.StartNamedClientSpan(ctx, "driven layer: Create resource")
 	defer span.End()

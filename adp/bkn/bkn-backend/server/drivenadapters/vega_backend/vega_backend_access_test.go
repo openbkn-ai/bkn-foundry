@@ -1340,6 +1340,10 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
 				return a.GetResourcesByIDs(ctx, []string{"r1", "r2"}, false)
 			}},
+		{"HasResourceNamed", "GET http://vega/resources?catalog_id=c1&limit=-1&name=orders", http.StatusOK, true, false,
+			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
+				return a.HasResourceNamed(ctx, "c1", "orders")
+			}},
 		{"CreateResource", "POST http://vega/resources", http.StatusCreated, true, false,
 			func(a *vegaBackendAccess, ctx context.Context) (any, error) {
 				return nil, a.CreateResource(ctx, &interfaces.VegaResource{Name: "r"})
@@ -1399,5 +1403,19 @@ func TestCatalogAndDocumentCallsKeepTheirContract(t *testing.T) {
 				assert.NoError(t, err)
 			}
 		})
+	}
+}
+
+// Vega finds every name that contains the one asked for.
+func TestHasResourceNamedComparesWholeNames(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"entries":[{"name":"orders_2025"},{"name":"old orders"}],"total_count":2}`: false,
+		`{"entries":[{"name":"orders_2025"},{"name":"orders"}],"total_count":2}`:     true,
+		`{"entries":[],"total_count":0}`:                                             false,
+	} {
+		access := &vegaBackendAccess{httpClient: &cannedVega{status: http.StatusOK, body: body}, baseUrl: "http://vega"}
+		got, err := access.HasResourceNamed(resourceReadTestContext(t), "c1", "orders")
+		require.NoError(t, err)
+		assert.Equal(t, want, got, body)
 	}
 }
