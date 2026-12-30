@@ -376,16 +376,24 @@ async def test_an_event_with_a_comparison_runs_when_the_value_comes_to_hold(clie
 
 @assistant_test
 async def test_a_goal_pauses_after_three_runs_that_gain_nothing(client, monkeypatch):
-    world = World(monkeypatch)
+    world, value = World(monkeypatch), [50]
 
     async def read(ctx, kn_id, params):
-        return registry.Reading("pass rate 50%", value=50)
+        return registry.Reading(f"pass rate {value[0]}%", value=value[0])
 
     monkeypatch.setitem(registry._conditions, "rate", registry.Condition(
         "rate", registry.Text("通过率", "Pass rate"), "community", True, NoParams, read
     ))
     goal = {**WATCHED, "trigger": "goal", "condition": "rate", "operator": ">=", "target": 90}
     schedule_id = (await make(client, **goal))["schedule_id"]
+    # While there is nothing to judge by, it neither runs nor counts as failing.
+    value[0] = None
+    for _ in range(4):
+        await due(schedule_id)
+        await scheduler.tick()
+    row = await saved(schedule_id)
+    assert (world.sent, row.f_status, row.f_condition["last_value"]) == ([], "active", None)
+    value[0] = 50
     for number in range(4):
         await due(schedule_id)
         await scheduler.tick()
