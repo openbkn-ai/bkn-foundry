@@ -133,6 +133,8 @@ async def may_view(account: Account, kn_id: str) -> None:
 
 
 async def _plan(account: Account, request: RunRequest, credential: str | None) -> _Plan:
+    """Whether they may view the network is not looked at: bkn-safe says so when it issues
+    the credential, and only the run into that network fails."""
     spec = registry.subagents().get(request.agent)
     unknown = registry.Rejected(text(*tr("There is no Agent {agent} you can use.", agent=request.agent)))
     if spec and not registry.served(spec.edition):
@@ -156,7 +158,6 @@ async def _plan(account: Account, request: RunRequest, credential: str | None) -
     queries = any(ref.get("type") == "context_loader" for ref in agent.tools) or (spec and spec.allowed_tools)
     if not builtin_served(agent_id) or not queries:
         raise unknown
-    await may_view(account, request.kn_id)
     if custom and not await targets.may_use(account, agent):
         raise unknown
     if spec and spec.authorize:
@@ -168,6 +169,7 @@ async def check(account: Account, request: RunRequest) -> None:
     """Raise registry.Rejected unless the user could send this out now: the Agent is
     known, served, usable by them, and they may view the network."""
     await _plan(account, request, auth.caller_token())
+    await may_view(account, request.kn_id)
 
 
 async def _check_day(session, account: Account, more: int) -> None:

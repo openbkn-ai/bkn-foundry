@@ -508,6 +508,39 @@ async def test_a_network_the_user_may_not_view_fails_the_run(client, world):
 
 
 @run_test
+async def test_a_network_the_user_may_not_view_fails_only_its_own_run(client, world):
+    issue = grants.issue
+
+    async def view(_, kn_id):
+        if kn_id == "hidden":
+            raise HTTPException(403)
+
+    async def issue_seen(account, kn_id, *more):
+        if kn_id == "hidden":
+            raise grants.Refused()
+        return await issue(account, kn_id, *more)
+
+    world.patch.setattr(background, "authorize_execution", view)
+    world.patch.setattr(grants, "issue", issue_seen)
+    client.script(
+        calls(call("dispatch_subagents", runs=[
+            {"agent": QA, "kn_id": "hidden", "goal": "Count orders", "title": "Hidden"},
+            {"agent": QA, "kn_id": "network-1", "goal": "Count orders", "title": "Seen"},
+        ])),
+        concluded("12 orders"),
+        "Twelve orders; the other network is out of your reach.",
+    )
+    events = await client.say("Compare both networks")
+    assert last_results(client)["call-1"].status == "success"
+    told = {run["title"]: run for run in json.loads(last_results(client)["call-1"].content)["runs"]}
+    assert (told["Seen"]["status"], told["Seen"]["conclusion"]) == ("succeeded", "12 orders")
+    assert (told["Hidden"]["status"], told["Hidden"]["detail"]) == ("failed", "You may not view this network.")
+    cards = {card["title"]: card["status"] for card in events["result"]["content"]["assistant_result"]["tasks"]}
+    assert cards == {"Hidden": "failed", "Seen": "succeeded"}
+    assert [kn_id for kn_id, _, _ in world.issued] == ["network-1"]
+
+
+@run_test
 async def test_only_so_many_run_at_a_time_and_on_a_day(client, world):
     world.hold = asyncio.Event()
     client.script(*[calls(call("search_schema", kn_id="network-1"))] * 3)
