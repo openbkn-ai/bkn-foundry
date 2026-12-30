@@ -1165,6 +1165,77 @@ func TestCatalogServiceCreate(t *testing.T) {
 	})
 }
 
+func TestCatalogServiceGetAuthorizedCatalog(t *testing.T) {
+	for _, outcome := range []string{"allowed", "stored snapshot", "denied", "builtin"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			permissions := vmock.NewMockPermissionService(ctrl)
+			access := vmock.NewMockCatalogAccess(ctrl)
+			factory := vmock.NewMockConnectorFactory(ctrl)
+			service := &catalogService{ps: permissions, ca: access, cf: factory}
+			id := "catalog"
+			ops := []string{interfaces.OPERATION_TYPE_RESOURCE_MANAGE}
+			var denial error
+			if outcome == "denied" {
+				denial = httperrors.NewHTTPError(t.Context(), http.StatusForbidden, httperrors.PublicError_Forbidden)
+			}
+			permission := permissions.EXPECT().CheckPermission(gomock.Any(), interfaces.PermissionResource{
+				Type: interfaces.AUTH_RESOURCE_TYPE_CATALOG, ID: id,
+			}, ops).Return(denial)
+			if outcome != "denied" {
+				config := interfaces.ConnectorConfig{"password": "ENC:fixture"}
+				read := access.EXPECT().GetByID(gomock.Any(), id).After(permission).Return(&interfaces.Catalog{
+					ID: id, Builtin: outcome == "builtin", ConnectorType: "mariadb", ConnectorCfg: config,
+				}, nil)
+				if outcome == "allowed" {
+					factory.EXPECT().GetSensitiveFields("mariadb", config).After(read).Return([]string{"password"}, nil)
+					service.cipher = &mockCipher{decryptFunc: func(value string) (string, error) {
+						assert.Equal(t, "fixture", value)
+						return "test-value", nil
+					}}
+				}
+			}
+
+			catalog, err := service.GetAuthorizedCatalog(t.Context(), id, ops, outcome != "stored snapshot")
+
+			switch outcome {
+			case "denied", "builtin":
+				assert.True(t, interfaces.IsPermissionRefusal(err))
+				assert.Nil(t, catalog)
+			case "stored snapshot":
+				require.NoError(t, err)
+				assert.Equal(t, "ENC:fixture", catalog.ConnectorCfg["password"])
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, "test-value", catalog.ConnectorCfg["password"])
+			}
+		})
+	}
+}
+
+func TestCatalogServicePrepareCatalogForExecution(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	factory := vmock.NewMockConnectorFactory(ctrl)
+	source := &interfaces.Catalog{
+		ID: "catalog", ConnectorType: "mariadb",
+		ConnectorCfg: interfaces.ConnectorConfig{"password": "ENC:fixture"},
+	}
+	factory.EXPECT().GetSensitiveFields(source.ConnectorType, source.ConnectorCfg).Return([]string{"password"}, nil)
+	service := &catalogService{ca: vmock.NewMockCatalogAccess(ctrl), cf: factory,
+		cipher: &mockCipher{decryptFunc: func(value string) (string, error) {
+			assert.Equal(t, "fixture", value)
+			return "test-value", nil
+		}},
+	}
+
+	prepared, err := service.PrepareCatalogForExecution(t.Context(), source)
+
+	require.NoError(t, err)
+	assert.NotSame(t, source, prepared)
+	assert.Equal(t, "test-value", prepared.ConnectorCfg["password"])
+	assert.Equal(t, "ENC:fixture", source.ConnectorCfg["password"])
+}
+
 func TestCatalogServiceTestConnection(t *testing.T) {
 	t.Run("public permission denial precedes catalog reads and connector creation", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -3812,6 +3883,23 @@ func TestCatalogServiceInternalGetByID(t *testing.T) {
 			assert.Nil(t, got)
 		})
 	}
+	t.Run("unregistered table connector during preparation of execution credentials", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		ca, cf := vmock.NewMockCatalogAccess(ctrl), vmock.NewMockConnectorFactory(ctrl)
+		catalog := &interfaces.Catalog{ID: "source", Category: interfaces.ConnectorCategoryTable, ConnectorType: "missing"}
+		ca.EXPECT().GetByID(gomock.Any(), catalog.ID).Return(catalog, nil)
+		cf.EXPECT().GetSensitiveFields(catalog.ConnectorType, catalog.ConnectorCfg).
+			Return(nil, fmt.Errorf("private connector detail: %w", factory.ErrConnectorUnavailable))
+		cs := &catalogService{ca: ca, cf: cf}
+
+		got, err := cs.InternalGetByID(t.Context(), catalog.ID, true)
+
+		assert.Nil(t, got)
+		var failure *httperrors.HTTPError
+		require.ErrorAs(t, err, &failure)
+		assert.Equal(t, http.StatusServiceUnavailable, failure.HTTPCode)
+		assert.NotContains(t, err.Error(), "private connector detail")
+	})
 	t.Run("protected logical catalog does not look up a connector", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		ca := vmock.NewMockCatalogAccess(ctrl)

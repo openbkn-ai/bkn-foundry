@@ -101,6 +101,21 @@ func (mr *MockCatalogServiceMockRecorder) DeleteByID(ctx, id any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteByID", reflect.TypeOf((*MockCatalogService)(nil).DeleteByID), ctx, id)
 }
 
+// GetAuthorizedCatalog mocks base method.
+func (m *MockCatalogService) GetAuthorizedCatalog(ctx context.Context, catalogID string, ops []string, decryptSensitiveFields bool) (*interfaces.Catalog, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAuthorizedCatalog", ctx, catalogID, ops, decryptSensitiveFields)
+	ret0, _ := ret[0].(*interfaces.Catalog)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetAuthorizedCatalog indicates an expected call of GetAuthorizedCatalog.
+func (mr *MockCatalogServiceMockRecorder) GetAuthorizedCatalog(ctx, catalogID, ops, decryptSensitiveFields any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAuthorizedCatalog", reflect.TypeOf((*MockCatalogService)(nil).GetAuthorizedCatalog), ctx, catalogID, ops, decryptSensitiveFields)
+}
+
 // GetByID mocks base method.
 func (m *MockCatalogService) GetByID(ctx context.Context, id string, withSensitiveFields bool) (*interfaces.Catalog, error) {
 	m.ctrl.T.Helper()
@@ -267,6 +282,21 @@ func (m *MockCatalogService) ListPermittedCatalogIDsWithOperations(ctx context.C
 func (mr *MockCatalogServiceMockRecorder) ListPermittedCatalogIDsWithOperations(ctx, visibilityOperations, visibilityMatch, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPermittedCatalogIDsWithOperations", reflect.TypeOf((*MockCatalogService)(nil).ListPermittedCatalogIDsWithOperations), ctx, visibilityOperations, visibilityMatch, params)
+}
+
+// PrepareCatalogForExecution mocks base method.
+func (m *MockCatalogService) PrepareCatalogForExecution(ctx context.Context, catalog *interfaces.Catalog) (*interfaces.Catalog, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareCatalogForExecution", ctx, catalog)
+	ret0, _ := ret[0].(*interfaces.Catalog)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareCatalogForExecution indicates an expected call of PrepareCatalogForExecution.
+func (mr *MockCatalogServiceMockRecorder) PrepareCatalogForExecution(ctx, catalog any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareCatalogForExecution", reflect.TypeOf((*MockCatalogService)(nil).PrepareCatalogForExecution), ctx, catalog)
 }
 
 // SetEnabled mocks base method.

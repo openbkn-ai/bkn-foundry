@@ -892,6 +892,18 @@ func TestConnectorFactoryConvertSQLFilterCondition(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, got)
 	})
+	t.Run("registered non-table connector is a connector error", func(t *testing.T) {
+		connector := vmock.NewMockIndexConnector(gomock.NewController(t))
+		connector.EXPECT().GetEnabled().Return(true)
+		cf := &connectorFactory{connectors: map[string]interfaces.Connector{"index": connector}}
+
+		got, err := cf.ConvertSQLFilterCondition("index", &filter_condition.AndCond{}, &interfaces.Resource{Category: interfaces.ResourceCategoryTable})
+
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, ErrConnectorNotTable)
+		_, isQueryError := interfaces.RequestSideQueryError(err)
+		assert.False(t, isQueryError)
+	})
 	t.Run("availability checked before conversion", func(t *testing.T) {
 		entitlement.SetGateForTest(entitlement.FixedGate(licverify.EditionCommunity))
 		t.Cleanup(entitlement.ResetForTest)

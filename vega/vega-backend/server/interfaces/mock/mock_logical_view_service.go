@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	interfaces "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	sqlbuilder "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -41,6 +42,21 @@ func (m *MockLogicalViewService) EXPECT() *MockLogicalViewServiceMockRecorder {
 	return m.recorder
 }
 
+// ApplySQLViewProbe mocks base method.
+func (m *MockLogicalViewService) ApplySQLViewProbe(ctx context.Context, draft *interfaces.SQLViewDraft, result *interfaces.ResourceDataQueryResult, queryErr error) (*interfaces.PreparedSQLQuery, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ApplySQLViewProbe", ctx, draft, result, queryErr)
+	ret0, _ := ret[0].(*interfaces.PreparedSQLQuery)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ApplySQLViewProbe indicates an expected call of ApplySQLViewProbe.
+func (mr *MockLogicalViewServiceMockRecorder) ApplySQLViewProbe(ctx, draft, result, queryErr any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApplySQLViewProbe", reflect.TypeOf((*MockLogicalViewService)(nil).ApplySQLViewProbe), ctx, draft, result, queryErr)
+}
+
 // DescribeLogicalView mocks base method.
 func (m *MockLogicalViewService) DescribeLogicalView(view *interfaces.Resource) interfaces.LogicalViewDetail {
 	m.ctrl.T.Helper()
@@ -53,6 +69,20 @@ func (m *MockLogicalViewService) DescribeLogicalView(view *interfaces.Resource) 
 func (mr *MockLogicalViewServiceMockRecorder) DescribeLogicalView(view any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DescribeLogicalView", reflect.TypeOf((*MockLogicalViewService)(nil).DescribeLogicalView), view)
+}
+
+// FinishSQLViewDraft mocks base method.
+func (m *MockLogicalViewService) FinishSQLViewDraft(ctx context.Context, draft *interfaces.SQLViewDraft, result *interfaces.ResourceDataQueryResult, queryErr error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FinishSQLViewDraft", ctx, draft, result, queryErr)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FinishSQLViewDraft indicates an expected call of FinishSQLViewDraft.
+func (mr *MockLogicalViewServiceMockRecorder) FinishSQLViewDraft(ctx, draft, result, queryErr any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FinishSQLViewDraft", reflect.TypeOf((*MockLogicalViewService)(nil).FinishSQLViewDraft), ctx, draft, result, queryErr)
 }
 
 // LogicalViewChangedForBuild mocks base method.
@@ -69,34 +99,63 @@ func (mr *MockLogicalViewServiceMockRecorder) LogicalViewChangedForBuild(current
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LogicalViewChangedForBuild", reflect.TypeOf((*MockLogicalViewService)(nil).LogicalViewChangedForBuild), current, prepared)
 }
 
-// Prepare mocks base method.
-func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
+// NormalizeSQLViewData mocks base method.
+func (m *MockLogicalViewService) NormalizeSQLViewData(ctx context.Context, view *interfaces.Resource, result *interfaces.ResourceDataQueryResult) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Prepare", ctx, req)
+	ret := m.ctrl.Call(m, "NormalizeSQLViewData", ctx, view, result)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// NormalizeSQLViewData indicates an expected call of NormalizeSQLViewData.
+func (mr *MockLogicalViewServiceMockRecorder) NormalizeSQLViewData(ctx, view, result any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NormalizeSQLViewData", reflect.TypeOf((*MockLogicalViewService)(nil).NormalizeSQLViewData), ctx, view, result)
+}
+
+// Prepare mocks base method.
+func (m *MockLogicalViewService) Prepare(ctx context.Context, req *interfaces.CreateResourceRequest, catalog *interfaces.Catalog) (*interfaces.PreparedLogicalView, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Prepare", ctx, req, catalog)
 	ret0, _ := ret[0].(*interfaces.PreparedLogicalView)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Prepare indicates an expected call of Prepare.
-func (mr *MockLogicalViewServiceMockRecorder) Prepare(ctx, req any) *gomock.Call {
+func (mr *MockLogicalViewServiceMockRecorder) Prepare(ctx, req, catalog any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Prepare", reflect.TypeOf((*MockLogicalViewService)(nil).Prepare), ctx, req)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Prepare", reflect.TypeOf((*MockLogicalViewService)(nil).Prepare), ctx, req, catalog)
 }
 
-// PrepareQuerySources mocks base method.
-func (m *MockLogicalViewService) PrepareQuerySources(ctx context.Context, format interfaces.QueryFormat, query any, resources []*interfaces.Resource, pagingMode interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
+// PrepareDSLQuery mocks base method.
+func (m *MockLogicalViewService) PrepareDSLQuery(ctx context.Context, query map[string]any, resource *interfaces.Resource, pagingMode interfaces.PagingMode) (*interfaces.PreparedDSLQuery, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PrepareQuerySources", ctx, format, query, resources, pagingMode)
-	ret0, _ := ret[0].(*interfaces.PreparedQuerySources)
+	ret := m.ctrl.Call(m, "PrepareDSLQuery", ctx, query, resource, pagingMode)
+	ret0, _ := ret[0].(*interfaces.PreparedDSLQuery)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// PrepareQuerySources indicates an expected call of PrepareQuerySources.
-func (mr *MockLogicalViewServiceMockRecorder) PrepareQuerySources(ctx, format, query, resources, pagingMode any) *gomock.Call {
+// PrepareDSLQuery indicates an expected call of PrepareDSLQuery.
+func (mr *MockLogicalViewServiceMockRecorder) PrepareDSLQuery(ctx, query, resource, pagingMode any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareQuerySources", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareQuerySources), ctx, format, query, resources, pagingMode)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareDSLQuery", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareDSLQuery), ctx, query, resource, pagingMode)
+}
+
+// PrepareSQLQuery mocks base method.
+func (m *MockLogicalViewService) PrepareSQLQuery(ctx context.Context, query *sqlbuilder.SelectBuilder, resources []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareSQLQuery", ctx, query, resources)
+	ret0, _ := ret[0].(*interfaces.PreparedSQLQuery)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareSQLQuery indicates an expected call of PrepareSQLQuery.
+func (mr *MockLogicalViewServiceMockRecorder) PrepareSQLQuery(ctx, query, resources any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareSQLQuery", reflect.TypeOf((*MockLogicalViewService)(nil).PrepareSQLQuery), ctx, query, resources)
 }
 
 // PreviewLogicalView mocks base method.
@@ -172,6 +231,20 @@ func (mr *MockLogicalViewServiceMockRecorder) ValidateRawDSLCursor(ctx, view, bi
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateRawDSLCursor", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateRawDSLCursor), ctx, view, binding)
 }
 
+// ValidateRawDSLCursorSource mocks base method.
+func (m *MockLogicalViewService) ValidateRawDSLCursorSource(ctx context.Context, view *interfaces.Resource, binding any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateRawDSLCursorSource", ctx, view, binding)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateRawDSLCursorSource indicates an expected call of ValidateRawDSLCursorSource.
+func (mr *MockLogicalViewServiceMockRecorder) ValidateRawDSLCursorSource(ctx, view, binding any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateRawDSLCursorSource", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateRawDSLCursorSource), ctx, view, binding)
+}
+
 // ValidateRequest mocks base method.
 func (m *MockLogicalViewService) ValidateRequest(ctx context.Context, req *interfaces.CreateResourceRequest) error {
 	m.ctrl.T.Helper()
@@ -198,4 +271,18 @@ func (m *MockLogicalViewService) ValidateSQLCursor(ctx context.Context, resource
 func (mr *MockLogicalViewServiceMockRecorder) ValidateSQLCursor(ctx, resources, binding any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateSQLCursor", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateSQLCursor), ctx, resources, binding)
+}
+
+// ValidateSQLCursorSources mocks base method.
+func (m *MockLogicalViewService) ValidateSQLCursorSources(ctx context.Context, resources []*interfaces.Resource, binding any, catalog *interfaces.Catalog) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateSQLCursorSources", ctx, resources, binding, catalog)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateSQLCursorSources indicates an expected call of ValidateSQLCursorSources.
+func (mr *MockLogicalViewServiceMockRecorder) ValidateSQLCursorSources(ctx, resources, binding, catalog any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateSQLCursorSources", reflect.TypeOf((*MockLogicalViewService)(nil).ValidateSQLCursorSources), ctx, resources, binding, catalog)
 }

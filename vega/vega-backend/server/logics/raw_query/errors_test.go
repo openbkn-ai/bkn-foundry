@@ -83,7 +83,7 @@ func TestSQLBuilderExecutionErrorPreservesMissingRelation(t *testing.T) {
 	}
 }
 
-func TestPrepareBoundSQLReturnsOrdinaryErrors(t *testing.T) {
+func TestBindPhysicalSQLReturnsOrdinaryErrors(t *testing.T) {
 	_, first := sqlExtensionTestResources()
 	second := *first
 	second.ID, second.CatalogID = "second-source", "other-catalog"
@@ -100,7 +100,7 @@ func TestPrepareBoundSQLReturnsOrdinaryErrors(t *testing.T) {
 		{"cross catalog", []*interfaces.Resource{first, &second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, err := prepareBoundSQL(compileTestContext(), query, nil, nil, tc.sources, nil)
+			prepared, err := bindPhysicalSQL(compileTestContext(), query, nil, tc.sources)
 			assert.Nil(t, prepared)
 			require.Error(t, err)
 			var failure *httperrors.HTTPError

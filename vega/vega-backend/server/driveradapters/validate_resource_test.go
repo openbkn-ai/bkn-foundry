@@ -19,6 +19,7 @@ import (
 
 	verrors "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/errors"
 	"github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces"
+	sb "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/interfaces/sqlbuilder"
 	resourcelogic "github.com/openbkn-ai/bkn-foundry/vega/vega-backend/server/logics/resource"
 )
 
@@ -28,7 +29,7 @@ func (service *validatingViewService) ValidateRequest(context.Context, *interfac
 	return service.err
 }
 
-func (*validatingViewService) Prepare(context.Context, *interfaces.CreateResourceRequest) (*interfaces.PreparedLogicalView, error) {
+func (*validatingViewService) Prepare(context.Context, *interfaces.CreateResourceRequest, *interfaces.Catalog) (*interfaces.PreparedLogicalView, error) {
 	return nil, errors.New("preparation is not expected")
 }
 
@@ -52,16 +53,40 @@ func (*validatingViewService) ValidateIndexSource(context.Context, *interfaces.R
 	return errors.New("index source validation is not expected")
 }
 
-func (*validatingViewService) PrepareQuerySources(context.Context, interfaces.QueryFormat, any, []*interfaces.Resource, interfaces.PagingMode) (*interfaces.PreparedQuerySources, error) {
+func (*validatingViewService) PrepareSQLQuery(context.Context, *sb.SelectBuilder, []*interfaces.Resource) (*interfaces.PreparedSQLQuery, error) {
 	return nil, errors.New("SQL preparation is not expected")
+}
+
+func (*validatingViewService) PrepareDSLQuery(context.Context, map[string]any, *interfaces.Resource, interfaces.PagingMode) (*interfaces.PreparedDSLQuery, error) {
+	return nil, errors.New("DSL preparation is not expected")
 }
 
 func (*validatingViewService) ValidateSQLCursor(context.Context, []*interfaces.Resource, any) error {
 	return errors.New("SQL cursor validation is not expected")
 }
 
+func (*validatingViewService) ValidateSQLCursorSources(context.Context, []*interfaces.Resource, any, *interfaces.Catalog) error {
+	return errors.New("SQL cursor source validation is not expected")
+}
+
 func (*validatingViewService) ValidateRawDSLCursor(context.Context, *interfaces.Resource, any) error {
 	return errors.New("DSL cursor validation is not expected")
+}
+
+func (*validatingViewService) ValidateRawDSLCursorSource(context.Context, *interfaces.Resource, any) error {
+	return errors.New("DSL cursor source validation is not expected")
+}
+
+func (*validatingViewService) NormalizeSQLViewData(context.Context, *interfaces.Resource, *interfaces.ResourceDataQueryResult) error {
+	return errors.New("SQL view result normalization is not expected")
+}
+
+func (*validatingViewService) ApplySQLViewProbe(context.Context, *interfaces.SQLViewDraft, *interfaces.ResourceDataQueryResult, error) (*interfaces.PreparedSQLQuery, error) {
+	return nil, errors.New("SQL view probe is not expected")
+}
+
+func (*validatingViewService) FinishSQLViewDraft(context.Context, *interfaces.SQLViewDraft, *interfaces.ResourceDataQueryResult, error) error {
+	return errors.New("SQL view draft completion is not expected")
 }
 
 func (*validatingViewService) ProjectRawDSLResult(context.Context, any, *interfaces.ResourceDataQueryResult) (*interfaces.ResourceDataQueryResult, error) {

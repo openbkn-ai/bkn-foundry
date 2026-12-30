@@ -53,21 +53,38 @@ func (r *RawQueryRequest) NormalizePaging() {
 
 //go:generate mockgen -source ../interfaces/query.go -destination ../interfaces/mock/mock_query.go
 
-// SQLExecutionRequest carries a bound SQL query and its physical sources from a trusted service.
-// The caller authorizes use of any underlying sources on behalf of the requested resource.
-// An initial request supplies the source metadata used to bind its query.
-// A continuation carries only its paging cursor and the resource ID and version.
-type SQLExecutionRequest struct {
-	Query                  *sb.SelectBuilder
-	Sources                []*Resource
-	DraftSources           []*Resource // Authorized direct resources for draft results and error messages.
-	Paging                 PagingRequest
-	QueryTimeoutSec        int
-	NeedTotal              bool
-	ResourceDataResourceID string
-	ResourceDataUpdateTime int64
-	FullIndexBuild         bool // The initial build request can use ViewBinding to compare revisions.
-	ViewBinding            any
+// PreparedSQLQuery carries a bound initial SQL query from preparation to execution.
+// Resources are the directly authorized objects. Sources are the unique physical tables.
+// Foundry sets Conn during execution preparation and owns it until it closes or a cursor retains it.
+type PreparedSQLQuery struct {
+	Query           *sb.SelectBuilder
+	Resources       []*Resource
+	Sources         []*Resource
+	Catalog         *Catalog
+	Conn            TableConnector
+	Paging          PagingRequest
+	QueryTimeoutSec int
+	NeedTotal       bool
+	FullIndexBuild  bool
+	ViewBinding     any
+	Warnings        []string
+}
+
+// PreparedDSLQuery carries a bound initial OpenSearch query and its execution source.
+// Resource is the directly authorized object. Source is the physical index.
+type PreparedDSLQuery struct {
+	Query                 map[string]any
+	Resource              *Resource
+	Source                *Resource
+	Catalog               *Catalog
+	Conn                  IndexConnector
+	Paging                PagingRequest
+	QueryTimeoutSec       int
+	NeedTotal             bool
+	Warning               string
+	AggregationOutputKeys []string
+	ViewBinding           any
+	FixedFilter           FilterCondition // Merged into Query and cleared during preparation.
 }
 
 // RawQueryService runs public Raw Query requests and bound SQL from trusted callers.
@@ -75,6 +92,12 @@ type RawQueryService interface {
 	// Execute parses and authorizes a public SQL or DSL request.
 	Execute(ctx context.Context, req *RawQueryRequest) (*ResourceDataQueryResult, error)
 
-	// InternalExecuteSQL reads bound SQL or continues a resource data SQL cursor.
-	InternalExecuteSQL(ctx context.Context, req *SQLExecutionRequest) (*ResourceDataQueryResult, error)
+	// InternalExecuteSQL prepares a connector and executes the initial query for a saved SQL view.
+	InternalExecuteSQL(ctx context.Context, query *PreparedSQLQuery) (*ResourceDataQueryResult, error)
+
+	// ContinueResourceSQL resumes a saved view's read session using its current resource snapshot.
+	ContinueResourceSQL(ctx context.Context, resource *Resource, cursor string) (*ResourceDataQueryResult, error)
+
+	// RunSQLDraft runs a view's probe and optional follow-up on one connector.
+	RunSQLDraft(ctx context.Context, draft *SQLViewDraft) error
 }

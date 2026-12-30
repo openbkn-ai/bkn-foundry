@@ -83,7 +83,7 @@ func (runner *resourceDataPageRunner) ExecutePage(ctx context.Context,
 			defer release()
 		}
 		// API 扩展负责加载 Catalog。
-		page, err = runner.service.executeSourceQueryWithCursor(ctx, nil, runner.res, params, nil)
+		page, err = resourcelogic.QueryAPIResource(ctx, runner.res, params)
 	} else {
 		page, err = runner.service.queryWithCursor(ctx, runner.res, params, session)
 	}
@@ -113,6 +113,11 @@ func connectorCreationError(ctx context.Context, err error) error {
 		WithErrorDetails(fmt.Sprintf("failed to create connector: %v", err))
 }
 
+func tableConnectorUnavailableError(ctx context.Context) *httperrors.HTTPError {
+	return httperrors.NewHTTPError(ctx, http.StatusServiceUnavailable, verrors.VegaBackend_Resource_InternalError).
+		WithErrorDetails("source connector is unavailable")
+}
+
 // NewResourceDataService creates a new ResourceDataService.
 func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDataService {
 	query_control.ConfigureCursorSessions(appSetting.QuerySetting.CursorMaxSessions, appSetting.QuerySetting.CursorMaxSessionsPerAccount)
@@ -134,7 +139,10 @@ func NewResourceDataService(appSetting *common.AppSetting) interfaces.ResourceDa
 
 // QuerySourcePage 执行一页物理资源查询，使用视图服务传入的可选游标会话。
 func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interfaces.Resource,
-	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	params *interfaces.ResourceDataQueryParams, session *interfaces.CursorSession, catalog *interfaces.Catalog) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "List resource documents")
+	defer span.End()
+
 	if err := validateCalendarGroupByFields(ctx, params.GroupBy, res.SchemaDefinition); err != nil {
 		return nil, err
 	}
@@ -146,15 +154,72 @@ func (rds *resourceDataService) QuerySourcePage(ctx context.Context, res *interf
 		}
 		params = prepared
 	}
-	result, err := rds.queryWithCursor(ctx, res, params, session)
+	result, err := rds.queryCatalogPage(ctx, res, catalog, params, session)
+	if err != nil {
+		return result, err
+	}
 	// 在视图重命名结果行键前，按物理列类型处理源端 JSON。
-	if err == nil && result != nil && readsFromSource && res.Category == interfaces.ResourceCategoryTable {
+	if result != nil && readsFromSource && res.Category == interfaces.ResourceCategoryTable {
 		NormalizeSQLJSONValues(result)
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, nil
+}
+
+func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interfaces.Resource,
+	params *interfaces.ResourceDataQueryParams, cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "List resource documents")
+	defer span.End()
+
+	readsFromLocalIndex := resourceQuerySource(res, params) == interfaces.ResourceQueryFromLocalIndex
+	if err := validateResourceReadIndex(ctx, res, readsFromLocalIndex); err != nil {
+		return nil, err
+	}
+	// The enclosing public query has already passed its Resource query PEP.
+	// Loading the owning Catalog here is only needed to obtain execution
+	// configuration, not to expose the Catalog itself. A public Catalog read
+	// would incorrectly require catalog:view_detail and prevent a direct
+	// Resource grant from being usable.
+	decryptCatalog := !readsFromLocalIndex && !isRetainedPhysicalSource(res, cursor, readsFromLocalIndex)
+	catalog, err := rds.cs.InternalGetByID(ctx, res.CatalogID, decryptCatalog)
+	if err != nil {
+		var catalogErr *httperrors.HTTPError
+		localCatalogMissing := readsFromLocalIndex && errors.As(err, &catalogErr) && catalogErr.ErrorCode == verrors.VegaBackend_Catalog_NotFound
+		if !localCatalogMissing {
+			return nil, resourceDataCatalogError(ctx, err)
+		}
+	}
+	result, err := rds.queryCatalogPage(ctx, res, catalog, params, cursor)
+	if err == nil {
+		span.SetStatus(codes.Ok, "")
 	}
 	return result, err
 }
 
-func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interfaces.Resource,
+func isRetainedPhysicalSource(res *interfaces.Resource, cursor *interfaces.CursorSession, readsFromLocalIndex bool) bool {
+	return !readsFromLocalIndex && cursor != nil && cursor.ReadSession != nil &&
+		(res.Category == interfaces.ResourceCategoryTable || res.Category == interfaces.ResourceCategoryIndex)
+}
+
+func resourceDataCatalogError(ctx context.Context, err error) *httperrors.HTTPError {
+	otellog.LogError(ctx, "Get catalog failed", err)
+	var failure *httperrors.HTTPError
+	if errors.As(err, &failure) && failure.HTTPCode == http.StatusServiceUnavailable && failure.ErrorCode == verrors.VegaBackend_Resource_InternalError {
+		return tableConnectorUnavailableError(ctx)
+	}
+	return httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+		WithErrorDetails("failed to get catalog")
+}
+
+func validateResourceReadIndex(ctx context.Context, res *interfaces.Resource, readsFromLocalIndex bool) error {
+	if readsFromLocalIndex && res.LocalIndexName == "" {
+		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_MetadataUnavailable).
+			WithErrorDetails("resource local index is missing")
+	}
+	return nil
+}
+
+func (rds *resourceDataService) queryCatalogPage(ctx context.Context, res *interfaces.Resource, catalog *interfaces.Catalog,
 	params *interfaces.ResourceDataQueryParams, cursor *interfaces.CursorSession) (result *interfaces.ResourceDataQueryResult, err error) {
 	defer func() {
 		if err == nil && result != nil {
@@ -168,32 +233,11 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 		}
 	}()
 
-	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "List resource documents")
-	defer span.End()
-
 	logger.Debugf("Query, resourceID: %s, params: %v", res.ID, params)
-
 	ignoreLocalIndex := resourcelogic.ShouldIgnoreLocalIndex(res, params)
 	readsFromLocalIndex := usesManagedIndex(res, ignoreLocalIndex)
-	if readsFromLocalIndex && res.LocalIndexName == "" {
-		return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Resource_MetadataUnavailable).
-			WithErrorDetails("resource local index is missing")
-	}
-
-	// The enclosing public query has already passed its Resource query PEP.
-	// Loading the owning Catalog here is only needed to obtain execution
-	// configuration, not to expose the Catalog itself. A public Catalog read
-	// would incorrectly require catalog:view_detail and prevent a direct
-	// Resource grant from being usable.
-	catalog, err := rds.cs.InternalGetByID(ctx, res.CatalogID, !readsFromLocalIndex)
-	if err != nil {
-		var catalogErr *httperrors.HTTPError
-		localCatalogMissing := readsFromLocalIndex && errors.As(err, &catalogErr) && catalogErr.ErrorCode == verrors.VegaBackend_Catalog_NotFound
-		if !localCatalogMissing {
-			otellog.LogError(ctx, "Get catalog failed", err)
-			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
-				WithErrorDetails("failed to get catalog")
-		}
+	if err := validateResourceReadIndex(ctx, res, readsFromLocalIndex); err != nil {
+		return nil, err
 	}
 	if catalog == nil {
 		httpErr := httperrors.NewHTTPError(ctx, http.StatusNotFound, verrors.VegaBackend_Resource_CatalogNotFound).
@@ -201,11 +245,36 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 		otellog.LogError(ctx, "Catalog not found", httpErr)
 		return nil, httpErr
 	}
+	if catalog.ID != "" && catalog.ID != res.CatalogID {
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InvalidParameter).
+			WithErrorDetails("catalog does not match the resource")
+	}
 	if !catalog.Enabled {
 		httpErr := httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Catalog_IsDisabled).
 			WithErrorDetails("catalog is disabled")
 		otellog.LogError(ctx, "Catalog is disabled", httpErr)
 		return nil, httpErr
+	}
+	if cursor != nil && cursor.ReadSession != nil {
+		var indexName string
+		switch {
+		case readsFromLocalIndex:
+			indexName = res.LocalIndexName
+		case res.Category == interfaces.ResourceCategoryIndex:
+			indexName = res.SourceIdentifier
+		}
+		if err := validateResourceCursorCatalog(ctx, catalog, cursor, indexName); err != nil {
+			return nil, err
+		}
+	}
+	if isRetainedPhysicalSource(res, cursor, readsFromLocalIndex) {
+		if err := rds.ensureSourceConnectorAvailable(ctx, catalog); err != nil {
+			return nil, err
+		}
+		// 续页沿用已打开的连接，单独校验同一份 Catalog 快照的凭据。
+		if _, err := rds.cs.PrepareCatalogForExecution(ctx, catalog); err != nil {
+			return nil, resourceDataCatalogError(ctx, err)
+		}
 	}
 
 	maxConcurrentQueries := int64(0)
@@ -228,19 +297,6 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 		defer release()
 	}
 
-	if cursor != nil && cursor.ReadSession != nil {
-		var indexName string
-		switch {
-		case readsFromLocalIndex:
-			indexName = res.LocalIndexName
-		case res.Category == interfaces.ResourceCategoryIndex:
-			indexName = res.SourceIdentifier
-		}
-		if catalog.ID != cursor.CatalogID || catalog.UpdateTime != cursor.CatalogUpdateTime ||
-			catalog.ConnectorType != cursor.ConnectorType || indexName != cursor.ReadIndexName {
-			return nil, httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
-		}
-	}
 	// 已打开的索引快照保存了首屏解析后的查询。
 	if cursor == nil || cursor.ReadSession == nil || (!readsFromLocalIndex && res.Category != interfaces.ResourceCategoryIndex) {
 		params, err = rds.prepareQueryParams(ctx, res, params, ignoreLocalIndex)
@@ -262,7 +318,6 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			return nil, err
 		}
 
-		span.SetStatus(codes.Ok, "")
 		result.Entries = normalizeIndexedUnavailableQueryValues(result.Entries, res, params)
 		return result, nil
 	}
@@ -277,7 +332,15 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			params = &sourceParams
 		}
 
-		result, err := rds.executeSourceQueryWithCursor(ctx, catalog, res, params, cursor)
+		if cursor != nil && cursor.ReadSession != nil {
+			result, err = resumeTableSourcePage(ctx, cursor)
+		} else {
+			var connector interfaces.TableConnector
+			connector, err = rds.prepareTableSourceConnector(ctx, catalog)
+			if err == nil {
+				result, err = executeTableSourcePage(ctx, connector, catalog, res, params, cursor)
+			}
+		}
 		if err != nil {
 			otellog.LogError(ctx, "Query table data failed", err)
 			return nil, err
@@ -288,18 +351,24 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
 				WithErrorDetails("binary query result normalization failed")
 		}
-		span.SetStatus(codes.Ok, "")
 		result.Entries = normalized
 		return result, nil
 
 	case interfaces.ResourceCategoryIndex:
-		result, err := rds.executeSourceQueryWithCursor(ctx, catalog, res, params, cursor)
+		if cursor != nil && cursor.ReadSession != nil {
+			result, err = resumeIndexSourcePage(ctx, cursor)
+		} else {
+			var connector interfaces.IndexConnector
+			connector, err = rds.prepareIndexSourceConnector(ctx, catalog)
+			if err == nil {
+				result, err = executeIndexSourcePage(ctx, connector, catalog, res, params, cursor)
+			}
+		}
 		if err != nil {
 			otellog.LogError(ctx, "Query index data failed", err)
 			return nil, err
 		}
 
-		span.SetStatus(codes.Ok, "")
 		return result, nil
 
 	case interfaces.ResourceCategoryLogicalView:
@@ -310,17 +379,19 @@ func (rds *resourceDataService) queryWithCursor(ctx context.Context, res *interf
 			return nil, err
 		}
 
-		span.SetStatus(codes.Ok, "")
 		return result, nil
 
 	case interfaces.ResourceCategoryFileset:
-		result, err := rds.executeSourceQueryWithCursor(ctx, catalog, res, params, nil)
+		connector, err := rds.prepareFilesetSourceConnector(ctx, catalog)
+		if err != nil {
+			return nil, err
+		}
+		result, err := executeFilesetSourcePage(ctx, connector, res, params)
 		if err != nil {
 			otellog.LogError(ctx, "Query fileset data failed", err)
 			return nil, err
 		}
 
-		span.SetStatus(codes.Ok, "")
 		return result, nil
 
 	default:
@@ -538,11 +609,7 @@ func shouldIncludeOutputField(params *interfaces.ResourceDataQueryParams, field 
 // QueryByID authorizes an HTTP resource-data query before reading its schema.
 func (rds *resourceDataService) QueryByID(ctx context.Context, resourceID string,
 	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, string, error) {
-	if err := rds.rs.CheckResourcePermission(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA); err != nil {
-		invalidateResourceDataContinuation(ctx, resourceID, params, err)
-		return nil, "", err
-	}
-	res, err := rds.rs.InternalGetByID(ctx, nil, resourceID)
+	res, err := rds.rs.GetAuthorizedResource(ctx, resourceID, interfaces.OPERATION_TYPE_QUERY_DATA)
 	if err != nil {
 		invalidateResourceDataContinuation(ctx, resourceID, params, err)
 		return nil, "", err
@@ -857,135 +924,183 @@ func (rds *resourceDataService) readLocalDocumentPage(ctx context.Context,
 	return query_control.ReadResourceCursorPage(ctx, cursor)
 }
 
-func (rds *resourceDataService) executeSourceQueryWithCursor(ctx context.Context,
-	catalog *interfaces.Catalog, res *interfaces.Resource, params *interfaces.ResourceDataQueryParams,
-	cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
-
-	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
-	defer span.End()
-
-	if res.Category == interfaces.ResourceCategoryAPI {
-		return resourcelogic.QueryAPIResource(ctx, res, params)
-	}
-	if cursor != nil && cursor.ReadSession != nil {
-		switch res.Category {
-		case interfaces.ResourceCategoryIndex:
-			availability := rds.cf.GetConnectorAvailability(catalog.ConnectorType)
-			if !availability.Available {
-				return nil, connectorCreationError(ctx, factory.ErrConnectorEntitlementDenied)
-			}
-			if !availability.Enabled {
-				return nil, connectorCreationError(ctx, factory.ErrConnectorDisabled)
-			}
-		case interfaces.ResourceCategoryTable:
-			ctx = context.WithoutCancel(ctx)
+func (rds *resourceDataService) prepareTableSourceConnector(ctx context.Context, catalog *interfaces.Catalog) (interfaces.TableConnector, error) {
+	connector, err := rds.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
+	if err != nil {
+		otellog.LogError(ctx, "Create connector failed", err)
+		if errors.Is(err, factory.ErrConnectorUnavailable) {
+			return nil, tableConnectorUnavailableError(ctx)
 		}
-		return query_control.ReadResourceCursorPage(ctx, cursor)
+		return nil, connectorCreationError(ctx, err)
 	}
-	logger.Debugf("executeSourceQuery, resourceID: %s, catalogID: %s, params: %v", res.ID, res.CatalogID, params)
+	tableConnector, ok := connector.(interfaces.TableConnector)
+	if !ok {
+		if connector != nil {
+			_ = connector.Close(ctx)
+		}
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
+			WithErrorDetails(fmt.Sprintf("connector %s does not support table operations", catalog.ConnectorType))
+	}
+	if err := tableConnector.Connect(ctx); err != nil {
+		_ = tableConnector.Close(ctx)
+		otellog.LogError(ctx, "Connect to data source failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("failed to connect to data source")
+	}
+	return tableConnector, nil
+}
 
+func (rds *resourceDataService) prepareIndexSourceConnector(ctx context.Context, catalog *interfaces.Catalog) (interfaces.IndexConnector, error) {
 	connector, err := rds.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
 	if err != nil {
 		otellog.LogError(ctx, "Create connector failed", err)
 		return nil, connectorCreationError(ctx, err)
 	}
+	indexConnector, ok := connector.(interfaces.IndexConnector)
+	if !ok {
+		if connector != nil {
+			_ = connector.Close(ctx)
+		}
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
+			WithErrorDetails(fmt.Sprintf("connector %s does not support index operations", catalog.ConnectorType))
+	}
+	if err := indexConnector.Connect(ctx); err != nil {
+		_ = indexConnector.Close(ctx)
+		otellog.LogError(ctx, "Connect to data source failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("failed to connect to data source")
+	}
+	return indexConnector, nil
+}
+
+func (rds *resourceDataService) prepareFilesetSourceConnector(ctx context.Context, catalog *interfaces.Catalog) (interfaces.FilesetConnector, error) {
+	connector, err := rds.cf.CreateConnectorInstance(ctx, catalog.ConnectorType, catalog.ConnectorCfg)
+	if err != nil {
+		otellog.LogError(ctx, "Create connector failed", err)
+		return nil, connectorCreationError(ctx, err)
+	}
+	filesetConnector, ok := connector.(interfaces.FilesetConnector)
+	if !ok {
+		if connector != nil {
+			_ = connector.Close(ctx)
+		}
+		return nil, httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
+			WithErrorDetails(fmt.Sprintf("connector %s does not support fileset operations", catalog.ConnectorType))
+	}
+	if err := filesetConnector.Connect(ctx); err != nil {
+		_ = filesetConnector.Close(ctx)
+		otellog.LogError(ctx, "Connect to data source failed", err)
+		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
+			WithErrorDetails("failed to connect to data source")
+	}
+	return filesetConnector, nil
+}
+
+func validateResourceCursorCatalog(ctx context.Context, catalog *interfaces.Catalog, cursor *interfaces.CursorSession, indexName string) error {
+	if catalog.ID != cursor.CatalogID || catalog.UpdateTime != cursor.CatalogUpdateTime ||
+		catalog.ConnectorType != cursor.ConnectorType || indexName != cursor.ReadIndexName {
+		return httperrors.NewHTTPError(ctx, http.StatusConflict, verrors.VegaBackend_Query_CursorResourceChanged)
+	}
+	return nil
+}
+
+func resumeTableSourcePage(ctx context.Context, cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+
+	return query_control.ReadResourceCursorPage(context.WithoutCancel(ctx), cursor)
+}
+
+func resumeIndexSourcePage(ctx context.Context, cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+
+	return query_control.ReadResourceCursorPage(ctx, cursor)
+}
+
+func (rds *resourceDataService) ensureSourceConnectorAvailable(ctx context.Context, catalog *interfaces.Catalog) error {
+	availability := rds.cf.GetConnectorAvailability(catalog.ConnectorType)
+	if !availability.Available {
+		if catalog.Category == interfaces.ConnectorCategoryTable && availability.RequiredEdition == "" {
+			return tableConnectorUnavailableError(ctx)
+		}
+		return connectorCreationError(ctx, factory.ErrConnectorEntitlementDenied)
+	}
+	if !availability.Enabled {
+		return connectorCreationError(ctx, factory.ErrConnectorDisabled)
+	}
+	return nil
+}
+
+func executeTableSourcePage(ctx context.Context, connector interfaces.TableConnector, catalog *interfaces.Catalog,
+	res *interfaces.Resource, params *interfaces.ResourceDataQueryParams, cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+
 	retained := false
 	defer func() {
 		if !retained {
 			_ = connector.Close(ctx)
 		}
 	}()
-
-	if err := connector.Connect(ctx); err != nil {
-		otellog.LogError(ctx, "Connect to data source failed", err)
-		return nil, httperrors.NewHTTPError(ctx, http.StatusInternalServerError, verrors.VegaBackend_Resource_InternalError).
-			WithErrorDetails(fmt.Sprintf("failed to connect to data source: %v", err))
+	if reader, ok := connector.(interfaces.TableReadSessionConnector); cursor != nil && ok {
+		readCtx := context.WithoutCancel(ctx)
+		if err := query_control.OpenResourceTableCursor(readCtx, cursor, connector, reader, res, params); err != nil {
+			return nil, err
+		}
+		retained = true
+		cursor.CatalogUpdateTime = catalog.UpdateTime
+		cursor.ConnectorType = catalog.ConnectorType
+		return query_control.ReadResourceCursorPage(readCtx, cursor)
 	}
-
-	switch res.Category {
-	case interfaces.ResourceCategoryTable:
-		tableConnector, ok := connector.(interfaces.TableConnector)
-		if !ok {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
-				WithErrorDetails(fmt.Sprintf("connector %s does not support table operations", catalog.ConnectorType))
-			otellog.LogError(ctx, "Connector does not support table operations", httpErr)
-			return nil, httpErr
-		}
-
-		if cursor != nil {
-			if reader, ok := tableConnector.(interfaces.TableReadSessionConnector); ok {
-				readCtx := context.WithoutCancel(ctx)
-				if err := query_control.OpenResourceTableCursor(readCtx, cursor, tableConnector, reader, res, params); err != nil {
-					return nil, err
-				}
-				retained = true
-				cursor.CatalogUpdateTime = catalog.UpdateTime
-				cursor.ConnectorType = catalog.ConnectorType
-				return query_control.ReadResourceCursorPage(readCtx, cursor)
-			}
-		}
-		result, err := tableConnector.ExecuteQuery(ctx, res, params)
-		if err != nil {
-			otellog.LogError(ctx, "Execute query failed", err)
-			return nil, err
-		}
-
-		span.SetStatus(codes.Ok, "")
-		return result, nil
-
-	case interfaces.ResourceCategoryIndex:
-		indexConnector, ok := connector.(interfaces.IndexConnector)
-		if !ok {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
-				WithErrorDetails(fmt.Sprintf("connector %s does not support index operations", catalog.ConnectorType))
-			otellog.LogError(ctx, "Connector does not support index operations", httpErr)
-			return nil, httpErr
-		}
-		if reader, ok := indexConnector.(interfaces.IndexReadSessionConnector); cursor != nil && ok {
-			stream, err := reader.OpenIndexRead(ctx, res.SourceIdentifier, res, params, time.Duration(cursor.KeepAliveSec)*time.Second)
-			if err != nil {
-				return nil, err
-			}
-			retained = true
-			query_control.BindResourceDataIndexRead(cursor, stream, connector, catalog, res.SourceIdentifier, "")
-			return query_control.ReadResourceCursorPage(ctx, cursor)
-		}
-
-		result, err := indexConnector.ExecuteQuery(ctx, res.SourceIdentifier, res, params)
-		if err != nil {
-			otellog.LogError(ctx, "Execute query failed", err)
-			return nil, err
-		}
-
-		span.SetStatus(codes.Ok, "")
-		return result, nil
-
-	case interfaces.ResourceCategoryFileset:
-		fc, ok := connector.(interfaces.FilesetConnector)
-		if !ok {
-			httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
-				WithErrorDetails(fmt.Sprintf("connector %s does not support fileset operations", catalog.ConnectorType))
-			otellog.LogError(ctx, "Connector does not support fileset operations", httpErr)
-			return nil, httpErr
-		}
-
-		// Use ExecuteQuery to obtain the list of files
-		result, err := fc.ExecuteQuery(ctx, res, params)
-		if err != nil {
-			otellog.LogError(ctx, "Fileset query failed", err)
-			return nil, err
-		}
-
-		span.SetStatus(codes.Ok, "")
-		return result, nil
-
-	default:
-		httpErr := httperrors.NewHTTPError(ctx, http.StatusBadRequest, verrors.VegaBackend_Resource_InternalError_InvalidCategory).
-			WithErrorDetails(connector.GetCategory())
-		otellog.LogError(ctx, "Connector does not support table operations", httpErr)
-		return nil, httpErr
+	result, err := connector.ExecuteQuery(ctx, res, params)
+	if err != nil {
+		return nil, err
 	}
+	span.SetStatus(codes.Ok, "")
+	return result, nil
+}
 
+func executeIndexSourcePage(ctx context.Context, connector interfaces.IndexConnector, catalog *interfaces.Catalog,
+	res *interfaces.Resource, params *interfaces.ResourceDataQueryParams, cursor *interfaces.CursorSession) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+
+	retained := false
+	defer func() {
+		if !retained {
+			_ = connector.Close(ctx)
+		}
+	}()
+	if reader, ok := connector.(interfaces.IndexReadSessionConnector); cursor != nil && ok {
+		stream, err := reader.OpenIndexRead(ctx, res.SourceIdentifier, res, params, time.Duration(cursor.KeepAliveSec)*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		retained = true
+		query_control.BindResourceDataIndexRead(cursor, stream, connector, catalog, res.SourceIdentifier, "")
+		return query_control.ReadResourceCursorPage(ctx, cursor)
+	}
+	result, err := connector.ExecuteQuery(ctx, res.SourceIdentifier, res, params)
+	if err != nil {
+		return nil, err
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, nil
+}
+
+func executeFilesetSourcePage(ctx context.Context, connector interfaces.FilesetConnector, res *interfaces.Resource,
+	params *interfaces.ResourceDataQueryParams) (*interfaces.ResourceDataQueryResult, error) {
+	ctx, span := oteltrace.StartNamedInternalSpan(ctx, "Query data")
+	defer span.End()
+	defer func() { _ = connector.Close(ctx) }()
+
+	result, err := connector.ExecuteQuery(ctx, res, params)
+	if err != nil {
+		return nil, err
+	}
+	span.SetStatus(codes.Ok, "")
+	return result, nil
 }
 
 // withUnqueryableSourceFields 返回经本地索引查询时用于过滤能力校验的字段集。

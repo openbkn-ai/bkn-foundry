@@ -32,7 +32,6 @@ func setGinMode() func() {
 }
 
 func MockNewRestHandler(
-	appSetting *common.AppSetting,
 	as interfaces.AuthService,
 	cs interfaces.CatalogService,
 	rs interfaces.ResourceService,
@@ -44,16 +43,15 @@ func MockNewRestHandler(
 	rds interfaces.ResourceDataService,
 ) *restHandler {
 	return &restHandler{
-		appSetting: appSetting,
-		as:         as,
-		cs:         cs,
-		rs:         rs,
-		bts:        bts,
-		ds:         ds,
-		cts:        cts,
-		dts:        dts,
-		dss:        dss,
-		rds:        rds,
+		as:  as,
+		cs:  cs,
+		rs:  rs,
+		bts: bts,
+		ds:  ds,
+		cts: cts,
+		dts: dts,
+		dss: dss,
+		rds: rds,
 	}
 }
 
