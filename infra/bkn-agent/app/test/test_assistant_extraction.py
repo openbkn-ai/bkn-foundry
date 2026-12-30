@@ -9,7 +9,7 @@ import json
 from sqlalchemy import update
 
 from app.assistant import extraction, usage
-from app.assistant.tables import AssistantThreadRow
+from app.assistant.tables import ApprovalRow, AssistantThreadRow
 from app.auth import Account
 from app.config import config
 from app.test.test_assistant import AUTH, OTHER, ROOT, assistant_test, call, calls
@@ -178,6 +178,11 @@ async def test_what_the_user_refused_to_have_remembered_is_not_inferred(client, 
         )
         await client.say("thanks", thread_id=events.thread_id)
         await quiet(client)
+        async with client.factory() as session:
+            # An approved step that failed is still something the user wants remembered.
+            row = await session.get(ApprovalRow, events["interrupt"]["approval_id"])
+            row.f_items = [item | {"state": "failed"} for item in row.f_items]
+            await session.commit()
         client.script(operations({"op": "add", "kind": "fact", "content": "Is in charge of the east"}, said=(wish,)))
         await extraction.tick()
         given = json.loads(client.model.asked[0][1].content)
