@@ -299,8 +299,6 @@ async def _check(row: ScheduleRow, now: int) -> None:
         credential = await _credential(row) if row.f_grant_id else None
         context = registry.TaskContext(Account(row.f_account_id, row.f_account_type), credential)
         reading = await watched.read(context, row.f_payload.get("kn_id", ""), watched.params.model_validate(condition["params"]))
-        if row.f_trigger == "goal" and reading.value is None:
-            raise ValueError("no value")
     except Exception as exc:
         logger.warning("condition of schedule %s was not read: %s", row.f_schedule_id, type(exc).__name__)
         observability.record_fact("assistant.condition.not_read", name=condition["name"], schedule_id=row.f_schedule_id)
@@ -322,6 +320,8 @@ async def _check(row: ScheduleRow, now: int) -> None:
     )
 
     if row.f_trigger == "goal":
+        if reading.value is None:
+            return  # Nothing to judge by now, such as a draft not validated yet. That is no failure.
         operator, target = condition["operator"], condition["target"]
         if schedules.OPERATORS[operator](reading.value, target):
             await schedules.patch(row.f_schedule_id, condition={"judge": False, "no_improvement": 0})
